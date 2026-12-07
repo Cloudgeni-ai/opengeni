@@ -27,6 +27,10 @@ describe("postgres orchestrator dashboard", () => {
       "opengeni_orchestrator_coordinator_seen_seconds",
       "opengeni_orchestrator_temporal_owned_sessions",
       "opengeni_orchestrator_temporal_owned_work",
+      "opengeni_orchestrator_hint_statements_total",
+      "opengeni_orchestrator_hints_total",
+      "opengeni_orchestrator_postgres_owned_work",
+      "opengeni_orchestrator_postgres_overdue_work",
     ]) {
       expect(serialized).toContain(metric);
     }

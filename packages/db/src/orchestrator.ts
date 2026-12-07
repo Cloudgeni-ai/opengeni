@@ -424,20 +424,50 @@ export async function renewOrchestratorSessionLeases(
   db: Database,
   input: { owner: string; leaseMs: number; sessions: Array<{ sessionId: string; epoch: number }> },
 ): Promise<OrchestratorSessionRow[]> {
-  if (input.sessions.length === 0) return [];
+  return (await renewOrchestratorSessionLeasesSkipLocked(db, input)).renewed;
+}
+
+/**
+ * Renew without waiting on row locks: a row another transaction holds (a
+ * signal bumping its counters, the loop's own park, a takeover in flight) is
+ * skipped and reported `busy` instead of blocking the whole batch behind it
+ * (and holding the batch's locks meanwhile). A busy row was not renewed: its
+ * database lease and the loop's local deadline both stay where they were, so
+ * the loop retries soon and stops at its old deadline if it never gets
+ * through. Rows neither renewed nor busy are no longer held (lost).
+ */
+export async function renewOrchestratorSessionLeasesSkipLocked(
+  db: Database,
+  input: { owner: string; leaseMs: number; sessions: Array<{ sessionId: string; epoch: number }> },
+): Promise<{ renewed: OrchestratorSessionRow[]; busy: string[] }> {
+  if (input.sessions.length === 0) return { renewed: [], busy: [] };
   const held = JSON.stringify(
     input.sessions.map((s) => ({ session_id: s.sessionId, epoch: s.epoch })),
   );
-  const rows = await rawRows<SessionSqlRow>(
+  const rows = await rawRows<SessionSqlRow & { busy: boolean }>(
     db,
-    sql`update orchestrator_sessions s set
-      lease_expires_at = now() + ${input.leaseMs} * interval '1 millisecond'
-    from jsonb_to_recordset(${held}::jsonb) as held(session_id uuid, epoch bigint)
-    where s.session_id = held.session_id and s.epoch = held.epoch
-      and s.lease_owner = ${input.owner} and s.backend = 'postgres'
-    returning ${SESSION_COLUMNS}`,
+    sql`with held as (
+      select * from jsonb_to_recordset(${held}::jsonb) as h(session_id uuid, epoch bigint)),
+    lockable as (
+      select s.session_id from orchestrator_sessions s join held on held.session_id = s.session_id
+      where s.epoch = held.epoch and s.lease_owner = ${input.owner} and s.backend = 'postgres'
+      for update of s skip locked),
+    up as (
+      update orchestrator_sessions s set
+        lease_expires_at = now() + ${input.leaseMs} * interval '1 millisecond'
+      from lockable where s.session_id = lockable.session_id
+      returning ${SESSION_COLUMNS})
+    select up.*, false as busy from up
+    union all
+    select ${SESSION_COLUMNS}, true as busy
+    from orchestrator_sessions s join held on held.session_id = s.session_id
+    where s.epoch = held.epoch and s.lease_owner = ${input.owner} and s.backend = 'postgres'
+      and s.session_id not in (select session_id from lockable)`,
   );
-  return rows.map(sessionRow);
+  return {
+    renewed: rows.filter((row) => row.busy !== true).map(sessionRow),
+    busy: rows.filter((row) => row.busy === true).map((row) => row.session_id),
+  };
 }
 
 /**
@@ -777,8 +807,11 @@ export async function readOrchestratorTurnDispatches(
   if (ids.length === 0) return [];
   const rows = await rawRows<DispatchSqlRow>(
     db,
+    // `= any(array(...))`: a primary-key lookup per id. An `in (select ...)`
+    // over the jsonb elements is planned as a hash join that reads the whole
+    // table (about 600 blocks per poll at a few thousand rows).
     sql`select ${DISPATCH_COLUMNS} from orchestrator_turn_dispatches d
-      where d.id in (select value::uuid from jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))`,
+      where d.id = any(array(select value::uuid from jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)))`,
   );
   return rows.map(dispatchRow);
 }
@@ -835,12 +868,26 @@ export async function pickupOrchestratorTurnDispatch(
   db: Database,
   input: { taskQueue: string; owner: string; leaseMs: number },
 ): Promise<OrchestratorTurnDispatchRow | null> {
-  const [row] = await rawRows<DispatchSqlRow>(
+  const [row] = await pickupOrchestratorTurnDispatches(db, { ...input, limit: 1 });
+  return row ?? null;
+}
+
+/**
+ * Take up to `limit` queued turns of one queue, oldest first, in one
+ * statement (a worker passes its free slots). Rows locked by another
+ * worker's pickup are skipped.
+ */
+export async function pickupOrchestratorTurnDispatches(
+  db: Database,
+  input: { taskQueue: string; owner: string; leaseMs: number; limit: number },
+): Promise<OrchestratorTurnDispatchRow[]> {
+  if (input.limit <= 0) return [];
+  const rows = await rawRows<DispatchSqlRow>(
     db,
     sql`with next as (
       select id from orchestrator_turn_dispatches
       where state = 'queued' and task_queue = ${input.taskQueue}
-      order by queued_at limit 1
+      order by queued_at limit ${input.limit}
       for update skip locked)
     update orchestrator_turn_dispatches d set state = 'running', worker_lease_owner = ${input.owner},
       worker_lease_expires_at = now() + ${input.leaseMs} * interval '1 millisecond',
@@ -848,7 +895,7 @@ export async function pickupOrchestratorTurnDispatch(
     from next where d.id = next.id
     returning ${DISPATCH_COLUMNS}`,
   );
-  return row ? dispatchRow(row) : null;
+  return rows.map(dispatchRow).sort((a, b) => a.queuedAtMs - b.queuedAtMs);
 }
 
 /**
@@ -993,22 +1040,19 @@ export async function requestOrchestratorTurnCancel(
 
 /**
  * Housekeeping: running turns whose worker lease expired become `lost` (the
- * session loop turns that into the heartbeat-timeout failure); settled turns
- * whose outcome a loop processed drop their input, result and heartbeat
- * details after `compactAfterMs` (only the state and timestamps stay, which
- * is all attempt inspection reads); and processed turns past the retention
- * window are removed. Compaction and purge each take up to `purgeLimit` rows
- * per statement, oldest first through their own partial indexes, and repeat
- * while a batch comes back full, up to `maxBatches` statements.
+ * session loop turns that into the heartbeat-timeout failure), and processed
+ * turns past the retention window are removed. The purge takes up to
+ * `purgeLimit` rows per statement, oldest first through the processed index,
+ * and repeats while a batch comes back full, up to `maxBatches` statements.
+ * Processed rows keep their payloads until they are deleted: dropping them
+ * earlier is a non-HOT update that writes more WAL than it frees.
  */
 export async function sweepOrchestratorTurnDispatches(
   db: Database,
   input: {
     retentionMs: number;
     purgeLimit: number;
-    /** Drop payloads of processed turns this long after processing (default: never). */
-    compactAfterMs?: number;
-    /** Statements per kind per call while batches come back full (default 1). */
+    /** Purge statements per call while batches come back full (default 1). */
     maxBatches?: number;
     /**
      * Declare expired running turns lost (default true). The caller passes
@@ -1017,7 +1061,7 @@ export async function sweepOrchestratorTurnDispatches(
      */
     markLost?: boolean;
   },
-): Promise<{ lost: string[]; purged: number; compacted: number; backlogged: boolean }> {
+): Promise<{ lost: string[]; purged: number; backlogged: boolean }> {
   const lost =
     input.markLost === false
       ? []
@@ -1073,31 +1117,7 @@ export async function sweepOrchestratorTurnDispatches(
     if (rows.length < input.purgeLimit) break;
     if (batch === maxBatches - 1) backlogged = true;
   }
-  let compacted = 0;
-  // Compact only once the purge caught up: compaction takes the oldest rows
-  // first, so with rows past retention left it would rewrite rows the next
-  // pass deletes.
-  if (input.compactAfterMs !== undefined && !backlogged) {
-    for (let batch = 0; batch < maxBatches; batch += 1) {
-      const rows = await rawRows<{ id: string }>(
-        db,
-        sql`update orchestrator_turn_dispatches set input = 'null'::jsonb, result = null,
-            heartbeat_details = null
-          where id in (
-            select id from orchestrator_turn_dispatches
-            where outcome_processed_at is not null and input <> 'null'::jsonb
-              and outcome_processed_at < now() - ${input.compactAfterMs} * interval '1 millisecond'
-              and state not in ('queued', 'running')
-            order by outcome_processed_at
-            limit ${input.purgeLimit})
-          returning id`,
-      );
-      compacted += rows.length;
-      if (rows.length < input.purgeLimit) break;
-      if (batch === maxBatches - 1) backlogged = true;
-    }
-  }
-  return { lost: lost.map((row) => row.id), purged, compacted, backlogged };
+  return { lost: lost.map((row) => row.id), purged, backlogged };
 }
 
 /** Queued turns of one turn queue (the backlog metric's SQL source). */
@@ -1163,13 +1183,15 @@ export async function orchestratorCoordinatorStatus(
     /** Also count processed turns past this retention (capped at `purgeBacklogCap`). */
     retentionMs?: number;
     purgeBacklogCap?: number;
+    /** Count parked sessions (default true; the API's liveness watch does not). */
+    parked?: boolean;
   },
 ): Promise<{
   dueSessions: number;
   oldestDueAgeMs: number | null;
   coordinatorSeenAgeMs: number | null;
-  /** Sessions with no loop waiting on a future wake (timer, hold or a running turn). */
-  parkedSessions: number;
+  /** Sessions with no loop waiting on a future wake (timer, hold or a running turn); null when not asked. */
+  parkedSessions: number | null;
   /** Processed turns past retention not yet removed (null when not asked). */
   purgeBacklog: number | null;
 }> {
@@ -1185,7 +1207,7 @@ export async function orchestratorCoordinatorStatus(
     due: number;
     oldest_ms: number | null;
     seen_ms: number | null;
-    parked: number;
+    parked: number | null;
     purge_backlog: number | null;
   }>(
     db,
@@ -1198,9 +1220,13 @@ export async function orchestratorCoordinatorStatus(
           and lease_owner is null and next_wake_at is not null and next_wake_at <= now()) as oldest_ms,
       (select (extract(epoch from (now() - coordinator_seen_at)) * 1000)::float8
         from orchestrator_cutover_marker limit 1) as seen_ms,
-      (select count(*) from orchestrator_sessions
+      ${
+        input.parked === false
+          ? sql`null::float8`
+          : sql`(select count(*) from orchestrator_sessions
         where backend = 'postgres' and task_queue = ${input.taskQueue}
-          and lease_owner is null and next_wake_at is not null and next_wake_at > now())::float8 as parked,
+          and lease_owner is null and next_wake_at is not null and next_wake_at > now())::float8`
+      } as parked,
       ${purgeBacklog} as purge_backlog`,
   );
   const num = (value: number | null | undefined) =>
@@ -1209,7 +1235,7 @@ export async function orchestratorCoordinatorStatus(
     dueSessions: Number(row?.due ?? 0),
     oldestDueAgeMs: num(row?.oldest_ms),
     coordinatorSeenAgeMs: num(row?.seen_ms),
-    parkedSessions: Number(row?.parked ?? 0),
+    parkedSessions: num(row?.parked),
     purgeBacklog: num(row?.purge_backlog),
   };
 }
@@ -1237,10 +1263,7 @@ export async function orchestratorPostgresOwnedWork(
       (select count(*) from scheduled_task_orchestration_claims
         where backend = 'postgres' or handover_pending)::float8 as schedules`,
   );
-  const jobs = await orchestratorJobTableCount(
-    db,
-    sql`state in ('created', 'retry', 'active')`,
-  );
+  const jobs = await orchestratorJobTableCount(db, sql`state in ('created', 'retry', 'active')`);
   return {
     sessions: Number(row?.sessions ?? 0),
     dispatches: Number(row?.dispatches ?? 0),
@@ -1281,9 +1304,7 @@ async function orchestratorJobTableCount(
   if (!schema?.present) return { count: 0, oldestAgeMs: null };
   const table = sql.raw(`"${schema.jobs_schema.replaceAll('"', '""')}".job`);
   const oldest = options.oldestColumn
-    ? sql.raw(
-        `(extract(epoch from (now() - min(${options.oldestColumn}))) * 1000)::float8`,
-      )
+    ? sql.raw(`(extract(epoch from (now() - min(${options.oldestColumn}))) * 1000)::float8`)
     : sql`null::float8`;
   try {
     const [row] = await rawRows<{ n: number; oldest_ms: number | null }>(
@@ -1292,7 +1313,8 @@ async function orchestratorJobTableCount(
     );
     return {
       count: Number(row?.n ?? 0),
-      oldestAgeMs: row?.oldest_ms === null || row?.oldest_ms === undefined ? null : Number(row.oldest_ms),
+      oldestAgeMs:
+        row?.oldest_ms === null || row?.oldest_ms === undefined ? null : Number(row.oldest_ms),
     };
   } catch (error) {
     if (nestedPostgresSqlState(error) === "42P01") return { count: 0, oldestAgeMs: null };
@@ -1423,6 +1445,32 @@ export async function removeIdleOrchestratorSession(
       returning o.session_id`,
   );
   return rows.length > 0;
+}
+
+/**
+ * Remove many idle rows in one statement, each only if it is still idle and
+ * unchanged since it was read (`updatedAtMs`). Returns how many went.
+ */
+export async function removeIdleOrchestratorSessions(
+  db: Database,
+  rows: ReadonlyArray<{ sessionId: string; updatedAtMs: number }>,
+): Promise<number> {
+  if (rows.length === 0) return 0;
+  const removed = await rawRows<{ session_id: string }>(
+    db,
+    sql`delete from orchestrator_sessions o
+      using jsonb_to_recordset(${JSON.stringify(
+        rows.map((row) => ({ session_id: row.sessionId, updated_at_ms: row.updatedAtMs })),
+      )}::jsonb) as r(session_id uuid, updated_at_ms float8)
+      where o.session_id = r.session_id
+        and o.lease_owner is null and o.next_wake_at is null
+        and jsonb_array_length(o.pending_quiescence_proofs) = 0
+        and abs(extract(epoch from o.updated_at) * 1000 - r.updated_at_ms) < 1
+        and not exists (select 1 from orchestrator_turn_dispatches d
+          where d.session_id = o.session_id and d.outcome_processed_at is null)
+      returning o.session_id`,
+  );
+  return removed.length;
 }
 
 /**

@@ -928,9 +928,8 @@ suite("in-place activation of a control worker, with Temporal", () => {
     runtime!.onActivated!(async () => {
       starts += 1;
       if (starts === 1) throw new Error("job lanes not reachable yet");
-      const { openPostgresWorkerJobs } = await import(
-        "../../apps/worker/src/orchestrator/jobs/worker-jobs"
-      );
+      const { openPostgresWorkerJobs } =
+        await import("../../apps/worker/src/orchestrator/jobs/worker-jobs");
       const opened = await openPostgresWorkerJobs({
         settings,
         engines: runtime!.engines,

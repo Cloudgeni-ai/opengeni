@@ -8,6 +8,7 @@ import {
   type Settings,
 } from "@opengeni/config";
 import {
+  bindOrchestratorHintCounters,
   createOrchestratorNotificationSource,
   databaseListenConnectionFor,
   orchestratorCutoverMarkerExists,
@@ -251,6 +252,9 @@ async function createActiveOrchestratorWorkerRuntime(
     }
   }
   const background: Array<ReturnType<typeof setInterval>> = [];
+  const unbindHintCounters = observability
+    ? bindOrchestratorHintCounters(observability)
+    : () => undefined;
   // Transitional processes record that the Temporal engine still runs, so
   // Postgres-only processes know when no Temporal turn can be running. Only
   // once both this process's Temporal client and its Temporal worker are
@@ -308,6 +312,7 @@ async function createActiveOrchestratorWorkerRuntime(
       });
     } catch (error) {
       for (const timer of background) clearInterval(timer);
+      unbindHintCounters();
       await notifications?.close();
       throw temporalDrainConnectError(settings, error);
     }
@@ -545,6 +550,7 @@ async function createActiveOrchestratorWorkerRuntime(
       runtimeClosed = true;
       for (const timer of background) clearInterval(timer);
       if (seenTimer) clearInterval(seenTimer);
+      unbindHintCounters();
       await Promise.allSettled([notifications?.close(), temporalConnection?.close()]);
     },
   };
@@ -947,12 +953,14 @@ async function createDormantOrchestratorWorkerRuntime(
       await activating?.catch(() => undefined);
       // The worker's job lanes and schedules first, then the engine.
       for (const entry of activationStarts.splice(0).reverse()) {
-        await entry.started?.close().catch((error: unknown) =>
-          observability?.warn?.(
-            `Postgres orchestrator job lanes did not close cleanly: ${describeOrchestratorError(error)}`,
-            { surface: "postgres_orchestrator", role: input.role },
-          ),
-        );
+        await entry.started
+          ?.close()
+          .catch((error: unknown) =>
+            observability?.warn?.(
+              `Postgres orchestrator job lanes did not close cleanly: ${describeOrchestratorError(error)}`,
+              { surface: "postgres_orchestrator", role: input.role },
+            ),
+          );
       }
       await active?.close();
     },

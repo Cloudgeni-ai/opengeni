@@ -279,7 +279,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Events per second",
-      "description": "Lost, purged and compacted turn dispatches, lease takeovers, and database errors by path. Lost turns and takeovers should be rare outside deploys.",
+      "description": "Lost and purged turn dispatches, lease takeovers, and database errors by path. Lost turns and takeovers should be rare outside deploys.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -496,6 +496,132 @@
           "refId": "B",
           "expr": "max by (kind) (opengeni_orchestrator_temporal_owned_work{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"})",
           "legendFormat": "{{kind}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "NOTIFY hints",
+      "description": "Post-commit wake hints: statements per second (one per process and 3 ms window), hints per second, and failed statements. A failed hint only delays work until the next poll.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 33
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": ["last", "max"]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(opengeni_orchestrator_hint_statements_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[5m]))",
+          "legendFormat": "statements {{outcome}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(opengeni_orchestrator_hints_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[5m]))",
+          "legendFormat": "hints",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Postgres-owned drain check and overdue work",
+      "description": "Work Postgres owns (sessions, dispatches, schedules, jobs). Before rolling the image back below the Postgres orchestrator release, run Temporal primary with drain auto and wait for every owned series to read 0. Overdue: Postgres-owned schedules and queued jobs more than five minutes late (nothing runs them).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 33
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": ["last", "max"]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (kind) (opengeni_orchestrator_postgres_owned_work{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"})",
+          "legendFormat": "owned {{kind}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "max by (kind) (opengeni_orchestrator_postgres_overdue_work{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"})",
+          "legendFormat": "overdue {{kind}}",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

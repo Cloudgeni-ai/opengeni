@@ -8,6 +8,7 @@ import {
 import type { ScheduledTask } from "@opengeni/contracts";
 import type { DocumentIndexClient, SessionWorkflowClient } from "@opengeni/core";
 import {
+  bindOrchestratorHintCounters,
   createOrchestratorSessionRouter,
   describeOrchestratorError,
   markSessionWorkflowWakeDelivered,
@@ -74,6 +75,12 @@ type Logger = {
     help?: string;
     labels?: Record<string, string>;
     value: number;
+  }) => void;
+  incrementCounter?: (input: {
+    name: string;
+    help?: string;
+    labels?: Record<string, string>;
+    amount?: number;
   }) => void;
 };
 
@@ -236,7 +243,10 @@ function startCoordinatorLivenessWatch(input: {
     if (running) return;
     running = true;
     try {
-      const status = await orchestratorCoordinatorStatus(input.db, { taskQueue: input.taskQueue });
+      const status = await orchestratorCoordinatorStatus(input.db, {
+        taskQueue: input.taskQueue,
+        parked: false,
+      });
       input.logger?.setGauge?.({
         name: ORCHESTRATOR_COORDINATOR_SEEN_METRIC,
         help: "Seconds since a Postgres orchestrator session coordinator last reported (-1: never).",
@@ -388,6 +398,10 @@ export async function createOrchestratorApiWorkflowClient<
     for (const closeOne of closers.splice(0).reverse()) await closeOne().catch(() => undefined);
   };
   if (temporalBundle) closers.push(() => temporalBundle.close());
+  if (input.logger) {
+    const unbind = bindOrchestratorHintCounters(input.logger);
+    closers.push(async () => unbind());
+  }
   let jobs: Awaited<ReturnType<typeof import("./postgres-jobs").openApiPostgresJobs>>;
   let schedules: { synchronizer: ScheduledTaskSynchronizer; close: () => Promise<void> };
   try {

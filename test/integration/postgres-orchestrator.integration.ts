@@ -11,10 +11,12 @@ import {
   orchestratorSessionHasUnprocessedDispatch,
   orchestratorTemporalPeekFence,
   pickupOrchestratorTurnDispatch,
+  pickupOrchestratorTurnDispatches,
   readOrchestratorSession,
   readOrchestratorTurnDispatch,
   releaseOrchestratorSession,
   renewOrchestratorSessionLeases,
+  renewOrchestratorSessionLeasesSkipLocked,
   requestOrchestratorSessionHandover,
   requestOrchestratorTurnCancel,
   signalOrchestratorSession,
@@ -158,6 +160,89 @@ describe("Postgres orchestrator", () => {
         worker.shutdown();
         await run;
       }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "lease renewal skips a row another transaction holds instead of waiting on it",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const a = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      const b = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      await signalOrchestratorSession(db, { ...a, kind: "queueChanged", start: true });
+      await signalOrchestratorSession(db, { ...b, kind: "queueChanged", start: true });
+      const claimed = await claimDueOrchestratorSessions(db, {
+        taskQueue,
+        owner: "renewer",
+        leaseMs: 30_000,
+        limit: 10,
+      });
+      expect(claimed).toHaveLength(2);
+      const sessions = claimed.map((row) => ({ sessionId: row.sessionId, epoch: row.epoch }));
+      const expiryOf = async (sessionId: string) => {
+        const [row] = await rawRows<{ ms: number }>(
+          db,
+          sql`select (extract(epoch from lease_expires_at) * 1000)::float8 as ms
+            from orchestrator_sessions where session_id = ${sessionId}::uuid`,
+        );
+        return Number(row!.ms);
+      };
+      const before = await expiryOf(a.sessionId);
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let locked!: () => void;
+      const isLocked = new Promise<void>((resolve) => {
+        locked = resolve;
+      });
+      // Another transaction holds session a's row (as a signal writer would).
+      const holder = db.transaction(async (tx) => {
+        await rawRows(
+          tx as never,
+          sql`select session_id from orchestrator_sessions
+            where session_id = ${a.sessionId}::uuid for update`,
+        );
+        locked();
+        await released;
+      });
+      await isLocked;
+      try {
+        const startedAt = Date.now();
+        const result = await renewOrchestratorSessionLeasesSkipLocked(db, {
+          owner: "renewer",
+          leaseMs: 60_000,
+          sessions,
+        });
+        // It did not wait for the holder.
+        expect(Date.now() - startedAt).toBeLessThan(2_000);
+        expect(result.renewed.map((row) => row.sessionId)).toEqual([b.sessionId]);
+        expect(result.busy).toEqual([a.sessionId]);
+      } finally {
+        release();
+        await holder;
+      }
+      // The busy row kept its old lease; once free it renews.
+      expect(await expiryOf(a.sessionId)).toBe(before);
+      const again = await renewOrchestratorSessionLeasesSkipLocked(db, {
+        owner: "renewer",
+        leaseMs: 60_000,
+        sessions,
+      });
+      expect(again.renewed.map((row) => row.sessionId).sort()).toEqual(
+        [a.sessionId, b.sessionId].sort(),
+      );
+      expect(again.busy).toEqual([]);
+      expect(await expiryOf(a.sessionId)).toBeGreaterThan(before);
+      // A row this owner no longer holds is neither renewed nor busy (lost).
+      const lost = await renewOrchestratorSessionLeasesSkipLocked(db, {
+        owner: "someone-else",
+        leaseMs: 60_000,
+        sessions,
+      });
+      expect(lost).toEqual({ renewed: [], busy: [] });
     },
     testTimeoutMs,
   );
@@ -1979,7 +2064,53 @@ describe("Postgres orchestrator", () => {
   );
 
   test(
-    "the sweeper compacts processed payloads and keeps purging while batches are full",
+    "a turn worker takes a burst of queued turns in batches up to its free slots, oldest first",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pickup-${crypto.randomUUID()}-turns`;
+      const total = 500;
+      await rawRows(
+        db,
+        sql`insert into orchestrator_turn_dispatches (id, attempt_id, session_id, account_id,
+            workspace_id, workflow_id, workflow_run_id, coordinator_epoch, task_queue, state, input,
+            queued_at)
+          select gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(),
+            gen_random_uuid(), 'session-pickup', 'pg:pickup', 1, ${taskQueue},
+            'queued', '{}'::jsonb, now() - (${total} - g) * interval '1 millisecond'
+          from generate_series(1, ${total}) g returning id`,
+      );
+      const startedAt = performance.now();
+      let statements = 0;
+      const taken: number[] = [];
+      for (;;) {
+        const rows = await pickupOrchestratorTurnDispatches(db, {
+          taskQueue,
+          owner: "batch",
+          leaseMs: 60_000,
+          limit: 32,
+        });
+        statements += 1;
+        if (rows.length === 0) break;
+        expect(rows.length).toBeLessThanOrEqual(32);
+        for (const row of rows) {
+          expect(row.state).toBe("running");
+          taken.push(row.queuedAtMs);
+        }
+      }
+      const elapsedMs = performance.now() - startedAt;
+      console.info(
+        `batched pickup: ${total} queued turns in ${statements} statements, ${elapsedMs.toFixed(0)} ms`,
+      );
+      expect(taken).toHaveLength(total);
+      // Oldest first across batches.
+      expect([...taken].sort((x, y) => x - y)).toEqual(taken);
+      expect(statements).toBe(Math.ceil(total / 32) + 1);
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "the sweeper keeps purging while batches are full and leaves payloads of retained rows",
     async () => {
       const db = database.db;
       const sessionId = crypto.randomUUID();
@@ -1992,37 +2123,33 @@ describe("Postgres orchestrator", () => {
           select gen_random_uuid(), gen_random_uuid(), ${sessionId}::uuid, gen_random_uuid(),
             gen_random_uuid(), 'session-retention', 'pg:retention', 1, 'retention-test-turns',
             'completed', '{"big":"payload"}'::jsonb, '{"ok":true}'::jsonb,
-            now() - interval '2 hours', now() - interval '2 hours',
-            now() - case when g % 2 = 0 then interval '2 hours' else interval '20 minutes' end
+            now() - interval '5 hours', now() - interval '5 hours',
+            now() - case when g % 2 = 0 then interval '4 hours' else interval '20 minutes' end
           from generate_series(1, ${total}) g returning id`,
       );
-      const compact = await sweepOrchestratorTurnDispatches(db, {
-        retentionMs: 24 * 3_600_000,
-        compactAfterMs: 10 * 60_000,
+      const first = await sweepOrchestratorTurnDispatches(db, {
+        retentionMs: 3 * 3_600_000,
         purgeLimit: 500,
         maxBatches: 1,
       });
-      expect(compact.compacted).toBe(500);
-      expect(compact.backlogged).toBe(true);
+      expect(first.purged).toBe(500);
+      expect(first.backlogged).toBe(true);
       const rest = await sweepOrchestratorTurnDispatches(db, {
-        retentionMs: 3_600_000,
-        compactAfterMs: 10 * 60_000,
+        retentionMs: 3 * 3_600_000,
         purgeLimit: 500,
         maxBatches: 20,
       });
-      // The purge runs first, so the compaction rewrites only the newer half
-      // that survives retention.
-      expect(rest.compacted).toBe(total / 2);
-      // The older half is past retention: two full batches and one partial.
-      expect(rest.purged).toBe(total / 2);
+      // The older half is past retention: the rest of it in one partial batch.
+      expect(rest.purged).toBe(total / 2 - 500);
       expect(rest.backlogged).toBe(false);
       const [left] = await rawRows<{ rows: number; payloads: number }>(
         db,
         sql`select count(*)::int as rows,
-            count(*) filter (where input <> 'null'::jsonb or result is not null)::int as payloads
+            count(*) filter (where input <> 'null'::jsonb and result is not null)::int as payloads
           from orchestrator_turn_dispatches where session_id = ${sessionId}::uuid`,
       );
-      expect(left).toEqual({ rows: total / 2, payloads: 0 });
+      // Retained rows keep their payloads: no compaction rewrite.
+      expect(left).toEqual({ rows: total / 2, payloads: total / 2 });
     },
     testTimeoutMs,
   );

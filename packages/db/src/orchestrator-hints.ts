@@ -20,7 +20,7 @@ import { rawRows, type Database } from "./database";
  */
 
 /** How long hints are collected before one statement sends them. */
-export const ORCHESTRATOR_HINT_WINDOW_MS = 10;
+export const ORCHESTRATOR_HINT_WINDOW_MS = 3;
 
 type HintPayload = Record<string, string | boolean | undefined>;
 
@@ -43,6 +43,101 @@ export function orchestratorHintStats(): {
   failures: number;
 } {
   return { statements: sentStatements, hints: sentHints, failures: failedStatements };
+}
+
+/** What one send attempt did: one statement with its hints, or one failure. */
+export type OrchestratorHintDelta = { statements: number; hints: number; failures: number };
+
+const listeners = new Set<(delta: OrchestratorHintDelta) => void>();
+
+/** Observe every send attempt (metrics); returns the unsubscribe. */
+export function observeOrchestratorHints(
+  listener: (delta: OrchestratorHintDelta) => void,
+): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function report(delta: OrchestratorHintDelta): void {
+  for (const listener of listeners) {
+    try {
+      listener(delta);
+    } catch {
+      // Metrics are diagnostics only.
+    }
+  }
+}
+
+/** Hint statements sent, by `outcome` (`sent` or `failed`). */
+export const ORCHESTRATOR_HINT_STATEMENTS_METRIC = "opengeni_orchestrator_hint_statements_total";
+/** Hints sent (one statement carries every hint of its window). */
+export const ORCHESTRATOR_HINTS_METRIC = "opengeni_orchestrator_hints_total";
+
+type CounterSink = {
+  incrementCounter?: (input: {
+    name: string;
+    help?: string;
+    labels?: Record<string, string>;
+    amount?: number;
+  }) => void;
+};
+
+const bound = new Map<CounterSink, { refs: number; unsubscribe: () => void }>();
+
+/**
+ * Count this process's hint statements, hints and failed statements on a
+ * metrics sink. Binding one sink twice counts once; returns the unbind.
+ */
+export function bindOrchestratorHintCounters(sink: CounterSink): () => void {
+  const increment = sink.incrementCounter?.bind(sink);
+  if (!increment) return () => undefined;
+  const existing = bound.get(sink);
+  if (existing) {
+    existing.refs += 1;
+  } else {
+    bound.set(sink, {
+      refs: 1,
+      unsubscribe: observeOrchestratorHints((delta) => {
+        if (delta.statements > 0) {
+          increment({
+            name: ORCHESTRATOR_HINT_STATEMENTS_METRIC,
+            help: "Postgres orchestrator NOTIFY hint statements by outcome (one per process and hint window).",
+            labels: { outcome: "sent" },
+            amount: delta.statements,
+          });
+        }
+        if (delta.failures > 0) {
+          increment({
+            name: ORCHESTRATOR_HINT_STATEMENTS_METRIC,
+            help: "Postgres orchestrator NOTIFY hint statements by outcome (one per process and hint window).",
+            labels: { outcome: "failed" },
+            amount: delta.failures,
+          });
+        }
+        if (delta.hints > 0) {
+          increment({
+            name: ORCHESTRATOR_HINTS_METRIC,
+            help: "Postgres orchestrator NOTIFY hints sent (identical hints in one window count once).",
+            amount: delta.hints,
+          });
+        }
+      }),
+    });
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const entry = bound.get(sink);
+    if (!entry) return;
+    entry.refs -= 1;
+    if (entry.refs <= 0) {
+      entry.unsubscribe();
+      bound.delete(sink);
+    }
+  };
 }
 
 /** Queue one hint; it is sent within `ORCHESTRATOR_HINT_WINDOW_MS`. */
@@ -88,9 +183,11 @@ async function flush(db: Database, state: HintState): Promise<void> {
       );
       sentStatements += 1;
       sentHints += batch.length;
+      report({ statements: 1, hints: batch.length, failures: 0 });
     } catch {
       // A hint is never needed for correctness: the polls deliver the work.
       failedStatements += 1;
+      report({ statements: 0, hints: 0, failures: 1 });
     }
   })();
   state.flushing = run;

@@ -163,10 +163,6 @@ CREATE INDEX orchestrator_turn_dispatches_unprocessed_idx ON orchestrator_turn_d
 -- Retention: processed dispatches are removed after a while.
 CREATE INDEX orchestrator_turn_dispatches_processed_idx ON orchestrator_turn_dispatches (outcome_processed_at)
   WHERE outcome_processed_at IS NOT NULL;
--- Compaction: processed dispatches that still carry their input and result
--- (a compacted row leaves this index, so the sweep never re-reads it).
-CREATE INDEX orchestrator_turn_dispatches_compact_idx ON orchestrator_turn_dispatches (outcome_processed_at)
-  WHERE outcome_processed_at IS NOT NULL AND input <> 'null'::jsonb;
 
 CREATE TABLE orchestrator_cutover_marker (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
