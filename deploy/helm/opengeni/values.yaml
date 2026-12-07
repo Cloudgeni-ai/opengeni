@@ -50,7 +50,8 @@ publicUrl: ""
 # Checks for the one-address self-host profile (values.self-host.yaml): the
 # install stops, naming the setting to fix, when publicUrl or the sign-up
 # allowlist (config.OPENGENI_ALLOWED_USER_EMAILS) is missing, or publicUrl is
-# not https. openSignup: true lets anyone with the address sign up instead.
+# not https. openSignup: true drops the allowlist so anyone can sign up; it
+# needs email verification on (or unverifiedSignUps: true).
 selfHost:
   enabled: false
   openSignup: false

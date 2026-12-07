@@ -25,6 +25,9 @@ data:
   {{- if and $selfHost.enabled (not $selfHost.openSignup) (not $selfHost.unverifiedSignUps) (not $emailVerified) (gt (len $allowedAddresses) 1) }}
   {{- fail (printf "config.OPENGENI_ALLOWED_USER_EMAILS lists %d addresses, but email is off, so nothing proves that whoever signs up owns the address: anyone who knows a listed address and the URL could sign up as that person first. List only your own address, sign up, then turn on email (docs/self-hosting.md#email) before adding colleagues; or set selfHost.unverifiedSignUps: true to accept that risk" (len $allowedAddresses)) }}
   {{- end }}
+  {{- if and $selfHost.enabled $selfHost.openSignup (not $selfHost.unverifiedSignUps) (not $emailVerified) }}
+  {{- fail "selfHost.openSignup with email off lets anyone sign up as any address, since nothing proves they own it. Turn on email verification (docs/self-hosting.md#email), or also set selfHost.unverifiedSignUps: true to accept that risk" }}
+  {{- end }}
   {{- $desktopImageRef := include "opengeni.desktopImageRef" . -}}
   {{- /* With selfHost.openSignup an empty allowlist means "no allowlist": the
   API refuses an empty value, so it is left out. */}}

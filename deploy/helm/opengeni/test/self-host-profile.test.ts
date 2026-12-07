@@ -215,6 +215,16 @@ describe("self-host profile", () => {
       ],
       "lists 2 addresses, but email is off",
     ],
+    [
+      [
+        ...selfHost,
+        "--set",
+        "publicUrl=https://opengeni.example.com",
+        "--set",
+        "selfHost.openSignup=true",
+      ],
+      "selfHost.openSignup with email off",
+    ],
   ])("a missing or wrong required setting names it", async (args, setting) => {
     const { stderr, exitCode } = await helmTemplate(args);
     expect(exitCode).not.toBe(0);
@@ -244,6 +254,8 @@ describe("self-host profile", () => {
       "publicUrl=https://opengeni.example.com",
       "--set",
       "selfHost.openSignup=true",
+      "--set-string",
+      "config.OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION=true",
     ]);
     const config = find(manifests, "ConfigMap", "t-opengeni-config").data!;
     expect(config.OPENGENI_PUBLIC_BASE_URL).toBe("https://opengeni.example.com");
