@@ -39,6 +39,7 @@ DECLARE
   jobs_schema constant text := pg_catalog.quote_ident(
     CASE WHEN current_schema() = 'public' THEN 'opengeni_jobs' ELSE current_schema() || '_jobs' END);
   application_role text;
+  jobs_routine regprocedure;
 BEGIN
   -- pg-boss 12.41.0 getConstructionPlans('opengeni_jobs', { createSchema: true }), schema version 48.
   EXECUTE pg_catalog.replace($plan$
@@ -547,7 +548,13 @@ $plan$, 'opengeni_jobs', jobs_schema);
 
   EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA %s FROM PUBLIC', jobs_schema);
   EXECUTE pg_catalog.format('REVOKE ALL ON ALL TABLES IN SCHEMA %s FROM PUBLIC', jobs_schema);
-  EXECUTE pg_catalog.format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA %s FROM PUBLIC', jobs_schema);
+  -- One by one: these are only the routines this migration just created.
+  FOR jobs_routine IN
+    SELECT p.oid::regprocedure FROM pg_catalog.pg_proc p
+    WHERE p.pronamespace = pg_catalog.to_regnamespace(jobs_schema)
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', jobs_routine);
+  END LOOP;
   FOR application_role IN
     SELECT r.rolname
     FROM jsonb_array_elements_text(
