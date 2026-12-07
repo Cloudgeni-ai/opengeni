@@ -545,6 +545,7 @@ export type ConnectionBrokerDeps = {
     status: ConnectionStatus,
     lastError: string | null,
     guard: ConnectionStatusGuard,
+    replacing?: string | null,
   ) => Promise<boolean>;
   recordUsed: (
     db: Database,
@@ -561,6 +562,7 @@ export type ConnectionBrokerDeps = {
     workspaceId: string,
     lastError: string | null,
     guard: ConnectionStatusGuard,
+    replacing?: string | null,
   ) => Promise<boolean>;
   refresh: typeof refreshOAuthConnectionCredential;
   /** Test/adapter seam; standalone defaults to the database-backed refresh lock. */
@@ -883,11 +885,14 @@ export function buildConnectionTokenResolver(
     const recordDiagnostic = deps.recordDiagnostic;
     const savedSetupError = isMcpSetupConnectionError(cred.lastError);
     const recordSetupDiagnostic = (lastError: string | null) =>
-      recordDiagnostic!(db, cred.workspaceId, lastError, {
-        id: cred.id,
-        version: cred.version,
-        subjectId: cred.subjectId,
-      });
+      recordDiagnostic!(
+        db,
+        cred.workspaceId,
+        lastError,
+        { id: cred.id, version: cred.version, subjectId: cred.subjectId },
+        // Only over what was read, so a concurrent answer isn't lost.
+        cred.lastError ?? null,
+      );
     const setupDiagnostics =
       recordDiagnostic &&
       recordUsage &&

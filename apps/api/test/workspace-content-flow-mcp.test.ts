@@ -105,13 +105,13 @@ function textOf(result: CallToolResult): string {
 }
 
 /** A database whose every read fails, as when the setting can't be read. */
-function unreadableDb(): Database {
+function unreadableDb(error: Error = new Error("database unavailable")): Database {
   return new Proxy({} as Database, {
     get: (_target, property) =>
       property === "then"
         ? undefined
         : () => {
-            throw new Error("database unavailable");
+            throw error;
           },
   });
 }
@@ -568,6 +568,17 @@ describe("Opengeni's own MCP endpoints called from another workspace", () => {
       expect(listed.status, path).toBe(503);
       expect(JSON.stringify(await listed.json())).not.toContain("EU-only content");
     }
+    // A lost database connection answers as it does everywhere else.
+    const lost = Object.assign(new Error("terminating connection"), { code: "57P01" });
+    const lostAnswer = await endpoints(unreadableDb(lost), other.accountId).request(
+      paths(other)[0]!,
+      eu,
+      "tools/list",
+    );
+    expect(lostAnswer.status).toBe(503);
+    expect(await lostAnswer.json()).toEqual({
+      message: "The workspace is temporarily unavailable. Retry shortly.",
+    });
     // /v1/mcp that didn't say which organization it served.
     expect((await endpoints(client.db).request("/v1/mcp", eu, "tools/list")).status).toBe(503);
     // An endpoint that never recorded what it reached: its answer is withheld.

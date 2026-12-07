@@ -8979,6 +8979,12 @@ type McpDestinationPolicyFailure = {
   report?: () => Promise<boolean>;
 };
 
+function mcpRequestHasSession(input: Parameters<FetchLike>[0], init: Parameters<FetchLike>[1]) {
+  return new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).has(
+    "mcp-session-id",
+  );
+}
+
 function connectionBrokerFetch(
   baseFetch: FetchLike,
   config: Settings["mcpServers"][number],
@@ -9072,9 +9078,12 @@ function connectionBrokerFetch(
       // tools clears it. A legacy server refuses the `server/discover` probe
       // by design and the client falls back, so a probe counts only when its
       // answer ends setup (403 or a server error).
+      // A 404 within an MCP session means only that the session expired; the
+      // client starts a new one.
       const failed =
         response.status >= 400 &&
         response.status !== 401 &&
+        !(response.status === 404 && mcpRequestHasSession(input, init)) &&
         (request.method !== "server/discover" || response.status === 403 || response.status >= 500);
       const setupAnswer = !setupRequest
         ? undefined

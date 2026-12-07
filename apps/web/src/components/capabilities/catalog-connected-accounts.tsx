@@ -53,7 +53,7 @@ export function mcpDestinationConnectionError(account: ConnectionMetadata | null
 }
 
 /** What the connector's server answered the last time its tools were loaded, when it failed. */
-export function mcpSetupConnectionError(account: ConnectionMetadata | null) {
+export function savedMcpSetupError(account: ConnectionMetadata | null) {
   return account?.status === "active" && isMcpSetupConnectionError(account.lastError)
     ? account.lastError
     : undefined;
@@ -335,7 +335,7 @@ export function CatalogConnectedAccounts({
               const label = row.label;
               const unfinished = connectedAccountSignInUnfinished(account);
               const destinationError = mcpDestinationConnectionError(account);
-              const setupError = mcpSetupConnectionError(account);
+              const setupError = savedMcpSetupError(account);
               // Re-signing in refreshes the same row wherever it was added. An
               // account from before its service could be identified offers it too.
               const reconnect =
@@ -367,8 +367,8 @@ export function CatalogConnectedAccounts({
                         {setupError}
                         {account.lastUsedAt ? (
                           <>
-                            {" · "}
-                            <RelativeTime date={account.lastUsedAt} focusable={false} />
+                            {" Last tried "}
+                            <RelativeTime date={account.lastUsedAt} focusable={false} />.
                           </>
                         ) : null}
                       </p>

@@ -175,7 +175,7 @@ describe("catalog connected accounts", () => {
     await view.unmount();
   });
 
-  test("says what the server answered the last time its tools failed to load, and when", async () => {
+  test("says what the server answered the last time its tools failed to load, and when it was last tried", async () => {
     const failed = mcpSetupConnectionError(503);
     const view = await render(
       <CatalogConnectedAccounts
@@ -191,6 +191,7 @@ describe("catalog connected accounts", () => {
     const rows = [...view.container.querySelectorAll("li")];
     const affected = rows.filter((row) => row.textContent?.includes(failed));
     expect(affected).toHaveLength(1);
+    expect(affected[0]?.textContent).toContain(`${failed} Last tried `);
     expect(affected[0]?.querySelector("time")).not.toBeNull();
     expect(view.container.textContent).not.toContain("secret");
     await view.unmount();

@@ -18,23 +18,31 @@ async function setUpConnector(
     clearMcpSetupFailure?: () => Promise<boolean>;
   },
   failing?: string,
+  options: { sessions?: boolean } = {},
 ) {
   // A 2025-era server: the client probes `server/discover`, falls back to
-  // `initialize`, then lists its tools.
+  // `initialize`, then lists its tools. With sessions, one stateful server.
+  const connect = async () => {
+    const mcp = new LegacyServer(
+      { name: "fixture", version: "1.0.0" },
+      { capabilities: { tools: {} } },
+    );
+    mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: [{ name: "echo", description: "Echo.", inputSchema: { type: "object" } }],
+    }));
+    const transport = new LegacyServerTransport({
+      enableJsonResponse: true,
+      ...(options.sessions ? { sessionIdGenerator: () => crypto.randomUUID() } : {}),
+    });
+    await mcp.connect(transport);
+    return transport;
+  };
+  const stateful = options.sessions ? await connect() : null;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
-      const mcp = new LegacyServer(
-        { name: "fixture", version: "1.0.0" },
-        { capabilities: { tools: {} } },
-      );
-      mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
-        tools: [{ name: "echo", description: "Echo.", inputSchema: { type: "object" } }],
-      }));
-      const transport = new LegacyServerTransport({ enableJsonResponse: true });
-      await mcp.connect(transport);
-      return await transport.handleRequest(request);
+      return await (stateful ?? (await connect())).handleRequest(request);
     },
   });
   const network = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -103,6 +111,10 @@ test("a server that answers setup with an error is saved for connection settings
       new Set([status]),
     );
   }
+  // A 404 within a session only says the session expired.
+  const expired = mock(async (_status: number) => true);
+  await setUpConnector(404, { reportMcpSetupFailure: expired }, "tools/list", { sessions: true });
+  expect(expired).not.toHaveBeenCalled();
   // 401 renews the sign-in or asks for it; it is no server diagnostic.
   const reportMcpSetupFailure = mock(async (_status: number) => true);
   await setUpConnector(401, { reportMcpSetupFailure });

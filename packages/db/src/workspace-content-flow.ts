@@ -63,7 +63,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
  * Whether a workspace named from outside (a calling-workspace proof) belongs
  * to another Opengeni deployment: neither the workspace nor its organization
  * exists here. A deleted workspace of an organization that still exists here
- * is this deployment's, not another's. A failed read throws.
+ * is this deployment's, not another's. A whole organization deleted while one
+ * of its agents still runs reads as another's: its agent then reaches only
+ * what its credential still reaches, as any outside client. A failed read
+ * throws.
  */
 export async function isWorkspaceOfAnotherDeployment(
   db: Database,
