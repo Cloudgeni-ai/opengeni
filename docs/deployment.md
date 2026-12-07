@@ -1397,7 +1397,7 @@ and a turn worker, steady state):
 | Database connections per process, default (Temporal) mode | API 3, control worker 10, turn worker 4 (with the Postgres drain engine started by the marker: API 3, control 7, turn 5). |
 | Parked and idle sessions | Cost nothing: no lease, no renewal and no read until their timer is due or a signal arrives. |
 | Autovacuum | Default settings kept up at 500 active sessions: `orchestrator_sessions` was vacuumed about every 2 minutes and each `orchestrator_turn_dispatches` vacuum touched about 1.3% of its pages. No per-table overrides are needed at that scale. |
-| `max_connections` | Sum of the pool maxima and LISTEN connections of all API and worker pods, plus migrations and operators; the single-node example uses 200. |
+| `max_connections` | Sum of the pool maxima and LISTEN connections of all API and worker pods, plus migrations and operators. The chart's Postgres keeps the image default (100) unless you set `postgres.parameters.max_connections`; the Postgres-only single-node example suggests 200 in a comment. |
 | CPU and IOPS per 1,000 active sessions on Azure | _Pending: Azure load-test figures._ |
 
 Set server parameters through `postgres.parameters` for the chart's Postgres

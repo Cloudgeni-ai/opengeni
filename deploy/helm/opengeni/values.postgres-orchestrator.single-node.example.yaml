@@ -39,7 +39,8 @@ config:
 # worker 5 connections each after startup (pools grow to their maxima: API 32,
 # workers 10 per pool, plus one LISTEN connection per process); parked
 # sessions cost nothing; default autovacuum kept up at 500 active sessions.
-# Size max_connections for the pool maxima of every pod plus headroom:
+# Size max_connections for the pool maxima of every pod plus headroom (the
+# chart's Postgres otherwise keeps the image default of 100), for example:
 # postgres:
 #   parameters:
 #     max_connections: "200"
