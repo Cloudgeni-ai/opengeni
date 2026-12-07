@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   createBrowserRecorder,
   type RecorderSnapshot,
@@ -275,5 +275,125 @@ describe("shared audio that ends mid-recording", () => {
     expect(shares[1]!.released).toBe(true);
     const tabChunks = chunks.filter((chunk) => chunk.trackNumber === 1);
     expect(tabChunks.map((chunk) => chunk.chunkNumber)).toEqual([0, 1, 2]);
+  });
+});
+
+describe("a microphone that sends only digital silence", () => {
+  /** What the fake audio graph hears from every microphone: 0 is digital silence. */
+  let heard = 0;
+  let contextState: "running" | "suspended" = "running";
+  let clock = 0;
+  let nowSpy: ReturnType<typeof spyOn> | null = null;
+
+  class FakeAudioContext {
+    get state() {
+      return contextState;
+    }
+    createAnalyser() {
+      return {
+        fftSize: 512,
+        getFloatTimeDomainData(samples: Float32Array) {
+          samples.fill(heard);
+        },
+      };
+    }
+    createMediaStreamSource() {
+      return { connect() {}, disconnect() {} };
+    }
+    resume() {
+      return Promise.resolve();
+    }
+    close() {
+      return Promise.resolve();
+    }
+  }
+
+  beforeEach(() => {
+    heard = 0;
+    contextState = "running";
+    clock = 0;
+    const real = performance.now.bind(performance);
+    nowSpy = spyOn(performance, "now").mockImplementation(() => real() + clock);
+    Object.defineProperty(globalThis, "AudioContext", {
+      configurable: true,
+      value: FakeAudioContext,
+    });
+  });
+
+  afterEach(() => {
+    nowSpy?.mockRestore();
+    Object.defineProperty(globalThis, "AudioContext", { configurable: true, value: undefined });
+  });
+
+  /** Let time pass for the recorder's watch, which looks four times a second. */
+  async function pass(milliseconds: number) {
+    clock += milliseconds;
+    await tick(320);
+  }
+
+  test("is opened again once, then marked silent until it sends sound", async () => {
+    const { recorder, snapshots } = await recordMeeting();
+    // The watch starts timing at its first look.
+    await pass(0);
+    await pass(1_000);
+    expect(opened).toHaveLength(1);
+
+    await pass(2_000);
+    // Opened again from scratch: the old input is let go first.
+    expect(opened).toHaveLength(2);
+    expect(opened[0]!.stopped).toBe(true);
+    expect(recorder.snapshot.tracks[0]?.lost).toBeUndefined();
+    expect(recorder.snapshot.tracks[0]?.silent).toBeUndefined();
+
+    // The new input is timed from the watch's first look at it.
+    await pass(0);
+    await pass(3_000);
+    expect(opened).toHaveLength(2);
+    expect(recorder.snapshot.tracks[0]?.silent).toBe(true);
+    expect(snapshots.some((snapshot) => snapshot.tracks[0]?.silent)).toBe(true);
+
+    heard = 0.01;
+    await pass(300);
+    expect(recorder.snapshot.tracks[0]?.silent).toBeUndefined();
+    await recorder.stop();
+  });
+
+  test("never counts a working microphone as silent, even in a long pause", async () => {
+    heard = 0.01;
+    const { recorder } = await recordMeeting();
+    await pass(300);
+    heard = 0;
+    await pass(10_000);
+    await pass(10_000);
+    expect(opened).toHaveLength(1);
+    expect(recorder.snapshot.tracks[0]?.silent).toBeUndefined();
+    await recorder.stop();
+  });
+
+  test("isn't judged while the audio graph is suspended", async () => {
+    contextState = "suspended";
+    const { recorder } = await recordMeeting();
+    await pass(10_000);
+    expect(opened).toHaveLength(1);
+    expect(recorder.snapshot.tracks[0]?.silent).toBeUndefined();
+    // Once it runs, silence is timed from then.
+    contextState = "running";
+    await pass(1_000);
+    expect(opened).toHaveLength(1);
+    await recorder.stop();
+  });
+
+  test("isn't judged while paused, and is timed afresh after resuming", async () => {
+    const { recorder } = await recordMeeting();
+    await pass(0);
+    await pass(1_000);
+    recorder.pause();
+    await pass(10_000);
+    recorder.resume();
+    await pass(1_000);
+    expect(opened).toHaveLength(1);
+    await pass(2_000);
+    expect(opened).toHaveLength(2);
+    await recorder.stop();
   });
 });

@@ -291,6 +291,10 @@ export type RecordingProcessingReport = RecordingUsageLabels & {
     scoredWords: number;
     scoreSum: number;
   } | null;
+  /** Lines in the completed transcript; null until one is saved. */
+  segments: number | null;
+  /** Characters in those lines (never the words themselves). */
+  characters: number | null;
   stages: ReadonlyMap<RecordingUsageStage, Readonly<RecordingStageUsage>>;
 };
 
@@ -422,6 +426,13 @@ export function reportRecordingProcessing(
         });
       }
     }
+    if (report.outcome === "complete" && report.segments === 0) {
+      observability.incrementCounter({
+        name: "opengeni_recording_empty_transcripts_total",
+        help: "Completed transcript versions with no words in them, by purpose and provider.",
+        labels: { purpose: report.purpose, provider: report.provider },
+      });
+    }
     if (report.outcome === "complete" && report.alignment && report.alignment.words > 0) {
       const { words, anchoredWords, spreadWords, untimedWords } = report.alignment;
       for (const [placement, count] of [
@@ -491,6 +502,8 @@ export function reportRecordingProcessing(
         : {}),
       wallSeconds: round(report.wallSeconds),
       ...(report.queueSeconds !== null ? { queueSeconds: round(report.queueSeconds) } : {}),
+      ...(report.segments !== null ? { transcriptSegments: report.segments } : {}),
+      ...(report.characters !== null ? { transcriptCharacters: report.characters } : {}),
       ...stages,
     });
   } catch {

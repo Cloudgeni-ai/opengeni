@@ -270,7 +270,13 @@ export function fakePlatform(
     elapsedMilliseconds?: number;
   },
 ) {
-  const recorders: Array<{ options: RecorderOptions; stopped: boolean; discarded: boolean }> = [];
+  const recorders: Array<{
+    options: RecorderOptions;
+    stopped: boolean;
+    discarded: boolean;
+    /** The microphone stops or starts sending sound, as the recorder's watch reports it. */
+    silence: (silent: boolean, label?: string) => void;
+  }> = [];
   const stream = { getTracks: () => [] } as unknown as MediaStream;
   const store = options?.store;
   const platform: RecorderPlatform = {
@@ -279,8 +285,6 @@ export function fakePlatform(
     createStore: () => store ?? createMemoryRecordingChunkStore(),
     isCaptureActive: async () => false,
     createRecorder(recorderOptions): Recorder {
-      const entry = { options: recorderOptions, stopped: false, discarded: false };
-      recorders.push(entry);
       let snapshot: RecorderSnapshot = {
         state: "idle",
         recordingId: null,
@@ -289,6 +293,26 @@ export function fakePlatform(
         upload: null,
         error: null,
       };
+      const entry = {
+        options: recorderOptions,
+        stopped: false,
+        discarded: false,
+        silence: (silent: boolean, label = "Microphone") => {
+          snapshot = {
+            ...snapshot,
+            tracks: [
+              {
+                trackNumber: 0,
+                source: "microphone",
+                label,
+                ...(silent ? { silent: true as const } : {}),
+              },
+            ],
+          };
+          recorderOptions.onChange?.(snapshot);
+        },
+      };
+      recorders.push(entry);
       const status = (id: string) => ({
         recordingId: id,
         created: true,

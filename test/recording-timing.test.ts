@@ -222,6 +222,7 @@ test.skipIf(!hasFfmpeg)(
         transcriptWaitMs: heard - waitStarted,
         stopToTranscriptMs: heard - stopped,
         stopToComposerMs: performance.now() - stopped,
+        microphoneSilent: false,
       });
       await Promise.all(reports);
       await Promise.all([apiObs.flush(), workerObs.flush()]);
@@ -249,6 +250,13 @@ test.skipIf(!hasFfmpeg)(
         );
         expect(durations[stage], stage).toBeGreaterThan(0);
       }
+      // The client's view of its microphone travels with its own timings, as a closed value.
+      expect(
+        value(
+          recordingSpans.find((span) => span.name === "recording.stop_to_composer")!,
+          "recordingMicrophone",
+        ),
+      ).toBe("sound");
       expect(durations.chunk_put).toBeGreaterThanOrEqual(25);
       expect(durations.provider_request).toBeGreaterThanOrEqual(35);
       expect(durations.transcript_long_poll_wait).toBeGreaterThan(100);
