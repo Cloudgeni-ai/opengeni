@@ -199,6 +199,8 @@ function HumanInputRequestForm({
   const descriptionLines = descriptionParts.some(([, text]) => /https?:\/\/|\]\(/u.test(text))
     ? 4
     : 2;
+  // The header paragraph already carries the help text; the body doesn't repeat it.
+  const headerShowsHelp = descriptionParts.some(([part]) => part === "help");
   const questionDescription = descriptionParts.map(([part, text], index) => (
     <Fragment key={part}>
       {index > 0 ? " " : null}
@@ -749,7 +751,7 @@ function HumanInputRequestForm({
 
       {decision ? (
         <>
-          {decision.question.helpText ||
+          {(decision.question.helpText && !headerShowsHelp) ||
           decision.accept.description ||
           decision.decline.description ? (
             <div
@@ -758,7 +760,7 @@ function HumanInputRequestForm({
                 decisionCardPad,
               )}
             >
-              {decision.question.label && decision.question.helpText ? (
+              {decision.question.label && decision.question.helpText && !headerShowsHelp ? (
                 <p className="m-0">
                   <InlineMarkdown>{decision.question.helpText}</InlineMarkdown>
                 </p>
