@@ -602,6 +602,21 @@ export class OrchestratorJobs {
     return advanced;
   }
 
+  /** Readiness: the job schema is reachable and at the version this release expects. */
+  async check(): Promise<void> {
+    const rows = rowsOf<{ version: number }>(
+      await this.db.execute(
+        sql`select version from ${sql.identifier(this.schema)}.version limit 1`,
+      ),
+    );
+    const version = Number(rows[0]?.version);
+    if (version !== ORCHESTRATOR_JOBS_SCHEMA_VERSION) {
+      throw new Error(
+        `The Postgres orchestrator's job schema ${this.schema} is at version ${rows[0]?.version ?? "none"}, expected ${ORCHESTRATOR_JOBS_SCHEMA_VERSION} (migration 1874)`,
+      );
+    }
+  }
+
   /** The status of the latest run of `workflowId`, or null when none is retained. */
   async latestRun(
     workflowId: string,
