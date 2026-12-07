@@ -48,12 +48,12 @@ pub struct VbxOptions {
 
 impl Default for VbxOptions {
     fn default() -> Self {
-        // Fa above community-1's 0.07: our windows step 2 s, not 1 s, so
-        // each embedding is less redundant evidence. Chosen on real meetings
-        // (in-room and remote): 0.1 to 0.2 score alike, and 0.25 starts
-        // splitting one voice of a long meeting again.
+        // Fa a little above community-1's 0.07: our windows step 2 s, not
+        // 1 s, so each embedding is less redundant evidence. Chosen on real
+        // meetings (in-room and remote): 0.07 to 0.1 keep one voice of a
+        // four-hour meeting whole, and 0.12 already splits it.
         Self {
-            fa: 0.15,
+            fa: 0.1,
             fb: 0.8,
             max_iters: 20,
         }
@@ -402,16 +402,21 @@ impl Plda {
     }
 
     /// An embedding, as the embedding model gave it (not unit length), in
-    /// the PLDA's space: centred, unit length, reduced by LDA, centred and
-    /// scaled again, then turned onto the PLDA's directions.
+    /// the PLDA's space: centred, scaled to length √(input dimension) as the
+    /// PLDA was trained, reduced by LDA, centred and scaled again, then
+    /// turned onto the PLDA's directions.
     pub fn project(&self, embedding: &[f32]) -> Vec<f64> {
+        let input_scale = (self.input_dim as f64).sqrt();
         let centred = l2_normalized(
             embedding
                 .iter()
                 .zip(&self.mean1)
                 .map(|(value, mean)| f64::from(*value) - mean)
                 .collect(),
-        );
+        )
+        .into_iter()
+        .map(|v| v * input_scale)
+        .collect::<Vec<f64>>();
         let reduced: Vec<f64> = (0..self.lda_dim)
             .map(|k| {
                 (0..self.input_dim)
@@ -620,6 +625,48 @@ mod tests {
                 let v: f64 = (0..n).map(|k| l[i * n + k] * l[j * n + k]).sum();
                 assert!((v - m[i * n + j]).abs() < 1e-9);
             }
+        }
+    }
+
+    #[test]
+    fn projection_follows_the_upstream_transform() {
+        // pyannote's vbx_setup, written out for a 4 → 2 dimensional PLDA:
+        //   x = sqrt(4) * unit(e - mean1)
+        //   y = sqrt(2) * unit(lda^T x - mean2)
+        //   out = tr (y - mu)
+        let plda = Plda {
+            mean1: vec![0.1, -0.2, 0.05, 0.3],
+            mean2: vec![0.4, -0.1],
+            lda: vec![0.5, -0.2, 0.1, 0.7, -0.3, 0.4, 0.8, 0.1],
+            input_dim: 4,
+            lda_dim: 2,
+            mu: vec![0.05, -0.02],
+            tr: vec![0.9, 0.3, -0.2, 1.1],
+            phi: vec![2.0, 0.5],
+        };
+        let embedding = [1.0f32, 0.5, -0.25, 2.0];
+        let centred: Vec<f64> = embedding
+            .iter()
+            .zip(&plda.mean1)
+            .map(|(e, m)| f64::from(*e) - m)
+            .collect();
+        let length = centred.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let x: Vec<f64> = centred.iter().map(|v| 2.0 * v / length).collect();
+        let y: Vec<f64> = (0..2)
+            .map(|k| (0..4).map(|i| plda.lda[i * 2 + k] * x[i]).sum::<f64>() - plda.mean2[k])
+            .collect();
+        let length = y.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let y: Vec<f64> = y.iter().map(|v| 2f64.sqrt() * v / length).collect();
+        let expected: Vec<f64> = (0..2)
+            .map(|row| {
+                (0..2)
+                    .map(|k| (y[k] - plda.mu[k]) * plda.tr[row * 2 + k])
+                    .sum()
+            })
+            .collect();
+        let got = plda.project(&embedding);
+        for (g, e) in got.iter().zip(&expected) {
+            assert!((g - e).abs() < 1e-6, "{got:?} != {expected:?}");
         }
     }
 
