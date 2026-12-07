@@ -11,9 +11,12 @@
  * mode is applied afterwards, a directory mode applies only to a directory
  * the request creates, the entries of one directory request have no fixed
  * order, a rename refuses an existing destination, and a mode is the decimal
- * digits of the octal value. Every value here is fake.
+ * digits of the octal value. The box's `/workspace` and private root live
+ * under a temporary directory of each emulator, so a test never reads,
+ * changes or removes this host's own `/tmp/opengeni-private`. Every value
+ * here is fake.
  */
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import type { Tool } from "@openai/agents";
 import { shell } from "@openai/agents/sandbox";
 import {
@@ -57,6 +60,8 @@ const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value
 /** GNU and BSD spell the hashing tool differently. */
 const HASH = "{ sha256sum 2>/dev/null || shasum -a 256; }";
 const LEDGER_DIRECTORY = "/tmp/opengeni-private/secret-ledger";
+/** The box paths the emulator keeps under its own temporary directory. */
+const BOX_ROOTS = ["/workspace", "/tmp/opengeni-private"] as const;
 const modeOf = (path: string) => (statSync(path).mode & 0o777).toString(8);
 /** execd reads the decimal digits of a mode as octal. */
 const execdMode = (mode: unknown) => Number.parseInt(String(mode), 8);
@@ -85,11 +90,16 @@ class HostExecd {
   readonly requests: RecordedRequest[] = [];
   readonly uploads: RecordedUpload[] = [];
   readonly commands: RecordedCommand[] = [];
-  readonly workspace = mkdtempSync(join(tmpdir(), "opengeni-opensandbox-secret-test-"));
+  /** Holds this box's `/workspace` and private root. */
+  private readonly root = mkdtempSync(join(tmpdir(), "opengeni-opensandbox-secret-test-"));
+  readonly workspace = join(this.root, "workspace");
   /** Runs when a command arrives, before it starts. */
   onCommand: ((command: string) => void) | null = null;
   /** Fail the next uploads with a provider error. */
   failUploads = 0;
+  /** Commit the next renames, then answer them with a provider error, as
+   * when a proxy drops execd's response. */
+  loseMoveResponses = 0;
   private executions = 0;
   private readonly server = Bun.serve({
     hostname: "127.0.0.1",
@@ -97,20 +107,37 @@ class HostExecd {
     fetch: async (request) => await this.handle(request),
   });
 
+  constructor() {
+    mkdirSync(this.workspace);
+  }
+
   get origin(): string {
     return this.server.url.origin;
   }
 
   async close(): Promise<void> {
     await this.server.stop(true);
-    rmSync(this.workspace, { recursive: true, force: true });
+    rmSync(this.root, { recursive: true, force: true });
   }
 
-  /** `/workspace` lives in a temporary directory; private paths are real. */
-  private host(path: string): string {
-    return path === "/workspace" || path.startsWith("/workspace/")
-      ? join(this.workspace, path.slice("/workspace".length))
-      : path;
+  /** The host path of a path in the box. */
+  host(path: string): string {
+    for (const box of BOX_ROOTS) {
+      if (path === box || path.startsWith(`${box}/`)) {
+        return join(this.root, box, path.slice(box.length));
+      }
+    }
+    return path;
+  }
+
+  /** Box paths in text that runs on this host (command text, environment,
+   * uploaded env files), and the way back for what the command prints. */
+  private toHost(text: string): string {
+    return BOX_ROOTS.reduce((out, box) => out.split(box).join(join(this.root, box)), text);
+  }
+
+  private toBox(text: string): string {
+    return BOX_ROOTS.reduce((out, box) => out.split(join(this.root, box)).join(box), text);
   }
 
   private failure(status: number, message: string): Response {
@@ -142,7 +169,13 @@ class HostExecd {
       const bytes = new Uint8Array(await (form.get("file") as File).arrayBuffer());
       const path = this.host(metadata.path);
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, bytes, { mode: 0o777 });
+      // An env file names secret files by their box paths, which the host's
+      // bash must find under this emulator's root.
+      writeFileSync(
+        path,
+        metadata.path.includes("/env-") ? this.toHost(new TextDecoder().decode(bytes)) : bytes,
+        { mode: 0o777 },
+      );
       this.uploads.push({
         path: metadata.path,
         mode: metadata.mode,
@@ -185,6 +218,10 @@ class HostExecd {
             return this.failure(500, "destination path already exists");
           }
           renameSync(this.host(item.src), this.host(item.dest));
+          if (this.loseMoveResponses > 0) {
+            this.loseMoveResponses -= 1;
+            return this.failure(502, "upstream connection reset");
+          }
         }
         return Response.json({});
       }
@@ -230,15 +267,21 @@ class HostExecd {
         });
         this.onCommand?.(body.command);
         const id = `exec-${++this.executions}`;
-        const child = Bun.spawn(["bash", "-c", body.command], {
+        const child = Bun.spawn(["bash", "-c", this.toHost(body.command)], {
           cwd: this.host(body.cwd ?? "/workspace"),
-          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: this.workspace, ...body.envs },
+          env: {
+            PATH: process.env.PATH ?? "/usr/bin:/bin",
+            HOME: this.workspace,
+            ...Object.fromEntries(
+              Object.entries(body.envs ?? {}).map(([name, value]) => [name, this.toHost(value)]),
+            ),
+          },
           stdout: "pipe",
           stderr: "pipe",
         });
         const [stdout, stderr, exitCode] = await Promise.all([
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
+          new Response(child.stdout).text().then((text) => this.toBox(text)),
+          new Response(child.stderr).text().then((text) => this.toBox(text)),
           child.exited,
         ]);
         const event = (value: Record<string, unknown>) =>
@@ -300,20 +343,9 @@ function execdAdapterFactory(origin: string): AdapterFactory {
 }
 
 const execds: HostExecd[] = [];
-const scopeDirectories: string[] = [];
-const ledgerFiles = () => (existsSync(LEDGER_DIRECTORY) ? readdirSync(LEDGER_DIRECTORY) : []);
-const ledgerBefore = new Set(ledgerFiles());
+// Closing an emulator removes its box, ledger files included.
 afterEach(async () => {
   await Promise.all(execds.splice(0).map(async (execd) => await execd.close()));
-  for (const directory of scopeDirectories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-afterAll(() => {
-  // The leak guard's ledger files hold keyed hashes of the fake values.
-  for (const name of ledgerFiles()) {
-    if (!ledgerBefore.has(name)) rmSync(join(LEDGER_DIRECTORY, name), { force: true });
-  }
 });
 
 function profileOf(entries: Array<[string, string]>): EffectiveCredentialProfile {
@@ -418,14 +450,15 @@ async function harness(options: Parameters<typeof openSession>[1] = {}) {
   const execd = new HostExecd();
   execds.push(execd);
   const opened = await openSession(execd.origin, options);
-  scopeDirectories.push(opened.scopeDir);
   /** Uploads into this attempt's private directory (not the ledger's). */
   const scopeUploads = () =>
     execd.uploads.filter((upload) => upload.path.startsWith(opened.scopeDir));
   /** Everything the provider received outside an upload's file part. */
   const providerText = () =>
     execd.requests.map((request) => `${request.url}\n${request.headers}\n${request.body}`);
-  return { ...opened, execd, scopeUploads, providerText };
+  /** The host path of a path in the box. */
+  const host = (path: string) => execd.host(path);
+  return { ...opened, execd, scopeUploads, providerText, host };
 }
 
 function expectNoValue(texts: readonly string[], ...values: string[]): void {
@@ -480,7 +513,14 @@ describe("secret references on OpenSandbox", () => {
     const atStart: Array<{ file: string; mode: string; directoryMode: string }> = [];
     h.execd.onCommand = (command) => {
       const file = /\. '([^']+\/env-[0-9a-f-]+)'/.exec(command)?.[1];
-      if (file) atStart.push({ file, mode: modeOf(file), directoryMode: modeOf(dirname(file)) });
+      if (file) {
+        const onHost = h.host(file);
+        atStart.push({
+          file: onHost,
+          mode: modeOf(onHost),
+          directoryMode: modeOf(dirname(onHost)),
+        });
+      }
     };
     await h.run(`true ${ref("Plain")}`);
     const failed = await h.run(`printf %s ${ref("Plain")} >/dev/null; exit 7`);
@@ -498,10 +538,10 @@ describe("secret references on OpenSandbox", () => {
       expect(upload.mode).toBe(600);
     }
     // Nothing is left on disk: no env file, no temporary upload name.
-    expect(readdirSync(h.scopeDir)).toEqual([]);
-    expect(modeOf(dirname(h.scopeDir))).toBe("700");
+    expect(readdirSync(h.host(h.scopeDir))).toEqual([]);
+    expect(modeOf(dirname(h.host(h.scopeDir)))).toBe("700");
     await h.routing.clearSecretFilesForAttempt();
-    expect(existsSync(h.scopeDir)).toBe(false);
+    expect(existsSync(h.host(h.scopeDir))).toBe(false);
   }, 60_000);
 
   test("a secretfile is a 0600 file that an identical redelivery keeps in place", async () => {
@@ -511,11 +551,12 @@ describe("secret references on OpenSandbox", () => {
     expect(first).toContain(sha256(CANARY));
     const path = /path=(\S+)/.exec(first)?.[1];
     expect(path?.startsWith(`${h.scopeDir}/`)).toBe(true);
-    expect(modeOf(path!)).toBe("600");
-    expect(modeOf(h.scopeDir)).toBe("700");
-    expect(readFileSync(path!, "utf8")).toBe(CANARY);
+    const onHost = h.host(path!);
+    expect(modeOf(onHost)).toBe("600");
+    expect(modeOf(h.host(h.scopeDir))).toBe("700");
+    expect(readFileSync(onHost, "utf8")).toBe(CANARY);
     expectNoValue(h.providerText());
-    const inode = statSync(path!).ino;
+    const inode = statSync(onHost).ino;
     const sent = () => h.scopeUploads().filter((upload) => upload.path.startsWith(`${path}.`));
     expect(sent()).toHaveLength(1);
 
@@ -523,22 +564,22 @@ describe("secret references on OpenSandbox", () => {
     // a command that is reading it never finds it missing.
     await Promise.all([h.run(command), h.run(command)]);
     expect(sent()).toHaveLength(1);
-    expect(statSync(path!).ino).toBe(inode);
+    expect(statSync(onHost).ino).toBe(inode);
     expect(h.execd.requests.filter((request) => request.method === "DELETE")).toEqual([]);
 
     // New bytes for the same reference (a rotated value) replace the file.
     h.values.Canary = "OGCANARY-osb-rotated";
     const rotated = await h.run(command);
     expect(rotated).toContain(sha256("OGCANARY-osb-rotated"));
-    expect(readFileSync(path!, "utf8")).toBe("OGCANARY-osb-rotated");
-    expect(modeOf(path!)).toBe("600");
-    expect(readdirSync(h.scopeDir)).toEqual([path!.slice(h.scopeDir.length + 1)]);
+    expect(readFileSync(onHost, "utf8")).toBe("OGCANARY-osb-rotated");
+    expect(modeOf(onHost)).toBe("600");
+    expect(readdirSync(h.host(h.scopeDir))).toEqual([path!.slice(h.scopeDir.length + 1)]);
 
     // Attempt end removes the file and its directory.
     await h.controller.waitForQuiescence();
     await h.controller.clearSecretFiles!();
-    expect(existsSync(path!)).toBe(false);
-    expect(existsSync(h.scopeDir)).toBe(false);
+    expect(existsSync(onHost)).toBe(false);
+    expect(existsSync(h.host(h.scopeDir))).toBe(false);
   }, 60_000);
 
   test("parallel first uses of one secretfile write it once", async () => {
@@ -581,7 +622,8 @@ describe("secret references on OpenSandbox", () => {
     expect(h.execd.commands).toEqual([]);
     expectNoValue([outcome, ...h.providerText()]);
     // The failed upload left nothing behind.
-    expect(existsSync(h.scopeDir) ? readdirSync(h.scopeDir) : []).toEqual([]);
+    const scopeDir = h.host(h.scopeDir);
+    expect(existsSync(scopeDir) ? readdirSync(scopeDir) : []).toEqual([]);
   }, 60_000);
 });
 
@@ -604,7 +646,7 @@ describe("credential profiles on OpenSandbox", () => {
     expect(Object.keys(sent.envs)).not.toContain("GH_TOKEN");
     expectNoValue([output, ...h.providerText()], TOKEN);
     expect(h.scopeUploads()).toHaveLength(1);
-    expect(readdirSync(h.scopeDir)).toEqual([]);
+    expect(readdirSync(h.host(h.scopeDir))).toEqual([]);
   }, 60_000);
 
   test("a variable the command sets itself wins", async () => {
@@ -660,16 +702,17 @@ describe("the OpenSandbox secret file write", () => {
     const h = await harness();
     const content = new TextEncoder().encode("fake-value-one");
     const path = `${h.scopeDir}/file`;
+    const scopeDir = h.host(h.scopeDir);
     await h.session.writeSecretFile({ path, content });
-    expect(modeOf(h.scopeDir)).toBe("700");
-    chmodSync(h.scopeDir, 0o755);
+    expect(modeOf(scopeDir)).toBe("700");
+    chmodSync(scopeDir, 0o755);
     await h.session.writeSecretFile({ path: `${h.scopeDir}/other`, content });
-    expect(modeOf(h.scopeDir)).toBe("700");
-    rmSync(h.scopeDir, { recursive: true, force: true });
+    expect(modeOf(scopeDir)).toBe("700");
+    rmSync(scopeDir, { recursive: true, force: true });
     await h.session.writeSecretFile({ path, content });
-    expect(modeOf(h.scopeDir)).toBe("700");
-    expect(modeOf(path)).toBe("600");
-    expect(readFileSync(path, "utf8")).toBe("fake-value-one");
+    expect(modeOf(scopeDir)).toBe("700");
+    expect(modeOf(h.host(path))).toBe("600");
+    expect(readFileSync(h.host(path), "utf8")).toBe("fake-value-one");
     for (const upload of h.execd.uploads) expect(upload.directoryMode).toBe("700");
   }, 60_000);
 
@@ -677,9 +720,57 @@ describe("the OpenSandbox secret file write", () => {
     const h = await harness();
     const path = `${LEDGER_DIRECTORY}/opensandbox-test-${crypto.randomUUID()}`;
     await h.routing.writeSecretLedger({ path, content: new TextEncoder().encode("ledger\n") });
-    expect(modeOf(path)).toBe("600");
-    expect(modeOf(LEDGER_DIRECTORY)).toBe("700");
-    rmSync(path, { force: true });
+    expect(modeOf(h.host(path))).toBe("600");
+    expect(modeOf(h.host(LEDGER_DIRECTORY))).toBe("700");
+  }, 60_000);
+
+  test("a rename execd committed but whose response was lost counts as done", async () => {
+    const h = await harness();
+    const path = `${h.scopeDir}/file`;
+    const encode = (text: string) => new TextEncoder().encode(text);
+    const deletes = () => h.execd.requests.filter((request) => request.method === "DELETE");
+
+    // First delivery: the rename lands, its response does not.
+    h.execd.loseMoveResponses = 1;
+    await h.session.writeSecretFile({ path, content: encode("fake-value-one") });
+    expect(h.execd.loseMoveResponses).toBe(0);
+    expect(readFileSync(h.host(path), "utf8")).toBe("fake-value-one");
+    expect(modeOf(h.host(path))).toBe("600");
+    expect(deletes()).toEqual([]);
+
+    // New bytes: execd refuses the first rename (the old file is there), the
+    // old file is removed, and the second rename lands with its response lost.
+    h.execd.loseMoveResponses = 1;
+    await h.session.writeSecretFile({ path, content: encode("fake-value-two") });
+    expect(h.execd.loseMoveResponses).toBe(0);
+    expect(readFileSync(h.host(path), "utf8")).toBe("fake-value-two");
+    expect(
+      deletes().map((request) =>
+        new URL(request.url, "http://execd.test").searchParams.getAll("path"),
+      ),
+    ).toEqual([[path]]);
+    expect(readdirSync(h.host(h.scopeDir))).toEqual(["file"]);
+
+    // The same bytes again are recognised as delivered: nothing is sent.
+    const uploads = h.execd.uploads.length;
+    await h.session.writeSecretFile({ path, content: encode("fake-value-two") });
+    expect(h.execd.uploads.length).toBe(uploads);
+  }, 60_000);
+
+  test("remembers secretfiles it delivered, never a per-command env file", async () => {
+    const h = await harness();
+    const command = `${HASH} < ${ref("Canary", "secretfile")}`;
+    for (let index = 0; index < 3; index += 1) {
+      expect(await h.run(command)).toContain(sha256(CANARY));
+    }
+    const delivered = (h.session as unknown as { deliveredSecretFiles: Map<string, unknown> })
+      .deliveredSecretFiles;
+    const remembered = [...delivered.keys()].filter((key) => key.startsWith(h.scopeDir));
+    expect(remembered).toHaveLength(1);
+    expect(remembered[0]).not.toContain("/env-");
+    // Three env files were written, one per command, and none was remembered.
+    const envUploads = h.scopeUploads().filter((upload) => upload.path.includes("/env-"));
+    expect(envUploads).toHaveLength(3);
   }, 60_000);
 });
 

@@ -250,7 +250,8 @@ is the same: the env file is sourced and deleted by the same command, and
   cluster. A TLS front end on the lifecycle service covers only the first hop;
   a service mesh with mutual TLS covers both. Also restrict ingress to the
   sandbox Pods' execd port to the lifecycle service
-  ([deployment](deployment.md)).
+  ([deployment](deployment.md)): delivery relies on that rule, or an execd
+  access token, to keep one sandbox from reaching another's execd.
 - OpenSandbox has no `write_stdin` for agents, so references in typed input do
   not apply there.
 - OpenSandbox's own agent in the box writes every command's output to files

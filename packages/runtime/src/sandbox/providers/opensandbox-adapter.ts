@@ -70,6 +70,7 @@ import {
   notifyRemoteOperationTransportSelected,
   type RemoteOperationObservation,
 } from "../op-correlation";
+import { isSecretEnvFilePath } from "../secret-delivery";
 import { parseOpenSandboxSignedUriPath, redactOpenSandboxSignedUriPath } from "../stream-port";
 import type { RuntimeMetricsHooks } from "../../metrics";
 import {
@@ -232,6 +233,20 @@ async function withLifecycle<T>(
 
 function isNotFound(error: unknown): boolean {
   return error instanceof SandboxApiException && error.statusCode === 404;
+}
+
+/** One path's file info, or null when execd reports it missing. Any other
+ * failure throws: it says nothing about whether the path exists. */
+async function fileInfoOrNull(
+  provider: ProviderSandbox,
+  path: string,
+): Promise<{ type?: string; size?: number } | null> {
+  try {
+    return (await provider.files.getFileInfo([path]))[path] ?? null;
+  } catch (error) {
+    if (isNotFound(error)) return null;
+    throw error;
+  }
 }
 
 function assertSupportedProviderState(
@@ -1347,23 +1362,50 @@ export class OpenSandboxSession {
       await provider.files.writeFiles([
         { path: partial, data: content, mode: EXECD_PRIVATE_FILE_MODE },
       ]);
-      try {
-        await provider.files.moveFiles([{ src: partial, dest: target }]);
-      } catch {
+      const refused = await this.moveSecretFile(provider, partial, target, delivered.size);
+      if (refused) {
         // execd refuses to rename over an existing file. The earlier file is
         // this attempt's own delivery of the same reference with other bytes
         // (a rotated value, a new one-time code): remove it, then rename.
         await provider.files.deleteFiles([target]);
-        await provider.files.moveFiles([{ src: partial, dest: target }]);
+        const again = await this.moveSecretFile(provider, partial, target, delivered.size);
+        if (again) throw again;
       }
     } catch (error) {
       await provider.files.deleteFiles([partial]).catch(() => undefined);
       throw error;
     }
+    // A per-command env file is never written twice, so remembering it would
+    // only push out the `{{secretfile:…}}` entries this cache is for.
+    if (isSecretEnvFilePath(target)) return;
     if (this.deliveredSecretFiles.size >= DELIVERED_SECRET_FILES_MAX) {
       this.deliveredSecretFiles.delete(this.deliveredSecretFiles.keys().next().value!);
     }
     this.deliveredSecretFiles.set(target, delivered);
+  }
+
+  /** Rename the uploaded temporary file into place. Returns the move's error
+   * when execd refused it, which leaves the temporary file where it was, and
+   * null once the file is in place. A failed move whose temporary file is gone
+   * was committed by execd with its response lost: it counts as done when a
+   * file of the uploaded size is at `target`, and throws otherwise. The
+   * target is never removed here, so a lost response cannot delete the file
+   * it just put in place. */
+  private async moveSecretFile(
+    provider: ProviderSandbox,
+    partial: string,
+    target: string,
+    size: number,
+  ): Promise<unknown> {
+    try {
+      await provider.files.moveFiles([{ src: partial, dest: target }]);
+      return null;
+    } catch (error) {
+      if (await fileInfoOrNull(provider, partial)) return error;
+      const placed = await fileInfoOrNull(provider, target);
+      if (placed?.type === "file" && placed.size === size) return null;
+      throw error;
+    }
   }
 
   /** Create missing levels as 0700 and force the directory itself to 0700.

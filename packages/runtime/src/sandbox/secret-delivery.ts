@@ -583,6 +583,13 @@ export function secretEnvFilePath(scope: string): string {
   return `${SECRET_FILE_ROOT}/${scope}/env-${crypto.randomUUID()}`;
 }
 
+/** Whether `path` is a per-command env file from `secretEnvFilePath`: unique,
+ * written once, and deleted by its own command. A `{{secretfile:…}}` file
+ * starts with hex digest digits, so it never matches. */
+export function isSecretEnvFilePath(path: string): boolean {
+  return path.startsWith(`${SECRET_FILE_ROOT}/`) && /\/env-[^/]*$/.test(path);
+}
+
 /**
  * Prefix a POSIX command with the env file: source it, delete it whatever the
  * outcome, and refuse to run the command when it cannot be read.

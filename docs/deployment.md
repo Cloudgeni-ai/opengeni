@@ -3892,6 +3892,9 @@ server proxy) lifecycle service to the sandbox Pod's execd port.
   not encrypt. The stock stack's policies cover NATS and Temporal only, and
   Opengeni sets no execd access token, so without such a rule a command in
   one sandbox may be able to reach another sandbox's execd by Pod IP.
+- Vault delivery relies on that ingress rule, or an execd access token, being
+  in place: do not use vault secrets with OpenSandbox on a cluster that
+  has neither.
 
 This applies equally to the API key and command output the path already
 carries.
