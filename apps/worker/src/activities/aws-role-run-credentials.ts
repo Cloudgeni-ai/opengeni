@@ -196,11 +196,27 @@ export async function workspaceAwsRoleResolver(
 ): Promise<WorkspaceAwsRoleResolver | null> {
   if (settings.awsRoleCredentialsEnabled !== true) return null;
   const getRole = deps.getRole ?? getWorkspaceAwsRole;
+  const readTimeoutMs = deps.attemptTimeoutMs ?? ROLE_READ_TIMEOUT_MS;
+  // One role read at a time. A caller that stops waiting leaves its read
+  // running (PostgreSQL ends it at the same bound), so the next caller waits
+  // on that read instead of taking another connection.
+  let reading: Promise<WorkspaceAwsRoleRow | null> | null = null;
+  const readRole = (): Promise<WorkspaceAwsRoleRow | null> => {
+    if (!reading) {
+      const read = getRole(db, scope, { timeoutMs: readTimeoutMs });
+      const clear = () => {
+        if (reading === read) reading = null;
+      };
+      reading = read;
+      read.then(clear, clear);
+    }
+    return withinDeadline(reading, readTimeoutMs);
+  };
   // The last role read. An unreadable role never fails the turn: the
   // resolver reads it again and reports what went wrong.
   let known: WorkspaceAwsRoleRow | null = null;
   try {
-    known = await withinDeadline(getRole(db, scope), deps.attemptTimeoutMs ?? ROLE_READ_TIMEOUT_MS);
+    known = await readRole();
     if (!known?.enabled) return null;
   } catch {
     known = null;
@@ -266,7 +282,7 @@ export async function workspaceAwsRoleResolver(
     };
     let row: WorkspaceAwsRoleRow | null;
     try {
-      row = await withinDeadline(getRole(db, scope), deps.attemptTimeoutMs ?? ROLE_READ_TIMEOUT_MS);
+      row = await readRole();
     } catch (error) {
       // Keys of the last role read stay while usable; the read is retried.
       const at = now();

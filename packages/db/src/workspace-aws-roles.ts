@@ -5,22 +5,39 @@ import type { WorkspaceIntegrationScope } from "./workspace-integrations";
 
 export type WorkspaceAwsRoleRow = typeof workspaceAwsRoles.$inferSelect;
 
+/**
+ * The workspace's AWS role. With `timeoutMs`, PostgreSQL ends each statement
+ * at that bound, tenancy-lock wait included, so a read its caller gave up on
+ * releases its connection. Pass the root database handle with it: the bound
+ * applies to the transaction it opens.
+ */
 export async function getWorkspaceAwsRole(
   db: Database,
   scope: WorkspaceIntegrationScope,
+  options: { timeoutMs?: number } = {},
 ): Promise<WorkspaceAwsRoleRow | null> {
-  return withRlsContext(db, scope, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select()
-      .from(workspaceAwsRoles)
-      .where(
-        and(
-          eq(workspaceAwsRoles.accountId, scope.accountId),
-          eq(workspaceAwsRoles.workspaceId, scope.workspaceId),
-        ),
-      )
-      .limit(1);
-    return row ?? null;
+  const read = (handle: Database) =>
+    withRlsContext(handle, scope, async (scopedDb) => {
+      const [row] = await scopedDb
+        .select()
+        .from(workspaceAwsRoles)
+        .where(
+          and(
+            eq(workspaceAwsRoles.accountId, scope.accountId),
+            eq(workspaceAwsRoles.workspaceId, scope.workspaceId),
+          ),
+        )
+        .limit(1);
+      return row ?? null;
+    });
+  const { timeoutMs } = options;
+  if (timeoutMs === undefined) return read(db);
+  return db.transaction(async (tx) => {
+    const bounded = tx as unknown as Database;
+    await bounded.execute(
+      sql`select pg_catalog.set_config('statement_timeout', ${`${Math.max(1, Math.floor(timeoutMs))}ms`}, true)`,
+    );
+    return read(bounded);
   });
 }
 

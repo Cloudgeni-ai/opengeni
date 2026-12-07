@@ -8,6 +8,7 @@ import {
   upsertWorkspaceAwsRole,
   type DbClient,
 } from "@opengeni/db";
+import { sql } from "drizzle-orm";
 import {
   createSandboxClientForBackend,
   materializeRunCredentials,
@@ -602,6 +603,76 @@ describe("workspace AWS role run credentials", () => {
     expect(written[0]!.token).toBeUndefined();
     expect(written[0]!.notice).toContain("could not read the workspace's AWS role settings");
     await loop.stop();
+  });
+
+  test("a slow role read is shared, never started again while it is pending", async () => {
+    await configure();
+    const { getWorkspaceAwsRole } = await import("@opengeni/db");
+    let reads = 0;
+    const timeouts: (number | undefined)[] = [];
+    let slow = false;
+    let release: () => void = () => undefined;
+    let pending: Promise<unknown> = Promise.resolve();
+    const resolver = await workspaceAwsRoleResolver(client.db, enabled, scope, {
+      attemptTimeoutMs: 50,
+      getRole: async (db, target, options) => {
+        reads += 1;
+        timeouts.push(options?.timeoutMs);
+        if (!slow) return await getWorkspaceAwsRole(db, target);
+        pending = new Promise<void>((resolve) => (release = resolve)).then(() =>
+          getWorkspaceAwsRole(db, target),
+        );
+        return (await pending) as Awaited<ReturnType<typeof getWorkspaceAwsRole>>;
+      },
+    });
+    const request = {
+      ...scope,
+      sessionId: session.id,
+      purpose: "renewal",
+      forceRefresh: true,
+    } as unknown as Parameters<NonNullable<typeof resolver>>[0];
+    expect((await resolver!({ ...request, purpose: "provision" })).status).toBe("ok");
+    expect(reads).toBe(2);
+    expect(timeouts).toEqual([50, 50]);
+    slow = true;
+    // Every renewal times out on the same read and keeps the usable keys.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect((await resolver!(request)).status).toBe("ok");
+    }
+    expect(reads).toBe(3);
+    slow = false;
+    release();
+    await pending;
+    await Bun.sleep(10);
+    expect((await resolver!(request)).status).toBe("ok");
+    expect(reads).toBe(4);
+  });
+
+  test("a role read waiting on the tenancy lock ends at its bound", async () => {
+    await configure();
+    const { getWorkspaceAwsRole } = await import("@opengeni/db");
+    let unlock: () => void = () => undefined;
+    let locked: () => void = () => undefined;
+    const holding = new Promise<void>((resolve) => (locked = resolve));
+    const holder = client.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`session-tenancy:${scope.workspaceId}`}::text, 0))`,
+      );
+      locked();
+      await new Promise<void>((resolve) => (unlock = resolve));
+    });
+    await holding;
+    const started = Date.now();
+    const failure = await getWorkspaceAwsRole(client.db, scope, { timeoutMs: 200 }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    unlock();
+    await holder;
+    expect(failure).not.toBeNull();
+    expect(Date.now() - started).toBeLessThan(5_000);
+    const row = await getWorkspaceAwsRole(client.db, scope, { timeoutMs: 2_000 });
+    expect(row?.roleArn).toBe(ROLE_ARN);
   });
 
   test("a changed role never gets the previous role's keys", async () => {
