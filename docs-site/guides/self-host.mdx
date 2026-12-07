@@ -109,7 +109,7 @@ Outside local development, `configured` mode needs either `OPENGENI_DELEGATION_S
 
 ### One organization for your staff
 
-In `managed` mode each person who signs in sets up their own organization unless they were invited. For a deployment used only by your company, set `OPENGENI_DEFAULT_ORGANIZATION_ID` to your organization's id: everyone who signs in with a verified email joins it as a member and skips organization setup. A pending invitation keeps its role, and people who were suspended or removed are not added back.
+In `managed` mode each person who signs in sets up their own organization unless they were invited. For a deployment used only by your company, set `OPENGENI_DEFAULT_ORGANIZATION_ID` to your organization's id: everyone who signs in with a verified email joins it as a member and skips organization setup. A pending invitation keeps its role. People who were suspended or removed are not added back while their account exists, but deleting an account erases its email: to keep someone out for good, remove them from `OPENGENI_ALLOWED_USER_EMAILS` if you use it, or from your identity provider or mailboxes.
 
 This adds anyone who can make an account with a verified email. An Internal Google OAuth client limits only Google sign-in; email and password sign-up stays open. So also set `OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS` (for example `example.com`) so only your email domains join, or `OPENGENI_ALLOWED_USER_EMAILS`. Every new account logs `Managed account created` with the organization it landed in. See [one organization for everyone who signs in](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#one-organization-for-everyone-who-signs-in).
 
