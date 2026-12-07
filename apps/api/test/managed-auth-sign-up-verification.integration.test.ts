@@ -4,7 +4,7 @@ import { createDb, type DbClient } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
-import { createEmailVerificationToken } from "better-auth/api";
+import { SignJWT } from "jose";
 
 import { createApp } from "../src/app";
 import { createManagedAuth, verifyManagedAuthPassword } from "../src/auth/managed-auth";
@@ -294,10 +294,17 @@ describe("a verification link never moves an account to another address", () => 
         "change-email-confirmation",
         undefined,
       ]) {
-        const token = await createEmailVerificationToken(SECRET, email, attacker, 3600, {
+        // Signed exactly as Better Auth signs its own change-email links.
+        const token = await new SignJWT({
+          email,
+          updateTo: attacker,
           userId: user!.id,
           ...(requestType ? { requestType } : {}),
-        });
+        })
+          .setProtectedHeader({ alg: "HS256" })
+          .setIssuedAt()
+          .setExpirationTime("1h")
+          .sign(new TextEncoder().encode(SECRET));
         const forged = await h.follow(
           new URL(`http://opengeni.test/v1/auth/verify-email?token=${token}&callbackURL=%2F`),
         );
