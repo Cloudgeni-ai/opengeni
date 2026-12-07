@@ -550,12 +550,12 @@ test("concurrent joins on two API replicas produce one membership and one join",
       ),
     );
     expect(outcomes.filter((outcome) => outcome === "joined")).toHaveLength(1);
-    for (const outcome of outcomes.filter((outcome) => outcome !== "joined")) {
+    for (const loser of outcomes.filter((outcome) => outcome !== "joined")) {
       expect(
         acceptPendingMemberInvitation
           ? ["already_member"]
           : ["already_member", "invitation_pending"],
-      ).toContain(outcome);
+      ).toContain(loser);
     }
     expect(await memberships(subject, org.organizationId)).toMatchObject([
       { role: "member", status: "active" },
