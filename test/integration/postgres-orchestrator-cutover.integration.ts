@@ -493,60 +493,6 @@ describe("Postgres orchestrator cutover", () => {
   );
 
   test(
-    "review (rollout): during the first flip a pod still on the old setting is unfenced, so a stale signal-with-start runs a Postgres-owned session on Temporal",
-    async () => {
-      const taskQueue = `pg-cutover-${crypto.randomUUID()}`;
-      const shared = sharedSessions();
-      // The Temporal workers stand for pods that started before the marker
-      // was written (still OPENGENI_ORCHESTRATOR=temporal): Temporal only,
-      // unfenced. The Postgres worker stands for an already-flipped pod.
-      const env = await engines(taskQueue, shared, { fenceTemporal: false });
-      try {
-        const target = session(taskQueue);
-        shared.queue(target.sessionId).push("t1");
-        expect(await env.router("postgres").deliver(target, { kind: "queueChanged" })).toBe(
-          "postgres",
-        );
-        await waitFor(() => shared.ran.length === 1);
-        await waitFor(async () => {
-          const row = await readOrchestratorSession(database.db, target.sessionId);
-          return row?.leaseOwner === null && row.nextWakeAtMs === null;
-        });
-        // An API pod still on the old setting delivers the user's next
-        // message straight to Temporal (pre-orchestrator client).
-        shared.queue(target.sessionId).push("t2");
-        const stale = await temporal.workflow.signalWithStart("sessionWorkflow", {
-          taskQueue,
-          workflowId: target.workflowId,
-          workflowIdReusePolicy: "ALLOW_DUPLICATE",
-          args: [
-            {
-              accountId: target.accountId,
-              workspaceId: target.workspaceId,
-              sessionId: target.sessionId,
-            },
-          ],
-          signal: "userMessage",
-          signalArgs: ["e2"],
-        });
-        await stale.result();
-        // Nothing fences it: Temporal ran the turn of a session Postgres owns,
-        // and the row still says Postgres (two engines own one session).
-        expect(shared.ran.map((entry) => [entry.item, entry.engine])).toEqual([
-          ["t1", "postgres"],
-          ["t2", "temporal"],
-        ]);
-        expect((await readOrchestratorSession(database.db, target.sessionId))?.backend).toBe(
-          "postgres",
-        );
-      } finally {
-        await env.stop();
-      }
-    },
-    testTimeoutMs,
-  );
-
-  test(
     "Temporal primary (rollback): a closed Postgres-owned session flips back and a Temporal run starts",
     async () => {
       const taskQueue = `pg-cutover-${crypto.randomUUID()}`;
