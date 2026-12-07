@@ -23,6 +23,13 @@ import type { Pool } from "pg";
 
 const SIGN_UP_CLAIM = "signUp";
 
+/**
+ * Every claim an Opengeni verification link carries: Better Auth's `email`,
+ * `iat` and `exp`, plus `userId` and `signUp` from
+ * `managedSignUpVerificationClaims`.
+ */
+const VERIFICATION_LINK_CLAIMS = new Set(["email", "userId", SIGN_UP_CLAIM, "iat", "exp"]);
+
 function signUpDigest(secret: string, userId: string, passwordHash: string | null): string | null {
   if (!passwordHash) return null;
   return createHmac("sha256", secret)
@@ -159,14 +166,16 @@ export function managedSignUpOfVerificationRequest(request: Request | undefined)
  * Opengeni never sends change-email links (the change-email route is closed),
  * yet Better Auth's verify-email moves an account to the token's `updateTo`
  * address, keeping it verified, for any token signed with the deployment's
- * secret. Refuse a verification token carrying those claims like any invalid
- * link, so the secret alone can never take an account over. Runs before
- * Better Auth checks the signature; a malformed token is left to Better Auth.
+ * secret. Refuse any verification token carrying a claim Opengeni's own links
+ * don't (`updateTo`, `requestType`, or whatever a later Better Auth adds), so
+ * the secret alone can never take an account over.
+ *
+ * Runs in a before hook, ahead of Better Auth's signature and callback-URL
+ * origin checks, so it answers with a plain 401 and never redirects to the
+ * link's callback URL. Opengeni never sends such links, so no real person
+ * reaches this. A malformed token is left to Better Auth.
  */
-export function refuseChangeEmailVerificationLink(
-  token: unknown,
-  request: Request | undefined,
-): void {
+export function refuseChangeEmailVerificationLink(token: unknown): void {
   if (typeof token !== "string" || !token) return;
   let claims: Record<string, unknown>;
   try {
@@ -174,8 +183,8 @@ export function refuseChangeEmailVerificationLink(
   } catch {
     return;
   }
-  if (claims.updateTo !== undefined || claims.requestType !== undefined) {
-    throw invalidManagedVerificationLink(request);
+  if (Object.keys(claims).some((claim) => !VERIFICATION_LINK_CLAIMS.has(claim))) {
+    throw APIError.from("UNAUTHORIZED", { code: "INVALID_TOKEN", message: "Invalid token" });
   }
 }
 

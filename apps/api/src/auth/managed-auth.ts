@@ -578,12 +578,9 @@ export function createManagedAuth(
       before: createManagedAuthEmailThrottleHook(
         db,
         settings.betterAuthSecret ?? MANAGED_AUTH_EMAIL_THROTTLE_FALLBACK_KEY,
-        async ({ path, body, query, request }) => {
+        async ({ path, body, query }) => {
           if (path === "/verify-email") {
-            refuseChangeEmailVerificationLink(
-              (query as { token?: unknown } | undefined)?.token,
-              request,
-            );
+            refuseChangeEmailVerificationLink((query as { token?: unknown } | undefined)?.token);
             return;
           }
           // A new password found in a breach is refused before Better Auth

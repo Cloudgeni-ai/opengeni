@@ -272,14 +272,18 @@ describe("email verification keeps the newest sign-up's password", () => {
 // Opengeni never sends change-email links, but Better Auth's verify-email
 // moves an account to a correctly signed token's `updateTo` address and keeps
 // it verified, after which a password reset goes to the new address. Holding
-// the deployment's secret must not be enough to take an account over.
+// the deployment's secret must not be enough to take an account over. The
+// refusal runs before Better Auth checks the callback URL, so it must never
+// redirect there either.
 describe("a verification link never moves an account to another address", () => {
-  for (const mode of ["legacy", "broker"] as const) {
+  for (const mode of ["legacy", "dual", "broker"] as const) {
     test(`change-email claims are refused in ${mode} mode`, async () => {
       if (!shared || !client) return;
-      // Test requests share one client address; start clear of the
-      // verify-email rate limit the earlier tests used up.
-      await shared.admin`delete from auth_rate_limits`;
+      // Test requests share one client address; keep clear of the
+      // verify-email rate limit (20 a minute).
+      const clearVerifyEmailLimit = () =>
+        shared!.admin`delete from auth_rate_limits where key like '%verify-email%'`;
+      await clearVerifyEmailLimit();
       const h = harness(mode);
       const email = `victim-${mode}-${crypto.randomUUID()}@example.test`;
       const signUp = await h.signUp(email, "Victim", "victim-password-123");
@@ -289,36 +293,37 @@ describe("a verification link never moves an account to another address", () => 
         select id from auth_users where lower(email) = lower(${email})`;
 
       const attacker = `attacker-${crypto.randomUUID()}@example.test`;
-      for (const requestType of [
-        "change-email-verification",
-        "change-email-confirmation",
-        undefined,
-      ]) {
-        // Signed exactly as Better Auth signs its own change-email links.
-        const token = await new SignJWT({
-          email,
-          updateTo: attacker,
-          userId: user!.id,
-          ...(requestType ? { requestType } : {}),
-        })
-          .setProtectedHeader({ alg: "HS256" })
-          .setIssuedAt()
-          .setExpirationTime("1h")
-          .sign(new TextEncoder().encode(SECRET));
-        const forged = await h.follow(
-          new URL(`http://opengeni.test/v1/auth/verify-email?token=${token}&callbackURL=%2F`),
-        );
-        expect([requestType, forged.status, forged.headers.get("location")]).toEqual([
-          requestType,
-          302,
-          "/?error=INVALID_TOKEN",
-        ]);
-        expect(signedIn(forged)).toBe(false);
-        if (requestType === "change-email-verification") {
-          const json = await h.follow(
-            new URL(`http://opengeni.test/v1/auth/verify-email?token=${token}`),
-          );
-          expect(json.status).toBe(401);
+      const claimSets: Array<Record<string, string>> = [
+        { updateTo: attacker, requestType: "change-email-verification" },
+        { updateTo: attacker, requestType: "change-email-confirmation" },
+        { updateTo: attacker },
+        // A claim a later Better Auth might add is refused as well.
+        { newEmail: attacker },
+      ];
+      for (const extra of claimSets) {
+        await clearVerifyEmailLimit();
+        for (const key of [SECRET, "not-the-deployment-secret-but-32-bytes"]) {
+          // Signed exactly as Better Auth signs its own change-email links.
+          const token = await new SignJWT({ email, userId: user!.id, ...extra })
+            .setProtectedHeader({ alg: "HS256" })
+            .setIssuedAt()
+            .setExpirationTime("1h")
+            .sign(new TextEncoder().encode(key));
+          for (const callbackURL of ["", "%2F", "https%3A%2F%2Fevil.example%2Fphish"]) {
+            const forged = await h.follow(
+              new URL(
+                `http://opengeni.test/v1/auth/verify-email?token=${token}` +
+                  (callbackURL ? `&callbackURL=${callbackURL}` : ""),
+              ),
+            );
+            expect([extra, callbackURL, forged.status, forged.headers.get("location")]).toEqual([
+              extra,
+              callbackURL,
+              401,
+              null,
+            ]);
+            expect(signedIn(forged)).toBe(false);
+          }
         }
       }
       expect(await accountState(email)).toEqual({ users: 1, verified: true });

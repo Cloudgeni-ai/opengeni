@@ -269,12 +269,7 @@ export async function consumeManagedAuthEmailThrottle(
 export function createManagedAuthEmailThrottleHook(
   db: Pick<Database, "execute">,
   secret: string,
-  admit?: (ctx: {
-    path: string;
-    body: unknown;
-    query: unknown;
-    request: Request | undefined;
-  }) => Promise<void>,
+  admit?: (ctx: { path: string; body: unknown; query: unknown }) => Promise<void>,
 ) {
   return createAuthMiddleware(async (ctx) => {
     const throttle = managedAuthEmailThrottleFor(ctx.path);
@@ -294,6 +289,6 @@ export function createManagedAuthEmailThrottleHook(
       });
       if (!perEmail.allowed) throw new ManagedAuthEmailThrottleError(perEmail.retryAfterSeconds);
     }
-    await admit?.({ path: ctx.path, body: ctx.body, query: ctx.query, request: ctx.request });
+    await admit?.({ path: ctx.path, body: ctx.body, query: ctx.query });
   });
 }
