@@ -66,8 +66,12 @@ node pool that runs compute hosts inside the cluster is not packaged yet.
    `docs/external-vaults.md` (Cloud secret stores); on AWS the `vm` root
    grants the roles in `agent_role_arns`. Federated identities need the
    identity documents public (`public_identity_documents` on the `vm`
-   roots; on a cluster, the ingress must serve
-   `/v1/organizations/*/identity/*` to everyone).
+   roots; on a cluster, the ingress must serve these four paths, and only
+   these, to everyone:
+   `/v1/organizations/*/identity/.well-known/openid-configuration`,
+   `/v1/organizations/*/identity/.well-known/oauth-authorization-server`,
+   `/v1/organizations/*/identity/jwks.json` and
+   `/.well-known/oauth-authorization-server/v1/organizations/*/identity`).
 8. **Which address?** Their own DNS name (`domain`, records pointing at the
    Opengeni VM) or `<ip>.sslip.io`; and who may reach it (`allowed_cidrs`).
 

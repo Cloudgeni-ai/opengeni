@@ -59,7 +59,7 @@ issue_certificates() {
 
 if [ -n "${REFRESH:-}" ]; then
   issue_certificates
-  key=$(secret_get "$ACCESS_SECRET" 2>/dev/null || true)
+  key=$(secret_get "$ACCESS_SECRET")
   [ -n "$key" ] && [ "$key" != "$(cat "$sec/access-key" 2>/dev/null)" ] || exit 0
   log "the access key changed in its secret"
 fi
@@ -136,8 +136,9 @@ for n in postgres app-db compute-db delegation stream relay enrollment nats-cont
 for n in garage-secret garage-rpc; do gen "$n"; done
 [ -s "$sec/link.pem" ] || openssl genpkey -algorithm ed25519 -out "$sec/link.pem" 2>/dev/null
 # The deployment access key lives in its secret: a new install generates
-# it, and a value the operator puts there replaces it (the app restarts).
-key=$(secret_get "$ACCESS_SECRET" 2>/dev/null || true)
+# it, and a value the operator puts there replaces it (the app restarts). A
+# failed read fails the run (sync retries), so it can't undo a rotation.
+key=$(secret_get "$ACCESS_SECRET")
 rotated=""
 if [ -n "$key" ]; then
   if [ "$key" != "$(cat "$sec/access-key" 2>/dev/null)" ]; then
@@ -165,7 +166,10 @@ if [ ! -s "$sec/api.pem" ]; then
     -days 3650 -extfile "$sec/api.ext" -out "$sec/api.pem" 2>/dev/null
 fi
 model_key=""
-[ -n "$MODEL_SECRET" ] && model_key=$(secret_get "$MODEL_SECRET")
+if [ -n "$MODEL_SECRET" ]; then
+  model_key=$(secret_get "$MODEL_SECRET")
+  [ -n "$model_key" ] || { log "the model key secret has no value"; exit 1; }
+fi
 kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 pg=$full-postgres
 rm -rf "$sec/k8s"
@@ -307,7 +311,14 @@ mark chart
 log Caddy
 ip() { k get svc "$1" -o jsonpath='{.spec.clusterIP}'; }
 port() { k get svc "$1" -o jsonpath="{.spec.ports[?(@.name==\"$2\")].port}"; }
+# Only the admitted addresses (allowed_cidrs, the network, the hosts) reach
+# anything but the agent link and the identity documents, whatever the
+# firewall in front lets through.
 cat >/etc/caddy/Caddyfile <<EOF
+(admitted) {
+	@outside not remote_ip $ADMIN_CIDRS
+	respond @outside 403
+}
 $app {
 	@link path /v1/compute/agent-link /v1/compute/agent-link/*
 	@identity path /v1/organizations/*/identity/.well-known/openid-configuration /v1/organizations/*/identity/.well-known/oauth-authorization-server /v1/organizations/*/identity/jwks.json /.well-known/oauth-authorization-server/v1/organizations/*/identity
@@ -322,12 +333,15 @@ $app {
 	}
 }
 $relay {
+	import admitted
 	reverse_proxy $(ip "$full-relay"):$(k get svc "$full-relay" -o jsonpath='{.spec.ports[0].port}')
 }
 $files {
+	import admitted
 	reverse_proxy $(ip "$full-garage"):3900
 }
 $nats {
+	import admitted
 	reverse_proxy $(ip "$full-nats"):$(port "$full-nats" websocket)
 }
 EOF

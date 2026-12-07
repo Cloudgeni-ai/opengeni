@@ -32,7 +32,7 @@ variable "allowed_cidrs" {
 }
 
 variable "public_identity_documents" {
-  description = "Open HTTPS to everyone for the organization identity documents only (OpenID configuration and keys), so AWS and Microsoft Entra ID can trust workspace identities Opengeni issues (docs/credentials.md, Cloud identities). Every other path still answers only allowed_cidrs."
+  description = "Open HTTPS to everyone for the organization identity documents only (OpenID configuration and keys), so AWS and Microsoft Entra ID can trust workspace identities Opengeni issues (docs/credentials.md, Cloud identities). Every other path and hostname still answers only allowed_cidrs (and the hosts)."
   type        = bool
   default     = false
 }
