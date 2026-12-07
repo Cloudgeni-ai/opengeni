@@ -313,6 +313,12 @@ export type McpCapabilityConnectInput = {
    */
   reconnectConnectionId?: string | undefined;
   /**
+   * The chat card this is (its timeline item id): a card that finds setup
+   * already done settles its own wait once, apart from earlier cards for the
+   * same capability in the chat.
+   */
+  cardId?: string | undefined;
+  /**
    * How the host lets the person confirm it's them with a passkey when turning
    * the capability on asks for it. Without one, the card says what to do.
    */
@@ -336,6 +342,7 @@ export function useMcpCapabilityConnect({
   onClose,
   personalOnly: configuredPersonalOnly = false,
   reconnectConnectionId,
+  cardId,
   adminStepUp,
 }: McpCapabilityConnectInput): McpCapabilityConnect {
   const t = useOpenGeniText();
@@ -556,7 +563,7 @@ export function useMcpCapabilityConnect({
         workspaceId,
         sessionId,
         resolved.id,
-        session.awaitingConnectionSince,
+        `${cardId ?? ""}\u0000${session.awaitingConnectionSince}`,
         invocation.signal,
       );
     if (checkFailedRef.current) {

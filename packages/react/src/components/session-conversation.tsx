@@ -632,6 +632,7 @@ function ConversationView({
             workspaceId={context.workspaceId}
             sessionId={sessionId}
             capabilityId={decision.capabilityId}
+            cardId={item.id}
             name={decision.name}
             rationale={item.capability?.rationale ?? ""}
             returnUrl={typeof window === "undefined" ? "" : window.location.href}
@@ -650,6 +651,7 @@ function ConversationView({
           name={decision.item.name}
           personalOnly={decision.personalOnly}
           reconnectConnectionId={capabilityReconnectConnectionId(item)}
+          cardId={item.id}
           rationale={item.capability?.rationale ?? ""}
           // OAuth returns to this exact host page; the card follows the
           // attempt's durable state, so the page needs no return handler.

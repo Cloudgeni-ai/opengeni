@@ -45,6 +45,12 @@ export type IntegrationCapabilityConnectInput = {
   /** Where the provider's sign-in opens. */
   windows: ConnectWindowHost;
   onConfigured?: (() => void | Promise<void>) | undefined;
+  /**
+   * The chat card this is (its timeline item id): a card that finds setup
+   * already done settles its own wait once, apart from earlier cards for the
+   * same capability in the chat.
+   */
+  cardId?: string | undefined;
 };
 
 export type IntegrationCapabilityAvailability =
@@ -178,6 +184,7 @@ export function useIntegrationCapabilityConnect({
   returnUrl,
   windows,
   onConfigured,
+  cardId,
 }: IntegrationCapabilityConnectInput): IntegrationCapabilityConnect {
   const t = useOpenGeniText();
   const definitionId = integrationDefinitionIdFromCapabilityId(capabilityId) ?? capabilityId;
@@ -304,7 +311,7 @@ export function useIntegrationCapabilityConnect({
                 workspaceId,
                 sessionId,
                 capabilityId,
-                session.awaitingConnectionSince,
+                `${cardId ?? ""}\u0000${session.awaitingConnectionSince}`,
                 abort.signal,
               );
           })

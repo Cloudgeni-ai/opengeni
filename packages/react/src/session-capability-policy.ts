@@ -264,9 +264,9 @@ export function continueAfterCapabilitySetup(
  * usable here, that this chat still waits on this card and that the viewer is
  * the person it asked; then it clears the wait and lets the agent continue,
  * as finishing setup on the card would have. Never fails the card. Sent once
- * per wait (`awaitingSince`, when the chat began waiting): every view and
- * remount of the card shares it, and a later wait in the same chat is settled
- * again. A request that failed in transit or on the server, found the
+ * per card and wait (`cardWait`: the card's identity and when the chat began
+ * waiting): every view and remount of the card shares it, while a later card
+ * or a later wait in the same chat is settled again. A request that failed in transit or on the server, found the
  * capability not yet ready, or found the chat waiting on another card is
  * asked again after a pause that doubles each time: by the next view, or by
  * the card still on screen (`signal` ends that when the card goes away).
@@ -276,24 +276,17 @@ export function settleFinishedCapabilityCard(
   workspaceId: string,
   sessionId: string,
   capabilityId: string,
-  awaitingSince: string,
+  cardWait: string,
   signal?: AbortSignal,
 ): void {
   if (signal?.aborted) return;
-  const key = `${workspaceId}\u0000${sessionId}\u0000${capabilityId}\u0000${awaitingSince}`;
+  const key = `${workspaceId}\u0000${sessionId}\u0000${capabilityId}\u0000${cardWait}`;
   const entry: SettleEntry = settledCards.get(key) ?? {
     askAgainAt: 0,
     tries: 0,
     viewers: new Set(),
     askAgain: (viewer) =>
-      settleFinishedCapabilityCard(
-        client,
-        workspaceId,
-        sessionId,
-        capabilityId,
-        awaitingSince,
-        viewer,
-      ),
+      settleFinishedCapabilityCard(client, workspaceId, sessionId, capabilityId, cardWait, viewer),
   };
   settledCards.set(key, entry);
   watch(entry, signal);

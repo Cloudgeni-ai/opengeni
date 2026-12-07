@@ -34,6 +34,12 @@ export type SessionMcpCapabilityCardProps = {
    * to reconnect: the card says Reconnect and signs in to that same account.
    */
   reconnectConnectionId?: string | undefined;
+  /**
+   * The chat card this is (its timeline item id): a card that finds setup
+   * already done settles its own wait once, apart from earlier cards for the
+   * same capability in the chat.
+   */
+  cardId?: string | undefined;
   /** Open setup at once: the person already chose to connect on the card before. */
   openOnMount?: boolean | undefined;
   /** Setup was opened for `openOnMount`; the host stops asking. */
@@ -96,6 +102,7 @@ function ScopedCard({
   logoSrc,
   ownershipCopy,
   reconnectConnectionId,
+  cardId,
   openOnMount = false,
   onOpenedOnMount,
 }: McpConnectionCardProps) {
@@ -114,6 +121,7 @@ function ScopedCard({
     onClose,
     personalOnly: configuredPersonalOnly,
     reconnectConnectionId,
+    cardId,
     adminStepUp,
   });
   const reconnecting = Boolean(reconnectConnectionId);

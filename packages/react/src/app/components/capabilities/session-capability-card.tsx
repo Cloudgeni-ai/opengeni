@@ -269,6 +269,7 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
         capabilityId={capability.id}
         name={capability.name}
         rationale={capability.rationale}
+        cardId={props.item.id}
         returnUrl={page.href()}
         onConfigured={props.onConfigured}
       />
@@ -291,6 +292,7 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
         name={capability.name}
         rationale={capability.rationale}
         reconnectConnectionId={capabilityReconnectConnectionId(item)}
+        cardId={props.item.id}
         returnUrl={page.href()}
         onConfigured={props.onConfigured}
         openOnMount={current?.open ?? false}

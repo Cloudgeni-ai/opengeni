@@ -175,3 +175,25 @@ test("a card on screen stops asking once the chat no longer waits", async () => 
   expect(calls).toHaveLength(2);
   view.abort();
 });
+
+test("a fresh card for a capability whose old card was cleared settles its own wait", async () => {
+  // The chat waits on an old Fiken card and on another capability's card
+  // throughout, so the chat's wait start never changes.
+  const since = "2026-12-04T10:00:00.000Z";
+  const { calls, client: fake } = client([
+    // The old card was only cleared: final for that card.
+    { outcome: "not_needed", reason: "not_waiting" },
+    { outcome: "queued", updateId: "u1" },
+  ]);
+  later();
+  settleFinishedCapabilityCard(fake, "ws-cards", "chat", "api:fiken", `old-card\u0000${since}`);
+  await flush();
+  later();
+  settleFinishedCapabilityCard(fake, "ws-cards", "chat", "api:fiken", `old-card\u0000${since}`);
+  await flush();
+  expect(calls).toHaveLength(1);
+  // A fresh Fiken card, finished elsewhere: it asks for itself.
+  settleFinishedCapabilityCard(fake, "ws-cards", "chat", "api:fiken", `fresh-card\u0000${since}`);
+  await flush();
+  expect(calls).toHaveLength(2);
+});
