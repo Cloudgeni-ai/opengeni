@@ -230,14 +230,22 @@ export function ClampedText({
     observer.observe(node);
     return () => observer.disconnect();
   }, [children, open, lines]);
-  // Tab can reach a link past the cut, which scrolls the clipped text to show it:
-  // open the text instead, so the link shows in place and nothing stays scrolled.
+  // Tab can reach a link past the cut, which scrolls the clipped text to show it,
+  // or one under the inline "more": open the text instead, so the link shows in
+  // place and nothing stays scrolled.
   const revealFocused = (event: FocusEvent<HTMLSpanElement>) => {
     const node = text.current;
     if (!node || open || event.target === node) return;
+    const target = event.target.getBoundingClientRect();
+    const cover = inline ? toggleRef.current?.parentElement?.getBoundingClientRect() : undefined;
+    const covered =
+      cover !== undefined &&
+      target.right > cover.left &&
+      target.left < cover.right &&
+      target.bottom > cover.top &&
+      target.top < cover.bottom;
     const clipped =
-      node.scrollTop > 0 ||
-      event.target.getBoundingClientRect().bottom > node.getBoundingClientRect().bottom + 1;
+      node.scrollTop > 0 || target.bottom > node.getBoundingClientRect().bottom + 1 || covered;
     if (!clipped) return;
     node.scrollTop = 0;
     setOpen(true);

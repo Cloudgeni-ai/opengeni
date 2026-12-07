@@ -1082,6 +1082,47 @@ describe("secret ask card: compact layout", () => {
     expect(container.querySelector("header [data-og-clamped]")).toBeNull();
     expect(document.activeElement).toBe(link);
   });
+
+  test("tabbing to a link under the inline more opens the prompt", async () => {
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-og-clamped") ? 120 : 20;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get: () => 40,
+    });
+    try {
+      const linked = secretQuestion(
+        { ...AWS, field: "access_key_id" },
+        {
+          id: "access_key_id",
+          label: "AWS access key ID",
+          prompt: `${LONG_PROMPT} Create one at https://console.aws.amazon.com/iam.`,
+        },
+      );
+      const { container } = await renderForm([linked]);
+      const clamped = container.querySelector<HTMLElement>("header [data-og-clamped]")!;
+      const link = clamped.querySelector("a")!;
+      const cover = container.querySelector("header [data-og-clamp-toggle]")!.parentElement!;
+      // On the last visible line, under the "more" overlay.
+      const rect = (left: number, right: number, top: number, bottom: number) =>
+        ({ left, right, top, bottom }) as DOMRect;
+      clamped.getBoundingClientRect = () => rect(0, 400, 0, 40);
+      cover.getBoundingClientRect = () => rect(340, 400, 20, 40);
+      link.getBoundingClientRect = () => rect(300, 380, 20, 40);
+      await act(async () => {
+        link.focus();
+      });
+      expect(container.querySelector("header [data-og-clamped]")).toBeNull();
+      expect(document.activeElement).toBe(link);
+    } finally {
+      delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+      delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+    }
+  });
 });
 
 describe("secret ask card: answered history", () => {
