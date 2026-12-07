@@ -69,6 +69,7 @@ export type BundledSkillId =
   | "builtin:opengeni-client"
   | "builtin:visualize"
   | "builtin:document-parsing"
+  | "builtin:code-review"
   | "builtin:skill-management"
   | "builtin:projects"
   | "builtin:schedules"

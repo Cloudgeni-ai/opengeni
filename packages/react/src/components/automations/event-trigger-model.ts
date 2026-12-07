@@ -12,6 +12,7 @@ import {
   EVENT_TRIGGER_TYPES_MAX,
   EVENT_TRIGGERS_PER_AUTOMATION_MAX,
   EVENT_TYPE_MAX_LENGTH,
+  MAX_EVENT_QUIET_SECONDS,
   MAX_EVENT_RUNS_PER_HOUR,
   eventTypeName,
   eventTypePrefixName,
@@ -76,6 +77,10 @@ export interface EventTriggersDraft {
   once: boolean;
   /** The storm guard: at most this many event runs in a rolling hour. */
   maxRunsPerHour: number;
+  /** One run per subject (a pull request, an issue, a thread). */
+  runPerSubject?: boolean | undefined;
+  /** Seconds without a new event before a run starts; null or omitted is the default settle delay. */
+  quietSeconds?: number | null | undefined;
 }
 
 let draftKeySequence = 0;
@@ -152,6 +157,9 @@ export function eventTriggersDraftFrom(
     triggers: events.triggers.map(eventTriggerDraftFrom),
     once: events.once,
     maxRunsPerHour: events.maxRunsPerHour,
+    // Absent from older servers: then the draft leaves them out and keeps what is saved.
+    ...(events.runPerSubject !== undefined ? { runPerSubject: events.runPerSubject } : {}),
+    ...(events.quietSeconds !== undefined ? { quietSeconds: events.quietSeconds } : {}),
   };
 }
 
@@ -254,6 +262,9 @@ export function eventTriggersInputFrom(draft: EventTriggersDraft): ScheduledTask
     }),
     maxRunsPerHour: draft.maxRunsPerHour,
     once: draft.once,
+    // Sent only when the draft has them, so a draft that never offered them keeps what is saved.
+    ...(draft.runPerSubject !== undefined ? { runPerSubject: draft.runPerSubject } : {}),
+    ...(draft.quietSeconds !== undefined ? { quietSeconds: draft.quietSeconds } : {}),
   };
 }
 
@@ -297,6 +308,7 @@ export interface EventTriggersIssues {
   /** By trigger key. */
   triggers: Record<string, EventTriggerIssues>;
   maxRunsPerHour?: string;
+  quietSeconds?: string;
 }
 
 const EVENT_TYPE_PATTERN = /^[\x21-\x7e]+$/u;
@@ -352,11 +364,24 @@ export function validateEventTriggers(
       max: MAX_EVENT_RUNS_PER_HOUR,
     });
   }
+  if (
+    draft.quietSeconds !== undefined &&
+    draft.quietSeconds !== null &&
+    (!Number.isInteger(draft.quietSeconds) ||
+      draft.quietSeconds < 0 ||
+      draft.quietSeconds > MAX_EVENT_QUIET_SECONDS)
+  ) {
+    issues.quietSeconds = t("automations.issue.quietSeconds", { max: MAX_EVENT_QUIET_SECONDS });
+  }
   return issues;
 }
 
 export function hasEventTriggerIssues(issues: EventTriggersIssues): boolean {
-  return Object.keys(issues.triggers).length > 0 || issues.maxRunsPerHour !== undefined;
+  return (
+    Object.keys(issues.triggers).length > 0 ||
+    issues.maxRunsPerHour !== undefined ||
+    issues.quietSeconds !== undefined
+  );
 }
 
 /* ----------------------------------------------------------------------------
