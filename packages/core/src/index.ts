@@ -59,6 +59,9 @@ export * from "./domain/vaults/external-provider-connections";
 export * from "./domain/vaults/remote-provider-runtime";
 export * from "./domain/vaults/provider-sync";
 export * from "./workflow-wake-contract";
+// Postgres orchestrator: Temporal Schedule time computation and scheduler state.
+export * from "./orchestrator/schedule-calculator";
+export * from "./orchestrator/schedule-state";
 export * from "./user-presence";
 export * from "./product-usage-metrics";
 
