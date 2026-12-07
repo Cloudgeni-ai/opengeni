@@ -109,6 +109,13 @@ fi
 # k3s that has just started may not have registered its node yet, which
 # fails the bootstrap at older refs: try again.
 boot=/root/stack/src/scripts/operator/bootstrap-opensandbox-k3s.sh
+# The node keeps one name: some clouds change the hostname to the full name
+# just after boot, and a k3s that comes up under the other name registers a
+# second node and strands every pod and volume on the first.
+if [ ! -e /var/lib/rancher/k3s/server/db ] && ! grep -qs '^node-name:' /etc/rancher/k3s/config.yaml; then
+  install -d /etc/rancher/k3s
+  echo "node-name: $(hostname -s)" >>/etc/rancher/k3s/config.yaml
+fi
 if [ ! -s /root/.kube/config ] || ! /usr/local/bin/k3s kubectl get --raw=/readyz >/dev/null 2>&1; then
   bash "$boot" || { sleep 10; bash "$boot"; }
 fi
