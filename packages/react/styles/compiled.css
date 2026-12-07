@@ -13509,10 +13509,13 @@
   box-sizing: border-box;
 }
 img:where(.og-root)[data-og-logo-ink="dark"],:where(.og-root) img[data-og-logo-ink="dark"] {
-  filter: var(--og-logo-dark-ink-filter, invert(1));
+  filter: var(--og-logo-dark-ink-filter, none);
 }
 img:where(.og-root)[data-og-logo-ink="light"],:where(.og-root) img[data-og-logo-ink="light"] {
   filter: var(--og-logo-light-ink-filter, none);
+}
+img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-logo-ink="pending"] {
+  opacity: 0;
 }
 :where(.og-root).og-session-capability-identity,:where(.og-root) .og-session-capability-identity {
   flex: 1;
@@ -15081,10 +15084,13 @@ img:where(.og-root)[data-og-logo-ink="light"],:where(.og-root) img[data-og-logo-
   box-sizing: border-box;
 }
 img:where(.og-root)[data-og-logo-ink="dark"],:where(.og-root) img[data-og-logo-ink="dark"] {
-  filter: var(--og-logo-dark-ink-filter, invert(1));
+  filter: var(--og-logo-dark-ink-filter, none);
 }
 img:where(.og-root)[data-og-logo-ink="light"],:where(.og-root) img[data-og-logo-ink="light"] {
   filter: var(--og-logo-light-ink-filter, none);
+}
+img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-logo-ink="pending"] {
+  opacity: 0;
 }
 :where(.og-root).og-session-capability-identity,:where(.og-root) .og-session-capability-identity {
   flex: 1;

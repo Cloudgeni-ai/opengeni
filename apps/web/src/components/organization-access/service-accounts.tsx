@@ -572,7 +572,7 @@ function ServiceAccountPage({
                   description={[
                     key.prefix,
                     key.permissionMode === "explicit" && key.policy
-                      ? policySummary(key.policy)
+                      ? policySummary(key.policy, { everyday: false })
                       : key.access === "read"
                         ? "Read only"
                         : key.access === "developer_setup"

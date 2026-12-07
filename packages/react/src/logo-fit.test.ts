@@ -119,6 +119,8 @@ describe("logoInkFromPixels", () => {
 
   test("a coloured or mid-grey mark keeps its own colours", () => {
     expect(logoInkFromPixels(glyph([66, 133, 244]))).toBeNull();
+    // Slate is a colour, not black ink.
+    expect(logoInkFromPixels(glyph([31, 41, 55]))).toBeNull();
     expect(logoInkFromPixels(glyph([128, 128, 128]))).toBeNull();
   });
 
@@ -132,6 +134,17 @@ describe("logoInkFromPixels", () => {
 
   test("nothing drawn is nothing to judge", () => {
     expect(logoInkFromPixels(pixels(() => false))).toBeNull();
+  });
+
+  test("a solid image is not a mark, however dark or light", () => {
+    const solid = (value: number) => {
+      const data = pixels(() => true);
+      for (let index = 0; index < data.data.length; index += 4)
+        data.data[index] = data.data[index + 1] = data.data[index + 2] = value;
+      return data;
+    };
+    expect(logoInkFromPixels(solid(250))).toBeNull();
+    expect(logoInkFromPixels(solid(10))).toBeNull();
   });
 
   test("only a transparent mark gets an ink; an app icon brings its own background", () => {

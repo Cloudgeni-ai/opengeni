@@ -129,12 +129,25 @@ describe("access choice", () => {
     });
     await view.click(view.button("Choose permissions"));
     const shown = new Set(ORGANIZATION_PERMISSION_GROUPS.flatMap((group) => group.permissions));
-    expect(view.checked()).toBe(
-      presetPermissions("read_only").filter((permission) => shown.has(permission)).length,
+    const readOnlyShown = presetPermissions("read_only").filter((permission) =>
+      shown.has(permission),
     );
-    expect([...view.seen.policy.permissions].sort()).toEqual(
-      [...presetPermissions("read_only")].sort(),
-    );
+    expect(view.checked()).toBe(readOnlyShown.length);
+    expect([...view.seen.policy.permissions].sort()).toEqual([...readOnlyShown].sort());
+    await view.unmount();
+  });
+
+  test("permissions the checklist doesn't show are never sent from it", async () => {
+    const view = await render({
+      preset: "full",
+      permissions: presetPermissions("full"),
+      workspaceScope: { kind: "all" },
+    });
+    await view.click(view.button("Choose permissions"));
+    const shown = new Set(ORGANIZATION_PERMISSION_GROUPS.flatMap((group) => group.permissions));
+    expect(view.seen.policy.preset).toBe("custom");
+    expect(view.seen.policy.permissions.every((permission) => shown.has(permission))).toBe(true);
+    expect(view.checked()).toBe(view.seen.policy.permissions.length);
     await view.unmount();
   });
 

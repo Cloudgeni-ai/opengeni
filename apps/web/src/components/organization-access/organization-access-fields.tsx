@@ -98,6 +98,11 @@ function accessKey(policy: Pick<OrganizationAccessPolicy, "preset" | "permission
   return `${policy.preset}:${[...policy.permissions].sort().join(",")}`;
 }
 
+/** The permissions the checklist shows; nothing else is ever sent from it. */
+const SHOWN_PERMISSIONS = new Set(
+  ORGANIZATION_PERMISSION_GROUPS.flatMap((group) => group.permissions),
+);
+
 /**
  * Full access, Everyday work or Read only; Choose permissions reveals the
  * grouped checklist. The checklist keeps its own picks: they start from the
@@ -155,7 +160,10 @@ export function AccessPresetFields({
       true,
       permissions,
     );
-  const chooseOwn = () => pickPermissions(state.picks.filter(canGrant));
+  const chooseOwn = () =>
+    pickPermissions(
+      state.picks.filter((permission) => SHOWN_PERMISSIONS.has(permission) && canGrant(permission)),
+    );
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <ChoiceCards

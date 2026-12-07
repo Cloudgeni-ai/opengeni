@@ -275,10 +275,10 @@ describe("organization API keys section", () => {
     await act(async () => custom!.click());
     // People, key and billing administration can't be ticked.
     // Each permission's own checkbox field, found by its plain label.
-    const field = (label: string) =>
+    const field = (text: string) =>
       Array.from(container.querySelectorAll<HTMLLabelElement>("label"))
         .map((label) => label.parentElement?.parentElement ?? null)
-        .find((each) => each?.textContent?.includes(label));
+        .find((each) => each?.textContent?.includes(text));
     expect(field("Manage API keys")?.hasAttribute("data-disabled")).toBe(true);
     expect(field("Manage billing")?.hasAttribute("data-disabled")).toBe(true);
     expect(field("Read sessions")?.hasAttribute("data-disabled")).toBe(false);

@@ -34,11 +34,13 @@ const CACHE_LIMIT = 2_000;
 const INK_ALPHA = 128;
 /** Fewer drawn pixels than this is too little to judge. */
 const INK_MIN_PIXELS = 8;
+/** A mark leaves at least this share of its sample transparent; a solid image is not a mark. */
+const INK_MAX_COVER = 0.85;
 /** Brightest channel of a dark ink, darkest channel of a light one (0-255). */
 const DARK_INK_MAX = 96;
 const LIGHT_INK_MIN = 200;
 /** Channel spread a grey may have before it counts as a colour. */
-const GREY_SPREAD = 32;
+const GREY_SPREAD = 16;
 
 const fits = new Map<string, { fit: LogoFit; ink: LogoInk | null }>();
 
@@ -92,9 +94,8 @@ export function logoFitFromPixels(
 
 /**
  * "dark" when every drawn pixel is a dark grey, "light" when every one is a
- * light grey, otherwise null (a coloured or two-tone logo, or too little to
- * judge). Only meaningful for a transparent mark; an app icon brings its own
- * background.
+ * light grey, otherwise null (a coloured or two-tone logo, a solid image with
+ * little or no transparency, or too little to judge).
  */
 export function logoInkFromPixels(pixels: LogoPixels): LogoInk | null {
   const { data } = pixels;
@@ -111,7 +112,8 @@ export function logoInkFromPixels(pixels: LogoPixels): LogoInk | null {
     light &&= low >= LIGHT_INK_MIN;
     drawn += 1;
   }
-  return drawn < INK_MIN_PIXELS ? null : dark ? "dark" : light ? "light" : null;
+  if (drawn < INK_MIN_PIXELS || drawn > pixels.width * pixels.height * INK_MAX_COVER) return null;
+  return dark ? "dark" : light ? "light" : null;
 }
 
 /**

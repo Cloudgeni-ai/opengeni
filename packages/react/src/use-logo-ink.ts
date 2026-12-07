@@ -6,10 +6,12 @@ import { cachedLogoInk, measureLogo, type LogoInk } from "./logo-fit";
  * The ink of a one-colour logo `src` once its image has loaded (see
  * ./logo-fit), for `data-og-logo-ink` on the `<img>`: the shared stylesheet
  * turns a black mark white in dark themes and a white mark dark in light
- * ones. Pass `measure` as the image's ref and call it from `onLoad`.
+ * ones. Until the image is measured the ink is "pending", which keeps it
+ * hidden so a black mark never shows black on dark for a frame. Pass
+ * `measure` as the image's ref and call it from `onLoad`.
  */
 export function useLogoInk(src: string | null | undefined): {
-  ink: LogoInk | undefined;
+  ink: LogoInk | "pending" | undefined;
   measure: (image: HTMLImageElement | null) => void;
 } {
   const [measured, setMeasured] = useState<{ src: string; ink: LogoInk | null } | null>(null);
@@ -24,5 +26,5 @@ export function useLogoInk(src: string | null | undefined): {
     },
     [src],
   );
-  return { ink: ink ?? undefined, measure };
+  return { ink: ink === undefined ? "pending" : (ink ?? undefined), measure };
 }

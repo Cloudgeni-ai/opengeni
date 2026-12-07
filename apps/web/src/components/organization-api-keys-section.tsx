@@ -340,7 +340,7 @@ export function OrganizationApiKeysSection(props: OrganizationApiKeysSectionProp
                       {apiKey.prefix}…
                     </span>
                     {apiKey.permissionMode === "explicit" && apiKey.policy
-                      ? ` · ${policySummary(apiKey.policy)} · ${scopeSummary(apiKey.policy.workspaceScope, props.workspaces ?? null)}`
+                      ? ` · ${policySummary(apiKey.policy, { everyday: false })} · ${scopeSummary(apiKey.policy.workspaceScope, props.workspaces ?? null)}`
                       : null}
                     {apiKey.description ? ` · ${apiKey.description}` : null}
                   </>

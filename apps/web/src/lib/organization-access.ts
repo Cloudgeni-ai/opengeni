@@ -183,9 +183,17 @@ export function countLabel(count: number): string {
   return `${count} ${count === 1 ? "permission" : "permissions"}`;
 }
 
-/** The saved choice in words; a preset stays its name even when capped by a person's access. */
-export function policySummary(policy: OrganizationAccessPolicy): string {
-  const choice = accessChoiceFor(policy);
+/**
+ * The saved choice in words; a preset stays its name even when capped by a
+ * person's access. `everyday: false` for organization API keys, whose form
+ * names its own presets, so a key is never called Everyday work.
+ */
+export function policySummary(
+  policy: OrganizationAccessPolicy,
+  { everyday = true }: { everyday?: boolean } = {},
+): string {
+  const found = accessChoiceFor(policy);
+  const choice = found === "everyday" && !everyday ? "custom" : found;
   if (choice === "custom") return `Custom · ${countLabel(policy.permissions.length)}`;
   return ACCESS_PRESET_COPY[choice].label;
 }

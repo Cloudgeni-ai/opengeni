@@ -83,6 +83,10 @@ describe("Everyday work", () => {
     );
     expect(accessChoiceFor({ preset: "read_only", permissions: [] })).toBe("read_only");
     expect(policySummary({ ...everyday, workspaceScope: { kind: "all" } })).toBe("Everyday work");
+    // Organization API keys name their own presets.
+    expect(
+      policySummary({ ...everyday, workspaceScope: { kind: "all" } }, { everyday: false }),
+    ).toBe(`Custom · ${everydayPermissions().length} permissions`);
     expect(
       policySummary({
         preset: "custom",

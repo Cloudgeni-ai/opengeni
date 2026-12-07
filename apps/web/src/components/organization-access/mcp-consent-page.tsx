@@ -131,6 +131,8 @@ export function McpConsentPage({
             </Field>
           ) : null}
           <OrganizationAccessFields
+            // Another organization starts its permission picks over.
+            key={organization.id}
             organizationName={organization.name}
             policy={policy}
             onPolicyChange={(next) => {
