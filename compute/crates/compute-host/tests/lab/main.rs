@@ -1113,7 +1113,10 @@ impl Drop for LocalService {
 
 /// Asks the guest's name server about each name given, over UDP and over
 /// TCP, and the guest's own resolver too, printing `name udp=A tcp=A
-/// libc=A`: the first IPv4 address each found, or `none`.
+/// libc=A`: the first IPv4 address each found, or `none`. A public name is
+/// asked over UDP up to three times, as a resolver would: the host's name
+/// server gives each upstream one try, and a datagram to a public name
+/// server is sometimes lost on the way.
 const RESOLVE: &str = r#"
 import socket, struct, sys
 def query(name):
@@ -1143,10 +1146,13 @@ def first_a(answer):
         at += length
     return "none"
 for name in sys.argv[1:]:
-    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    u.settimeout(5)
-    u.sendto(query(name), ("169.254.0.22", 53))
-    udp = first_a(u.recv(4096))
+    for _ in range(3):
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.settimeout(5)
+        u.sendto(query(name), ("169.254.0.22", 53))
+        udp = first_a(u.recv(4096))
+        if udp != "none":
+            break
     t = socket.create_connection(("169.254.0.22", 53), 5)
     q = query(name)
     t.sendall(struct.pack(">H", len(q)) + q)
