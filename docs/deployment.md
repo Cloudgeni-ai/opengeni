@@ -4045,9 +4045,9 @@ to one embeddings endpoint. Knowledge-drop curation
 model at the same address with the same credential, unless it has its own.
 
 `OPENGENI_DOCUMENT_EMBEDDING_PROVIDER` defaults to `openai`, which means any
-OpenAI-compatible embeddings API. Text only ever goes to an endpoint the
-deployment holds a credential for, and nothing is sent without one. The first
-matching rule decides the endpoint and the credential:
+OpenAI-compatible embeddings API. Requests are not sent without a configured
+credential, but Opengeni does not verify that a key belongs to the selected
+endpoint before sending text. The first matching rule selects both:
 
 1. `OPENGENI_DOCUMENT_EMBEDDING_AUTH=deployment_identity`: the Azure OpenAI
    resource in `OPENGENI_DOCUMENT_EMBEDDING_BASE_URL`, signed in to as the
