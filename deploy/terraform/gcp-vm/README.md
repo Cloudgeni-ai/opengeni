@@ -1,0 +1,145 @@
+# Opengeni on Google Cloud virtual machines
+
+Plain Compute Engine machines, with no Kubernetes service to run (the `vm`
+platform; see [../../README.md](../../README.md) for choosing a layout):
+
+- **The stack**: one VM running k3s with the Helm chart (the single-node
+  profile when the chosen commit has it) and compute-control, behind Caddy
+  with Let's Encrypt certificates.
+- **Compute hosts**: VMs with nested virtualization that run the compute
+  host agent. Sandboxes are Firecracker microVMs. Archives go to a Cloud
+  Storage bucket through each host's service account.
+- **Or one machine for both**: `opengeni_vm_runs_sandboxes = true` with
+  `host_count = 0` makes the stack a compute host too, with a state disk.
+  `opengeni_vm_huge_pages_percent` (default 45) is the share of memory its
+  sandboxes get; Opengeni keeps the rest.
+
+Every machine runs the cloud-neutral scripts in
+[deploy/bootstrap](../../bootstrap) with the Google Cloud adapter
+(`bootstrap/cloud/gcp.sh`, which uses the metadata server and REST, so
+there's no gcloud on the machines). This module only adds the Google Cloud
+resources around them.
+
+## What you need
+
+- A project with the Compute Engine, Cloud Storage, Secret Manager and IAM
+  APIs enabled, and permission to create those resources there.
+- Nested virtualization allowed: the organization policy
+  `constraints/compute.disableNestedVirtualization` must not be enforced on
+  the project, and the machine type must support it (an Intel series such
+  as N2 or N4; not E2, AMD or Arm; see the "Nested virtualization" row of
+  Google's machine series comparison). We tested N2.
+- The compute host bundle (`compute-host-<version>-x86_64-linux.tar.gz`,
+  from the compute release workflow) and its SHA-256.
+- A commit of this repository and the matching image tags (see
+  `terraform.tfvars.example`).
+- A model: an OpenAI-compatible endpoint (`model`), or none, and connect
+  one in Settings after install.
+
+Sizes we measured, with the default 2 vCPU / 4 GiB sandbox:
+
+| Shape | Machine | Awake sandboxes |
+| --- | --- | --- |
+| One VM (`opengeni_vm_runs_sandboxes`) | `n2-standard-4` | 1 (the minimum) |
+| One VM | `n2-standard-8` | 3 |
+| Separate host | `n2-standard-2` | 1 |
+
+Sleeping sandboxes take no memory. On one VM, Opengeni itself uses about
+3 GiB and under 1 vCPU when idle.
+
+## Steps
+
+```bash
+cp terraform.tfvars.example terraform.tfvars   # fill it in
+gcloud auth application-default login          # or GOOGLE_APPLICATION_CREDENTIALS
+terraform init
+terraform apply
+terraform output url                           # answers about 3 minutes later
+eval "$(terraform output -raw access_key_command)"   # the access key
+```
+
+The first chat can start about 4 minutes after the URL answers, once the
+first host has built the sandbox image. Until then, chats fail with "no
+such image".
+
+The web app asks for the access key once. API clients send it as
+`x-opengeni-access-key`. Each machine's sync logs to
+`/var/log/opengeni-sync.log`, the stack's install to
+`/var/log/opengeni-stack-init.log`, and each host to
+`/var/log/compute-host-init.log`. `/var/log/opengeni-init.times` has the
+timestamps. `terraform destroy` removes everything, including the bucket and
+the secrets. `terraform output shell_commands` gives a shell on each machine
+through IAP (firewall-allowed from Google's IAP range only). SSH from
+`allowed_cidrs` is opened only when you set `ssh_public_key`.
+
+## Changing settings
+
+Edit `terraform.tfvars` and apply again. Machines are not replaced: a timer
+on each machine fetches its configuration from the bucket (`stack/`,
+`hosts/`, `bootstrap/`) every 5 minutes. When it has changed, the timer runs
+the install again in place (`sudo systemctl start opengeni-sync` does it at
+once). The stack's disk keeps its data. A host installs a new bundle beside
+the old one, and its sandboxes keep running. A failed install is retried
+the same way. Raising `host_count` adds hosts, and their certificates are
+issued on the next run. A new `ssh_public_key` applies to machines created
+after it.
+
+`project`, `region`, `zone`, `vpc_cidr`, `name_prefix`,
+`host_state_disk_gb` and `opengeni_vm_runs_sandboxes` are fixed after the
+first apply. Changing one would replace the network, the bucket or the stack
+and lose its data, or would not reach existing hosts, so the plan refuses
+it. To change one, set
+the old values back, run `terraform destroy`, then apply with the new ones.
+
+## How the first host certificate works
+
+The stack makes the hosts' authority with `compute-control
+new-host-authority`; its key never leaves the stack. The stack issues each
+host's first certificate with `compute-control issue-host-certificate` and
+puts it in a Secret Manager secret that only that host's service account
+can read. The host installs it before the agent starts and renews it itself
+from then on. A first certificate lasts 7 days, and the stack issues a new
+one within 2 days of expiry, so a host replaced later still gets a valid
+one.
+
+## Google Cloud identity
+
+Each machine has its own service account with only what it needs. A host
+can read its own bundle, configuration and certificate secret, and write
+archives under `fleet/` in the bucket. The stack can read and write the
+hosts' certificate secrets and the access key. No service account keys are
+created. On a machine that runs sandboxes, the host agent drops guest
+traffic to the metadata server (IPv4 and IPv6), so no sandbox can use a
+machine's service account. Guest attributes are on, so each host can prove
+its boot to compute-control.
+
+Models on Vertex AI through the stack's service account are not supported
+yet: Opengeni has no Google credential source for model providers. Use an
+API key for an OpenAI-compatible endpoint.
+
+## Opengeni on GKE
+
+For Opengeni on a GKE cluster, take the sandbox hosts from
+[../gcp-compute](../gcp-compute) rather than this module: a managed instance
+group that compute-control grows and shrinks, whose hosts get their first
+certificate with an instance identity token, so nothing is issued by hand.
+[../gcp/README.md](../gcp/README.md) has the steps.
+
+## Limits
+
+- One access key: whoever has the key is the one built-in person.
+  `allowed_cidrs` limits who reaches the URL at all. Per-person sign-in
+  needs further configuration (email delivery, sign-in providers). To
+  rotate the key, add a new version to its secret; within 5 minutes the
+  machine applies it and restarts the app.
+- Hosts are fixed VMs, so add hosts by raising `host_count`. After a host
+  reboots, its sandboxes are back in under a minute, but compute-control
+  accepts the host again only about 2 minutes later. For autoscaled hosts
+  use a managed instance group ([../gcp-compute](../gcp-compute)).
+- When every host is full, a new chat's sandbox fails to start; add hosts
+  or use a larger machine.
+- The stack is one machine with no failover, and its disk holds Postgres,
+  Temporal and Garage. Snapshot it. For managed Postgres and storage, use
+  the `kubernetes` platform ([../gcp](../gcp)).
+- Certificates for `<address>.sslip.io` come from Let's Encrypt over port 80
+  open to the internet. Set `domain` to use your own DNS name.

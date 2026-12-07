@@ -1,0 +1,175 @@
+variable "project" {
+  description = "Google Cloud project to deploy into. It needs the Compute Engine and Secret Manager APIs enabled."
+  type        = string
+}
+
+variable "name_prefix" {
+  description = "Prefix of every resource name; also the stack's label."
+  type        = string
+  default     = "opengeni"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,20}$", var.name_prefix))
+    error_message = "name_prefix must be 2-21 lowercase letters, digits or dashes, starting with a letter."
+  }
+}
+
+variable "region" {
+  description = "Compute Engine region, for example europe-west4."
+  type        = string
+}
+
+variable "zone" {
+  description = "Zone of every machine. Empty: the region's first zone. It must offer the host machine type (an Intel series with nested virtualization, such as N2 or C3)."
+  type        = string
+  default     = ""
+}
+
+variable "labels" {
+  description = "Extra labels on every resource."
+  type        = map(string)
+  default     = {}
+}
+
+variable "allowed_cidrs" {
+  description = "Addresses that may open Opengeni (HTTPS, with the access key) and SSH."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.allowed_cidrs) > 0 && !contains(var.allowed_cidrs, "0.0.0.0/0")
+    error_message = "allowed_cidrs must list your own addresses; 0.0.0.0/0 is refused."
+  }
+}
+
+variable "public_identity_documents" {
+  description = "Open HTTPS to everyone for the organization identity documents only (OpenID configuration and keys), so clouds can trust workspace identities Opengeni issues (docs/credentials.md, Cloud identities). Every other path still answers only allowed_cidrs."
+  type        = bool
+  default     = false
+}
+
+variable "image" {
+  description = "Ubuntu 24.04 image for all machines (a family or an image). Later applies keep the machines on the image they started with."
+  type        = string
+  default     = "ubuntu-os-cloud/ubuntu-2404-lts-amd64"
+}
+
+variable "ssh_public_key" {
+  description = "Optional OpenSSH public key for the ubuntu user on all machines, with SSH open to allowed_cidrs (so it needs at least one). Without it, output shell_commands opens a shell through Identity-Aware Proxy."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.ssh_public_key == "" || length(var.allowed_cidrs) > 0
+    error_message = "ssh_public_key opens SSH only to allowed_cidrs; add your address there."
+  }
+}
+
+variable "domain" {
+  description = "DNS name suffix the stack serves under (opengeni.<domain>, relay.<domain>, files.<domain>, nats.<domain>), each pointing at the stack's address. Empty: <address>.sslip.io. Certificates come from Let's Encrypt over port 80."
+  type        = string
+  default     = ""
+}
+
+variable "vpc_cidr" {
+  description = "Range of the network this module creates; its subnet is the first /24."
+  type        = string
+  default     = "10.80.0.0/16"
+}
+
+variable "stack_instance_type" {
+  description = "The Opengeni machine: k3s with the chart's single-node profile and compute-control (and the compute host with opengeni_vm_runs_sandboxes; then an Intel type with nested virtualization, n2-standard-8 for 3 awake sandboxes, n2-standard-4 at least for 1)."
+  type        = string
+  default     = "n2-standard-4"
+}
+
+variable "stack_disk_gb" {
+  description = "Boot disk of the Opengeni machine (images, Postgres, Garage, Temporal)."
+  type        = number
+  default     = 80
+}
+
+variable "host_count" {
+  description = "Separate compute sandbox hosts. Each is a fixed instance with its own name and first certificate. 0 with opengeni_vm_runs_sandboxes for one machine."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.host_count >= 0 && floor(var.host_count) == var.host_count
+    error_message = "host_count must be a whole number, 0 or more."
+  }
+}
+
+variable "opengeni_vm_runs_sandboxes" {
+  description = "One machine for everything: the stack machine also runs the compute host, with nested virtualization and its own state disk (host_state_disk_gb). Fixed after the first apply."
+  type        = bool
+  default     = false
+}
+
+variable "opengeni_vm_huge_pages_percent" {
+  description = "With opengeni_vm_runs_sandboxes: share of the stack machine's memory reserved as huge pages for sandboxes; the rest stays with Opengeni (k3s, Postgres, Temporal, the app)."
+  type        = number
+  default     = 45
+
+  validation {
+    condition     = var.opengeni_vm_huge_pages_percent >= 10 && var.opengeni_vm_huge_pages_percent <= 70
+    error_message = "opengeni_vm_huge_pages_percent must be between 10 and 70: Opengeni needs the rest."
+  }
+}
+
+variable "host_instance_type" {
+  description = "Compute sandbox host type: an Intel series with nested virtualization (N2, N1, C2, C3; n2-standard-2 is the smallest that holds one awake 4 GiB sandbox)."
+  type        = string
+  default     = "n2-standard-2"
+}
+
+variable "host_state_disk_gb" {
+  description = "Each host's state disk (sandbox disks, images, snapshots), a pd-balanced disk. Fixed after the first apply."
+  type        = number
+  default     = 100
+}
+
+variable "huge_pages_percent" {
+  description = "Share of a host's memory reserved as 2 MiB huge pages for guests (nested memory profile)."
+  type        = number
+  default     = 85
+}
+
+variable "host_bundle" {
+  description = "The compute host bundle (compute-host-<version>-x86_64-linux.tar.gz from the compute release workflow): a local file uploaded to the bucket, and its SHA-256."
+  type = object({
+    path   = string
+    sha256 = string
+  })
+}
+
+variable "opengeni_ref" {
+  description = "Commit of Cloudgeni-ai/opengeni whose Helm chart and k3s bootstrap the stack installs. Match it to the images."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{40}$", var.opengeni_ref))
+    error_message = "opengeni_ref must be a full commit SHA."
+  }
+}
+
+variable "images" {
+  description = "Images: the Opengeni tag (api, worker, web, relay), the compute-control tag, the sandbox and desktop images by digest, and the host's base image by digest."
+  type = object({
+    opengeni_tag        = string
+    compute_control_tag = string
+    sandbox             = string
+    desktop             = string
+    host_base           = string
+  })
+}
+
+variable "model" {
+  description = "Optional OpenAI-compatible model endpoint set at install (base URL, model name, API key). Null: connect a model in Settings after install."
+  type = object({
+    base_url = string
+    name     = string
+    api_key  = string
+  })
+  default   = null
+  sensitive = true
+}

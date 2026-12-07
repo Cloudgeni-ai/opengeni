@@ -13,7 +13,7 @@ infrastructure carries them.
 | --- | --- | --- |
 | Cloud base: network, bucket, secrets, identities | in `terraform/<cloud>-vm` | in `terraform/<cloud>` |
 | Control plane: the Helm chart, compute-control | k3s on one VM (`terraform/<cloud>-vm`) | EKS, GKE or AKS (`terraform/<cloud>`), or the customer's cluster |
-| Sandboxes: Firecracker microVMs on compute hosts | on the same VM, or separate host VMs (`terraform/<cloud>-vm`) | host VMs next to the cluster (`terraform/<cloud>-vm` with `existing_control`) |
+| Sandboxes: Firecracker microVMs on compute hosts | on the same VM, or separate host VMs (`terraform/<cloud>-vm`) | host VMs next to the cluster (`terraform/<cloud>-vm` with `existing_control`; on GCP `terraform/gcp-compute`) |
 
 Every machine, on every cloud, runs the same scripts from
 [bootstrap/](bootstrap): `opengeni-vm.sh` (the Opengeni VM) and
@@ -24,12 +24,18 @@ each cloud's resources around them.
 | Cloud | `vm` | `kubernetes` substrate | Hosts for a cluster |
 | --- | --- | --- | --- |
 | AWS | `terraform/aws-vm` | `terraform/aws` (EKS) | `terraform/aws-vm` with `existing_control` |
-| GCP | `terraform/gcp-vm` | `terraform/gcp` (GKE) | `terraform/gcp-vm` with `existing_control`, or `terraform/gcp-compute` (a group compute-control grows) |
+| GCP | `terraform/gcp-vm` | `terraform/gcp` (GKE) | `terraform/gcp-compute` (a group compute-control grows; steps in `terraform/gcp/README.md`) |
 | Azure | `terraform/azure-vm` | `terraform/azure` (AKS) | `terraform/azure-vm` with `existing_control` |
 
-`terraform/gcp-vm` and `terraform/azure-vm` are being added; until they
-land, use the AWS root's layout as the reference. A nested-virtualization
-node pool that runs compute hosts inside the cluster is not packaged yet.
+`terraform/azure-vm` is being added; until it lands, use the AWS root's
+layout as the reference.
+
+Compute hosts inside the cluster, as a nested-virtualization node pool,
+are not supported. Sandboxes there can't reach the ingress's load balancer
+address: the node forwards it to pod addresses, which sandboxes may not
+reach, so the relay and file transfers fail. Kubelet also doesn't see the
+sandboxes, so autoscaling and node upgrades remove a node without moving
+them. Run hosts as separate machines.
 
 ## Questions to ask
 
@@ -123,6 +129,11 @@ temporary disk) and archives them to the cloud's bucket.
    archive policy for compute-control's workload identity.
 3. Issue each host's first certificate into its secret (the root's README
    has the commands).
+
+On GCP, use `terraform/gcp-compute` instead: its hosts join with instance
+identity tokens (no certificate step), and compute-control grows and
+shrinks the group. [terraform/gcp/README.md](terraform/gcp/README.md)
+gives the steps and the chart values.
 
 On a machine that also runs Docker, `sandbox-host.sh` lets the sandboxes
 through Docker's forward chain at every boot. Without a Terraform root,
