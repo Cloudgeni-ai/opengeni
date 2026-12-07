@@ -1151,6 +1151,7 @@ export async function startFikenOAuth(
   });
   // Only a short signed reference goes to the provider (oauth-state-reference.ts).
   const state = await referenceOAuthState(deps.db, deps.settings, {
+    flow: "fiken",
     state: fullState,
     accountId: input.accountId,
     workspaceId: input.workspaceId,

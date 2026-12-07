@@ -189,7 +189,10 @@ import {
 } from "@opengeni/contracts";
 import { readSignedState } from "@opengeni/github";
 import { oauthStateTtlMs, requireIntegrationsStateSecret } from "../integrations/oauth-client";
-import { resolveOAuthStateReference } from "../integrations/oauth-state-reference";
+import {
+  isOAuthStateReferenceFor,
+  resolveOAuthStateReference,
+} from "../integrations/oauth-state-reference";
 import { withAccountIdentityState } from "../integrations/oauth-account-identity";
 import { parseRequestBody, parseRequestJson, requestValidationError } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
@@ -1583,22 +1586,24 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       browser: await oauthCallbackBrowser(c, deps),
       requestUrl: c.req.url,
     };
-    // Both flows return here; which one this is lies in what the state stands for.
-    const result = isApiIntegrationProviderOAuthState(
-      await resolveOAuthStateReference(db, settings, input.state),
-      deps.settings,
-    )
-      ? await completeApiIntegrationProviderOAuth(deps, input)
-      : await completeMcpOAuthCallback(
-          {
-            db,
-            settings,
-            observability,
-            oauthCallbackDeadlineMs: deps.oauthCallbackDeadlineMs,
-            mcpServerLogoStorage: deps.objectStorage,
-          },
-          input,
-        );
+    // Both flows return here. A reference names its flow, so this routes
+    // without reading the state back; the chosen flow resolves it inside its
+    // own deadline and failure handling. A full state from before references
+    // is told apart by its own signature and kind.
+    const result =
+      isOAuthStateReferenceFor(input.state, settings, "provider") ||
+      isApiIntegrationProviderOAuthState(input.state, settings)
+        ? await completeApiIntegrationProviderOAuth(deps, input)
+        : await completeMcpOAuthCallback(
+            {
+              db,
+              settings,
+              observability,
+              oauthCallbackDeadlineMs: deps.oauthCallbackDeadlineMs,
+              mcpServerLogoStorage: deps.objectStorage,
+            },
+            input,
+          );
     if ("exactReturn" in result && result.exactReturn)
       return new Response(null, { status: 302, headers: { Location: result.redirectTo } });
     const redirectTo = settings.webBaseUrl

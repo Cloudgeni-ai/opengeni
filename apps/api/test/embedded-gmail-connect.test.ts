@@ -337,7 +337,7 @@ test.each([
       // The provider only sees a short signed reference; the full signed
       // context waits encrypted at rest and is what the fixtures alter below.
       const reference = readSignedState(state, secret) as Record<string, unknown>;
-      expect(reference).toMatchObject({ kind: "oauth_state_reference" });
+      expect(reference).toMatchObject({ kind: "mcp_oauth_reference" });
       const encryptedFullState = await loadIntegrationOAuthPendingState(client.db, {
         id: reference.id as string,
         accountId: reference.accountId as string,

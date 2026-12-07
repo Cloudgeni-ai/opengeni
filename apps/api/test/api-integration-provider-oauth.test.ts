@@ -1174,15 +1174,46 @@ describe("API Integration provider OAuth", () => {
       ownership: "workspace",
     });
     const state = new URL(started.authorizationUrl).searchParams.get("state")!;
-    const { id } = readSignedState(state, STATE_SECRET) as { id: string };
+    const { id, kind } = readSignedState(state, STATE_SECRET) as { id: string; kind: string };
+    // The kind names the flow, so the callback both flows share routes it
+    // without reading the state back.
+    expect(kind).toBe("provider_oauth_reference");
     await shared!.admin`
       UPDATE integration_oauth_pending_states SET expires_at = now() - interval '1 second'
       WHERE id = ${id}`;
-    const refused = await callback(fixture, state);
-    const location = new URL(refused.headers.get("location")!);
-    expect(location.searchParams.get("integration_oauth")).toBe("error");
-    expect(location.searchParams.get("reason")).toBe("state_invalid");
-    expect(location.pathname).toBe(`/workspaces/${workspace.workspaceId}/plugins`);
+    // A state stored for one workspace never completes another's reference.
+    const other = await freshWorkspace();
+    const foreignId = crypto.randomUUID();
+    await shared!.admin`
+      INSERT INTO integration_oauth_pending_states
+        (id, account_id, workspace_id, state_encrypted, expires_at)
+      SELECT ${foreignId}, ${other.accountId}, ${other.workspaceId}, state_encrypted,
+        now() + interval '5 minutes'
+      FROM integration_oauth_pending_states WHERE id = ${id}`;
+    const foreign = createSignedState(STATE_SECRET, {
+      kind: "provider_oauth_reference",
+      id: foreignId,
+      accountId: other.accountId,
+      workspaceId: other.workspaceId,
+    });
+    for (const path of [
+      "/v1/integrations/provider-oauth/callback",
+      "/v1/integrations/oauth/callback",
+    ]) {
+      for (const [refusedState, home] of [
+        [state, workspace.workspaceId],
+        [foreign, other.workspaceId],
+      ] as const) {
+        // Refused as a sign-in failure that returns the browser, never an
+        // HTTP error, on the route the flow owns and the one it shares.
+        const refused = await callback(fixture, refusedState, "fixture-code", path);
+        expect(refused.status, path).toBe(302);
+        const location = new URL(refused.headers.get("location")!);
+        expect(location.searchParams.get("integration_oauth")).toBe("error");
+        expect(location.searchParams.get("reason")).toBe("state_invalid");
+        expect(location.pathname).toBe(`/workspaces/${home}/plugins`);
+      }
+    }
     expect(fixture.tokenRequests).toHaveLength(0);
   }, 60_000);
 

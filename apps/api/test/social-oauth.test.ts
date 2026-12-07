@@ -121,7 +121,7 @@ describe("startSocialOAuth", () => {
     // Only a short reference leaves; the full state waits encrypted at rest.
     const reference = readSignedState(result.state, STATE_SECRET) as Record<string, unknown>;
     expect(reference).toMatchObject({
-      kind: "oauth_state_reference",
+      kind: "social_oauth_reference",
       accountId: startContext.accountId,
       workspaceId: startContext.workspaceId,
     });

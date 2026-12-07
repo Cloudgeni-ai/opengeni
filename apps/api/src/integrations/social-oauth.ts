@@ -231,6 +231,7 @@ export async function startSocialOAuth(
   });
   // Only a short signed reference goes to the provider (oauth-state-reference.ts).
   const state = await referenceOAuthState(deps.db, settings, {
+    flow: "social",
     state: fullState,
     accountId: context.accountId,
     workspaceId: context.workspaceId,

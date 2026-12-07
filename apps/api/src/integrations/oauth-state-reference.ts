@@ -24,9 +24,34 @@ export function requireIntegrationsStateSecret(settings: Settings): string {
   return secret;
 }
 
-const REFERENCE_KIND = "oauth_state_reference";
-/** The connector (MCP) flow's reference before every flow shared this one. */
-const MCP_REFERENCE_KIND = "mcp_oauth_reference";
+/**
+ * The sign-in flows whose `state` is a reference. Each reference names its
+ * flow in its kind (`<flow>_oauth_reference`), so a callback route two flows
+ * share can tell them apart without reading the state back, and the
+ * connector (MCP) flow keeps the `mcp_oauth_reference` kind older releases
+ * already read.
+ */
+export type OAuthStateReferenceFlow =
+  | "mcp"
+  | "provider"
+  | "slack"
+  | "personal_github"
+  | "social"
+  | "fiken";
+const REFERENCE_FLOWS: ReadonlySet<string> = new Set<OAuthStateReferenceFlow>([
+  "mcp",
+  "provider",
+  "slack",
+  "personal_github",
+  "social",
+  "fiken",
+]);
+const referenceKind = (flow: OAuthStateReferenceFlow) => `${flow}_oauth_reference`;
+function referenceFlow(kind: unknown): OAuthStateReferenceFlow | null {
+  if (typeof kind !== "string" || !kind.endsWith("_oauth_reference")) return null;
+  const flow = kind.slice(0, -"_oauth_reference".length);
+  return REFERENCE_FLOWS.has(flow) ? (flow as OAuthStateReferenceFlow) : null;
+}
 /** Stripe caps `state` at 1024 characters, the strictest provider limit known. */
 export const OAUTH_STATE_REFERENCE_MAX_LENGTH = 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -51,6 +76,7 @@ export async function referenceOAuthState(
   db: Database,
   settings: Settings,
   input: {
+    flow: OAuthStateReferenceFlow;
     /** The flow's full signed state. */
     state: string;
     accountId: string;
@@ -61,7 +87,7 @@ export async function referenceOAuthState(
 ): Promise<string> {
   const id = randomUUID();
   const reference = createSignedState(requireIntegrationsStateSecret(settings), {
-    kind: REFERENCE_KIND,
+    kind: referenceKind(input.flow),
     id,
     accountId: input.accountId,
     workspaceId: input.workspaceId,
@@ -83,11 +109,29 @@ export async function referenceOAuthState(
 }
 
 /**
+ * Whether `raw` is a reference this deployment signed for `flow`. Checks only
+ * the signature and kind, without reading the state back, so a callback
+ * route that serves two flows can route before the chosen flow resolves the
+ * state inside its own deadline and failure handling.
+ */
+export function isOAuthStateReferenceFor(
+  raw: string | undefined,
+  settings: Settings,
+  flow: OAuthStateReferenceFlow,
+): boolean {
+  const secret = settings.integrationsStateSecret?.trim();
+  if (!raw || !secret) return false;
+  const reference = readSignedState(raw, secret) as Record<string, unknown> | null;
+  return referenceFlow(reference?.kind) === flow;
+}
+
+/**
  * The full signed state a callback's `state` stands for. A reference is
  * read back from rest; anything else (a full state from before references,
  * or something that is no state at all) is returned unchanged, as is a
- * reference whose state is gone or expired: the flow's own state check then
- * refuses it exactly as it refuses any invalid or expired state.
+ * reference whose state is gone, expired or stored for another account or
+ * workspace: the flow's own state check then refuses it exactly as it
+ * refuses any invalid or expired state, and returns the browser.
  */
 export async function resolveOAuthStateReference(
   db: Database,
@@ -97,7 +141,7 @@ export async function resolveOAuthStateReference(
   const secret = settings.integrationsStateSecret?.trim();
   if (!raw || !secret) return raw;
   const reference = readSignedState(raw, secret) as Record<string, unknown> | null;
-  if (reference?.kind !== REFERENCE_KIND && reference?.kind !== MCP_REFERENCE_KIND) return raw;
+  if (!reference || !referenceFlow(reference.kind)) return raw;
   const { id, accountId, workspaceId } = reference;
   if (
     typeof id !== "string" ||
@@ -110,8 +154,6 @@ export async function resolveOAuthStateReference(
   if (!encrypted) return raw;
   const state = decryptEnvironmentValue(requireEnvironmentEncryption(settings), encrypted);
   const full = readSignedState(state, secret);
-  if (full && (full.accountId !== accountId || full.workspaceId !== workspaceId)) {
-    throw new HTTPException(400, { message: "OAuth state reference mismatch" });
-  }
+  if (full && (full.accountId !== accountId || full.workspaceId !== workspaceId)) return raw;
   return state;
 }

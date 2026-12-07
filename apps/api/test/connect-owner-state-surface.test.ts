@@ -58,7 +58,7 @@ const EXEMPT_STATES: Record<string, number> = {
  */
 const KINDLESS_OWNER_STATES: Record<string, number> = {
   // The full MCP OAuth state never reaches the browser: it is stored
-  // encrypted and the provider only sees its `oauth_state_reference` pointer.
+  // encrypted and the provider only sees its `mcp_oauth_reference` pointer.
   "src/integrations/oauth-client.ts": 1,
 };
 

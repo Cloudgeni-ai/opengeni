@@ -288,6 +288,7 @@ export async function startApiIntegrationProviderOAuth(
       : {}),
   });
   const state = await referenceOAuthState(deps.db, deps.settings, {
+    flow: "provider",
     state: fullState,
     accountId: input.accountId,
     workspaceId: input.workspaceId,

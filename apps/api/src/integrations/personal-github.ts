@@ -326,6 +326,7 @@ export async function startPersonalGitHubOAuth(
   });
   // Only a short signed reference goes to the provider (oauth-state-reference.ts).
   const state = await referenceOAuthState(deps.db, deps.settings, {
+    flow: "personal_github",
     state: fullState,
     accountId: grant.accountId,
     workspaceId: input.workspaceId,

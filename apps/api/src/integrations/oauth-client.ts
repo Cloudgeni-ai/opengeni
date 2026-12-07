@@ -853,6 +853,7 @@ async function startMcpOAuthWithinDeadline(
   // Only a short signed reference leaves; the full state waits encrypted at rest.
   const state = await deadline.run("state_persist", async () =>
     referenceOAuthState(db, settings, {
+      flow: "mcp",
       state: fullState,
       accountId: context.accountId,
       workspaceId: context.workspaceId,

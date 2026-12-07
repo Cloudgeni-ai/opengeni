@@ -85,7 +85,8 @@ const encryptionKey = rawKey.toString("base64");
 async function readReferencedFullOAuthState(referenceState: string): Promise<string> {
   const reference = readSignedState(referenceState, STATE_SECRET) as Record<string, unknown> | null;
   if (
-    reference?.kind !== "oauth_state_reference" ||
+    typeof reference?.kind !== "string" ||
+    !reference.kind.endsWith("_oauth_reference") ||
     typeof reference.id !== "string" ||
     typeof reference.accountId !== "string" ||
     typeof reference.workspaceId !== "string"
@@ -3693,7 +3694,7 @@ describe("connections routes", () => {
       expect(body.state.length).toBeLessThan(1024);
       expect(authUrl.searchParams.get("state")).toBe(body.state);
       const reference = readSignedState(body.state, STATE_SECRET) as Record<string, unknown>;
-      expect(reference.kind).toBe("oauth_state_reference");
+      expect(reference.kind).toBe("mcp_oauth_reference");
       expect(reference.encryptedPkceVerifier).toBeUndefined();
 
       const state = await readReferencedOAuthState(body.state);
@@ -5858,7 +5859,7 @@ describe("connections routes", () => {
       expect(encrypted).not.toBeNull();
 
       const missing = createSignedState(STATE_SECRET, {
-        kind: "oauth_state_reference",
+        kind: "mcp_oauth_reference",
         id: randomUUID(),
         accountId: workspace.accountId,
         workspaceId: workspace.workspaceId,
@@ -5869,7 +5870,7 @@ describe("connections routes", () => {
       expect(missingCallback.headers.get("location")).toContain("reason=state_invalid");
 
       const wrongScope = createSignedState(STATE_SECRET, {
-        kind: "oauth_state_reference",
+        kind: "mcp_oauth_reference",
         id: reference.id,
         accountId: workspace.accountId,
         workspaceId: randomUUID(),
@@ -5888,7 +5889,7 @@ describe("connections routes", () => {
         expiresAt: new Date(Date.now() - 1000),
       });
       const expiredReference = createSignedState(STATE_SECRET, {
-        kind: "oauth_state_reference",
+        kind: "mcp_oauth_reference",
         id: expiredId,
         accountId: workspace.accountId,
         workspaceId: workspace.workspaceId,

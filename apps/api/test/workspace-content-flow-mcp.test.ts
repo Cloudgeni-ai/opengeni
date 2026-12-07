@@ -570,7 +570,7 @@ describe("Opengeni's own MCP endpoints called from another workspace", () => {
     const callback = "https://opengeni.test/v1/integrations/oauth/callback";
     const stateFor = (end: WorkspaceContentFlowEnd) =>
       createSignedState(stateSecret, {
-        kind: "oauth_state_reference",
+        kind: "mcp_oauth_reference",
         id: crypto.randomUUID(),
         accountId: end.accountId,
         workspaceId: end.workspaceId,
