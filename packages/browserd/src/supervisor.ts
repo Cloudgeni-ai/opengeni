@@ -82,6 +82,7 @@ import { uploadBrowserDownload } from "./download-upload";
 import { BrowserRecording, type RecordingFrameSource, type RecordingSummary } from "./recording";
 import type { ResolvedLightpandaBinary } from "./lightpanda-binary";
 import { LightpandaRunner } from "./lightpanda-runner";
+import { browserLeasePath, handOffProcessLease } from "./process-lease";
 import { ExternalProviderCdpRunner } from "./external-provider-runner";
 import { BrowserPasskeyManager } from "./passkeys";
 import {
@@ -3855,18 +3856,36 @@ export class BrowserSupervisor {
       // unused for the idle release time even if its session never returns.
       // Best effort: a missing record only means the browser waits for its
       // session, as before.
+      // A live view, recording or request still open at shutdown is a use
+      // that has not ended yet, so the successor's idle time starts now.
+      const lastUsedAt = runtime.presence.size > 0 ? this.now() : runtime.lastUsedAt;
+      let recorded = false;
       try {
         await writeDetachedBrowserRecord(runtime.sessionDirectory, {
           version: 1,
           browserSessionId: runtime.options.browserSessionId,
-          // A live view, recording or request still open at shutdown is a use
-          // that has not ended yet, so the successor's idle time starts now.
-          lastUsedAt: runtime.presence.size > 0 ? this.now() : runtime.lastUsedAt,
+          lastUsedAt,
           ...(runtime.waitHoldUntil !== null ? { waitHoldUntil: runtime.waitHoldUntil } : {}),
           process: runtime.workingReceipt.process,
         });
+        recorded = true;
       } catch (error) {
         console.warn("browserd.detached_record_failed", {
+          browserSessionId: runtime.options.browserSessionId,
+          error: errorMessage(error),
+        });
+      }
+      // And the browser itself: if no controller ever takes it over, its
+      // guard stops it when its successor would have (process-lease.ts).
+      const idleMs = this.idleReleaseMs > 0 ? this.idleReleaseMs : BROWSER_IDLE_RELEASE_MS;
+      const releaseAt = idleSince(lastUsedAt, runtime.waitHoldUntil) + idleMs;
+      try {
+        await handOffProcessLease(browserLeasePath(runtime.sessionDirectory), {
+          expiresAt: Date.now() + (releaseAt - this.now()),
+          handoff: recorded ? { idleMs, waitHoldMaxMs: BROWSER_WAIT_HOLD_MAX_MS } : null,
+        });
+      } catch (error) {
+        console.warn("browserd.browser_lease_handoff_failed", {
           browserSessionId: runtime.options.browserSessionId,
           error: errorMessage(error),
         });

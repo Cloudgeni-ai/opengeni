@@ -65,6 +65,19 @@ kept in the profile or under `~/.cache`, and removes the `~/.cache` folders of
 sessions that already ended. A browser still running from before (handed off
 across an agent update) keeps its caches until it stops.
 
+Nothing browserd starts outlives every controller. A managed browser, an
+isolated Linux desktop's helpers and a Lightpanda server each carry a lease
+file that their controller renews every minute, and a small POSIX `sh` guard
+started with them (inside the browser's own process group and systemd scope)
+stops them once the lease has stayed expired for two minutes of the guard's
+awake time. A controller that hands a browser off at shutdown writes the time
+its successor would release it as idle, and a successor that adopts the
+browser renews the lease; so a browser whose machine never runs browserd again
+(an agent stopped or uninstalled, a controller killed) exits about when an idle
+release would have stopped it. See
+[`process-lease.ts`](src/process-lease.ts). On Windows nothing is handed off,
+and Chrome stays in the job that ends it with its controller.
+
 On Linux, managed Chrome stderr drains through a FIFO and retains its final
 65,536 diagnostic bytes. Browserd prefers `gnutail` on PATH when installed,
 then uses `tail` on PATH or the existing `/usr/bin/tail` / `/bin/tail`

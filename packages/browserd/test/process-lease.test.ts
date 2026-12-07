@@ -1,0 +1,230 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  handOffProcessLease,
+  holdProcessLease,
+  processGuardCommand,
+  processGuardTools,
+  type ProcessGuardTools,
+} from "../src/process-lease";
+
+const unix = process.platform === "linux" || process.platform === "darwin";
+const guardTest = unix ? test : test.skip;
+
+// Leases live 1.5 s, renew every 200 ms; the guard polls every 100 ms and
+// stops its targets after 3 expired polls in a row.
+const TIMING = "1500,200,100,3";
+let previousTiming: string | undefined;
+let directory: string;
+const started: number[] = [];
+
+beforeAll(async () => {
+  previousTiming = process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING;
+  process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING = TIMING;
+  directory = await mkdtemp(join(tmpdir(), "ogb-process-lease-"));
+});
+
+afterAll(async () => {
+  if (previousTiming === undefined) delete process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING;
+  else process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING = previousTiming;
+  for (const pid of started) {
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {}
+  }
+  await rm(directory, { recursive: true, force: true });
+});
+
+/** A process leading its own group, like a managed browser. */
+function target(script = "exec sleep 1000"): number {
+  const child = spawn("/bin/sh", ["-c", script], { detached: true, stdio: "ignore" });
+  child.unref();
+  started.push(child.pid!);
+  return child.pid!;
+}
+
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  if (process.platform !== "linux") return true;
+  // A zombie this test has not reaped is gone.
+  try {
+    const stat = require("node:fs").readFileSync(`/proc/${pid}/stat`, "utf8") as string;
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
+  } catch {
+    return false;
+  }
+}
+
+async function exitsWithin(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!running(pid)) return true;
+    await Bun.sleep(50);
+  }
+  return !running(pid);
+}
+
+async function shells(): Promise<ProcessGuardTools[]> {
+  const tools = (await processGuardTools())!;
+  // macOS runs /bin/sh as bash; Debian-family Linux as dash.
+  const others = ["/bin/bash", "/usr/bin/dash", "/bin/dash"].filter(
+    (shell) => shell !== tools.shell && require("node:fs").existsSync(shell),
+  );
+  return [tools, ...others.slice(0, 1).map((shell) => ({ ...tools, shell }))];
+}
+
+function guard(
+  tools: ProcessGuardTools,
+  input: { leasePath: string; recordPath?: string; pids: number[] },
+) {
+  const [command, ...args] = processGuardCommand(tools, {
+    ...input,
+    pids: input.pids.map(String),
+  });
+  return Bun.spawn([command!, ...args], { stdout: "ignore", stderr: "pipe" });
+}
+
+async function scenario(name: string): Promise<string> {
+  const path = join(directory, `${name}-${crypto.randomUUID()}`);
+  await Bun.write(join(path, ".keep"), "");
+  return path;
+}
+
+guardTest(
+  "a held lease keeps its process; once released, the guard stops it",
+  async () => {
+    for (const tools of await shells()) {
+      const path = await scenario("held");
+      const lease = join(path, "browser-lease");
+      const hold = await holdProcessLease(lease, 60_000);
+      expect(Number((await readFile(lease, "utf8")).trim())).toBeGreaterThan(Date.now());
+      const pid = target();
+      const watcher = guard(tools, { leasePath: lease, pids: [pid] });
+      // Several lease lifetimes pass while the lease is renewed.
+      await Bun.sleep(3_500);
+      expect(running(pid)).toBe(true);
+      hold.release();
+      expect(await exitsWithin(pid, 4_000)).toBe(true);
+      expect(await watcher.exited).toBe(0);
+    }
+  },
+  30_000,
+);
+
+guardTest(
+  "a process whose lease file is gone is stopped",
+  async () => {
+    for (const tools of await shells()) {
+      const path = await scenario("missing");
+      const pid = target();
+      const watcher = guard(tools, { leasePath: join(path, "browser-lease"), pids: [pid] });
+      expect(await exitsWithin(pid, 3_000)).toBe(true);
+      expect(await watcher.exited).toBe(0);
+      expect(await new Response(watcher.stderr).text()).toBe("");
+    }
+  },
+  30_000,
+);
+
+guardTest(
+  "a handed-off browser follows its record: a wait hold extends it, and an adopter that predates leases keeps it",
+  async () => {
+    for (const tools of await shells()) {
+      const path = await scenario("handoff");
+      const lease = join(path, "browser-lease");
+      const record = join(path, "detached-browser.json");
+      const now = Date.now();
+      await handOffProcessLease(lease, {
+        expiresAt: now - 1_000,
+        handoff: { idleMs: 1_000, waitHoldMaxMs: 60 * 60_000 },
+      });
+      expect(await readFile(lease, "utf8")).toBe(`${now - 1_000} handoff 1000 3600000\n`);
+      // As a successor's wait hold leaves it: idle from the hold's end.
+      await writeFile(
+        record,
+        JSON.stringify({
+          version: 1,
+          browserSessionId: "x",
+          lastUsedAt: now,
+          waitHoldUntil: now + 2_000,
+          process: { pid: 1 },
+        }),
+      );
+      const held = target();
+      const heldWatcher = guard(tools, { leasePath: lease, recordPath: record, pids: [held] });
+      await Bun.sleep(2_000);
+      expect(running(held)).toBe(true);
+      expect(await exitsWithin(held, 4_000)).toBe(true);
+      expect(await heldWatcher.exited).toBe(0);
+
+      // The record is gone but the lease was never renewed: an older
+      // controller adopted the browser. The guard leaves it alone...
+      await rm(record);
+      const adopted = target();
+      const adoptedWatcher = guard(tools, {
+        leasePath: lease,
+        recordPath: record,
+        pids: [adopted],
+      });
+      await Bun.sleep(1_500);
+      expect(running(adopted)).toBe(true);
+      // ...until a lease is written again and lapses.
+      await writeFile(lease, `${Date.now() - 1}\n`);
+      expect(await exitsWithin(adopted, 3_000)).toBe(true);
+      expect(await adoptedWatcher.exited).toBe(0);
+    }
+  },
+  30_000,
+);
+
+guardTest(
+  "a target that ignores SIGTERM is killed with its process group",
+  async () => {
+    const path = await scenario("stubborn");
+    const pid = target("trap '' TERM; sleep 1000 & wait");
+    await Bun.sleep(200);
+    const watcher = guard((await processGuardTools())!, {
+      leasePath: join(path, "browser-lease"),
+      pids: [pid],
+    });
+    await Bun.sleep(2_000);
+    // SIGTERM was ignored; the guard waits before it kills.
+    expect(running(pid)).toBe(true);
+    expect(await exitsWithin(pid, 15_000)).toBe(true);
+    expect(await watcher.exited).toBe(0);
+    // Nothing of the group is left.
+    expect(() => process.kill(-pid, 0)).toThrow();
+  },
+  30_000,
+);
+
+guardTest(
+  "the guard exits without signalling once its target is gone",
+  async () => {
+    const path = await scenario("gone");
+    const lease = join(path, "browser-lease");
+    const hold = await holdProcessLease(lease, 60_000);
+    const pid = target();
+    const watcher = guard((await processGuardTools())!, { leasePath: lease, pids: [pid] });
+    process.kill(pid, "SIGKILL");
+    expect(await watcher.exited).toBe(0);
+    hold.release();
+  },
+  10_000,
+);
+
+guardTest("a handoff replaces the renewing holder's lease and is not overwritten", async () => {
+  const path = await scenario("replace");
+  const lease = join(path, "browser-lease");
+  await holdProcessLease(lease, 60_000);
+  await handOffProcessLease(lease, { expiresAt: 1234, handoff: null });
+  await Bun.sleep(600);
+  expect(await readFile(lease, "utf8")).toBe("1234\n");
+});

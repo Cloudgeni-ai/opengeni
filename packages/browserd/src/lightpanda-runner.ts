@@ -4,6 +4,12 @@ import { join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import type { AgentBrowserJsonCommand, AgentBrowserRunOptions } from "./runner";
 import type { ResolvedLightpandaBinary } from "./lightpanda-binary";
+import {
+  HELPER_LEASE_TTL_MS,
+  holdProcessLease,
+  startProcessGuard,
+  type ProcessLeaseHold,
+} from "./process-lease";
 
 const START_TIMEOUT_MS = 10_000;
 const STOP_TIMEOUT_MS = 3_000;
@@ -24,6 +30,7 @@ export class LightpandaRunner {
   private readonly binary: ResolvedLightpandaBinary;
   private readonly sessionDirectory: string;
   private child: LightpandaProcess | null = null;
+  private leaseHold: ProcessLeaseHold | null = null;
   private endpoint: string | null = null;
   private starting: Promise<string> | null = null;
 
@@ -44,6 +51,15 @@ export class LightpandaRunner {
     this.child = null;
     this.endpoint = null;
     this.starting = null;
+    try {
+      await this.stopChild(child);
+    } finally {
+      this.leaseHold?.release();
+      this.leaseHold = null;
+    }
+  }
+
+  private async stopChild(child: LightpandaProcess | null): Promise<void> {
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
     child.kill("SIGTERM");
     if (await waitForExit(child, STOP_TIMEOUT_MS)) return;
@@ -127,7 +143,20 @@ export class LightpandaRunner {
         if (this.child !== child) return;
         this.child = null;
         this.endpoint = null;
+        this.leaseHold?.release();
+        this.leaseHold = null;
       });
+      // Lightpanda serves only this controller: if it dies without stopping
+      // the server, the server's guard stops it once the lease lapses.
+      if (child.pid) {
+        const leasePath = join(this.sessionDirectory, "process-lease");
+        this.leaseHold ??= await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS);
+        await startProcessGuard({ leasePath, pids: [child.pid] });
+        if (this.child !== child || child.exitCode !== null || child.signalCode !== null) {
+          this.leaseHold?.release();
+          this.leaseHold = null;
+        }
+      }
       return endpoint;
     } catch (error) {
       if (this.child === child) this.child = null;

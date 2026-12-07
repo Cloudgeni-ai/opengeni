@@ -9,6 +9,12 @@ import { InteractionControllerError } from "@opengeni/interaction";
 import { readWindowsSeat } from "./cua/windows-seat";
 import { UnsettledCleanupError } from "./cleanup-error";
 import type { LinuxDesktopSessionFinder } from "./linux-desktop-session";
+import {
+  HELPER_LEASE_TTL_MS,
+  holdProcessLease,
+  startProcessGuard,
+  type ProcessLeaseHold,
+} from "./process-lease";
 
 const START_TIMEOUT_MS = 10_000;
 const STOP_TIMEOUT_MS = 3_000;
@@ -115,6 +121,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
     );
 
     const processes: ChildProcess[] = [];
+    let leaseHold: ProcessLeaseHold | null = null;
     try {
       const baseEnvironment = nativeComputerEnvironment(context.baseEnvironment);
       const xvfb = spawn(
@@ -297,6 +304,14 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
       trackProcess(processes, rfb);
       drain(rfb.stderr);
       await waitForLoopbackPort(rfbPort, rfb, "virtual RFB server");
+      // The seat serves only this controller: if it dies without closing the
+      // seat, the seat's guard stops these processes once the lease lapses.
+      const leasePath = join(context.sessionDirectory, "computer-environment-lease");
+      leaseHold = await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS);
+      await startProcessGuard({
+        leasePath,
+        pids: processes.flatMap((child) => (child.pid ? [child.pid] : [])),
+      });
 
       let closePromise: Promise<void> | null = null;
       return {
@@ -307,6 +322,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
         async close() {
           closePromise ??= (async () => {
             const failures = await stopProcessGroups([...processes].reverse());
+            leaseHold?.release();
             if (failures.length === 0) failures.push(...(await removeDirectories(directories)));
             if (failures.length > 0)
               throw new UnsettledCleanupError(failures, "virtual ComputerSession cleanup failed");
@@ -316,6 +332,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
       };
     } catch (error) {
       const cleanup = await stopProcessGroups([...processes].reverse());
+      leaseHold?.release();
       if (cleanup.length === 0) cleanup.push(...(await removeDirectories(directories)));
       if (cleanup.length > 0) {
         throw new UnsettledCleanupError(
