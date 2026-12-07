@@ -79,7 +79,7 @@ test("the spending notice opens where the credits went: the spike day, its chats
     expect(hash).toStartWith(`#/workspaces/${workspaceId}/organization?`);
     expect(hash).toContain("section=insights");
     expect(hash).toContain("view=credits");
-    expect(decodeURIComponent(hash)).toMatch(/at=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/);
+    expect(decodeURIComponent(hash)).toMatch(/at=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/);
 
     // One plain sentence in the notice's own figure, and one chart against a usual day.
     const summary = page.getByRole("heading", { level: 2 }).first();

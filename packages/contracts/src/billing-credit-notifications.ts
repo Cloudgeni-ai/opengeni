@@ -66,8 +66,15 @@ const BillingCreditSpendDay = z
   .regex(/^\d{4}-\d{2}-\d{2}$/)
   .refine((value) => {
     const instant = Date.parse(`${value}T00:00:00Z`);
-    return Number.isFinite(instant) && new Date(instant).toISOString().slice(0, 10) === value;
-  }, "Expected a UTC day (YYYY-MM-DD)");
+    // PostgreSQL has no year zero.
+    return (
+      !value.startsWith("0000-") &&
+      Number.isFinite(instant) &&
+      new Date(instant).toISOString().slice(0, 10) === value
+    );
+  }, "Expected a UTC day in years 0001 through 9999 (YYYY-MM-DD)");
+/** The first instant whose preceding hour PostgreSQL can represent. */
+const EARLIEST_HOUR_END = Date.parse("0001-01-01T01:00:00Z");
 const Micros = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 
 /**
@@ -81,7 +88,13 @@ export const BillingCreditDailySpendQuery = z
     accountId: z.uuid().optional(),
     from: BillingCreditSpendDay,
     to: BillingCreditSpendDay,
-    hourEndingAt: z.iso.datetime().optional(),
+    hourEndingAt: z.iso
+      .datetime()
+      .refine(
+        (value) => Date.parse(value) >= EARLIEST_HOUR_END,
+        "Expected a time in years 0001 through 9999",
+      )
+      .optional(),
   })
   .strict()
   .refine((value) => {
@@ -125,7 +138,7 @@ export function isBillingCreditUsageKind(kind: BillingCreditNotificationKind): b
 /**
  * The organization usage view that explains a notice: credits per day and
  * where they went. A spending spike focuses the hour before it was noticed
- * (`at`, a UTC minute such as 2026-12-07T13:07Z).
+ * (`at`, the UTC instant to the millisecond, such as 2026-12-07T13:07:15.508Z).
  */
 export function billingCreditUsagePath(
   workspaceId: string,
@@ -134,5 +147,5 @@ export function billingCreditUsagePath(
   const base = `/workspaces/${encodeURIComponent(workspaceId)}/organization?section=insights&view=credits`;
   if (notice.kind !== "unusual_spend" || !notice.createdAt) return base;
   const at = Date.parse(notice.createdAt);
-  return Number.isFinite(at) ? `${base}&at=${new Date(at).toISOString().slice(0, 19)}Z` : base;
+  return Number.isFinite(at) ? `${base}&at=${new Date(at).toISOString()}` : base;
 }

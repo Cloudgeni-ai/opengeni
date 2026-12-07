@@ -138,6 +138,10 @@ test("the URL state keeps the moment, grouping and drill-down but never a payer"
     group: "person",
     filters: { person: ["user:ada"] },
   });
+  // Links carry milliseconds; older ones whole seconds or minutes.
+  expect(parseCreditsSearch({ at: "2026-12-07T13:07:15.508Z" }).at).toBe(
+    "2026-12-07T13:07:15.508Z",
+  );
   // Older links carry whole minutes.
   expect(parseCreditsSearch({ at: "2026-12-07T13:07Z" }).at).toBe("2026-12-07T13:07Z");
   expect(parseCreditsSearch({ at: "yesterday", group: "provider" })).toEqual({

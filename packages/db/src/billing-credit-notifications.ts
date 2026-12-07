@@ -500,7 +500,7 @@ export async function claimBillingCreditNotification(
       select d.*,n.kind,n.details,r.personal_workspace_id,case when u.email_verified and lower(u.email) not like '%@passkey.invalid' then u.email end as live_email,
         (select a.name from managed_accounts a where a.id=d.account_id) as organization_name,
         n.created_at::text as notification_created_at,
-        to_char(n.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') as notification_minute
+        to_char(n.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as notification_minute
       from billing_credit_notification_deliveries d join billing_credit_notifications n on n.id=d.notification_id
       left join billing_credit_notification_recipients r on r.account_id=d.account_id and r.subject_id=d.subject_id
       left join auth_users u on r.subject_id='user:' || u.id

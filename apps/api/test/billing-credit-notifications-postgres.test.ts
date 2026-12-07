@@ -159,6 +159,9 @@ test("credit spend per day counts every debit the spending notice counts, for bi
     "from=2026-12-07&to=2026-12-01",
     "from=2026-02-30&to=2026-03-01",
     "from=2026-12-01&to=2026-12-07&groupBy=person",
+    // PostgreSQL has no year zero: a 400, not a failed cast.
+    "from=0000-01-01&to=0000-01-01",
+    "from=0001-01-01&to=0001-01-01&hourEndingAt=0001-01-01T00:30:00Z",
   ])
     expect(
       (await get(`/v1/billing/credit-spend?accountId=${org.accountId}&${bad}`, ["billing:read"]))

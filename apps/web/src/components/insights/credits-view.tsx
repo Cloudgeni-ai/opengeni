@@ -199,7 +199,7 @@ export function CreditsView(props: {
     : `in the last ${CREDITS_DAYS} days`;
   // Credits the list can't split by chat: the hour's, or the whole window's.
   // They are the organization's, so a narrowed list doesn't claim them.
-  const narrowed = Object.values(props.search.filters).some((values) => (values?.length ?? 0) > 0);
+  const narrowed = Object.values(props.search.filters).some((chosen) => (chosen?.length ?? 0) > 0);
   const unlisted = narrowed
     ? 0
     : window.hour

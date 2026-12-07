@@ -109,7 +109,7 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   account's bounded window, read through `(account_id, created_at)`.
 - Usage notices (`unusual_spend`, `low_balance`, `exhausted`) open the
   organization usage view `?section=insights&view=credits` ("See usage"); a
-  spike adds `&at=<UTC second>` so the view lists the hour before it. Manage
+  spike adds `&at=<UTC instant>` so the view lists the hour before it. Manage
   billing stays a quiet second action, and emails list both links.
 - Existing `GET /v1/inbox` adds optional `billingNotifications`; these are not
   fabricated chat items. Workspace-filtered reads omit organization notices.

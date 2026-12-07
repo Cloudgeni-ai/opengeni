@@ -553,10 +553,10 @@ test("first claim names the organization and its window's top workspaces without
   expect(context.workspacePath(dev)).toBe(
     `/workspaces/${personal}/organization?section=billing&workspace=${dev}`,
   );
-  // A spending spike opens the usage view on the second it was noticed.
+  // A spending spike opens the usage view on the instant it was noticed.
   expect(context.usagePath).toMatch(
     new RegExp(
-      `^/workspaces/${personal}/organization\\?section=insights&view=credits&at=\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$`,
+      `^/workspaces/${personal}/organization\\?section=insights&view=credits&at=\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$`,
     ),
   );
   expect(billingCreditWorkspacePath(null, dev)).toBeNull();

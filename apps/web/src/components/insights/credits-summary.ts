@@ -33,7 +33,7 @@ export type CreditsSearch = {
   filters: UsageFilters;
 };
 
-const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z$/;
+const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?Z$/;
 
 export function parseCreditsSearch(raw: Record<string, unknown>): CreditsSearch {
   const at =

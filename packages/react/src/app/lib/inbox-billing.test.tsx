@@ -255,7 +255,7 @@ describe("billing presentation", () => {
         { ...notice, kind: "unusual_spend", createdAt: "2026-12-07T13:07:15.123Z" },
         workspaces,
       ),
-    ).toBe(`${usage}&at=2026-12-07T13:07:15Z`);
+    ).toBe(`${usage}&at=2026-12-07T13:07:15.123Z`);
     // The generic fallback resolves to the same organization's workspace.
     expect(
       billingInboxUsagePath(
