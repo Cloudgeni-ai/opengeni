@@ -94,6 +94,14 @@ describe("skill_search gateway definition", () => {
       expect(output.partial).toBe(false);
       expect(output.errors).toEqual([]);
       expect(output.notice).toContain("turned off on this deployment");
+      if (searchScope === "all") {
+        expect(output.notice).toContain("only installed Skills were searched");
+      } else {
+        // A catalog search never looked at installed Skills.
+        expect(output.notice).toContain("no search ran");
+        expect(output.notice).toContain('scope "installed"');
+        expect(output.notice).not.toContain("installed Skills were searched");
+      }
     }
   });
 

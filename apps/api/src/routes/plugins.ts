@@ -479,6 +479,12 @@ async function resolvePluginPackage(input: {
       message: error instanceof Error ? error.message : "Plugin manifest is invalid",
     });
   }
+  // A Skill component is a public skills.sh or GitHub source. Refuse before
+  // resolving any component, so the answer does not depend on where the Skill
+  // sits in the manifest.
+  if (manifest.components.some((component) => component.kind === "skill")) {
+    requirePublicSkillSources(input.deps.settings);
+  }
   const manifestDigest = sha256(stableJson(manifest));
   const components: ResolvedPluginComponent[] = [];
   const catalog = marketplace
@@ -491,8 +497,6 @@ async function resolvePluginPackage(input: {
     : null;
   for (const component of manifest.components) {
     if (component.kind === "skill") {
-      // A Skill component is a public skills.sh or GitHub source.
-      requirePublicSkillSources(input.deps.settings);
       const resolved = await resolveSkillImport(component.url, input.github);
       const capabilityId = portableSkillCapabilityId(resolved.preview);
       const digest = sha256(

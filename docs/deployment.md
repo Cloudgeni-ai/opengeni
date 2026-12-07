@@ -4480,7 +4480,9 @@ instead of leaving them to fail:
 
 Both switches default to `true`, are validated at boot, and need no migration
 or restart order: set them in the chart's `config:` map (or the deploy
-environment, which passes them through) and roll the API and the workers.
+environment, which every generated stack plan passes through: the Terraform
+profiles into `runtime.env`, `local-kubernetes` and `single-node-kubernetes` as
+Helm `config.` values) and roll the API and the workers.
 
 With `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` neither `skills.sh` nor
 `api.github.com` is contacted for Skills, by the API or by a worker:
@@ -4492,12 +4494,14 @@ With `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` neither `skills.sh` nor
   hides the skills.sh catalog, the "From a URL" import and the Skill choice
   in the import dialog.
 - The agent tool `skill_search` still searches installed Skills and says that
-  public search is off; `skill_install` refuses a URL and still installs a
+  public search is off (with scope `catalog`, which skips installed Skills, it
+  says no search ran and points to scope `installed`); `skill_install` refuses a URL and still installs a
   built-in library entry (`library:<id>`); `skills_sync` refuses
   `direction: "repository"` and still uploads and pulls.
 - Skills written or uploaded directly, the built-in library, and Skills already
   installed keep working. An installed Skill that came from a public source
-  stays installed; updating it from its source is refused.
+  stays installed; updating it from its source is refused, and the web app
+  does not offer that update.
 - `OPENGENI_SKILL_IMPORT_GITHUB_TOKEN` is then unused.
 
 With `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false` the API fetches no image from
@@ -4512,6 +4516,11 @@ another host:
   back to the monogram, and a sidebar link keeps its default icon. Images from
   object storage, uploaded files, generated images and the catalog's stored
   logos are served by the deployment itself and are unaffected.
+- A console page served without the web server's content-hosting settings
+  (the Vite dev server, a static host) has no image proxy and no such policy,
+  so the web app enforces it itself: it loads only same-origin, inline
+  (`data:`/`blob:`) and API-origin images and shows the same fallbacks for the
+  rest.
 - A custom MCP server's icon is stored only when the server sent it inline (a
   `data:` URI); an icon it names by URL is not requested.
 

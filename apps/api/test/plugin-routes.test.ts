@@ -406,6 +406,23 @@ describe("Plugin Skill components with public Skill sources turned off", () => {
           if (url === "https://127.0.0.1/plugin-mcp.json") {
             return Response.json(mcpOnlyPlugin("example/plugin-mcp-off", "docs_mcp"));
           }
+          // A component that fails on its own (an MCP server this deployment
+          // does not configure) before or after the Skill.
+          const unconfigured = mcpOnlyPlugin("example/plugin-order-off", "missing_mcp")
+            .components[0]!;
+          const skill = sharedSkillPlugin("example/plugin-order-off").components[0]!;
+          if (url === "https://127.0.0.1/plugin-mcp-then-skill.json") {
+            return Response.json({
+              ...sharedSkillPlugin("example/plugin-mcp-then-skill-off"),
+              components: [unconfigured, skill],
+            });
+          }
+          if (url === "https://127.0.0.1/plugin-skill-then-mcp.json") {
+            return Response.json({
+              ...sharedSkillPlugin("example/plugin-skill-then-mcp-off"),
+              components: [skill, unconfigured],
+            });
+          }
           return new Response(null, { status: 404 });
         },
       },
@@ -423,6 +440,18 @@ describe("Plugin Skill components with public Skill sources turned off", () => {
     );
     expect(sourceReads).toEqual([]);
     expect((await previewOff("https://127.0.0.1/plugin-mcp.json")).status).toBe(200);
+    // The same answer whichever component comes first.
+    for (const url of [
+      "https://127.0.0.1/plugin-mcp-then-skill.json",
+      "https://127.0.0.1/plugin-skill-then-mcp.json",
+    ]) {
+      const response = await previewOff(url);
+      expect(response.status).toBe(404);
+      expect(await response.text()).toContain(
+        "Public Skill search and import are turned off on this deployment",
+      );
+    }
+    expect(sourceReads).toEqual([]);
   }, 60_000);
 });
 

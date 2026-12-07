@@ -108,8 +108,12 @@ export function createSkillSearchAttemptToolDefinition(input: {
         errors: publicError ? [publicError] : [],
         ...(publicSearchOff
           ? {
+              // A catalog search skips installed Skills, so with public search
+              // off nothing was searched at all.
               notice:
-                "Public Skill search is turned off on this deployment, so only installed Skills were searched. Do not retry it.",
+                scope === "catalog"
+                  ? 'Public Skill search is turned off on this deployment, so no search ran. Do not retry the catalog; search installed Skills with scope "installed".'
+                  : "Public Skill search is turned off on this deployment, so only installed Skills were searched. Do not retry it.",
             }
           : {}),
       };

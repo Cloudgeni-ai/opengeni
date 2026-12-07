@@ -36,6 +36,14 @@ export type ContentHostingConfig = {
      */
     unavailable?: boolean;
   } | null;
+  /**
+   * Set by `setImageProxyAvailable(false, ...)` on a page without an image
+   * proxy (the Vite dev server, a static host): the deployment turned
+   * server-side image fetching off, so images from other origins are not
+   * requested either, except from these origins the page names (such as its
+   * API's own origin).
+   */
+  remoteImagesUnavailable?: { directOrigins: readonly string[] } | null;
 };
 
 /**
@@ -67,19 +75,43 @@ export function setImageProxyTicket(ticket: string | null): void {
 }
 
 /**
- * Say whether the configured image proxy fetches images on this deployment.
- * Unavailable, an image from an origin the page does not load directly
- * resolves to `UNAVAILABLE_IMAGE_SRC` instead of a proxy URL that would only
- * answer 404. A page without a proxy is unaffected.
+ * Say whether this deployment fetches images from other sites for the page
+ * (`ClientConfig.remoteImageFetch`). Unavailable, an image from an origin the
+ * page does not load directly resolves to `UNAVAILABLE_IMAGE_SRC` instead of
+ * a proxy URL that would only answer 404. On a page without an image proxy,
+ * images from other origins are not requested either: only same-origin,
+ * inline (`data:`/`blob:`), relative and `directOrigins` images still load.
+ * `directOrigins` is used only by a page without a proxy; a configured proxy
+ * keeps its own list.
  */
-export function setImageProxyAvailable(available: boolean): void {
+export function setImageProxyAvailable(
+  available: boolean,
+  directOrigins: readonly string[] = [],
+): void {
   const proxy = current.imageProxy;
-  if (!proxy || (proxy.unavailable === true) === !available) return;
+  if (!proxy) {
+    const previous = current.remoteImagesUnavailable ?? null;
+    if (available ? previous === null : sameOrigins(previous?.directOrigins, directOrigins)) {
+      return;
+    }
+    const { remoteImagesUnavailable: _previous, ...rest } = current;
+    configureContentHosting(
+      available
+        ? rest
+        : { ...rest, remoteImagesUnavailable: { directOrigins: [...directOrigins] } },
+    );
+    return;
+  }
+  if ((proxy.unavailable === true) === !available) return;
   const { unavailable: _previous, ...rest } = proxy;
   configureContentHosting({
     ...current,
     imageProxy: available ? rest : { ...rest, unavailable: true },
   });
+}
+
+function sameOrigins(left: readonly string[] | undefined, right: readonly string[]): boolean {
+  return left !== undefined && left.length === right.length && left.every((o, i) => o === right[i]);
 }
 
 function subscribe(listener: () => void): () => void {
@@ -94,7 +126,8 @@ export function useContentHosting(): ContentHostingConfig {
 /**
  * The address to load an image from on this page: the image itself when it
  * is same-origin, inline (`data:`/`blob:`), relative, or from a direct
- * origin; otherwise the configured proxy.
+ * origin; otherwise the configured proxy, or `UNAVAILABLE_IMAGE_SRC` where
+ * the deployment turned remote image fetching off.
  */
 export function displayImageSrc(
   src: string,
@@ -104,7 +137,8 @@ export function displayImageSrc(
     : window.location.origin,
 ): string {
   const proxy = config.imageProxy;
-  if (!proxy || !src) return src;
+  const blocked = proxy ? null : (config.remoteImagesUnavailable ?? null);
+  if ((!proxy && !blocked) || !src) return src;
   let url: URL;
   try {
     url = new URL(src);
@@ -114,6 +148,10 @@ export function displayImageSrc(
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return src;
   if (url.origin === pageOrigin) return src;
+  if (!proxy) {
+    // No proxy to upgrade through: the browser loads the address as given.
+    return blocked?.directOrigins.includes(url.origin) ? src : UNAVAILABLE_IMAGE_SRC;
+  }
   // Browsers upgrade http images on https pages; the proxy only fetches https.
   if (url.protocol === "http:") url.protocol = "https:";
   if (proxy.directOrigins.includes(url.origin)) return src;

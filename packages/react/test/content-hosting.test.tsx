@@ -68,9 +68,6 @@ test("a page signed in with a bearer token adds its image proxy ticket", () => {
 
 test("where the deployment turned its image proxy off, other sites' images are not requested", () => {
   const page = "https://app.example.com";
-  // A page without a proxy loads images itself and is unaffected.
-  setImageProxyAvailable(false);
-  expect(contentHosting().imageProxy).toBeUndefined();
   configureContentHosting(proxy);
   setImageProxyAvailable(false);
   expect(contentHosting().imageProxy?.unavailable).toBe(true);
@@ -96,6 +93,42 @@ test("where the deployment turned its image proxy off, other sites' images are n
   expect(displayImageSrc("https://elsewhere.example/a.png", contentHosting(), page)).toContain(
     "/v1/image-proxy?url=",
   );
+});
+
+test("a page without an image proxy still requests no other site's images once the deployment turned fetching off", () => {
+  const page = "http://localhost:3000";
+  const api = "http://127.0.0.1:8000";
+  const external = "https://elsewhere.example/a.png";
+  // Fetching on (or not yet known): the page loads every image itself.
+  expect(displayImageSrc(external, contentHosting(), page)).toBe(external);
+  setImageProxyAvailable(true, [api]);
+  expect(contentHosting().remoteImagesUnavailable).toBeUndefined();
+  expect(displayImageSrc(external, contentHosting(), page)).toBe(external);
+
+  setImageProxyAvailable(false, [api]);
+  expect(contentHosting().imageProxy).toBeUndefined();
+  expect(contentHosting().remoteImagesUnavailable).toEqual({ directOrigins: [api] });
+  for (const blocked of [
+    external,
+    "http://elsewhere.example/a.png",
+    "https://api.example.com/x.png",
+  ]) {
+    expect(displayImageSrc(blocked, contentHosting(), page)).toBe(UNAVAILABLE_IMAGE_SRC);
+  }
+  // Same-origin, inline, relative and the named API origin still load as given.
+  for (const allowed of [
+    `${page}/assets/logo.svg`,
+    `${api}/v1/workspaces/ws/files/a.png`,
+    "/v1/workspaces/ws/files/a.png",
+    "data:image/png;base64,AAAA",
+    "blob:http://localhost:3000/1234",
+  ]) {
+    expect(displayImageSrc(allowed, contentHosting(), page)).toBe(allowed);
+  }
+
+  setImageProxyAvailable(true, [api]);
+  expect(contentHosting().remoteImagesUnavailable).toBeUndefined();
+  expect(displayImageSrc(external, contentHosting(), page)).toBe(external);
 });
 
 test("the frame host address names the embedding page as its parent", () => {

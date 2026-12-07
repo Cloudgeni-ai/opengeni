@@ -157,6 +157,7 @@ export function BundlesSection({
       ...source.skills.map((skill) =>
         importedSkillBundleRow(skill, {
           canManage,
+          canUpdate: publicSkillSources,
           busy: source.busyKey === `skill:${skill.capabilityId}`,
           onUpdate: () => leaveSheet(() => source.updateSkill(skill)),
           onRemove: () => leaveSheet(() => source.removeSkill(skill)),
@@ -186,6 +187,7 @@ export function BundlesSection({
     canManage,
     canManagePlugins,
     canUpdatePlugins,
+    publicSkillSources,
   ]);
 
   // Skills are team content (documents:manage); plugins are added by members too.

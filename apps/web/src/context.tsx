@@ -311,10 +311,14 @@ export function RootRouteComponent() {
     handleBrowserActorTransition,
   );
   // Where the deployment turned server-side image fetching off, images from
-  // other sites are not requested through the image proxy at all.
+  // other sites are not requested at all: not through the image proxy, and on
+  // a page without one (the Vite dev server) not directly either. The API's
+  // own origin (files, logos) still loads.
   const remoteImageFetch = clientConfig ? clientConfig.remoteImageFetch !== false : null;
   useEffect(() => {
-    if (remoteImageFetch !== null) setImageProxyAvailable(remoteImageFetch);
+    if (remoteImageFetch === null) return;
+    const apiOrigin = new URL(apiBaseUrl || window.location.origin, window.location.href).origin;
+    setImageProxyAvailable(remoteImageFetch, [apiOrigin]);
   }, [remoteImageFetch]);
   const router = useRouter();
   // Sign-in shows on whatever path a signed-out visitor opened. Once signed
