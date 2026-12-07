@@ -81,10 +81,18 @@ export type OrchestratorJobData = {
   step: string;
   input: unknown;
   state?: unknown;
+  /** The step's activity policy when it is not the step's default (input-dependent timeouts). */
+  policy?: OrchestratorStepPolicy;
+  /** Attempts beyond the policy's maximum so a lost last attempt still runs failure handling. */
+  extraAttempts?: number;
 };
 
 /** The output a workflow's last job completes with. */
-export type OrchestratorWorkflowOutcome = { workflowStatus: "completed" | "failed"; result?: unknown; error?: string };
+export type OrchestratorWorkflowOutcome = {
+  workflowStatus: "completed" | "failed";
+  result?: unknown;
+  error?: string;
+};
 
 export type WorkflowIdReusePolicy =
   | "ALLOW_DUPLICATE"
@@ -208,7 +216,11 @@ const entry = (
 export const ORCHESTRATOR_WORKFLOW_ENTRIES: Record<string, OrchestratorWorkflowEntry> = {
   accountDeletionWorkflow: entry("control", "advance", "advanceAccountDeletion"),
   browserDeadlineCheckpointSweepWorkflow: entry("browser", "list", "listDueBrowserCheckpoints"),
-  browserDeadlineCheckpointWorkflow: entry("browser", "checkpoint", "checkpointBrowserBeforeDeadline"),
+  browserDeadlineCheckpointWorkflow: entry(
+    "browser",
+    "checkpoint",
+    "checkpointBrowserBeforeDeadline",
+  ),
   documentIndexWorkflow: entry("control", "index", "indexDocument"),
   fileUploadReaperWorkflow: entry("control", "sweep", "fileUploadSweep"),
   knowledgeIndexingWorkflow: entry("control", "index", "indexKnowledge"),
@@ -223,7 +235,12 @@ export const ORCHESTRATOR_WORKFLOW_ENTRIES: Record<string, OrchestratorWorkflowE
   sandboxDrainWorkflow: entry("lifecycle", "drain", "drainSandboxLeaseFast"),
   sandboxReaperMaintenanceWorkflow: entry("lifecycle", "maintain", "maintainSandboxLeaseSweep", 1),
   sandboxIdleCheckpointSweepWorkflow: entry("lifecycle", "list", "listIdleSandboxCheckpoints"),
-  sandboxIdleCheckpointWorkflow: entry("lifecycle", "checkpoint", "checkpointIdleSandboxLeaseFast", 1),
+  sandboxIdleCheckpointWorkflow: entry(
+    "lifecycle",
+    "checkpoint",
+    "checkpointIdleSandboxLeaseFast",
+    1,
+  ),
   sandboxReaperWorkflow: entry("lifecycle", "reap", "reapSandboxLeases"),
   scheduledTaskFireWorkflow: entry("control", "reserve", "reserveScheduledTaskStartSlot", 1),
   sessionArchiveRequestWorkflow: entry("control", "stop", "stopArchivedSessionWork"),
@@ -233,8 +250,16 @@ export const ORCHESTRATOR_WORKFLOW_ENTRIES: Record<string, OrchestratorWorkflowE
   siteAuthMaintenanceWorkflow: entry("control", "maintain", "maintainSiteAuth"),
   transientObjectDeletionWorkflow: entry("control", "delete", "deleteTransientObjects"),
   videoGenerationWorkflow: entry("turn", "reconcile", "reconcileVideoGeneration"),
-  sessionWorkflowWakeDispatcherWorkflow: entry("control", "dispatch", "dispatchSessionWorkflowWakes"),
-  sessionWorkflowWakeMaintenanceWorkflow: entry("control", "maintain", "maintainSessionWorkflowWakes"),
+  sessionWorkflowWakeDispatcherWorkflow: entry(
+    "control",
+    "dispatch",
+    "dispatchSessionWorkflowWakes",
+  ),
+  sessionWorkflowWakeMaintenanceWorkflow: entry(
+    "control",
+    "maintain",
+    "maintainSessionWorkflowWakes",
+  ),
 };
 
 export class UnknownOrchestratorWorkflowError extends Error {
@@ -267,9 +292,15 @@ export function newOrchestratorRunId(): string {
 }
 
 type PostgresJsClient = {
-  unsafe(text: string, values?: unknown[]): PromiseLike<unknown> & { simple(): PromiseLike<unknown> };
+  unsafe(
+    text: string,
+    values?: unknown[],
+  ): PromiseLike<unknown> & { simple(): PromiseLike<unknown> };
   reserve(): Promise<{
-    unsafe(text: string, values?: unknown[]): PromiseLike<unknown> & { simple(): PromiseLike<unknown> };
+    unsafe(
+      text: string,
+      values?: unknown[],
+    ): PromiseLike<unknown> & { simple(): PromiseLike<unknown> };
     release(): void;
   }>;
 };
@@ -428,6 +459,8 @@ export class OrchestratorJobs {
           runId: request.runId ?? newOrchestratorRunId(),
           step: found.firstStep,
           input: request.input ?? null,
+          policy: request.policy ?? found.policy,
+          ...(found.extraAttempts ? { extraAttempts: found.extraAttempts } : {}),
         } satisfies OrchestratorJobData,
         {
           ...orchestratorStepJobOptions(request.policy ?? found.policy, found.extraAttempts ?? 0),
@@ -449,8 +482,131 @@ export class OrchestratorJobs {
     return "started";
   }
 
+  /**
+   * Temporal's signalWithStart for the one signalled job workflow (the session
+   * wake dispatcher): a request must be followed by a run that begins after
+   * it. A run that has not started yet already satisfies that, so requests
+   * coalesce into it; otherwise another run is queued, even while one is
+   * active (dispatch is safe to run concurrently). An advisory lock keeps at
+   * most one queued run per workflow id.
+   */
+  async signalWithStart(
+    request: Omit<OrchestratorWorkflowStart, "idReusePolicy">,
+  ): Promise<"started" | "coalesced"> {
+    const found = orchestratorWorkflowEntry(request.workflowType);
+    const queue = ORCHESTRATOR_JOB_QUEUES[found.lane];
+    const started = await this.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`opengeni-job:${request.workflowId}`}, 0))`,
+      );
+      const queued = rowsOf<{ found: number }>(
+        await tx.execute(sql`
+          select 1 as found
+          from ${sql.identifier(this.schema)}.job_common
+          where name = ${queue}
+            and state < 'active'
+            and data->>'workflowId' = ${request.workflowId}
+          limit 1
+        `),
+      );
+      if (queued.length > 0) return false;
+      const data: OrchestratorJobData = {
+        workflowType: request.workflowType,
+        workflowId: request.workflowId,
+        runId: request.runId ?? newOrchestratorRunId(),
+        step: found.firstStep,
+        input: request.input ?? null,
+        policy: found.policy,
+      };
+      const options = {
+        ...orchestratorStepJobOptions(found.policy, found.extraAttempts ?? 0),
+        ...(request.startAfter ? { startAfter: request.startAfter } : {}),
+        db: orchestratorJobsTransaction(tx),
+      };
+      const first = await this.boss.send(queue, data, {
+        ...options,
+        singletonKey: request.workflowId,
+      });
+      if (first !== null) return true;
+      // The workflow id's run is active: queue the follow-up under its own key.
+      await this.boss.send(queue, data, {
+        ...options,
+        singletonKey: `${request.workflowId}:${randomUUID()}`,
+      });
+      return true;
+    });
+    if (started) this.onStarted?.(found.lane);
+    return started ? "started" : "coalesced";
+  }
+
+  /**
+   * Settle a step job and, in the same transaction, queue the workflow's next
+   * step. Fenced to the fetched attempt: a job pg-boss already expired (or
+   * another worker settled) is left alone and this returns false.
+   */
+  async advance(
+    job: {
+      id: string;
+      retryCount: number;
+      singletonKey?: string | null;
+      data: OrchestratorJobData;
+    },
+    lane: OrchestratorJobLane,
+    outcome:
+      | {
+          kind: "next";
+          step: string;
+          input?: unknown;
+          state?: unknown;
+          policy: OrchestratorStepPolicy;
+          extraAttempts?: number;
+          startAfter?: Date;
+        }
+      | { kind: "done"; outcome: OrchestratorWorkflowOutcome },
+  ): Promise<boolean> {
+    const queue = ORCHESTRATOR_JOB_QUEUES[lane];
+    const advanced = await this.db.transaction(async (tx) => {
+      const handle = orchestratorJobsTransaction(tx);
+      const settled = await this.boss.complete(
+        queue,
+        { id: job.id, retryCount: job.retryCount } as never,
+        outcome.kind === "done" ? outcome.outcome : { step: job.data.step },
+        { db: handle },
+      );
+      if ((settled as { affected?: number }).affected !== 1) return false;
+      if (outcome.kind === "done") return true;
+      const data: OrchestratorJobData = {
+        workflowType: job.data.workflowType,
+        workflowId: job.data.workflowId,
+        runId: job.data.runId,
+        step: outcome.step,
+        input: outcome.input === undefined ? job.data.input : outcome.input,
+        ...(outcome.state !== undefined ? { state: outcome.state } : {}),
+        policy: outcome.policy,
+        ...(outcome.extraAttempts ? { extraAttempts: outcome.extraAttempts } : {}),
+      };
+      const sent = await this.boss.send(queue, data, {
+        ...orchestratorStepJobOptions(outcome.policy, outcome.extraAttempts ?? 0),
+        singletonKey: job.singletonKey ?? job.data.workflowId,
+        ...(outcome.startAfter ? { startAfter: outcome.startAfter } : {}),
+        db: handle,
+      });
+      if (sent === null) {
+        throw new Error(
+          `Workflow ${job.data.workflowId} could not queue its next step ${outcome.step}`,
+        );
+      }
+      return true;
+    });
+    if (advanced && outcome.kind === "next") this.onStarted?.(lane);
+    return advanced;
+  }
+
   /** The status of the latest run of `workflowId`, or null when none is retained. */
-  async latestRun(workflowId: string, handle: Database = this.db): Promise<OrchestratorWorkflowStatus | null> {
+  async latestRun(
+    workflowId: string,
+    handle: Database = this.db,
+  ): Promise<OrchestratorWorkflowStatus | null> {
     const rows = (await handle.execute(sql`
       select state::text as state, output
       from ${sql.identifier(this.schema)}.job_common
@@ -459,12 +615,13 @@ export class OrchestratorJobs {
       order by created_on desc
       limit 1
     `)) as unknown as Array<{ state: string; output: OrchestratorWorkflowOutcome | null }>;
-    const latest = rowsOf(rows)[0];
+    const latest = rowsOf<{ state: string; output: OrchestratorWorkflowOutcome | null }>(rows)[0];
     if (!latest) return null;
     if (latest.state === "created" || latest.state === "retry" || latest.state === "active") {
       return "RUNNING";
     }
-    if (latest.state === "completed" && latest.output?.workflowStatus !== "failed") return "COMPLETED";
+    if (latest.state === "completed" && latest.output?.workflowStatus !== "failed")
+      return "COMPLETED";
     return "FAILED";
   }
 }
@@ -485,3 +642,100 @@ export function createOrchestratorPgBoss(input: {
 }
 
 export { PgBoss };
+
+/** The subset of Temporal's `client.workflow` options the job starters use. */
+export type OrchestratorFacadeStartOptions = {
+  workflowId: string;
+  workflowIdReusePolicy?: WorkflowIdReusePolicy | string;
+  args?: readonly unknown[];
+  /** Milliseconds, as every start site passes it. */
+  startDelay?: number;
+  taskQueue?: string;
+  signal?: unknown;
+  signalArgs?: readonly unknown[];
+};
+
+/**
+ * A Temporal-shaped `client.workflow` over pg-boss, so the existing start
+ * sites (and their WorkflowExecutionAlreadyStartedError handling) run
+ * unchanged against the Postgres engine. Each app passes its own error
+ * constructors, so this package does not depend on the Temporal SDK.
+ */
+export type OrchestratorWorkflowFacade = {
+  start(
+    workflowType: string,
+    options: OrchestratorFacadeStartOptions,
+  ): Promise<{ workflowId: string; firstExecutionRunId: string }>;
+  signalWithStart(
+    workflowType: string,
+    options: OrchestratorFacadeStartOptions,
+  ): Promise<{ workflowId: string; signaledRunId: string }>;
+  getHandle(workflowId: string): {
+    workflowId: string;
+    describe(): Promise<{ workflowId: string; status: { name: OrchestratorWorkflowStatus } }>;
+  };
+};
+
+export function createOrchestratorWorkflowFacade(
+  jobs: OrchestratorJobs,
+  errors: {
+    alreadyStarted: (workflowId: string, workflowType: string) => Error;
+    notFound: (workflowId: string) => Error;
+  },
+): OrchestratorWorkflowFacade {
+  const reusePolicy = (value: string | undefined): WorkflowIdReusePolicy => {
+    if (
+      value === undefined ||
+      value === "ALLOW_DUPLICATE" ||
+      value === "WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE"
+    ) {
+      return "ALLOW_DUPLICATE";
+    }
+    if (
+      value === "ALLOW_DUPLICATE_FAILED_ONLY" ||
+      value === "WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY"
+    ) {
+      return "ALLOW_DUPLICATE_FAILED_ONLY";
+    }
+    if (value === "REJECT_DUPLICATE" || value === "WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE") {
+      return "REJECT_DUPLICATE";
+    }
+    throw new Error(`The Postgres orchestrator does not support workflow id reuse policy ${value}`);
+  };
+  return {
+    start: async (workflowType, options) => {
+      const runId = newOrchestratorRunId();
+      const result = await jobs.startWorkflow({
+        workflowType,
+        workflowId: options.workflowId,
+        input: options.args?.[0] ?? null,
+        idReusePolicy: reusePolicy(options.workflowIdReusePolicy),
+        runId,
+        ...(options.startDelay !== undefined && options.startDelay > 0
+          ? { startAfter: new Date(Date.now() + options.startDelay) }
+          : {}),
+      });
+      if (result === "already_started")
+        throw errors.alreadyStarted(options.workflowId, workflowType);
+      return { workflowId: options.workflowId, firstExecutionRunId: runId };
+    },
+    signalWithStart: async (workflowType, options) => {
+      const runId = newOrchestratorRunId();
+      await jobs.signalWithStart({
+        workflowType,
+        workflowId: options.workflowId,
+        input: options.args?.[0] ?? null,
+        runId,
+      });
+      return { workflowId: options.workflowId, signaledRunId: runId };
+    },
+    getHandle: (workflowId) => ({
+      workflowId,
+      describe: async () => {
+        const status = await jobs.latestRun(workflowId);
+        if (status === null) throw errors.notFound(workflowId);
+        return { workflowId, status: { name: status } };
+      },
+    }),
+  };
+}

@@ -1,5 +1,15 @@
-import { asyncLocalStorage, CancelledFailure, Context, type Info } from "@temporalio/activity";
-import type { Logger, MetricMeter } from "@temporalio/common";
+import {
+  asyncLocalStorage,
+  CancelledFailure,
+  Context,
+  type Info,
+  type log,
+  type metricMeter,
+} from "@temporalio/activity";
+
+// @temporalio/common is not a direct dependency; take its types from the activity package.
+type Logger = typeof log;
+type MetricMeter = typeof metricMeter;
 
 /**
  * Runs existing activity functions outside a Temporal worker.
@@ -131,9 +141,7 @@ export function createOrchestratorActivityExecution(
   // Same as the SDK: an activity that never awaits `cancelled` must not raise
   // an unhandled rejection.
   cancelled.catch(() => undefined);
-  const ContextConstructor = Context as unknown as new (
-    ...args: unknown[]
-  ) => Context;
+  const ContextConstructor = Context as unknown as new (...args: unknown[]) => Context;
   const context = new ContextConstructor(
     info,
     cancelled,
