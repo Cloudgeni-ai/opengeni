@@ -302,6 +302,11 @@ stopped after unattended-upgrades restarted journald.
 5. **The bucket split (M1).** Turn on `host_objects_by_prefix` (hosts
    limited to `archive/`, read-only `bundles/`), and decide where
    other objects and end-to-end runs live.
+6. **Earlier commits of this record's pull request.** Two earlier
+   commits carried the record before deployment detail was removed, and
+   stay readable through the pull request's refs. Ask GitHub Support to
+   purge them, or accept them as disclosed (the C1 authority replacement
+   already covers the key).
 
 ## Operator steps
 
@@ -320,6 +325,6 @@ stopped after unattended-upgrades restarted journald.
 |---|---|
 | Reviewed by | Independent review session, 7 December 2026, `main` at `9c7a532` |
 | Code fixes | The pull request adding this file (C2, M2, L1, L2; opt-in H3, M1, C1 key path; L3 in Terraform) |
-| Decisions 1 to 5 | Bendik: (date and choices) |
+| Decisions 1 to 6 | Bendik: (date and choices) |
 | Operator steps done | (who, date) |
 | Compute may become the default | Bendik: (yes or no, date) |

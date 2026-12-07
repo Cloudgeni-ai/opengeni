@@ -20,8 +20,8 @@ use tokio_postgres::types::{Json, ToSql};
 
 use super::{
     Admission, Admits, AgentRef, Collector, Counted, Forsaken, Found, Gone, HostRow, Import,
-    Imported, Inserted, Left, LifecycleRow, Linked, LostCopy, PointerRow, RequestRow, Result,
-    SandboxRow, Spec, Store, StoreError, TEMPLATE_PREFIX, TemplateRow, Write, admits, rule,
+    Imported, Inserted, LifecycleRow, Linked, LostCopy, PointerRow, RequestRow, Result, SandboxRow,
+    Spec, Store, StoreError, TEMPLATE_PREFIX, TemplateRow, Write, admits, rule,
 };
 
 mod connect;
@@ -278,17 +278,6 @@ fn lost_of(row: &Row) -> Result<Option<LostCopy>> {
     Ok(lost.map(|Json(lost)| lost))
 }
 
-/// The note in a sandbox `row` of who last left it without an owner.
-fn left_of(row: &Row) -> Result<Option<Left>> {
-    let host: Option<String> = row.try_get("left_by").map_err(corrupt)?;
-    Ok(host
-        .zip(optional(row, "left_at")?)
-        .map(|(host, epoch)| Left {
-            host,
-            epoch: OwnerEpoch(epoch),
-        }))
-}
-
 /// A sandbox row's fields as statement parameters, in
 /// [`SANDBOX_COLUMNS`] order without the version.
 struct Fields {
@@ -528,7 +517,7 @@ impl PostgresStore {
                 taken: OwnerEpoch(small(row.get("taken"))?),
                 whole: optional(&row, "whole_epoch")?.map(OwnerEpoch),
             };
-            rows.insert(id, (ownership, lost_of(&row)?, left_of(&row)?));
+            rows.insert(id, (ownership, lost_of(&row)?, lost::left_of(&row)?));
         }
         let sets_aside = register.capacity.sets_aside;
         let mut rulings: Vec<Ruling> = Vec::with_capacity(register.held.len());
@@ -1123,6 +1112,13 @@ impl Store for PostgresStore {
 
     async fn pointer(&self, name: &str) -> Result<Option<PointerRow>> {
         self.pointer_now(name).await
+    }
+
+    async fn sandbox_pointer(
+        &self,
+        id: Id,
+    ) -> Result<Option<(Option<HostId>, Option<PointerRow>)>> {
+        self.sandbox_pointer_now(id).await
     }
 
     async fn write_pointer(

@@ -745,6 +745,14 @@ pub trait Store: Send + Sync + 'static {
     /// Pointer `name`, or `None` when there is none.
     fn pointer(&self, name: &str) -> impl Future<Output = Result<Option<PointerRow>>> + Send;
 
+    /// Sandbox `id`'s owner and its pointer, read together, so the owner
+    /// is the one the pointer was read under; `None` when there is no such
+    /// sandbox.
+    fn sandbox_pointer(
+        &self,
+        id: Id,
+    ) -> impl Future<Output = Result<Option<(Option<HostId>, Option<PointerRow>)>>> + Send;
+
     /// Keeps `pointer` under `owner` as `name` only if it is still version
     /// `on` (with `None`, only if there is none): the version it is kept
     /// as, or `None` when it changed or appeared meanwhile.

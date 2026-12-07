@@ -153,12 +153,18 @@ async fn owned<S: Store>(
 ) -> Result<Ownership, Refused> {
     match api.0.store.sandbox(id).await.map_err(unavailable)? {
         Some(row) if row.ownership.owner == Some(host) => Ok(row.ownership),
-        _ => Err(refused(
-            host,
-            name,
-            "this host does not own the sandbox, so it may not use its pointer",
-        )),
+        _ => Err(not_owner(host, name)),
     }
+}
+
+/// The refusal of a host that does not own the sandbox pointer `name` is
+/// named for.
+fn not_owner(host: HostId, name: &str) -> Refused {
+    refused(
+        host,
+        name,
+        "this host does not own the sandbox, so it may not use its pointer",
+    )
 }
 
 /// Whether `write`, of an image's pointer, only starts storing the image
@@ -216,10 +222,16 @@ pub(super) async fn read<S: Store>(
         host,
         kind,
     } = pointers_for(&api, &peer, read.epoch, &read.name).await?;
-    if let Kind::Sandbox(id) = kind {
-        owned(&api, host, id, &read.name).await?;
-    }
-    let kept = pointers.read(&read.name).await.map_err(unanswered)?;
+    let kept = match kind {
+        // Its owner and its pointer, from one read: a hand-off between
+        // the two never pairs the old owner's check with the new owner's
+        // pointer.
+        Kind::Sandbox(id) => match pointers.read_sandbox(id).await.map_err(unanswered)? {
+            Some((owner, kept)) if owner == Some(host) => kept,
+            _ => return Err(not_owner(host, &read.name)),
+        },
+        Kind::Image => pointers.read(&read.name).await.map_err(unanswered)?,
+    };
     let now_ms = pointers.now_ms().await.map_err(unanswered)?;
     let packs = packs(pointers, &headers).await?;
     Ok(Json(PointerFound {

@@ -1070,14 +1070,16 @@ impl Store for MemoryStore {
     }
 
     fn pointer(&self, name: &str) -> impl Future<Output = Result<Option<PointerRow>>> + Send {
-        *self
-            .calls
-            .pointer_reads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(name.to_owned())
-            .or_default() += 1;
+        self.read_pointer(name);
         ready(Ok(self.lock().pointer(name)))
+    }
+
+    fn sandbox_pointer(
+        &self,
+        id: Id,
+    ) -> impl Future<Output = Result<Option<(Option<HostId>, Option<PointerRow>)>>> + Send {
+        self.read_pointer(&id.to_string());
+        ready(Ok(self.lock().sandbox_pointer(id)))
     }
 
     fn write_pointer(
@@ -1098,19 +1100,9 @@ impl Store for MemoryStore {
         pointer: &[u8],
         on: Option<i64>,
     ) -> impl Future<Output = Result<Option<i64>>> + Send {
-        let mut inner = self.lock();
-        let held = name
-            .parse::<Id>()
-            .ok()
-            .and_then(|id| inner.sandboxes.get(&id))
-            .is_some_and(|row| {
-                row.ownership.owner == Some(host) && row.ownership.epoch == owner.epoch
-            });
-        ready(Ok(if held {
-            inner.write_pointer(name, owner, pointer, on)
-        } else {
-            None
-        }))
+        ready(Ok(self
+            .lock()
+            .write_held_pointer(name, host, owner, pointer, on)))
     }
 
     fn pointer_names(&self) -> impl Future<Output = Result<Vec<String>>> + Send {

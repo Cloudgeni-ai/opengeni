@@ -4,10 +4,22 @@
 
 use compute_fleet::{HostId, OwnerEpoch, Ownership};
 use deadpool_postgres::Transaction;
+use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 
-use super::{PostgresStore, big, database, optional, small};
-use crate::store::{Forsaken, Gone, LostCopy, Result};
+use super::{PostgresStore, big, corrupt, database, optional, small};
+use crate::store::{Forsaken, Gone, Left, LostCopy, Result};
+
+/// The note in a sandbox `row` of who last left it without an owner.
+pub(super) fn left_of(row: &Row) -> Result<Option<Left>> {
+    let host: Option<String> = row.try_get("left_by").map_err(corrupt)?;
+    Ok(host
+        .zip(optional(row, "left_at")?)
+        .map(|(host, epoch)| Left {
+            host,
+            epoch: OwnerEpoch(epoch),
+        }))
+}
 
 /// Writes `ownership` and the loss `lost` over sandbox `name`'s row in
 /// `tx`, raising its version, and notes who left it if this takes it from

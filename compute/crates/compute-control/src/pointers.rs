@@ -150,6 +150,16 @@ impl<S: Store> Pointers<S> {
         Ok(self.store.pointer(name).await?)
     }
 
+    /// Sandbox `id`'s owner and its pointer, read together; `None` when
+    /// there is no such sandbox.
+    pub async fn read_sandbox(
+        &self,
+        id: compute_protocol::host::Id,
+    ) -> Result<Option<(Option<HostId>, Option<PointerRow>)>, Unanswered> {
+        self.ready().await?;
+        Ok(self.store.sandbox_pointer(id).await?)
+    }
+
     /// Keeps `pointer` under `owner` as `name` only if it is still version
     /// `on` (with `None`, only if there is none): the version it is kept as,
     /// or `None` when it changed meanwhile.

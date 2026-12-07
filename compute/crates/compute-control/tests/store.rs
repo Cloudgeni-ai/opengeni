@@ -2833,6 +2833,12 @@ async fn held_pointer_writes<S: Store>(store: S) {
         (kept.version, kept.pointer.as_slice()),
         (second, b"second".as_slice())
     );
+    // Its owner and pointer read together: nobody owns it now.
+    assert_eq!(
+        store.sandbox_pointer(row.id).await.unwrap(),
+        Some((None, Some(kept.clone())))
+    );
+    assert_eq!(store.sandbox_pointer(sandbox(host).id).await.unwrap(), None);
     // The service's own writes are not held to an owner.
     assert!(
         store

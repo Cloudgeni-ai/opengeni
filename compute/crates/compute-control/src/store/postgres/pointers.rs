@@ -84,6 +84,34 @@ impl PostgresStore {
             .map(pointer_row))
     }
 
+    /// One statement, so one snapshot: the owner is the one the pointer
+    /// was read under.
+    pub(super) async fn sandbox_pointer_now(
+        &self,
+        id: compute_protocol::host::Id,
+    ) -> Result<Option<(Option<HostId>, Option<PointerRow>)>> {
+        let row = self
+            .client()
+            .await?
+            .query_opt(
+                "select s.owner, p.owner_epoch, p.owner_save, p.pointer, p.version \
+                 from compute_sandboxes s left join compute_pointers p on p.name = s.id \
+                 where s.id = $1",
+                &[&id.to_string()],
+            )
+            .await
+            .map_err(database)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let owner = row
+            .get::<_, Option<i64>>("owner")
+            .map(|owner| small(owner).map(HostId))
+            .transpose()?;
+        let version: Option<i64> = row.get("version");
+        Ok(Some((owner, version.map(|_| pointer_row(&row)))))
+    }
+
     pub(super) async fn write_pointer_now(
         &self,
         name: &str,
