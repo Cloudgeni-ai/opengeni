@@ -52,13 +52,24 @@ function headers(extra = {}) {
 }
 
 async function request(method, path, body, base = state.baseUrl, requestTimeoutMs = 30_000) {
-  const response = await fetch(`${base}${path}`, {
-    method,
-    headers: headers(body === undefined ? {} : { "content-type": "application/json" }),
-    body: body === undefined ? undefined : JSON.stringify(body),
-    redirect: "manual",
-    signal: AbortSignal.timeout(requestTimeoutMs),
-  });
+  let response;
+  try {
+    response = await fetch(`${base}${path}`, {
+      method,
+      headers: headers(body === undefined ? {} : { "content-type": "application/json" }),
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: "manual",
+      signal: AbortSignal.timeout(requestTimeoutMs),
+    });
+  } catch (error) {
+    if (error?.name === "TimeoutError") {
+      throw new Error(
+        `${method} ${path.split("?")[0]} got no answer within ${Math.round(requestTimeoutMs / 1000)}s`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
   state.contract = response.headers.get(CONTRACT_HEADER) ?? state.contract;
   const text = await response.text();
   let json = null;
@@ -85,20 +96,39 @@ function describeFetchError(error, url) {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function runTurn(message, payloadExtra) {
-  const created = await request("POST", `/v1/workspaces/${state.workspaceId}/sessions`, {
-    initialMessage: message,
-    profile: { title: "Smoke check" },
-    visibility: "private",
-    metadata: { smokeTest: true },
-    ...payloadExtra,
-  });
+  const deadline = Date.now() + timeoutMs;
+  // Starting a chat on a machine that is still reconnecting after an upgrade
+  // can take a minute or more, or be refused while its connection is not yet
+  // live, so it shares the turn's time budget.
+  const create = () =>
+    request(
+      "POST",
+      `/v1/workspaces/${state.workspaceId}/sessions`,
+      {
+        initialMessage: message,
+        profile: { title: "Smoke check" },
+        visibility: "private",
+        metadata: { smokeTest: true },
+        ...payloadExtra,
+      },
+      state.baseUrl,
+      Math.max(1_000, Math.min(180_000, deadline - Date.now())),
+    );
+  let created = await create();
+  while (
+    created.status === 422 &&
+    /enrollment|offline/iu.test(created.text) &&
+    Date.now() < deadline - 60_000
+  ) {
+    await sleep(5_000);
+    created = await create();
+  }
   if (created.status < 200 || created.status > 299) {
     throw new Error(
       `creating a chat returned HTTP ${created.status}: ${created.text.slice(0, 300)}`,
     );
   }
   const sessionId = created.json?.id;
-  const deadline = Date.now() + timeoutMs;
   let status = created.json?.status;
   let list = [];
   let after = 0;
