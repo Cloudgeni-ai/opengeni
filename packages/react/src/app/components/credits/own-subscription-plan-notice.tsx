@@ -122,21 +122,22 @@ export function OwnSubscriptionPlanNotice({
       tone={onDismiss ? "info" : "waiting"}
       title={`Using your own subscription needs ${plan.label}`}
       {...(onDismiss ? { onDismiss } : {})}
+      actionLayout="responsive"
+      action={
+        canUpgrade ? (
+          <UpgradePlanButton workspaceId={workspaceId} planLabel={plan.label} />
+        ) : undefined
+      }
     >
-      <div data-testid="own-subscription-plan-notice">
-        {canUpgrade ? (
-          price ? (
-            <span>{`${plan.label} is ${price}.`}</span>
-          ) : null
-        ) : (
-          <span>{`Ask an organization owner to upgrade to ${plan.label}.`}</span>
-        )}
-        {canUpgrade ? (
-          <div className="mt-2 flex flex-wrap gap-2">
-            <UpgradePlanButton workspaceId={workspaceId} planLabel={plan.label} />
-          </div>
-        ) : null}
-      </div>
+      {canUpgrade ? (
+        price ? (
+          <span data-testid="own-subscription-plan-notice">{`${plan.label} is ${price}.`}</span>
+        ) : null
+      ) : (
+        <span data-testid="own-subscription-plan-notice">
+          {`Ask an organization owner to upgrade to ${plan.label}.`}
+        </span>
+      )}
     </Notice>
   );
 }

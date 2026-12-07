@@ -11,6 +11,7 @@ import { userErrorText } from "@opengeni/react/ui/api-error";
 import { planCheckoutReturnUrl } from "@opengeni/react/app/lib/credit-checkout";
 import {
   planDate,
+  planSeats,
   subscriptionAction,
   type CatalogPlan,
   type PlanAction,
@@ -154,9 +155,7 @@ export function SubscriptionPlans({
             </p>
             <p className="mt-0.5 text-sm leading-5 text-fg-muted">
               {price !== null ? `${planPrice(price)} a month · ` : null}
-              {plan.seatLimit === null
-                ? `${plan.seatsUsed} ${plan.seatsUsed === 1 ? "seat" : "seats"} used`
-                : `${plan.seatsUsed} of ${plan.seatLimit} seats used`}
+              {planSeats(plan)}
             </p>
           </div>
           {canManage ? (
