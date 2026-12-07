@@ -916,8 +916,8 @@ impl<S: Store> Sizing<S> {
     /// The members of the group whose instance is older than
     /// [`Shrinking::rotate_after`] or made from another template than
     /// `template`, the group's own, oldest first, with whether the group,
-    /// as `seen`, keeps what its policy asks for without each: none
-    /// without rotation.
+    /// as `seen`, keeps what its policy asks for without each, and the
+    /// members whose age is not read yet: none without rotation.
     async fn aged(
         &mut self,
         scaling: &Scaling,
@@ -926,12 +926,17 @@ impl<S: Store> Sizing<S> {
         members: &[Member],
         hosts: &HashMap<String, GroupHost>,
         seen: &GroupView,
-    ) -> Vec<Aged> {
+    ) -> (Vec<Aged>, Vec<String>) {
         let Some(after) = rules.rotate_after else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         self.ages.refresh(&scaling.group, members).await;
-        aged(
+        let unread = members
+            .iter()
+            .filter(|member| !member.leaving && self.ages.made(member).is_none())
+            .map(|member| member.name.clone())
+            .collect();
+        let aged = aged(
             &self.ages,
             crate::service::now_ms(),
             after,
@@ -940,7 +945,8 @@ impl<S: Store> Sizing<S> {
             hosts,
             seen,
             &scaling.policy,
-        )
+        );
+        (aged, unread)
     }
 }
 
@@ -1192,7 +1198,7 @@ async fn scale<S: Store>(
     let mut decision = scaling.policy.decide(&seen);
     if let Some(shrinking) = &scaling.shrinking {
         sizing.collect().await;
-        let aged = sizing
+        let (aged, unread) = sizing
             .aged(
                 scaling,
                 shrinking,
@@ -1212,6 +1218,7 @@ async fn scale<S: Store>(
                 hosts: &hosts,
                 min_hosts: scaling.policy.min_hosts,
                 aged: &aged,
+                unread: &unread,
                 coming: seen.booting.saturating_add(seen.stalled),
             },
         );

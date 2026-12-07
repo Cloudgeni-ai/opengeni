@@ -34,7 +34,8 @@ expect() { # expect WHAT WANTED GOT
 
 mkdir -p "$work/bin"
 # systemctl and systemd-run record what they are asked; is-active answers
-# from $work/active, which systemd-run fills.
+# from $work/active, which systemd-run fills, unless $work/run-fails
+# makes it fail.
 cat >"$work/bin/systemctl" <<EOF
 #!/bin/sh
 echo "systemctl \$*" >>"$work/calls"
@@ -46,6 +47,7 @@ EOF
 cat >"$work/bin/systemd-run" <<EOF
 #!/bin/sh
 echo "systemd-run \$*" >>"$work/calls"
+[ ! -e "$work/run-fails" ] || exit 1
 touch "$work/active"
 EOF
 cat >"$work/bin/modprobe" <<EOF
@@ -157,6 +159,21 @@ NO_RSYSLOG=1 host 32874672 22884
 setup
 expect "no rsyslog: console log all the same" 1 "$(calls '^systemd-run')"
 expect "no rsyslog: nothing restarted" 0 "$(calls 'try-restart rsyslog')"
+# The console log cannot start: rsyslog's rule stays, and one a boot
+# before stopped comes back, so the journal still reaches the port.
+host 32874672 22884
+touch "$work/run-fails"
+setup
+expect "console log failing: tried" 1 "$(calls '^systemd-run')"
+[ ! -e "$dropin" ] && ok "console log failing: rsyslog's rule left alone" || bad "console log failing: rsyslog's rule stopped"
+expect "console log failing: rsyslog not restarted" 0 "$(calls 'try-restart rsyslog')"
+host 32874672 22884
+printf '%s\n' 'daemon,kern.* stop' >"$dropin"
+touch "$work/run-fails"
+setup
+[ ! -e "$dropin" ] && ok "console log failing: a rule stopped before comes back" || bad "console log failing: drop-in from before left"
+expect "console log failing: rsyslog restarted for it" 1 "$(calls 'try-restart rsyslog')"
+rm -f "$work/run-fails"
 
 # console-log, against a stand-in journal: $JOURNAL, one entry a line,
 # each entry's place its line number. Like journalctl, the stand-in shows

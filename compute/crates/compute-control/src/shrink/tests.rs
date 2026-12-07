@@ -92,6 +92,7 @@ fn look(at: Instant, now_ms: u64, decision: ScaleDecision, group: &Group) -> Loo
         hosts: &group.hosts,
         min_hosts: 1,
         aged: &[],
+        unread: &[],
         coming: 0,
     }
 }
@@ -1137,6 +1138,82 @@ fn a_rotation_is_not_taken_back_when_the_group_would_grow() {
             0,
             1,
         ),
+        Step::TakeBack("h-a".into())
+    );
+}
+
+/// A leader that takes over a drain before it has read the host's age
+/// (its age cache starts empty, and the reads go beside its loop) does
+/// not take the drain back when the group would grow: it may be a
+/// rotation. Once the age is read it settles: a host past its age goes on
+/// as a rotation, and still is not taken back; one that is not is a
+/// shrink's, taken back on growth as before.
+#[test]
+fn a_new_leader_does_not_take_back_a_drain_before_it_knows_the_hosts_age() {
+    let start = Instant::now();
+    let draining_a = group(&[
+        ("h-a", 10, Ours(NOW_MS)),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+    ]);
+    let unread = ["h-a".to_owned(), "h-b".to_owned(), "h-c".to_owned()];
+    let look_at =
+        |at: Instant, decision: ScaleDecision, aged: &'static [Aged], unread: &'static [String]| {
+            let mut seen = look(at, NOW_MS, decision, &draining_a);
+            seen.aged = aged;
+            seen.unread = unread;
+            seen.min_hosts = 1;
+            seen
+        };
+    let unread: &'static [String] = Vec::leak(unread.to_vec());
+    let old: &'static [Aged] = Vec::leak(vec![aged("h-a", 1, true)]);
+
+    // Taken over with nothing read, the group asking to grow: not taken
+    // back, then or at the next look.
+    let mut leader = Shrinker::default();
+    let grow = ScaleDecision::Grow { to: 3 };
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(start, grow, &[], unread)),
+        Step::Drain("h-a".into())
+    );
+    assert_ne!(
+        leader.plan(&ROTATING, &look_at(start + secs(1), grow, &[], unread)),
+        Step::TakeBack("h-a".into())
+    );
+    // Its age read, past it: a rotation, still not taken back.
+    assert_ne!(
+        leader.plan(&ROTATING, &look_at(start + secs(30), grow, old, &[])),
+        Step::TakeBack("h-a".into())
+    );
+    assert!(leader.seen(start + secs(30)).rotating);
+
+    // A first look that holds, then the age read and not past it: a
+    // shrink's drain, taken back once the group would grow.
+    let mut leader = Shrinker::default();
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(start, ScaleDecision::Hold, &[], unread)),
+        Step::Drain("h-a".into())
+    );
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(start + secs(30), grow, &[], &[])),
+        Step::TakeBack("h-a".into())
+    );
+    assert!(!leader.seen(start + secs(30)).rotating);
+
+    // A first look that holds, then the age read and past it: a rotation,
+    // not taken back.
+    let mut leader = Shrinker::default();
+    leader.plan(&ROTATING, &look_at(start, ScaleDecision::Hold, &[], unread));
+    assert_ne!(
+        leader.plan(&ROTATING, &look_at(start + secs(30), grow, old, &[])),
+        Step::TakeBack("h-a".into())
+    );
+    assert!(leader.seen(start + secs(30)).rotating);
+
+    // With rotation off, a drain is a shrink's at once.
+    let mut leader = Shrinker::default();
+    assert_eq!(
+        leader.plan(&RULES, &look_at(start, grow, &[], &[])),
         Step::TakeBack("h-a".into())
     );
 }

@@ -48,7 +48,10 @@
 //! grow: the group grows around it, as it does around any draining host.
 //! Nothing of a rotation is kept apart from the store's note that the
 //! leader drained the host, and the instance's age, which the cloud keeps:
-//! a leader after this one goes on with it as a rotation.
+//! a leader after this one goes on with it as a rotation. Until it has
+//! read the host's age, it does not take such a drain back when the group
+//! would grow, as it may be a rotation; once read, a drain of a host not
+//! past its age is a shrink's.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -174,6 +177,10 @@ pub struct Look<'a> {
     /// Members of the group whose instance is past
     /// [`Shrinking::rotate_after`], oldest first.
     pub aged: &'a [Aged],
+    /// With rotation on, members whose instance's age the leader has not
+    /// read yet (as right after it took over): whether a drain of one is
+    /// a rotation is not known yet.
+    pub unread: &'a [String],
     /// Places in the group asked for that have no registered host yet,
     /// booting or stalled: a rotation waits for them.
     pub coming: u32,
@@ -213,11 +220,24 @@ struct Outgoing {
     last: Option<Drained>,
     /// Whether the leader has seen it draining as it should.
     seen_draining: bool,
-    /// Whether it is on its way out for its age, rather than for the
-    /// group's spare: it is not taken back when the group would grow.
-    rotation: bool,
+    /// Why it is on its way out.
+    why: Why,
     /// Where its way out stands.
     way: Way,
+}
+
+/// Why a host is on its way out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// For the group's spare: taken back when the group would grow.
+    Shrink,
+    /// For its age, or an older template: not taken back when the group
+    /// would grow.
+    Rotation,
+    /// Not known yet: a leader's drain this leadership went on with before
+    /// it read the host's age. Not taken back when the group would grow
+    /// until it is known to be a shrink's.
+    Unknown,
 }
 
 impl Outgoing {
@@ -350,7 +370,7 @@ impl Shrinker {
             rotating: self
                 .outgoing
                 .as_ref()
-                .is_some_and(|outgoing| outgoing.rotation),
+                .is_some_and(|outgoing| outgoing.why == Why::Rotation),
             aged: self.aged,
             rotated: self.rotated,
             replacements: self.replacements,
@@ -365,12 +385,13 @@ impl Shrinker {
         } else {
             0
         };
+        self.settle_why(rules, look);
         match look.decision {
             ScaleDecision::Grow { .. } => {
                 self.wanted_since = None;
                 self.changed = Some(now);
                 if let Some(outgoing) = self.outgoing.as_mut().filter(|outgoing| {
-                    outgoing.ours && !outgoing.rotation && outgoing.way == Way::Out
+                    outgoing.ours && outgoing.why == Why::Shrink && outgoing.way == Way::Out
                 }) {
                     outgoing.way = Way::Back(Back::Grow);
                 }
@@ -397,13 +418,23 @@ impl Shrinker {
                 "going on with a leader's drain of a host to remove it"
             );
             let head_start = Duration::from_millis(look.now_ms.saturating_sub(at_ms));
-            // One past its age goes on as a rotation.
-            let rotation =
-                rules.rotate_after.is_some() && look.aged.iter().any(|aged| aged.name == name);
-            self.start(name, now, true, head_start, rotation);
+            // One past its age goes on as a rotation; one whose age is not
+            // read yet, as one that may be.
+            let why = if rules.rotate_after.is_none() {
+                Why::Shrink
+            } else if look.aged.iter().any(|aged| aged.name == name) {
+                Why::Rotation
+            } else if look.unread.iter().any(|unread| unread == name) {
+                Why::Unknown
+            } else {
+                Why::Shrink
+            };
+            self.start(name, now, true, head_start, why);
             if let (ScaleDecision::Grow { .. }, Some(outgoing)) = (
                 look.decision,
-                self.outgoing.as_mut().filter(|outgoing| !outgoing.rotation),
+                self.outgoing
+                    .as_mut()
+                    .filter(|outgoing| outgoing.why == Why::Shrink),
             ) {
                 outgoing.way = Way::Back(Back::Grow);
             }
@@ -413,7 +444,7 @@ impl Shrinker {
         }
         if let Some(name) = self.adoptable(rules, look) {
             tracing::info!(host = %name, "removing a host of the group that someone else drained");
-            self.start(&name, now, false, Duration::ZERO, false);
+            self.start(&name, now, false, Duration::ZERO, Why::Shrink);
             return self
                 .outgoing_step(rules, look, capable)
                 .unwrap_or(Step::Hold);
@@ -440,7 +471,7 @@ impl Shrinker {
             host = %name,
             "the host group has more spare than it needs; draining a host to remove it"
         );
-        self.start(&name, now, true, Duration::ZERO, false);
+        self.start(&name, now, true, Duration::ZERO, Why::Shrink);
         self.outgoing_step(rules, look, capable)
             .unwrap_or(Step::Hold)
     }
@@ -483,7 +514,7 @@ impl Shrinker {
                 stale_template = aged.stale,
                 "a host has run longer than the group's hosts may, or from an older template; draining it to replace it"
             );
-            self.start(&aged.name, look.now, true, Duration::ZERO, true);
+            self.start(&aged.name, look.now, true, Duration::ZERO, Why::Rotation);
             return Some(
                 self.outgoing_step(rules, look, capable)
                     .unwrap_or(Step::Hold),
@@ -695,14 +726,7 @@ impl Shrinker {
         })
     }
 
-    fn start(
-        &mut self,
-        name: &str,
-        now: Instant,
-        ours: bool,
-        head_start: Duration,
-        rotation: bool,
-    ) {
+    fn start(&mut self, name: &str, now: Instant, ours: bool, head_start: Duration, why: Why) {
         self.wanted_since = None;
         self.outgoing = Some(Outgoing {
             name: name.to_owned(),
@@ -713,9 +737,30 @@ impl Shrinker {
             drained_since: None,
             last: None,
             seen_draining: false,
-            rotation,
+            why,
             way: Way::Out,
         });
+    }
+
+    /// Settles why the host on its way out goes, once the leader has read
+    /// its age: a rotation if it is past it (or of an older template), a
+    /// shrink's otherwise; with rotation off, a shrink's.
+    fn settle_why(&mut self, rules: &Shrinking, look: &Look<'_>) {
+        let Some(outgoing) = self
+            .outgoing
+            .as_mut()
+            .filter(|outgoing| outgoing.why == Why::Unknown)
+        else {
+            return;
+        };
+        if rules.rotate_after.is_none() {
+            outgoing.why = Why::Shrink;
+        } else if look.aged.iter().any(|aged| aged.name == outgoing.name) {
+            outgoing.why = Why::Rotation;
+            tracing::info!(host = %outgoing.name, "a leader's drain of a host past its age goes on as a rotation");
+        } else if !look.unread.contains(&outgoing.name) {
+            outgoing.why = Why::Shrink;
+        }
     }
 
     /// Takes in what a drain pass of host `name` that ended at `now` came
@@ -761,7 +806,7 @@ impl Shrinker {
             .filter(|outgoing| outgoing.name == name)
         {
             outgoing.way = Way::Removing;
-            rotation = outgoing.rotation;
+            rotation = outgoing.why == Why::Rotation;
         }
         match removed {
             Ok(()) => {

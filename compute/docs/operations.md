@@ -607,7 +607,9 @@ to hosts that offer them; other pools' teams reach none.
   finish within `--scale-drain-within-s` is taken back, as for a shrink,
   and the leader leaves that host be for as long; the next oldest goes
   meanwhile. The store keeps the leader's drain, and a new leader takes a
-  drain of a host past its age as a rotation. The leader reads each
+  drain of a host past its age as a rotation; until it has read the
+  host's age it does not take the drain back when the group would grow,
+  in case it is one. The leader reads each
   instance's creation time and template from the cloud at most hourly,
   beside its loop (four reads at once, a failed one again after a
   minute), so a slow cloud API never holds up watching leases or giving
@@ -670,7 +672,8 @@ to hosts that offer them; other pools' teams reach none.
   of its own in the `systemd-journal` group, and copies every facility,
   `auth` included, so whoever can read the project's serial-port logs can
   read the host's journal. The GCE guest environment's own rule, rsyslog
-  copying `daemon` and `kern` to `/dev/console`, is stopped by
+  copying `daemon` and `kern` to `/dev/console`, is stopped (only while
+  the forwarder runs; if it cannot start, the rule stays) by
   `/etc/rsyslog.d/89-compute-console.conf` so lines are not repeated; it
   stopped for good on any rsyslog restart (such as an
   unattended-upgrades upgrade of rsyslog), as rsyslog then runs as

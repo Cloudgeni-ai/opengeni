@@ -206,18 +206,28 @@ fi
 # what compute-console-log writes, so a drop-in ahead of it stops it.
 tty=$root/dev/ttyS0
 rsyslog_dropin=$root/etc/rsyslog.d/89-compute-console.conf
+# rsyslog's console rule is stopped only while compute-console-log runs:
+# one that could not start leaves it copying what it can.
+console_running=no
 if [ "$console_log" != off ] && [ -c "$tty" ]; then
-  if ! systemctl is-active -q compute-console-log.service; then
+  if systemctl is-active -q compute-console-log.service; then
+    console_running=yes
+  else
     systemctl reset-failed compute-console-log.service >/dev/null 2>&1 || true
-    systemd-run --quiet --unit=compute-console-log \
+    if systemd-run --quiet --unit=compute-console-log \
       --description="Opengeni compute host journal on the serial console" \
       --property=Restart=always --property=RestartSec=5 \
       --property=DynamicUser=yes --property=SupplementaryGroups=systemd-journal \
       --property=StateDirectory=compute-console-log \
       --property=StandardOutput="file:$tty" --property=Nice=10 \
-      --setenv=SYSTEMD_COLORS=0 "$here/console-log" "$console_log" ||
-      echo "host-setup: could not start compute-console-log; the journal does not reach the serial console" >&2
+      --setenv=SYSTEMD_COLORS=0 "$here/console-log" "$console_log"; then
+      console_running=yes
+    else
+      echo "host-setup: could not start compute-console-log; leaving rsyslog's console rule to copy what it can" >&2
+    fi
   fi
+fi
+if [ "$console_running" = yes ]; then
   if [ -d "$root/etc/rsyslog.d" ]; then
     rule='# Written by Opengeni compute host-setup: compute-console-log copies the
 # journal to the serial console, so the console rule of the GCE guest
