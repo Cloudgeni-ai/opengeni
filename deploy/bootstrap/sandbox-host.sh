@@ -69,11 +69,16 @@ if [ ! -L "$etc/certificate" ]; then
 fi
 mark certificate
 
-# The state volume, on the first install: the data disk the adapter names.
+# The state volume, on the first install: the data disk the adapter names,
+# which some clouds attach a little after the first boot.
 state=""
 if [ ! -s "$etc/state-volume.uuid" ]; then
-  state=$(state_disk)
-  [ -n "$state" ] || { log "no data disk for the state volume"; exit 1; }
+  for _ in $(seq 24); do
+    state=$(state_disk)
+    [ -z "$state" ] || break
+    sleep 5
+  done
+  [ -n "$state" ] || { log "no data disk for the state volume after 2 minutes"; exit 1; }
   [ -z "$(lsblk -no MOUNTPOINTS "$state" | tr -d '[:space:]')" ] || { log "$state is in use; not formatting it"; exit 1; }
 fi
 
@@ -137,4 +142,24 @@ authority=()
 [ -s "$etc/authority.pem.new" ] && authority=(--authority "$etc/authority.pem.new")
 "$bundle/install.sh" --config "$etc/host.env.new" "${authority[@]}" ${state:+--state-device "$state"}
 mark installed
+
+# Sharing the machine with k3s: the kubelet counts the huge pages only when
+# it starts, and until then takes the sandboxes' memory for its pods.
+# Restarting k3s leaves the pods running.
+if [ -n "${SHARED:-}" ] && systemctl is-active -q k3s; then
+  pages=$(awk '/HugePages_Total/ {print $2}' /proc/meminfo)
+  seen=$(k3s kubectl get nodes -o jsonpath='{.items[0].status.capacity.hugepages-2Mi}' 2>/dev/null) || seen=""
+  # A quantity in its canonical form (0, 512Mi, 8Gi) in MiB.
+  case $seen in
+    *Gi) seen=$((${seen%Gi} * 1024)) ;;
+    *Mi) seen=${seen%Mi} ;;
+    *Ki) seen=$((${seen%Ki} / 1024)) ;;
+    [0-9]*) seen=$((seen / 1048576)) ;;
+    *) seen="" ;;
+  esac
+  if [ "$pages" -gt 0 ] && [ -n "$seen" ] && [ "$seen" -ne $((pages * 2)) ]; then
+    log "restarting k3s so the kubelet counts the huge pages"
+    systemctl restart k3s
+  fi
+fi
 log "installed; the agent connects to $CONTROL_URL"
