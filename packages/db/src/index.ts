@@ -1,5 +1,6 @@
 export * from "./billing-credit-notifications";
 export * from "./account-denial";
+export * from "./session-secret-output-redactions";
 import {
   recoverProviderClockAfterDependencyWait,
   PROVIDER_RECOVERY_SUSPENDED_AT,
@@ -102733,6 +102734,12 @@ export type SettleCodemodeOperationWithOutputInput = {
   operationId: string;
   claimId: string;
   producerId: string;
+  /**
+   * What the stored `agent.toolCall.output` event shows, when it differs from
+   * what the program reads back (saved secret values redacted for the
+   * timeline; the operation keeps the real result).
+   */
+  eventOutput?: AttemptToolResult;
   settlement:
     | { state: "completed"; result: AttemptToolResult }
     | {
@@ -102793,28 +102800,34 @@ export async function adoptCodemodeApprovalWithOutput(
   return { operation, events };
 }
 
+/** The tool output a settled Codemode call's `agent.toolCall.output` event shows. */
+export function codemodeSettlementOutput(
+  settlement: SettleCodemodeOperationWithOutputInput["settlement"],
+): AttemptToolResult {
+  return settlement.state === "completed"
+    ? settlement.result
+    : {
+        content: [
+          {
+            type: "text",
+            text: settlement.errorMessage.slice(0, 4_096),
+          },
+        ],
+        isError: true,
+        _meta: {
+          codemodeState: settlement.state,
+          errorCode: settlement.errorCode.slice(0, 128),
+        },
+      };
+}
+
 export async function settleCodemodeOperationWithOutput(
   db: Database,
   input: SettleCodemodeOperationWithOutputInput,
 ): Promise<{ committed: boolean; events: SessionEvent[]; accepted: boolean }> {
   const settlement = input.settlement;
   const failed = settlement.state !== "completed";
-  const output: AttemptToolResult =
-    settlement.state === "completed"
-      ? settlement.result
-      : {
-          content: [
-            {
-              type: "text",
-              text: settlement.errorMessage.slice(0, 4_096),
-            },
-          ],
-          isError: true,
-          _meta: {
-            codemodeState: settlement.state,
-            errorCode: settlement.errorCode.slice(0, 128),
-          },
-        };
+  const output = codemodeSettlementOutput(settlement);
   const result = await mutateAndAppendSessionEventsForTurnAttempt(
     db,
     input.workspaceId,
@@ -102831,7 +102844,7 @@ export async function settleCodemodeOperationWithOutput(
         producerId: input.producerId,
         payload: {
           id: input.operationId,
-          output,
+          output: input.eventOutput ?? output,
           ...(failed ? { error: true } : {}),
           origin: "codemode",
           subjectId: input.producerId,

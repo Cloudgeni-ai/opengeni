@@ -8,6 +8,7 @@ import {
 } from "@opengeni/config";
 import {
   configureChildLifecycleNotices,
+  configureStoredCommandOutputRedaction,
   configureCodeSearchDeploymentPolicy,
   createDb,
   databasePasswordFileOptions,
@@ -15,6 +16,7 @@ import {
   observeDatabaseCredentialEvents,
 } from "@opengeni/db";
 import { createNatsEventBus } from "@opengeni/events";
+import { configureSecretRedactionKey, secretRedactionKeyConfigured } from "@opengeni/vaults";
 import { createObservability } from "@opengeni/observability";
 import {
   createRemoteExternalVaultFactories,
@@ -65,6 +67,19 @@ export function createSharedActivityServices(
       // Child lifecycle notice producers are process-global in @opengeni/db;
       // install the boot-validated rollout flag once for this worker.
       configureChildLifecycleNotices({ enabled: settings.childLifecycleNoticesEnabled });
+      // Saved secret values in tool output (docs/secrets.md): the key that
+      // shares fingerprints between processes, and whether stored command
+      // output is redacted too.
+      configureSecretRedactionKey(environmentsEncryptionKeyBytes(settings));
+      configureStoredCommandOutputRedaction({
+        enabled: settings.storedCommandOutputRedactionEnabled,
+      });
+      if (!secretRedactionKeyConfigured()) {
+        observability.warn(
+          "no environments encryption key: saved secret values are hidden only in output of the process that resolved them",
+          {},
+        );
+      }
       // Child, scheduled and automation sessions created here freeze their
       // code_search decision from the same deployment policy as the API.
       configureCodeSearchDeploymentPolicy(codeSearchDeploymentPolicy(settings));

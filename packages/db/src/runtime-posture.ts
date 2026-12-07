@@ -2555,6 +2555,7 @@ export const FORCE_RLS_TABLES = [
   "session_realtime_entries",
   "session_realtime_modes",
   "session_recordings",
+  "session_secret_redactions",
   "session_share_links",
   "session_skill_sets",
   "session_spawn_denials",
@@ -3288,6 +3289,8 @@ export const RUNTIME_READ_INSERT_TABLES = [
   // Written by the invoker-rights 0909 trigger, admitted only as an exact
   // mirror of a visible message event.
   "session_message_search_texts",
+  // 1895_session_secret_redactions: fingerprints of secrets a session resolved, never changed.
+  "session_secret_redactions",
   "session_spawn_denials",
   "slack_shared_task_origins",
   "slack_user_link_access_request_operations",

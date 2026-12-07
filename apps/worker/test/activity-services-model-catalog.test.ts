@@ -39,7 +39,8 @@ describe("worker model catalog source settings", () => {
         db: {} as opengeniDb.Database,
         bus: {} as never,
         objectStorage: {} as never,
-        observability: {} as never,
+        // Startup may warn (for example without an environments encryption key).
+        observability: { warn: () => {} } as never,
         connectionCredentials: {} as never,
       });
       const services = await loadServices();
