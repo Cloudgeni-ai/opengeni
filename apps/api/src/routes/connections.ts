@@ -189,6 +189,7 @@ import {
 } from "@opengeni/contracts";
 import { readSignedState } from "@opengeni/github";
 import { oauthStateTtlMs, requireIntegrationsStateSecret } from "../integrations/oauth-client";
+import { resolveOAuthStateReference } from "../integrations/oauth-state-reference";
 import { withAccountIdentityState } from "../integrations/oauth-account-identity";
 import { parseRequestBody, parseRequestJson, requestValidationError } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
@@ -607,8 +608,11 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     let exactReturnUrl: string | undefined;
     let operation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
     let stage: SlackBotInstallCallbackFailureStage = "permission_check";
+    // What `state` stands for; Slack itself only ever sees the query's own.
+    let fullState = c.req.query("state");
     try {
-      state = readOpenGeniSlackInstallState(c.req.query("state"), settings);
+      fullState = await resolveOAuthStateReference(db, settings, c.req.query("state"));
+      state = readOpenGeniSlackInstallState(fullState, settings);
       if (state.connectAttemptId) {
         const stored = await getConnectAttempt(db, state, state.connectAttemptId);
         if (stored.attempt.providerId !== "slack-bot" || stored.attempt.ownership !== "workspace")
@@ -799,7 +803,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       // A provider refusal can arrive without state; report the refusal.
       const failure = state
         ? null
-        : oauthStateFailureReturn(settings, c.req.query("state"), {
+        : oauthStateFailureReturn(settings, fullState, {
             providerError: c.req.query("error"),
           });
       const reason = failure?.reason.startsWith("provider_")
@@ -1579,7 +1583,11 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       browser: await oauthCallbackBrowser(c, deps),
       requestUrl: c.req.url,
     };
-    const result = isApiIntegrationProviderOAuthState(input.state, deps.settings)
+    // Both flows return here; which one this is lies in what the state stands for.
+    const result = isApiIntegrationProviderOAuthState(
+      await resolveOAuthStateReference(db, settings, input.state),
+      deps.settings,
+    )
       ? await completeApiIntegrationProviderOAuth(deps, input)
       : await completeMcpOAuthCallback(
           {

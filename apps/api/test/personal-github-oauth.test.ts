@@ -26,6 +26,7 @@ import {
 } from "@opengeni/db";
 import { migrate } from "@opengeni/db/migrate";
 import { createSignedState, readSignedState } from "@opengeni/github";
+import { resolveOAuthStateReference } from "../src/integrations/oauth-state-reference";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
@@ -265,6 +266,13 @@ async function callback(
   return await testApp(fixture).request(
     `/v1/integrations/github-personal/oauth/callback?${outcome}&state=${encodeURIComponent(state)}`,
   );
+}
+
+/** The full signed state a sign-in's short `state` reference stands for. */
+async function fullStateOf(reference: string): Promise<string> {
+  const full = await resolveOAuthStateReference(client.db, settings, reference);
+  expect(full).not.toBe(reference);
+  return full!;
 }
 
 describe("personal GitHub OAuth", () => {
@@ -667,7 +675,7 @@ describe("personal GitHub OAuth", () => {
 
     const expiredState = createSignedState(
       STATE_SECRET,
-      readSignedState(state, STATE_SECRET) as Record<string, unknown>,
+      readSignedState(await fullStateOf(state), STATE_SECRET) as Record<string, unknown>,
       Math.floor(Date.now() / 1_000) - 601,
     );
     const expired = await callback(fixture, expiredState);
@@ -685,7 +693,10 @@ describe("personal GitHub OAuth", () => {
     const started = await start(fixture, workspace);
     expect(started.response.status).toBe(200);
     const originalState = new URL(started.authorizationUrl).searchParams.get("state")!;
-    const decoded = readSignedState(originalState, STATE_SECRET) as Record<string, unknown>;
+    const decoded = readSignedState(await fullStateOf(originalState), STATE_SECRET) as Record<
+      string,
+      unknown
+    >;
     const canonicalState = createSignedState(STATE_SECRET, {
       ...decoded,
       canonicalManagedHumanSession: true,

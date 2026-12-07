@@ -491,7 +491,7 @@ describe("EU-only content between workspaces, end to end", () => {
         code_challenge_method: "S256",
         resource: `${origin}/v1/workspaces/${home}/mcp`,
         state: createSignedState(stateSecret, {
-          kind: "mcp_oauth_reference",
+          kind: "oauth_state_reference",
           id: crypto.randomUUID(),
           ...calling,
         }),

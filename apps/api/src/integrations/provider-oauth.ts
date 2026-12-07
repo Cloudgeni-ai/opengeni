@@ -4,6 +4,7 @@ import {
   withOrganizationIntegrationAcquisition,
 } from "@opengeni/db/organization-integration-policy";
 import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 import {
   oauthCallbackBrowserAccepted,
   oauthCallbackNeedsSignIn,
@@ -251,7 +252,7 @@ export async function startApiIntegrationProviderOAuth(
   const returnPath = safeReturnPath(
     input.payload.returnPath ?? workspaceIntegrationsPath(input.workspaceId),
   );
-  const state = createSignedState(requireIntegrationsStateSecret(deps.settings), {
+  const fullState = createSignedState(requireIntegrationsStateSecret(deps.settings), {
     kind: PROVIDER_OAUTH_STATE_KIND,
     // Signed record that a live principal was checked; the callback has no
     // principal of its own and enforces exactly this decision.
@@ -285,6 +286,13 @@ export async function startApiIntegrationProviderOAuth(
           expectedProviderPrincipalId: existingMetadata!.providerPrincipalId,
         }
       : {}),
+  });
+  const state = await referenceOAuthState(deps.db, deps.settings, {
+    state: fullState,
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    connectAttemptId: input.connectAttemptId,
   });
   const authorizationUrl = new URL(definition.authentication.authorizationUrl);
   authorizationUrl.searchParams.set("response_type", "code");
@@ -329,8 +337,11 @@ export async function completeApiIntegrationProviderOAuth(
   let connectOperation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
   // A built-in integration's setup finishes here, not in the app that started it.
   let curatedAttempt: ConnectAttempt | null = null;
+  // What `state` stands for; the provider itself only ever sees `input.state`.
+  let fullState = input.state;
   try {
-    state = readProviderOAuthState(input.state, deps.settings);
+    fullState = await resolveOAuthStateReference(deps.db, deps.settings, input.state);
+    state = readProviderOAuthState(fullState, deps.settings);
     // Before any attempt is claimed or nonce consumed: a consent finished in
     // someone else's browser leaves the starter's attempt untouched (CASA 3.2.2).
     if (!oauthCallbackBrowserAccepted(state, input.browser)) {
@@ -664,7 +675,7 @@ export async function completeApiIntegrationProviderOAuth(
     // still names its workspace and is reported as expired.
     const failure = state
       ? null
-      : oauthStateFailureReturn(deps.settings, input.state, {
+      : oauthStateFailureReturn(deps.settings, fullState, {
           providerError: input.error,
         });
     return {

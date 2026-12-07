@@ -43,7 +43,7 @@ const rawKey = randomBytes(32);
 async function readMcpOAuthState(referenceState: string): Promise<Record<string, unknown>> {
   const reference = readSignedState(referenceState, STATE_SECRET) as Record<string, unknown> | null;
   if (
-    reference?.kind !== "mcp_oauth_reference" ||
+    reference?.kind !== "oauth_state_reference" ||
     typeof reference.id !== "string" ||
     typeof reference.accountId !== "string" ||
     typeof reference.workspaceId !== "string"

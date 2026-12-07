@@ -31,6 +31,7 @@ import {
 } from "@opengeni/db";
 import { migrate } from "@opengeni/db/migrate";
 import { createSignedState, readSignedState } from "@opengeni/github";
+import { resolveOAuthStateReference } from "../src/integrations/oauth-state-reference";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
@@ -322,12 +323,19 @@ async function legacyProviderOAuthState(
     ownership: payload.ownership,
   });
   const raw = new URL(started.authorizationUrl).searchParams.get("state")!;
-  const decoded = readSignedState(raw, STATE_SECRET) as Record<string, unknown>;
+  const decoded = readSignedState(await fullStateOf(raw), STATE_SECRET) as Record<string, unknown>;
   const { personalOwnerVerified: _dropped, ...withoutClaim } = decoded;
   return createSignedState(STATE_SECRET, {
     ...withoutClaim,
     ...(payload.personalOwnerVerified === true ? { personalOwnerVerified: true } : {}),
   });
+}
+
+/** The full signed state a sign-in's short `state` reference stands for. */
+async function fullStateOf(reference: string): Promise<string> {
+  const full = await resolveOAuthStateReference(client.db, settings, reference);
+  expect(full).not.toBe(reference);
+  return full!;
 }
 
 async function callback(
@@ -562,7 +570,10 @@ describe("API Integration provider OAuth", () => {
     }
     expect(fixture.tokenRequests).toHaveLength(0);
     const firstState = await begin();
-    const signed = readSignedState(firstState, STATE_SECRET) as Record<string, unknown>;
+    const signed = readSignedState(await fullStateOf(firstState), STATE_SECRET) as Record<
+      string,
+      unknown
+    >;
     expect(typeof signed.encryptedExternalContinuation).toBe("string");
     expect(JSON.stringify(signed)).not.toContain(reference.externalId);
     fixture.setBeforeTokenReply(async () => {
@@ -1129,6 +1140,179 @@ describe("API Integration provider OAuth", () => {
     ).filter((connection) => connection.providerDomain === "graph.microsoft.com");
     expect(connections).toHaveLength(1);
     expect(connections[0]!.subjectId).toBeNull();
+  }, 60_000);
+
+  test("a full state from before references still completes during a rollout", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    fixture.microsoftPlans.push({
+      scopes: [...MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.authentication.scopes],
+      refreshToken: "microsoft-refresh-token",
+    });
+    // A full state from before references, as an in-flight sign-in still
+    // carries it during a rollout: it keeps working for its normal lifetime.
+    const started = await start(fixture, workspace, {
+      definitionId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+      ownership: "workspace",
+    });
+    const inFlight = await fullStateOf(
+      new URL(started.authorizationUrl).searchParams.get("state")!,
+    );
+    const landed = await callback(fixture, inFlight);
+    expect(new URL(landed.headers.get("location")!).searchParams.get("integration_oauth")).toBe(
+      "success",
+    );
+  }, 60_000);
+
+  test("a reference whose state is gone or expired is refused and still returns to its workspace", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const started = await start(fixture, workspace, {
+      definitionId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+      ownership: "workspace",
+    });
+    const state = new URL(started.authorizationUrl).searchParams.get("state")!;
+    const { id } = readSignedState(state, STATE_SECRET) as { id: string };
+    await shared!.admin`
+      UPDATE integration_oauth_pending_states SET expires_at = now() - interval '1 second'
+      WHERE id = ${id}`;
+    const refused = await callback(fixture, state);
+    const location = new URL(refused.headers.get("location")!);
+    expect(location.searchParams.get("integration_oauth")).toBe("error");
+    expect(location.searchParams.get("reason")).toBe("state_invalid");
+    expect(location.pathname).toBe(`/workspaces/${workspace.workspaceId}/plugins`);
+    expect(fixture.tokenRequests).toHaveLength(0);
+  }, 60_000);
+
+  test("an external user's reconnect with a long scope list keeps the sign-in URL short", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const token = crypto.randomUUID();
+    await createOrganizationApiKey(client.db, {
+      accountId: workspace.accountId,
+      name: "External reconnect fixture",
+      prefix: "fixture",
+      keyHash: createHash("sha256").update(token).digest("hex"),
+      permissions: ["workspace:read", "connections:read", "connections:write", "members:manage"],
+    });
+    const app = testApp(fixture);
+    const serviceHeaders = {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    // The longest identity an embedding product may send: its continuation
+    // rides with the sign-in.
+    const identity = { externalId: "e".repeat(1024), source: "s".repeat(200) };
+    const onboarding = await app.request(
+      `/v1/workspaces/${workspace.workspaceId}/external-members`,
+      {
+        method: "POST",
+        headers: serviceHeaders,
+        body: JSON.stringify({
+          identity,
+          permissions: ["workspace:read", "connections:read", "connections:write"],
+        }),
+      },
+    );
+    expect(onboarding.status).toBe(200);
+    const headers = {
+      ...serviceHeaders,
+      "x-opengeni-external-actor": encodeURIComponent(
+        JSON.stringify({ mode: "external", identity }),
+      ),
+    };
+    const returnUrl = "https://host.example/finish";
+    const begin = async (reconnectAccountId?: string) => {
+      const response = await app.request(
+        `/v1/workspaces/${workspace.workspaceId}/connect/attempts`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            providerId: MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+            ownership: "workspace",
+            returnUrl,
+            idempotencyKey: crypto.randomUUID(),
+            ...(reconnectAccountId ? { reconnectAccountId } : {}),
+          }),
+        },
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      return (await response.json()) as { id: string; nextAction: { url: string } };
+    };
+    // The account already holds every permission Microsoft reports for it,
+    // which a reconnect asks for again.
+    const heldScopes = [
+      "User.Read",
+      "Mail.ReadWrite",
+      "Mail.Send",
+      "MailboxSettings.ReadWrite",
+      "Calendars.ReadWrite",
+      "Contacts.ReadWrite",
+      "People.Read",
+      "Files.ReadWrite.All",
+      "Sites.ReadWrite.All",
+      "User.ReadBasic.All",
+      "Tasks.ReadWrite",
+      "Notes.ReadWrite.All",
+      "Chat.ReadWrite",
+      "ChannelMessage.Send",
+      "Team.ReadBasic.All",
+      "Channel.ReadBasic.All",
+      "openid",
+      "profile",
+      "email",
+    ];
+    fixture.microsoftPlans.push({ scopes: heldScopes, refreshToken: "microsoft-refresh-token" });
+    const first = await begin();
+    expect(
+      (
+        await callback(fixture, new URL(first.nextAction.url).searchParams.get("state")!)
+      ).headers.get("location"),
+    ).toBe(returnUrl);
+    const [account] = await shared!.admin<{ id: string; version: number }[]>`
+      SELECT id, version FROM connections WHERE workspace_id = ${workspace.workspaceId}`;
+
+    fixture.microsoftPlans.push({ scopes: heldScopes, refreshToken: "microsoft-refresh-token-2" });
+    const reconnect = await begin(account!.id);
+    const url = new URL(reconnect.nextAction.url);
+    expect(url.searchParams.get("scope")!.split(" ")).toEqual(
+      expect.arrayContaining(["offline_access", ...heldScopes]),
+    );
+    // Providers refuse a long sign-in URL; Microsoft rejects a long query
+    // string (AADSTS90015). The query stays well under 2 KB.
+    expect(url.search.length).toBeLessThan(2048);
+    expect(url.searchParams.get("state")!.length).toBeLessThanOrEqual(1024);
+    // The full state never leaves: no continuation, verifier or scopes in it.
+    const sent = readSignedState(url.searchParams.get("state")!, STATE_SECRET)!;
+    expect(Object.keys(sent).sort()).toEqual(
+      [
+        "accountId",
+        "connectAttemptId",
+        "iat",
+        "id",
+        "kind",
+        "nonce",
+        "subjectId",
+        "workspaceId",
+      ].sort(),
+    );
+    expect((await callback(fixture, url.searchParams.get("state")!)).headers.get("location")).toBe(
+      returnUrl,
+    );
+    const [reconnected] = await shared!.admin<{ id: string; version: number; status: string }[]>`
+      SELECT id, version, status FROM connections WHERE workspace_id = ${workspace.workspaceId}`;
+    expect(reconnected).toMatchObject({
+      id: account!.id,
+      version: account!.version + 1,
+      status: "active",
+    });
+    expect(fixture.tokenRequests).toHaveLength(2);
   }, 60_000);
 
   test("a legacy in-flight state cannot land a personal owner through the callback", async () => {
