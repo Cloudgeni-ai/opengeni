@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, setSystemTime, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
 // The DOM comes first: dialogs and menus portal only where a document existed at load.
@@ -23,7 +23,6 @@ afterAll(() => {
   if (ownsDom) GlobalRegistrator.unregister();
 });
 
-const { SILENT_MICROPHONE_AFTER_MS } = await import("../recordings");
 const { MeetingsListPage } = await import("./meetings-list-page");
 const { MeetingDetailPage, meetingShareTargets } = await import("./meeting-detail-page");
 const {
@@ -2374,8 +2373,15 @@ describe("Live transcript", () => {
   test("a microphone that sends only silence says so within seconds, until sound arrives", async () => {
     const fixture = createMeetingsFixture();
     const { recorder, recordingId } = await fakeRecorder("recording");
-    let level = 0;
-    const silentRecorder = { ...recorder, levels: () => ({ 0: level }) };
+    // The recorder watches its microphone and marks the track silent.
+    const withSilence = (silent: boolean) => ({
+      ...recorder,
+      tracks: recorder.tracks.map((track) =>
+        track.source === "microphone"
+          ? { ...track, ...(silent ? { silent: true as const } : {}) }
+          : track,
+      ),
+    });
     const view = await render(
       <MeetingDetailPage
         workspaceId={fixture.workspaceId}
@@ -2386,22 +2392,21 @@ describe("Live transcript", () => {
       />,
     );
     try {
-      await act(async () => view.store.set(silentRecorder));
+      await act(async () => view.store.set(withSilence(false)));
       await waitForText(view.container, "Platform standup");
       const warning = "No sound is reaching the microphone";
       expect(view.container.textContent).not.toContain(warning);
-      // A few seconds of nothing but digital silence.
-      setSystemTime(new Date(Date.now() + SILENT_MICROPHONE_AFTER_MS + 100));
+      // A few seconds of nothing but digital silence, even after opening it again.
+      await act(async () => view.store.set(withSilence(true)));
       await waitForText(view.container, warning);
       const status = view.container.querySelector(
         'section[aria-label="Recording"] [role="status"]',
       );
       expect(status?.textContent).toContain("site settings");
       // Sound arriving clears it.
-      level = 0.01;
+      await act(async () => view.store.set(withSilence(false)));
       await waitFor(() => !(view.container.textContent ?? "").includes(warning));
     } finally {
-      setSystemTime();
       await view.unmount();
     }
   });
