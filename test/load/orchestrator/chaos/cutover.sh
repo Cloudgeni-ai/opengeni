@@ -14,6 +14,7 @@
 #   c drained   wait until the drain check reads 0     (doc step 4)
 #   r rollback  backend temporal, drain auto           (Postgres drains)
 #   f forward   backend postgres, drain true, wait for the drain check again
+# ROLLBACK=0 runs the short rehearsal: phases 0, a, b, c and end only.
 # Records phase times (phases.tsv), the drain check samples (drain.tsv),
 # rollout/readiness events, and afterwards per-phase counts from the database:
 # turns failed / lost / duplicated, scheduled-task fires per nominal time,
@@ -82,8 +83,10 @@ events() { kubectl get events -A --field-selector type=Warning -o json > "$out/e
 # that phase: the load keeps running in the cluster, the run state is in
 # state.env. Phase ids in order: 0 a b c r r2 f f2 end.
 RESUME_FROM=${RESUME_FROM:-}
+ROLLBACK=${ROLLBACK:-1}
 order="0 a b c r r2 f f2 end"
 run_phase() { # true when phase $1 should run (at or after RESUME_FROM)
+  if [ "$ROLLBACK" = 0 ]; then case "$1" in r|r2|f|f2) return 1 ;; esac; fi
   [ -z "$RESUME_FROM" ] && return 0
   local seen=0 p; for p in $order; do [ "$p" = "$RESUME_FROM" ] && seen=1; [ "$p" = "$1" ] && return $(( 1 - seen )); done; return 1
 }

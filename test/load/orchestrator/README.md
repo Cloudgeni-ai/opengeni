@@ -29,7 +29,9 @@ Europe). The API is not exposed outside the cluster (no ingress); reach it with
 | `metrics/pg-stages.py` | The same breakdown in Postgres mode, from `orchestrator_turn_dispatches` (rows are kept 6 h) |
 | `metrics/report.py` | Markdown report per level |
 | `metrics/compare.py <level dirs…>` | Side-by-side table of levels (Temporal vs Postgres) |
-| `chaos/cutover.sh` | Cutover rehearsal under 1x load: drain → flip → drain check → rollback → forward (`RESUME_FROM=<phase>` resumes); `chaos/cutover-report.py` reports per phase |
+| `chaos/cutover.sh` | Cutover rehearsal under 1x load: drain → flip → drain check → rollback → forward (`RESUME_FROM=<phase>` resumes; `ROLLBACK=0` stops after the drain check, the short form); `chaos/cutover-report.py` reports per phase |
+| `confirm.sh` | Short confirmation of a Postgres image after a cutover: Postgres-only deploy, levels (default 1x 2x 3x 5x) and chaos (default turn-worker kill, Postgres restart) |
+| `deploy/fresh-db.sh <suffix>` | Start on a fresh application database: renames `opengeni` to `opengeni_<suffix>` (nothing dropped), creates an empty one and bootstraps it |
 | `realmodel/check.sh` | A few real-model turns through a workspace model connection (provider key by secret reference); `realmodel/check.sh revoke` removes the connection |
 | `RESULTS-temporal-baseline.md` | Temporal baseline numbers |
 | `RESULTS-postgres-comparison.md` | Cutover rehearsal, Postgres levels and chaos side by side with Temporal |
@@ -95,6 +97,12 @@ metrics/compare.py $HARNESS_STATE_DIR/results/{T,P}-1x-mt $HARNESS_STATE_DIR/res
 # 4. Chaos (same probe as the baseline): all eight scenarios in sequence,
 #    or name some: PREFIX=P-C chaos/run-all.sh kill-turn-worker pg-restart
 PREFIX=P-C chaos/run-all.sh 2>&1 | tee "$HARNESS_STATE_DIR/chaos-all.log"
+# Short confirmation of a later image (phase 3): fresh database, short cutover,
+# then Postgres-only levels and the two key chaos scenarios
+#   TEMPORAL_TOO=1 deploy/fresh-db.sh p3   # keeps the old databases as *_p3
+#   IMAGE_TAG=<tag> OPENGENI_ORCHESTRATOR=temporal deploy/deploy.sh && deploy/tenants.sh 40
+#   IMAGE_TAG=<tag> ROLLBACK=0 chaos/cutover.sh CUT-3
+#   IMAGE_TAG=<tag> PREFIX=P3 ./confirm.sh
 # 5. Stop
 arm POST "$AKS_PATH/stop?api-version=2024-09-01" '{}'
 arm POST "$PG_PATH/stop?api-version=2022-12-01" '{}'

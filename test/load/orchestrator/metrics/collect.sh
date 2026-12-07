@@ -97,6 +97,10 @@ prom() {
     [turn_activities_inflight]='sum(opengeni_turn_worker_activities_inflight)'
     [fake_model_inflight]='sum(fake_model_inflight)'
     [fake_model_repeat_first_requests]='sum(fake_model_repeat_first_requests_total)'
+    # Postgres engine hint counters (ba57505 and later; empty before/on Temporal)
+    [orchestrator_hints_per_s]='sum(rate(opengeni_orchestrator_hints_total[1m]))'
+    [orchestrator_hint_statements_per_s]='sum(rate(opengeni_orchestrator_hint_statements_total[1m]))'
+    [orchestrator_events_per_s]='sum by (event) (rate(opengeni_orchestrator_events_total[1m]))'
   )
   for name in "${!queries[@]}"; do
     kubectl get --raw "$base?query=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "${queries[$name]}")&start=$from&end=$to&step=$step" > "$outdir/prom-$name.json" 2>/dev/null || echo '{}' > "$outdir/prom-$name.json"
