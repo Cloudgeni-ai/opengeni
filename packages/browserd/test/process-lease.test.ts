@@ -404,17 +404,20 @@ guardTest(
       const lease = join(path, "process-lease");
       // A relaunched browser renews the same lease.
       const hold = await holdProcessLease(lease, 60_000);
-      const pid = target("sleep 1000 & wait");
-      await Bun.sleep(200);
-      const watcher = guard(tools, { leasePath: lease, pids: [pid] });
-      await Bun.sleep(300);
-      expect(running(pid)).toBe(true);
-      // The leader crashes; a child it started stays in its group.
-      process.kill(pid, "SIGKILL");
-      expect(await exitsWithin(pid, 2_000)).toBe(true);
-      expect(await groupEndsWithin(pid, 5_000)).toBe(true);
-      expect(await watcher.exited).toBe(0);
-      hold.release();
+      try {
+        const pid = target("sleep 1000 & wait");
+        await Bun.sleep(200);
+        const watcher = guard(tools, { leasePath: lease, pids: [pid] });
+        await Bun.sleep(300);
+        expect(running(pid)).toBe(true);
+        // The leader crashes; a child it started stays in its group.
+        process.kill(pid, "SIGKILL");
+        expect(await exitsWithin(pid, 2_000)).toBe(true);
+        expect(await groupEndsWithin(pid, 5_000)).toBe(true);
+        expect(await watcher.exited).toBe(0);
+      } finally {
+        hold.release();
+      }
     }
   },
   30_000,
@@ -428,25 +431,28 @@ guardTest(
       const path = await scenario("wrapper");
       const lease = join(path, "browser-lease");
       const hold = await holdProcessLease(lease, 60_000);
-      const command = processGuardCommand(tools, { leasePath: lease, pids: [] })
-        .map(quote)
-        .join(" ");
-      const wrapper = (rest: string) =>
-        target(`( ${command} "$$" </dev/null >/dev/null 2>&1 & )\n${rest}`);
+      try {
+        const command = processGuardCommand(tools, { leasePath: lease, pids: [] })
+          .map(quote)
+          .join(" ");
+        const wrapper = (rest: string) =>
+          target(`( ${command} "$$" </dev/null >/dev/null 2>&1 & )\n${rest}`);
 
-      // Alone in the group once its target exits, the guard exits too.
-      const alone = wrapper("exec sleep 1000");
-      await Bun.sleep(300);
-      process.kill(alone, "SIGKILL");
-      expect(await groupEndsWithin(alone, 2_000)).toBe(true);
+        // Alone in the group once its target exits, the guard exits too.
+        const alone = wrapper("exec sleep 1000");
+        await Bun.sleep(300);
+        process.kill(alone, "SIGKILL");
+        expect(await groupEndsWithin(alone, 2_000)).toBe(true);
 
-      // The browser crashes; a child it started stays in its group.
-      const pid = wrapper("sleep 1000 &\nexec sleep 1000");
-      await Bun.sleep(300);
-      process.kill(pid, "SIGKILL");
-      expect(await exitsWithin(pid, 2_000)).toBe(true);
-      expect(await groupEndsWithin(pid, 5_000)).toBe(true);
-      hold.release();
+        // The browser crashes; a child it started stays in its group.
+        const pid = wrapper("sleep 1000 &\nexec sleep 1000");
+        await Bun.sleep(300);
+        process.kill(pid, "SIGKILL");
+        expect(await exitsWithin(pid, 2_000)).toBe(true);
+        expect(await groupEndsWithin(pid, 5_000)).toBe(true);
+      } finally {
+        hold.release();
+      }
     }
   },
   30_000,

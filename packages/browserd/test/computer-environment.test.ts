@@ -98,8 +98,9 @@ test.skipIf(process.platform !== "linux")(
     const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
     const names = ["Xvfb", "dbus-daemon", "window-manager", "xterm", "x11vnc"];
     const previousTiming = process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING;
-    // A one-second lease the controller does not renew in time, as if it died.
-    process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING = "1000,600000,100,3";
+    // A five-second lease (longer than setting up the seat) the controller
+    // does not renew in time, as if it died.
+    process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING = "5000,600000,100,3";
     const pids = async () =>
       await Promise.all(
         names.map(async (name) => Number(await readFile(join(root, `${name}.pid`), "utf8"))),
@@ -133,7 +134,7 @@ test.skipIf(process.platform !== "linux")(
       });
       const started = await pids();
       for (const pid of started) expect(() => process.kill(pid, 0)).not.toThrow();
-      const deadline = Date.now() + 10_000;
+      const deadline = Date.now() + 20_000;
       const alive = () =>
         started.filter((pid) => {
           try {
@@ -157,7 +158,7 @@ test.skipIf(process.platform !== "linux")(
       await rm(root, { recursive: true, force: true });
     }
   },
-  20_000,
+  40_000,
 );
 
 test("native Computer helpers receive GUI state without cloud credentials", () => {
