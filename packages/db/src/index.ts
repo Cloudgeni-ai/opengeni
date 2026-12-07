@@ -102367,16 +102367,8 @@ export async function appendSessionEvents(
             ),
           )
           .returning();
-        // Semantic inserts project sequence and activity in the cursor trigger.
-        // Keep the generic raw writer's compatibility projection unchanged.
-        if (!sessionEventTypesAdvanceActivity(values)) {
-          await tx
-            .update(schema.sessions)
-            .set({ lastSequence: sequence })
-            .where(
-              and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)),
-            );
-        }
+        // The cursor trigger advances the sequence and the session's activity;
+        // event appends never write the sessions row (1878).
         return inserted.map(mapEvent);
       });
     },
@@ -104002,25 +103994,8 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                   return milestones;
                 },
               );
-              await runSessionEventAppendPhase(
-                observer,
-                { ...phaseInput, phase: "sequence_update" },
-                async () =>
-                  !advancesActivity && !rawLaneIsolated
-                    ? await tx
-                        .update(schema.sessions)
-                        .set({
-                          lastSequence: sequence,
-                        })
-                        .where(
-                          and(
-                            eq(schema.sessions.workspaceId, workspaceId),
-                            eq(schema.sessions.id, sessionId),
-                          ),
-                        )
-                    : undefined,
-                () => (advancesActivity || rawLaneIsolated ? "projection_skipped" : "ok"),
-              );
+              // The cursor trigger advanced the sequence and activity; event
+              // appends never write the sessions row (1878).
               return {
                 events: inserted.map(mapEvent),
                 accepted: fence.allowed,
@@ -104281,22 +104256,8 @@ export async function appendSessionEventToSandboxGroup(
             ),
           )
           .returning();
-        if (!sessionEventTypesAdvanceActivity([input])) {
-          const lockedSessionIds = rows.map((row) => row.id);
-          const updated = await tx
-            .update(schema.sessions)
-            .set({ lastSequence: sql`${schema.sessions.lastSequence} + 1` })
-            .where(
-              and(
-                eq(schema.sessions.workspaceId, workspaceId),
-                inArray(schema.sessions.id, lockedSessionIds),
-              ),
-            )
-            .returning({ id: schema.sessions.id });
-          if (updated.length !== lockedSessionIds.length) {
-            throw new Error("Sandbox-group event sequence update did not match locked sessions");
-          }
-        }
+        // The cursor trigger advances each session's sequence and activity;
+        // event appends never write the sessions row (1878).
         return inserted.map(mapEvent);
       }),
   );

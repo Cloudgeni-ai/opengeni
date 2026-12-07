@@ -133,6 +133,13 @@ while restoring the pre-cutover wide session lock/update path for rollback.
 
 ### Phase D: contract
 
+Status: steps 1 and 2 shipped. Readers moved to the cursor in migration 1875
+(activity moved onto the cursor row too), and 1878 removed the event trigger's
+projection write and the raw writers' TypeScript projection writes. Explicit
+session-state writers still set `last_sequence` beside their own fields, which
+the regression clamp holds to the cursor, so their `RETURNING` rows stay exact
+until the column is dropped in step 3.
+
 1. Move all public `lastSequence` reads to the cursor authority.
 2. Remove compatibility dual-writes.
 3. Drop `sessions.last_sequence` only after migration/static tests prove no SQL,

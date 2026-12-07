@@ -298,17 +298,8 @@ export async function appendSessionCommandOutputs(
         duplicateOfEventId: null,
         duplicateReason: null,
       });
-    if (sequence !== session.lastSequence) {
-      await tx
-        .update(schema.sessions)
-        .set({ lastSequence: sequence })
-        .where(
-          and(
-            eq(schema.sessions.workspaceId, input.workspaceId),
-            eq(schema.sessions.id, input.sessionId),
-          ),
-        );
-    }
+    // The cursor trigger advanced the sequence; event appends never write the
+    // sessions row (1878).
     return events;
   });
 }
