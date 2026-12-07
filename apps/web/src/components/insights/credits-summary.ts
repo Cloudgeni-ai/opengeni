@@ -101,7 +101,8 @@ export function creditsWindow(at: string | undefined, now: Date): CreditsWindow 
   const days = Array.from({ length: CREDITS_DAYS }, (_, index) =>
     utcDay(end - (CREDITS_DAYS - 1 - index) * DAY_MS),
   );
-  // Minute bounds that cover the whole hour (the server reads whole minutes).
+  // Whole minutes that cover the whole hour (the list reads whole minutes).
+  const startMinute = Math.floor((atMs - HOUR_MS) / 60_000) * 60_000;
   const endMinute = Math.ceil(atMs / 60_000) * 60_000;
   return {
     days,
@@ -109,7 +110,7 @@ export function creditsWindow(at: string | undefined, now: Date): CreditsWindow 
     to: days[days.length - 1]!,
     hour: valid
       ? {
-          start: minute(endMinute - HOUR_MS),
+          start: minute(startMinute),
           end: minute(endMinute),
           at: new Date(atMs).toISOString(),
         }
@@ -176,10 +177,9 @@ export function creditsSummary(
     const spent = spend.hour.spendMicros;
     const when = creditsHourWords(window.hour, now);
     if (spent === 0) return { total, usual, sentence: `No credits were used ${when}.` };
+    // An hour beyond a whole usual day says so; a smaller one stands alone.
     const comparison =
-      usual > 0
-        ? `, ${spent >= usual ? `more than a usual day (${formatMoney(usual)})` : `against ${formatMoney(usual)} on a usual day`}`
-        : "";
+      usual > 0 && spent >= usual ? `, more than a usual day (${formatMoney(usual)})` : "";
     return { total, usual, sentence: `${formatMoney(spent)} ${when}${comparison}.` };
   }
   return {

@@ -193,7 +193,10 @@ export function CreditsView(props: {
   const when = window.hour
     ? creditsHourWords(window.hour, mountedAt)
     : `in the last ${CREDITS_DAYS} days`;
-  const unlisted = window.hour ? daily?.hour?.nonModelMicros : undefined;
+  // Credits the list can't split by chat: the hour's, or the whole window's.
+  const unlisted = window.hour
+    ? daily?.hour?.nonModelMicros
+    : daily?.days.reduce((sum, day) => sum + day.nonModelMicros, 0);
 
   return (
     <div data-credits-view className="flex min-w-0 flex-col gap-6">
@@ -383,7 +386,7 @@ function WhereItWent(props: {
       <p className="text-xs leading-4.5 text-fg-subtle">
         {rows.length > shown.length ? `The ${shown.length} largest. ` : ""}
         {props.unlistedMicros > 0
-          ? `${formatMoney(props.unlistedMicros)} went to images, video, voice and search, which aren't listed here. `
+          ? `${formatMoney(props.unlistedMicros)} went to images, video, search and other services, which aren't listed here. `
           : ""}
         {rows.some((row) => row.kind === "private")
           ? "Other people's private chats show as amounts only. "

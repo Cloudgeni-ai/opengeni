@@ -98,7 +98,7 @@ test("the spending notice opens where the credits went: the spike day, its chats
     expect(await table.getByRole("link").count()).toBe(2);
     await table.getByText("Private chats", { exact: true }).waitFor();
     // Images, video and other media count in the figure but have no chat rows.
-    await page.getByText(/^\$1\.20 went to images, video, voice and search/).waitFor();
+    await page.getByText(/^\$1\.20 went to images, video, search and other services/).waitFor();
     await capture(page, "after-light-2-opens");
     await chat.click();
     await page.getByRole("heading", { name: `Chat ${spikeChat}` }).waitFor();

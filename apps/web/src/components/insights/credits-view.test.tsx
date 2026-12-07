@@ -88,7 +88,11 @@ const context = {
           const day = new Date(Date.parse(`${query.from}T00:00:00Z`) + index * DAY)
             .toISOString()
             .slice(0, 10);
-          return { day, spendMicros: index === 13 ? 31_000_000 : 2_000_000, nonModelMicros: 0 };
+          return {
+            day,
+            spendMicros: index === 13 ? 31_000_000 : 2_000_000,
+            nonModelMicros: index === 13 ? 1_000_000 : 0,
+          };
         });
         return {
           accountId: ACCOUNT,
@@ -188,7 +192,7 @@ test("a spike opens on its hour: credits per day against a usual day, and the ch
   // Two bounded reads: the ledger's 14 days plus the noticed hour, and that hour's chats.
   expect(requests.map((request) => [request.path, request.from, request.to])).toEqual([
     ["/v1/billing/credit-spend", "2026-11-24", "2026-12-07"],
-    [`/v1/organizations/${ACCOUNT}/insights/usage`, "2026-12-07T12:08Z", "2026-12-07T13:08Z"],
+    [`/v1/organizations/${ACCOUNT}/insights/usage`, "2026-12-07T12:07Z", "2026-12-07T13:08Z"],
   ]);
   expect(requests[0]).toMatchObject({
     accountId: ACCOUNT,
@@ -205,7 +209,7 @@ test("a spike opens on its hour: credits per day against a usual day, and the ch
   expect(view.container.textContent).toContain(`Where it went ${HOUR_WORDS}`);
   // Media spend is counted in the total and named, since it has no chat rows.
   expect(view.container.textContent).toContain(
-    "$1.00 went to images, video, voice and search, which aren't listed here.",
+    "$1.00 went to images, video, search and other services, which aren't listed here.",
   );
   // The chat links to itself; other people's private chats are amounts only.
   const link = view.container.querySelector<HTMLAnchorElement>(
@@ -225,7 +229,7 @@ test("a spike opens on its hour: credits per day against a usual day, and the ch
     (button) => button.textContent === "All usage details",
   )!;
   await act(async () => details.click());
-  expect(view.details).toEqual([{ from: "2026-12-07T12:08Z", to: "2026-12-07T13:08Z" }]);
+  expect(view.details).toEqual([{ from: "2026-12-07T12:07Z", to: "2026-12-07T13:08Z" }]);
   await view.unmount();
 });
 
@@ -240,6 +244,10 @@ test("people narrow the list to their chats", async () => {
     "$57.00 in the last 14 days, about $2.00 on a usual day.",
   );
   expect(view.container.textContent).toContain("Where it went in the last 14 days");
+  // The window's media spend is named too, since the list can't split it by chat.
+  expect(view.container.textContent).toContain(
+    "$1.00 went to images, video, search and other services, which aren't listed here.",
+  );
   const ada = [
     ...view.container.querySelectorAll<HTMLButtonElement>("button[data-row-action]"),
   ].find((button) => button.textContent === "Ada")!;

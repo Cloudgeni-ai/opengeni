@@ -26,7 +26,7 @@ test("the window is 14 UTC days ending today, or a week after an older spike", (
     to: "2026-12-07",
     focus: "2026-12-07",
     hour: {
-      start: "2026-12-07T12:08Z",
+      start: "2026-12-07T12:07Z",
       end: "2026-12-07T13:08Z",
       at: "2026-12-07T13:07:15.000Z",
     },
@@ -96,7 +96,7 @@ test("the summary states the noticed hour against a usual day, in the notice's u
   expect(summary.usual).toBe(2_000_000);
   expect(summary.sentence).toBe(`$26.10 ${when}, more than a usual day ($2.00).`);
   expect(creditsSummary({ days, hour: hour(1_000_000) }, window, NOW).sentence).toBe(
-    `$1.00 ${when}, against $2.00 on a usual day.`,
+    `$1.00 ${when}.`,
   );
   expect(creditsSummary({ days, hour: hour(0) }, window, NOW).sentence).toBe(
     `No credits were used ${when}.`,
