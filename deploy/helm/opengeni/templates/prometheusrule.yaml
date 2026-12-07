@@ -100,7 +100,8 @@ spec:
               increase(opengeni_model_provider_cost_micros_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source="schedule"}[1h])
             ) / 1e6
         # Automations ramping up: the last hour against this deployment's own
-        # trailing 24h hourly average, above an absolute floor. Never pages.
+        # trailing 24h hourly average, above an absolute floor. Cost also
+        # accounts for weekly schedules. Neither ramp pages.
         # Each ramp also needs its baseline series to have existed 23h ago:
         # a series that is new (a first install, a renamed or newly labelled
         # metric, a new recording rule) has only minutes of history, so its
@@ -127,10 +128,19 @@ spec:
             description: The last hour of terminal automation runs (any outcome) against the trailing 24h hourly average from opengeni_automation_runs_total, which every API replica reads from the database. It fires only above {{ $automationRunsRampMinPerHour }} runs an hour, so a quiet deployment's first few runs do not alert, and only once the run series has a day of history. Event-triggered automations reacting to a burst of events, a schedule set too often, or retries of a failing automation are the usual causes.
             action: Break the runs down by trigger kind and outcome on the Automations dashboard. Find the automation behind the ramp in the organization automation inventory (Insights over the last day, or the organization Insights usage API, which returns each automation's runs and cost for the last 24 hours, 7 days and 30 days), then pause or fix it.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        # Give the optional week-ago aggregate a distinct label so `or`
+        # keeps both samples for max(). Without it, only the daily mean is used.
         - alert: OpenGeniAutomationCostRamp
           expr: |
             sum(opengeni:automation_provider_cost_usd:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}})
-              > {{ $automationRampRatio }} * (sum(increase(opengeni_model_provider_cost_micros_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source="schedule"}[24h])) / 1e6 / 24)
+              > {{ $automationRampRatio }} * max(
+                (sum(increase(opengeni_model_provider_cost_micros_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source="schedule"}[24h])) / 1e6 / 24)
+                or
+                label_replace(
+                  sum(opengeni:automation_provider_cost_usd:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}} offset 1w),
+                  "baseline", "week", "__name__", ".*"
+                )
+              )
             and
             sum(opengeni:automation_provider_cost_usd:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) >= {{ $automationCostRampMinUsdPerHour }}
             and on ()
@@ -145,7 +155,7 @@ spec:
             value: '{{ "{{ $value | humanize }}" }} USD in the last hour'
             user_impact: 'Automation runs are spending provider budget or customer credits much faster than usual.'
             next_step: 'Open the Automations dashboard to see the spend by payer, then find the automations with the highest cost in the organization automation inventory in Insights.'
-            description: Estimated provider cost of model calls made by scheduled and event-triggered runs (opengeni_model_provider_cost_micros_total with source="schedule") over the last hour, against its trailing 24h hourly average. It fires only above {{ $automationCostRampMinUsdPerHour }} USD an hour, and only once the source-labelled cost series has a day of history. A new expensive automation, a larger model chosen for an existing one, or more runs than usual are the usual causes.
+            description: Estimated provider cost across all payers for scheduled and event-triggered runs (opengeni_model_provider_cost_micros_total with source="schedule") over the last hour. The baseline is the larger of the trailing 24h hourly average and the cost in the same hour one week ago, or just the daily average if week-old data is unavailable. The hourly cost must be at least {{ $automationCostRampMinUsdPerHour }} USD, and the source-labelled cost series must have a day of history. A new expensive automation, a larger model chosen for an existing one, or more runs than usual are the usual causes.
             action: Check whether the run count ramped too (OpenGeniAutomationRunsRamp). Compare each automation's cost in the organization automation inventory (the organization Insights usage API returns it for the last 24 hours, 7 days and 30 days), then pause or change the automation behind the spend.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         # These recording rules admit only a complete inventory projection whose
