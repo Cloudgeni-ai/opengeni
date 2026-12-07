@@ -264,9 +264,11 @@ export async function bindRunCredentialResolver(
       }),
     ]).finally(() => clearTimeout(timer));
     if (!waited) {
-      // Still pending: the next renewal comes on the provider's backoff.
+      // Still pending: the next renewal comes on the provider's backoff, and
+      // once none of its material is left, the notice says so.
       provided = { material: provided?.material ?? null, dueAt: Date.now() + providerRetryMs };
       providerRetryMs = Math.min(providerRetryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
+      providerFailure = "no answer in time";
     }
   };
   // Expired provider material is withdrawn, not served again.

@@ -39,7 +39,10 @@ export type WorkspaceAwsRoleResolverDeps = {
   /** Region of the STS endpoint when the role names none. */
   defaultRegion?: string;
   now?: () => number;
-  /** Test seam: the bound on one AssumeRole attempt, identity lookup included. */
+  /**
+   * Test seam: the bound on one AssumeRole attempt (identity lookup
+   * included) and on one role read.
+   */
   attemptTimeoutMs?: number;
 };
 
@@ -51,9 +54,11 @@ const NO_KEYS_MIN_RETRY_MS = 30_000;
 // One AssumeRole attempt, including the worker's identity lookup, never takes
 // longer than this.
 const ATTEMPT_TIMEOUT_MS = 20_000;
+// Nor does one read of the role settings.
+const ROLE_READ_TIMEOUT_MS = 10_000;
 // Kept keys are withdrawn this long before they expire. The renewal timer's
-// 5-second floor and one bounded attempt fit within it, so commands never see
-// expired keys.
+// 5-second floor, one bounded role read and one bounded attempt fit within
+// it, so commands never see expired keys.
 const KEEP_MARGIN_MS = 60_000;
 // Run-credential notices carry at most 2,048 bytes per field.
 const MAX_NOTICE_BYTES = 2_000;
@@ -195,7 +200,7 @@ export async function workspaceAwsRoleResolver(
   // resolver reads it again and reports what went wrong.
   let known: WorkspaceAwsRoleRow | null = null;
   try {
-    known = await getRole(db, scope);
+    known = await withinDeadline(getRole(db, scope), deps.attemptTimeoutMs ?? ROLE_READ_TIMEOUT_MS);
     if (!known?.enabled) return null;
   } catch {
     known = null;
@@ -261,7 +266,7 @@ export async function workspaceAwsRoleResolver(
     };
     let row: WorkspaceAwsRoleRow | null;
     try {
-      row = await getRole(db, scope);
+      row = await withinDeadline(getRole(db, scope), deps.attemptTimeoutMs ?? ROLE_READ_TIMEOUT_MS);
     } catch (error) {
       // Keys of the last role read stay while usable; the read is retried.
       const at = now();

@@ -430,6 +430,29 @@ describe("workspace AWS role run credentials", () => {
     await configure();
   });
 
+  test("a pending provider whose material expires is a notice, not a silent withdrawal", async () => {
+    await configure();
+    let hang = false;
+    const resolver = await bind({
+      host: { CLOUD_TOKEN: "host" },
+      hostExpiresInMs: 1_500,
+      hostHangs: () => hang,
+      providerRenewalWaitMs: 50,
+    });
+    await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+    hang = true;
+    // Still valid: kept, no notice.
+    const pending = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+    expect(pending!.environment.CLOUD_TOKEN).toBe("host");
+    expect(pending!.authNeeded).toEqual([]);
+    await Bun.sleep(1_600);
+    const expired = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+    expect(expired!.environment.CLOUD_TOKEN).toBeUndefined();
+    expect(expired!.environment.AWS_SESSION_TOKEN).toBeDefined();
+    expect(expired!.authNeeded).toHaveLength(1);
+    expect(expired!.authNeeded[0]!.message).toContain("credential provider (no answer in time)");
+  });
+
   test("expired provider material is withdrawn with the AWS keys, on the provider's backoff", async () => {
     await configure();
     const resolver = await bind({ host: { CLOUD_TOKEN: "host" }, hostExpiresInMs: 1_500 });
@@ -510,6 +533,75 @@ describe("workspace AWS role run credentials", () => {
     } finally {
       deny = false;
     }
+  });
+
+  test("a hanging role read never keeps keys past their withdrawal", async () => {
+    await configure();
+    let clock = Date.now();
+    let hang = false;
+    const resolver = await workspaceAwsRoleResolver(client.db, enabled, scope, {
+      now: () => clock,
+      attemptTimeoutMs: 50,
+      getRole: async (db, target) => {
+        if (hang) return await new Promise<never>(() => undefined);
+        const { getWorkspaceAwsRole } = await import("@opengeni/db");
+        return await getWorkspaceAwsRole(db, target);
+      },
+    });
+    const request = {
+      ...scope,
+      sessionId: session.id,
+      purpose: "renewal",
+      forceRefresh: true,
+    } as unknown as Parameters<NonNullable<typeof resolver>>[0];
+    const first = await resolver!({ ...request, purpose: "provision" });
+    if (first.status !== "ok") throw new Error("expected keys");
+    const keysExpireAt = Date.parse(first.expiresAt!);
+    hang = true;
+    clock = keysExpireAt - 61_000;
+    const kept = await resolver!(request, { scheduled: true });
+    if (kept.status !== "ok") throw new Error("expected the kept keys");
+    expect(Date.parse(kept.renewAt!)).toBe(keysExpireAt - 60_000);
+    const timers: (() => void)[] = [];
+    const written: { token: string | undefined; notice: string | undefined }[] = [];
+    let wrote: () => void = () => undefined;
+    const writtenOnce = new Promise<void>((resolve) => (wrote = resolve));
+    const loop = startRunCredentialRenewalLoop({
+      initialExpiresAt: runCredentialRenewalExpiry({
+        environment: kept.environment,
+        files: [],
+        fileEnvironment: {},
+        expiresAt: new Date(kept.expiresAt!),
+        authNeeded: [],
+        renewAt: new Date(kept.renewAt!),
+      }),
+      resolve: async ({ scheduled }) => {
+        const resolution = await resolver!(request, { scheduled });
+        return {
+          environment: resolution.status === "ok" ? resolution.environment : {},
+          files: [],
+          fileEnvironment: {},
+          expiresAt: null,
+          authNeeded: resolution.status === "auth_needed" ? resolution.authNeeded : [],
+        };
+      },
+      write: async (material) => {
+        written.push({
+          token: material?.environment.AWS_SESSION_TOKEN,
+          notice: material?.authNeeded[0]?.message,
+        });
+        wrote();
+      },
+      now: () => clock,
+      schedule: (callback) => timers.push(callback),
+      clearSchedule: () => undefined,
+    });
+    clock = keysExpireAt - 60_000;
+    timers[0]!();
+    await writtenOnce;
+    expect(written[0]!.token).toBeUndefined();
+    expect(written[0]!.notice).toContain("could not read the workspace's AWS role settings");
+    await loop.stop();
   });
 
   test("a changed role never gets the previous role's keys", async () => {
