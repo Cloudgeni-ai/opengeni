@@ -20,7 +20,7 @@ export function planPrice(micros: number): string {
 export function planFeatures(plan: Plan, options: { ownSubscriptions: boolean }): string[] {
   return [
     plan.key === "enterprise"
-      ? "Credit sized to your team"
+      ? "Custom credit"
       : plan.monthlyCreditMicros > 0
         ? `${planPrice(plan.monthlyCreditMicros)} credit every month`
         : null,

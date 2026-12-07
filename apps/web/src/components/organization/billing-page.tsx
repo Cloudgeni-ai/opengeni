@@ -309,6 +309,89 @@ function BillingOverview({
   const showPlans = Boolean(subscriptions.catalog && visibleBilling?.balance.plan);
 
   const stripe = showPurchasePrompts && visibleBilling?.mode === "stripe";
+  // Plan and balance lead the page: the current plan, then credits, then the plans.
+  // Balances and their actions are rows of one card.
+  const credits = (
+    <section
+      key={`credits:${identityKey}`}
+      aria-label={showPurchasePrompts ? "Credits and payments" : "Credits"}
+      className="min-w-0"
+    >
+      <Section title="Credits">
+        {!showPurchasePrompts && visibleBilling?.balance.plan ? (
+          <p className="py-4 text-sm text-fg-muted">Plan: {visibleBilling.balance.plan.label}</p>
+        ) : null}
+        <OrganizationCreditBalance
+          billing={visibleBilling}
+          canReadBilling={canReadBilling}
+          hasAccount={Boolean(accountId)}
+          loading={visibleBillingLoading}
+          hasError={Boolean(visibleBillingError)}
+          showPlanCredit={showPlans || !showPurchasePrompts}
+          supportEmail={clientConfig.supportEmail}
+        />
+        {visibleBillingError ? (
+          <div className="py-4">
+            <BillingLoadFailure
+              title="Couldn't load the billing balance"
+              denied="You can't see the billing balance. Ask an organization owner for access."
+              error={visibleBillingError}
+              onRetry={() => void refreshBilling()}
+            />
+          </div>
+        ) : null}
+        {stripe && canManageBilling ? (
+          <>
+            <CreditTopupRow
+              amount={topupAmount}
+              onAmountChange={setTopupAmount}
+              onCheckout={(amount) => void startCheckout(amount)}
+              busy={visibleBusy}
+              hasPlan={showPlans}
+            />
+            {accountId ? (
+              <SettingRow
+                label="Promo code"
+                description="Opens Stripe to confirm your code."
+                controlWidth="auto"
+                control={
+                  <CouponRedeem
+                    variant="inline"
+                    client={client}
+                    accountId={accountId}
+                    workspaceId={workspaceId}
+                    disabled={visibleBusy}
+                    onGranted={(status) => {
+                      setRedeemed(status);
+                    }}
+                  />
+                }
+              />
+            ) : null}
+            <SettingRow
+              label="Payment details"
+              description="Your card and billing details, in Stripe."
+              controlWidth="auto"
+              control={
+                <RowButton disabled={visibleBusy} onClick={() => void openBillingPortal()}>
+                  Open Stripe
+                  <ArrowUpRightIcon aria-hidden="true" />
+                </RowButton>
+              }
+            />
+          </>
+        ) : stripe ? (
+          <p className="py-4 text-xs leading-[18px] text-fg-muted">
+            Only organization owners can buy credits.
+          </p>
+        ) : showPurchasePrompts && visibleBilling ? (
+          <p className="py-4 text-xs leading-[18px] text-fg-muted">
+            Buying credits needs Stripe billing, which this deployment hasn't turned on.
+          </p>
+        ) : null}
+      </Section>
+    </section>
+  );
   // Sibling keys must differ: React leaks the DOM of siblings that share a key,
   // so a shared `identityKey` here duplicated the plan block on every render.
   return (
@@ -335,6 +418,7 @@ function BillingOverview({
           canManage={canManageBilling}
           supportEmail={clientConfig.supportEmail}
           onChanged={() => notifyCreditBalanceChanged(accountId)}
+          afterSummary={credits}
         />
       ) : null}
       {subscriptions.error ? (
@@ -349,84 +433,8 @@ function BillingOverview({
           onRetry={subscriptions.retry}
         />
       ) : null}
-      <section
-        aria-label={showPurchasePrompts ? "Credits and payments" : "Credits"}
-        className="min-w-0"
-      >
-        <Section title={showPlans ? "Credit balance and top-ups" : "Credits"}>
-          <div className="mt-1 flex min-w-0 flex-col gap-4">
-            {!showPurchasePrompts && visibleBilling?.balance.plan ? (
-              <p className="text-sm text-fg-muted">Plan: {visibleBilling.balance.plan.label}</p>
-            ) : null}
-            <OrganizationCreditBalance
-              billing={visibleBilling}
-              canReadBilling={canReadBilling}
-              hasAccount={Boolean(accountId)}
-              loading={visibleBillingLoading}
-              hasError={Boolean(visibleBillingError)}
-              showPlanCredit={showPlans || !showPurchasePrompts}
-              supportEmail={clientConfig.supportEmail}
-            />
-            {visibleBillingError ? (
-              <BillingLoadFailure
-                title="Couldn't load the billing balance"
-                denied="You can't see the billing balance. Ask an organization owner for access."
-                error={visibleBillingError}
-                onRetry={() => void refreshBilling()}
-              />
-            ) : null}
-            {stripe && canManageBilling ? (
-              <SettingRowGroup>
-                <CreditTopupRow
-                  amount={topupAmount}
-                  onAmountChange={setTopupAmount}
-                  onCheckout={(amount) => void startCheckout(amount)}
-                  busy={visibleBusy}
-                  hasPlan={showPlans}
-                />
-                {accountId ? (
-                  <SettingRow
-                    label="Promo code"
-                    description="Opens Stripe to confirm your code."
-                    controlWidth="auto"
-                    control={
-                      <CouponRedeem
-                        variant="inline"
-                        client={client}
-                        accountId={accountId}
-                        workspaceId={workspaceId}
-                        disabled={visibleBusy}
-                        onGranted={(status) => {
-                          setRedeemed(status);
-                        }}
-                      />
-                    }
-                  />
-                ) : null}
-                <SettingRow
-                  label="Payment details"
-                  description="Your card and billing details, in Stripe."
-                  controlWidth="auto"
-                  control={
-                    <RowButton disabled={visibleBusy} onClick={() => void openBillingPortal()}>
-                      Open Stripe
-                      <ArrowUpRightIcon aria-hidden="true" />
-                    </RowButton>
-                  }
-                />
-              </SettingRowGroup>
-            ) : stripe ? (
-              <p className="text-xs leading-[18px] text-fg-muted">
-                Only organization owners can buy credits.
-              </p>
-            ) : showPurchasePrompts && visibleBilling ? (
-              <p className="text-xs leading-[18px] text-fg-muted">
-                Buying credits needs Stripe billing, which this deployment hasn't turned on.
-              </p>
-            ) : null}
-          </div>
-        </Section>
-      </section>
+      {/* With plans, the balance sits between the current plan and the plan comparison. */}
+      {showPlans ? null : credits}
 
       {canReadBilling && accountId && (!routes || routes.openInsights) ? (
         <Section title="Usage">
