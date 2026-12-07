@@ -13082,6 +13082,22 @@ export function sandboxManifestEnvironmentNamePredicate(
     deployment.has(name);
 }
 
+/**
+ * Where a managed sandbox keeps the credential files the platform writes: Git
+ * provider tokens, per-binding Git tokens and broker passes, and the Codemode
+ * bearer. A managed sandbox's HOME is its workspace, which workspace archives
+ * and snapshots save and later boxes restore, so these files live on the box's
+ * own disk instead, in a directory private to the user that writes them (mode
+ * 0700, created by the runtime's setup commands, refused when it is a link or
+ * belongs to another user). A box that replaces this one starts without them,
+ * and the next turn's setup writes them again. See docs/credentials.md
+ * ("Platform credential files in sandboxes").
+ */
+export const SANDBOX_PLATFORM_CREDENTIALS_DIR = "/tmp/opengeni-credentials";
+export const SANDBOX_GIT_CREDENTIALS_DIR = `${SANDBOX_PLATFORM_CREDENTIALS_DIR}/git-credentials`;
+export const SANDBOX_GIT_TOKEN_FILE = `${SANDBOX_PLATFORM_CREDENTIALS_DIR}/git-token`;
+export const SANDBOX_CODEMODE_TOKEN_FILE = `${SANDBOX_PLATFORM_CREDENTIALS_DIR}/codemode-token`;
+
 function prependPathEntry(pathValue: string | undefined, entry: string): string {
   const parts = (pathValue ?? DEFAULT_SANDBOX_PATH).split(":").filter(Boolean);
   return [entry, ...parts.filter((part) => part !== entry)].join(":");
@@ -13150,13 +13166,15 @@ export function stableSandboxEnvironmentForRun(
     settings.sandboxBackend !== "selfhosted";
   if (provisionedGitHelperBackend) {
     const home = environment.HOME ?? descriptor.workspaceRoot;
-    environment.OPENGENI_GIT_CREDENTIALS_DIR ??= `${home}/.opengeni/git-credentials`;
-    environment.OPENGENI_GIT_TOKEN_FILE ??= `${home}/.opengeni/git-token`;
+    // Credential files live outside the workspace (SANDBOX_PLATFORM_CREDENTIALS_DIR);
+    // the wrappers on PATH hold none and stay under HOME.
+    environment.OPENGENI_GIT_CREDENTIALS_DIR ??= SANDBOX_GIT_CREDENTIALS_DIR;
+    environment.OPENGENI_GIT_TOKEN_FILE ??= SANDBOX_GIT_TOKEN_FILE;
     environment.OPENGENI_GIT_CLI_WRAPPER_DIR ??= `${home}/.opengeni/bin`;
     environment.PATH = prependPathEntry(environment.PATH, environment.OPENGENI_GIT_CLI_WRAPPER_DIR);
   }
   if (settings.sandboxBackend !== "selfhosted" && resolveFirstPartyDelegationSecret(settings)) {
-    environment.OPENGENI_CODEMODE_TOKEN_FILE ??= `${environment.HOME ?? descriptor.workspaceRoot}/.opengeni/codemode-token`;
+    environment.OPENGENI_CODEMODE_TOKEN_FILE ??= SANDBOX_CODEMODE_TOKEN_FILE;
     if (settings.ogtoolPackageSpec) {
       environment.OPENGENI_OGTOOL_PACKAGE_SPEC ??= settings.ogtoolPackageSpec;
     }
