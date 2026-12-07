@@ -61,14 +61,9 @@ let port: ScheduledTaskTemporalPort | null = null;
 let scope: { accountId: string; workspaceId: string; subjectId: string };
 
 beforeAll(async () => {
-  if (!temporalAddress) {
-    if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") {
-      throw new Error(
-        "Set OPENGENI_TEST_TEMPORAL_ADDRESS to a Temporal dev server for the handover tests",
-      );
-    }
-    return;
-  }
+  // The unit lane has PostgreSQL but no Temporal server: these cases run where
+  // OPENGENI_TEST_TEMPORAL_ADDRESS names a Temporal dev server.
+  if (!temporalAddress) return;
   shared = await acquireRestrictedRuntimeTestDatabase("scheduled-task-handover", SCHEMA);
   if (!shared) {
     if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") throw new Error("PostgreSQL required");
