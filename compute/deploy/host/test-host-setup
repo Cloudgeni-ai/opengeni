@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# Tests host-setup's memory headroom and serial-console logging, and
+# console-log, against a stand-in host (a directory for /, and shims for
+# systemctl, systemd-run, modprobe and journalctl), on Linux:
+#
+#   compute/deploy/host/test-host-setup
+#
+# - a dedicated machine raises the kernel's free-memory reserve to 1/256 of
+#   its memory (at most 1 GiB, never below the kernel's own) and kswapd's
+#   band to 150, after turning transparent huge pages off; the settings
+#   override both;
+# - a shared machine keeps its own unless the settings say otherwise;
+# - a dedicated machine with a serial port starts compute-console-log once,
+#   writing to the port, and stops the GCE rsyslog console rule repeating
+#   it, restarting rsyslog only when that changes; `off` undoes both, and a
+#   shared machine does neither by default;
+# - settings that are not numbers or priorities are refused;
+# - console-log follows the journal from its cursor, or from this boot
+#   without one, leaving out kernel messages the kernel prints itself.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failures=0
+ok() { echo "ok: $*"; }
+bad() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
+expect() { # expect WHAT WANTED GOT
+  if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: wanted [$2], got [$3]"; fi
+}
+
+mkdir -p "$work/bin"
+# systemctl and systemd-run record what they are asked; is-active answers
+# from $work/active, which systemd-run fills.
+cat >"$work/bin/systemctl" <<EOF
+#!/bin/sh
+echo "systemctl \$*" >>"$work/calls"
+case "\$1" in
+  is-active) [ -e "$work/active" ] ;;
+  stop) rm -f "$work/active" ;;
+esac
+EOF
+cat >"$work/bin/systemd-run" <<EOF
+#!/bin/sh
+echo "systemd-run \$*" >>"$work/calls"
+touch "$work/active"
+EOF
+cat >"$work/bin/modprobe" <<EOF
+#!/bin/sh
+echo "modprobe \$*" >>"$work/calls"
+EOF
+chmod 755 "$work/bin/"*
+export PATH=$work/bin:$PATH
+
+# A stand-in host of MEMORY_KIB, whose kernel keeps KERNEL_MIN_FREE, with
+# a serial port and rsyslog unless NO_TTY or NO_RSYSLOG.
+host() {
+  rm -rf "$work/root" "$work/calls" "$work/active"
+  local root=$work/root
+  mkdir -p "$root/proc/sys/vm" "$root/sys/kernel/mm/transparent_hugepage" "$root/dev" "$root/etc/rsyslog.d"
+  echo "MemTotal: $1 kB" >"$root/proc/meminfo"
+  echo "$2" >"$root/proc/sys/vm/min_free_kbytes"
+  echo 10 >"$root/proc/sys/vm/watermark_scale_factor"
+  echo 'always [madvise] never' >"$root/sys/kernel/mm/transparent_hugepage/enabled"
+  touch "$root/dev/watchdog0" "$root/calls"
+  : >"$work/calls"
+  # A character device for the port: /dev/null's numbers.
+  [ -n "${NO_TTY:-}" ] || mknod "$root/dev/ttyS0" c 1 3 2>/dev/null || ln -s /dev/null "$root/dev/ttyS0"
+  [ -z "${NO_RSYSLOG:-}" ] || rmdir "$root/etc/rsyslog.d"
+}
+try_setup() {
+  # The huge-page path, which needs no swap file.
+  env COMPUTE_ROOT="$work/root" COMPUTE_HUGE_PAGES=1 "$@" "$here/host-setup" 2>"$work/err"
+}
+setup() {
+  try_setup "$@" || bad "host-setup $*: $(cat "$work/err")"
+}
+vm() { cat "$work/root/proc/sys/vm/$1"; }
+calls() { grep -c -- "$1" "$work/calls" || true; }
+
+# Dedicated, 32 GiB: 1/256 of memory, well above the kernel's 22 MiB.
+host 32874672 22884
+setup
+expect "dedicated: reserve is 1/256 of memory" 128416 "$(vm min_free_kbytes)"
+expect "dedicated: kswapd's band is 150" 150 "$(vm watermark_scale_factor)"
+expect "dedicated: transparent huge pages off" never "$(cat "$work/root/sys/kernel/mm/transparent_hugepage/enabled")"
+# The kernel's own reserve, when larger, stays; a large machine's is capped.
+host 32874672 200000
+setup
+expect "dedicated: a larger kernel reserve stays" 200000 "$(vm min_free_kbytes)"
+host 1056000000 90112
+setup
+expect "dedicated: the reserve is at most 1 GiB" 1048576 "$(vm min_free_kbytes)"
+# The settings win.
+host 32874672 22884
+setup COMPUTE_MIN_FREE_KBYTES=65536 COMPUTE_WATERMARK_SCALE_FACTOR=40
+expect "dedicated: the reserve as set" 65536 "$(vm min_free_kbytes)"
+expect "dedicated: the band as set" 40 "$(vm watermark_scale_factor)"
+
+# Shared: its own, unless set.
+host 32874672 22884
+setup COMPUTE_MACHINE=shared COMPUTE_MEMORY_TOTAL_MIB=16000
+expect "shared: its own reserve" 22884 "$(vm min_free_kbytes)"
+expect "shared: its own band" 10 "$(vm watermark_scale_factor)"
+expect "shared: no console log" 0 "$(calls systemd-run)"
+[ ! -e "$work/root/etc/rsyslog.d/89-compute-console.conf" ] && ok "shared: rsyslog left alone" || bad "shared: rsyslog drop-in written"
+host 32874672 22884
+setup COMPUTE_MACHINE=shared COMPUTE_MEMORY_TOTAL_MIB=16000 COMPUTE_WATERMARK_SCALE_FACTOR=100 COMPUTE_CONSOLE_LOG=warning
+expect "shared: the band as set" 100 "$(vm watermark_scale_factor)"
+expect "shared: its own reserve, unless set" 22884 "$(vm min_free_kbytes)"
+expect "shared: console log when set" 1 "$(calls "systemd-run.*console-log warning")"
+
+# Refused settings change nothing.
+for bad_setting in COMPUTE_MIN_FREE_KBYTES=64M COMPUTE_WATERMARK_SCALE_FACTOR=0 \
+  COMPUTE_WATERMARK_SCALE_FACTOR=5000 COMPUTE_CONSOLE_LOG=loud; do
+  host 32874672 22884
+  if try_setup "$bad_setting"; then
+    bad "$bad_setting was taken"
+  else
+    expect "$bad_setting is refused before anything changes" 22884 "$(vm min_free_kbytes)"
+  fi
+done
+
+# Dedicated with a serial port: the console log, once.
+host 32874672 22884
+setup
+run=$(grep '^systemd-run' "$work/calls" || true)
+expect "console log: started once" 1 "$(calls '^systemd-run')"
+case "$run" in
+  *--unit=compute-console-log*"--property=StandardOutput=file:$work/root/dev/ttyS0"*"$here/console-log info") ok "console log: follows at info onto the port" ;;
+  *) bad "console log: started as [$run]" ;;
+esac
+case "$run" in
+  *--property=DynamicUser=yes*--property=SupplementaryGroups=systemd-journal*) ok "console log: as a user of its own that reads the journal" ;;
+  *) bad "console log: runs as root: [$run]" ;;
+esac
+dropin=$work/root/etc/rsyslog.d/89-compute-console.conf
+expect "console log: rsyslog's console rule stopped" 'daemon,kern.* stop' "$(tail -n 1 "$dropin" 2>/dev/null)"
+expect "console log: rsyslog restarted for it" 1 "$(calls 'try-restart rsyslog')"
+# Again, as when host-setup is restarted: nothing more.
+setup
+expect "console log: not started twice" 1 "$(calls '^systemd-run')"
+expect "console log: rsyslog not restarted again" 1 "$(calls 'try-restart rsyslog')"
+# Off: stopped, and rsyslog's rule back.
+setup COMPUTE_CONSOLE_LOG=off
+expect "console log off: stopped" 1 "$(calls 'stop compute-console-log')"
+[ ! -e "$dropin" ] && ok "console log off: rsyslog's rule back" || bad "console log off: drop-in left"
+expect "console log off: rsyslog restarted for it" 2 "$(calls 'try-restart rsyslog')"
+# No serial port, or no rsyslog.
+NO_TTY=1 host 32874672 22884
+setup
+expect "no serial port: no console log" 0 "$(calls '^systemd-run')"
+NO_RSYSLOG=1 host 32874672 22884
+setup
+expect "no rsyslog: console log all the same" 1 "$(calls '^systemd-run')"
+expect "no rsyslog: nothing restarted" 0 "$(calls 'try-restart rsyslog')"
+
+# console-log: its journalctl arguments.
+cat >"$work/bin/journalctl" <<EOF
+#!/bin/sh
+echo "\$*"
+EOF
+chmod 755 "$work/bin/journalctl"
+state=$work/state
+mkdir -p "$state"
+args=$(STATE_DIRECTORY=$state "$here/console-log")
+case "$args" in
+  *"--follow"*"--priority=info"*"--cursor-file=$state/cursor --boot --lines=all"*) ok "console-log: without a cursor, from this boot at info" ;;
+  *) bad "console-log: without a cursor: [$args]" ;;
+esac
+expect "console-log: kernel messages the kernel prints itself are left out" \
+  "_TRANSPORT=journal _TRANSPORT=stdout _TRANSPORT=syslog _TRANSPORT=driver + _TRANSPORT=kernel PRIORITY=4 PRIORITY=5 PRIORITY=6 PRIORITY=7" \
+  "${args#*--cursor-file="$state"/cursor --boot --lines=all }"
+echo 's=1;i=2' >"$state/cursor"
+args=$(STATE_DIRECTORY=$state "$here/console-log" notice)
+case "$args" in
+  *"--priority=notice --cursor-file=$state/cursor _TRANSPORT"*) ok "console-log: with a cursor, from there" ;;
+  *) bad "console-log: with a cursor: [$args]" ;;
+esac
+if (unset STATE_DIRECTORY; "$here/console-log") >/dev/null 2>&1; then
+  bad "console-log ran without a state directory"
+else
+  ok "console-log needs a state directory"
+fi
+
+if [ "$failures" -gt 0 ]; then
+  echo "test-host-setup: $failures failed" >&2
+  exit 1
+fi
+echo "test-host-setup: all passed"

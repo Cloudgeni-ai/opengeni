@@ -443,3 +443,98 @@ async fn hosts_guaranteeing_no_processor_time_now_grow_the_group() {
     };
     assert_eq!(full.decide(&seen), ScaleDecision::Hold);
 }
+
+/// The hosts past the group's age, oldest first: only members with a
+/// registered host (a draining one too, so a leader's drain goes on as a
+/// rotation), never one the group is removing or one whose instance's age
+/// is not known; each with whether the group keeps its spare without it,
+/// counting all of its memory as gone from the others' spare.
+#[tokio::test]
+async fn hosts_past_their_age_are_listed_oldest_first_with_whether_the_group_can_spare_them() {
+    const DAY_MS: u64 = 24 * 3600 * 1000;
+    let now_ms = 1_800_000_000_000;
+    let mut ages = Ages::default();
+    for (name, days) in [
+        ("hosts-a", 20),
+        ("hosts-b", 3),
+        ("hosts-c", 16),
+        ("hosts-d", 30),
+        ("hosts-e", 40),
+    ] {
+        ages.0
+            .insert(name.to_owned(), (now_ms - days * DAY_MS, Instant::now()));
+    }
+    let mut leaving = member("hosts-e");
+    leaving.leaving = true;
+    let members = [
+        member("hosts-a"),
+        member("hosts-b"),
+        member("hosts-c"),
+        member("hosts-d"),
+        leaving,
+        member("hosts-f"),
+    ];
+    let after = Duration::from_secs(14 * 24 * 3600);
+    let roomy = hosts(&[
+        ("hosts-a", live(40)),
+        ("hosts-b", live(40)),
+        ("hosts-c", live(40)),
+        ("hosts-e", live(40)),
+        ("hosts-f", live(40)),
+    ]);
+    let seen = Boots::default().count(5, &members, &roomy, BOOTING, &POLICY);
+    let listed = aged(&ages, now_ms, after, &members, &roomy, &seen, &POLICY);
+    let names: Vec<&str> = listed.iter().map(|aged| aged.name.as_str()).collect();
+    assert_eq!(names, ["hosts-a", "hosts-c"], "{listed:?}");
+    assert_eq!(listed[0].age, Duration::from_millis(20 * DAY_MS));
+    assert!(listed.iter().all(|aged| aged.spare_without), "{listed:?}");
+
+    // Hosts nearly full, none booting: the others could not take what one
+    // holds.
+    let settled = [
+        member("hosts-a"),
+        member("hosts-b"),
+        member("hosts-c"),
+        member("hosts-f"),
+    ];
+    let full = hosts(&[
+        ("hosts-a", live(16)),
+        ("hosts-b", live(16)),
+        ("hosts-c", live(16)),
+        ("hosts-f", live(16)),
+    ]);
+    let seen = Boots::default().count(4, &settled, &full, BOOTING, &POLICY);
+    assert_eq!(POLICY.decide(&seen), ScaleDecision::Hold, "{seen:?}");
+    let listed = aged(&ages, now_ms, after, &settled, &full, &seen, &POLICY);
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(listed.iter().all(|aged| !aged.spare_without), "{listed:?}");
+
+    // One host alone, at the group's minimum, cannot be spared however
+    // roomy; one draining is listed, as spared already.
+    let lone = hosts(&[("hosts-a", live(64))]);
+    let seen = Boots::default().count(1, &members[..1], &lone, BOOTING, &POLICY);
+    let listed = aged(&ages, now_ms, after, &members[..1], &lone, &seen, &POLICY);
+    assert!(!listed[0].spare_without, "{listed:?}");
+    let mut draining = live(64);
+    draining.draining = true;
+    let out = hosts(&[("hosts-a", draining), ("hosts-b", live(64))]);
+    let seen = Boots::default().count(2, &members[..2], &out, BOOTING, &POLICY);
+    let listed = aged(&ages, now_ms, after, &members[..2], &out, &seen, &POLICY);
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].spare_without);
+}
+
+/// What the group has without a host: its place drains, and all of its
+/// memory and processor time leave the others' spare.
+#[tokio::test]
+async fn without_a_host_its_place_drains_and_its_memory_leaves_the_spare() {
+    let members = [member("hosts-a"), member("hosts-b")];
+    let registered = hosts(&[("hosts-a", live(60)), ("hosts-b", live(30))]);
+    let seen = Boots::default().count(2, &members, &registered, BOOTING, &POLICY);
+    let less = without(&seen, &live(60), &POLICY);
+    assert_eq!((less.hosts, less.draining), (1, 1));
+    assert_eq!(less.memory_mib, 64 * GIB);
+    assert_eq!(less.free_memory_mib, (60 + 30 - 64) * GIB);
+    assert_eq!(less.cpu_millis, 30_000);
+    assert_eq!(less.free_cpu_millis, 30_000);
+}

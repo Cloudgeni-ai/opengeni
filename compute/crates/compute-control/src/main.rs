@@ -313,6 +313,15 @@ struct Serve {
     /// replica led then.
     #[arg(long, default_value_t = 0)]
     scale_adopt_drained_after_s: u64,
+    /// Seconds a host of the group may run, from when its instance was
+    /// made, before the leader replaces it: it drains the oldest such host
+    /// keeping its sandboxes' programs, after growing the group by one if
+    /// the group would run short or below --scale-min without it, and
+    /// removes it, one host at a time. New hosts come from the group's
+    /// template, so this is how kernel updates reach the hosts. 0, the
+    /// default, never.
+    #[arg(long, default_value_t = 0)]
+    scale_rotate_after_s: u64,
     /// Where the E2B front door listens; without it there is none.
     #[arg(long)]
     e2b_listen: Option<SocketAddr>,
@@ -570,13 +579,12 @@ impl Serve {
             },
             every: Duration::from_secs(self.scale_every_s),
             boot_within: Duration::from_secs(self.scale_boot_within_s),
-            shrinking: (self.scale_shrink_after_s > 0).then(|| Shrinking {
-                after: Duration::from_secs(self.scale_shrink_after_s),
-                drain_within: Duration::from_secs(self.scale_drain_within_s),
-                adopt_after: (self.scale_adopt_drained_after_s > 0)
-                    .then(|| Duration::from_secs(self.scale_adopt_drained_after_s)),
-                ..Shrinking::RECOMMENDED
-            }),
+            shrinking: Shrinking::from_seconds(
+                self.scale_shrink_after_s,
+                self.scale_drain_within_s,
+                self.scale_adopt_drained_after_s,
+                self.scale_rotate_after_s,
+            ),
         }))
     }
 

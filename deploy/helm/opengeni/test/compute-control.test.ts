@@ -601,24 +601,32 @@ describe("computeControl", () => {
       "--scale-max=10",
     ]);
     expect(await args({ shrinkAfterSeconds: null })).toEqual(unset);
+    expect(await args({ rotateAfterSeconds: null })).toEqual(unset);
 
     expect(await args({ shrinkAfterSeconds: 7200 })).toContain("--scale-shrink-after-s=7200");
     expect(await args({ shrinkAfterSeconds: "900" })).toContain("--scale-shrink-after-s=900");
     expect(await args({ shrinkAfterSeconds: 0 })).toContain("--scale-shrink-after-s=0");
+    expect(await args({ rotateAfterSeconds: 1_209_600 })).toContain(
+      "--scale-rotate-after-s=1209600",
+    );
+    expect(await args({ rotateAfterSeconds: 0 })).toContain("--scale-rotate-after-s=0");
+    expect(await args({ rotateAfterSeconds: "86400" })).toContain("--scale-rotate-after-s=86400");
 
-    for (const wrong of [-1, 1.5, "half an hour"]) {
-      const refused = await helmTemplate({
-        ...enabled,
-        computeControl: {
-          ...enabled.computeControl,
-          gcpGroup: group,
-          scaling: { hostMemoryMib: 26_438, shrinkAfterSeconds: wrong },
-        },
-      });
-      expect(refused.exitCode).not.toBe(0);
-      expect(refused.stderr).toContain(
-        "computeControl.scaling.shrinkAfterSeconds must be a whole number of seconds",
-      );
+    for (const setting of ["shrinkAfterSeconds", "rotateAfterSeconds"]) {
+      for (const wrong of [-1, 1.5, "half an hour"]) {
+        const refused = await helmTemplate({
+          ...enabled,
+          computeControl: {
+            ...enabled.computeControl,
+            gcpGroup: group,
+            scaling: { hostMemoryMib: 26_438, [setting]: wrong },
+          },
+        });
+        expect(refused.exitCode).not.toBe(0);
+        expect(refused.stderr).toContain(
+          `computeControl.scaling.${setting} must be a whole number of seconds`,
+        );
+      }
     }
   });
 

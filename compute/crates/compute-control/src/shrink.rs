@@ -34,6 +34,21 @@
 //! theirs: it is removed only with [`Shrinking::adopt_after`], once it has
 //! drained that long, never taken back, and left draining if its sandboxes
 //! do not leave in time.
+//!
+//! The same way out replaces hosts that have run too long
+//! ([`Shrinking::rotate_after`]), so that each host in turn comes back
+//! from the group's template, with its image's kernel and packages: the
+//! one way a host's kernel updates are applied. The oldest host past that
+//! age goes first, one at a time, whether or not the group has more spare
+//! than it needs. If the group would run short without it, or fall below
+//! its minimum, the leader first grows the group by one
+//! ([`Step::Replace`]) and waits for the new host to register; otherwise
+//! it drains the old host at once, and the group grows again later if it
+//! needs to. A host rotated out is not taken back when the group would
+//! grow: the group grows around it, as it does around any draining host.
+//! Nothing of a rotation is kept apart from the store's note that the
+//! leader drained the host, and the instance's age, which the cloud keeps:
+//! a leader after this one goes on with it as a rotation.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -63,19 +78,43 @@ pub struct Shrinking {
     /// before it is removed: longer than a create, adopt or move placed on
     /// it before its drain landed takes to land.
     pub quiet: Duration,
+    /// How old a host's instance may get before the leader replaces it,
+    /// one at a time; never, without.
+    pub rotate_after: Option<Duration>,
 }
 
 impl Shrinking {
     /// Half an hour of plenty, a pass every half minute, six hours to
-    /// drain, never a host someone else drains, and a quarter of an hour
-    /// draining before removal.
+    /// drain, never a host someone else drains, a quarter of an hour
+    /// draining before removal, and no rotation.
     pub const RECOMMENDED: Self = Self {
         after: Duration::from_secs(30 * 60),
         drain_every: Duration::from_secs(30),
         drain_within: Duration::from_secs(6 * 3600),
         adopt_after: None,
         quiet: Duration::from_secs(15 * 60),
+        rotate_after: None,
     };
+
+    /// The rules the `--scale-*` flags of these seconds set, if they shrink
+    /// or rotate at all, 0 turning each off. Rotation goes the shrinker's
+    /// way out, which then never shrinks for spare unless that is on too.
+    #[must_use]
+    pub fn from_seconds(
+        after: u64,
+        drain_within: u64,
+        adopt_after: u64,
+        rotate_after: u64,
+    ) -> Option<Self> {
+        let set = |secs: u64| (secs > 0).then(|| Duration::from_secs(secs));
+        (after > 0 || rotate_after > 0).then(|| Self {
+            after: set(after).unwrap_or(Duration::MAX),
+            drain_within: Duration::from_secs(drain_within),
+            adopt_after: set(adopt_after),
+            rotate_after: set(rotate_after),
+            ..Self::RECOMMENDED
+        })
+    }
 }
 
 /// What the leader does next to shrink the group.
@@ -90,6 +129,10 @@ pub enum Step {
     Remove(String),
     /// Undrain the host of this name, which takes sandboxes again.
     TakeBack(String),
+    /// Grow the group by one host, so that the host of this name, past its
+    /// age, can be rotated out without the group running short or below
+    /// its minimum.
+    Replace(String),
 }
 
 /// Why a host on its way out is taken back.
@@ -128,6 +171,23 @@ pub struct Look<'a> {
     pub hosts: &'a HashMap<String, GroupHost>,
     /// The fewest live hosts it keeps.
     pub min_hosts: u32,
+    /// Members of the group whose instance is past
+    /// [`Shrinking::rotate_after`], oldest first.
+    pub aged: &'a [Aged],
+    /// Places in the group asked for that have no registered host yet,
+    /// booting or stalled: a rotation waits for them.
+    pub coming: u32,
+}
+
+/// A member of the group whose instance is past [`Shrinking::rotate_after`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Aged {
+    pub name: String,
+    /// How old its instance is.
+    pub age: Duration,
+    /// Whether the group keeps the spare its policy asks for, and its
+    /// minimum, without this host: drained now, it would not grow.
+    pub spare_without: bool,
 }
 
 /// The host on its way out.
@@ -149,6 +209,9 @@ struct Outgoing {
     last: Option<Drained>,
     /// Whether the leader has seen it draining as it should.
     seen_draining: bool,
+    /// Whether it is on its way out for its age, rather than for the
+    /// group's spare: it is not taken back when the group would grow.
+    rotation: bool,
     /// Where its way out stands.
     way: Way,
 }
@@ -195,6 +258,15 @@ pub struct ShrinkSeen {
     pub removal_failures: u64,
     /// Take-backs that held, by [`Back`].
     pub taken_back: [u64; 2],
+    /// Whether the host on its way out goes for its age.
+    pub rotating: bool,
+    /// Hosts of the group past their age, at the last look.
+    pub aged: usize,
+    /// Hosts rotated out: removals asked of the group that it took, for a
+    /// host that went for its age.
+    pub rotated: u64,
+    /// Growths of the group by one asked for a rotation.
+    pub replacements: u64,
 }
 
 /// What one leadership remembers of shrinking its group.
@@ -218,6 +290,10 @@ pub struct Shrinker {
     removals: u64,
     removal_failures: u64,
     taken_back: [u64; 2],
+    /// Hosts past their age at the last look.
+    aged: usize,
+    rotated: u64,
+    replacements: u64,
 }
 
 impl Shrinker {
@@ -267,21 +343,31 @@ impl Shrinker {
             removals: self.removals,
             removal_failures: self.removal_failures,
             taken_back: self.taken_back,
+            rotating: self
+                .outgoing
+                .as_ref()
+                .is_some_and(|outgoing| outgoing.rotation),
+            aged: self.aged,
+            rotated: self.rotated,
+            replacements: self.replacements,
         }
     }
 
     /// What to do now, with the group as `look` saw it.
     pub fn plan(&mut self, rules: &Shrinking, look: &Look<'_>) -> Step {
         let now = look.now;
+        self.aged = if rules.rotate_after.is_some() {
+            look.aged.len()
+        } else {
+            0
+        };
         match look.decision {
             ScaleDecision::Grow { .. } => {
                 self.wanted_since = None;
                 self.changed = Some(now);
-                if let Some(outgoing) = self
-                    .outgoing
-                    .as_mut()
-                    .filter(|outgoing| outgoing.ours && outgoing.way == Way::Out)
-                {
+                if let Some(outgoing) = self.outgoing.as_mut().filter(|outgoing| {
+                    outgoing.ours && !outgoing.rotation && outgoing.way == Way::Out
+                }) {
                     outgoing.way = Way::Back(Back::Grow);
                 }
             }
@@ -307,10 +393,14 @@ impl Shrinker {
                 "going on with a leader's drain of a host to remove it"
             );
             let head_start = Duration::from_millis(look.now_ms.saturating_sub(at_ms));
-            self.start(name, now, true, head_start);
-            if let (ScaleDecision::Grow { .. }, Some(outgoing)) =
-                (look.decision, self.outgoing.as_mut())
-            {
+            // One past its age goes on as a rotation.
+            let rotation =
+                rules.rotate_after.is_some() && look.aged.iter().any(|aged| aged.name == name);
+            self.start(name, now, true, head_start, rotation);
+            if let (ScaleDecision::Grow { .. }, Some(outgoing)) = (
+                look.decision,
+                self.outgoing.as_mut().filter(|outgoing| !outgoing.rotation),
+            ) {
                 outgoing.way = Way::Back(Back::Grow);
             }
             return self
@@ -319,10 +409,13 @@ impl Shrinker {
         }
         if let Some(name) = self.adoptable(rules, look) {
             tracing::info!(host = %name, "removing a host of the group that someone else drained");
-            self.start(&name, now, false, Duration::ZERO);
+            self.start(&name, now, false, Duration::ZERO, false);
             return self
                 .outgoing_step(rules, look, capable)
                 .unwrap_or(Step::Hold);
+        }
+        if let Some(step) = self.rotation(rules, look, capable) {
+            return step;
         }
         let settled = |since: Option<Instant>| {
             since.is_none_or(|since| now.duration_since(since) >= rules.after)
@@ -343,9 +436,75 @@ impl Shrinker {
             host = %name,
             "the host group has more spare than it needs; draining a host to remove it"
         );
-        self.start(&name, now, true, Duration::ZERO);
+        self.start(&name, now, true, Duration::ZERO, false);
         self.outgoing_step(rules, look, capable)
             .unwrap_or(Step::Hold)
+    }
+
+    /// What rotating the group's oldest host past its age asks for, if
+    /// rotation is on and one is: nothing while the group grows anyway,
+    /// while a place asked for has no host yet, or while any host of it
+    /// drains; then a drain, if the group keeps its spare and minimum
+    /// without it, or else a host more first.
+    fn rotation(&mut self, rules: &Shrinking, look: &Look<'_>, capable: bool) -> Option<Step> {
+        rules.rotate_after?;
+        let aged = look.aged.iter().find(|aged| {
+            !self.cooling.contains_key(&aged.name)
+                && look.members.iter().any(|member| {
+                    member.name == aged.name && !member.leaving && !member.stopped && member.idle
+                })
+                && look
+                    .hosts
+                    .get(&aged.name)
+                    .is_some_and(|host| !host.draining)
+        })?;
+        let draining = look.members.iter().any(|member| {
+            !member.leaving
+                && look
+                    .hosts
+                    .get(&member.name)
+                    .is_some_and(|host| host.draining)
+        });
+        if !capable
+            || matches!(look.decision, ScaleDecision::Grow { .. })
+            || look.coming > 0
+            || draining
+        {
+            return Some(Step::Hold);
+        }
+        if aged.spare_without && live_hosts(look) > look.min_hosts {
+            tracing::info!(
+                host = %aged.name,
+                age = ?aged.age,
+                "a host has run longer than the group's hosts may; draining it to replace it"
+            );
+            self.start(&aged.name, look.now, true, Duration::ZERO, true);
+            return Some(
+                self.outgoing_step(rules, look, capable)
+                    .unwrap_or(Step::Hold),
+            );
+        }
+        // The new host counts as a change: the group does not shrink it
+        // away before the old one has gone.
+        self.changed = Some(look.now);
+        Some(Step::Replace(aged.name.clone()))
+    }
+
+    /// Takes in what asking the group for a host more, to replace host
+    /// `name`, came to; a failure is asked again at the next look.
+    pub fn replaced(&mut self, name: &str, grown: Result<(), String>) {
+        match grown {
+            Ok(()) => {
+                self.replacements += 1;
+                tracing::info!(
+                    host = name,
+                    "grew the host group by one to replace a host past its age"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(%error, host = name, "growing the host group to replace a host failed");
+            }
+        }
     }
 
     /// The member someone else drains that is due to be adopted, if
@@ -531,7 +690,14 @@ impl Shrinker {
         })
     }
 
-    fn start(&mut self, name: &str, now: Instant, ours: bool, head_start: Duration) {
+    fn start(
+        &mut self,
+        name: &str,
+        now: Instant,
+        ours: bool,
+        head_start: Duration,
+        rotation: bool,
+    ) {
         self.wanted_since = None;
         self.outgoing = Some(Outgoing {
             name: name.to_owned(),
@@ -542,6 +708,7 @@ impl Shrinker {
             drained_since: None,
             last: None,
             seen_draining: false,
+            rotation,
             way: Way::Out,
         });
     }
@@ -582,17 +749,26 @@ impl Shrinker {
     /// it; a failure is asked again. Asked once, it is never taken back:
     /// the group may have accepted it whatever the answer.
     pub fn removed(&mut self, name: &str, removed: Result<(), String>) {
+        let mut rotation = false;
         if let Some(outgoing) = self
             .outgoing
             .as_mut()
             .filter(|outgoing| outgoing.name == name)
         {
             outgoing.way = Way::Removing;
+            rotation = outgoing.rotation;
         }
         match removed {
             Ok(()) => {
                 self.removals += 1;
-                tracing::info!(host = name, "removed a drained host from the group");
+                if rotation {
+                    self.rotated += 1;
+                }
+                tracing::info!(
+                    host = name,
+                    rotation,
+                    "removed a drained host from the group"
+                );
             }
             Err(error) => {
                 self.removal_failures += 1;

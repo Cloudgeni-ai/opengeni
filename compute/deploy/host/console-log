@@ -1,0 +1,20 @@
+#!/bin/sh
+# Follows the host's journal at PRIORITY and above (default info) onto
+# standard output: the serial console, as host-setup starts it in
+# compute-console-log.service. It keeps its place in
+# $STATE_DIRECTORY/cursor, so a restart, or the next boot, goes on from
+# the last line it wrote instead of repeating or skipping lines; without
+# one, it starts at this boot. Kernel messages of priority err and above
+# are left out: the kernel prints those to the console itself.
+#
+#   console-log [PRIORITY]
+set -eu
+priority=${1:-info}
+cursor=${STATE_DIRECTORY:?console-log needs a state directory}/cursor
+from=
+[ -s "$cursor" ] || from='--boot --lines=all'
+# shellcheck disable=SC2086 # $from is two options or none.
+exec journalctl --follow --no-pager --quiet --output=short-iso-precise \
+  --priority="$priority" --cursor-file="$cursor" $from \
+  _TRANSPORT=journal _TRANSPORT=stdout _TRANSPORT=syslog _TRANSPORT=driver \
+  + _TRANSPORT=kernel PRIORITY=4 PRIORITY=5 PRIORITY=6 PRIORITY=7

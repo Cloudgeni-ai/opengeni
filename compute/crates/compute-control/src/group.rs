@@ -189,6 +189,13 @@ struct Instance {
     status: String,
 }
 
+/// When an instance was made, as the API reads it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Made {
+    creation_timestamp: String,
+}
+
 /// A guest attribute, as the API reads one.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -415,6 +422,32 @@ impl GcpGroup {
         }
         let instance: Instance = response.error_for_status()?.json().await?;
         Ok(Some(instance.status))
+    }
+
+    /// When instance `name` was made, in milliseconds since the Unix epoch,
+    /// or `None` if it does not exist: the age of what its host runs, as
+    /// the group made it from its template (image, kernel and bundle).
+    /// Needs only `compute.instances.get`, which fencing needs too.
+    pub async fn created(&self, name: &str) -> anyhow::Result<Option<u64>> {
+        let token = self.token().await?;
+        let response = self
+            .http
+            .get(self.instance_url(name))
+            .bearer_auth(token)
+            .send()
+            .await?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let made: Made = response.error_for_status()?.json().await?;
+        let at = time::OffsetDateTime::parse(
+            &made.creation_timestamp,
+            &time::format_description::well_known::Rfc3339,
+        )
+        .with_context(|| format!("{name}'s creation time {:?}", made.creation_timestamp))?;
+        Ok(Some(
+            u64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(0),
+        ))
     }
 
     /// Whether instance `name` may still hold the memory of its host's
