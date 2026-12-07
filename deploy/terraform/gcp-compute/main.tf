@@ -269,7 +269,7 @@ resource "google_storage_bucket_iam_member" "host_read_only_objects" {
   condition {
     title       = "read-only-${trimsuffix(replace(each.value, "/[^A-Za-z0-9_-]/", "-"), "-")}"
     description = "Read only objects under ${each.value}."
-    expression  = "resource.type == \"storage.googleapis.com/Object\" && resource.name.startsWith(\"${local.archive_objects}${each.value}\")"
+    expression  = "resource.type == \"storage.googleapis.com/Object\" && resource.name.startsWith(${jsonencode("${local.archive_objects}${each.value}")})"
   }
 }
 

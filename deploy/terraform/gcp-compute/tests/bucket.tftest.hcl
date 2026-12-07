@@ -121,3 +121,25 @@ run "a_prefix_with_safe_punctuation_is_accepted" {
     error_message = "the condition does not name the objects under archive/staging-1.v2_a/"
   }
 }
+
+run "a_read_only_prefix_is_quoted_as_one_string" {
+  command = plan
+
+  variables {
+    host_read_only_prefixes = ["bundles\"x/"]
+  }
+
+  assert {
+    condition     = strcontains(google_storage_bucket_iam_member.host_read_only_objects["bundles\"x/"].condition[0].expression, "startsWith(\"projects/_/buckets/example-compute-archive/objects/bundles\\\"x/\")")
+    error_message = "the read-only prefix is not escaped inside the condition's string"
+  }
+}
+
+run "the_default_read_only_prefix_names_its_objects" {
+  command = plan
+
+  assert {
+    condition     = strcontains(google_storage_bucket_iam_member.host_read_only_objects["bundles/"].condition[0].expression, "startsWith(\"projects/_/buckets/example-compute-archive/objects/bundles/\")")
+    error_message = "the condition does not name the objects under bundles/"
+  }
+}
