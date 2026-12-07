@@ -45030,6 +45030,7 @@
       "registerCodeEditor": "value"
     },
     "@opengeni/react/in-chat-connect-model": {
+      "addedSetupServer": "value",
       "authNeededPresentation": "value",
       "AuthNeededPresentation": "type",
       "canFinishPreparedMcpSetup": "value",
@@ -45054,6 +45055,7 @@
       "isAgentCapabilityRequest": "value",
       "isInChatConnectRequest": "value",
       "isPreparedMcpSetup": "value",
+      "isServerAddRequest": "value",
       "McpCapabilityConnect": "type",
       "McpCapabilityConnectInput": "type",
       "providerLabel": "value",
