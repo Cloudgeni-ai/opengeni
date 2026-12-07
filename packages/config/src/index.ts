@@ -588,6 +588,18 @@ const SettingsSchema = z.object({
   temporalTlsRootCaCertificateBase64: z.string().optional(),
   temporalTlsClientCertificateBase64: z.string().optional(),
   temporalTlsClientPrivateKeyBase64: z.string().optional(),
+  // Which engine coordinates session loops, turn dispatch, background jobs and
+  // user schedules. `temporal` (the default) keeps today's behaviour exactly.
+  // `postgres` runs the Postgres-native coordinator, turn dispatch, pg-boss jobs
+  // and next_fire_at schedules; Temporal is then optional (docs/postgres-orchestrator.md).
+  orchestrator: z.enum(["temporal", "postgres"]).default("temporal"),
+  // Whether this process also runs the other engine so work it still owns can
+  // finish (cutover and rollback). `auto`: with `postgres`, drain Temporal when
+  // OPENGENI_TEMPORAL_HOST is set; with `temporal`, drain Postgres only once the
+  // Postgres engine has been used on this database (a durable marker row).
+  orchestratorDrain: z.enum(["auto", "true", "false"]).default("auto"),
+  // True when OPENGENI_TEMPORAL_HOST was set explicitly (not the built-in default).
+  temporalHostConfigured: EnvBoolean.default(false),
   startupDependencyRetryAttempts: z.coerce.number().int().positive().default(30),
   startupDependencyRetryInitialDelayMs: z.coerce.number().int().positive().default(1000),
   startupDependencyRetryMaxDelayMs: z.coerce.number().int().positive().default(5000),
@@ -6628,6 +6640,9 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     temporalTlsClientCertificateBase64: optional("OPENGENI_TEMPORAL_TLS_CLIENT_CERTIFICATE_BASE64"),
     temporalTlsClientPrivateKeyBase64: optional("OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64"),
+    orchestrator: optional("OPENGENI_ORCHESTRATOR"),
+    orchestratorDrain: optional("OPENGENI_ORCHESTRATOR_DRAIN"),
+    temporalHostConfigured: optional("OPENGENI_TEMPORAL_HOST") ? "true" : undefined,
     startupDependencyRetryAttempts: optional("OPENGENI_STARTUP_DEPENDENCY_RETRY_ATTEMPTS"),
     startupDependencyRetryInitialDelayMs: optional(
       "OPENGENI_STARTUP_DEPENDENCY_RETRY_INITIAL_DELAY_MS",
@@ -12950,6 +12965,41 @@ export function environmentsEncryptionKeyBytes(settings: Settings): Uint8Array |
  * material enables TLS automatically; the explicit flag covers server-auth TLS
  * without credentials. Secret values are never included in validation errors.
  */
+export type OrchestratorBackend = "temporal" | "postgres";
+
+/**
+ * Which orchestration engines one process runs. `primary` receives all new
+ * work that has no recorded owner and is the migration target. The other
+ * engine runs only to drain work it still owns. `postgresDrainNeedsMarker`
+ * means the Postgres engine starts only once the durable cutover marker
+ * exists (it was used on this database before); callers check it at startup
+ * and periodically. With only Temporal enabled, behaviour is exactly the
+ * pre-orchestrator code path.
+ */
+export type OrchestratorEngines = {
+  primary: OrchestratorBackend;
+  temporal: boolean;
+  postgres: boolean;
+  postgresDrainNeedsMarker: boolean;
+};
+
+export function resolveOrchestratorEngines(
+  settings: Pick<Settings, "orchestrator" | "orchestratorDrain" | "temporalHostConfigured">,
+): OrchestratorEngines {
+  if (settings.orchestrator === "postgres") {
+    const temporal =
+      settings.orchestratorDrain === "true" ||
+      (settings.orchestratorDrain === "auto" && settings.temporalHostConfigured);
+    return { primary: "postgres", temporal, postgres: true, postgresDrainNeedsMarker: false };
+  }
+  return {
+    primary: "temporal",
+    temporal: true,
+    postgres: settings.orchestratorDrain === "true",
+    postgresDrainNeedsMarker: settings.orchestratorDrain === "auto",
+  };
+}
+
 export function temporalConnectionOptions(settings: Settings): TemporalConnectionOptions {
   const apiKey = settings.temporalApiKey?.trim() || undefined;
   const serverNameOverride = settings.temporalTlsServerName?.trim() || undefined;
