@@ -50,7 +50,7 @@
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "fca68a908ed15847b2ac24d3d36d57f1feaee0f7cea9827c7e74a4030f456f39"
+      "sha256": "7fbdd57d9f02f7133d3b897f5af5334dab981d9c18aade3eea5e29f9482b0130"
     },
     {
       "path": ".github/workflows/compute-release.yml",
@@ -1232,8 +1232,14 @@
     {
       "workflow": ".github/workflows/compute-ci.yml",
       "job": "deploy",
+      "step": "host kernel settings and serial-console log (host-setup, console-log)",
+      "sha256": "395ef3727815c948610f03a4c1cb5d1461a61a72e44913a9a82337f4f9671e7a"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
+      "job": "deploy",
       "step": "shellcheck",
-      "sha256": "45649d8c3e82e0bb4ea97802233cada1411f2a8d818a1854f030fd008b51ff53"
+      "sha256": "722bce7f5aee001a94bcc865e4b3ad672d16c615e22eab84c763d8db5a98fd0a"
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",
