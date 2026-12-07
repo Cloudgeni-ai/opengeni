@@ -82,6 +82,12 @@ chmod 600 "$GEN/runtime.env"
 {
   cat "$GEN/runtime.env"
   echo "OPENGENI_OPENAI_BASE_URL=http://fake-model.$LOADTEST_NAMESPACE.svc.cluster.local:8080/v1"
+  # The azure-managed generator leaves the at-rest key unset (optional in
+  # configured mode); stored connections (realmodel/check.sh) need it. One
+  # stable key per environment, kept in the harness state (mode 600).
+  if [ -s "$HARNESS_STATE_DIR/environments-encryption.key" ] && ! grep -q '^OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY=' "$GEN/runtime.env"; then
+    echo "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY=$(cat "$HARNESS_STATE_DIR/environments-encryption.key")"
+  fi
   true
 } | grep -v '^OPENGENI_ORCHESTRATOR' | if [ "$TEMPORAL_ENABLED" = 1 ]; then cat; else grep -v '^OPENGENI_TEMPORAL_'; fi > "$GEN/runtime.final.env"
 chmod 600 "$GEN/runtime.final.env"
