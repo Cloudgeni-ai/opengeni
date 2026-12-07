@@ -473,7 +473,8 @@ export async function releaseOrchestratorSession(
   const turn = input.whileTurnRuns
     ? sql`and dispatch_settled_seq = ${input.whileTurnRuns.settledSeq}
       and exists (select 1 from orchestrator_turn_dispatches d
-        where d.id = ${input.whileTurnRuns.dispatchId}::uuid and d.state in ('queued', 'running'))`
+        where d.id = ${input.whileTurnRuns.dispatchId}::uuid and d.session_id = ${input.sessionId}::uuid
+          and d.state in ('queued', 'running'))`
     : sql``;
   const match = sql`session_id = ${input.sessionId}::uuid and epoch = ${input.epoch}
     and lease_owner = ${input.owner} and backend = 'postgres'
@@ -893,6 +894,13 @@ export async function completeOrchestratorTurnDispatch(
   db: Database,
   input: {
     id: string;
+    /**
+     * The dispatch's session. Every running row also sits in the unprocessed
+     * index, which a plan may pick for this update while its statistics say
+     * it is nearly empty: keyed by the session, that costs one index entry
+     * instead of every unprocessed dispatch.
+     */
+    sessionId: string;
     owner: string;
     state: "completed" | "failed" | "cancelled" | "lost";
     result?: unknown;
@@ -916,7 +924,8 @@ export async function completeOrchestratorTurnDispatch(
         failure = ${input.failure === undefined ? null : JSON.stringify(input.failure)}::jsonb,
         worker_lease_owner = null, worker_lease_expires_at = null,
         finished_at = now(), updated_at = now()
-      where id = ${input.id}::uuid and state = 'running' and worker_lease_owner = ${input.owner}
+      where id = ${input.id}::uuid and session_id = ${input.sessionId}::uuid
+        and state = 'running' and worker_lease_owner = ${input.owner}
       returning id, session_id, task_queue, state, cancel_requested_at, finished_at),
     ${settleWake("up")}
     select (extract(epoch from up.cancel_requested_at) * 1000)::float8 as cancel_requested_at_ms,
@@ -1046,9 +1055,29 @@ export async function sweepOrchestratorTurnDispatches(
     }
   }
   const maxBatches = Math.max(1, input.maxBatches ?? 1);
-  let compacted = 0;
   let backlogged = false;
-  if (input.compactAfterMs !== undefined) {
+  let purged = 0;
+  for (let batch = 0; batch < maxBatches; batch += 1) {
+    const rows = await rawRows<{ id: string }>(
+      db,
+      sql`delete from orchestrator_turn_dispatches where id in (
+        select id from orchestrator_turn_dispatches
+        where outcome_processed_at is not null
+          and outcome_processed_at < now() - ${input.retentionMs} * interval '1 millisecond'
+          and state not in ('queued', 'running')
+        order by outcome_processed_at
+        limit ${input.purgeLimit})
+      returning id`,
+    );
+    purged += rows.length;
+    if (rows.length < input.purgeLimit) break;
+    if (batch === maxBatches - 1) backlogged = true;
+  }
+  let compacted = 0;
+  // Compact only once the purge caught up: compaction takes the oldest rows
+  // first, so with rows past retention left it would rewrite rows the next
+  // pass deletes.
+  if (input.compactAfterMs !== undefined && !backlogged) {
     for (let batch = 0; batch < maxBatches; batch += 1) {
       const rows = await rawRows<{ id: string }>(
         db,
@@ -1067,23 +1096,6 @@ export async function sweepOrchestratorTurnDispatches(
       if (rows.length < input.purgeLimit) break;
       if (batch === maxBatches - 1) backlogged = true;
     }
-  }
-  let purged = 0;
-  for (let batch = 0; batch < maxBatches; batch += 1) {
-    const rows = await rawRows<{ id: string }>(
-      db,
-      sql`delete from orchestrator_turn_dispatches where id in (
-        select id from orchestrator_turn_dispatches
-        where outcome_processed_at is not null
-          and outcome_processed_at < now() - ${input.retentionMs} * interval '1 millisecond'
-          and state not in ('queued', 'running')
-        order by outcome_processed_at
-        limit ${input.purgeLimit})
-      returning id`,
-    );
-    purged += rows.length;
-    if (rows.length < input.purgeLimit) break;
-    if (batch === maxBatches - 1) backlogged = true;
   }
   return { lost: lost.map((row) => row.id), purged, compacted, backlogged };
 }

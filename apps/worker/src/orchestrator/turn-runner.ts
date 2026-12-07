@@ -175,7 +175,22 @@ export class PostgresTurnRunner {
       timer.unref?.();
       this.timers.push(timer);
     };
-    every(this.options.pollMs, () => this.kick());
+    // The pickup poll drifts by up to ±20% per period: runners polling one
+    // queue at a fixed interval keep a fixed phase, and without LISTEN the
+    // first poll after each dispatch would take every queued turn.
+    const slot = this.timers.length;
+    const armPoll = () => {
+      const timer = setTimeout(
+        () => {
+          this.kick();
+          if (!this.stopping) armPoll();
+        },
+        this.options.pollMs * (0.8 + 0.4 * Math.random()),
+      );
+      timer.unref?.();
+      this.timers[slot] = timer;
+    };
+    armPoll();
     every(this.options.renewEveryMs, () => void this.renew());
     this.kick();
   }
@@ -356,6 +371,7 @@ export class PostgresTurnRunner {
         if (turn.lost) return;
         const settled = await completeOrchestratorTurnDispatch(this.config.db, {
           id: row.id,
+          sessionId: row.sessionId,
           owner: this.owner,
           state,
           ...(state === "completed" ? { result: result ?? null } : { failure }),
@@ -411,6 +427,7 @@ export class PostgresTurnRunner {
         try {
           await completeOrchestratorTurnDispatch(this.config.db, {
             id: turn.row.id,
+            sessionId: turn.row.sessionId,
             owner: this.owner,
             state: "lost",
           });

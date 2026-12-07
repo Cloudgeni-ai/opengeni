@@ -611,12 +611,14 @@ stage}` (a histogram with a bounded `stage` label).
 | Timer lateness | not exposed | `stage="timer_lateness"` (wake time minus due time) |
 | Cancel to stop | not exposed | `stage="cancel_to_stop"` (cancel request to turn settled) |
 | Lease takeover | not exposed | `stage="takeover"` (what made the session due to the takeover claim) |
+| Turn settled to loop | workflow-task schedule-to-start (SDK metrics) | `stage="settle_to_loop"` (a turn settled while its loop was parked, to the claim that processes it) |
 
 The end-to-end figure comparable on both engines is the "queue" segment of
 the existing turn timing profile, which both engines record unchanged.
 
 A session woken by its own turn settling after a park records neither
-`wake_to_loop` nor `timer_lateness` (it is not a signal or a loop timer); a
+`wake_to_loop` nor `timer_lateness` (it is not a signal or a loop timer) but
+`settle_to_loop` (turn settled to the claim that processes its outcome); a
 Pause or Steer that woke a parked session records `wake_to_loop`. A claim
 that took over an expired lease records `takeover` instead: its latency is
 dominated by the lease expiry, not by wake delivery.

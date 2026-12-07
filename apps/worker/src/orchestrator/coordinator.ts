@@ -262,6 +262,12 @@ export class PostgresSessionCoordinator {
   private lastRetentionAtMs = 0;
   /** Where the retention pass continues: the last idle row it checked. */
   private retentionCursor: { updatedAtMs: number; sessionId: string } | null = null;
+  /**
+   * The last sweep left work behind (or none ran yet). Only then does the
+   * status report count the purge backlog: the count reads every row past
+   * retention, which once a sweep keeps up is under one purge batch.
+   */
+  private sweepBacklogged = true;
 
   constructor(private readonly config: PostgresSessionCoordinatorOptions) {
     this.db = config.db;
@@ -319,7 +325,26 @@ export class PostgresSessionCoordinator {
       timer.unref?.();
       this.timers.push(timer);
     };
-    every(this.options.claimPollMs, () => this.kickClaim({ expired: true }));
+    // The claim poll drifts by up to ±20% per period. Control workers polling
+    // one queue at a fixed interval keep a fixed phase, and without LISTEN
+    // the first poll after each wake claims every due row, so one process
+    // would take nearly all loops.
+    const jittered = (ms: number, fn: () => void) => {
+      const slot = this.timers.length;
+      const arm = () => {
+        const timer = setTimeout(
+          () => {
+            fn();
+            if (!this.stopping) arm();
+          },
+          ms * (0.8 + 0.4 * Math.random()),
+        );
+        timer.unref?.();
+        this.timers[slot] = timer;
+      };
+      arm();
+    };
+    jittered(this.options.claimPollMs, () => this.kickClaim({ expired: true }));
     every(this.options.renewEveryMs, () => void this.renewLeases());
     every(this.options.dispatchPollMs, () => void this.pollDispatches([...this.watched.keys()]));
     every(this.options.sweepEveryMs, () => void this.sweep());
@@ -522,9 +547,13 @@ export class PostgresSessionCoordinator {
       return;
     }
     let attached: AttachedTurn | undefined;
+    let attachedSettledAtMs: number | null = null;
     try {
       const pending = await findUnprocessedOrchestratorTurnDispatch(this.db, row.sessionId);
-      if (pending) attached = attachedTurn(pending);
+      if (pending) {
+        attached = attachedTurn(pending);
+        attachedSettledAtMs = pending.finishedAtMs;
+      }
     } catch (error) {
       this.dbFailed("Postgres orchestrator re-attach read failed", error);
       await abandon(5_000);
@@ -556,6 +585,13 @@ export class PostgresSessionCoordinator {
           this.config.observability,
           "timer_lateness",
           row.nowMs - row.nextWakeAtMs,
+        );
+      } else if (attachedSettledAtMs !== null) {
+        // A loop parked while its turn ran, woken by the turn settling.
+        observeOrchestratorStage(
+          this.config.observability,
+          "settle_to_loop",
+          row.nowMs - attachedSettledAtMs,
         );
       }
     }
@@ -835,6 +871,7 @@ export class PostgresSessionCoordinator {
         markLost,
       });
       this.dbHealthy();
+      this.sweepBacklogged = swept.backlogged;
       const observability = this.config.observability;
       countOrchestratorEvent(observability, "lost_dispatch", swept.lost.length);
       countOrchestratorEvent(observability, "purged_dispatch", swept.purged);
@@ -857,7 +894,7 @@ export class PostgresSessionCoordinator {
       await recordOrchestratorCoordinatorSeen(this.db);
       const status = await orchestratorCoordinatorStatus(this.db, {
         taskQueue: this.taskQueue,
-        retentionMs: this.options.dispatchRetentionMs,
+        ...(this.sweepBacklogged ? { retentionMs: this.options.dispatchRetentionMs } : {}),
       });
       const gauge = this.config.observability?.setGauge?.bind(this.config.observability);
       gauge?.({

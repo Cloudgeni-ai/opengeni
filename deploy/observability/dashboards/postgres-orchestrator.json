@@ -101,7 +101,7 @@
       "id": 2,
       "type": "timeseries",
       "title": "Stage latency p95 by stage",
-      "description": "Message-to-turn-start stages of the Postgres engine (docs/postgres-orchestrator.md §5): wake_to_loop, loop_to_dispatch, dispatch_to_start, plus timer_lateness, cancel_to_stop and takeover (lease expiry dominates it).",
+      "description": "Message-to-turn-start stages of the Postgres engine (docs/postgres-orchestrator.md §5): wake_to_loop, loop_to_dispatch, dispatch_to_start, plus settle_to_loop (a finished turn to its loop resuming), timer_lateness, cancel_to_stop and takeover (lease expiry dominates it).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

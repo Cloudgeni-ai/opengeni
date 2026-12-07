@@ -895,11 +895,11 @@ describe("Postgres orchestrator", () => {
         sql`select id, session_id from orchestrator_turn_dispatches where task_queue = ${turnQueue} limit 1`,
       );
       const completeVisited = await rowsVisited(
-        "uuid, text",
+        "uuid, uuid, text",
         `update orchestrator_turn_dispatches set state = 'completed', worker_lease_owner = null,
             worker_lease_expires_at = null, finished_at = now()
-          where id = $1 and state = 'running' and worker_lease_owner = $2`,
-        [one!.id, "w"],
+          where id = $1 and session_id = $2 and state = 'running' and worker_lease_owner = $3`,
+        [one!.id, one!.session_id, "w"],
       );
       expect(completeVisited).toBeLessThan(live / 4);
       const processedVisited = await rowsVisited(
@@ -985,6 +985,7 @@ describe("Postgres orchestrator", () => {
       );
       await completeOrchestratorTurnDispatch(db, {
         id,
+        sessionId: target.sessionId,
         owner: "w",
         state: "cancelled",
         failure: { kind: "cancelled" },
@@ -1275,6 +1276,7 @@ describe("Postgres orchestrator", () => {
       });
       await completeOrchestratorTurnDispatch(db, {
         id: finished,
+        sessionId: target.sessionId,
         owner: "w",
         state: "completed",
         result: {},
@@ -2008,7 +2010,9 @@ describe("Postgres orchestrator", () => {
         purgeLimit: 500,
         maxBatches: 20,
       });
-      expect(rest.compacted).toBe(total - 500);
+      // The purge runs first, so the compaction rewrites only the newer half
+      // that survives retention.
+      expect(rest.compacted).toBe(total / 2);
       // The older half is past retention: two full batches and one partial.
       expect(rest.purged).toBe(total / 2);
       expect(rest.backlogged).toBe(false);
