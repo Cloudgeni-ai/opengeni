@@ -12,6 +12,7 @@ import {
   DEVELOPER_SETUP_API_KEY_PRESET,
   normalizePermission,
   organizationAccessPresetPermissions,
+  ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
   ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
   WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
   type AccountGrant,
@@ -31,6 +32,9 @@ import {
 } from "@opengeni/contracts/personal-integration-setup";
 import {
   ORGANIZATION_SUSPENDED_MESSAGE,
+  accountPermissionsForOrganizationRole,
+  findActiveWorkspaceApiKeyById,
+  listSelfOrganizationMemberships,
   resolveOrganizationSuspension,
   bootstrapWorkspace,
   ensureManagedAccessForUser,
@@ -62,6 +66,7 @@ import {
   externalPersonPersonalWorkspaceId,
   type Database,
 } from "@opengeni/db";
+import { requireLiveAgentAttemptAuthorization } from "../session-authorization";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
@@ -887,6 +892,74 @@ export function isVerifiedOrganizationServiceAuthorization(
 const accountScopedApiKeyAccountPermissions = new Set<Permission>(
   ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
 );
+
+/** The organization permissions an API key holds, as its own requests get them. */
+function apiKeyAccountPermissions(apiKey: {
+  workspaceId?: string | null;
+  permissions: readonly Permission[];
+}): Permission[] {
+  return apiKey.workspaceId
+    ? apiKey.permissions.filter(
+        (permission) => permission === "billing:read" || permission === "billing:manage",
+      )
+    : apiKey.permissions.filter((permission) =>
+        accountScopedApiKeyAccountPermissions.has(permission),
+      );
+}
+
+/**
+ * Organization powers: what an agent's token exercises only as far as the
+ * person (or key) that started its turn holds them in the organization.
+ */
+const agentOrganizationPowers = new Set<Permission>([
+  ...ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
+  ...ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
+]);
+/**
+ * The same, in the agent's workspace grant: the organization-only ones, which
+ * mean nothing for a workspace. `api_keys:manage`, `members:manage` and
+ * `usage_allowances:manage` stay there, where they mean the workspace's own
+ * keys and members, which a Workspace admin gives.
+ */
+const agentWorkspaceOrganizationPowers = new Set<Permission>(
+  WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
+);
+
+/**
+ * What the one who started an agent's turn holds in the organization right
+ * now: the person, or without one the turn's recorded initiator (a key, or
+ * the person a scheduled run acts for). A token without a live turn, a stale
+ * attempt, or an initiator that isn't an active member or key holds nothing.
+ */
+async function agentTurnInitiatorOrganizationPermissions(
+  deps: AccessDeps,
+  grant: AccessGrant,
+): Promise<readonly Permission[]> {
+  const sessionId = grant.metadata?.["sessionId"];
+  if (typeof sessionId !== "string") return [];
+  let subjectId: string;
+  try {
+    const actor = await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
+    subjectId = actor.initiatingHumanSubjectId ?? actor.initiator.subjectId;
+  } catch {
+    return [];
+  }
+  if (subjectId.startsWith("user:")) {
+    const membership = (await listSelfOrganizationMemberships(deps.db, subjectId)).find(
+      (candidate) => candidate.organizationId === grant.accountId && candidate.status === "active",
+    );
+    return membership ? accountPermissionsForOrganizationRole(membership.role) : [];
+  }
+  if (subjectId.startsWith("api_key:")) {
+    const apiKey = await findActiveWorkspaceApiKeyById(deps.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      apiKeyId: subjectId.slice("api_key:".length),
+    });
+    return apiKey ? apiKeyAccountPermissions(apiKey) : [];
+  }
+  return [];
+}
 const accountScopedApiKeyWorkspaceExcludedPermissions = new Set<Permission>([
   "account:read",
   "account:admin",
@@ -2980,13 +3053,7 @@ async function apiKeyAccessContext(
     return context;
   }
   const subjectId = `api_key:${apiKey.id}`;
-  const accountPermissions = apiKey.workspaceId
-    ? apiKey.permissions.filter(
-        (permission) => permission === "billing:read" || permission === "billing:manage",
-      )
-    : apiKey.permissions.filter((permission) =>
-        accountScopedApiKeyAccountPermissions.has(permission),
-      );
+  const accountPermissions = apiKeyAccountPermissions(apiKey);
   const context: AccessContext = {
     mode,
     subjectId,
@@ -3084,6 +3151,67 @@ async function delegatedAccessContext(
   const workspacePermissions = restricted
     ? payload.permissions.filter(isDeveloperSetupDelegatedPermissionAllowed)
     : payload.permissions;
+  const workspaceGrant: AccessGrant = {
+    workspaceId: payload.workspaceId,
+    accountId: payload.accountId,
+    subjectId: payload.subjectId,
+    ...(payload.subjectLabel ? { subjectLabel: payload.subjectLabel } : {}),
+    permissions: workspacePermissions,
+    principalKind: payload.principalKind,
+    // sessionId is worker-asserted (HMAC-signed token claim), not agent
+    // controlled; it scopes session-bound MCP tools such as goal management.
+    metadata: {
+      delegated: true,
+      ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
+      ...(payload.firstPartyMcpTools !== undefined
+        ? { firstPartyMcpTools: payload.firstPartyMcpTools }
+        : {}),
+      ...(payload.nestedAgentDepth !== undefined
+        ? { nestedAgentDepth: payload.nestedAgentDepth }
+        : {}),
+      ...(payload.effectiveMaxNestedAgentDepth !== undefined
+        ? { effectiveMaxNestedAgentDepth: payload.effectiveMaxNestedAgentDepth }
+        : {}),
+      // Caller identity: the turn that minted this token. Tools classify the
+      // CALLER from this instead of re-reading the live active pointer.
+      ...(payload.turnId ? { turnId: payload.turnId } : {}),
+      ...(payload.attemptId ? { attemptId: payload.attemptId } : {}),
+      ...(payload.executionGeneration ? { executionGeneration: payload.executionGeneration } : {}),
+      // The machine running the token holder's process (a `run_on` exec),
+      // when it is not the session's active sandbox.
+      ...(payload.executionSandboxId ? { executionSandboxId: payload.executionSandboxId } : {}),
+    },
+    ...(payload.serviceInitiator ? { serviceInitiator: payload.serviceInitiator } : {}),
+    ...(payload.serviceInitiatorContext
+      ? { serviceInitiatorContext: payload.serviceInitiatorContext }
+      : {}),
+  };
+  // An agent's token never exercises an organization power beyond what the
+  // one who started its turn holds in the organization right now, whatever
+  // its chat's permissions say. Read only when the token carries one, and
+  // only where organizations have members (local and configured access have
+  // one built-in person who holds everything).
+  const initiatorHolds =
+    mode === "managed" &&
+    payload.principalKind === "agent_attempt" &&
+    (restricted ? workspacePermissions : payload.permissions).some((permission) =>
+      agentOrganizationPowers.has(permission),
+    )
+      ? await agentTurnInitiatorOrganizationPermissions(deps, workspaceGrant)
+      : null;
+  const withinInitiator = (permissions: Permission[], powers: ReadonlySet<Permission>) =>
+    initiatorHolds === null
+      ? permissions
+      : permissions.filter(
+          (permission) =>
+            !powers.has(permission) ||
+            hasLiteralPermission(initiatorHolds, permission) ||
+            hasLiteralPermission(initiatorHolds, "account:admin"),
+        );
+  workspaceGrant.permissions = withinInitiator(
+    workspacePermissions,
+    agentWorkspaceOrganizationPowers,
+  );
   const context: AccessContext = {
     mode,
     subjectId: payload.subjectId,
@@ -3093,48 +3221,12 @@ async function delegatedAccessContext(
         accountId: payload.accountId,
         subjectId: payload.subjectId,
         ...(payload.subjectLabel ? { subjectLabel: payload.subjectLabel } : {}),
-        permissions: restricted ? [] : payload.permissions,
+        permissions: restricted
+          ? []
+          : withinInitiator(payload.permissions, agentOrganizationPowers),
       },
     ],
-    workspaceGrants: [
-      {
-        workspaceId: payload.workspaceId,
-        accountId: payload.accountId,
-        subjectId: payload.subjectId,
-        ...(payload.subjectLabel ? { subjectLabel: payload.subjectLabel } : {}),
-        permissions: workspacePermissions,
-        principalKind: payload.principalKind,
-        // sessionId is worker-asserted (HMAC-signed token claim), not agent
-        // controlled; it scopes session-bound MCP tools such as goal management.
-        metadata: {
-          delegated: true,
-          ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
-          ...(payload.firstPartyMcpTools !== undefined
-            ? { firstPartyMcpTools: payload.firstPartyMcpTools }
-            : {}),
-          ...(payload.nestedAgentDepth !== undefined
-            ? { nestedAgentDepth: payload.nestedAgentDepth }
-            : {}),
-          ...(payload.effectiveMaxNestedAgentDepth !== undefined
-            ? { effectiveMaxNestedAgentDepth: payload.effectiveMaxNestedAgentDepth }
-            : {}),
-          // Caller identity: the turn that minted this token. Tools classify the
-          // CALLER from this instead of re-reading the live active pointer.
-          ...(payload.turnId ? { turnId: payload.turnId } : {}),
-          ...(payload.attemptId ? { attemptId: payload.attemptId } : {}),
-          ...(payload.executionGeneration
-            ? { executionGeneration: payload.executionGeneration }
-            : {}),
-          // The machine running the token holder's process (a `run_on` exec),
-          // when it is not the session's active sandbox.
-          ...(payload.executionSandboxId ? { executionSandboxId: payload.executionSandboxId } : {}),
-        },
-        ...(payload.serviceInitiator ? { serviceInitiator: payload.serviceInitiator } : {}),
-        ...(payload.serviceInitiatorContext
-          ? { serviceInitiatorContext: payload.serviceInitiatorContext }
-          : {}),
-      },
-    ],
+    workspaceGrants: [workspaceGrant],
     defaultAccountId: payload.accountId,
     defaultWorkspaceId: payload.workspaceId,
   };

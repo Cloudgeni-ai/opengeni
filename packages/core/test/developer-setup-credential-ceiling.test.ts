@@ -167,15 +167,19 @@ describe("setup-specific inherited credential ceiling", () => {
     expect(resolvedGrant.permissions).toEqual(["workspace:admin"]);
   });
 
-  test("verified authorized non-setup attempts retain their scopes and key authority", async () => {
+  test("verified authorized non-setup attempts retain their workspace scopes and key authority", async () => {
     const context = await canonicalContext(false);
     const authorization = accessGrantAuthorizationFromContext(context, context.workspaceGrants[0]!);
     expect(isDeveloperSetupAuthorization(authorization)).toBe(false);
     expect(withDeveloperSetupCredentialRestriction(policy, { authorization })).toBe(policy);
     expect(() => requireApiKeyManagementContext(context)).not.toThrow();
     expect(() => requireApiKeyDelegationContext(context, ["workspace:admin"])).not.toThrow();
-    expect(context.accountGrants[0]!.permissions).toContain("api_keys:manage");
+    expect(context.workspaceGrants[0]!.permissions).toContain("api_keys:manage");
     expect(context.workspaceGrants[0]!.permissions).toContain("secrets:read");
+    // No live turn started by someone holding them: no organization powers.
+    expect(context.accountGrants[0]!.permissions).not.toContain("api_keys:manage");
+    expect(context.accountGrants[0]!.permissions).not.toContain("account:admin");
+    expect(context.workspaceGrants[0]!.permissions).not.toContain("account:admin");
   });
 
   test("protected root, retry, or scheduled turn policy restrictions cannot be cleared", () => {

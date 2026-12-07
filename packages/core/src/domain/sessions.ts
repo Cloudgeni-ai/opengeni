@@ -29,6 +29,7 @@ import {
 } from "@opengeni/contracts/claude-subscription-model-ids";
 import {
   authorizationHoldsOrganizationPermission,
+  hasLiteralPermission,
   requireAgentOrganizationPermissionsHeld,
   requireExplicitPermissionDelegation,
 } from "../access";
@@ -4110,12 +4111,16 @@ async function createSessionForRequestInFileScope(
   }
   requireExplicitPermissionDelegation(grant, firstPartyMcpPermissions ?? []);
   // A child keeps what its parent's agent literally holds (that was checked
-  // when the parent got it); anything else needs the caller's own grant.
+  // when the parent got it) and the token creating it still carries literally;
+  // anything else needs the caller's own grant. A token narrowed below its
+  // chat's set never hands a child back what it lacks.
   requireAgentOrganizationPermissionsHeld(
     authorization ?? requestOptions.organizationAuthority,
     grant,
     (firstPartyMcpPermissions ?? []).filter(
-      (permission) => !parentFirstPartyMcpPermissions?.includes(permission),
+      (permission) =>
+        !parentFirstPartyMcpPermissions?.includes(permission) ||
+        !hasLiteralPermission(grant.permissions, permission),
     ),
   );
   for (const permission of firstPartyMcpPermissions ?? []) {
