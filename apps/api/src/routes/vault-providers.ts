@@ -89,6 +89,7 @@ import {
   type VaultProviderRegistry,
   type VaultProviderAuthority,
   createProviderCallBudget,
+  isCloudSecretStoreKind,
   listProviderVaults,
   providerOperations,
 } from "@opengeni/vaults";
@@ -1510,7 +1511,12 @@ export function registerVaultProviderRoutes(
         "provider_unavailable",
         "The provider returned invalid connection state.",
       );
-    if (!rotated) await persistCredentials(preparedCredentials.data);
+    // A bound one-time key is saved before validation so it is never lost.
+    // Cloud secret stores bind nothing: a refused identity fails the connect
+    // with the cloud's own message and leaves no connection behind.
+    if (!rotated && !isCloudSecretStoreKind(credentials.provider)) {
+      await persistCredentials(preparedCredentials.data);
+    }
     const ctx: VaultProviderContext = {
       connectionId,
       budget: createProviderCallBudget(50),

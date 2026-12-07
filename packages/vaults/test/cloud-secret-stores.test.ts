@@ -78,6 +78,30 @@ describe("AWS Secrets Manager", () => {
 });
 
 describe("Azure Key Vault", () => {
+  test("validation needs one reachable key vault; none reachable is the cloud's refusal", async () => {
+    const denied = { status: 403, body: { error: { message: "Caller is not authorized" } } };
+    const partly = cloud((request) =>
+      request.url.hostname.startsWith("granted.") ? { status: 200, body: { value: [] } } : denied,
+    );
+    const provider = createCloudSecretStoreProvider({
+      kind: "azurekeyvault",
+      vaults: ["granted", "other-kv"],
+      send: partly.send,
+    });
+    expect((await provider.validate(ctx())).accountName).toContain("granted, other-kv");
+    const listing = await refused(provider.listItems(ctx(), "other-kv"));
+    expect(listing.code).toBe("provider_permission_denied");
+
+    const none = createCloudSecretStoreProvider({
+      kind: "azurekeyvault",
+      vaults: ["other-kv"],
+      send: cloud(() => denied).send,
+    });
+    const error = await refused(none.validate(ctx()));
+    expect(error.code).toBe("provider_permission_denied");
+    expect(error.message).toContain("Caller is not authorized");
+  });
+
   test("skips managed and disabled secrets and follows only the vault's own next link", async () => {
     const { send } = cloud((request) =>
       request.url.pathname === "/secrets"

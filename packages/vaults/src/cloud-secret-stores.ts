@@ -387,8 +387,19 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
       };
     },
     async validate(ctx) {
-      // Listing one page of each store proves the identity can reach it.
-      for (const vault of vaults) await listPage(ctx, vault, undefined);
+      // One reachable store is enough. A store the identity cannot read
+      // fails on its own, with the cloud's message, when it is linked or read.
+      let refused: unknown;
+      let reached = false;
+      for (const vault of vaults) {
+        try {
+          await listPage(ctx, vault, undefined);
+          reached = true;
+        } catch (error) {
+          refused ??= error;
+        }
+      }
+      if (!reached) throw refused;
       return { accountName: options.accountName ?? `${label}: ${vaults.join(", ")}`.slice(0, 200) };
     },
     async listVaults(): Promise<ProviderVault[]> {
