@@ -248,6 +248,73 @@ describe("self-host profile", () => {
     }
   });
 
+  test("generated secrets with the built-in Postgres need a migration Secret", async () => {
+    const { stderr, exitCode } = await helmTemplate([
+      ...selfHost,
+      ...required,
+      "--set",
+      "migrations.secret.existingSecret=",
+    ]);
+    expect(exitCode).not.toBe(0);
+    expect(stderr).toContain("migrations.secret.existingSecret");
+  });
+
+  test.each(["true", "1", "yes", "On"])(
+    "integrations enabled as %p gets its state secret",
+    async (value) => {
+      const manifests = await render([
+        ...selfHost,
+        ...required,
+        "--set-string",
+        `config.OPENGENI_INTEGRATIONS_ENABLED=${value}`,
+      ]);
+      const job = find(manifests, "Job", "t-opengeni-generated-secrets");
+      const env = job.spec!.template!.spec!.containers!.flatMap((c) => c.env ?? []);
+      const plan = JSON.parse(env.find((e) => e.name === "OPENGENI_SECRET_PLAN")!.value!);
+      expect(plan.runtime.integrations).toBe(true);
+    },
+  );
+
+  test("app-runtime uses publicUrl as the console origin", async () => {
+    const manifests = await render([
+      ...selfHost,
+      ...required,
+      "--set",
+      "appRuntime.enabled=true",
+      "--set",
+      "appRuntime.sitesDomain=sites.example.com",
+    ]);
+    expect(JSON.stringify(manifests)).toContain("https://opengeni.example.com");
+  });
+
+  test("the API network policy admits the smoke test", async () => {
+    const manifests = await render([
+      ...selfHost,
+      ...required,
+      "--set",
+      "networkPolicy.enabled=true",
+      "--set",
+      "networkPolicy.ingressController.podSelector.matchLabels.app=traefik",
+    ]);
+    const policy = find(manifests, "NetworkPolicy", "t-opengeni-api") as unknown as {
+      spec: { ingress: { from: { podSelector?: { matchLabels?: Record<string, string> } }[] }[] };
+    };
+    const peers = policy.spec.ingress[0]!.from.map((peer) => peer.podSelector?.matchLabels ?? {});
+    expect(peers).toContainEqual(
+      expect.objectContaining({
+        "app.kubernetes.io/instance": "t",
+        "app.kubernetes.io/component": "smoke-test",
+      }),
+    );
+    const pod = find(manifests, "Pod", "t-opengeni-smoke-test") as unknown as {
+      metadata: { labels: Record<string, string> };
+    };
+    expect(pod.metadata.labels).toMatchObject({
+      "app.kubernetes.io/instance": "t",
+      "app.kubernetes.io/component": "smoke-test",
+    });
+  });
+
   test("other profiles render no self-host additions", async () => {
     for (const args of [
       [],

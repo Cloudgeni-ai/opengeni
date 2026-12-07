@@ -60,6 +60,29 @@ class Sha256 {
 
 const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const SEND_TIMEOUT_MS = 10_000;
+const CREDENTIALS_TIMEOUT_MS = 10_000;
+
+/**
+ * The default chain with bounded network lookups: STS (web identity / IRSA)
+ * and the metadata services give up instead of waiting forever.
+ */
+function defaultCredentials(): SesCredentialProvider {
+  return defaultProvider({
+    timeout: 2_000,
+    maxRetries: 1,
+    clientConfig: {
+      requestHandler: {
+        connectionTimeout: 3_000,
+        requestTimeout: 5_000,
+        throwOnRequestTimeout: true,
+      },
+    },
+  }) as SesCredentialProvider;
+}
+
+class CredentialsTimeoutError extends Error {
+  override name = "CredentialsTimeout";
+}
 
 /** The AWS error type of an SES error answer, without its namespace or URL. */
 function sesErrorName(response: Response, body: unknown): string | null {
@@ -83,6 +106,7 @@ export class SesClient {
       region: string;
       endpointUrl?: string;
       credentials?: SesCredentialProvider;
+      credentialsTimeoutMs?: number;
       fetch?: typeof globalThis.fetch;
     },
   ) {
@@ -95,12 +119,28 @@ export class SesClient {
 
   async send(email: SesEmail): Promise<SesSendResult> {
     let identity: SesCredentials;
+    // The SDK provider memoizes and refreshes temporary credentials, including
+    // an in-flight lookup. A lookup that outlives the deadline is dropped with
+    // its provider, so the next send starts a fresh one instead of waiting on it.
+    const provider = (this.credentials ??= this.options.credentials ?? defaultCredentials());
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      // The SDK provider memoizes and refreshes temporary credentials.
-      this.credentials ??= defaultProvider() as SesCredentialProvider;
-      identity = await this.credentials();
+      identity = await Promise.race([
+        provider(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new CredentialsTimeoutError("AWS credentials lookup timed out")),
+            this.options.credentialsTimeoutMs ?? CREDENTIALS_TIMEOUT_MS,
+          );
+        }),
+      ]);
     } catch (error) {
+      if (error instanceof CredentialsTimeoutError && this.credentials === provider) {
+        this.credentials = undefined;
+      }
       return { kind: "no_credentials", errorName: errorName(error, "CredentialsProviderError") };
+    } finally {
+      clearTimeout(timer);
     }
     const body = JSON.stringify({
       FromEmailAddress: email.from,

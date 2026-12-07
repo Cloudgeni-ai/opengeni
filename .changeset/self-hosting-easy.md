@@ -2,7 +2,6 @@
 "@opengeni/config": minor
 "@opengeni/runtime": minor
 "@opengeni/api-router": minor
-"@opengeni/deployment": minor
 "@opengeni/observability": patch
 ---
 

@@ -115,4 +115,25 @@ describe("Amazon SES v2 SendEmail", () => {
     });
     expect((await client.send(email)).kind).toBe("no_answer");
   });
+
+  test("a credentials lookup that never answers is dropped, and the next send recovers", async () => {
+    const ses = sesEndpoint(() => Response.json({ MessageId: "after-recovery" }));
+    let lookups = 0;
+    const client = new SesClient({
+      region: "eu-west-1",
+      endpointUrl: ses.url,
+      credentialsTimeoutMs: 50,
+      credentials: () => {
+        lookups += 1;
+        return lookups === 1 ? new Promise(() => {}) : credentials();
+      },
+    });
+    expect(await client.send(email)).toEqual({
+      kind: "no_credentials",
+      errorName: "CredentialsTimeout",
+    });
+    expect(ses.requests).toHaveLength(0);
+    expect(await client.send(email)).toEqual({ kind: "sent", messageId: "after-recovery" });
+    expect(lookups).toBe(2);
+  });
 });

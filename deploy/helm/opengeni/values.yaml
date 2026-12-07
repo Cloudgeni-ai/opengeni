@@ -1519,7 +1519,8 @@ appRuntime:
   # og.<sitesDomain> in the console; publishing to <name>.<sitesDomain> also
   # needs a wildcard host and certificate routed to the gateway.
   sitesDomain: ""
-  # The console's https origin. Defaults to config.OPENGENI_PUBLIC_BASE_URL.
+  # The console's https origin. Defaults to config.OPENGENI_PUBLIC_BASE_URL,
+  # then publicUrl.
   appOrigin: ""
   image:
     repository: opengeni-app-runtime
