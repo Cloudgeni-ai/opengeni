@@ -4,6 +4,7 @@ import { createDb, type DbClient } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
+import { createEmailVerificationToken } from "better-auth/api";
 
 import { createApp } from "../src/app";
 import { createManagedAuth, verifyManagedAuthPassword } from "../src/auth/managed-auth";
@@ -66,7 +67,7 @@ function harness(managedAuthSessionSetMode: "legacy" | "dual" | "broker" = "lega
     databaseUrl: shared!.appUrl,
     productAccessMode: "managed",
     publicBaseUrl: "http://opengeni.test",
-    betterAuthSecret: "managed-sign-up-verification-test-secret-32-bytes",
+    betterAuthSecret: SECRET,
     managedAuthRequireEmailVerification: true,
     managedAuthSessionSetMode,
   });
@@ -114,6 +115,8 @@ function harness(managedAuthSessionSetMode: "legacy" | "dual" | "broker" = "lega
   };
   return { app, signUp, follow, signIn, resend };
 }
+
+const SECRET = "managed-sign-up-verification-test-secret-32-bytes";
 
 async function accountState(email: string) {
   const [row] = await shared!.admin<Array<{ users: number; verified: boolean | null }>>`
@@ -262,6 +265,58 @@ describe("email verification keeps the newest sign-up's password", () => {
       const stored = await storedPassword(email);
       expect(await verifyManagedAuthPassword("owner-password-456", stored)).toBe(true);
       expect(await verifyManagedAuthPassword("first-password-123", stored)).toBe(false);
+    }, 120_000);
+  }
+});
+
+// Opengeni never sends change-email links, but Better Auth's verify-email
+// moves an account to a correctly signed token's `updateTo` address and keeps
+// it verified, after which a password reset goes to the new address. Holding
+// the deployment's secret must not be enough to take an account over.
+describe("a verification link never moves an account to another address", () => {
+  for (const mode of ["legacy", "broker"] as const) {
+    test(`change-email claims are refused in ${mode} mode`, async () => {
+      if (!shared || !client) return;
+      // Test requests share one client address; start clear of the
+      // verify-email rate limit the earlier tests used up.
+      await shared.admin`delete from auth_rate_limits`;
+      const h = harness(mode);
+      const email = `victim-${mode}-${crypto.randomUUID()}@example.test`;
+      const signUp = await h.signUp(email, "Victim", "victim-password-123");
+      expect((await h.follow(signUp.link)).status).toBe(302);
+      expect(await accountState(email)).toEqual({ users: 1, verified: true });
+      const [user] = await shared!.admin<Array<{ id: string }>>`
+        select id from auth_users where lower(email) = lower(${email})`;
+
+      const attacker = `attacker-${crypto.randomUUID()}@example.test`;
+      for (const requestType of [
+        "change-email-verification",
+        "change-email-confirmation",
+        undefined,
+      ]) {
+        const token = await createEmailVerificationToken(SECRET, email, attacker, 3600, {
+          userId: user!.id,
+          ...(requestType ? { requestType } : {}),
+        });
+        const forged = await h.follow(
+          new URL(`http://opengeni.test/v1/auth/verify-email?token=${token}&callbackURL=%2F`),
+        );
+        expect([requestType, forged.status, forged.headers.get("location")]).toEqual([
+          requestType,
+          302,
+          "/?error=INVALID_TOKEN",
+        ]);
+        expect(signedIn(forged)).toBe(false);
+        if (requestType === "change-email-verification") {
+          const json = await h.follow(
+            new URL(`http://opengeni.test/v1/auth/verify-email?token=${token}`),
+          );
+          expect(json.status).toBe(401);
+        }
+      }
+      expect(await accountState(email)).toEqual({ users: 1, verified: true });
+      expect(await accountState(attacker)).toEqual({ users: 0, verified: null });
+      expect(mail.filter((message) => message.to === attacker)).toEqual([]);
     }, 120_000);
   }
 });

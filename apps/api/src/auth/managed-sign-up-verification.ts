@@ -156,6 +156,30 @@ export function managedSignUpOfVerificationRequest(request: Request | undefined)
 }
 
 /**
+ * Opengeni never sends change-email links (the change-email route is closed),
+ * yet Better Auth's verify-email moves an account to the token's `updateTo`
+ * address, keeping it verified, for any token signed with the deployment's
+ * secret. Refuse a verification token carrying those claims like any invalid
+ * link, so the secret alone can never take an account over. Runs before
+ * Better Auth checks the signature; a malformed token is left to Better Auth.
+ */
+export function refuseChangeEmailVerificationLink(
+  token: unknown,
+  request: Request | undefined,
+): void {
+  if (typeof token !== "string" || !token) return;
+  let claims: Record<string, unknown>;
+  try {
+    claims = decodeJwt(token);
+  } catch {
+    return;
+  }
+  if (claims.updateTo !== undefined || claims.requestType !== undefined) {
+    throw invalidManagedVerificationLink(request);
+  }
+}
+
+/**
  * The response Better Auth gives any invalid verification link: a redirect to
  * the callback URL (already origin-checked by Better Auth) with
  * `error=INVALID_TOKEN`, or a 401 without one.
