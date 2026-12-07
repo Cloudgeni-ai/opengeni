@@ -123,12 +123,13 @@ These refine §2.1–§2.2 as built (worker W1):
 - **Capacity-wake jitter** comes from coordinator config
   (`capacityWakeJitterMaxMs`), not the workflow input.
 - **Maintenance cadences** that start Temporal workflows (wake-outbox
-  delivery, idle reaper and similar) run only when the Temporal engine runs.
-  The coordinator pumps `session_workflow_wake_outbox` itself
-  (`NOTIFY opengeni_orchestrator_wake_outbox` plus a poll). The remaining
-  cadences move to pg-boss (§2.3, W2); until then, Postgres-only mode skips
-  them and the API's `start*` methods for non-session workflows throw an error
-  that names the missing engine.
+  delivery, idle reaper and similar) run only when the Temporal engine runs
+  and is the primary for new work. The coordinator pumps
+  `session_workflow_wake_outbox` itself (`NOTIFY
+  opengeni_orchestrator_wake_outbox` plus a poll). With the Postgres engine
+  as the primary, control workers remove the internal Temporal Schedules and
+  run the same crons and cadences on pg-boss (§2.3); the API's and worker's
+  non-session `start*` methods start pg-boss jobs.
 - **Backlog metric.** In Postgres mode the backlog and oldest-age gauges come
   from one indexed count; add and dispatch rates are not tracked and read 0.
 - **Postgres-only API.** With no Temporal engine the API composes a Postgres
