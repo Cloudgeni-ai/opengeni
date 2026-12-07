@@ -5245,9 +5245,10 @@ domains, not subdomains): only verified emails in those domains join, and
 everyone else goes through ordinary organization onboarding.
 
 A malformed id or domain list fails startup. An organization that doesn't exist
-logs a warning at startup and at each sign-in, joins nobody, and leaves sign-in
-working as if the setting were unset. Apply the same values to every API
-replica. [Entra SSO](entra-sso.md) joining is unchanged and uses the same join.
+(or has no active owner or admin) logs a warning at startup and at most once a
+minute while people sign in, joins nobody, and leaves sign-in working as if the
+setting were unset. Apply the same values to every API replica.
+[Entra SSO](entra-sso.md) joining is unchanged and uses the same join.
 
 Every managed account creation logs one info line, `Managed account created`,
 with `managedAuthUserId`, `placementOrganizationId` (the organization it landed

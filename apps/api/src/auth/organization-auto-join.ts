@@ -97,6 +97,11 @@ function invitationName(name: string | null): string | null {
  * membership there (in any status) or a pending invitation to it. Throws when
  * no current owner or admin can add them, or when a command fails; the caller
  * decides how to report that, since the sign-in itself already succeeded.
+ *
+ * Concurrent joins of the same person in this process (several tabs, or the
+ * sign-in hook and the onboarding request) share one attempt, and only the
+ * first caller reports "joined", so the join is logged once. Across replicas
+ * the derived operation ids still make it one membership.
  */
 export async function joinOrganizationAsMember(
   db: Database,
@@ -118,6 +123,27 @@ export async function joinOrganizationAsMember(
     onActorFound?: (actorSubjectId: string) => Promise<void>;
     now?: () => number;
   },
+): Promise<OrganizationAutoJoinOutcome> {
+  const key = `${input.operationLabel}:${input.organizationId}:${input.authUserId}`;
+  const inFlight = joinsInFlight.get(key);
+  if (inFlight) {
+    const outcome = await inFlight;
+    return outcome === "joined" ? "already_member" : outcome;
+  }
+  const attempt = joinOrganizationAsMemberOnce(db, input);
+  joinsInFlight.set(key, attempt);
+  try {
+    return await attempt;
+  } finally {
+    joinsInFlight.delete(key);
+  }
+}
+
+const joinsInFlight = new Map<string, Promise<OrganizationAutoJoinOutcome>>();
+
+async function joinOrganizationAsMemberOnce(
+  db: Database,
+  input: Parameters<typeof joinOrganizationAsMember>[1],
 ): Promise<OrganizationAutoJoinOutcome> {
   const subjectId = `user:${input.authUserId}`;
   if (await hasMembership(db, subjectId, input.organizationId)) return "already_member";

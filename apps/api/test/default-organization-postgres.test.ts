@@ -297,7 +297,14 @@ test("concurrent first sign-ins produce one membership", async () => {
     ),
   );
   expect(outcomes).not.toContain("failed");
-  expect(outcomes).toContain("joined");
+  // One of them joined; the others found them a member. One join line.
+  expect(outcomes.filter((outcome) => outcome === "joined")).toHaveLength(1);
+  expect(outcomes.filter((outcome) => outcome !== "joined")).toEqual(
+    Array(5).fill("already_member"),
+  );
+  expect(
+    logs.filter((log) => log.message === "Managed account joined an organization"),
+  ).toHaveLength(1);
   expect(await memberships(person, org.organizationId)).toMatchObject([
     { role: "member", status: "active" },
   ]);

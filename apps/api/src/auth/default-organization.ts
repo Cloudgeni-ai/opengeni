@@ -95,28 +95,39 @@ export async function joinDefaultOrganization(
     }
     return outcome;
   } catch (error) {
+    const noAdmin = error instanceof OrganizationAutoJoinNoAdminError;
     const missing =
-      error instanceof OrganizationAutoJoinNoAdminError &&
-      !(await managedOrganizationExists(db, organizationId).catch(() => true));
+      noAdmin && !(await managedOrganizationExists(db, organizationId).catch(() => true));
     try {
-      observability?.warn(
+      // Fixed messages only: a database error's text can carry the email it
+      // was queried with. Once a minute, since every request of a person
+      // who isn't in the organization tries again.
+      warnThrottled(
+        observability,
         missing
           ? "The default organization does not exist; people who sign in set up their own"
-          : "Could not add a person to the default organization; they set up their own",
-        {
-          error:
-            error instanceof OrganizationAutoJoinNoAdminError
-              ? "the default organization has no active owner or admin"
-              : error instanceof Error
-                ? error.message.slice(0, 200)
-                : "unknown",
-        },
+          : noAdmin
+            ? "The default organization has no active owner or admin to add people; they set up their own"
+            : "Could not add a person to the default organization; they set up their own",
       );
     } catch {
       // Logging must never change sign-in.
     }
     return "failed";
   }
+}
+
+const WARNING_INTERVAL_MS = 60_000;
+const lastWarnedAt = new Map<string, number>();
+
+function warnThrottled(
+  observability: Pick<Observability, "warn"> | undefined,
+  message: string,
+): void {
+  const now = Date.now();
+  if (now - (lastWarnedAt.get(message) ?? -Infinity) < WARNING_INTERVAL_MS) return;
+  lastWarnedAt.set(message, now);
+  observability?.warn(message);
 }
 
 /**
@@ -141,7 +152,9 @@ export async function placeNewManagedAccount(
         observability,
         false,
       );
-      if (outcome === "joined") {
+      // A brand-new account already in the default organization got there
+      // through this join (a concurrent sign-in of theirs may have won it).
+      if (outcome === "joined" || outcome === "already_member") {
         organizationId = settings.defaultOrganizationId ?? null;
         via = "default_organization";
       } else {
@@ -187,9 +200,7 @@ export async function checkDefaultOrganizationAtStartup(
     observability?.warn(
       "OPENGENI_DEFAULT_ORGANIZATION_ID names an organization that does not exist; nobody joins it until it does",
     );
-  } catch (error) {
-    observability?.warn("Could not check OPENGENI_DEFAULT_ORGANIZATION_ID at startup", {
-      error: error instanceof Error ? error.message.slice(0, 200) : "unknown",
-    });
+  } catch {
+    observability?.warn("Could not check OPENGENI_DEFAULT_ORGANIZATION_ID at startup");
   }
 }
