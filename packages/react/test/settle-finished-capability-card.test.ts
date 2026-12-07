@@ -38,7 +38,8 @@ test("a card's views settle each wait once, and a later wait in the same chat ag
 
 test("a failed or not-yet-ready settle is sent again by the next view; a refused one is not", async () => {
   const { calls, client: fake } = client([
-    new TypeError("network down"),
+    // What the SDK raises when the request fails in transit.
+    new OpenGeniApiError(0, "", { outcomeUnknown: true }),
     new OpenGeniApiError(503, "", {}),
     { outcome: "not_needed", reason: "not_ready" },
     { outcome: "queued", updateId: "u1" },

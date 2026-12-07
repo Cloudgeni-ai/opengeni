@@ -291,9 +291,16 @@ export function settleFinishedCapabilityCard(
         if (response?.outcome === "not_needed" && response.reason === "not_ready")
           settledCards.delete(key);
       },
-      // One the server refused (an older server) is not sent again.
+      // One that failed in transit (status 0) or on the server is sent again;
+      // one the server refused (an older server) is not.
       (error: unknown) => {
-        if (!(error instanceof OpenGeniApiError) || error.status >= 500) settledCards.delete(key);
+        if (
+          !(error instanceof OpenGeniApiError) ||
+          error.retryable ||
+          error.status === 0 ||
+          error.status >= 500
+        )
+          settledCards.delete(key);
       },
     );
 }
