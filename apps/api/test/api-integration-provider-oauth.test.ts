@@ -1664,6 +1664,111 @@ describe("API Integration provider OAuth", () => {
     }
   }, 60_000);
 
+  test("signing in again to an account that already has the integration adds no second instance", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const app = testApp(fixture);
+    const headers = {
+      authorization: await bearer(workspace),
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    const base = `/v1/workspaces/${workspace.workspaceId}/connect/attempts`;
+    // A setup that names no instance, as a connect started anywhere else than
+    // the card's reconnect does: the server names a fresh one per attempt.
+    const signIn = async () => {
+      const begun = await app.request(base, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          providerId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+          ownership: "personal",
+          returnUrl: "https://host.example/capabilities",
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      });
+      expect(begun.status).toBe(200);
+      const attempt = await begun.json();
+      const state = new URL(attempt.nextAction.url).searchParams.get("state")!;
+      expect((await callback(fixture, state)).status).toBe(302);
+      return await (await app.request(`${base}/${attempt.id}`, { headers })).json();
+    };
+    const first = await signIn();
+    expect(first).toMatchObject({ state: "complete", integrationInstalled: true });
+    // The same account again, from a second setup.
+    const second = await signIn();
+    expect(second).toMatchObject({ state: "complete", integrationInstalled: true });
+    expect(second.account.id).toBe(first.account.id);
+    const bound = (
+      await listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter(
+      (instance) =>
+        instance.definitionId === MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id &&
+        instance.connectionRef?.connectionId === first.account.id,
+    );
+    // One account is one source of the service, named after the first setup.
+    expect(bound.map((instance) => instance.instanceKey)).toEqual([`account-${first.id}`]);
+
+    // The check for that existing source fails like any other install step:
+    // the sign-in is still saved and the setup finishes later.
+    const unreadable = await shared!.admin<{ id: string; spec: Record<string, unknown> }[]>`
+      SELECT revision.id, revision.spec FROM integration_spec_revisions revision
+      JOIN capability_facet_installations facet ON facet.facet_id = revision.api_facet_id
+      JOIN capability_plugin_installations plugin ON plugin.id = facet.plugin_installation_id
+      WHERE plugin.workspace_id = ${workspace.workspaceId} AND revision.status = 'active'`;
+    expect(unreadable.length).toBeGreaterThan(0);
+    const setRevisions = (spec: (original: Record<string, unknown>) => Record<string, unknown>) =>
+      shared!.admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        for (const revision of unreadable)
+          await sql`UPDATE integration_spec_revisions SET spec = ${sql.json(
+            spec(revision.spec) as never,
+          )}::jsonb WHERE id = ${revision.id}`;
+      });
+    const begun = await app.request(base, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        providerId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+        ownership: "personal",
+        returnUrl: "https://host.example/capabilities",
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    });
+    expect(begun.status).toBe(200);
+    const third = await begun.json();
+    const state = new URL(third.nextAction.url).searchParams.get("state")!;
+    await setRevisions(({ title: _title, ...rest }) => rest);
+    try {
+      expect((await callback(fixture, state)).status).toBe(302);
+    } finally {
+      await setRevisions((original) => original);
+    }
+    expect(await (await app.request(`${base}/${third.id}`, { headers })).json()).toMatchObject({
+      state: "connected_but_incomplete",
+      credentialsCommitted: true,
+      integrationInstalled: false,
+      account: { id: first.account.id },
+    });
+    const finished = await app.request(`${base}/finish`, { method: "POST", headers });
+    expect(finished.status).toBe(200);
+    expect(await (await app.request(`${base}/${third.id}`, { headers })).json()).toMatchObject({
+      state: "complete",
+      integrationInstalled: true,
+    });
+    expect(
+      (await listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId))
+        .filter(
+          (instance) =>
+            instance.definitionId === MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id &&
+            instance.connectionRef?.connectionId === first.account.id,
+        )
+        .map((instance) => instance.instanceKey),
+    ).toEqual([`account-${first.id}`]);
+  }, 60_000);
+
   async function beginBuiltIn(
     fixture: ReturnType<typeof providerFixture>,
     workspace: Awaited<ReturnType<typeof freshWorkspace>>,
