@@ -228,6 +228,14 @@ locals {
   # "archive/", "/archive" and "archive" name the same objects, and
   # "archive//staging" those under "archive/staging".
   archive_path = join("/", compact(split("/", var.archive_prefix)))
+  # The client also percent-encodes some characters in a segment (such as
+  # "#" or "~", non-ASCII, "." and ".."), so its objects would not match a
+  # condition naming the raw prefix. Scoping accepts only segments it keeps
+  # as they are.
+  archive_path_kept = alltrue([
+    for segment in split("/", local.archive_path) :
+    can(regex("^[A-Za-z0-9._=+,;:@!$&'()-]+$", segment)) && segment != "." && segment != ".."
+  ])
 }
 
 resource "google_storage_bucket_iam_member" "host_archive_objects" {
@@ -245,6 +253,10 @@ resource "google_storage_bucket_iam_member" "host_archive_objects" {
     precondition {
       condition     = local.archive_path != ""
       error_message = "host_objects_by_prefix needs a non-empty archive_prefix: without one, hosts would reach every object."
+    }
+    precondition {
+      condition     = local.archive_path == "" || local.archive_path_kept
+      error_message = "host_objects_by_prefix needs an archive_prefix of letters, digits and ._=+,;:@!$&'()- only (and no \".\" or \"..\" segment): the archive client percent-encodes other characters, so the condition would not match its objects."
     }
   }
 }

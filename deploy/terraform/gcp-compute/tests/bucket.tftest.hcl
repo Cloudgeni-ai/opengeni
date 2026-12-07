@@ -74,3 +74,50 @@ run "an_empty_prefix_is_refused" {
 
   expect_failures = [google_storage_bucket_iam_member.host_archive_objects]
 }
+
+run "a_prefix_the_client_would_encode_is_refused" {
+  command = plan
+
+  variables {
+    archive_prefix = "archive/build#42"
+  }
+
+  expect_failures = [google_storage_bucket_iam_member.host_archive_objects]
+}
+
+run "a_dot_segment_the_client_would_encode_is_refused" {
+  command = plan
+
+  variables {
+    archive_prefix = "archive/../staging"
+  }
+
+  expect_failures = [google_storage_bucket_iam_member.host_archive_objects]
+}
+
+run "an_encoded_prefix_is_accepted_without_prefix_scoping" {
+  command = plan
+
+  variables {
+    archive_prefix         = "archive/build#42"
+    host_objects_by_prefix = false
+  }
+
+  assert {
+    condition     = length(google_storage_bucket_iam_member.host_archive_objects) == 0
+    error_message = "the prefix condition was created without host_objects_by_prefix"
+  }
+}
+
+run "a_prefix_with_safe_punctuation_is_accepted" {
+  command = plan
+
+  variables {
+    archive_prefix = "archive/staging-1.v2_a"
+  }
+
+  assert {
+    condition     = strcontains(google_storage_bucket_iam_member.host_archive_objects[0].condition[0].expression, "/objects/archive/staging-1.v2_a/\")")
+    error_message = "the condition does not name the objects under archive/staging-1.v2_a/"
+  }
+}
