@@ -65,15 +65,15 @@ OPENGENI_DATABASE_URL="postgres://opengeni_app:$PG_APP_PASSWORD@$PGH:5432/openge
 OPENGENI_OPENAI_API_KEY="fake-model-no-key" \
   bun run --silent deployment:runtime-artifacts -- --profile azure-managed --terraform-output "$TF_OUT" --out-dir "$GEN" >/dev/null
 chmod 600 "$GEN/runtime.env"
-# Orchestrator selection and the fake model endpoint go into the runtime Secret
-# (Secret wins over ConfigMap in this chart).
+# The fake model endpoint goes into the runtime Secret. The orchestrator
+# selection goes through the chart's documented values (orchestrator.backend /
+# orchestrator.drain → shared ConfigMap, whose checksum rolls every workload),
+# so the Secret must not carry it (Secret wins over ConfigMap in this chart).
 {
   cat "$GEN/runtime.env"
   echo "OPENGENI_OPENAI_BASE_URL=http://fake-model.$LOADTEST_NAMESPACE.svc.cluster.local:8080/v1"
-  echo "OPENGENI_ORCHESTRATOR=$ORCH"
-  [ -n "${OPENGENI_ORCHESTRATOR_DRAIN:-}" ] && echo "OPENGENI_ORCHESTRATOR_DRAIN=$OPENGENI_ORCHESTRATOR_DRAIN"
   true
-} | if [ "$TEMPORAL_ENABLED" = 1 ]; then cat; else grep -v '^OPENGENI_TEMPORAL_'; fi > "$GEN/runtime.final.env"
+} | grep -v '^OPENGENI_ORCHESTRATOR' | if [ "$TEMPORAL_ENABLED" = 1 ]; then cat; else grep -v '^OPENGENI_TEMPORAL_'; fi > "$GEN/runtime.final.env"
 chmod 600 "$GEN/runtime.final.env"
 kubectl -n "$APP_NAMESPACE" create secret generic opengeni-runtime --from-env-file="$GEN/runtime.final.env" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -132,8 +132,13 @@ if [ "${SKIP_PLATFORM:-0}" != 1 ]; then
 fi
 
 values=(--values deploy/helm/opengeni/values.azure-managed.example.yaml --values "$GEN/helm-values.generated.yaml" --values "$HERE/values.loadtest.yaml")
+if [ "$ORCH" = postgres ] && [ "$TEMPORAL_ENABLED" != 1 ]; then
+  # Postgres-only release: the repo's own profile (no Temporal settings).
+  values+=(--values deploy/helm/opengeni/values.postgres-orchestrator.multi-node.example.yaml)
+fi
 for extra in ${EXTRA_VALUES:-}; do values+=(--values "$extra"); done
-values+=(--set "worker.turns.replicaCount=$TURN_REPLICAS")
+values+=(--set "worker.turns.replicaCount=$TURN_REPLICAS" --set "orchestrator.backend=$ORCH"
+  --set "orchestrator.drain=${OPENGENI_ORCHESTRATOR_DRAIN:-auto}")
 existing="$(helm list --namespace "$APP_NAMESPACE" --all --short --filter '^opengeni$')"
 if [ -z "$existing" ]; then
   log "opengeni first install (platform phase, no workloads)"

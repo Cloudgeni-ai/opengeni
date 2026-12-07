@@ -200,7 +200,7 @@ type Cfg = {
   name: string; runId: string; sessions: number; durationMs: number; rampMs: number; thinkMs: number;
   ttfbMs: number; streamMs: number; chunks: number; timerShare: number; humanShare: number; cancelShare: number;
   timerSeconds: number; turnTimeoutMs: number; seed: number; perWorkspace: number; schedules: number;
-  shard: number; shards: number; tenants: string; tenantCount: number;
+  shard: number; shards: number; tenants: string; tenantCount: number; intervalTasks: number; intervalSeconds: number;
 };
 
 function directive(id: string, cfg: Cfg, kind: Kind): string {
@@ -405,6 +405,7 @@ async function sessionLoop(cfg: Cfg, ws: string, idx: number, endAt: number, ran
 
 // ── scheduled tasks ──────────────────────────────────────────────────────────
 async function schedules(cfg: Cfg, ws: string, startAt: number, endAt: number) {
+  if (cfg.intervalTasks > 0) await intervalSchedules(cfg, ws);
   if (cfg.schedules <= 0) return;
   const window = Math.max(30_000, endAt - startAt - 120_000);
   const tasks: Array<{ id: string; runAt: number }> = [];
@@ -431,6 +432,30 @@ async function schedules(cfg: Cfg, ws: string, startAt: number, endAt: number) {
     out(rec);
     await api("pause_schedule", "PATCH", `/v1/workspaces/${ws}/scheduled-tasks/${t.id}`, { status: "paused" });
   }
+}
+
+/**
+ * Recurring tasks firing every --interval-seconds (cutover rehearsal). Each
+ * task is recorded with its start time; chaos/cutover-report.py counts the
+ * runs per nominal fire time from the database (no double, no missed) across
+ * backend switches. The tasks stay active until the report pauses them.
+ */
+async function intervalSchedules(cfg: Cfg, ws: string) {
+  const startAt = new Date(Math.ceil((Date.now() + 90_000) / 60_000) * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
+  let made = 0;
+  for (let i = 0; i < cfg.intervalTasks; i++) {
+    const r = await api("create_schedule", "POST", `/v1/workspaces/${ws}/scheduled-tasks`, {
+      name: `lt-${cfg.runId}-every${cfg.intervalSeconds}s-${i}`, status: "active",
+      schedule: { type: "interval", everySeconds: cfg.intervalSeconds, startAt },
+      runMode: "new_session_per_run", overlapPolicy: "allow_concurrent",
+      agentConfig: { prompt: `Recurring load test. [[fake ${JSON.stringify({ id: `${cfg.runId}-every${i}`, ttfbMs: 200, streamMs: 500 })}]]`, resources: [], tools: [], sandboxBackend: "none" },
+    });
+    if (r.json?.id) {
+      made++;
+      out({ k: "interval_task", run: cfg.name, ws, taskId: r.json.id, everySeconds: cfg.intervalSeconds, startAt: Date.parse(startAt) });
+    } else out({ k: "error", where: "create_interval_task", status: r.status, detail: JSON.stringify(r.json).slice(0, 300), at: Date.now() });
+  }
+  info(`interval tasks: ${made} every ${cfg.intervalSeconds}s from ${startAt}`);
 }
 
 // ── run ──────────────────────────────────────────────────────────────────────
@@ -559,6 +584,8 @@ function config(opts: Json): Cfg {
     shards: Number(String(opts.shard ?? "0/1").split("/")[1]),
     tenants: opts.tenants && opts.tenants !== true ? String(opts.tenants) : "",
     tenantCount: num(opts["tenant-count"], 0),
+    intervalTasks: num(opts["interval-tasks"], 0),
+    intervalSeconds: num(opts["interval-seconds"], 60),
   };
 }
 
@@ -640,7 +667,21 @@ const { cmd, opts, rest } = parseArgs(process.argv.slice(2));
 if (cmd === "run") await run(opts);
 else if (cmd === "storm") await storm(opts);
 else if (cmd === "analyze") await analyze(rest);
-else {
-  console.error("usage: bun loadgen.ts run --name N --sessions N --duration S [--ramp S --think-ms --ttfb-ms --stream-ms --chunks --timers 0.05 --human 0.02 --cancel 0.03 --timer-seconds 30 --schedules 10 --per-workspace 25 --seed 42]\n       bun loadgen.ts analyze run.ndjson...");
+else if (cmd === "pause-tasks") {
+  // Pause the interval tasks recorded in NDJSON files (through the API, so the
+  // owning engine sees it): bun loadgen.ts pause-tasks [--tenants f] run.ndjson...
+  if (opts.tenants && opts.tenants !== true) {
+    for (const t of JSON.parse(await Bun.file(String(opts.tenants)).text()) as Array<{ workspaceId: string; token: string }>) wsTokens.set(t.workspaceId, t.token);
+  }
+  for (const f of rest) {
+    for (const line of (await Bun.file(f).text()).split("\n")) {
+      if (!line.includes('"interval_task"')) continue;
+      const t = JSON.parse(line);
+      const r = await api("pause_schedule", "PATCH", `/v1/workspaces/${t.ws}/scheduled-tasks/${t.taskId}`, { status: "paused" });
+      info(`paused ${t.taskId}: ${r.status}`);
+    }
+  }
+} else {
+  console.error("usage: bun loadgen.ts run --name N --sessions N --duration S [--ramp S --think-ms --ttfb-ms --stream-ms --chunks --timers 0.05 --human 0.02 --cancel 0.03 --timer-seconds 30 --schedules 10 --per-workspace 25 --seed 42 --tenants f --tenant-count n --interval-tasks n --interval-seconds 60]\n       bun loadgen.ts analyze run.ndjson...\n       bun loadgen.ts pause-tasks [--tenants f] run.ndjson...");
   process.exit(2);
 }

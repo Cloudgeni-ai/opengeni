@@ -37,6 +37,13 @@ def pct(s):
     return f"{s['p50']} / {s['p95']} / {s['p99']}"
 
 
+def pgstage(c, name):
+    q = c["pgst"].get(name)
+    if not q:
+        return None
+    return f"{q.get('0.5', '–')} / {q.get('0.95', '–')} / {q.get('0.99', '–')}"
+
+
 def get(obj, *path):
     for p in path:
         if not isinstance(obj, dict):
@@ -57,7 +64,14 @@ for d in dirs:
     waits = tsv(d, "waits.tsv")
     samples = len({w["at"] for w in waits}) or 1
     notify = [int(w["count"]) for w in waits if w["wait_event"] == "notify_commit_queue"]
-    cols.append(dict(d=d, s=s, st=st, lvl=lvl, acc=acc, az=az, prom=prom, notify=notify, samples=samples))
+    lockobj = [int(w["count"]) for w in waits if w["wait_event"] == "object"]
+    pgst = {}
+    for r in tsv(d, "orchestrator-stages.tsv"):
+        try:
+            pgst.setdefault(r["stage"], {})[r["quantile"]] = round(float(r["seconds"]) * 1000)
+        except ValueError:
+            pass
+    cols.append(dict(d=d, s=s, st=st, lvl=lvl, acc=acc, az=az, prom=prom, notify=notify, lockobj=lockobj, samples=samples, pgst=pgst))
 
 rows = []
 
@@ -100,8 +114,21 @@ row("API create_session", lambda c: pct(get(c["s"], "apiLatencyMs", "create_sess
 row("API pause (control)", lambda c: pct(get(c["s"], "apiLatencyMs", "control_pause")))
 row("Message accepted → turn.started (dispatch, stages 2–5)", lambda c: pct(c["s"].get("messageToTurnStartMs")))
 row("Client send → turn.started received", lambda c: pct(c["s"].get("clientSendToTurnStartedRecvMs")))
-row("Wake: accepted → wake recorded in session loop (stage 2)", lambda c: pct(get(c["st"], "cumulativeFromAcceptedMs", "signal")))
-row("Wake: accepted → loop running (stage 3a)", lambda c: pct(get(c["st"], "cumulativeFromAcceptedMs", "loopTaskStarted")))
+row("Stage 1: client send → message accepted (API)", lambda c: pct(c["s"].get("stage1_clientSendToAcceptedMs")))
+row("Stage 2 (wake latency): accepted → wake recorded in session loop", lambda c: pct(get(c["st"], "cumulativeFromAcceptedMs", "signal")))
+row("Stage 3a: accepted → loop task running", lambda c: pct(get(c["st"], "cumulativeFromAcceptedMs", "loopTaskStarted")))
+row("Stage 3b: accepted → loop found the work", lambda c: pct(get(c["st"], "cumulativeFromAcceptedMs", "workFound")))
+row("Stage 4: accepted → turn dispatched to turn worker", lambda c: pct(get(c["st"], "cumulativeFromAcceptedMs", "turnDispatched")))
+row("Stage 5a: accepted → turn worker picked it up", lambda c: pct(get(c["st"], "cumulativeFromAcceptedMs", "turnWorkerStarted")))
+row("Stage 5b: accepted → turn.started (claimed)", lambda c: pct(get(c["st"], "cumulativeFromAcceptedMs", "turnStartedEvent")))
+row("Stage 7: accepted → first model request (history sample)", lambda c: pct(get(c["st"], "cumulativeFromAcceptedMs", "modelRequest")))
+row("Stage 7→8: first model request → first delta at client (incl. 1000 ms fake TTFB)", lambda c: pct(c["s"].get("stage7to8_modelRequestToFirstDeltaRecvMs")))
+row("Postgres engine: wake_to_loop (metric)", lambda c: pgstage(c, "wake_to_loop"))
+row("Postgres engine: loop_to_dispatch (metric)", lambda c: pgstage(c, "loop_to_dispatch"))
+row("Postgres engine: dispatch_to_start (metric)", lambda c: pgstage(c, "dispatch_to_start"))
+row("Postgres engine: timer_lateness (metric)", lambda c: pgstage(c, "timer_lateness"))
+row("Postgres engine: cancel_to_stop (metric)", lambda c: pgstage(c, "cancel_to_stop"))
+row("Postgres engine: takeover (metric)", lambda c: pgstage(c, "takeover"))
 row("turn.started → first model request (stages 6–7)", lambda c: pct(c["s"].get("stage5to7_turnStartedToModelRequestMs")))
 row("Time to first streamed event (client send → first delta)", lambda c: pct(c["s"].get("timeToFirstStreamedEventMs")))
 row("Timer lateness: wait_for_input fired", lambda c: pct(get(c["s"], "timerLatenessMs", "waitTimerFired")))
@@ -119,6 +146,7 @@ row("Postgres disk IOPS consumed % (avg / max)", lambda c: az(c, "disk_iops_cons
 row("Postgres connections (avg / max)", lambda c: az(c, "active_connections"))
 row("Postgres tps (max)", lambda c: (c["az"].get("tps") or {}).get("max_of_max"))
 row("Commits queued on NOTIFY lock (mean / max per sample)", lambda c: f"{sum(c['notify']) / c['samples']:.0f} / {max(c['notify'])}" if c["notify"] else None)
+row("Sessions waiting on Lock:object (mean / max per sample)", lambda c: f"{sum(c['lockobj']) / c['samples']:.0f} / {max(c['lockobj'])}" if c["lockobj"] else None)
 row("API CPU cores (avg / max)", lambda c: comp(c, "cpu_cores_by_component", "opengeni-api"))
 row("API memory GiB (avg / max)", lambda c: comp(c, "memory_bytes_by_component", "opengeni-api"))
 row("Turn workers CPU cores (avg / max)", lambda c: comp(c, "cpu_cores_by_component", "opengeni-worker-turns"))

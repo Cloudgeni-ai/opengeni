@@ -27,12 +27,15 @@ TARGETS="${TARGETS:-api worker web}"
 
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 log "bundling $SHA"
+# git bundle needs a ref, not a bare SHA: point a temporary ref at it.
+git -C "$REPO_ROOT" update-ref refs/w4-build/src "$SHA"
 base="${BUILD_BASE:-$(git -C "$REPO_ROOT" merge-base "$SHA" origin/main 2>/dev/null || echo "")}"
 if [ -n "$base" ]; then
-  git -C "$REPO_ROOT" bundle create "$work/src.bundle" "$base..$SHA" >/dev/null 2>&1 || git -C "$REPO_ROOT" bundle create "$work/src.bundle" "$SHA" >/dev/null
+  git -C "$REPO_ROOT" bundle create "$work/src.bundle" "^$base" refs/w4-build/src >/dev/null 2>&1 || git -C "$REPO_ROOT" bundle create "$work/src.bundle" refs/w4-build/src >/dev/null
 else
-  git -C "$REPO_ROOT" bundle create "$work/src.bundle" HEAD >/dev/null
+  git -C "$REPO_ROOT" bundle create "$work/src.bundle" refs/w4-build/src >/dev/null
 fi
+git -C "$REPO_ROOT" update-ref -d refs/w4-build/src
 "${SSH[@]}" "cat > /tmp/w4-src.bundle" < "$work/src.bundle"
 "${SSH[@]}" "cd ~/$BUILD_WORKTREE && git fetch -q /tmp/w4-src.bundle '+refs/*:refs/w4-bundle/*' 2>/dev/null; git fetch -q /tmp/w4-src.bundle $SHA 2>/dev/null || true; git checkout -q --detach $SHA && rm -f /tmp/w4-src.bundle && git log --oneline -1"
 

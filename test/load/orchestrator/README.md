@@ -22,9 +22,12 @@ Europe). The API is not exposed outside the cluster (no ingress); reach it with
 | `loadgen/loadgen.ts` | In-cluster load generator (`run`, `storm`, `analyze`) |
 | `run-level.sh` / `level-collect.sh` | One load level end to end; collect is resumable |
 | `chaos/run.sh <scenario>` | Chaos scenarios under a probe load; `chaos/analyze.py` writes `chaos.md` |
-| `metrics/collect.sh` | SQL snapshots, Azure Monitor metrics, Prometheus pod CPU/memory, turn accounting |
+| `deploy/tenants.sh <n>` | Seed n load-test organizations (one workspace and workspace API key each) so load spreads over organizations like production; keys go to the Secret `loadtest-tenants` |
+| `deploy/notify-triggers.sh status\|disable\|enable` | Diagnostic only: switch the hot session-list NOTIFY triggers off for one run and back on |
+| `metrics/collect.sh` | SQL snapshots, Azure Monitor metrics, Prometheus pod CPU/memory, turn accounting, Postgres wait-event samples |
 | `metrics/temporal-stages.py` | Message → turn start stage breakdown from Temporal workflow history |
 | `metrics/report.py` | Markdown report per level |
+| `metrics/compare.py <level dirs…>` | Side-by-side table of levels (Temporal vs Postgres) |
 | `RESULTS-temporal-baseline.md` | Temporal baseline numbers |
 
 Private state (kubeconfig, generated values, passwords, raw results) lives in
@@ -68,13 +71,20 @@ arm POST "$AKS_PATH/start?api-version=2024-09-01" '{}'   # then: refresh_kubecon
 COMMIT=<sha> images/build-and-push.sh
 # 2. Deploy in Postgres mode (Temporal not installed)
 IMAGE_TAG=<tag> OPENGENI_ORCHESTRATOR=postgres TEMPORAL_ENABLED=0 deploy/deploy.sh
-# 3. Load levels (1x = 90 sessions); scale nodes first for big levels
+#    The 40 load-test organizations live in the database and survive redeploys;
+#    (re)create them after a fresh database with: deploy/tenants.sh 40
+# 3. Load levels (1x = 90 sessions) over 40 organizations, same as the baseline;
+#    scale nodes first for big levels
 azure/scale-nodes.sh 7
-OPENGENI_ORCHESTRATOR=postgres IMAGE_TAG=<tag> ./run-level.sh P-1x 1 600
-OPENGENI_ORCHESTRATOR=postgres IMAGE_TAG=<tag> ./run-level.sh P-3x 3 600
-# 4. Chaos
-OPENGENI_ORCHESTRATOR=postgres chaos/run.sh kill-turn-worker
-OPENGENI_ORCHESTRATOR=postgres chaos/run.sh pg-restart
+export OPENGENI_ORCHESTRATOR=postgres IMAGE_TAG=<tag> TENANTS=40
+./run-level.sh P-1x-mt 1 600
+./run-level.sh P-2x-mt 2 600
+./run-level.sh P-3x-mt 3 600
+TURN_REPLICAS=30 ./run-level.sh P-10x-mt 10 480
+metrics/compare.py $HARNESS_STATE_DIR/results/{T,P}-1x-mt $HARNESS_STATE_DIR/results/{T,P}-3x-mt
+# 4. Chaos (same probe as the baseline)
+chaos/run.sh kill-turn-worker C-P-kill-turn-worker
+chaos/run.sh pg-restart C-P-pg-restart
 # 5. Stop
 arm POST "$AKS_PATH/stop?api-version=2024-09-01" '{}'
 arm POST "$PG_PATH/stop?api-version=2022-12-01" '{}'

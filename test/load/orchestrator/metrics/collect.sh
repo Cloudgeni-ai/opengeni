@@ -116,6 +116,23 @@ for path in sorted(glob.glob(os.path.join(sys.argv[1], "prom-*.json"))):
         print(f"{name}\t{label}\t{sum(vals)/len(vals):.3f}\t{max(vals):.3f}\t{vals[-1]-vals[0]:.3f}")
 PY
   log "prometheus → $outdir/prom-summary.tsv"
+  # Postgres orchestrator stage histogram over the whole run (empty on Temporal).
+  local inst="/api/v1/namespaces/$LOADTEST_NAMESPACE/services/loadtest-prometheus:9090/proxy/api/v1/query"
+  local range=$(( to - from ))
+  : > "$outdir/orchestrator-stages.tsv"
+  printf 'stage\tquantile\tseconds\n' >> "$outdir/orchestrator-stages.tsv"
+  for qn in 0.5 0.95 0.99; do
+    local expr="histogram_quantile($qn, sum by (stage, le) (increase(opengeni_orchestrator_stage_seconds_bucket[${range}s])))"
+    kubectl get --raw "$inst?query=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$expr")&time=$to" 2>/dev/null \
+      | python3 -c 'import sys,json
+qn=sys.argv[1]
+try:
+    res=json.load(sys.stdin)["data"]["result"]
+except Exception:
+    res=[]
+for r in res:
+    print(f"{r[\"metric\"].get(\"stage\",\"?\")}\t{qn}\t{r[\"value\"][1]}")' "$qn" >> "$outdir/orchestrator-stages.tsv" || true
+  done
 }
 
 accounting() {
