@@ -225,7 +225,13 @@ describe("owned task-queue diagnostic client", () => {
           settings,
           http: startupFailure ? {} : false,
           activities: { noop: async () => {} },
-          activityDependencies: { db: {} as never, bus: new MemoryEventBus(), observability },
+          activityDependencies: {
+            // Default (Temporal) mode reads the orchestrator cutover marker once
+            // at startup; an empty result is "no marker".
+            db: { execute: async () => [] } as never,
+            bus: new MemoryEventBus(),
+            observability,
+          },
         });
         if (startupFailure) await expect(creating).rejects.toThrow("fixture late startup failure");
         else {

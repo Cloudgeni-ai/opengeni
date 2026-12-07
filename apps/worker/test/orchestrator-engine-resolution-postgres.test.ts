@@ -13,7 +13,6 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { waitFor } from "@opengeni/testing/process";
 import {
   createOrchestratorWorkerRuntime,
   resolveOrchestratorEnginesForProcess,
@@ -24,11 +23,11 @@ import { fixedTurnAdmission } from "../src/orchestrator/turn-runner";
 // adapted from the rollout review's proofs: a Temporal-primary process reads
 // the cutover marker at startup and every 30 s, starts the Postgres engine in
 // place when it appears, and never settles on Temporal only because a read
-// failed.
+// failed. A running worker starting its Postgres engine when the marker
+// appears needs a Temporal server, so that case is in
+// test/integration/postgres-orchestrator-temporal.integration.ts.
 
 const SCHEMA = "og_engine_resolution";
-const temporalHost =
-  process.env.OPENGENI_TEST_TEMPORAL_HOST ?? process.env.OPENGENI_TEST_TEMPORAL_ADDRESS;
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -52,7 +51,6 @@ const workerDefaults = (overrides: Parameters<typeof testSettings>[0] = {}) =>
     dbSchema: SCHEMA,
     orchestrator: "temporal",
     orchestratorDrain: "auto",
-    ...(temporalHost ? { temporalHost } : {}),
     ...overrides,
   });
 
@@ -74,7 +72,7 @@ describe("orchestrator engine resolution", () => {
     ).rejects.toThrow();
   }, 60_000);
 
-  test("Postgres primary on the API only: the marker it writes makes default workers start the engine in place", async () => {
+  test("Postgres primary on the API only: the marker it writes makes a starting default worker resolve both engines", async () => {
     if (!client || !shared) return;
     const db = client.db;
     // A default turn worker that started before anything ran on Postgres:
@@ -122,22 +120,6 @@ describe("orchestrator engine resolution", () => {
       // A worker starting now resolves both engines at once.
       expect((await resolveOrchestratorEnginesForProcess(workerDefaults(), db)).postgres).toBe(
         true,
-      );
-      if (!temporalHost) return;
-      // The already-running worker picks the marker up without a restart:
-      // its turn runner starts inside the run target it already returned.
-      await waitFor(() => runtime!.engines.postgres, { timeoutMs: 10_000 });
-      expect(runtime!.engines.temporal).toBe(true);
-      await waitFor(
-        async () => {
-          try {
-            await runtime!.check();
-            return true;
-          } catch {
-            return false;
-          }
-        },
-        { timeoutMs: 10_000 },
       );
     } finally {
       target.shutdown();

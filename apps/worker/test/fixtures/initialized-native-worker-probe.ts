@@ -141,7 +141,9 @@ try {
       settings,
       http: mode === "startup-failure" ? {} : false,
       activityDependencies: {
-        db: {} as never,
+        // Default (Temporal) mode reads the orchestrator cutover marker once at
+        // startup; an empty result is "no marker".
+        db: { execute: async () => [] } as never,
         bus: new MemoryEventBus(),
         observability: createObservability(settings, { component: "worker-turn" }),
       },

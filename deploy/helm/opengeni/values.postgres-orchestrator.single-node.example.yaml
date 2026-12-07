@@ -9,9 +9,9 @@
 #
 # This is the whole change for a new install. An existing single-node release
 # still has sessions and schedules owned by its embedded Temporal: follow
-# "Postgres orchestrator" in docs/deployment.md, which switches the backend
-# first and removes Temporal (upgradeGuard.allowRemoval={temporal}) only after
-# it has drained.
+# "Moving an existing release off Temporal" in docs/deployment.md, which turns
+# the drain on first, then switches the backend, and removes Temporal
+# (upgradeGuard.allowRemoval={temporal}) only after the drain check reads 0.
 
 orchestrator:
   backend: postgres

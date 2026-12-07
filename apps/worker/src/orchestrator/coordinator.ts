@@ -129,6 +129,10 @@ export const ORCHESTRATOR_DUE_SESSIONS_METRIC = "opengeni_orchestrator_due_sessi
 export const ORCHESTRATOR_OLDEST_DUE_METRIC = "opengeni_orchestrator_oldest_due_seconds";
 export const ORCHESTRATOR_ACTIVE_LOOPS_METRIC = "opengeni_orchestrator_active_loops";
 
+/** Idle rows the retention pass checks per page, and pages per pass. */
+const RETENTION_PAGE_SIZE = 100;
+const RETENTION_PAGES_PER_PASS = 10;
+
 export const ORCHESTRATOR_DEFAULTS = {
   maxConcurrentLoops: 512,
   leaseMs: 30_000,
@@ -244,19 +248,19 @@ export class PostgresSessionCoordinator {
   private renewing: Promise<void> | null = null;
   private renewRetry: ReturnType<typeof setTimeout> | undefined;
   /**
-   * Since when every database call of this process succeeded (null after a
-   * failure until the next success). Declaring other processes' work dead
-   * (lost turns, expired session leases) waits for a full lease of healthy
-   * access, so an outage that hit everyone does not sweep the fleet at once.
+   * Since when this process reached the database without a gap (see
+   * `healthGapMs`). Declaring other processes' work dead (lost turns, expired
+   * session leases) waits for a full lease of healthy access, so an outage
+   * that hit everyone does not sweep the fleet at once.
    */
   private healthySinceMs: number | null = null;
   /** The last successful database call of this process. */
   private lastDbSuccessAtMs: number | null = null;
-  /** Retention paging cursor: the last idle row the previous pass checked. */
-  private retentionCursor: { updatedAtMs: number; sessionId: string } | undefined;
   private lastExpiredScanAtMs = 0;
   private reporting = false;
   private lastRetentionAtMs = 0;
+  /** Where the retention pass continues: the last idle row it checked. */
+  private retentionCursor: { updatedAtMs: number; sessionId: string } | null = null;
 
   constructor(private readonly config: PostgresSessionCoordinatorOptions) {
     this.db = config.db;
@@ -904,36 +908,38 @@ export class PostgresSessionCoordinator {
   }
 
   private async removeDeletedSessions(): Promise<void> {
-    const idle = await listIdleOrchestratorSessions(this.db, {
-      limit: 100,
-      idleForMs: this.options.retentionIdleMs,
-      ...(this.retentionCursor ? { after: this.retentionCursor } : {}),
-    });
-    // Page through every idle row across passes: rows of live sessions stay
-    // idle (and oldest) forever, so re-reading the first page would never
-    // reach a deleted session behind it. Start over after the last page.
-    const last = idle.at(-1);
-    this.retentionCursor =
-      idle.length === 100 && last
-        ? { updatedAtMs: last.updatedAtMs, sessionId: last.sessionId }
-        : undefined;
     let removed = 0;
-    for (const row of idle) {
-      if (this.stopping) return;
-      const deleted = await isSessionDefinitivelyDeleted(
-        this.db,
-        row.workspaceId,
-        row.sessionId,
-        row.accountId ?? undefined,
-      );
-      if (!deleted) continue;
-      if (
-        await removeIdleOrchestratorSession(this.db, {
-          sessionId: row.sessionId,
-          updatedAtMs: row.updatedAtMs,
-        })
-      )
-        removed += 1;
+    // Idle rows of live sessions stay idle: page past them, a bounded number
+    // of pages per pass, and start over from the oldest once the end is reached.
+    for (let page = 0; page < RETENTION_PAGES_PER_PASS; page += 1) {
+      const idle = await listIdleOrchestratorSessions(this.db, {
+        limit: RETENTION_PAGE_SIZE,
+        idleForMs: this.options.retentionIdleMs,
+        after: this.retentionCursor,
+      });
+      const last = idle[idle.length - 1];
+      this.retentionCursor =
+        idle.length === RETENTION_PAGE_SIZE && last
+          ? { updatedAtMs: last.updatedAtMs, sessionId: last.sessionId }
+          : null;
+      for (const row of idle) {
+        if (this.stopping) return;
+        const deleted = await isSessionDefinitivelyDeleted(
+          this.db,
+          row.workspaceId,
+          row.sessionId,
+          row.accountId ?? undefined,
+        );
+        if (!deleted) continue;
+        if (
+          await removeIdleOrchestratorSession(this.db, {
+            sessionId: row.sessionId,
+            updatedAtMs: row.updatedAtMs,
+          })
+        )
+          removed += 1;
+      }
+      if (this.retentionCursor === null) break;
     }
     if (removed > 0) {
       this.config.observability?.info?.("Postgres orchestrator removed rows of deleted sessions", {
