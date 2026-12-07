@@ -37,7 +37,7 @@ for t in turns:
     outcomes[t["outcome"]] = outcomes.get(t["outcome"], 0) + 1
 lost = [t for t in turns if t["outcome"] in ("timeout", "failed")]
 P(f"- Turns observed: {len(turns)} {outcomes}")
-P(f"- Lost turns (never finished or failed): {len(lost)}")
+P(f"- Turns the client never saw finish (no terminal event within --turn-timeout) or failed: {len(lost)} (the database accounting below is authoritative for lost turns)")
 if T:
     inflight = [t for t in turns if t.get("startedAt") and t["startedAt"] < T and (t.get("completedAt") or 1e18) > T]
     recovered = [t for t in inflight if any(s and s > T for s in (t.get("startTimes") or [])[1:])]

@@ -49,7 +49,7 @@ start_probe() { # start_probe <loadgen subcommand and args...>
 }
 probe_args=(--name "$name" --run-id "$run_id" --sessions "$PROBE_SESSIONS" --duration "$PROBE_SECONDS" --ramp 20
   --ttfb-ms 500 --stream-ms $(( PROBE_TURN_SECONDS * 1000 )) --chunks "$PROBE_TURN_SECONDS" --think-ms 2000
-  --timers 0 --human 0 --cancel 0 --schedules 0 --per-workspace 25)
+  --timers 0 --human 0 --cancel 0 --schedules 0 --per-workspace 25 --turn-timeout "${PROBE_TURN_TIMEOUT:-600}")
 action() { # action <json>
   echo "$1" > "$out/action.json"
   log "action: $1"
