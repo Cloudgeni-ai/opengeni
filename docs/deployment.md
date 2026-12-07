@@ -4327,8 +4327,9 @@ table, failover, URL rules, prices and the evaluation script.
 ## Workspace AWS IAM roles (1877)
 
 `1877_workspace_aws_roles.sql` is rolling: it adds the
-`workspace_aws_roles` table. Older processes never read it. The feature is
-off until the deployment opts in:
+`workspace_aws_roles` table. Older processes never read it. Roles with an
+external ID are off until the deployment opts in (web identity roles, below,
+need no opt-in):
 
 ```bash
 OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true   # on both the API and the worker
@@ -4354,8 +4355,15 @@ external ID, nullable next and previous key columns on
 `organization_identity_issuers` for key rotation, and the three cloud secret
 store vault sources, with their check constraints added `NOT VALID`.
 `1876_validate_cloud_secret_store_vault_sources.sql`
-validates those constraints in its own transaction. Older processes never read
-the new table or columns and never link the new sources.
+validates those constraints in its own transaction. Deploy in the usual order:
+migrations, then workers, then the API, then the web app. Older workers and
+APIs ignore the new table and columns: an older worker gives Azure and GCP
+identities nothing and, where external IDs are turned on, tries a web
+identity AWS role with its external ID, which the role refuses, so the turn
+shows a notice and runs without AWS keys. An older API cannot connect the
+new sources. Deploy the web app last: one older than the API may not show
+cloud secret store connections. Rolling back the images is safe; settings
+saved meanwhile stay and work again after the next upgrade.
 
 Nothing new is configured: Opengeni signs workspace tokens with the
 organization identity issuer key, so `OPENGENI_PUBLIC_BASE_URL` must be set and

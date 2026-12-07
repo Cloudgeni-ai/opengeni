@@ -75,6 +75,45 @@ describe("AWS Secrets Manager", () => {
     expect(error.message).toContain("Grant the identity read access");
     expect(error.message).toContain("GetSecretValue");
   });
+
+  test("throttling is a rate limit, and a binary secret stays base64", async () => {
+    const binary = Buffer.from([0xff, 0x00, 0x10]).toString("base64");
+    const { send } = cloud((request) => {
+      const body = JSON.parse(request.body ?? "{}") as Record<string, unknown>;
+      return body.SecretId === "busy"
+        ? { status: 400, body: { __type: "ThrottlingException", Message: "Rate exceeded" } }
+        : { status: 200, body: { SecretBinary: binary } };
+    });
+    const provider = createCloudSecretStoreProvider({
+      kind: "awssecretsmanager",
+      vaults: ["us-east-1"],
+      send,
+    });
+    const error = await refused(provider.readFields(ctx(), "us-east-1", "busy", ["value"]));
+    expect(error.code).toBe("provider_rate_limited");
+    const fields = await provider.readFields(ctx(), "us-east-1", "cert", ["value"]);
+    expect(fields).toEqual([
+      { externalFieldId: "value", material: { type: "text", value: binary } },
+    ]);
+  });
+
+  test("a broken answer body is the store being unavailable, not a crash", async () => {
+    const provider = createCloudSecretStoreProvider({
+      kind: "awssecretsmanager",
+      vaults: ["us-east-1"],
+      send: async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new TypeError("terminated"));
+            },
+          }),
+          { status: 200 },
+        ),
+    });
+    const error = await refused(provider.readFields(ctx(), "us-east-1", "x", ["value"]));
+    expect(error.code).toBe("provider_unavailable");
+  });
 });
 
 describe("Azure Key Vault", () => {
@@ -194,6 +233,16 @@ describe("Google Secret Manager", () => {
     expect(requests[1]!.url.pathname).toBe(
       "/v1/projects/my-project/secrets/api-key/versions/latest:access",
     );
+  });
+
+  test("a version without a payload is not found", async () => {
+    const provider = createCloudSecretStoreProvider({
+      kind: "gcpsecretmanager",
+      vaults: ["my-project"],
+      send: cloud(() => ({ status: 200, body: { payload: {} } })).send,
+    });
+    const error = await refused(provider.readFields(ctx(), "my-project", "empty", ["value"]));
+    expect(error.code).toBe("provider_not_found");
   });
 });
 

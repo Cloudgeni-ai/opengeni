@@ -136,9 +136,9 @@ export type ExternalVaultProviderFactory = (input: {
   operations?: VaultProviderOperations;
   /**
    * The connection's home workspace. Cloud secret stores authenticate with
-   * that workspace's cloud identity.
+   * that workspace's cloud identity; `personal` marks one person's connection.
    */
-  scope?: { accountId: string; workspaceId: string };
+  scope?: { accountId: string; workspaceId: string; personal?: boolean };
 }) => Promise<{ provider: VaultProvider; credentials: StoredVaultProviderCredentials }>;
 
 export type ExternalVaultProviderFactories = Partial<
@@ -364,7 +364,11 @@ export async function externalVaultProviderForConnection(input: {
   const prepared = await input.factory({
     credentials: loaded.credentials,
     connectionId: connection.id,
-    scope: { accountId: connection.accountId, workspaceId: connection.workspaceId },
+    scope: {
+      accountId: connection.accountId,
+      workspaceId: connection.workspaceId,
+      personal: connection.subjectId !== null,
+    },
     signal: AbortSignal.timeout(30_000),
     ...(frozen ? { operations: frozen } : {}),
     persistCredentials: async (next) => {

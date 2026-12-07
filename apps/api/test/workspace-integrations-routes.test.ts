@@ -5,6 +5,7 @@ import type { ApiRouteDeps } from "@opengeni/core";
 import {
   appendSessionEvents,
   bootstrapWorkspace,
+  createConnection,
   createDb,
   createOrganizationWebhook,
   createSession,
@@ -413,6 +414,70 @@ describe("workspace integration routes", () => {
     );
     expect(response.status).toBe(409);
     expect(await response.text()).toContain("OPENGENI_PUBLIC_BASE_URL");
+  });
+
+  test("an organization's cloud store pins its home workspace identity to organization admins", async () => {
+    const tenantId = "11111111-2222-3333-4444-555555555555";
+    const key = generateOrganizationIdentityKey(settings);
+    await shared!.admin`insert into organization_identity_issuers
+      (account_id, key_id, algorithm, public_jwk, private_key_encrypted, created_by_subject_id)
+      values (${accountId}::uuid, ${key.keyId}, ${key.algorithm},
+        ${shared!.admin.json(key.publicJwk as never)}, ${key.privateKeyEncrypted}, ${subjectId})
+      on conflict do nothing`;
+    // A workspace store leaves the identity to workspace admins.
+    const connection = async (ownership: "workspace" | "organization") =>
+      await createConnection(client.db, {
+        accountId,
+        workspaceId,
+        subjectId: null,
+        providerDomain: "vault:azurekeyvault",
+        kind: "api_key",
+        credentialEncrypted: encryptEnvironmentValue(
+          Buffer.from(settings.environmentsEncryptionKey!, "base64"),
+          JSON.stringify({ provider: "azurekeyvault", vaults: ["contoso-kv"] }),
+        ),
+        grantedScopes: [],
+        expiresAt: null,
+        metadata: {
+          credentialRole: "external_vault_provider",
+          vaultProvider: {
+            provider: "azurekeyvault",
+            version: 1,
+            verificationStatus: "ready",
+            ownership,
+          },
+        },
+        createdBySubjectId: subjectId,
+      });
+    const workspaceStore = await connection("workspace");
+    const body = { tenantId, clientId: CLIENT_ID };
+    expect((await call("PUT", "/cloud-identities/azure", body)).status).toBe(200);
+    await shared!.admin`delete from connections where id = ${workspaceStore.id}::uuid`;
+
+    const organizationStore = await connection("organization");
+    const refused = await call("PUT", "/cloud-identities/azure", body);
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toContain(
+      "An organization Azure Key Vault connection reads with this workspace's Azure identity",
+    );
+    expect((await call("DELETE", "/cloud-identities/azure")).status).toBe(403);
+    // Other clouds are not pinned by an Azure store.
+    expect((await call("DELETE", "/cloud-identities/gcp")).status).toBe(204);
+    await shared!.admin`delete from connections where id = ${organizationStore.id}::uuid`;
+    expect((await call("DELETE", "/cloud-identities/azure")).status).toBe(204);
+  });
+
+  test("a cloud identity body names the shape of the cloud in the path", async () => {
+    const response = await call("PUT", "/cloud-identities/azure", {
+      tenantId: "contoso.onmicrosoft.com",
+      clientId: "not-a-guid",
+    });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain("Use the application (client) ID");
+    const crossed = await call("PUT", "/cloud-identities/azure", {
+      roleArn: "arn:aws:iam::111122223333:role/opengeni-agent",
+    });
+    expect(crossed.status).toBe(400);
   });
 
   test("lists only allowlisted sandbox images", async () => {

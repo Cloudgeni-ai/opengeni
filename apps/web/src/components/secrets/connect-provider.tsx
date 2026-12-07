@@ -188,19 +188,19 @@ const CLOUD_STORES: Partial<
 > = {
   awssecretsmanager: {
     label: "Regions",
-    hint: "Each region becomes a vault. Set the workspace's AWS role first, in its cloud identities.",
+    hint: "Each region becomes a vault. First give the workspace an AWS identity with the cloud identities API (Cloud identities in the docs).",
     placeholder: "eu-north-1, us-east-1",
     error: "Enter region names, like eu-north-1.",
   },
   azurekeyvault: {
     label: "Key vaults",
-    hint: "Their names, as in https://<name>.vault.azure.net. Set the workspace's Azure identity first.",
+    hint: "Their names, as in https://<name>.vault.azure.net. First give the workspace an Azure identity with the cloud identities API.",
     placeholder: "contoso-prod, contoso-shared",
     error: "Enter key vault names, like contoso-prod.",
   },
   gcpsecretmanager: {
     label: "Projects",
-    hint: "Each project becomes a vault. Set the workspace's GCP identity first.",
+    hint: "Each project becomes a vault. First give the workspace a GCP identity with the cloud identities API.",
     placeholder: "my-project",
     error: "Enter project IDs, like my-project.",
   },
@@ -718,9 +718,13 @@ export function ConnectProviderPage({
 }) {
   const info = PROVIDERS[provider];
   const [connection, setConnection] = useState<InstallVaultProviderResponse | null>(null);
+  // A cloud store reads with the workspace's identity, never one person's.
+  const allowedOwners = CLOUD_STORES[provider]
+    ? owners.filter((candidate) => candidate !== "user")
+    : owners;
   // A Bitwarden account is usually one person's vault: Only me first.
   const [owner, setOwner] = useState<ConnectionOwner>(() =>
-    initialOwner(owners, defaultOwner ?? (provider === "bitwarden" ? "user" : undefined)),
+    initialOwner(allowedOwners, defaultOwner ?? (provider === "bitwarden" ? "user" : undefined)),
   );
   const [linked, setLinked] = useState<VaultSummary[] | null>(null);
   const form = useCredentialForm(provider);
@@ -750,7 +754,7 @@ export function ConnectProviderPage({
       >
         <FieldStack>
           <OwnerChoice
-            owners={owners}
+            owners={allowedOwners}
             owner={owner}
             onOwnerChange={setOwner}
             organizationName={organizationName}

@@ -370,8 +370,35 @@ function emptyRunCredentialMaterial(): NormalizedRunCredentialMaterial {
 }
 
 /**
+ * A workspace cloud identity replaces the base source's static sign-in for
+ * that cloud, so tools never mix a federated token with an old client
+ * secret or access token.
+ */
+const SUPERSEDED_BY: Record<string, readonly string[]> = {
+  AZURE_FEDERATED_TOKEN_FILE: [
+    "AZURE_CLIENT_SECRET",
+    "AZURE_CLIENT_CERTIFICATE_PATH",
+    "AZURE_CLIENT_CERTIFICATE_PASSWORD",
+    "AZURE_USERNAME",
+    "AZURE_PASSWORD",
+    "ARM_CLIENT_SECRET",
+    "ARM_CLIENT_CERTIFICATE_PATH",
+    "ARM_CLIENT_CERTIFICATE_PASSWORD",
+    "ARM_USE_MSI",
+    "ARM_USE_CLI",
+  ],
+  GOOGLE_APPLICATION_CREDENTIALS: [
+    "GOOGLE_CREDENTIALS",
+    "GOOGLE_OAUTH_ACCESS_TOKEN",
+    "CLOUDSDK_AUTH_ACCESS_TOKEN",
+    "CLOUDSDK_AUTH_ACCESS_TOKEN_FILE",
+  ],
+};
+
+/**
  * One generation from two independent sources. `overlay` wins for a variable
- * both set; the earliest expiry drives renewal; notices from both are kept.
+ * or file path both set, and drops the base's static sign-in for a cloud it
+ * federates; the earliest expiry drives renewal; notices from both are kept.
  */
 export function mergeRunCredentialMaterial(
   base: NormalizedRunCredentialMaterial | null,
@@ -382,6 +409,10 @@ export function mergeRunCredentialMaterial(
     ...Object.keys(overlay.environment),
     ...Object.keys(overlay.fileEnvironment),
   ]);
+  for (const name of [...overlayNames]) {
+    for (const superseded of SUPERSEDED_BY[name] ?? []) overlayNames.add(superseded);
+  }
+  const overlayPaths = new Set(overlay.files.map((file) => file.path));
   const keep = (entries: Record<string, string>) =>
     Object.fromEntries(Object.entries(entries).filter(([name]) => !overlayNames.has(name)));
   const expiries = [base.expiresAt, overlay.expiresAt].filter(
@@ -390,7 +421,7 @@ export function mergeRunCredentialMaterial(
   const mcp = [...(base.mcp ?? []), ...(overlay.mcp ?? [])];
   return {
     environment: { ...keep(base.environment), ...overlay.environment },
-    files: [...base.files, ...overlay.files],
+    files: [...base.files.filter((file) => !overlayPaths.has(file.path)), ...overlay.files],
     fileEnvironment: { ...keep(base.fileEnvironment), ...overlay.fileEnvironment },
     expiresAt: expiries.length
       ? new Date(Math.min(...expiries.map((expiry) => expiry.getTime())))

@@ -31,6 +31,7 @@ import {
   connectionName,
   isSelfHosted,
   needsAttention,
+  isProviderId,
   PROVIDERS,
   vaultHealth,
   type ConnectionAttention,
@@ -156,6 +157,8 @@ export function ConnectionsSection({
   vaults: VaultSummary[];
   onOpen: (connection: VaultConnection) => void;
 }) {
+  // A provider this page doesn't know yet (a newer API) is left out, not fatal.
+  connections = connections?.filter((connection) => isProviderId(connection.provider)) ?? null;
   if (!connections?.length && !loading) return null;
   return (
     <Section

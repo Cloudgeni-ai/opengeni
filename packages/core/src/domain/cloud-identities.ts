@@ -23,6 +23,7 @@ import {
   gcpWorkloadIdentityAudience,
   isAwsRegionName,
   type AssumedAwsRoleCredentials,
+  type AwsCredentialProvider,
   type CloudAccessToken,
 } from "@opengeni/runtime";
 
@@ -162,30 +163,59 @@ export class AwsRoleNotUsableError extends Error {
 }
 
 /**
+ * The STS region: the role's own, else this process's AWS region. A web
+ * identity role needs no AWS identity here, so off AWS it falls back to
+ * us-east-1, where STS always answers.
+ */
+export function awsStsRegion(
+  role: Pick<WorkspaceAwsRoleRow, "region" | "federation">,
+  defaultRegion?: string,
+): string | undefined {
+  return (
+    role.region ??
+    defaultRegion ??
+    (process.env.AWS_REGION || undefined) ??
+    (process.env.AWS_DEFAULT_REGION || undefined) ??
+    (role.federation === "web_identity" ? "us-east-1" : undefined)
+  );
+}
+
+/**
  * Temporary keys of the workspace's AWS role, the same way agent commands get
  * them: AssumeRoleWithWebIdentity with the Opengeni token, or AssumeRole with
- * this process's AWS identity and the external ID (deployment opt-in).
+ * this process's AWS identity and the external ID (deployment opt-in). The
+ * API's checks and vault reads and the worker's run credentials all use it.
  */
 export async function awsWorkspaceCredentials(
   db: Database,
   settings: Settings,
   scope: CloudIdentityScope,
   role: WorkspaceAwsRoleRow,
-  options: { roleSessionName: string; fetch?: typeof globalThis.fetch; durationSeconds?: number },
+  options: {
+    roleSessionName: string;
+    fetch?: typeof globalThis.fetch;
+    durationSeconds?: number;
+    /** Marks the token's session (`sid`), for agent commands. */
+    sessionId?: string;
+    defaultRegion?: string;
+    /** Test seams: STS, the signing identity and the workspace token. */
+    endpoint?: URL;
+    credentials?: AwsCredentialProvider;
+    webIdentityToken?: () => Promise<string>;
+  },
 ): Promise<AssumedAwsRoleCredentials> {
   if (role.federation !== "web_identity" && settings.awsRoleCredentialsEnabled !== true) {
     throw new AwsRoleNotUsableError(
       "this deployment has not turned on AWS roles with an external ID (OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED); use web identity federation instead",
     );
   }
-  const region =
-    role.region ??
-    (process.env.AWS_REGION || undefined) ??
-    (process.env.AWS_DEFAULT_REGION || undefined);
+  const region = awsStsRegion(role, options.defaultRegion);
   if (!region || !isAwsRegionName(region)) throw new AwsRegionError(region);
-  const endpoint = process.env.AWS_ENDPOINT_URL_STS
-    ? new URL(process.env.AWS_ENDPOINT_URL_STS)
-    : awsStsEndpoint(region);
+  const endpoint =
+    options.endpoint ??
+    (process.env.AWS_ENDPOINT_URL_STS
+      ? new URL(process.env.AWS_ENDPOINT_URL_STS)
+      : awsStsEndpoint(region));
   const common = {
     region,
     roleArn: role.roleArn,
@@ -195,16 +225,21 @@ export async function awsWorkspaceCredentials(
     ...(options.fetch ? { fetch: options.fetch } : {}),
   };
   if (role.federation === "web_identity") {
-    const token = await mintWorkspaceIdentityToken(db, settings, {
-      ...scope,
-      audience: cloudIdentityAudience("aws"),
-    });
-    return await assumeAwsRole({ ...common, webIdentityToken: token.token });
+    const token = options.webIdentityToken
+      ? await options.webIdentityToken()
+      : (
+          await mintWorkspaceIdentityToken(db, settings, {
+            ...scope,
+            ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+            audience: cloudIdentityAudience("aws"),
+          })
+        ).token;
+    return await assumeAwsRole({ ...common, webIdentityToken: token });
   }
   return await assumeAwsRole({
     ...common,
     externalId: role.externalId,
-    credentials: awsDeploymentCredentials(),
+    credentials: options.credentials ?? awsDeploymentCredentials(),
   });
 }
 

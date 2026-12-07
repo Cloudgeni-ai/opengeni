@@ -168,13 +168,16 @@ audiences to paste into the cloud, and each cloud's settings. Workspace
 admins set a cloud with `PUT …/cloud-identities/aws|azure|gcp`, remove it
 with `DELETE`, and test it with `POST …/cloud-identities/<cloud>/verify`,
 which makes the same exchange agent commands make and answers with what to
-fix. Agents cannot change them. The SDK has `getWorkspaceCloudIdentities`,
+fix. Agent turns cannot change them; admins change them through the API, the
+SDK or app actions. The SDK has `getWorkspaceCloudIdentities`,
 `putWorkspaceCloudIdentity`, `deleteWorkspaceCloudIdentity` and
 `verifyWorkspaceCloudIdentity` in `@opengeni/sdk/workspace-integrations`;
 the same calls are app actions. The first save in an organization creates
 its signing key and takes an organization owner or admin; later saves take a
-workspace admin. The same tokens authenticate
-[cloud secret stores](external-vaults.md#cloud-secret-stores).
+workspace admin. A workspace whose identity an organization's
+[cloud secret store](external-vaults.md#cloud-secret-stores) reads with needs
+an organization owner or admin to change or remove that cloud's identity,
+because every workspace the store is linked into reads through it.
 
 The deployment needs only `OPENGENI_PUBLIC_BASE_URL` (and the credential
 encryption key every deployment has). AWS and Azure fetch the discovery
@@ -205,7 +208,9 @@ metadata service), on every managed-sandbox turn in the workspace:
   `ARM_SUBSCRIPTION_ID`. Azure SDKs (`DefaultAzureCredential`) and Terraform's
   azurerm provider use them as they are. The Azure CLI signs in with
   `az login --service-principal -u "$AZURE_CLIENT_ID" -t "$AZURE_TENANT_ID"
-  --federated-token "$(cat "$AZURE_FEDERATED_TOKEN_FILE")"`.
+  --federated-token "$(cat "$AZURE_FEDERATED_TOKEN_FILE")"`. The CLI keeps
+  that sign-in only until the token expires (about an hour), so a long
+  session signs in again the same way when `az` reports an expired token.
 - **GCP**: `GOOGLE_APPLICATION_CREDENTIALS` and
   `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` name a workload identity federation
   configuration (`external_account`) that reads the token file, and
@@ -269,9 +274,12 @@ expire (at most an hour).
 
 1. Create a workload identity pool and an OIDC provider in it: issuer URI =
    the issuer, allowed audiences left at the default (the provider's own
-   name), attribute mapping `google.subject=assertion.sub`. To accept only
-   some workspaces, add an attribute condition such as
-   `assertion.sub == 'workspace:<workspace id>'`.
+   name), attribute mapping `google.subject=assertion.sub`, and an attribute
+   condition that accepts only the workspaces you mean, such as
+   `assertion.sub == 'workspace:<workspace id>'`. Without a condition the
+   pool accepts every workspace in the organization, so never grant a
+   `principalSet://…/*` of such a pool; grant the single `principal://…`
+   below.
 2. Either grant roles directly to
    `principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<pool>/subject/workspace:<workspace id>`,
    or create a service account, grant it the roles, and grant that principal
@@ -370,8 +378,13 @@ otherwise an agent installs it when needed or uses an SDK.
 ### 1. Operator: turn it on and give the worker an identity
 
 Set `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true` on the API and the worker
-(off by default). Give the worker an AWS identity whose only extra permission
-is assuming the agent roles you list by ARN. This policy is the guard that
+(off by default). It turns on only roles with an external ID; web identity
+roles ([Cloud identities](#cloud-identities)) never need it, and do nothing
+until a customer's AWS account trusts the issuer. Give the worker an AWS
+identity whose only extra permission is assuming the agent roles you list by
+ARN. The API needs the same permission when it reads
+[AWS Secrets Manager](external-vaults.md#cloud-secret-stores) through an
+external-ID role or checks a role with `…/verify`. This policy is the guard that
 limits which roles a workspace admin can point Opengeni at: AWS ignores the
 external ID when a role's trust policy does not require it, so never allow
 `sts:AssumeRole` on a wildcard.

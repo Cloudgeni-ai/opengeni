@@ -9283,7 +9283,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "PUT",
     "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
     "request": [
-      "PutWorkspaceCloudIdentityAwsRequest"
+      "PutWorkspaceCloudIdentityRequest"
     ],
     "response": [
       "GetWorkspaceCloudIdentitiesResponse"

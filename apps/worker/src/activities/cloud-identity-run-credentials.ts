@@ -25,6 +25,7 @@ import {
 } from "./cloud-identity-resolver";
 
 const AZURE_TOKEN_FILE = "azure/federated-token.jwt";
+const GCP_ATTEMPT_TIMEOUT_MS = 30_000;
 const GCP_TOKEN_FILE = "gcp/subject-token.jwt";
 const GCP_CREDENTIALS_FILE = "gcp/credentials.json";
 const READ_TIMEOUT_MS = 10_000;
@@ -187,7 +188,13 @@ export async function workspaceCloudIdentityResolvers(
       row.cloud === "azure"
         ? azureAdapter(db, settings, scope, deps)
         : gcpAdapter(db, settings, scope, deps);
-    const resolver = await createCloudIdentityResolver(adapter, deps);
+    // GCP makes two exchanges in a row (STS, then impersonation).
+    const attemptTimeoutMs =
+      deps.attemptTimeoutMs ?? (row.cloud === "gcp" ? GCP_ATTEMPT_TIMEOUT_MS : undefined);
+    const resolver = await createCloudIdentityResolver(adapter, {
+      ...deps,
+      ...(attemptTimeoutMs ? { attemptTimeoutMs } : {}),
+    });
     if (resolver) resolvers.push({ cloud: row.cloud, resolver });
   }
   return resolvers;

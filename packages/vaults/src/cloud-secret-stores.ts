@@ -139,6 +139,12 @@ function refusal(
       `${label}: ${what} was not found.${detail}`,
     );
   }
+  if (type === "ThrottlingException" || type === "TooManyRequestsException") {
+    return new VaultProviderError(
+      "provider_rate_limited",
+      `${label} is throttling requests.${detail}`,
+    );
+  }
   if (type === "AccessDeniedException" || type === "UnrecognizedClientException") {
     return new VaultProviderError(
       "provider_permission_denied",
@@ -183,8 +189,10 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
       ? AbortSignal.any([ctx.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)])
       : AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     let response: Response;
+    let json: Record<string, unknown>;
     try {
       response = await options.send({ ...request, signal });
+      json = await readJson(response);
     } catch (error) {
       if (error instanceof VaultProviderError) throw error;
       throw new VaultProviderError(
@@ -192,7 +200,6 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
         `${label} could not be reached to ${what} (${error instanceof Error ? error.name : "network error"}).`,
       );
     }
-    const json = await readJson(response);
     if (!response.ok) throw refusal(label, what, response.status, json);
     return json;
   };
@@ -316,8 +323,9 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
       });
       const text = str(json.SecretString);
       if (text !== undefined) return text;
+      // A binary secret stays base64, as AWS returns it: decoding could corrupt it.
       const binary = str(json.SecretBinary);
-      if (binary !== undefined) return Buffer.from(binary, "base64").toString("utf8");
+      if (binary !== undefined) return binary;
       throw new VaultProviderError(
         "provider_not_found",
         `${label}: secret ${name.slice(0, 120)} has no value`,
@@ -348,7 +356,12 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
       headers: {},
     });
     const data = str((json.payload as Record<string, unknown> | undefined)?.data);
-    if (data === undefined) return "";
+    if (data === undefined) {
+      throw new VaultProviderError(
+        "provider_not_found",
+        `${label}: secret ${name.slice(0, 120)} has no value`,
+      );
+    }
     return Buffer.from(data, "base64").toString("utf8");
   };
 

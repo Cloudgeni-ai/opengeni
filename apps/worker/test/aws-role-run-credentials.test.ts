@@ -985,4 +985,52 @@ describe("mergeRunCredentialMaterial", () => {
       authNeeded: [{ reason: "expired" }],
     });
   });
+
+  test("cloud identities replace the base's static sign-in and same-path files", () => {
+    const empty = { files: [], fileEnvironment: {}, expiresAt: null, authNeeded: [] };
+    const base = {
+      ...empty,
+      environment: {
+        AZURE_CLIENT_SECRET: "old",
+        ARM_CLIENT_SECRET: "old",
+        CLOUDSDK_AUTH_ACCESS_TOKEN: "old",
+        AWS_ACCESS_KEY_ID: "old",
+        GITHUB_TOKEN: "kept",
+      },
+      files: [
+        { path: "gcp/credentials.json", content: "old", mode: "0600" as const },
+        { path: "kubernetes/config", content: "kept", mode: "0600" as const },
+      ],
+    };
+    const overlays = [
+      { ...empty, environment: { AWS_ACCESS_KEY_ID: "role", AWS_SESSION_TOKEN: "role" } },
+      {
+        ...empty,
+        environment: { AZURE_CLIENT_ID: "app" },
+        files: [{ path: "azure/federated-token.jwt", content: "jwt", mode: "0400" as const }],
+        fileEnvironment: { AZURE_FEDERATED_TOKEN_FILE: "azure/federated-token.jwt" },
+      },
+      {
+        ...empty,
+        environment: {},
+        files: [{ path: "gcp/credentials.json", content: "new", mode: "0400" as const }],
+        fileEnvironment: { GOOGLE_APPLICATION_CREDENTIALS: "gcp/credentials.json" },
+      },
+    ];
+    const merged = overlays.reduce<ReturnType<typeof mergeRunCredentialMaterial>>(
+      (material, overlay) => mergeRunCredentialMaterial(material, overlay),
+      base,
+    )!;
+    expect(merged.environment).toEqual({
+      GITHUB_TOKEN: "kept",
+      AWS_ACCESS_KEY_ID: "role",
+      AWS_SESSION_TOKEN: "role",
+      AZURE_CLIENT_ID: "app",
+    });
+    expect(merged.files.map((file) => `${file.path}=${file.content}`)).toEqual([
+      "kubernetes/config=kept",
+      "azure/federated-token.jwt=jwt",
+      "gcp/credentials.json=new",
+    ]);
+  });
 });

@@ -229,9 +229,7 @@ for (const distribution of distributions) {
             ),
           );
           expect(fileReference.exitCode).toBe(0);
-          expect(fileReference.stdout).toBe(
-            `${credentialRoot}/versions/${active}/files/${metadata.filePath}`,
-          );
+          expect(fileReference.stdout).toBe(`${credentialRoot}/live/files/${metadata.filePath}`);
           expect(fileReference.stderr).toBe("");
           expect(session.state.environment).toEqual({});
         } finally {

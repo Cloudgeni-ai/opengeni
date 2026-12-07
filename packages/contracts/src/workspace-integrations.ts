@@ -529,7 +529,11 @@ export const PutWorkspaceAwsRoleRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type PutWorkspaceAwsRoleRequest = z.input<typeof PutWorkspaceAwsRoleRequest>;
 
-/** `enabled` on the deployment: OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED. */
+/**
+ * `deploymentEnabled`: OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED, which turns on
+ * roles with an external ID only. Web identity roles (`…/cloud-identities/aws`)
+ * work without it.
+ */
 export const GetWorkspaceAwsRoleResponse = /* @__PURE__ */ defineSchema(() =>
   z
     .object({ awsRole: WorkspaceAwsRole.nullable(), deploymentEnabled: primitives.boolean })
@@ -695,6 +699,16 @@ export const PutWorkspaceCloudIdentityGcpRequest = /* @__PURE__ */ defineSchema(
 export type PutWorkspaceCloudIdentityGcpRequest = z.input<
   typeof PutWorkspaceCloudIdentityGcpRequest
 >;
+
+/** The body of `PUT …/cloud-identities/{cloud}`: the shape for that cloud. */
+export const PutWorkspaceCloudIdentityRequest = /* @__PURE__ */ defineSchema(() =>
+  z.union([
+    PutWorkspaceCloudIdentityAwsRequest,
+    PutWorkspaceCloudIdentityAzureRequest,
+    PutWorkspaceCloudIdentityGcpRequest,
+  ]),
+);
+export type PutWorkspaceCloudIdentityRequest = z.input<typeof PutWorkspaceCloudIdentityRequest>;
 
 /** One exchange with the cloud, as agent commands would make it. */
 export const VerifyWorkspaceCloudIdentityResponse = /* @__PURE__ */ defineSchema(() =>

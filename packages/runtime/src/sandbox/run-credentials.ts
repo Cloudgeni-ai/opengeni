@@ -598,8 +598,8 @@ export type MaterializeRunCredentialsOptions = {
 
 /**
  * In a credential file's content, this text becomes the absolute directory of
- * the generation's files, so one file can name another (a GCP credential
- * configuration names its token file).
+ * the active generation's files, so one file can name another (a GCP
+ * credential configuration names its token file).
  */
 export const RUN_CREDENTIAL_FILES_DIRECTORY = "${OPENGENI_RUN_CREDENTIAL_FILES}";
 
@@ -628,7 +628,10 @@ async function materializeRunCredentialsUnscoped(
   const prefix = `${attemptId}-${options.executionGeneration}-`;
   const versionName = `${attemptId}-${options.executionGeneration}-${nonce}`;
   const stage = `${root}/versions/.stage-${versionName}`;
-  const version = `${root}/versions/${versionName}`;
+  // File paths go through `live`, which always names the active generation,
+  // so a long-running process keeps reading renewed token files after the
+  // generation it started with is pruned.
+  const liveFiles = `${root}/live/files`;
   for (const file of material.files) {
     const mode = file.mode ?? "0600";
     if (mode !== "0400" && mode !== "0600") {
@@ -650,7 +653,7 @@ async function materializeRunCredentialsUnscoped(
       ([name, value]) => `export ${name}=${shellQuote(value)}`,
     ),
     ...Object.entries(material.fileEnvironment).map(
-      ([name, path]) => `export ${name}=${shellQuote(`${version}/files/${path}`)}`,
+      ([name, path]) => `export ${name}=${shellQuote(`${liveFiles}/${path}`)}`,
     ),
   ];
   steps.push(
@@ -669,7 +672,7 @@ async function materializeRunCredentialsUnscoped(
       ...credentialFileWriteSteps(
         directory,
         file.path,
-        file.content.replaceAll(RUN_CREDENTIAL_FILES_DIRECTORY, `${version}/files`),
+        file.content.replaceAll(RUN_CREDENTIAL_FILES_DIRECTORY, liveFiles),
       ),
       credentialFileCommand(
         directory,
@@ -689,6 +692,10 @@ async function materializeRunCredentialsUnscoped(
       ...pointerLockAcquireCommands(root),
       'previous=$(cat -- "$_opengeni_credential_root/current" 2>/dev/null || :)',
       'mv -- "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name" "$_opengeni_credential_root/versions/$_opengeni_credential_version_name"',
+      // Switch `live` atomically where mv supports -T; otherwise replace it.
+      'rm -f -- "$_opengeni_credential_root/.live-next"',
+      'ln -s -- "versions/$_opengeni_credential_version_name" "$_opengeni_credential_root/.live-next"',
+      'mv -fT -- "$_opengeni_credential_root/.live-next" "$_opengeni_credential_root/live" 2>/dev/null || { rm -f -- "$_opengeni_credential_root/live"; mv -f -- "$_opengeni_credential_root/.live-next" "$_opengeni_credential_root/live"; }',
       'printf \'%s\\n\' "$_opengeni_credential_version_name" > "$_opengeni_credential_root/.next"',
       'mv -f -- "$_opengeni_credential_root/.next" "$_opengeni_credential_root/current"',
       ...(options.prunePreviousGenerations
@@ -725,7 +732,7 @@ export async function clearRunCredentials(
     [
       `if [ -d ${shellQuote(root)} ]; then`,
       ...pointerLockAcquireCommands(root).map((line) => `  ${line}`),
-      `  rm -f -- ${shellQuote(`${root}/current`)} ${shellQuote(`${root}/.next`)}`,
+      `  rm -f -- ${shellQuote(`${root}/current`)} ${shellQuote(`${root}/.next`)} ${shellQuote(`${root}/live`)} ${shellQuote(`${root}/.live-next`)}`,
       `  rm -rf -- ${shellQuote(`${root}/versions`)}`,
       ...pointerLockReleaseCommands().map((line) => `  ${line}`),
       "fi",
@@ -762,6 +769,8 @@ export async function clearRunCredentialsForAttempt(
       `    current=$(cat -- ${shellQuote(`${root}/current`)} 2>/dev/null || :)`,
       `    case "$current" in ${shellQuote(prefix)}*) rm -f -- ${shellQuote(`${root}/current`)} ;; esac`,
       "  fi",
+      `  live=$(readlink -- ${shellQuote(`${root}/live`)} 2>/dev/null || :)`,
+      `  case "$live" in ${shellQuote(`versions/${prefix}`)}*) rm -f -- ${shellQuote(`${root}/live`)} ;; esac`,
       `  if [ -d ${shellQuote(`${root}/versions`)} ]; then`,
       `    find ${shellQuote(`${root}/versions`)} -mindepth 1 -maxdepth 1 -name ${shellQuote(`${prefix}*`)} -exec rm -rf -- {} +`,
       `    find ${shellQuote(`${root}/versions`)} -mindepth 1 -maxdepth 1 -name ${shellQuote(`.stage-${prefix}*`)} -exec rm -rf -- {} +`,

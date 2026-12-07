@@ -196,6 +196,14 @@ export function cloudSecretStoreFactories(
           `${CLOUD_SECRET_STORE_LABELS[kind]} needs the connection's workspace.`,
         );
       }
+      // The workspace's identity is never one person's: a personal connection
+      // would keep reading through it after they leave the workspace.
+      if (input.scope.personal) {
+        throw new VaultProviderError(
+          "provider_permission_denied",
+          `${CLOUD_SECRET_STORE_LABELS[kind]} connects for a workspace or the organization, not as a personal connection.`,
+        );
+      }
       const vaults =
         "regions" in credentials
           ? credentials.regions

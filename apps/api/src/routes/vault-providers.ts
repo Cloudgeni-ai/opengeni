@@ -1015,6 +1015,14 @@ export function registerVaultProviderRoutes(
     const { grant } = authorization;
     const payload = await parseRequestJson(c, InstallVaultProviderRequest);
     requireOwnership(authorization, payload.ownership);
+    // A cloud store reads with its home workspace's cloud identity, which
+    // belongs to the workspace, not to one person.
+    if (payload.ownership === "user" && isCloudSecretStoreKind(payload.credentials.provider)) {
+      throw new HTTPException(422, {
+        message:
+          "Cloud secret stores use the workspace's cloud identity, so connect them for the workspace or the organization, not as a personal connection.",
+      });
+    }
     const key = requireEnvironmentEncryption(settings);
     if (!externalVaultFactoriesFor(deps)[payload.credentials.provider]) {
       return vaultRouteError(

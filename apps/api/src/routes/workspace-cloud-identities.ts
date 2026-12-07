@@ -3,12 +3,14 @@ import {
   PutWorkspaceCloudIdentityAwsRequest,
   PutWorkspaceCloudIdentityAzureRequest,
   PutWorkspaceCloudIdentityGcpRequest,
+  PutWorkspaceCloudIdentityRequest,
   VerifyWorkspaceCloudIdentityResponse,
   type AccessGrant,
 } from "@opengeni/contracts";
 import {
   AwsRoleNotUsableError,
   awsRoleFailureMessage,
+  awsStsRegion,
   awsWorkspaceCredentials,
   azureIdentitySettings,
   azureWorkspaceAccessToken,
@@ -28,6 +30,7 @@ import {
   getOrganizationIdentityIssuerKey,
   getWorkspaceAwsRole,
   identityIssuerBaseUrl,
+  listConnectionsMetadata,
   listWorkspaceCloudIdentities,
   nestedPostgresSqlState,
   organizationIdentityJwksUrl,
@@ -37,10 +40,64 @@ import {
 import { AZURE_MANAGEMENT_SCOPE } from "@opengeni/runtime";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
+import type { z } from "zod";
 import { authorizeOrganizationIntegrationAdministration } from "./organization-integration-policy";
 import { awsRoleProjection, integrationBody, newAwsExternalId } from "./workspace-integrations";
 
 const CLOUDS = new Set(["aws", "azure", "gcp"]);
+const CLOUD_STORES = {
+  aws: { kind: "awssecretsmanager", label: "AWS Secrets Manager", identity: "AWS" },
+  azure: { kind: "azurekeyvault", label: "Azure Key Vault", identity: "Azure" },
+  gcp: { kind: "gcpsecretmanager", label: "Google Secret Manager", identity: "GCP" },
+} as const;
+
+/** The body checked against the shape for the cloud in the path. */
+function cloudBody<T extends z.ZodTypeAny>(schema: T, body: unknown): z.output<T> {
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) {
+    throw new HTTPException(400, {
+      message: parsed.error.issues[0]?.message ?? "Invalid request",
+    });
+  }
+  return parsed.data;
+}
+
+/**
+ * An organization's cloud secret store reads with its home workspace's
+ * identity, so changing that identity changes what every linked workspace
+ * reads: it takes an organization admin.
+ */
+export async function requireCloudStoreHomeAdmin(
+  c: Context,
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+  workspaceId: string,
+  cloud: "aws" | "azure" | "gcp",
+): Promise<void> {
+  const store = CLOUD_STORES[cloud];
+  const rows = await listConnectionsMetadata(deps.db, workspaceId, grant.subjectId);
+  // Read loosely, so a connection whose details fail to parse still counts.
+  const homesOrganizationStore = rows.some((row) => {
+    const provider = row.metadata?.vaultProvider as { ownership?: unknown } | undefined;
+    return (
+      row.status !== "revoked" &&
+      row.subjectId === null &&
+      row.providerDomain === `vault:${store.kind}` &&
+      provider?.ownership === "organization"
+    );
+  });
+  if (!homesOrganizationStore) return;
+  try {
+    await authorizeOrganizationIntegrationAdministration(c, deps, grant.accountId, true);
+  } catch (error) {
+    if (error instanceof HTTPException && (error.status === 401 || error.status === 403)) {
+      throw new HTTPException(403, {
+        message: `An organization ${store.label} connection reads with this workspace's ${store.identity} identity, so an organization owner or admin changes it.`,
+      });
+    }
+    throw error;
+  }
+}
 
 /**
  * Workspace cloud identities (docs/credentials.md#cloud-identities): one
@@ -156,8 +213,10 @@ export function registerWorkspaceCloudIdentityRoutes(
     const cloud = cloudParam(c);
     const grant = await requireIntegrationAdmin(c, workspaceId);
     const scope = { accountId: grant.accountId, workspaceId };
+    const body = await integrationBody(c, PutWorkspaceCloudIdentityRequest);
     if (cloud === "aws") {
-      const request = await integrationBody(c, PutWorkspaceCloudIdentityAwsRequest);
+      const request = cloudBody(PutWorkspaceCloudIdentityAwsRequest, body);
+      await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, cloud);
       const current = await getWorkspaceAwsRole(deps.db, scope);
       const federation = request.federation ?? current?.federation ?? "external_id";
       if (federation === "external_id" && deps.settings.awsRoleCredentialsEnabled !== true) {
@@ -180,8 +239,9 @@ export function registerWorkspaceCloudIdentityRoutes(
     } else {
       const request =
         cloud === "azure"
-          ? await integrationBody(c, PutWorkspaceCloudIdentityAzureRequest)
-          : await integrationBody(c, PutWorkspaceCloudIdentityGcpRequest);
+          ? cloudBody(PutWorkspaceCloudIdentityAzureRequest, body)
+          : cloudBody(PutWorkspaceCloudIdentityGcpRequest, body);
+      await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, cloud);
       await requireIssuer(c, grant.accountId);
       const { enabled, ...settings } = request;
       await upsertWorkspaceCloudIdentity(deps.db, {
@@ -203,6 +263,7 @@ export function registerWorkspaceCloudIdentityRoutes(
     const cloud = cloudParam(c);
     const grant = await requireIntegrationAdmin(c, workspaceId);
     const scope = { accountId: grant.accountId, workspaceId };
+    await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, cloud);
     if (cloud === "aws") await deleteWorkspaceAwsRole(deps.db, scope);
     else await deleteWorkspaceCloudIdentity(deps.db, scope, cloud);
     return c.body(null, 204);
@@ -229,8 +290,7 @@ export function registerWorkspaceCloudIdentityRoutes(
         });
         return result(true, null);
       } catch (error) {
-        const region =
-          role.region ?? (process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || undefined);
+        const region = awsStsRegion(role);
         return result(
           false,
           error instanceof AwsRoleNotUsableError

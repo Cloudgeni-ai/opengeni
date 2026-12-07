@@ -28,7 +28,10 @@ import {
   WorkspaceWebhookDelivery,
   type AccessGrant,
 } from "@opengeni/contracts";
-import { registerWorkspaceCloudIdentityRoutes } from "./workspace-cloud-identities";
+import {
+  registerWorkspaceCloudIdentityRoutes,
+  requireCloudStoreHomeAdmin,
+} from "./workspace-cloud-identities";
 import {
   requireAccessGrant,
   requireWorkspaceSettingsGrant,
@@ -159,11 +162,21 @@ export async function integrationBody<T extends z.ZodTypeAny>(
 ): Promise<z.output<T>> {
   const parsed = schema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) {
-    throw new HTTPException(invalidStatus, {
-      message: parsed.error.issues[0]?.message ?? "Invalid request",
-    });
+    throw new HTTPException(invalidStatus, { message: firstIssueMessage(parsed.error.issues) });
   }
   return parsed.data;
+}
+
+/** For a union, the message from the shape the body came closest to. */
+function firstIssueMessage(issues: readonly z.core.$ZodIssue[]): string {
+  const [issue] = issues;
+  if (issue?.code === "invalid_union" && issue.errors.length > 0) {
+    const closest = issue.errors.reduce((best, branch) =>
+      branch.length > 0 && (best.length === 0 || branch.length < best.length) ? branch : best,
+    );
+    if (closest.length > 0) return firstIssueMessage(closest);
+  }
+  return issue?.message ?? "Invalid request";
 }
 
 export function integrationRouteConfiguration(
@@ -317,10 +330,11 @@ export function registerWorkspaceIntegrationRoutes(
     if (deps.settings.awsRoleCredentialsEnabled !== true) {
       throw new HTTPException(409, {
         message:
-          "AWS roles are turned off on this deployment. The operator turns them on with OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true.",
+          'AWS roles with an external ID are turned off on this deployment. Save the role with PUT /v1/workspaces/{workspaceId}/cloud-identities/aws and "federation": "web_identity", or the operator turns external IDs on with OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true.',
       });
     }
     const request = await integrationBody(c, PutWorkspaceAwsRoleRequest);
+    await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, "aws");
     const { row, created } = await upsertWorkspaceAwsRole(deps.db, {
       accountId: grant.accountId,
       workspaceId,
@@ -341,6 +355,7 @@ export function registerWorkspaceIntegrationRoutes(
   app.delete("/v1/workspaces/:workspaceId/aws-role", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireIntegrationAdmin(c, workspaceId);
+    await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, "aws");
     await deleteWorkspaceAwsRole(deps.db, { accountId: grant.accountId, workspaceId });
     return c.body(null, 204);
   });

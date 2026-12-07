@@ -8,14 +8,13 @@ import {
   type Database,
   type WorkspaceAwsRoleRow,
 } from "@opengeni/db";
+import type { AwsCredentialProvider } from "@opengeni/runtime";
 import {
-  assumeAwsRole,
-  awsDeploymentCredentials,
-  awsStsEndpoint,
-  isAwsRegionName,
-  type AwsCredentialProvider,
-} from "@opengeni/runtime";
-import { AWS_WEB_IDENTITY_AUDIENCE, AwsRegionError, awsRoleFailureMessage } from "@opengeni/core";
+  AWS_WEB_IDENTITY_AUDIENCE,
+  awsRoleFailureMessage,
+  awsStsRegion,
+  awsWorkspaceCredentials,
+} from "@opengeni/core";
 import {
   createCloudIdentityResolver,
   type CloudIdentityResolution,
@@ -61,31 +60,6 @@ const ROLE_READ_TIMEOUT_MS = 10_000;
  */
 export function awsRoleSessionName(workspaceId: string, sessionId: string): string {
   return `ogws-${workspaceId.slice(0, 8)}-${sessionId}`.replace(/[^\w+=,.@-]/gu, "-").slice(0, 64);
-}
-
-/**
- * The STS region: the role's own, else the worker's AWS region. There is no
- * silent default, so STS calls stay in the region the customer chose.
- */
-function stsRegion(
-  row: WorkspaceAwsRoleRow,
-  deps: WorkspaceAwsRoleResolverDeps,
-): string | undefined {
-  return (
-    row.region ??
-    deps.defaultRegion ??
-    (process.env.AWS_REGION || undefined) ??
-    (process.env.AWS_DEFAULT_REGION || undefined)
-  );
-}
-
-/**
- * The AWS SDKs' STS endpoint override (VPC endpoints, FIPS, local emulators).
- * Not the generic AWS_ENDPOINT_URL, which may point at S3-compatible storage.
- */
-function stsEndpointOverride(): URL | undefined {
-  const configured = process.env.AWS_ENDPOINT_URL_STS;
-  return configured ? new URL(configured) : undefined;
 }
 
 /**
@@ -141,28 +115,17 @@ export async function workspaceAwsRoleResolver(
       readFailureMessage: (name) =>
         `Opengeni could not read the workspace's AWS role settings (${name}). It tries again shortly.`,
       issue: async (row, { input, at }) => {
-        const region = stsRegion(row, deps);
         const durationSeconds = row.durationSeconds ?? DEFAULT_DURATION_SECONDS;
-        if (!region || !isAwsRegionName(region)) throw new AwsRegionError(region);
-        const common = {
-          region,
-          roleArn: row.roleArn,
+        const credentials = await awsWorkspaceCredentials(db, settings as Settings, scope, row, {
           roleSessionName: awsRoleSessionName(input.workspaceId, input.sessionId),
           durationSeconds,
-          endpoint: deps.stsEndpoint ?? stsEndpointOverride() ?? awsStsEndpoint(region),
+          sessionId: input.sessionId,
+          ...(deps.defaultRegion ? { defaultRegion: deps.defaultRegion } : {}),
+          ...(deps.stsEndpoint ? { endpoint: deps.stsEndpoint } : {}),
           ...(deps.fetch ? { fetch: deps.fetch } : {}),
-        };
-        const credentials =
-          row.federation === "web_identity"
-            ? await assumeAwsRole({
-                ...common,
-                webIdentityToken: (await mintToken({ sessionId: input.sessionId })).token,
-              })
-            : await assumeAwsRole({
-                ...common,
-                externalId: row.externalId,
-                credentials: deps.credentials ?? awsDeploymentCredentials(),
-              });
+          ...(deps.credentials ? { credentials: deps.credentials } : {}),
+          webIdentityToken: async () => (await mintToken({ sessionId: input.sessionId })).token,
+        });
         return {
           environment: {
             AWS_ACCESS_KEY_ID: credentials.accessKeyId,
@@ -174,7 +137,7 @@ export async function workspaceAwsRoleResolver(
         };
       },
       failureMessage: (row, error) =>
-        awsRoleFailureMessage(row, stsRegion(row, deps), error, {
+        awsRoleFailureMessage(row, awsStsRegion(row, deps.defaultRegion), error, {
           ...(issuer ? { issuer } : {}),
           subject: workspaceIdentitySubject(scope.workspaceId),
         }),
