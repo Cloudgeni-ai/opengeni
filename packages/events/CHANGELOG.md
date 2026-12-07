@@ -1,5 +1,15 @@
 # @opengeni/events
 
+## 6.46.1
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+- Updated dependencies [cbfb8a7]
+- Updated dependencies [60be8ac]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/db@6.46.1
+
 ## 6.46.0
 
 ### Patch Changes
