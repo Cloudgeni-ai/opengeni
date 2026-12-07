@@ -12,8 +12,16 @@ import {
 // A microphone track that can go away the way an unplugged one does.
 class FakeTrack extends EventTarget {
   stopped = false;
+  enabled = true;
+  copies: FakeTrack[] = [];
   constructor(readonly label: string) {
     super();
+  }
+  /** A copy, as the live transcript sends over WebRTC. */
+  clone() {
+    const copy = new FakeTrack(this.label);
+    this.copies.push(copy);
+    return copy;
   }
   stop() {
     this.stopped = true;
@@ -125,14 +133,17 @@ afterEach(() => {
 
 const tick = (milliseconds = 20) => new Promise((done) => setTimeout(done, milliseconds));
 
-async function recordMeeting(options: { systemAudio?: SystemAudioSource } = {}) {
+async function recordMeeting(
+  options: { systemAudio?: SystemAudioSource; client?: RecordingTransport } = {},
+) {
   const { uploader, chunks } = fakeUploader();
   const snapshots: RecorderSnapshot[] = [];
   const recorder = createBrowserRecorder({
-    client: {} as RecordingTransport,
+    client: options.client ?? ({} as RecordingTransport),
     workspaceId: "workspace",
     uploader,
     keepAwake: false,
+    ...(options.client ? { liveTranscript: true } : {}),
     ...(options.systemAudio ? { systemAudio: true, systemAudioSource: options.systemAudio } : {}),
     onChange: (snapshot) => snapshots.push(snapshot),
   });
@@ -286,6 +297,9 @@ describe("a microphone that sends only digital silence", () => {
   let nowSpy: ReturnType<typeof spyOn> | null = null;
 
   class FakeAudioContext {
+    sampleRate = 16_000;
+    destination = {};
+    audioWorklet = { addModule: async () => undefined };
     get state() {
       return contextState;
     }
@@ -395,5 +409,106 @@ describe("a microphone that sends only digital silence", () => {
     await pass(2_000);
     expect(opened).toHaveLength(2);
     await recorder.stop();
+  });
+
+  test("with a live transcript over WebRTC, the copy is let go and the new input sent", async () => {
+    class FakeWorkletNode {
+      static instances: FakeWorkletNode[] = [];
+      port: { onmessage: ((event: { data: Int16Array }) => void) | null } = { onmessage: null };
+      constructor() {
+        FakeWorkletNode.instances.push(this);
+      }
+      connect() {}
+      disconnect() {}
+    }
+    const peers: Array<{ tracks: FakeTrack[]; replaced: Array<FakeTrack | null> }> = [];
+    class FakePeer {
+      connectionState = "new";
+      onconnectionstatechange = null;
+      readonly seen = { tracks: [] as FakeTrack[], replaced: [] as Array<FakeTrack | null> };
+      constructor() {
+        peers.push(this.seen);
+      }
+      addTrack(track: FakeTrack) {
+        this.seen.tracks.push(track);
+        return {
+          replaceTrack: async (next: FakeTrack | null) => {
+            this.seen.replaced.push(next);
+          },
+        };
+      }
+      createDataChannel() {
+        return { readyState: "connecting", send() {}, close() {} };
+      }
+      async createOffer() {
+        return { type: "offer", sdp: "offer" };
+      }
+      async setLocalDescription() {}
+      async setRemoteDescription() {}
+      close() {}
+    }
+    const realFetch = globalThis.fetch;
+    Object.defineProperty(globalThis, "AudioWorkletNode", {
+      configurable: true,
+      value: FakeWorkletNode,
+    });
+    Object.defineProperty(globalThis, "RTCPeerConnection", { configurable: true, value: FakePeer });
+    globalThis.fetch = (async () =>
+      new Response("answer", { status: 201 })) as unknown as typeof fetch;
+    /** Copies of earlier inputs still running when the microphone is opened again. */
+    const runningAtReopen: number[] = [];
+    const open = (devices as unknown as { getUserMedia: () => Promise<MediaStream> }).getUserMedia;
+    Object.assign(devices, {
+      getUserMedia: () => {
+        runningAtReopen.push(
+          opened.flatMap((track) => track.copies).filter((copy) => !copy.stopped).length,
+        );
+        return open();
+      },
+    });
+    try {
+      const client = {
+        createRecordingLiveSession: async () => ({
+          providerId: "azure-openai",
+          model: "gpt-4o-transcribe",
+          protocol: "openai.realtime",
+          url: "wss://ai.example/realtime",
+          token: "ek_test",
+          webrtcUrl: "https://ai.example/realtime/calls",
+          audio: { encoding: "pcm_s16le", sampleRate: 24_000 },
+          expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        }),
+        appendRecordingLiveSegments: async () => ({}),
+      } as unknown as RecordingTransport;
+      const { recorder } = await recordMeeting({ client });
+      await tick();
+      // The worklet hands over audio, which starts the live session.
+      FakeWorkletNode.instances[0]!.port.onmessage?.({ data: new Int16Array(1_600) });
+      await tick();
+      expect(peers).toHaveLength(1);
+      expect(peers[0]!.tracks).toEqual([opened[0]!.copies[0]!]);
+
+      await pass(0);
+      await pass(3_000);
+      expect(opened).toHaveLength(2);
+      // Nothing held the old input when it was opened again.
+      expect(runningAtReopen.at(-1)).toBe(0);
+      // The same session now sends a copy of the new input.
+      expect(peers).toHaveLength(1);
+      expect(peers[0]!.replaced).toEqual([null, opened[1]!.copies[0]!]);
+      expect(opened[1]!.copies[0]!.stopped).toBe(false);
+      await recorder.stop();
+    } finally {
+      globalThis.fetch = realFetch;
+      Object.assign(devices, { getUserMedia: open });
+      Object.defineProperty(globalThis, "AudioWorkletNode", {
+        configurable: true,
+        value: undefined,
+      });
+      Object.defineProperty(globalThis, "RTCPeerConnection", {
+        configurable: true,
+        value: undefined,
+      });
+    }
   });
 });

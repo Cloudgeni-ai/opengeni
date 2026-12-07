@@ -520,6 +520,31 @@ describe("useVoiceInput: dictations as recordings", () => {
     await hook.unmount();
   });
 
+  test("the waveform follows a microphone the recorder opened again", async () => {
+    const server = new FakeServer();
+    const { platform, recorders, stream } = fakePlatform(server);
+    const { hook } = await renderDurable(server, platform);
+    await act(async () => {
+      await hook.result.current.start();
+    });
+    expect(hook.result.current.stream).toBe(stream);
+    let reopened: MediaStream | null = null;
+    await act(async () => {
+      reopened = recorders[0]!.reopen("Headset");
+      await settle();
+    });
+    // The waveform follows the input the recorder opened again.
+    expect(hook.result.current.stream).toBe(reopened!);
+    expect(hook.result.current.microphoneLabel).toBe("Headset");
+    await act(async () => {
+      hook.result.current.stop();
+      await settle();
+    });
+    await waitFor(() => hook.result.current.status === "idle");
+    expect(hook.result.current.stream).toBeNull();
+    await hook.unmount();
+  });
+
   test("a microphone that starts sending sound is no longer shown as silent", async () => {
     const server = new FakeServer();
     const { platform, recorders } = fakePlatform(server);

@@ -986,4 +986,4 @@ export {
   SILENT_MICROPHONE_AFTER_MS,
   SILENT_MICROPHONE_LEVEL,
   type MicrophoneSilence,
-} from "@opengeni/sdk/recordings";
+} from "@opengeni/sdk/recording-silence";

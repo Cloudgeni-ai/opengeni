@@ -43013,6 +43013,13 @@
     "@opengeni/sdk/realtime-websocket-transport": {
       "createRealtimeWebsocketTransportStarter": "value"
     },
+    "@opengeni/sdk/recording-silence": {
+      "MicrophoneSilence": "type",
+      "microphoneSilenceWatch": "value",
+      "SILENT_MICROPHONE_AFTER_MS": "value",
+      "SILENT_MICROPHONE_LEVEL": "value",
+      "SILENT_MICROPHONE_REOPENS": "value"
+    },
     "@opengeni/sdk/recordings": {
       "audioFileCreatedAt": "value",
       "audioFileDurationMilliseconds": "value",

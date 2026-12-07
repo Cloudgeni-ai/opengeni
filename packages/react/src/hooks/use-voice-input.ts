@@ -913,6 +913,11 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
           setMicrophoneSilent(silent);
         }
         setMicrophoneLabel(microphone?.label || null);
+        // The recorder may have opened the microphone again by itself; the
+        // waveform follows the input it records from now.
+        if (snapshot.state === "recording" && statusRef.current === "recording" && microphone) {
+          setStream(recorder.inputStream?.(microphone.trackNumber) ?? null);
+        }
         // The server refused the dictation (voice input turned off, no credits).
         if (snapshot.state === "recording" && snapshot.upload?.failed) {
           const code = voiceInputCode(snapshot.upload.failed.code);

@@ -276,6 +276,8 @@ export function fakePlatform(
     discarded: boolean;
     /** The microphone stops or starts sending sound, as the recorder's watch reports it. */
     silence: (silent: boolean, label?: string) => void;
+    /** The recorder opens the microphone again by itself; returns the new input. */
+    reopen: (label?: string) => MediaStream;
   }> = [];
   const stream = { getTracks: () => [] } as unknown as MediaStream;
   const store = options?.store;
@@ -293,6 +295,7 @@ export function fakePlatform(
         upload: null,
         error: null,
       };
+      let input = stream;
       const entry = {
         options: recorderOptions,
         stopped: false,
@@ -310,6 +313,15 @@ export function fakePlatform(
             ],
           };
           recorderOptions.onChange?.(snapshot);
+        },
+        reopen: (label = "Microphone") => {
+          input = { getTracks: () => [] } as unknown as MediaStream;
+          snapshot = {
+            ...snapshot,
+            tracks: [{ trackNumber: 0, source: "microphone", label }],
+          };
+          recorderOptions.onChange?.(snapshot);
+          return input;
         },
       };
       recorders.push(entry);
@@ -382,7 +394,7 @@ export function fakePlatform(
         },
         async rename() {},
         levels: () => ({ 0: 0 }),
-        inputStream: () => (snapshot.state === "recording" ? stream : null),
+        inputStream: () => (snapshot.state === "recording" ? input : null),
       };
     },
   };
