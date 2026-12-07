@@ -708,8 +708,10 @@ variable "private_networking" {
       create                           = optional(bool, true)
       link_existing_to_virtual_network = optional(bool, false)
       # Operator statement, needed to close a public endpoint whose existing
-      # zone the module does not link: the AKS nodes already resolve that zone
-      # (a hub link and resolver the virtual network uses, for example).
+      # zone the module does not link, or whose zone the module links to an
+      # existing network with custom DNS servers: the AKS nodes already
+      # resolve that zone (a hub link and resolver the virtual network uses,
+      # for example).
       resolution_confirmed = optional(bool, false)
       existing_ids = optional(object({
         postgres  = optional(string)
@@ -945,7 +947,10 @@ variable "private_networking" {
   # With the nodes outside the network, aks.cluster_reaches_existing_network
   # above already states that the cluster resolves the zones. With the nodes
   # inside, a closed service needs a zone the module links to the network, or
-  # the operator's statement that the nodes resolve the existing zone.
+  # the operator's statement that the nodes resolve the existing zone. A link
+  # on an existing network counts only when that network uses Azure DNS; the
+  # module checks that at plan time (data.azurerm_virtual_network
+  # .existing_for_private_link_dns in network.tf).
   validation {
     condition = (
       !coalesce(var.private_networking.aks.nodes_in_virtual_network, false) ||
@@ -960,7 +965,7 @@ variable "private_networking" {
         ] : service.open || service.zone == null
       ])
     )
-    error_message = "Closing a public endpoint whose private DNS zone is an existing one the module does not link would leave the cluster resolving the service to its closed public address. For each closed service, either let the module create and link the zone (leave its existing_ids entry unset), set private_dns_zones.link_existing_to_virtual_network = true, or confirm that the AKS nodes already resolve the existing zones (a hub link and resolver the virtual network uses) with private_dns_zones.resolution_confirmed = true."
+    error_message = "Closing a public endpoint whose private DNS zone is an existing one the module does not link would leave the cluster resolving the service to its closed public address. For each closed service, either let the module create and link the zone (leave its existing_ids entry unset), set private_dns_zones.link_existing_to_virtual_network = true, or confirm that the AKS nodes already resolve the existing zones (a hub link and resolver the virtual network uses) with private_dns_zones.resolution_confirmed = true. On an existing network with custom DNS servers a module link is not enough either, and closing needs resolution_confirmed."
   }
 
   validation {

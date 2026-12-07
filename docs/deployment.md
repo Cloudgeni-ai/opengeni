@@ -4751,7 +4751,9 @@ private endpoints: nodes in the virtual network, or an existing network the
 operator confirms with `aks.cluster_reaches_existing_network = true`. With the
 nodes in the network it must also resolve the service's private zone: a zone
 the module links, or an existing zone the operator confirms with
-`private_dns_zones.resolution_confirmed = true`.
+`private_dns_zones.resolution_confirmed = true`. A link on an existing network
+counts only when that network uses Azure-provided DNS; with custom DNS servers
+the operator confirms resolution the same way.
 Closing the storage public endpoint breaks every client of signed Blob URLs
 outside the network: browsers, Modal and other remote sandbox backends that
 download file resources and workspace archives, and Connected Machines. It is

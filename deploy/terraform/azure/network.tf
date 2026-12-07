@@ -107,6 +107,45 @@ locals {
     for key, service in local.private_endpoint_services : key => service
     if service.existing_zone == null || var.private_networking.private_dns_zones.link_existing_to_virtual_network
   }
+
+  public_network_access_enabled = {
+    postgres  = local.postgres_public_network_access_enabled
+    blob      = local.object_storage_public_network_access_enabled
+    key_vault = local.key_vault_public_network_access_enabled
+    registry  = local.registry_public_network_access_enabled
+  }
+
+  # A zone link answers only queries that reach Azure DNS (168.63.129.16). On
+  # an existing network with custom DNS servers the nodes ask those servers,
+  # so a link the module makes there does not make the nodes resolve the zone.
+  # When a closed service relies on such a link and the operator has not
+  # confirmed resolution, the module reads the network and requires Azure DNS.
+  # A network the module creates always uses Azure DNS.
+  private_link_dns_relies_on_existing_network_link = (
+    local.aks_nodes_in_virtual_network &&
+    !var.private_networking.virtual_network.create &&
+    !var.private_networking.private_dns_zones.resolution_confirmed &&
+    anytrue([for key, service in local.private_dns_zone_links : !local.public_network_access_enabled[key]])
+  )
+}
+
+data "azurerm_virtual_network" "existing_for_private_link_dns" {
+  count = local.private_link_dns_relies_on_existing_network_link ? 1 : 0
+
+  name                = split("/", var.private_networking.virtual_network.existing_id)[8]
+  resource_group_name = split("/", var.private_networking.virtual_network.existing_id)[4]
+
+  lifecycle {
+    precondition {
+      condition     = lower(split("/", var.private_networking.virtual_network.existing_id)[2]) == lower(data.azurerm_client_config.current.subscription_id)
+      error_message = "Closing a public endpoint whose private DNS zone the module links to an existing network: the module reads the network's DNS servers to check that the nodes resolve the zone through that link, and can only read a network in the subscription Terraform runs in. Check from a pod that each closed service resolves to a private address, then set private_dns_zones.resolution_confirmed = true."
+    }
+
+    postcondition {
+      condition     = length(self.dns_servers) == 0
+      error_message = "Closing a public endpoint whose private DNS zone the module links to an existing network with custom DNS servers: the nodes ask those servers, not Azure DNS, so the link alone does not make them resolve the zone and the service would resolve to its closed public address. Make the custom DNS servers resolve the privatelink zones (forward them to 168.63.129.16 from a network linked to the zones, or link the zones where the resolver runs), check from a pod that each closed service resolves to a private address, then set private_dns_zones.resolution_confirmed = true."
+    }
+  }
 }
 
 # Read whenever the cluster already exists, not only while the mode is on:

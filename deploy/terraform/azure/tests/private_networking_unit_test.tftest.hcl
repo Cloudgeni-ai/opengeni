@@ -1991,6 +1991,185 @@ run "rejects_the_resolution_statement_while_the_mode_is_off" {
   expect_failures = [var.private_networking]
 }
 
+# A zone link answers only queries that reach Azure DNS. On an existing spoke
+# with custom DNS servers the nodes ask those servers, so a module-managed link
+# there does not let a closed service resolve to its private address.
+
+run "rejects_closing_postgres_with_a_module_link_on_an_existing_network_with_custom_dns" {
+  command = plan
+
+  override_data {
+    target = data.azurerm_virtual_network.existing_for_private_link_dns[0]
+    values = {
+      dns_servers = ["10.0.0.4"]
+    }
+  }
+
+  variables {
+    private_networking = {
+      enabled  = true
+      aks      = { nodes_in_virtual_network = true }
+      postgres = { public_network_access_enabled = false }
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test"
+      }
+      subnets = {
+        aks_nodes         = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/aks-nodes" }
+        private_endpoints = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/private-endpoints" }
+      }
+    }
+  }
+
+  expect_failures = [data.azurerm_virtual_network.existing_for_private_link_dns[0]]
+}
+
+run "rejects_closing_postgres_with_a_linked_existing_zone_on_an_existing_network_with_custom_dns" {
+  command = plan
+
+  override_data {
+    target = data.azurerm_virtual_network.existing_for_private_link_dns[0]
+    values = {
+      dns_servers = ["10.0.0.4"]
+    }
+  }
+
+  variables {
+    private_networking = {
+      enabled  = true
+      aks      = { nodes_in_virtual_network = true }
+      postgres = { public_network_access_enabled = false }
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test"
+      }
+      subnets = {
+        aks_nodes         = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/aks-nodes" }
+        private_endpoints = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/private-endpoints" }
+      }
+      private_dns_zones = {
+        link_existing_to_virtual_network = true
+        existing_ids = {
+          postgres = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-dns-test/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+        }
+      }
+    }
+  }
+
+  expect_failures = [data.azurerm_virtual_network.existing_for_private_link_dns[0]]
+}
+
+run "closing_postgres_with_a_module_link_on_an_existing_network_with_azure_dns" {
+  command = plan
+
+  override_data {
+    target = data.azurerm_virtual_network.existing_for_private_link_dns[0]
+    values = {
+      dns_servers = []
+    }
+  }
+
+  variables {
+    private_networking = {
+      enabled  = true
+      aks      = { nodes_in_virtual_network = true }
+      postgres = { public_network_access_enabled = false }
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test"
+      }
+      subnets = {
+        aks_nodes         = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/aks-nodes" }
+        private_endpoints = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/private-endpoints" }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(data.azurerm_virtual_network.existing_for_private_link_dns) == 1 &&
+      azurerm_postgresql_flexible_server.this[0].public_network_access_enabled == false &&
+      contains(keys(azurerm_private_dns_zone_virtual_network_link.private_link), "postgres")
+    )
+    error_message = "On an existing network with Azure-provided DNS, the module's own zone link lets PostgreSQL close."
+  }
+}
+
+run "closing_postgres_on_an_existing_network_with_custom_dns_the_operator_confirms" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled  = true
+      aks      = { nodes_in_virtual_network = true }
+      postgres = { public_network_access_enabled = false }
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test"
+      }
+      subnets = {
+        aks_nodes         = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/aks-nodes" }
+        private_endpoints = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/private-endpoints" }
+      }
+      private_dns_zones = { resolution_confirmed = true }
+    }
+  }
+
+  assert {
+    condition = (
+      length(data.azurerm_virtual_network.existing_for_private_link_dns) == 0 &&
+      azurerm_postgresql_flexible_server.this[0].public_network_access_enabled == false
+    )
+    error_message = "With the operator's statement that the nodes resolve the zones, the module does not read the network's DNS servers and PostgreSQL can close."
+  }
+}
+
+run "open_endpoints_on_an_existing_network_do_not_read_its_dns_servers" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled = true
+      aks     = { nodes_in_virtual_network = true }
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test"
+      }
+      subnets = {
+        aks_nodes         = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/aks-nodes" }
+        private_endpoints = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/private-endpoints" }
+      }
+    }
+  }
+
+  assert {
+    condition     = length(data.azurerm_virtual_network.existing_for_private_link_dns) == 0
+    error_message = "With every public endpoint still open, nothing depends on the zone links resolving, so the network is not read."
+  }
+}
+
+run "rejects_the_module_link_check_on_a_network_in_another_subscription" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled  = true
+      aks      = { nodes_in_virtual_network = true }
+      postgres = { public_network_access_enabled = false }
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test"
+      }
+      subnets = {
+        aks_nodes         = { existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/aks-nodes" }
+        private_endpoints = { existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints" }
+      }
+    }
+  }
+
+  expect_failures = [data.azurerm_virtual_network.existing_for_private_link_dns[0]]
+}
+
 # --- AKS System private DNS on an existing network ---------------------------
 
 run "rejects_the_aks_managed_zone_on_an_existing_network_with_custom_dns" {
