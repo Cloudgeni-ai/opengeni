@@ -162,6 +162,10 @@ mock_provider "azurerm" {
   mock_data "azurerm_kubernetes_cluster" {
     defaults = {
       private_cluster_enabled = true
+      network_profile = [{
+        service_cidr   = "172.20.0.0/16"
+        dns_service_ip = "172.20.0.10"
+      }]
     }
   }
 }
@@ -750,6 +754,9 @@ run "existing_cluster_accepts_endpoints_when_its_network_is_untouched" {
 
 run "existing_private_cluster_keeps_planning_against_its_own_subnet" {
   command = plan
+  # Earlier runs apply clusters into the shared state; an existing cluster
+  # plans against its own.
+  state_key = "existing_private_cluster"
   providers = {
     azurerm = azurerm.private_cluster
   }
@@ -811,6 +818,9 @@ run "existing_private_cluster_keeps_planning_against_its_own_subnet" {
 
 run "existing_private_cluster_refuses_a_public_api_server" {
   command = plan
+  # Earlier runs apply clusters into the shared state; an existing cluster
+  # plans against its own.
+  state_key = "existing_private_cluster"
   providers = {
     azurerm = azurerm.private_cluster
   }
@@ -854,6 +864,387 @@ run "existing_private_cluster_refuses_a_public_api_server" {
         private_endpoints = {
           existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints"
         }
+      }
+    }
+  }
+
+  expect_failures = [
+    azurerm_kubernetes_cluster.this,
+  ]
+}
+
+# Turning the mode off sets every network argument back to null, which
+# replaces a cluster built in a virtual network. The guard runs whenever the
+# cluster exists, not only while the mode is on.
+run "existing_private_cluster_refuses_turning_the_mode_off" {
+  command = plan
+  # Earlier runs apply clusters into the shared state; an existing cluster
+  # plans against its own.
+  state_key = "existing_private_cluster"
+  providers = {
+    azurerm = azurerm.private_cluster
+  }
+
+  variables {
+    aks_existing_pool = true
+    postgres = {
+      mode = "external"
+    }
+    aks = {
+      node_count           = 4
+      vm_size              = "Standard_D4ds_v4"
+      auto_scaling_enabled = true
+      min_count            = 4
+      max_count            = 8
+      max_pods             = 30
+      os_disk_size_gb      = 128
+      os_disk_type         = "Managed"
+    }
+    aks_rollout = {
+      phase = "bounds"
+      expected_existing = {
+        auto_scaling_enabled = true
+        vm_size              = "Standard_D4ds_v4"
+        max_pods             = 30
+        os_disk_size_gb      = 128
+        os_disk_type         = "Managed"
+      }
+    }
+  }
+
+  expect_failures = [
+    azurerm_kubernetes_cluster.this,
+  ]
+}
+
+run "existing_private_cluster_accepts_its_own_service_range" {
+  command = plan
+  # Earlier runs apply clusters into the shared state; an existing cluster
+  # plans against its own.
+  state_key = "existing_private_cluster"
+  providers = {
+    azurerm = azurerm.private_cluster
+  }
+
+  variables {
+    aks_existing_pool = true
+    postgres = {
+      mode = "external"
+    }
+    aks = {
+      node_count           = 4
+      vm_size              = "Standard_D4ds_v4"
+      auto_scaling_enabled = true
+      min_count            = 4
+      max_count            = 8
+      max_pods             = 30
+      os_disk_size_gb      = 128
+      os_disk_type         = "Managed"
+    }
+    aks_rollout = {
+      phase = "bounds"
+      expected_existing = {
+        auto_scaling_enabled = true
+        vm_size              = "Standard_D4ds_v4"
+        max_pods             = 30
+        os_disk_size_gb      = 128
+        os_disk_type         = "Managed"
+      }
+    }
+    private_networking = {
+      enabled = true
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test"
+      }
+      subnets = {
+        aks_nodes = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/aks-nodes"
+        }
+        private_endpoints = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints"
+        }
+      }
+      aks = {
+        nodes_in_virtual_network = true
+        private_cluster_enabled  = true
+        service_cidr             = "172.20.0.0/16"
+        dns_service_ip           = "172.20.0.10"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_kubernetes_cluster.this.network_profile[0].service_cidr == "172.20.0.0/16" &&
+      azurerm_kubernetes_cluster.this.network_profile[0].dns_service_ip == "172.20.0.10"
+    )
+    error_message = "Service addresses equal to the live cluster's must pass the existing-cluster guard."
+  }
+}
+
+run "existing_private_cluster_refuses_another_service_range" {
+  command = plan
+  # Earlier runs apply clusters into the shared state; an existing cluster
+  # plans against its own.
+  state_key = "existing_private_cluster"
+  providers = {
+    azurerm = azurerm.private_cluster
+  }
+
+  variables {
+    aks_existing_pool = true
+    postgres = {
+      mode = "external"
+    }
+    aks = {
+      node_count           = 4
+      vm_size              = "Standard_D4ds_v4"
+      auto_scaling_enabled = true
+      min_count            = 4
+      max_count            = 8
+      max_pods             = 30
+      os_disk_size_gb      = 128
+      os_disk_type         = "Managed"
+    }
+    aks_rollout = {
+      phase = "bounds"
+      expected_existing = {
+        auto_scaling_enabled = true
+        vm_size              = "Standard_D4ds_v4"
+        max_pods             = 30
+        os_disk_size_gb      = 128
+        os_disk_type         = "Managed"
+      }
+    }
+    private_networking = {
+      enabled = true
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test"
+      }
+      subnets = {
+        aks_nodes = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/aks-nodes"
+        }
+        private_endpoints = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints"
+        }
+      }
+      aks = {
+        nodes_in_virtual_network = true
+        private_cluster_enabled  = true
+        service_cidr             = "172.21.0.0/16"
+        dns_service_ip           = "172.21.0.10"
+      }
+    }
+  }
+
+  expect_failures = [
+    azurerm_kubernetes_cluster.this,
+  ]
+}
+
+run "existing_private_cluster_refuses_another_cluster_dns_address" {
+  command = plan
+  # Earlier runs apply clusters into the shared state; an existing cluster
+  # plans against its own.
+  state_key = "existing_private_cluster"
+  providers = {
+    azurerm = azurerm.private_cluster
+  }
+
+  variables {
+    aks_existing_pool = true
+    postgres = {
+      mode = "external"
+    }
+    aks = {
+      node_count           = 4
+      vm_size              = "Standard_D4ds_v4"
+      auto_scaling_enabled = true
+      min_count            = 4
+      max_count            = 8
+      max_pods             = 30
+      os_disk_size_gb      = 128
+      os_disk_type         = "Managed"
+    }
+    aks_rollout = {
+      phase = "bounds"
+      expected_existing = {
+        auto_scaling_enabled = true
+        vm_size              = "Standard_D4ds_v4"
+        max_pods             = 30
+        os_disk_size_gb      = 128
+        os_disk_type         = "Managed"
+      }
+    }
+    private_networking = {
+      enabled = true
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test"
+      }
+      subnets = {
+        aks_nodes = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/aks-nodes"
+        }
+        private_endpoints = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints"
+        }
+      }
+      aks = {
+        nodes_in_virtual_network = true
+        private_cluster_enabled  = true
+        service_cidr             = "172.20.0.0/16"
+        dns_service_ip           = "172.20.0.11"
+      }
+    }
+  }
+
+  expect_failures = [
+    azurerm_kubernetes_cluster.this,
+  ]
+}
+
+run "existing_private_cluster_keeps_its_private_dns_zone_mode" {
+  command = plan
+  # Earlier runs apply clusters into the shared state; an existing cluster
+  # plans against its own.
+  state_key = "existing_private_cluster"
+  providers = {
+    azurerm = azurerm.private_cluster
+  }
+
+  # What state holds for a cluster created with the AKS-managed zone. The
+  # module sends no private_dns_zone_id for an existing cluster, so the planned
+  # value is this one.
+  override_resource {
+    target          = azurerm_kubernetes_cluster.this
+    override_during = plan
+    values = {
+      id                  = "/subscriptions/test/resourceGroups/rg-opengeni-test/providers/Microsoft.ContainerService/managedClusters/opengeni-test-aks"
+      private_dns_zone_id = "System"
+    }
+  }
+
+  variables {
+    aks_existing_pool = true
+    postgres = {
+      mode = "external"
+    }
+    aks = {
+      node_count           = 4
+      vm_size              = "Standard_D4ds_v4"
+      auto_scaling_enabled = true
+      min_count            = 4
+      max_count            = 8
+      max_pods             = 30
+      os_disk_size_gb      = 128
+      os_disk_type         = "Managed"
+    }
+    aks_rollout = {
+      phase = "bounds"
+      expected_existing = {
+        auto_scaling_enabled = true
+        vm_size              = "Standard_D4ds_v4"
+        max_pods             = 30
+        os_disk_size_gb      = 128
+        os_disk_type         = "Managed"
+      }
+    }
+    private_networking = {
+      enabled = true
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test"
+      }
+      subnets = {
+        aks_nodes = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/aks-nodes"
+        }
+        private_endpoints = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints"
+        }
+      }
+      aks = {
+        nodes_in_virtual_network = true
+        private_cluster_enabled  = true
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_kubernetes_cluster.this.private_dns_zone_id == "System"
+    error_message = "An existing cluster must keep the private DNS zone mode it has; the module must not send one."
+  }
+}
+
+run "existing_private_cluster_refuses_another_private_dns_zone_mode" {
+  command = plan
+  # Earlier runs apply clusters into the shared state; an existing cluster
+  # plans against its own.
+  state_key = "existing_private_cluster"
+  providers = {
+    azurerm = azurerm.private_cluster
+  }
+
+  # What state holds for a cluster created with the AKS-managed zone. The
+  # module sends no private_dns_zone_id for an existing cluster, so the planned
+  # value is this one.
+  override_resource {
+    target          = azurerm_kubernetes_cluster.this
+    override_during = plan
+    values = {
+      id                  = "/subscriptions/test/resourceGroups/rg-opengeni-test/providers/Microsoft.ContainerService/managedClusters/opengeni-test-aks"
+      private_dns_zone_id = "System"
+    }
+  }
+
+  variables {
+    aks_existing_pool = true
+    postgres = {
+      mode = "external"
+    }
+    aks = {
+      node_count           = 4
+      vm_size              = "Standard_D4ds_v4"
+      auto_scaling_enabled = true
+      min_count            = 4
+      max_count            = 8
+      max_pods             = 30
+      os_disk_size_gb      = 128
+      os_disk_type         = "Managed"
+    }
+    aks_rollout = {
+      phase = "bounds"
+      expected_existing = {
+        auto_scaling_enabled = true
+        vm_size              = "Standard_D4ds_v4"
+        max_pods             = 30
+        os_disk_size_gb      = 128
+        os_disk_type         = "Managed"
+      }
+    }
+    private_networking = {
+      enabled = true
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test"
+      }
+      subnets = {
+        aks_nodes = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/aks-nodes"
+        }
+        private_endpoints = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints"
+        }
+      }
+      aks = {
+        nodes_in_virtual_network = true
+        private_cluster_enabled  = true
+        private_dns_zone         = "None"
+        public_fqdn_enabled      = true
       }
     }
   }
@@ -1513,4 +1904,180 @@ run "endpoints_only_keeps_public_endpoints_open_without_the_operator_statement" 
     )
     error_message = "Adding endpoints with public endpoints still open needs no operator statement."
   }
+}
+
+# --- Closing a public endpoint needs private DNS the cluster resolves --------
+
+run "rejects_closing_postgres_with_an_unlinked_existing_zone" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled  = true
+      aks      = { nodes_in_virtual_network = true }
+      postgres = { public_network_access_enabled = false }
+      private_dns_zones = {
+        existing_ids = {
+          postgres = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-dns-test/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+        }
+      }
+    }
+  }
+
+  expect_failures = [var.private_networking]
+}
+
+run "closing_postgres_with_an_existing_zone_the_nodes_resolve" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled  = true
+      aks      = { nodes_in_virtual_network = true }
+      postgres = { public_network_access_enabled = false }
+      private_dns_zones = {
+        resolution_confirmed = true
+        existing_ids = {
+          postgres = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-dns-test/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_postgresql_flexible_server.this[0].public_network_access_enabled == false &&
+      !contains(keys(azurerm_private_dns_zone_virtual_network_link.private_link), "postgres")
+    )
+    error_message = "With the operator's statement that the nodes resolve the existing zone, PostgreSQL can close without a module-managed link."
+  }
+}
+
+run "closing_postgres_with_an_existing_zone_the_module_links" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled  = true
+      aks      = { nodes_in_virtual_network = true }
+      postgres = { public_network_access_enabled = false }
+      private_dns_zones = {
+        link_existing_to_virtual_network = true
+        existing_ids = {
+          postgres = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-dns-test/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+        }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      azurerm_postgresql_flexible_server.this[0].public_network_access_enabled == false &&
+      contains(keys(azurerm_private_dns_zone_virtual_network_link.private_link), "postgres")
+    )
+    error_message = "A module-managed link to the existing zone lets PostgreSQL close."
+  }
+}
+
+run "rejects_the_resolution_statement_while_the_mode_is_off" {
+  command = plan
+
+  variables {
+    private_networking = {
+      private_dns_zones = { resolution_confirmed = true }
+    }
+  }
+
+  expect_failures = [var.private_networking]
+}
+
+# --- AKS System private DNS on an existing network ---------------------------
+
+run "rejects_the_aks_managed_zone_on_an_existing_network_with_custom_dns" {
+  command = plan
+
+  override_data {
+    target = data.azurerm_virtual_network.existing_for_aks_dns[0]
+    values = {
+      dns_servers = ["10.0.0.4"]
+    }
+  }
+
+  variables {
+    private_networking = {
+      enabled = true
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test"
+      }
+      subnets = {
+        aks_nodes         = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/aks-nodes" }
+        private_endpoints = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/private-endpoints" }
+      }
+      aks = {
+        nodes_in_virtual_network = true
+        private_cluster_enabled  = true
+      }
+    }
+  }
+
+  expect_failures = [data.azurerm_virtual_network.existing_for_aks_dns[0]]
+}
+
+run "aks_managed_zone_on_an_existing_network_with_azure_dns" {
+  command = plan
+
+  override_data {
+    target = data.azurerm_virtual_network.existing_for_aks_dns[0]
+    values = {
+      dns_servers = []
+    }
+  }
+
+  variables {
+    private_networking = {
+      enabled = true
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test"
+      }
+      subnets = {
+        aks_nodes         = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/aks-nodes" }
+        private_endpoints = { existing_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/spoke-test/subnets/private-endpoints" }
+      }
+      aks = {
+        nodes_in_virtual_network = true
+        private_cluster_enabled  = true
+      }
+    }
+  }
+
+  assert {
+    condition     = azurerm_kubernetes_cluster.this.private_dns_zone_id == "System"
+    error_message = "An existing network with Azure-provided DNS can use the AKS-managed zone."
+  }
+}
+
+run "rejects_the_aks_managed_zone_check_on_a_network_in_another_subscription" {
+  command = plan
+
+  variables {
+    private_networking = {
+      enabled = true
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test"
+      }
+      subnets = {
+        aks_nodes         = { existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/aks-nodes" }
+        private_endpoints = { existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints" }
+      }
+      aks = {
+        nodes_in_virtual_network = true
+        private_cluster_enabled  = true
+      }
+    }
+  }
+
+  expect_failures = [data.azurerm_virtual_network.existing_for_aks_dns[0]]
 }

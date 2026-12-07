@@ -482,6 +482,13 @@ Two things are deliberately explicit:
   endpoints: `aks.nodes_in_virtual_network = true`, or an existing network
   that the operator confirms the cluster routes to (see "Existing
   deployments").
+- With the nodes in the virtual network, a public endpoint can only be
+  closed when the cluster also resolves that service's private zone: the
+  module creates and links the zone, links an existing zone
+  (`private_dns_zones.link_existing_to_virtual_network = true`), or you
+  confirm that the nodes already resolve the existing zones with
+  `private_dns_zones.resolution_confirmed = true` (see "Existing network and
+  hub-and-spoke DNS").
 
 Size the node subnet for Azure CNI: every node reserves `max_pods + 1`
 addresses, for the system pool and the optional sandbox pool together, plus
@@ -529,6 +536,12 @@ private_networking = {
   link is created in the zone's own resource group, and only for a zone in the
   subscription Terraform runs in; a zone of another subscription can be used
   for the endpoint records but must be linked from its own subscription.
+- Closing a public endpoint whose existing zone the module does not link
+  needs `private_dns_zones.resolution_confirmed = true`: your statement that
+  the AKS nodes already resolve that zone, usually through the hub's links and
+  a resolver the spoke's DNS settings point to. Check from a pod that each
+  service name resolves to a private address before closing. A link on the
+  spoke does not help a spoke whose custom DNS servers resolve elsewhere.
 - Created zones use the Azure public cloud names. For a sovereign cloud, pass
   the zones with that cloud's names through `existing_ids`.
 - The identity that runs Terraform needs permission to join both subnets and
@@ -601,6 +614,13 @@ virtual network or a network connected to it.
   AKS zone.
 - A custom zone ID is not supported, because the cluster uses a
   system-assigned identity.
+- `System` is refused on an existing network with custom DNS servers. AKS
+  then has to link its zone to that network, which needs `Network
+  Contributor` on the whole network before the cluster is created, and this
+  module grants the cluster identity only its node subnet, after creation. Use
+  `None` with the public FQDN there. To check, the module reads the existing
+  network's DNS servers when it plans a new private cluster with `System`, so
+  that network must be in the subscription Terraform runs in.
 
 ### Existing deployments
 
@@ -609,10 +629,18 @@ Read this before turning the mode on for a deployment that already runs.
 - **The cluster.** Azure cannot move a cluster to another virtual network or
   switch an existing cluster between a public and a private API server. In the
   provider, changing the node subnet, `private_cluster_enabled`, the AKS
-  private DNS zone, or the service range plans a replacement of the cluster.
-  With `aks_existing_pool = true` the module compares the request with the
-  refreshed live cluster and fails the plan instead of proposing that
-  replacement. Without that flag, the replacement shows in the plan as
+  private DNS zone, the service range, or the cluster DNS address plans a
+  replacement of the cluster. With `aks_existing_pool = true`, whether the
+  mode is on or off, the module compares the node subnet, the private API
+  server flag, and any `aks.service_cidr` and `aks.dns_service_ip` you set with
+  the refreshed live cluster, and fails the plan on a mismatch instead of
+  proposing that replacement. A service address the live lookup does not
+  report counts as a mismatch; leave both unset to keep the live values. That
+  check also catches turning the mode off for a cluster built in a virtual
+  network. The live lookup does not report the AKS private DNS zone mode, so
+  for an existing cluster the module does not send it and Terraform keeps the
+  mode in state; a request for a different mode than the one in state fails the
+  plan. Without `aks_existing_pool`, the replacement shows in the plan as
   `must be replaced`: do not apply it. The way to a private cluster is a new
   cluster and a migration.
 - **Endpoints only.** `aks = { nodes_in_virtual_network = false }` changes
@@ -651,6 +679,9 @@ Among others, the module rejects:
 - a closed public endpoint while the nodes are outside the virtual network,
   unless the network is existing and `aks.cluster_reaches_existing_network`
   is `true`, and that flag in any other shape;
+- a closed public endpoint with the nodes in the virtual network whose
+  existing private zone the module does not link, unless
+  `private_dns_zones.resolution_confirmed` is `true`;
 - a network that is both created and existing, existing subnets inside a
   created network, a subnet that is not part of the given network, missing
   subnets, and one subnet shared by nodes and endpoints;

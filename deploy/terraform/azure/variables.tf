@@ -707,6 +707,10 @@ variable "private_networking" {
     private_dns_zones = optional(object({
       create                           = optional(bool, true)
       link_existing_to_virtual_network = optional(bool, false)
+      # Operator statement, needed to close a public endpoint whose existing
+      # zone the module does not link: the AKS nodes already resolve that zone
+      # (a hub link and resolver the virtual network uses, for example).
+      resolution_confirmed = optional(bool, false)
       existing_ids = optional(object({
         postgres  = optional(string)
         blob      = optional(string)
@@ -761,6 +765,7 @@ variable "private_networking" {
       var.private_networking.private_dns_zones.existing_ids.blob == null &&
       var.private_networking.private_dns_zones.existing_ids.key_vault == null &&
       var.private_networking.private_dns_zones.existing_ids.registry == null &&
+      !var.private_networking.private_dns_zones.resolution_confirmed &&
       !var.private_networking.aks.private_cluster_enabled &&
       var.private_networking.aks.service_cidr == null &&
       var.private_networking.aks.dns_service_ip == null &&
@@ -935,6 +940,27 @@ variable "private_networking" {
       )
     )
     error_message = "Closing a public endpoint (postgres, object_storage, key_vault, or registry public_network_access_enabled = false) needs a cluster that reaches the private endpoints. Set aks.nodes_in_virtual_network = true, or use an existing network (virtual_network.create = false) that the cluster already routes to and resolves the private DNS zones from, and confirm that with aks.cluster_reaches_existing_network = true. With aks.nodes_in_virtual_network = false and a network the module creates, nothing connects the cluster to it: PostgreSQL would drop its firewall rules and the API and workers would lose the database, and AKS could no longer pull images."
+  }
+
+  # With the nodes outside the network, aks.cluster_reaches_existing_network
+  # above already states that the cluster resolves the zones. With the nodes
+  # inside, a closed service needs a zone the module links to the network, or
+  # the operator's statement that the nodes resolve the existing zone.
+  validation {
+    condition = (
+      !coalesce(var.private_networking.aks.nodes_in_virtual_network, false) ||
+      var.private_networking.private_dns_zones.link_existing_to_virtual_network ||
+      var.private_networking.private_dns_zones.resolution_confirmed ||
+      alltrue([
+        for service in [
+          { open = var.private_networking.postgres.public_network_access_enabled, zone = var.private_networking.private_dns_zones.existing_ids.postgres },
+          { open = var.private_networking.object_storage.public_network_access_enabled, zone = var.private_networking.private_dns_zones.existing_ids.blob },
+          { open = var.private_networking.key_vault.public_network_access_enabled, zone = var.private_networking.private_dns_zones.existing_ids.key_vault },
+          { open = var.private_networking.registry.public_network_access_enabled, zone = var.private_networking.private_dns_zones.existing_ids.registry },
+        ] : service.open || service.zone == null
+      ])
+    )
+    error_message = "Closing a public endpoint whose private DNS zone is an existing one the module does not link would leave the cluster resolving the service to its closed public address. For each closed service, either let the module create and link the zone (leave its existing_ids entry unset), set private_dns_zones.link_existing_to_virtual_network = true, or confirm that the AKS nodes already resolve the existing zones (a hub link and resolver the virtual network uses) with private_dns_zones.resolution_confirmed = true."
   }
 
   validation {

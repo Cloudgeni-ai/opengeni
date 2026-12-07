@@ -133,9 +133,12 @@ resource "azurerm_kubernetes_cluster" "this" {
   # Private networking. With the mode off every argument here is null, which
   # is the provider default: a public API server and nodes in the AKS-managed
   # virtual network. Changing private_cluster_enabled, private_dns_zone_id, or
-  # the node subnet on an existing cluster replaces it.
+  # the node subnet on an existing cluster replaces it. For an existing
+  # cluster (aks_existing_pool = true) private_dns_zone_id is left out: the
+  # live cluster lookup does not report it, and an absent value keeps the one
+  # in state, so this argument can never plan a replacement there.
   private_cluster_enabled             = local.aks_private_cluster_enabled ? true : null
-  private_dns_zone_id                 = local.aks_private_cluster_enabled ? var.private_networking.aks.private_dns_zone : null
+  private_dns_zone_id                 = local.aks_private_cluster_enabled && !var.aks_existing_pool ? var.private_networking.aks.private_dns_zone : null
   private_cluster_public_fqdn_enabled = local.aks_private_cluster_enabled && var.private_networking.aks.public_fqdn_enabled ? true : null
 
   default_node_pool {
@@ -197,8 +200,8 @@ resource "azurerm_kubernetes_cluster" "this" {
     outbound_type     = "loadBalancer"
     # Unset keeps Azure's defaults (10.0.0.0/16 and 10.0.0.10). Both replace
     # an existing cluster when changed.
-    service_cidr   = local.aks_nodes_in_virtual_network ? var.private_networking.aks.service_cidr : null
-    dns_service_ip = local.aks_nodes_in_virtual_network ? var.private_networking.aks.dns_service_ip : null
+    service_cidr   = local.aks_requested_service_cidr
+    dns_service_ip = local.aks_requested_dns_service_ip
 
     load_balancer_profile {
       outbound_ip_address_ids  = [azurerm_public_ip.aks_egress.id]
@@ -289,8 +292,20 @@ resource "azurerm_kubernetes_cluster" "this" {
     }
 
     precondition {
-      condition     = !(var.aks_existing_pool && local.private_networking_enabled) || local.aks_existing_network_matches
-      error_message = "private_networking would move the existing AKS cluster to a different node subnet or change whether its API server is private, and either one replaces the cluster. Keep private_networking.aks.nodes_in_virtual_network, the node subnet, and private_cluster_enabled equal to the live cluster, or build a new cluster and migrate to it."
+      condition     = !var.aks_existing_pool || local.aks_existing_network_matches
+      error_message = "private_networking would move the existing AKS cluster to a different node subnet, change whether its API server is private, or change its service range or cluster DNS address, and each of those replaces the cluster. Turning private_networking off for a cluster built in a virtual network does the same. Keep private_networking.aks.nodes_in_virtual_network, the node subnet, private_cluster_enabled, service_cidr, and dns_service_ip equal to the live cluster (leave service_cidr and dns_service_ip unset to keep the live values), or build a new cluster and migrate to it."
+    }
+
+    # The AKS private DNS zone mode is kept from state for an existing cluster
+    # (see private_dns_zone_id above). When state holds a mode, a request for
+    # the other one is refused rather than silently ignored.
+    postcondition {
+      condition = (
+        !(var.aks_existing_pool && local.aks_private_cluster_enabled) ||
+        !contains(["system", "none"], lower(coalesce(self.private_dns_zone_id, "-"))) ||
+        lower(self.private_dns_zone_id) == lower(var.private_networking.aks.private_dns_zone)
+      )
+      error_message = "private_networking.aks.private_dns_zone differs from the AKS private DNS zone mode of the existing cluster. Changing it replaces the cluster, so the module keeps the live mode. Set aks.private_dns_zone to the cluster's current mode, or build a new cluster and migrate to it."
     }
   }
 }

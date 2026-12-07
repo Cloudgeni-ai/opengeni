@@ -109,28 +109,81 @@ locals {
   }
 }
 
+# Read whenever the cluster already exists, not only while the mode is on:
+# turning the mode off again sets the network arguments back to null, which
+# replaces a cluster that was built in a virtual network.
 data "azurerm_kubernetes_cluster" "existing" {
-  count = var.aks_existing_pool && local.private_networking_enabled ? 1 : 0
+  count = var.aks_existing_pool ? 1 : 0
 
   name                = local.aks_name
   resource_group_name = local.resource_group_name
 }
 
 locals {
-  # Moving an existing cluster into a virtual network, out of one, or to a
-  # private API server replaces the cluster. With aks_existing_pool = true the
-  # module compares the request with the refreshed live cluster and refuses a
-  # mismatch instead of planning that replacement.
+  # Changing the node subnet, the API server between public and private, the
+  # service range, or the cluster DNS address on an existing cluster replaces
+  # it. With aks_existing_pool = true the module compares the request with the
+  # refreshed live cluster and refuses a mismatch instead of planning that
+  # replacement. A service address the lookup does not report counts as a
+  # mismatch. The AKS private DNS zone mode is not in the lookup at all, so the
+  # module never sends it for an existing cluster (see private_dns_zone_id in
+  # main.tf).
+  aks_existing_cluster         = try(data.azurerm_kubernetes_cluster.existing[0], null)
+  aks_existing_network_profile = try(local.aks_existing_cluster.network_profile[0], null)
   aks_existing_nodes_subnet_id = try(local.aks_existing_node_pool.vnet_subnet_id, null)
   aks_existing_nodes_in_subnet = try(length(local.aks_existing_nodes_subnet_id) > 0, false)
+
+  # The module sends a service range only with the nodes in the virtual
+  # network; null keeps the live value.
+  aks_requested_service_cidr   = local.aks_nodes_in_virtual_network ? var.private_networking.aks.service_cidr : null
+  aks_requested_dns_service_ip = local.aks_nodes_in_virtual_network ? var.private_networking.aks.dns_service_ip : null
+
   aks_existing_network_matches = (
     local.aks_existing_nodes_in_subnet == local.aks_nodes_in_virtual_network &&
     (
       !local.aks_nodes_in_virtual_network ||
       try(lower(local.aks_existing_nodes_subnet_id) == lower(local.aks_nodes_subnet_id), false)
     ) &&
-    try(data.azurerm_kubernetes_cluster.existing[0].private_cluster_enabled, false) == local.aks_private_cluster_enabled
+    try(local.aks_existing_cluster.private_cluster_enabled, false) == local.aks_private_cluster_enabled &&
+    (
+      local.aks_requested_service_cidr == null ||
+      try(lower(local.aks_existing_network_profile.service_cidr) == lower(local.aks_requested_service_cidr), false)
+    ) &&
+    (
+      local.aks_requested_dns_service_ip == null ||
+      try(local.aks_existing_network_profile.dns_service_ip == local.aks_requested_dns_service_ip, false)
+    )
   )
+
+  # AKS links its System private DNS zone to the node network itself. With
+  # custom DNS servers on an existing network that link needs Network
+  # Contributor on the whole network before the cluster is created, and this
+  # module only grants the cluster identity its node subnet, after creation.
+  aks_system_zone_on_existing_network = (
+    local.aks_private_cluster_enabled &&
+    var.private_networking.aks.private_dns_zone == "System" &&
+    !var.private_networking.virtual_network.create &&
+    !var.aks_existing_pool
+  )
+}
+
+data "azurerm_virtual_network" "existing_for_aks_dns" {
+  count = local.aks_system_zone_on_existing_network ? 1 : 0
+
+  name                = split("/", var.private_networking.virtual_network.existing_id)[8]
+  resource_group_name = split("/", var.private_networking.virtual_network.existing_id)[4]
+
+  lifecycle {
+    precondition {
+      condition     = lower(split("/", var.private_networking.virtual_network.existing_id)[2]) == lower(data.azurerm_client_config.current.subscription_id)
+      error_message = "private_networking.aks.private_dns_zone = \"System\" on an existing network: the module reads the network's DNS servers to check this mode and can only read a network in the subscription Terraform runs in. Use aks.private_dns_zone = \"None\" with aks.public_fqdn_enabled = true."
+    }
+
+    postcondition {
+      condition     = length(self.dns_servers) == 0
+      error_message = "private_networking.aks.private_dns_zone = \"System\" is not supported on an existing network with custom DNS servers. AKS would have to link its private zone to that network, which needs Network Contributor on the whole network before the cluster exists, and this module grants the cluster identity only its node subnet after creation. Use aks.private_dns_zone = \"None\" with aks.public_fqdn_enabled = true, or create the cluster outside this module."
+    }
+  }
 }
 
 resource "azurerm_virtual_network" "private" {

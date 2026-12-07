@@ -4748,7 +4748,10 @@ network or to a private API server without being replaced; add the private
 endpoints only (`aks.nodes_in_virtual_network = false`) or migrate to a new
 cluster. A public endpoint can only be closed when the cluster reaches the
 private endpoints: nodes in the virtual network, or an existing network the
-operator confirms with `aks.cluster_reaches_existing_network = true`.
+operator confirms with `aks.cluster_reaches_existing_network = true`. With the
+nodes in the network it must also resolve the service's private zone: a zone
+the module links, or an existing zone the operator confirms with
+`private_dns_zones.resolution_confirmed = true`.
 Closing the storage public endpoint breaks every client of signed Blob URLs
 outside the network: browsers, Modal and other remote sandbox backends that
 download file resources and workspace archives, and Connected Machines. It is
