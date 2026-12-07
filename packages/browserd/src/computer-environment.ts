@@ -121,7 +121,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
     const processes: ChildProcess[] = [];
     // Held from before the first process starts, so no guard sees it unheld.
     const leasePath = join(context.sessionDirectory, "computer-environment-lease");
-    const leaseHold = await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS);
+    const leaseHold = await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS, { starting: true });
     try {
       const baseEnvironment = nativeComputerEnvironment(context.baseEnvironment);
       const xvfb = spawn(

@@ -468,7 +468,9 @@ export class ManagedBrowserRunner {
     // So is an earlier launch's finished stderr drain.
     if (this.chromeStderrDone) await rm(this.chromeStderrDone, { force: true });
     // Held from before the browser exists, so its guard never sees it unheld.
-    this.leaseHold ??= await holdProcessLease(this.leasePath, BROWSER_LEASE_TTL_MS);
+    this.leaseHold ??= await holdProcessLease(this.leasePath, BROWSER_LEASE_TTL_MS, {
+      starting: true,
+    });
     try {
       return await this.spawnBrowser(this.launchExecutable, options, activePort, timeoutMs);
     } catch (error) {
@@ -560,12 +562,9 @@ export class ManagedBrowserRunner {
   private async launcherRecordedBrowserPid(): Promise<number | null> {
     const deadline = Date.now() + 2_000;
     for (;;) {
-      try {
-        const pid = await readManagedBrowserPid(this.browserPidFile);
-        if (pid !== null) return pid;
-      } catch {
-        return null;
-      }
+      // A file read while the launcher writes it may not be valid yet.
+      const pid = await readManagedBrowserPid(this.browserPidFile).catch(() => null);
+      if (pid !== null) return pid;
       if (Date.now() >= deadline) return null;
       await new Promise((done) => setTimeout(done, 100));
     }

@@ -31,6 +31,9 @@ export class LightpandaRunner {
   private readonly sessionDirectory: string;
   private child: LightpandaProcess | null = null;
   private leaseHold: ProcessLeaseHold | null = null;
+  /** Counts terminate() calls, so a startup it raced stops instead of
+   * spawning a server nothing will stop. */
+  private terminations = 0;
   private endpoint: string | null = null;
   private starting: Promise<string> | null = null;
 
@@ -47,6 +50,7 @@ export class LightpandaRunner {
   }
 
   async terminate(): Promise<void> {
+    this.terminations += 1;
     const child = this.child;
     const leaseHold = this.leaseHold;
     this.child = null;
@@ -115,7 +119,12 @@ export class LightpandaRunner {
     // Lightpanda serves only this controller: if it dies without stopping the
     // server, the server's guard stops it once the lease lapses.
     const leasePath = join(this.sessionDirectory, "process-lease");
-    const leaseHold = await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS);
+    const terminations = this.terminations;
+    const leaseHold = await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS, { starting: true });
+    if (this.terminations !== terminations) {
+      leaseHold.release();
+      throw new Error("Lightpanda lifecycle changed during startup");
+    }
     const child = spawn(
       this.binary.path,
       [

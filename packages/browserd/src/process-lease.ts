@@ -89,17 +89,24 @@ let renewalEveryMs = 0;
 /** Hold the lease at `path` for as long as this process lives or until
  * released; written now and renewed every minute. Releasing stops renewing
  * and leaves the last expiry in place: a process still running then is
- * stopped by its guard once that passes. */
-export async function holdProcessLease(path: string, ttlMs: number): Promise<ProcessLeaseHold> {
+ * stopped by its guard once that passes.
+ *
+ * `starting` is for a process about to be started: an earlier process's lease
+ * is removed first, so if this one cannot be written (a full or read-only
+ * disk) the new guard finds none and leaves its process alone. A controller
+ * adopting a running process keeps the lease its guard already follows. */
+export async function holdProcessLease(
+  path: string,
+  ttlMs: number,
+  options: { starting?: boolean } = {},
+): Promise<ProcessLeaseHold> {
+  if (options.starting) await rm(path, { force: true }).catch(() => undefined);
   const hold: Hold = { ttlMs, released: false };
   let held = holds.get(path);
   if (!held) holds.set(path, (held = new Set()));
   held.add(hold);
   ensureRenewal();
-  // A lease that cannot be written must not leave an expired one from an
-  // earlier launch for a new guard to act on: without a lease file a guard
-  // leaves its process alone.
-  if (!(await renewLease(path))) await rm(path, { force: true }).catch(() => undefined);
+  await renewLease(path);
   return {
     release() {
       if (hold.released) return;
@@ -143,14 +150,14 @@ function ensureRenewal(): void {
   renewal.unref?.();
 }
 
-async function renewLease(path: string): Promise<boolean> {
-  return await enqueueWrite(path, () => {
+async function renewLease(path: string): Promise<void> {
+  await enqueueWrite(path, () => {
     let ttlMs = 0;
     for (const hold of holds.get(path) ?? [])
       if (!hold.released) ttlMs = Math.max(ttlMs, hold.ttlMs);
     if (ttlMs === 0) return null;
     return `${Date.now() + (processLeaseTiming().ttlMs ?? ttlMs)}\n`;
-  }).catch(() => false);
+  }).catch(() => undefined);
 }
 
 /** Writes to one lease are applied in order, each computing its line when

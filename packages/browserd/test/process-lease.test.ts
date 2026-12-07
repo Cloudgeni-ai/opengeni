@@ -227,22 +227,47 @@ guardTest(
 );
 
 guardTest(
-  "a lease that cannot be written removes an expired one, so the new guard leaves its process alone",
+  "a lease that cannot be written leaves a starting process alone and an adopted one guarded as before",
   async () => {
+    const tools = (await processGuardTools())!;
     const path = await scenario("unwritable");
     const lease = join(path, "browser-lease");
-    // An earlier launch's lease, long expired, and a write that fails.
-    await writeFile(lease, `${Date.now() - 60_000}\n`);
+    const record = join(path, "detached-browser.json");
+    // A write that fails (a full or read-only disk).
     await mkdir(`${lease}.${process.pid}.tmp`);
-    const hold = await holdProcessLease(lease, 60_000);
+
+    // Starting: an earlier launch's expired lease is removed first.
+    await writeFile(lease, `${Date.now() - 60_000}\n`);
+    const starting = await holdProcessLease(lease, 60_000, { starting: true });
     expect(existsSync(lease)).toBe(false);
-    const pid = target();
-    const watcher = guard((await processGuardTools())!, { leasePath: lease, pids: [pid] });
+    const started = target();
+    const startedWatcher = guard(tools, { leasePath: lease, pids: [started] });
     await Bun.sleep(1_500);
-    expect(running(pid)).toBe(true);
-    hold.release();
-    process.kill(pid, "SIGKILL");
-    expect(await watcher.exited).toBe(0);
+    expect(running(started)).toBe(true);
+    starting.release();
+    process.kill(started, "SIGKILL");
+    expect(await startedWatcher.exited).toBe(0);
+
+    // Adopting: the handoff lease its guard follows stays, and the successor
+    // removing the record makes the guard stand down.
+    await rm(`${lease}.${process.pid}.tmp`, { recursive: true });
+    await handOffProcessLease(lease, {
+      expiresAt: Date.now() - 1_000,
+      handoff: { idleMs: 0, waitHoldMaxMs: 0 },
+    });
+    await writeFile(record, JSON.stringify({ version: 1, lastUsedAt: Date.now() + 2_000 }));
+    const adopted = target();
+    const adoptedWatcher = guard(tools, { leasePath: lease, recordPath: record, pids: [adopted] });
+    await Bun.sleep(300);
+    await mkdir(`${lease}.${process.pid}.tmp`);
+    const adopting = await holdProcessLease(lease, 60_000);
+    expect(existsSync(lease)).toBe(true);
+    await rm(record);
+    await Bun.sleep(2_500);
+    expect(running(adopted)).toBe(true);
+    adopting.release();
+    process.kill(adopted, "SIGKILL");
+    expect(await adoptedWatcher.exited).toBe(0);
   },
   30_000,
 );
