@@ -51,13 +51,17 @@ export type PageGraph = Readonly<{
  * before the conversation hooks, model marks and models UI got leaf chunks
  * and the transcript, agent editor and test chat loaded on demand. The leaf
  * chunks add 5 files and 13 KB raw (8 KB gzip) to a chat opened directly.
+ * The two chat pages were measured again on 7 Dec 2026, when the recorder the
+ * composer's microphone uses learned to reopen a silent microphone and move its
+ * live transcript to the new input (about 8 KB raw, 1.6 KB gzip, on main's
+ * 5.15 MB and 5.42 MB raw then).
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_301_840, gzip: 611_475, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_102_711, gzip: 1_499_797, files: 149 },
+    measured: { raw: 5_158_274, gzip: 1_516_418, files: 144 },
   },
   {
     name: "new chat in a workspace",
@@ -66,7 +70,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_376_063, gzip: 1_589_560, files: 167 },
+    measured: { raw: 5_432_883, gzip: 1_606_635, files: 162 },
   },
   {
     name: "sign-in page",
