@@ -369,6 +369,49 @@ describe("boundViewerOnlyWarmBoxes (real PostgreSQL)", () => {
     expect(await liveness(ids.workspaceId, newer.groupId)).toBe("warm");
   }, 180_000);
 
+  test("a free organization that bought credit keeps a paid plan's viewer-only boxes", async () => {
+    const ids = await workspace();
+    await admin`insert into organization_plans (account_id, plan_key, status)
+      values (${ids.accountId}, 'free', 'active')`;
+    await admin`insert into credit_ledger_entries (account_id, type, amount_micros, idempotency_key)
+      values (${ids.accountId}::uuid, 'credit_topup', 5000000, ${crypto.randomUUID()})`;
+    // Three quiet boxes: over Free's limit, within Pro's.
+    const boxes = [await warmViewerBox(ids, 20), await warmViewerBox(ids, 15)];
+    boxes.push(await warmViewerBox(ids, 10));
+    for (const box of boxes) {
+      await heartbeatLeaseHolderStatus(db, {
+        ...ids,
+        sandboxGroupId: box.groupId,
+        kind: "viewer",
+        holderId: box.holderId,
+        leaseTtlMs: 90_000,
+        expectedEpoch: box.epoch,
+      });
+    }
+    const settings = testSettings({
+      sandboxBackend: "modal",
+      sandboxViewerIdleDrainMs: 30 * MINUTE,
+      sandboxMaxViewerOnlyBoxesPerWorkspace: 0,
+      sandboxPlanLimitsJson: "",
+    }) satisfies Settings;
+    const { observability } = recordingObservability();
+    const warm = (await listMeterableWarmLeases(db)).filter(
+      (row) => row.accountId === ids.accountId,
+    );
+    const result = await boundViewerOnlyWarmBoxes(
+      { db, settings, observability: observability as never },
+      warm,
+    );
+    expect(result.drained).toEqual({
+      viewer_idle: 0,
+      viewer_workspace_limit: 0,
+      viewer_organization_limit: 0,
+    });
+    for (const box of boxes) {
+      expect(await liveness(ids.workspaceId, box.groupId)).toBe("warm");
+    }
+  }, 180_000);
+
   test("host-provisioned and enterprise organizations are outside both bounds", async () => {
     for (const exemption of ["host", "enterprise"] as const) {
       await assertOutsideBounds(exemption);

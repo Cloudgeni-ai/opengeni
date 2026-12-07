@@ -1199,7 +1199,7 @@ import {
 } from "@opengeni/contracts";
 import {
   environmentsEncryptionKeyBytes,
-  paidSandboxPlanLimit,
+  sandboxPlanLimitForStanding,
   sandboxPlanTierUnpaid,
   UNPAID_SANDBOX_PLAN_TIERS,
   SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS,
@@ -51964,7 +51964,7 @@ export async function resolveSandboxComputeStanding(
     // subscription plans a plan-less organization is unbounded, but the
     // promotion decisions of its people still apply.
     const restrictable = UNPAID_SANDBOX_PLAN_TIERS.includes(standing.tier) && !standing.paidHistory;
-    const limit = sandboxPlanLimitFor(input.limits, standing.tier);
+    const limit = sandboxPlanLimitForStanding(input.limits, standing);
     const needsSeconds =
       bounded &&
       (limit.boxSecondsPerOrganizationPerDay !== undefined ||
@@ -54087,23 +54087,24 @@ async function acquireLeaseOnce(
         // The standing read before this transaction carries the tier (and any
         // linked restriction); without one (no plan limits, or its read
         // failed) the tier is read here.
-        const planTier =
+        const planStanding: Pick<SandboxPlanStanding, "tier" | "paidHistory"> | null =
           standing !== null
-            ? standing.tier
+            ? standing
             : input.sandboxPlanLimits || (input.viewerOnlyBoxLimit ?? 0) > 0
-              ? await resolveSandboxPlanTier(tx, accountId, input.sandboxPlanLimits)
+              ? await resolveSandboxPlanStanding(tx, accountId, input.sandboxPlanLimits)
               : null;
+        const planTier = planStanding?.tier ?? null;
         const viewerOnlyBoxLimit =
           planTier !== null && sandboxPlanTierExemptFromViewerOnlyBounds(planTier)
             ? 0
             : (input.viewerOnlyBoxLimit ?? 0);
         // An unpaid-tier organization that bought credit or paid for a plan
-        // is a paying customer: none of the unpaid-only bounds apply.
-        const tierLimit =
-          input.sandboxPlanLimits && planTier !== null
-            ? sandboxPlanLimitFor(input.sandboxPlanLimits, planTier)
+        // is a paying customer: it gets a paid plan's limits, not the unpaid
+        // bounds (sandboxPlanLimitTier).
+        const planLimit =
+          input.sandboxPlanLimits && planStanding !== null
+            ? sandboxPlanLimitForStanding(input.sandboxPlanLimits, planStanding)
             : {};
-        const planLimit = standing?.paidHistory ? paidSandboxPlanLimit(tierLimit) : tierLimit;
         // Free-compute bounds shared by every holder kind (docs/deployment.md,
         // "Free compute bounds"). A closed tier (running limit 0) or a spent
         // daily box-time budget refuses every holder, including a join, a
@@ -54697,7 +54698,7 @@ async function acquireLeaseOnce(
           return {
             role,
             ...(planTier !== null ? { sandboxPlanTier: planTier } : {}),
-            ...(standing?.paidHistory ? { sandboxPaidHistory: true } : {}),
+            ...(planStanding?.paidHistory ? { sandboxPaidHistory: true } : {}),
             lease: {
               ...mapLeaseRow(updated),
               historicalRecoveryAuthorized:
