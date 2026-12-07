@@ -37,7 +37,12 @@ spec:
       annotations:
         # Replicas reload keys, TLS material and the database password only
         # at start; a new database.passwordRevision rolls them.
-        opengeni.ai/compute-control-settings: {{ toJson (dict "keys" $cc.keys "tls" $cc.hostsTls "apiTls" $cc.apiTls "link" $cc.link "db" $cc.database) | sha256sum | trunc 16 | quote }}
+        {{- $settings := dict "keys" $cc.keys "tls" $cc.hostsTls "apiTls" $cc.apiTls "link" $cc.link "db" $cc.database }}
+        {{- /* Only when on, so turning it on rolls the pods and nothing else does. */}}
+        {{- if ($cc.gcpFederation | default dict).enabled }}
+        {{- $_ := set $settings "gcpFederation" $cc.gcpFederation }}
+        {{- end }}
+        opengeni.ai/compute-control-settings: {{ toJson $settings | sha256sum | trunc 16 | quote }}
     spec:
       serviceAccountName: {{ include "opengeni.computeControl.serviceAccountName" . }}
       enableServiceLinks: false
@@ -128,6 +133,9 @@ spec:
             - --gce-project={{ . }}
             - --gce-host-account={{ $cc.hostIdentity.gcpAccount }}
             {{- end }}
+            {{- range $cc.hostIdentity.gcpZones }}
+            - --gce-host-zone={{ . }}
+            {{- end }}
             {{- if $cc.apiTls.secretName }}
             - --api-tls-cert=/etc/compute/api-tls/tls.crt
             - --api-tls-key=/etc/compute/api-tls/tls.key
@@ -206,6 +214,7 @@ spec:
             - name: COMPUTE_CONTROL_DATABASE
               value: {{ include "opengeni.computeControl.databaseSettings" . | quote }}
             {{- end }}
+            {{- include "opengeni.computeControl.gcpFederation.env" . | nindent 12 }}
             {{- with $cc.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -250,6 +259,7 @@ spec:
               mountPath: /etc/compute/link
               readOnly: true
             {{- end }}
+            {{- include "opengeni.computeControl.gcpFederation.mount" . | nindent 12 }}
             {{- with $cc.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -284,6 +294,7 @@ spec:
                 path: {{ . }}
               {{- end }}
         {{- end }}
+        {{- include "opengeni.computeControl.gcpFederation.volume" . | nindent 8 }}
         {{- with $cc.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

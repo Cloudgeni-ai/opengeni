@@ -4760,6 +4760,9 @@
     --tw-gradient-position: to top in oklab;
     background-image: linear-gradient(var(--tw-gradient-stops));
   }
+:where(.og-root).bg-\[linear-gradient\(to_right\,transparent\,var\(--color-og-surface-1\)_1\.5rem\)\],:where(.og-root) .bg-\[linear-gradient\(to_right\,transparent\,var\(--color-og-surface-1\)_1\.5rem\)\] {
+    background-image: linear-gradient(to right,transparent,var(--color-og-surface-1) 1.5rem);
+  }
 :where(.og-root).from-og-surface-2,:where(.og-root) .from-og-surface-2 {
     --tw-gradient-from: var(--og-color-surface-2);
     --tw-gradient-stops: var(--tw-gradient-via-stops, var(--tw-gradient-position), var(--tw-gradient-from) var(--tw-gradient-from-position), var(--tw-gradient-to) var(--tw-gradient-to-position));
@@ -5151,6 +5154,9 @@
   }
 :where(.og-root).pl-7,:where(.og-root) .pl-7 {
     padding-left: calc(var(--spacing) * 7);
+  }
+:where(.og-root).pl-8,:where(.og-root) .pl-8 {
+    padding-left: calc(var(--spacing) * 8);
   }
 :where(.og-root).pl-9,:where(.og-root) .pl-9 {
     padding-left: calc(var(--spacing) * 9);
@@ -11554,6 +11560,11 @@
       display: flex;
     }
   }
+:where(.og-root).\@md\/decision\:inline-flex,:where(.og-root) .\@md\/decision\:inline-flex {
+    @container decision (width >= 28rem) {
+      display: inline-flex;
+    }
+  }
 :where(.og-root).\@md\/answer\:h-3\.5,:where(.og-root) .\@md\/answer\:h-3\.5 {
     @container answer (width >= 28rem) {
       height: calc(var(--spacing) * 3.5);
@@ -12427,6 +12438,14 @@
       }
     }
   }
+:where(.og-root).pointer-coarse\:after\:-inset-x-2,:where(.og-root) .pointer-coarse\:after\:-inset-x-2 {
+    @media (pointer: coarse) {
+      &::after {
+        content: var(--tw-content);
+        inset-inline: calc(var(--spacing) * -2);
+      }
+    }
+  }
 :where(.og-root).pointer-coarse\:after\:inset-x-0,:where(.og-root) .pointer-coarse\:after\:inset-x-0 {
     @media (pointer: coarse) {
       &::after {
@@ -12615,6 +12634,11 @@
       clip-path: inset(50%);
       white-space: nowrap;
       border-width: 0;
+    }
+  }
+:where(.og-root).\[\&_button\]\:w-auto,:where(.og-root) .\[\&_button\]\:w-auto {
+    & button {
+      width: auto;
     }
   }
 :where(.og-root).\[\&_img\]\:relative,:where(.og-root) .\[\&_img\]\:relative {

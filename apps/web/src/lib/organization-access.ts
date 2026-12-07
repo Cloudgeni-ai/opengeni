@@ -17,6 +17,8 @@ import {
   ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
   organizationAccessPresetPermissions,
   serviceAccountAllowsPermission,
+  organizationKeyCreatorGives,
+  type OrganizationServiceAccountRole,
   type Permission,
 } from "@opengeni/contracts";
 import type {
@@ -124,12 +126,84 @@ export function accessChoiceFor(
 }
 
 /**
+ * Everything a service account with this role may give its keys, which is what
+ * Full access means for its keys: a member's keys never manage people, keys or
+ * billing. The server accepts this list as an explicit policy.
+ */
+export function serviceAccountFullAccessPermissions(
+  role: OrganizationServiceAccountRole,
+): Permission[] {
+  return presetPermissions("full").filter((permission) =>
+    serviceAccountAllowsPermission(role, permission),
+  );
+}
+
+/**
  * What an organization admin who isn't the owner may give a key: anything a
  * member service account's keys may hold, never people, key or billing
  * administration.
  */
 export function memberLevelPermission(permission: string): boolean {
   return serviceAccountAllowsPermission("member", normalizePermission(permission) as Permission);
+}
+
+/**
+ * A person's own grants, as the access context carries them: what they can
+ * give an organization key (`creatorCanGive`).
+ */
+export type KeyCreatorGrants = {
+  organizationId: string;
+  accountGrants: readonly { accountId: string; permissions: readonly string[] }[];
+  workspaceGrants: readonly {
+    accountId: string;
+    workspaceId: string;
+    permissions: readonly string[];
+    permissionMode?: "legacy" | "explicit" | undefined;
+  }[];
+};
+
+/**
+ * Whether an organization admin who isn't the owner can give an organization
+ * key this permission wherever it reaches, by the server's rule
+ * (`organizationKeyCreatorGives`): a key for every workspace gets everyday
+ * work, never secret values; selected workspaces also what they hold in each.
+ */
+export function creatorCanGive(
+  creator: KeyCreatorGrants,
+  scope: OrganizationWorkspaceScope,
+  permission: string,
+): boolean {
+  return organizationKeyCreatorGives(
+    {
+      organizationPermissions:
+        creator.accountGrants.find((grant) => grant.accountId === creator.organizationId)
+          ?.permissions ?? [],
+      administersOrganization: true,
+      workspaceGrant: (workspaceId) =>
+        creator.workspaceGrants.find(
+          (grant) =>
+            grant.accountId === creator.organizationId && grant.workspaceId === workspaceId,
+        ),
+    },
+    scope,
+    permission,
+  );
+}
+
+/**
+ * Whether the creator could give this permission to a key for one of the
+ * workspaces a key can choose (`workspaceIds`, the organization's shared
+ * workspaces): a key for every workspace can't, because it also reaches ones
+ * created later, but one for chosen workspaces can.
+ */
+export function creatorCanGiveInChosenWorkspaces(
+  creator: KeyCreatorGrants,
+  permission: string,
+  workspaceIds: readonly string[],
+): boolean {
+  return workspaceIds.some((workspaceId) =>
+    creatorCanGive(creator, { kind: "selected", workspaceIds: [workspaceId] }, permission),
+  );
 }
 
 /**
@@ -185,8 +259,9 @@ export function countLabel(count: number): string {
 
 /**
  * The saved choice in words; a preset stays its name even when capped by a
- * person's access. `everyday: false` for organization API keys, whose form
- * names its own presets, so a key is never called Everyday work.
+ * person's access. `everyday: false` for organization API keys
+ * (`apiKeyPolicySummary`), whose form names its own presets, so a key is never
+ * called Everyday work.
  */
 export function policySummary(
   policy: OrganizationAccessPolicy,
@@ -196,6 +271,22 @@ export function policySummary(
   const choice = found === "everyday" && !everyday ? "custom" : found;
   if (choice === "custom") return `Custom · ${countLabel(policy.permissions.length)}`;
   return ACCESS_PRESET_COPY[choice].label;
+}
+
+/**
+ * An organization API key's saved access in words. A key holding everything a
+ * member service account may hold is stored as Custom; it reads "Full member
+ * access", what was chosen.
+ */
+export function apiKeyPolicySummary(policy: OrganizationAccessPolicy): string {
+  if (policy.preset === "custom") {
+    const memberFull = serviceAccountFullAccessPermissions("member");
+    const held = new Set<string>(policy.permissions.map(normalizePermission));
+    if (held.has("connections:write")) held.add("connections:personal");
+    if (held.size === memberFull.length && memberFull.every((permission) => held.has(permission)))
+      return "Full member access";
+  }
+  return policySummary(policy, { everyday: false });
 }
 
 /** "All workspaces", "Design preview" or "3 workspaces". */

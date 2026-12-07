@@ -28,6 +28,7 @@
 pub mod api;
 pub mod authority;
 pub mod e2b;
+pub mod gcp_auth;
 pub mod group;
 pub mod hostapi;
 pub mod hosts;

@@ -303,8 +303,8 @@ export function PermissionChecklist({
 }: {
   selected: readonly string[];
   canGrant: (permission: string) => boolean;
-  /** Why a permission is off, naming who can give it. */
-  withheldHint?: string;
+  /** Why a permission is off, naming who can give it; per permission when they differ. */
+  withheldHint?: string | ((permission: string) => string);
   disabled?: boolean;
   onChange: (next: string[]) => void;
 }) {
@@ -325,7 +325,15 @@ export function PermissionChecklist({
                     label={
                       <span title={permission}>{organizationPermissionLabel(permission)}</span>
                     }
-                    disabledReason={allowed ? undefined : sentenceCase(withheldHint)}
+                    disabledReason={
+                      allowed
+                        ? undefined
+                        : sentenceCase(
+                            typeof withheldHint === "function"
+                              ? withheldHint(permission)
+                              : withheldHint,
+                          )
+                    }
                     checked={allowed && selected.includes(permission)}
                     disabled={disabled || !allowed}
                     onCheckedChange={(checked) =>

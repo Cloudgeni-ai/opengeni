@@ -68,6 +68,13 @@ export type LiveTranscriber = {
    * track streamed over WebRTC is muted at once; pushed PCM simply stops.
    */
   setPaused(paused: boolean): void;
+  /**
+   * The recorder opened the track's input again: send this track from now
+   * on, or nothing while it is null. A track streamed over WebRTC lets go of
+   * its copy of the old input at once, so the device is free to open again.
+   * Pushed PCM is unaffected; the recorder pushes the new input's audio.
+   */
+  replaceTrack(track: LiveMediaTrack | null): void;
   /** Finish what was heard, save it, and close. */
   close(): Promise<void>;
   /** Close at once without saving anything more, for a discarded recording. */
@@ -141,6 +148,7 @@ type LiveDataChannel = {
 /** The part of an `RTCPeerConnection` a live transcript uses. */
 export type LivePeerConnection = {
   readonly connectionState: string;
+  /** Returns an `RTCRtpSender`; one that can replace its track keeps a reopened input on the session. */
   addTrack(track: LiveMediaTrack): unknown;
   createDataChannel(label: string): LiveDataChannel;
   createOffer(): Promise<{ type: string; sdp?: string }>;
@@ -150,6 +158,14 @@ export type LivePeerConnection = {
   close(): void;
 };
 export type LivePeerConnectionConstructor = new () => LivePeerConnection;
+
+/** The part of an `RTCRtpSender` a live transcript uses. */
+type LiveSender = {
+  replaceTrack(track: LiveMediaTrack | null): Promise<void>;
+};
+
+const isSender = (value: unknown): value is LiveSender =>
+  typeof (value as { replaceTrack?: unknown } | null)?.replaceTrack === "function";
 
 const OPEN = 1;
 const CLOSED = 3;
@@ -340,6 +356,10 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
   let viaWebRtc = false;
   /** The copy of the track sent over WebRTC. */
   let sentTrack: LiveMediaTrack | null = null;
+  /** Puts another input on the open WebRTC session. */
+  let swapTrack: ((track: LiveMediaTrack | null) => void) | null = null;
+  /** The track's current input; the recorder replaces it when it reopens it. */
+  let mediaTrack: LiveMediaTrack | null = options.mediaTrack ?? null;
   let paused = false;
   /** When the WebRTC session's audio began, on `clock`. */
   let audioStartedAt = 0;
@@ -617,7 +637,7 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
     token: string,
   ): LiveWebSocket => {
     const peer = new PeerConnection();
-    const copy = track.clone();
+    let copy: LiveMediaTrack | null = track.clone();
     copy.enabled = !paused;
     sentTrack = copy;
     let readyState = 0;
@@ -634,8 +654,10 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
         readyState = CLOSED;
         channel.close();
         peer.close();
-        copy.stop();
+        copy?.stop();
         if (sentTrack === copy) sentTrack = null;
+        if (swapTrack === swap) swapTrack = null;
+        copy = null;
       },
       onopen: null,
       onmessage: null,
@@ -658,7 +680,26 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
     peer.onconnectionstatechange = () => {
       if (peer.connectionState === "failed" || peer.connectionState === "closed") fail();
     };
-    peer.addTrack(copy);
+    const added = peer.addTrack(copy);
+    const peerSender = isSender(added) ? added : null;
+    /** Send another input on the same session, or nothing while it is null. */
+    const swap = (next: LiveMediaTrack | null) => {
+      if (readyState === CLOSED) return;
+      const old = copy;
+      copy = next ? next.clone() : null;
+      if (copy) copy.enabled = !paused;
+      sentTrack = copy;
+      if (peerSender) {
+        void peerSender.replaceTrack(copy).catch(() => fail());
+        old?.stop();
+      } else {
+        // Without a sender to swap on, the session ends and the next one
+        // carries the new input.
+        old?.stop();
+        fail();
+      }
+    };
+    swapTrack = swap;
     void (async () => {
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
@@ -680,6 +721,8 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
     // an hour from its start, so one asked for during a long pause would
     // count it. Resuming pushes audio, which connects again.
     if (connecting || closed || paused || !canStream || Date.now() < retryAt) return;
+    // Its input is being opened again; a push after it is back connects.
+    if (options.mediaTrack && !mediaTrack) return;
     connecting = true;
     if (granted) {
       // Report the audio so far before asking again: the server counts time
@@ -745,7 +788,15 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
     protocol = session.protocol;
     let opened: LiveWebSocket;
     if (session.protocol === "openai.realtime") {
-      const track = options.mediaTrack;
+      const track = mediaTrack;
+      if (Peer && options.mediaTrack && !track) {
+        // The grant came while the recorder was opening the input again.
+        // Nothing is wrong with the device: the next audio from the new
+        // input asks again.
+        connecting = false;
+        session = null;
+        return;
+      }
       if (Peer && track && session.webrtcUrl && session.token) {
         viaWebRtc = true;
         opened = openWebRtc(Peer, track, session.webrtcUrl, session.token);
@@ -979,6 +1030,12 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
       // Report on pausing and resuming, so the paused time isn't counted
       // against the audio streamed.
       if (changed && granted && !closed) scheduleSave(true);
+    },
+
+    replaceTrack(track) {
+      if (track === mediaTrack) return;
+      mediaTrack = track;
+      swapTrack?.(track);
     },
   };
 }

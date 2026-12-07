@@ -4,6 +4,7 @@ import {
   withOrganizationIntegrationAcquisition,
 } from "@opengeni/db/organization-integration-policy";
 import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { oauthAccountFailureMessage } from "./oauth-account-identity";
 import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 import {
   oauthCallbackBrowserAccepted,
@@ -326,6 +327,12 @@ export async function startApiIntegrationProviderOAuth(
     authorizationUrl.searchParams.set("include_granted_scopes", "true");
     authorizationUrl.searchParams.set("prompt", "consent select_account");
   }
+  if (existingMetadata?.providerEmail) {
+    authorizationUrl.searchParams.set("login_hint", existingMetadata.providerEmail);
+    // Let the provider use the hint; forcing the picker works against it.
+    if (definition.provider.id === "google") authorizationUrl.searchParams.set("prompt", "consent");
+    else authorizationUrl.searchParams.delete("prompt");
+  }
   return OAuthStartResponse.parse({
     state,
     authorizationUrl: authorizationUrl.toString(),
@@ -350,6 +357,8 @@ export async function completeApiIntegrationProviderOAuth(
   let state: ProviderOAuthState | null = null;
   let exactReturnUrl: string | undefined;
   let connectOperation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
+  // This callback holds the attempt's operation: it must finish it either way.
+  let operationClaimed = false;
   // A built-in integration's setup finishes here, not in the app that started it.
   let curatedAttempt: ConnectAttempt | null = null;
   // What `state` stands for; the provider itself only ever sees `input.state`.
@@ -393,6 +402,7 @@ export async function completeApiIntegrationProviderOAuth(
         Boolean(input.code && !input.error),
       );
       if (claim.status === "replayed") return { redirectTo: exactReturnUrl, exactReturn: true };
+      operationClaimed = true;
     }
     requireProviderOAuthOwner(state);
     await requireProviderOAuthGrant(deps, state);
@@ -691,8 +701,24 @@ export async function completeApiIntegrationProviderOAuth(
       }),
     };
   } catch (error) {
-    if (exactReturnUrl !== undefined) return { redirectTo: exactReturnUrl, exactReturn: true };
     const reason = providerOAuthFailureReason(error);
+    if (state) {
+      console.warn(
+        `[connect] provider sign-in callback failed ${JSON.stringify({
+          providerId: state.definitionId,
+          ...(connectOperation ? { attemptId: connectOperation.attemptId } : {}),
+          reason,
+          ...(reason === "persistence_failed" && error instanceof Error
+            ? { error: error.name }
+            : {}),
+        })}`,
+      );
+    }
+    // The app reads the attempt, not this redirect: one left claimed reads as
+    // a sign-in that never came back, with nothing saved and no reason given.
+    if (state && connectOperation && operationClaimed)
+      await settleFailedProviderConnectAttempt(deps, state, connectOperation, reason);
+    if (exactReturnUrl !== undefined) return { redirectTo: exactReturnUrl, exactReturn: true };
     // An unreadable state carries no return path; an authentic but aged one
     // still names its workspace and is reported as expired.
     const failure = state
@@ -711,6 +737,48 @@ export async function completeApiIntegrationProviderOAuth(
         },
       ),
     };
+  }
+}
+
+/**
+ * Ends a connect attempt this callback claimed and could not finish as
+ * failed, with the reason. The failure happened before or inside the commit
+ * that saves the account, so nothing was saved; an operation that did finish
+ * keeps its result (its receipt replays). Asks for no grant, like the MCP
+ * callback's: the grant may be exactly what failed.
+ */
+async function settleFailedProviderConnectAttempt(
+  deps: ApiRouteDeps,
+  state: ProviderOAuthState,
+  operation: { attemptId: string; operationId: string; inputDigest: string },
+  reason: ProviderOAuthFailureReason,
+): Promise<void> {
+  try {
+    await finishConnectOperation(deps.db, state, {
+      ...operation,
+      commit: async (_tx, current) => ({
+        ...current,
+        revision: current.revision + 1,
+        state: "failed",
+        nextAction: { type: "none" },
+        error: {
+          code: reason,
+          message:
+            reason === "account_mismatch"
+              ? current.account && current.account.label !== state.providerDomain
+                ? `Sign in as ${current.account.label} to reconnect. To use a different account, add it separately.`
+                : oauthAccountFailureMessage(reason)
+              : "Authorization could not be verified. Your previous connection is unchanged. Start a new connection attempt.",
+          retryable: true,
+        },
+      }),
+    });
+  } catch (settlementError) {
+    console.warn("[connect] could not record a failed provider sign-in", {
+      attemptId: operation.attemptId,
+      reason,
+      error: settlementError instanceof Error ? settlementError.name : "unknown",
+    });
   }
 }
 

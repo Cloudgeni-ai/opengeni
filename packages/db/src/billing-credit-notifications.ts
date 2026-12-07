@@ -210,8 +210,13 @@ export async function evaluateBillingCreditAlerts(
   accountId: string,
 ): Promise<string[]> {
   return withAccountRls(db, accountId, async (tx) => {
+    // Shared: this reads membership (the notice's recipients) against the
+    // lifecycle writers, which hold the key exclusively. The account lock and
+    // the settings row lock below serialize concurrent evaluations, so this
+    // per-minute sample never queues the organization's other readers, such
+    // as request authentication and session creation.
     await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${accountId}`},0))`,
+      sql`select pg_advisory_xact_lock_shared(hashtextextended(${`organization-membership:${accountId}`},0))`,
     );
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${accountId}))`);
     await tx.execute(
