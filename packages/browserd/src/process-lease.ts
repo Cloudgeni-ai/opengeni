@@ -208,11 +208,13 @@ async function writeLeaseFile(path: string, text: string): Promise<void> {
  * <pollSeconds> <gracePolls> <lease> <record> <pid>...`. POSIX sh only. A
  * target is identified by its start time (procfs, or `ps -o lstart` on
  * macOS) and whether it led its own process group when the guard started.
- * Stopping sends SIGTERM to each target (to its whole group when it leads
- * one), waits up to ten seconds, then sends SIGKILL to a target still running
- * and to any group it led that still has members (a group's ID cannot be
- * reused while it has members). Its argv never names a browser profile, so
- * profile-use inventories never count it.
+ * Stopping sends SIGTERM to each target, so a browser shuts its own children
+ * down in order, waits up to ten seconds, then sends SIGKILL to a target still
+ * running and to any group it led that still has members (a group's ID cannot
+ * be reused while it has members), such as helpers that outlived it. A guard
+ * started from a browser's launch wrapper is itself in that group and ends
+ * with it. Its argv never names a browser profile, so profile-use inventories
+ * never count it.
  */
 export const PROCESS_GUARD_SCRIPT = `date=$1 sleep=$2 ps=$3 poll=$4 grace=$5 lease=$6 record=$7
 shift 7
@@ -295,14 +297,8 @@ while [ -n "$targets" ]; do
   [ -n "$targets" ] || exit 0
   if expired; then misses=$((misses + 1)); else misses=0; fi
   [ "$misses" -ge "$grace" ] || continue
-  # Started from a browser's launch wrapper, the guard is in the group it
-  # stops; it ignores that SIGTERM only from here on.
-  trap '' TERM
   all=$targets
-  for p in $all; do
-    eval "g=\\$lead_$p"
-    if [ "$g" = "$p" ]; then kill -s TERM -- "-$p" 2>/dev/null; else kill -s TERM "$p" 2>/dev/null; fi
-  done
+  for p in $all; do kill -s TERM "$p" 2>/dev/null; done
   i=0
   while [ "$i" -lt 20 ] && [ -n "$targets" ]; do
     "$sleep" 0.5
