@@ -1683,8 +1683,9 @@ whose access is one workspace. Such a token's `api_keys:manage` and
 for workspace keys), so it gives no key those powers. An agent or personal key
 acting as such a person also stays within its own access setting. A change never takes away what the
 key already had, but it can't reach further than before, so renaming or
-narrowing a key always works. A change checked against a read the key's access
-(or its holder's role) has moved on from is refused with 409. The refusal (403)
+narrowing a key always works. If the key's access (or its holder's role)
+changes while the server checks an update, the update is refused with 409;
+retrying it checks again. The refusal (403)
 names what was withheld. Anything holding the owner's literal `account:admin`
 (the owner signed in, and agents given the owner's administration, which
 setup flows use to mint full keys) and organization keys are unaffected; the
@@ -1697,7 +1698,9 @@ too, so organization powers in a chat's agent permissions (`account:read`,
 `account:admin`, `workspace:create`, `billing:read`, `billing:manage`) need
 whoever starts the chat, changes its tool policy or creates a schedule to hold
 each in their own organization grant (or `account:admin`), the rule for
-workspace keys. A Workspace admin role never covers them. Existing keys are never
+workspace keys, over HTTP and the first-party MCP tools alike. A child chat
+keeps what its parent's agent literally holds. A Workspace admin role never
+covers them. Existing keys are never
 narrowed by this rule. Recorded as a security exception in
 [the API compatibility policy](design/api-compatibility-policy.md#exception-log).
 

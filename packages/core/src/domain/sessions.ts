@@ -1104,6 +1104,13 @@ export type SessionCreateRequestOptions = {
    * entry points only; not part of the public create request.
    */
   agentAccessSubjectId?: string;
+  /**
+   * The caller's resolved authorization, for entry points that create without
+   * passing it as the request authorization (the first-party MCP tool). Used
+   * only to prove organization powers the new chat's agent receives; it
+   * changes nothing else about the create. Trusted entry points only.
+   */
+  organizationAuthority?: AccessGrantAuthorization;
 };
 
 const AGENT_CHILD_AUTOMATIC_TITLE_CONTEXT_KEY = "agentChildAutomaticTitle" as const;
@@ -4089,7 +4096,7 @@ async function createSessionForRequestInFileScope(
   // A child keeps what its parent's agent literally holds (that was checked
   // when the parent got it); anything else needs the caller's own grant.
   requireAgentOrganizationPermissionsHeld(
-    authorization,
+    authorization ?? requestOptions.organizationAuthority,
     grant,
     (firstPartyMcpPermissions ?? []).filter(
       (permission) => !parentFirstPartyMcpPermissions?.includes(permission),
