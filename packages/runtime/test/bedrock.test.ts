@@ -342,6 +342,23 @@ describe("Amazon Bedrock Messages transport", () => {
     }
   });
 
+  test("an expired AWS token reported as 403 gets the credentials wording", async () => {
+    const { fetch } = recorder(() =>
+      json({ message: "The security token included in the request is expired" }, 403, {
+        "x-amzn-errortype": "ExpiredTokenException:http://internal.amazon.com/coral/",
+      }),
+    );
+    const model = new AnthropicMessagesModel(
+      bedrockProvider(),
+      "eu.anthropic.claude-sonnet-4-6",
+      fetch,
+    );
+    const expired: any = await model.getResponse(request()).catch((caught) => caught);
+    expect(expired.code).toBe("anthropic_permission_denied");
+    expect(expired.message).toStartWith("Amazon Bedrock rejected the deployment's AWS credentials");
+    expect(expired.message).not.toContain("expired");
+  });
+
   test("missing AWS credentials fail the request with a Bedrock error and send nothing", async () => {
     const missing = new Error(
       "Could not load credentials from any providers (arn:aws:iam::123456789012:role/x)",

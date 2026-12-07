@@ -493,13 +493,15 @@ function withReplayTransformations(message: Json, response: Response): Json {
 
 /**
  * Amazon Bedrock refuses a model the AWS account has no access to (or that
- * the deployment's AWS identity may not invoke) with HTTP 403, and AWS
- * credentials it does not accept with HTTP 401.
+ * the deployment's AWS identity may not invoke) with HTTP 403. AWS
+ * credentials it does not accept come back as 401, or as a 403 whose error is
+ * an authentication error (expired token, unrecognized client, bad
+ * signature).
  */
 const BEDROCK_PERMISSION_DENIED =
   "Amazon Bedrock denied this request (HTTP 403). Check that the AWS account has access to this model in Amazon Bedrock and that the deployment's AWS identity may invoke it.";
 const BEDROCK_UNAUTHENTICATED =
-  "Amazon Bedrock rejected the deployment's AWS credentials (HTTP 401). Renew or replace the credentials the API and worker run with.";
+  "Amazon Bedrock rejected the deployment's AWS credentials. Renew or replace the credentials the API and worker run with.";
 
 /** Closed provider rejections carry authored copy, never arbitrary response text. */
 export class AnthropicProviderRejection extends Error {
@@ -515,12 +517,17 @@ export class AnthropicProviderRejection extends Error {
     readonly headers: Record<string, string> = {},
     /** A subscription HTTP permission error, before any stream, with no recognized narrower scope. */
     readonly subscriptionHttpPermissionRefusal = false,
-    /** Amazon Bedrock answered: there is no connected Claude account to check. */
-    bedrock = false,
+    /**
+     * Amazon Bedrock answered: there is no connected Claude account to check.
+     * `credentials` when it refused the AWS credentials rather than the model.
+     */
+    bedrock: false | "denied" | "credentials" = false,
   ) {
     super(
       bedrock && code === "anthropic_permission_denied"
-        ? BEDROCK_PERMISSION_DENIED
+        ? bedrock === "credentials"
+          ? BEDROCK_UNAUTHENTICATED
+          : BEDROCK_PERMISSION_DENIED
         : code === "anthropic_model_access_suspended"
           ? suspendedUntil
             ? `Claude suspended access to this model for the connected account until ${suspendedUntil.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}. Try again after that time.`
@@ -576,7 +583,7 @@ function providerRejection(
     undefined,
     headers,
     subscriptionHttpResponse && error.type === "permission_error",
-    bedrock,
+    bedrock ? (error.type === "authentication_error" ? "credentials" : "denied") : false,
   );
 }
 

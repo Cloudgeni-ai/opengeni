@@ -328,6 +328,64 @@ describe("Amazon Bedrock Chat Completions route", () => {
     );
     expect(result.output.length).toBeGreaterThan(0);
     expect(calls.map(strictFlags)).toEqual([[true], [false]]);
+    // The refused tool list keeps none strict: the refusal is paid once.
+    const again = recorder(() => Response.json(completion()));
+    const next = ergoModel(chatProvider(), again.fetch);
+    await getOrCreateTrace(() =>
+      next.getResponse(request({ input: "Again", tools: [strictTool("a", 9)] as any })),
+    );
+    expect(again.calls.map(strictFlags)).toEqual([[false]]);
+  });
+
+  test("unions under a property named like a keyword still count", async () => {
+    const { calls, fetch } = recorder(() => Response.json(completion()));
+    const model = ergoModel(chatProvider(), fetch);
+    const nullable = { anyOf: [{ type: "string" }, { type: "null" }] };
+    // 16 unions fit; a 17th under a property literally named `default` does not.
+    const reserved = {
+      ...strictTool("a", 16),
+      parameters: {
+        ...strictTool("a", 16).parameters,
+        properties: { ...strictTool("a", 16).parameters.properties, default: nullable },
+        required: [...strictTool("a", 16).parameters.required, "default"],
+      },
+    };
+    await getOrCreateTrace(() => model.getResponse(request({ tools: [reserved] as any })));
+    expect(calls.map(strictFlags)).toEqual([[false]]);
+  });
+
+  test("strict and cache refusals are both handled, in either order", async () => {
+    const strictRefusal = () =>
+      Response.json(
+        { error: { message: "Too many strict tools in this request", code: "validation_error" } },
+        { status: 400 },
+      );
+    const cacheRefusal = () =>
+      Response.json(
+        { error: { message: "prompt_cache_options is not supported", code: "validation_error" } },
+        { status: 400 },
+      );
+    for (const order of [
+      [cacheRefusal, strictRefusal],
+      [strictRefusal, cacheRefusal],
+    ]) {
+      resetBedrockFallbacksForTests();
+      // The system-only step is refused too, so the cache steps back to none.
+      const responses =
+        order[0] === cacheRefusal
+          ? [cacheRefusal, cacheRefusal, strictRefusal]
+          : [strictRefusal, cacheRefusal, cacheRefusal];
+      const { calls, fetch } = recorder(...responses, () => Response.json(completion()));
+      const model = ergoModel(chatProvider(), fetch);
+      const result = await getOrCreateTrace(() =>
+        model.getResponse(request({ tools: [strictTool("a", 2)] as any })),
+      );
+      expect(result.output.length).toBeGreaterThan(0);
+      const last = calls.at(-1)!;
+      expect(strictFlags(last)).toEqual([false]);
+      expect(last.body.prompt_cache_options).toBeUndefined();
+      expect(calls).toHaveLength(4);
+    }
   });
 
   test("a refusal of the cache fields themselves steps back to none within the same request", async () => {
