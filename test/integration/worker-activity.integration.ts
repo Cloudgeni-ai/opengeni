@@ -512,6 +512,7 @@ describe("worker activities integration", () => {
       cacheToolsList: false,
       requireApproval: false,
       headers: { Authorization: "Bearer run-secret" },
+      origin: "customer",
     });
   });
 
@@ -636,6 +637,7 @@ describe("worker activities integration", () => {
       requireApproval: false,
       connectionRef,
       headers: {},
+      origin: "customer",
     });
   });
 
