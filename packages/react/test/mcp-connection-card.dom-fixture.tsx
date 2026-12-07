@@ -2041,6 +2041,52 @@ test("after a reload a chat that already uses the connection shows it as done", 
   }
 });
 
+test("a finished card in a chat still waiting on it settles that wait once", async () => {
+  // Setup finished where no card saw it (the system browser after the card
+  // was closed, another window): the chat still waits on the card, so it
+  // would read "Waiting on you" next to a card that says Connected.
+  const h = conversationClient({
+    session: {
+      tools: [{ kind: "mcp", id: "service" }],
+      firstPartyMcpTools: [],
+      toolPolicy: { mode: "workspace_default", inheritedFromSessionId: null },
+      toolPolicyVersion: 3,
+      effectiveToolPolicy: {
+        selectedIds: [],
+        effectiveIds: ["service"],
+        mandatoryIds: [],
+        idsTruncated: false,
+      },
+      awaitingConnectionSince: "2026-12-07T10:00:00.000Z",
+    },
+  });
+  const card = (
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="service"
+      name="Example service"
+      returnUrl="https://host.example/"
+    />
+  );
+  const view = await renderComponent(card);
+  try {
+    await flush();
+    expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
+    expect(h.calls).toEqual(["continueAfterCapabilitySetup"]);
+    expect(h.continuations).toEqual([
+      ["workspace", "session", { capabilityId: "service", alreadyDone: true }],
+    ]);
+    // Later reads of the same card never ask again.
+    await view.rerender(card);
+    await flush();
+    expect(h.calls).toEqual(["continueAfterCapabilitySetup"]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("using your own login here that waits for a passkey step-up offers it, then uses the login", async () => {
   sessionStorage.clear();
   const stepUp = { required: true };

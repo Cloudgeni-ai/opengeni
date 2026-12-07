@@ -1000,10 +1000,12 @@ export type UpdateSessionToolPolicyRequest =
  * that needed the capability. Name the capability from an agent's
  * recommendation card, or the connected account from that account's own card
  * (for example after allowing more access); the account continues only once
- * it is active and holds the access the card asked for.
+ * it is active and holds the access the card asked for. `alreadyDone`: the
+ * card found setup already finished when it loaded while its chat still waited
+ * on it; only the person the card asked can settle that wait.
  */
 export type ContinueAfterCapabilitySetupRequest =
-  | { capabilityId: string }
+  | { capabilityId: string; alreadyDone?: boolean | undefined }
   | { connectionId: string };
 
 /** Why no continuation was sent. Each is a normal outcome, not an error. */

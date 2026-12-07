@@ -857,6 +857,95 @@ describe("conversation connection card", () => {
       await h.close();
     }
   });
+
+  // Opening a chat whose requested server is added already must never draw
+  // the add-server step ("Review server") before the card turns Connected.
+  const addedServer = CapabilityCatalogItem.parse({
+    id: "mcp:reviewed",
+    kind: "mcp",
+    source: "manual",
+    name: "Internal Tools",
+    endpointUrl: "https://mcp.example.test/mcp",
+    runtime: { available: true, mcpServerId: "reviewed" },
+  });
+  const requestedServer = {
+    ...item,
+    id: "custom-mcp-notice-added",
+    capability: null,
+    providerDomain: "mcp.example.test",
+    setupRequest: {
+      kind: "mcp" as const,
+      name: "Internal Tools",
+      endpointUrl: "https://mcp.example.test/mcp",
+      rationale: "Find the requested records.",
+    },
+  } as AuthNeededItem;
+  /** Every text the card showed while it rendered, including its first paint. */
+  async function textsWhileRendering(
+    catalog: { ready: boolean; loaded: boolean },
+    cached: CapabilityCatalogItem,
+  ) {
+    const texts: string[] = [];
+    context.client.createCapability.mockClear();
+    const observer = new MutationObserver(() => texts.push(document.body.textContent ?? ""));
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    Object.assign(context, {
+      workspaceMcpCatalogReady: catalog.ready,
+      workspaceMcpCatalogLoadedSuccessfully: catalog.loaded,
+    });
+    const h = await render(false, catalogItem, cached, false, "workspace", requestedServer);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    observer.disconnect();
+    texts.push(h.host.textContent ?? "");
+    return { h, texts };
+  }
+  const resetCatalogFlags = () =>
+    Object.assign(context, {
+      workspaceMcpCatalogReady: undefined,
+      workspaceMcpCatalogLoadedSuccessfully: undefined,
+    });
+
+  test("a requested server already added is its connection card from the first paint", async () => {
+    createdCatalogItem = addedServer;
+    const { h, texts } = await textsWhileRendering({ ready: true, loaded: true }, addedServer);
+    try {
+      expect(texts.some((text) => text.includes("Review server"))).toBe(false);
+      expect(h.host.textContent).toContain("Connect Internal Tools");
+      expect(context.client.createCapability).not.toHaveBeenCalled();
+    } finally {
+      createdCatalogItem = null;
+      resetCatalogFlags();
+      await h.close();
+    }
+  });
+
+  test("a requested server waits quietly while the chat's catalog loads", async () => {
+    createdCatalogItem = addedServer;
+    const { h, texts } = await textsWhileRendering({ ready: false, loaded: false }, catalogItem);
+    try {
+      expect(texts.some((text) => text.includes("Review server"))).toBe(false);
+      expect(h.host.textContent).toContain(t("sessionMcpCapabilityCard.checkingConnection"));
+      expect(h.host.querySelectorAll("button")).toHaveLength(0);
+    } finally {
+      createdCatalogItem = null;
+      resetCatalogFlags();
+      await h.close();
+    }
+  });
+
+  test("when the chat's catalog failed, the card checks on its own before offering Review server", async () => {
+    createdCatalogItem = addedServer;
+    const { h, texts } = await textsWhileRendering({ ready: true, loaded: false }, catalogItem);
+    try {
+      // Its own read finds the server: straight to the connection card.
+      expect(texts.some((text) => text.includes("Review server"))).toBe(false);
+      expect(h.host.textContent).toContain("Connect Internal Tools");
+    } finally {
+      createdCatalogItem = null;
+      resetCatalogFlags();
+      await h.close();
+    }
+  });
   const githubItem = {
     ...catalogItem,
     id: "api:github-app",

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AuthNeededItem } from "../../../timeline";
+import type { CapabilityCatalogItem } from "../../types";
+import { t } from "../../lib/console-text";
 import { useAppContext } from "../../app-context";
 import { apiErrorFacts, userErrorText } from "../../../ui/api-error";
 import { canAddWorkspaceIntegrations, hasWorkspacePermission } from "../../lib/permissions";
@@ -21,6 +23,16 @@ type Props = {
   onConfigured?: (() => Promise<void>) | undefined;
   onRegistered: (id: string, restoreFocus: boolean, openSetup?: boolean) => void;
 };
+
+/** The workspace's live entry for a server an agent asked to add, once added. */
+export function addedSetupServer(
+  catalog: readonly CapabilityCatalogItem[],
+  endpointUrl: string,
+): CapabilityCatalogItem | undefined {
+  return catalog.find(
+    (entry) => entry.kind === "mcp" && entry.endpointUrl === endpointUrl && !entry.stale,
+  );
+}
 
 /** A proposed URL is untrusted display data until the human submits this form.
  * Creation uses the ordinary human-only Capabilities endpoint; the existing
@@ -56,6 +68,9 @@ function MicrosoftDynamicsCard({ item, workspaceId, onRegistered }: Props) {
   const endpointUrl = proposal.endpointUrl;
   const host = new URL(endpointUrl).hostname;
   const [busy, setBusy] = useState(false);
+  // Whether the environment is added already isn't known until the catalog
+  // is read: no Connect before then.
+  const [checking, setChecking] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const canManage = canAddWorkspaceIntegrations(
     context.accessContext,
@@ -63,28 +78,27 @@ function MicrosoftDynamicsCard({ item, workspaceId, onRegistered }: Props) {
     context.workspaceMemberIntegrationSetup,
   );
   const existing = async () =>
-    (await context.client.listCapabilities(workspaceId)).items.find(
-      (entry) => entry.kind === "mcp" && entry.endpointUrl === endpointUrl && !entry.stale,
-    );
+    addedSetupServer((await context.client.listCapabilities(workspaceId)).items, endpointUrl);
   useEffect(() => {
     let active = true;
     // Once added, this card is the environment's ordinary connection card.
     void context.client
       .listCapabilities(workspaceId)
       .then((catalog) => {
-        const found = catalog.items.find(
-          (entry) => entry.kind === "mcp" && entry.endpointUrl === endpointUrl && !entry.stale,
-        );
+        const found = addedSetupServer(catalog.items, endpointUrl);
         if (active && found) onRegistered(found.id, false);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setChecking(false);
+      });
     return () => {
       active = false;
     };
   }, [context.client, workspaceId, endpointUrl, onRegistered]);
 
   async function connect() {
-    if (busy || !canManage) return;
+    if (busy || checking || !canManage) return;
     setBusy(true);
     setError(null);
     try {
@@ -117,6 +131,14 @@ function MicrosoftDynamicsCard({ item, workspaceId, onRegistered }: Props) {
     }
   }
 
+  if (checking)
+    return (
+      <CheckingSetupCard
+        name={MICROSOFT_DYNAMICS_CONNECTION_NAME}
+        subtitle={host}
+        logo={bundledServiceLogo({ id: "", mcpUrl: endpointUrl })}
+      />
+    );
   return (
     <SessionCapabilityFrame
       name={MICROSOFT_DYNAMICS_CONNECTION_NAME}
@@ -143,6 +165,38 @@ function MicrosoftDynamicsCard({ item, workspaceId, onRegistered }: Props) {
   );
 }
 
+/**
+ * A requested server whose catalog check hasn't answered yet: its name and a
+ * quiet line, never an action the check may show isn't needed.
+ */
+function CheckingSetupCard({
+  name,
+  subtitle,
+  logo,
+}: {
+  name: string;
+  subtitle: string;
+  logo: string | null;
+}) {
+  return (
+    <SessionCapabilityFrame
+      name={name}
+      subtitle={subtitle}
+      logo={logo}
+      typeLabel=""
+      description={t("sessionMcpCapabilityCard.checkingConnection")}
+      skill={false}
+      expanded={false}
+      complete={false}
+      actionLabel=""
+      note=""
+      onOpen={() => undefined}
+      onClose={() => undefined}
+      pending
+    />
+  );
+}
+
 function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
   const context = useAppContext();
   const proposal = item.setupRequest!;
@@ -163,10 +217,7 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
       .listCapabilities(workspaceId)
       .then((catalog) => {
         if (!active) return;
-        const existing = catalog.items.find(
-          (entry) =>
-            entry.kind === "mcp" && entry.endpointUrl === proposal.endpointUrl && !entry.stale,
-        );
+        const existing = addedSetupServer(catalog.items, proposal.endpointUrl);
         if (existing) onRegistered(existing.id, expandedRef.current);
       })
       .catch(() => {
@@ -208,8 +259,9 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
     try {
       // A replayed card, or an uncertain creation response, must not write a
       // second catalog row when the endpoint is already present.
-      const existing = (await context.client.listCapabilities(workspaceId)).items.find(
-        (entry) => entry.kind === "mcp" && entry.endpointUrl === url.trim() && !entry.stale,
+      const existing = addedSetupServer(
+        (await context.client.listCapabilities(workspaceId)).items,
+        url.trim(),
       );
       if (existing) {
         onRegistered(existing.id, true);
@@ -227,8 +279,9 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
       // Read back before offering a retry: the write may have committed even
       // if the response was lost. Never silently repeat an uncertain POST.
       try {
-        const matching = (await context.client.listCapabilities(workspaceId)).items.find(
-          (entry) => entry.kind === "mcp" && entry.endpointUrl === url.trim() && !entry.stale,
+        const matching = addedSetupServer(
+          (await context.client.listCapabilities(workspaceId)).items,
+          url.trim(),
         );
         if (matching) {
           onRegistered(matching.id, true);
@@ -250,6 +303,11 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
     }
   }
 
+  // The server may be added already (the card then becomes its connection
+  // card): no Review server until the catalog says it isn't. A failed read
+  // still ends the check; submitting reads again.
+  if (checking && !expanded)
+    return <CheckingSetupCard name={proposal.name} subtitle={item.providerDomain} logo={null} />;
   return (
     <SessionCapabilityFrame
       name={proposal.name}

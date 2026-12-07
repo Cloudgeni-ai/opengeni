@@ -26,7 +26,12 @@ import {
 import type { OrganizationApproval } from "../connect-setup-model";
 import { useConnect } from "../hooks/use-connect";
 import { useOpenGeniText } from "../messages/runtime";
-import { attachSessionCapability } from "../session-capability-policy";
+import {
+  attachSessionCapability,
+  settleFinishedCapabilityCard,
+} from "../session-capability-policy";
+import { fetchSharedQuery } from "../hooks/shared-query";
+import { connectCardSessionQueryKey } from "./mcp-capability-connect-flow";
 
 export type IntegrationCapabilityConnectInput = {
   client: ChatClient<OpenGeniClient>;
@@ -283,6 +288,20 @@ export function useIntegrationCapabilityConnect({
       }
       if (connectedNow) {
         setAvailability({ kind: "connected" });
+        // Connected before this card did anything, yet the chat may still
+        // wait on it: setup finished where no card saw it. Settle that wait,
+        // as finishing here would have; the server checks it is this card's.
+        void fetchSharedQuery(
+          client,
+          connectCardSessionQueryKey(workspaceId, sessionId),
+          async () => await client.getSession(workspaceId, sessionId, { fresh: true }),
+          { fresh: false },
+        )
+          .then((session) => {
+            if (live() && session?.awaitingConnectionSince)
+              settleFinishedCapabilityCard(client, workspaceId, sessionId, capabilityId);
+          })
+          .catch(() => undefined);
         return;
       }
       const provider = providers.find((entry) => entry.id === definitionId);

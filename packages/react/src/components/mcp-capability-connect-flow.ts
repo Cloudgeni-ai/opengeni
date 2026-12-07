@@ -41,6 +41,7 @@ import {
   attachSessionCapability,
   continueAfterCapabilitySetup,
   sessionUsesCapability,
+  settleFinishedCapabilityCard,
 } from "../session-capability-policy";
 import { workspaceHasNobodyToShareWith } from "../workspace-sharing";
 import { ADMIN_PASSKEY_STEP_UP_REQUIRED_CODE } from "@opengeni/contracts/managed-sign-in-methods";
@@ -436,6 +437,8 @@ export function useMcpCapabilityConnect({
   // (the mount check, or setup that opened at once) leaves the closed card
   // on "couldn't check", never on Connect.
   const checkedOnce = useRef(remembered !== null);
+  // This mount already asked the server to settle a wait its card found done.
+  const settledWait = useRef(false);
   const startKey = useRef(crypto.randomUUID());
   const advanceKey = useRef(crypto.randomUUID());
   const startInput = useRef<string | null>(null);
@@ -459,7 +462,10 @@ export function useMcpCapabilityConnect({
    * flight or a few seconds old; every read after an action reads afresh and
    * updates the shared reads, which the other settled cards follow.
    */
-  async function load(active: () => boolean = current, options: { fresh?: boolean } = {}) {
+  async function load(
+    active: () => boolean = current,
+    options: { fresh?: boolean; mount?: boolean } = {},
+  ) {
     const invocation = lifetime.current;
     const fresh = options.fresh ?? true;
     const [catalog, accounts, session] = await Promise.all([
@@ -535,6 +541,20 @@ export function useMcpCapabilityConnect({
     setComplete(reading.complete);
     setSettled(true);
     checkedOnce.current = true;
+    // Done before this card did anything, yet the chat still waits on a
+    // connection card: setup finished where no card saw it (another window or
+    // device, or after the card was closed). Settle that wait once, as
+    // finishing setup here would have; the server checks it is this card's.
+    if (
+      options.mount &&
+      reading.complete &&
+      sessionId &&
+      session?.awaitingConnectionSince &&
+      !settledWait.current
+    ) {
+      settledWait.current = true;
+      settleFinishedCapabilityCard(client, workspaceId, sessionId, resolved.id);
+    }
     if (checkFailedRef.current) {
       checkFailedRef.current = false;
       setCheckFailed(false);
@@ -551,7 +571,7 @@ export function useMcpCapabilityConnect({
     // flight; that must not suppress the replacement mount's initialization.
     if (dialogOnly) setBusy(true);
     void (async () => {
-      await load(current, { fresh: false });
+      await load(current, { fresh: false, mount: true });
       if (abort.signal.aborted || !dialogOnly) return;
       await recoverSavedAttempt();
     })()

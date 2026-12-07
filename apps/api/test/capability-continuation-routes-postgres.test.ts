@@ -20,6 +20,7 @@ import {
   installApiIntegration,
   createOrganizationApiKey,
   encryptEnvironmentValue,
+  latestCapabilityAuthNotice,
   listSessionSystemUpdatesForTurn,
   peekSessionWork,
   reconcileAttachedBrowserInventory,
@@ -214,8 +215,16 @@ const FIKEN_CARD = {
   },
 };
 
-/** The agent asks for a capability (Fiken by default) with a connect card and ends its turn. */
-async function idleSessionWithFikenCard(f: Fixture, card: typeof FIKEN_CARD = FIKEN_CARD) {
+/**
+ * The agent asks for a capability (Fiken by default) with a connect card and
+ * ends its turn. With `notice`, the card also marks the chat as waiting on the
+ * person, as a live card does.
+ */
+async function idleSessionWithFikenCard(
+  f: Fixture,
+  card: typeof FIKEN_CARD = FIKEN_CARD,
+  options: { notice?: boolean } = {},
+) {
   const created = await f.app.request(sessionsPath(f), {
     method: "POST",
     headers: f.host,
@@ -243,10 +252,22 @@ async function idleSessionWithFikenCard(f: Fixture, card: typeof FIKEN_CARD = FI
           capability: card.capability,
         },
       },
+      ...(options.notice
+        ? [
+            {
+              type: "session.notification.posted" as const,
+              payload: connectionCardNotice({
+                providerDomain: card.providerDomain,
+                reason: "missing_connection",
+                capability: card.capability,
+              })!,
+            },
+          ]
+        : []),
     ],
   );
   await settle(f, session.id, first, false);
-  return session;
+  return { ...session, cardTurnId: first.turn.id };
 }
 
 async function continueAfterSetup(
@@ -254,11 +275,12 @@ async function continueAfterSetup(
   sessionId: string,
   capabilityId: string,
   headers: Record<string, string> = f.host,
+  extra: { alreadyDone?: true } = {},
 ) {
   return await f.app.request(sessionsPath(f, `/${sessionId}/capability-continuations`), {
     method: "POST",
     headers,
-    body: JSON.stringify({ capabilityId }),
+    body: JSON.stringify({ capabilityId, ...extra }),
   });
 }
 
@@ -813,5 +835,109 @@ describe("capability continuation API", () => {
     const computer = await continueAfterSetup(f, computerAfter.id, chromeCard.id);
     expect(await computer.json()).toEqual({ outcome: "not_needed", reason: "not_applicable" });
     expect(await waitingIn(computerAfter.id)).toBe(true);
+  });
+
+  test("a card that finds setup already done settles its own chat's wait, once, for the person it asked", async () => {
+    // Setup finished where no card saw it (the system browser after the card
+    // closed, another window): the chat still read "Waiting on you" next to a
+    // card that said Connected, until something withdrew the card's notice.
+    const f = await fixture();
+    const waitingIn = async (sessionId: string) => {
+      const [row] = await shared.admin<Array<{ since: Date | null }>>`
+        select awaiting_connection_since as since from sessions where id = ${sessionId}`;
+      return row!.since !== null;
+    };
+    const wakes = () => f.workflow.calls.filter((call) => call === "wakeSessionWorkflow").length;
+    const session = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
+    // The same person's other chat asking for Fiken: its own card settles it.
+    const sameAsk = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
+    // A shared chat whose card asked someone else.
+    const othersCard = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
+    await shared.admin`
+      update session_turns set initiating_human_subject_id = 'user:someone-else'
+      where id = ${othersCard.cardTurnId}`;
+    // A chat whose card no longer waits on anyone.
+    const notWaiting = await idleSessionWithFikenCard(f);
+    expect(await waitingIn(session.id)).toBe(true);
+    expect(await waitingIn(notWaiting.id)).toBe(false);
+    await connectFiken(f);
+    for (const chat of [session, sameAsk, othersCard, notWaiting]) await attachFiken(f, chat.id);
+    const wakesBefore = wakes();
+    const alreadyDone = (sessionId: string) =>
+      continueAfterSetup(f, sessionId, "api:fiken", f.host, { alreadyDone: true });
+
+    const others = await alreadyDone(othersCard.id);
+    expect(others.status, await others.clone().text()).toBe(200);
+    expect(await others.json()).toEqual({ outcome: "not_needed", reason: "not_requester" });
+    expect(await waitingIn(othersCard.id)).toBe(true);
+
+    const idle = await alreadyDone(notWaiting.id);
+    expect(await idle.json()).toEqual({ outcome: "not_needed", reason: "no_card" });
+    expect(wakes()).toBe(wakesBefore);
+
+    const settled = await alreadyDone(session.id);
+    expect(settled.status, await settled.clone().text()).toBe(200);
+    expect(((await settled.json()) as { outcome: string }).outcome).toBe("queued");
+    expect(await waitingIn(session.id)).toBe(false);
+    expect(wakes()).toBe(wakesBefore + 1);
+    // Only this chat: the other chat's card settles when it is seen.
+    expect(await waitingIn(sameAsk.id)).toBe(true);
+
+    // Seen again (another window, a reload): nothing left to settle.
+    const again = await alreadyDone(session.id);
+    expect(await again.json()).toEqual({ outcome: "not_needed", reason: "no_card" });
+    expect(wakes()).toBe(wakesBefore + 1);
+  });
+
+  test("a request to add a server counts as the card of the capability it became", async () => {
+    const f = await fixture();
+    const created = await f.app.request(sessionsPath(f), {
+      method: "POST",
+      headers: f.host,
+      body: JSON.stringify({ initialMessage: "connect our tools", model: "scripted-model" }),
+    });
+    expect(created.status, await created.clone().text()).toBe(202);
+    const session = (await created.json()) as Session;
+    const turn = await claim(f, session.id);
+    await settle(f, session.id, turn, true);
+    await appendSessionEventsForTurnAttempt(
+      client.db,
+      f.workspaceId,
+      session.id,
+      turn.turn.id,
+      turn.turn.executionGeneration,
+      turn.attemptId,
+      [
+        {
+          type: "tool.auth_needed",
+          payload: {
+            serverId: "opengeni",
+            toolName: "custom_mcp_setup_request",
+            providerDomain: "mcp.example.test",
+            reason: "missing_connection",
+            setupRequest: {
+              kind: "mcp",
+              name: "Internal Tools",
+              endpointUrl: "https://mcp.example.test/mcp",
+              rationale: "Find the records.",
+            },
+          },
+        },
+      ],
+    );
+    await settle(f, session.id, turn, false);
+    const lookup = (endpointUrl?: string) =>
+      latestCapabilityAuthNotice(client.db, {
+        workspaceId: f.workspaceId,
+        sessionId: session.id,
+        capabilityId: "mcp:internal-tools",
+        ...(endpointUrl ? { endpointUrl } : {}),
+      });
+    // Matched by address, as the continuation matches it, whatever the case
+    // or a trailing slash.
+    const card = await lookup("https://MCP.example.test/mcp/");
+    expect(card?.payload.setupRequest).toMatchObject({ name: "Internal Tools" });
+    expect(await lookup("https://other.example.test/mcp")).toBeNull();
+    expect(await lookup()).toBeNull();
   });
 });

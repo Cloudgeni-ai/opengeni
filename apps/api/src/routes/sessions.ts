@@ -3449,11 +3449,12 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     workspaceId: string,
     sessionId: string,
     keys: readonly ConnectionCardWithdrawalKey[],
+    options: { thisChatOnly?: boolean } = {},
   ): Promise<void> {
     const sessions = connectionCardWithdrawals(
       { workspaceId, sessionId },
       keys,
-      await listInboxItems(db, person),
+      options.thisChatOnly ? [] : await listInboxItems(db, person),
     );
     for (const [id, entry] of sessions) {
       await appendAndPublishEvents(
@@ -3532,6 +3533,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         });
       }
       const payload = await parseRequestJson(c, ContinueAfterCapabilitySetupRequest);
+      const alreadyDone = "capabilityId" in payload && payload.alreadyDone === true;
       const session = await getSessionForSubject(
         db,
         workspaceId,
@@ -3662,13 +3664,38 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             : {}),
         };
       }
+      const noticeKeys = connectionCardNoticeKeys(payload, target, askedScopes);
+      if (alreadyDone) {
+        // The card found setup already done when it loaded: finished in another
+        // window, on another device, or after the card was closed. Settle it
+        // only while this chat still waits on it, and only for the person it
+        // asked; anyone else viewing a shared chat leaves it as it is.
+        const card = await latestCapabilityAuthNotice(db, {
+          workspaceId,
+          sessionId,
+          capabilityId: target.capabilityId,
+          ...(target.endpointUrl ? { endpointUrl: target.endpointUrl } : {}),
+        }).catch(() => null);
+        if (!card || !noticeKeys.some((entry) => card.awaitingConnectionKeys.includes(entry.key)))
+          return c.json({
+            outcome: "not_needed",
+            reason: "no_card",
+          } satisfies ContinueAfterCapabilitySetupResponse);
+        if (card.askedBySubjectId !== grant.subjectId)
+          return c.json({
+            outcome: "not_needed",
+            reason: "not_requester",
+          } satisfies ContinueAfterCapabilitySetupResponse);
+      }
       // The card is done: it no longer needs the person, here or in another
       // chat that asked for the same account, whatever the agent does next.
+      // A card that found it already done settles its own chat only.
       await withdrawConnectionCardNotices(
         { accountId: grant.accountId, subjectId: grant.subjectId },
         workspaceId,
         sessionId,
-        connectionCardNoticeKeys(payload, target, askedScopes),
+        noticeKeys,
+        { thisChatOnly: alreadyDone },
       ).catch(() => undefined);
       const result = await enqueueCapabilitySetupContinuation(db, {
         accountId: grant.accountId,

@@ -25,7 +25,7 @@ import { capabilityLogoSource } from "./capability-logo-source";
 import { DetailBody, type ConnectAction } from "./capability-detail-sheet";
 import { performCapabilityAction } from "./perform-capability-action";
 import { useCapabilitiesCatalog } from "./use-capabilities-catalog";
-import { SessionCustomMcpCard } from "./session-custom-mcp-card";
+import { addedSetupServer, SessionCustomMcpCard } from "./session-custom-mcp-card";
 import { SessionConnectInputsCard } from "./session-connect-inputs-card";
 import {
   capabilityConnectPlan,
@@ -113,7 +113,26 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       />
     );
   }
-  if (props.item.setupRequest && !registered) {
+  const setupRequest = props.item.setupRequest;
+  // A server the agent asked to add that is in the workspace already is that
+  // server's connection card from the first paint: opening the chat never
+  // shows the add-server step before the card turns Connected.
+  const added =
+    setupRequest && !setupRequest.mcpSetup && !registered
+      ? context.workspaceMcpCatalogLoadedSuccessfully
+        ? addedSetupServer(context.workspaceCapabilityCatalog, setupRequest.endpointUrl)
+        : undefined
+      : undefined;
+  const current = registered ?? (added ? { id: added.id, restoreFocus: false, open: false } : null);
+  // Until the catalog has loaded, whether the server is added isn't known.
+  if (
+    setupRequest &&
+    !setupRequest.mcpSetup &&
+    !current &&
+    context.workspaceMcpCatalogReady === false
+  )
+    return <CheckingCapabilityCard name={setupRequest.name} connection />;
+  if (setupRequest && !current) {
     return (
       <SessionCustomMcpCard
         key={`${props.workspaceId}:${props.item.id}`}
@@ -125,12 +144,12 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       />
     );
   }
-  const item = registered
+  const item = current
     ? {
         ...props.item,
         setupRequest: null,
         capability: {
-          id: registered.id,
+          id: current.id,
           name: props.item.setupRequest?.name ?? props.item.capability!.name,
           kind: "mcp" as const,
           source: "manual" as const,
@@ -258,7 +277,7 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
         reconnectConnectionId={capabilityReconnectConnectionId(item)}
         returnUrl={page.href()}
         onConfigured={props.onConfigured}
-        openOnMount={registered?.open ?? false}
+        openOnMount={current?.open ?? false}
         onOpenedOnMount={openedSetup}
       />
     );
@@ -268,8 +287,8 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       key={`${props.workspaceId}:${props.sessionId}:${capability!.id}`}
       {...props}
       item={item}
-      restoreFocus={registered?.restoreFocus ?? false}
-      openSetup={registered?.open ?? false}
+      restoreFocus={current?.restoreFocus ?? false}
+      openSetup={current?.open ?? false}
       onOpenedSetup={openedSetup}
     />
   );

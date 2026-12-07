@@ -98880,11 +98880,13 @@ export async function latestConnectionAuthNotice(
  * The latest auth notice this chat showed for one capability, such as a
  * Connected Machine, with whom it asked, so the caller can
  * tell which request is still open, and for whom, before it clears that
- * request's wait. Null when the chat showed none.
+ * request's wait. With `endpointUrl`, an agent's request to add that server
+ * (posted before the capability existed) counts as the capability's card.
+ * Null when the chat showed none.
  */
 export async function latestCapabilityAuthNotice(
   db: Database,
-  input: { workspaceId: string; sessionId: string; capabilityId: string },
+  input: { workspaceId: string; sessionId: string; capabilityId: string; endpointUrl?: string },
 ): Promise<{
   id: string;
   payload: Record<string, unknown>;
@@ -98895,6 +98897,11 @@ export async function latestCapabilityAuthNotice(
 } | null> {
   return await withWorkspaceSessionActivityRls(db, input.workspaceId, async (scoped) => {
     const tx = scoped as unknown as Database;
+    const capabilityCard = sql`${schema.sessionEvents.payload} -> 'capability' ->> 'id' = ${input.capabilityId}`;
+    // The same address match the continuation uses (latestAuthCardTx).
+    const setupRequestCard = input.endpointUrl
+      ? sql`rtrim(lower(${schema.sessionEvents.payload} -> 'setupRequest' ->> 'endpointUrl'), '/') = rtrim(lower(${input.endpointUrl}), '/')`
+      : null;
     const [card] = await tx
       .select({
         id: schema.sessionEvents.id,
@@ -98908,7 +98915,7 @@ export async function latestCapabilityAuthNotice(
           eq(schema.sessionEvents.workspaceId, input.workspaceId),
           eq(schema.sessionEvents.sessionId, input.sessionId),
           eq(schema.sessionEvents.type, "tool.auth_needed"),
-          sql`${schema.sessionEvents.payload} -> 'capability' ->> 'id' = ${input.capabilityId}`,
+          setupRequestCard ? sql`(${capabilityCard} or ${setupRequestCard})` : capabilityCard,
         ),
       )
       .orderBy(desc(schema.sessionEvents.sequence))
