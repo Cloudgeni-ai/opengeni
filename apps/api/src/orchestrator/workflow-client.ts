@@ -1,8 +1,4 @@
-import {
-  Client as TemporalClient,
-  Connection,
-  WorkflowNotFoundError,
-} from "@temporalio/client";
+import { Client as TemporalClient, Connection, WorkflowNotFoundError } from "@temporalio/client";
 import {
   resolveOrchestratorEngines,
   temporalConnectionOptions,
@@ -96,7 +92,11 @@ function temporalSessionPort(client: TemporalClient): TemporalSessionSignalPort 
         workflowId: target.workflowId,
         workflowIdReusePolicy: "ALLOW_DUPLICATE",
         args: [
-          { accountId: target.accountId, workspaceId: target.workspaceId, sessionId: target.sessionId },
+          {
+            accountId: target.accountId,
+            workspaceId: target.workspaceId,
+            sessionId: target.sessionId,
+          },
         ],
         signal: signal.kind,
         signalArgs: temporalSignalArgs(signal),
@@ -104,7 +104,9 @@ function temporalSessionPort(client: TemporalClient): TemporalSessionSignalPort 
     },
     signal: async (target, signal) => {
       try {
-        await client.workflow.getHandle(target.workflowId).signal(signal.kind, ...temporalSignalArgs(signal));
+        await client.workflow
+          .getHandle(target.workflowId)
+          .signal(signal.kind, ...temporalSignalArgs(signal));
         return "delivered";
       } catch (error) {
         if (error instanceof WorkflowNotFoundError) return "not_found";
@@ -120,7 +122,9 @@ function temporalSessionPort(client: TemporalClient): TemporalSessionSignalPort 
  * the router), non-session starts go to the primary engine (pg-boss jobs or
  * Temporal), and user schedules to the orchestrated synchronizer.
  */
-export async function createOrchestratorApiWorkflowClient<B extends ApiWorkflowClientBundle>(input: {
+export async function createOrchestratorApiWorkflowClient<
+  B extends ApiWorkflowClientBundle,
+>(input: {
   settings: Settings;
   db: Database;
   temporal: () => Promise<B>;
@@ -131,7 +135,8 @@ export async function createOrchestratorApiWorkflowClient<B extends ApiWorkflowC
   handoverSweepIntervalMs?: number;
 }): Promise<B> {
   const { settings, db } = input;
-  const engines = input.engines ?? (await resolveApiOrchestratorEngines(settings, db, input.logger));
+  const engines =
+    input.engines ?? (await resolveApiOrchestratorEngines(settings, db, input.logger));
   if (!engines.postgres) return await input.temporal();
 
   const temporalBundle = engines.temporal ? await input.temporal() : undefined;
@@ -150,7 +155,9 @@ export async function createOrchestratorApiWorkflowClient<B extends ApiWorkflowC
       connection = await Connection.connect(temporalConnectionOptions(settings));
       const opened = connection;
       closers.push(() => opened.close());
-      port = temporalSessionPort(new TemporalClient({ connection, namespace: settings.temporalNamespace }));
+      port = temporalSessionPort(
+        new TemporalClient({ connection, namespace: settings.temporalNamespace }),
+      );
     }
     const { openApiPostgresJobs } = await import("./postgres-jobs");
     jobs = await openApiPostgresJobs({ settings, db });
@@ -172,7 +179,11 @@ export async function createOrchestratorApiWorkflowClient<B extends ApiWorkflowC
     await closeAll();
     throw error;
   }
-  const router = createOrchestratorSessionRouter({ db, engines, ...(port ? { temporal: port } : {}) });
+  const router = createOrchestratorSessionRouter({
+    db,
+    engines,
+    ...(port ? { temporal: port } : {}),
+  });
   const target = (value: {
     accountId: string;
     workspaceId: string;
@@ -242,7 +253,10 @@ export async function createOrchestratorApiWorkflowClient<B extends ApiWorkflowC
       await markDelivered({ ...capacity, wakeRevision: capacity.workflowWakeRevision });
     },
     signalApprovalDecision: async (decision) => {
-      await router.deliver(target(decision), { kind: "approvalDecision", eventId: decision.eventId });
+      await router.deliver(target(decision), {
+        kind: "approvalDecision",
+        eventId: decision.eventId,
+      });
       await markDelivered({ ...decision, wakeRevision: decision.workflowWakeRevision });
     },
   };

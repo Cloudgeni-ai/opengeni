@@ -915,15 +915,15 @@ export async function createOpenGeniWorkerService(
     const orchestratorEngines = orchestrator?.engines;
     const postgresJobs = orchestratorEngines
       ? await (
-            await import("./orchestrator/jobs/worker-jobs")
-          ).openPostgresWorkerJobs({
-            settings,
-            engines: orchestratorEngines,
-            db: options.activityDependencies.db,
-            role: options.role,
-            observability,
-          })
-        : undefined;
+          await import("./orchestrator/jobs/worker-jobs")
+        ).openPostgresWorkerJobs({
+          settings,
+          engines: orchestratorEngines,
+          db: options.activityDependencies.db,
+          role: options.role,
+          observability,
+        })
+      : undefined;
     if (postgresJobs) schedules.push(postgresJobs);
     const jobStarts = postgresJobs?.primary ? postgresJobs.starts : undefined;
     // ---- end Postgres orchestrator jobs ----

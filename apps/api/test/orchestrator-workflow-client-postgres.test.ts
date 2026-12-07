@@ -52,7 +52,7 @@ function fakeTemporal(calls: string[]): ApiWorkflowClientBundle {
     temporalSchedules: {
       synchronizer: { sync: record("temporal:sync"), remove: record("temporal:remove") },
       schedule: { getHandle: () => ({}) } as never,
-      withDeadline: async <T,>(_deadline: number, work: () => Promise<T>) => await work(),
+      withDeadline: async <T>(_deadline: number, work: () => Promise<T>) => await work(),
       upsert: record("temporal:upsert"),
       remove: record("temporal:remove"),
     },
