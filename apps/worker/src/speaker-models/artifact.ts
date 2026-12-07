@@ -33,6 +33,16 @@ const EMBEDDING_LICENSE_URL =
   "https://raw.githubusercontent.com/modelscope/3D-Speaker/065629c313eaf1a01c65c640c46d77e61e9607b4/LICENSE";
 const ALIGNMENT_BASE =
   "https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12/resolve/6abf1ece20cd2308bdb7d13cd78ec1c44fa4c094";
+// Telling speakers apart: WeSpeaker ResNet34-LM (VoxCeleb, CC-BY-4.0) with
+// the PLDA trained for it by BUT Speech@FIT, as pyannote community-1 ships
+// them, for VBx clustering. The voice vectors that recognise people across
+// recordings stay on `embedding.onnx`.
+const DIARIZATION_EMBEDDING_URL =
+  "https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/7829dca2f727a909e19d85983779c16db91a8f98/wespeaker_en_voxceleb_resnet34_LM.onnx";
+const DIARIZATION_EMBEDDING_LICENSE_URL =
+  "https://raw.githubusercontent.com/wenet-e2e/wespeaker/9fecd6cb4f47475d01761d87c826298dff4ef18c/docs/pretrained.md";
+const PLDA_BASE =
+  "https://huggingface.co/pyannote-community/speaker-diarization-community-1/resolve/8a527374977391da736e0daaef26855d949d9685";
 
 export const SPEAKER_MODEL_FILES: readonly SpeakerModelFile[] = [
   {
@@ -75,6 +85,56 @@ export const SPEAKER_MODEL_FILES: readonly SpeakerModelFile[] = [
       kind: "file",
       url: EMBEDDING_LICENSE_URL,
       sha256: "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    },
+  },
+  {
+    name: "diarization-embedding.onnx",
+    sha256: "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b",
+    size: 26_530_589,
+    source: {
+      kind: "file",
+      url: DIARIZATION_EMBEDDING_URL,
+      sha256: "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b",
+    },
+  },
+  {
+    name: "diarization-embedding-LICENSE",
+    sha256: "34a46fc9faeb6a5c8204c840a06b1ca94fc5ac3c52d5460f5bd6c1bf9aa701cf",
+    size: 13_382,
+    source: {
+      kind: "file",
+      url: DIARIZATION_EMBEDDING_LICENSE_URL,
+      sha256: "34a46fc9faeb6a5c8204c840a06b1ca94fc5ac3c52d5460f5bd6c1bf9aa701cf",
+    },
+  },
+  {
+    name: "xvec_transform.npz",
+    sha256: "325f1ce8e48f7e55e9c8aa47e05d2766b7c48c4b25b8de8dd751e7a4cc5fbe8f",
+    size: 134_376,
+    source: {
+      kind: "file",
+      url: `${PLDA_BASE}/plda/xvec_transform.npz`,
+      sha256: "325f1ce8e48f7e55e9c8aa47e05d2766b7c48c4b25b8de8dd751e7a4cc5fbe8f",
+    },
+  },
+  {
+    name: "plda.npz",
+    sha256: "9b77bcd840692710dd3496f62ecfeed8d8e5f002fd991b785079b244eab7d255",
+    size: 133_852,
+    source: {
+      kind: "file",
+      url: `${PLDA_BASE}/plda/plda.npz`,
+      sha256: "9b77bcd840692710dd3496f62ecfeed8d8e5f002fd991b785079b244eab7d255",
+    },
+  },
+  {
+    name: "plda-LICENSE",
+    sha256: "2db91f9265bd81f1653ff088b5bff22bf6aebebea03328513af65501643f8a31",
+    size: 9_978,
+    source: {
+      kind: "file",
+      url: `${PLDA_BASE}/README.md`,
+      sha256: "2db91f9265bd81f1653ff088b5bff22bf6aebebea03328513af65501643f8a31",
     },
   },
   {
@@ -145,8 +205,8 @@ export function speakerModelsManifestBytes(
     annotations: {
       "org.opencontainers.image.source": "https://github.com/Cloudgeni-ai/opengeni",
       "org.opencontainers.image.description":
-        "Opengeni recording speaker models: pyannote segmentation 3.0, 3D-Speaker CAM++ and Omnilingual ASR CTC 300M int8, as exported by sherpa-onnx.",
-      "org.opencontainers.image.licenses": "MIT AND Apache-2.0",
+        "Opengeni recording speaker models: pyannote segmentation 3.0, 3D-Speaker CAM++, WeSpeaker ResNet34-LM with its VBx PLDA, and Omnilingual ASR CTC 300M int8, as exported by sherpa-onnx.",
+      "org.opencontainers.image.licenses": "MIT AND Apache-2.0 AND CC-BY-4.0",
     },
   });
 }
@@ -161,7 +221,7 @@ export function sha256Hex(bytes: string | Uint8Array): string {
  * silently move the reference deployments use.
  */
 export const SPEAKER_MODELS_MANIFEST_DIGEST =
-  "sha256:9d8f699f5f2183c524ee612be496d7645551a241d468c9abfef489953b61556e";
+  "sha256:d189f43ead668a08e7ad4121ed4ef55194a0436430247030f6349140bce798c7";
 
 /** `<registry>/<repository>@sha256:<manifest digest>`: the default `OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT`. */
 export const SPEAKER_MODELS_ARTIFACT_REFERENCE = `${SPEAKER_MODELS_REPOSITORY}@${SPEAKER_MODELS_MANIFEST_DIGEST}`;

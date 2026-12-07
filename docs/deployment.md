@@ -1179,8 +1179,9 @@ With the defaults, the only new work a worker or API process does is to read
 the one-row `orchestrator_cutover_marker` table at startup and every 30 s
 while it is empty; until a row appears everything runs exactly as before. If
 the row appears (another process ran the Postgres engine on this database),
-the process starts the Postgres session engine in place to fence and drain it;
-background jobs and schedules on that engine start at its next restart.
+the process starts the Postgres engine in place to fence and drain it: its
+session engine, and on workers its job lanes and the user schedule tick. A
+failed start is retried every 30 s, and each failure is logged with its cause.
 `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` is how long a turn on the Postgres
 engine may go without a lease renewal (every 10 s) before it is declared lost
 and recovered. `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` caps the session loops
@@ -1257,7 +1258,7 @@ instead of draining the built-in loopback address.
 #### Scheduled tasks on the Postgres orchestrator
 
 Control workers fire due schedules from
-`scheduled_task_orchestration_claims` (migration 1876), a table that holds
+`scheduled_task_orchestration_claims` (migration 1877), a table that holds
 only ids, the owning engine and the next fire time; the task itself is read
 inside its workspace when it fires. No new `SECURITY DEFINER` routine is
 involved, so the previous release's readiness check and role provisioning
@@ -1280,7 +1281,10 @@ gradual and reversible:
    release runs. Do not skip this phase: processes of the previous release do
    not fence, and during step 3 they could keep a session's Temporal loop
    running next to its Postgres loop. A Postgres-primary control process logs
-   a warning at startup when this phase never ran on the database.
+   a warning at startup when this phase never ran on a database that shows
+   Temporal history (`OPENGENI_TEMPORAL_HOST` set, or a session or schedule
+   recorded as Temporal's); on a new Postgres-only install it logs at info
+   that there is nothing to drain.
 3. Set `orchestrator.backend=postgres` (`OPENGENI_ORCHESTRATOR=postgres`) and
    keep the Temporal connection: `temporal.enabled`, `OPENGENI_TEMPORAL_HOST`
    and the queue-name settings stay as they are, and drain stays `true` (or
@@ -1343,23 +1347,58 @@ Rollback: set `orchestrator.backend=temporal` again, with Temporal reachable
 durable cutover marker keeps the Postgres engine draining what it owns. Leave
 drain at `auto` (or `true`) until Postgres owns nothing; `false` would strand
 that work, so a worker with `false` logs an error and fails readiness while
-Postgres still owns sessions or unprocessed turns (it does not exit). A
-reinstalled Temporal starts empty: the control workers recreate the internal
-Schedules and the handover recreates each user schedule, so restoring the
-`temporal` databases is not needed.
+Postgres still owns sessions, unprocessed turns, schedules or unfinished jobs
+(it does not exit). A reinstalled Temporal starts empty: the control workers
+recreate the internal Schedules and the handover recreates each user
+schedule, so restoring the `temporal` databases is not needed.
+
+Postgres owns nothing once every kind of
+`opengeni_orchestrator_postgres_owned_work` reads 0 (`sessions`,
+`dispatches`, `schedules`, `jobs`; emitted every 30 s by control workers that
+run the Postgres engine). The same check as SQL, in the data schema (the
+jobs schema is `opengeni_jobs` for `public`, otherwise `<schema>_jobs`):
+
+```sql
+SELECT
+  (SELECT count(*) FROM orchestrator_sessions
+   WHERE backend = 'postgres' AND (lease_owner IS NOT NULL OR next_wake_at IS NOT NULL)) AS sessions,
+  (SELECT count(*) FROM orchestrator_turn_dispatches
+   WHERE outcome_processed_at IS NULL) AS dispatches,
+  (SELECT count(*) FROM scheduled_task_orchestration_claims
+   WHERE backend = 'postgres' OR handover_pending) AS schedules,
+  (SELECT count(*) FROM opengeni_jobs.job
+   WHERE state IN ('created', 'retry', 'active')) AS jobs;
+```
+
+Rolling the image back below the release that added the Postgres engine
+(after step 3) needs that first: a release before it runs nothing Postgres
+owns. Set `orchestrator.backend=temporal` with drain `auto`, wait until the
+check above reads 0, then roll the image back. That older release's
+`db:provision-roles` revokes the runtime role's grants on the five tables it
+does not know (`orchestrator_sessions`, `orchestrator_turn_dispatches`,
+`orchestrator_cutover_marker`, `scheduled_task_orchestration`,
+`scheduled_task_orchestration_claims`). When you roll forward again, this
+release's pods report 503 on readiness until this release's
+`db:provision-roles` runs, which grants them again; run it with the
+migrations as usual.
 
 #### Postgres sizing and autovacuum
 
 The orchestrator adds lease renewals, wake counters, turn-dispatch rows and job
 queues to the application database, which replaces Temporal's own `temporal`
-and `temporal_visibility` databases. _Measured values to be filled in:_
+and `temporal_visibility` databases. Measured on PostgreSQL 17 (dev VM, 500
+active sessions with turns of 0.5–4 s, three processes each running a control
+and a turn worker, steady state):
 
-| Setting | Recommendation |
+| Item | Measured |
 | --- | --- |
-| Extra connections per API, control-worker and turn-worker pod | _to be measured_ |
-| `max_connections` for the reference single-node profile | _to be measured_ |
-| Autovacuum for the orchestrator tables (scale factor, cost limit, naptime) | _to be measured_ |
-| CPU and IOPS headroom per 1,000 active sessions | _to be measured_ |
+| Orchestrator work per turn | About 17 statements, 6.4 KB of WAL and 175 shared blocks per turn, including the message's signal and the NOTIFY hint statements; no `Lock:object` waits (hints are sent after commit). The application's own turn statements (events, messages) come on top. |
+| Database connections per process, `OPENGENI_ORCHESTRATOR=postgres` | API 2, control worker 10, turn worker 5 established after startup, including the one LISTEN connection each process with the Postgres engine holds. Pools open lazily up to their maxima (API `OPENGENI_API_DATABASE_POOL_MAX`, default 32; workers 10 per pool), so size for the maxima plus one LISTEN connection per worker and API process. |
+| Database connections per process, default (Temporal) mode | API 3, control worker 10, turn worker 4 (with the Postgres drain engine started by the marker: API 3, control 7, turn 5). |
+| Parked and idle sessions | Cost nothing: no lease, no renewal and no read until their timer is due or a signal arrives. |
+| Autovacuum | Default settings kept up at 500 active sessions: `orchestrator_sessions` was vacuumed about every 2 minutes and each `orchestrator_turn_dispatches` vacuum touched about 1.3% of its pages. No per-table overrides are needed at that scale. |
+| `max_connections` | Sum of the pool maxima and LISTEN connections of all API and worker pods, plus migrations and operators; the single-node example uses 200. |
+| CPU and IOPS per 1,000 active sessions on Azure | _Pending: Azure load-test figures._ |
 
 Set server parameters through `postgres.parameters` for the chart's Postgres
 or your provider's server parameters for managed Postgres.

@@ -373,6 +373,9 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
         },
       ),
     async (connection) => {
+      // Postgres orchestrator: a process running both engines records that
+      // the Temporal engine runs only once its Temporal worker is connected.
+      options.orchestrator?.temporalWorkerConnected?.();
       let turnWorker: Worker | undefined;
       let cleanupDrainRequested = false;
       const activityDependencies = {
@@ -913,7 +916,7 @@ export async function createOpenGeniWorkerService(
     // Loaded only when this process runs the Postgres engine; the default
     // (Temporal-only) path opens and imports nothing here.
     // The orchestrator runtime resolved the engines, including the cutover marker.
-    // (A process whose engine starts in place later runs jobs after a restart.)
+    // (A process whose engine starts in place later opens them then: below.)
     const orchestratorEngines = orchestrator?.engines;
     const postgresJobs = orchestratorEngines?.postgres
       ? await (
@@ -1001,10 +1004,52 @@ export async function createOpenGeniWorkerService(
       activityDependencies: workerActivityDependencies,
     });
     // Postgres orchestrator jobs run the same activities.
-    await postgresJobs?.run(
+    const jobActivities = async () =>
       (options.activities as Record<string, unknown> | undefined) ??
-        (await createDefaultWorkerActivities(options.role, workerActivityDependencies)),
-    );
+      (await createDefaultWorkerActivities(options.role, workerActivityDependencies));
+    await postgresJobs?.run(await jobActivities());
+    // ---- Postgres orchestrator: when the cutover marker appears mid-run, the
+    // engine starts in place; its job lanes, the schedule tick and (on the
+    // worker that owns them) the internal crons start with it. ----
+    const dormantOrchestrator = orchestrator;
+    if (!postgresJobs && dormantOrchestrator?.onActivated) {
+      dormantOrchestrator.onActivated(async () => {
+        const jobs = await (
+          await import("./orchestrator/jobs/worker-jobs")
+        ).openPostgresWorkerJobs({
+          settings,
+          engines: dormantOrchestrator.engines,
+          db: options.activityDependencies.db,
+          role: options.role,
+          observability,
+        });
+        if (!jobs) return { close: async () => undefined };
+        try {
+          await jobs.run(await jobActivities());
+          const internal = workerOwnsInternalSchedules(options.role, options.internalSchedules)
+            ? await jobs.startInternalSchedules({
+                observability,
+                ...(options.activityDependencies.documentServices
+                  ? { documentServices: options.activityDependencies.documentServices }
+                  : {}),
+              })
+            : undefined;
+          observability.info("Postgres orchestrator job lanes and schedules started in place", {
+            role: options.role,
+          });
+          return {
+            close: async () => {
+              await internal?.close();
+              await jobs.close();
+            },
+          };
+        } catch (error) {
+          await jobs.close().catch(() => undefined);
+          throw error;
+        }
+      });
+    }
+    // ---- end Postgres orchestrator ----
 
     if (options.role === "turn") {
       if (!signaler) {

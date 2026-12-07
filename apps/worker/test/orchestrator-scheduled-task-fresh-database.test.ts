@@ -17,19 +17,7 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import {
-  Client,
-  Connection,
-  ScheduleNotFoundError,
-  WorkflowNotFoundError,
-} from "@temporalio/client";
-import { temporalOverlapPolicy, temporalScheduleSpec } from "../../api/src/index";
-import { runScheduledTaskHandoverSweep } from "../../api/src/orchestrator/scheduled-task-handover";
 import { createScheduledTaskSynchronizer } from "../../api/src/orchestrator/scheduled-task-sync";
-import {
-  createTemporalSchedulePort,
-  type ScheduledTaskTemporalPort,
-} from "../../api/src/orchestrator/scheduled-task-temporal-port";
 import { runScheduledTaskTick } from "../src/orchestrator/schedules";
 
 // User schedules on the Postgres orchestrator on a database exactly as this
@@ -38,23 +26,19 @@ import { runScheduledTaskTick } from "../src/orchestrator/schedules";
 // review's proof that schedules handed to Postgres could never fire while
 // the tick's claim was a withheld SECURITY DEFINER routine; the claim now
 // reads the content-free claims table, so it needs no extra grant.)
-// - Postgres-only: a synced schedule is Postgres-owned and the tick fires it.
-// - Transitional (needs OPENGENI_TEST_TEMPORAL_ADDRESS): a task Temporal owns,
-//   with the API's schedule memo and no orchestration row, is found by the
-//   handover sweep, moved, and then fired by the tick, with every nominal
-//   time started exactly once across both engines.
+// Postgres-only: a synced schedule is Postgres-owned and the tick fires it.
+// The transitional case (a Temporal-owned task found by the handover sweep,
+// moved, then fired, every nominal time exactly once across both engines)
+// needs a Temporal server and is in
+// test/integration/postgres-orchestrator-temporal.integration.ts.
 
 const SCHEMA = "og_fresh_sched";
 const QUEUE = ORCHESTRATOR_JOB_QUEUES.control;
-const TASK_QUEUE = `fresh-schedules-${crypto.randomUUID()}`;
-const temporalAddress = process.env.OPENGENI_TEST_TEMPORAL_ADDRESS;
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
 let boss: PgBoss | null = null;
 let jobs: OrchestratorJobs | null = null;
-let connection: Connection | null = null;
-let temporal: Client | null = null;
 let scope: { accountId: string; workspaceId: string; subjectId: string };
 
 beforeAll(async () => {
@@ -67,10 +51,6 @@ beforeAll(async () => {
   boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
   await boss.start();
   jobs = new OrchestratorJobs(boss, client.db, { dbSchema: SCHEMA });
-  if (temporalAddress) {
-    connection = await Connection.connect({ address: temporalAddress });
-    temporal = new Client({ connection, namespace: "default" });
-  }
   const access = await bootstrapWorkspace(client.db, {
     accountExternalSource: "test",
     accountExternalId: crypto.randomUUID(),
@@ -85,7 +65,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await boss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
-  await connection?.close();
   await client?.close();
   await shared?.release();
 }, 120_000);
@@ -160,107 +139,4 @@ describe("user schedules on a freshly migrated database", () => {
     await shared!
       .admin`delete from scheduled_task_orchestration where task_id = ${subject.id}::uuid`;
   }, 60_000);
-
-  test("transitional: the sweep hands a Temporal-owned task over and the tick fires it, each time once", async () => {
-    if (!client || !jobs || !temporal) return;
-    const subject = await task(2);
-    const scheduleId = subject.temporalScheduleId;
-    // The API's Temporal Schedule (apps/api/src/index.ts temporalScheduleOptions), memo included.
-    await temporal.schedule.create({
-      scheduleId,
-      spec: temporalScheduleSpec(subject.schedule),
-      action: {
-        type: "startWorkflow",
-        workflowType: "scheduledTaskFireWorkflow",
-        taskQueue: TASK_QUEUE,
-        args: [
-          {
-            accountId: subject.accountId,
-            workspaceId: subject.workspaceId,
-            taskId: subject.id,
-            triggerType: "scheduled",
-          },
-        ],
-      },
-      policies: {
-        overlap: temporalOverlapPolicy(subject.overlapPolicy),
-        catchupWindow: "24h",
-        pauseOnFailure: false,
-      },
-      memo: {
-        accountId: subject.accountId,
-        workspaceId: subject.workspaceId,
-        scheduledTaskId: subject.id,
-        name: subject.name,
-      },
-    });
-    const createdAtMs = (
-      await temporal.schedule.getHandle(scheduleId).describe()
-    ).info.createdAt.getTime();
-    const port: ScheduledTaskTemporalPort = createTemporalSchedulePort({
-      schedule: temporal.schedule,
-      withDeadline: (deadline, work) => temporal!.withDeadline(deadline, work),
-      upsert: async () => {
-        throw new Error("The sweep only moves to Postgres here");
-      },
-      remove: async (id) => {
-        try {
-          await temporal!.schedule.getHandle(id).delete();
-        } catch (error) {
-          if (!(error instanceof ScheduleNotFoundError)) throw error;
-        }
-      },
-    });
-    expect(await row(subject)).toBeNull();
-    // Temporal lists schedules from eventually consistent visibility.
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      const swept = await runScheduledTaskHandoverSweep({
-        db: client.db,
-        jobs,
-        temporal: port,
-        primary: "postgres",
-      });
-      expect(swept.failed).toBe(0);
-      const moved = await row(subject);
-      if (moved?.backend === "postgres" && moved.handover === null) break;
-      await Bun.sleep(500);
-    }
-    expect(await row(subject)).toMatchObject({ backend: "postgres", handover: null });
-    expect(await port.describe(scheduleId)).toBeNull();
-
-    await tickFor(5_000);
-    const endMs = Date.now() - 1_000;
-    const postgres = await postgresFired(subject);
-    const entries: Array<{ time: string; temporal: boolean; postgres: boolean }> = [];
-    for (const time of scheduleMatchingTimes(subject.schedule, createdAtMs, endMs)) {
-      const id = scheduledActionWorkflowId(scheduleId, time);
-      let started = true;
-      try {
-        await temporal.workflow.getHandle(id).describe();
-      } catch (error) {
-        if (!(error instanceof WorkflowNotFoundError)) throw error;
-        started = false;
-      }
-      entries.push({
-        time: new Date(time).toISOString(),
-        temporal: started,
-        postgres: postgres.has(id),
-      });
-    }
-    expect(entries.filter((entry) => entry.postgres).length).toBeGreaterThanOrEqual(1);
-    expect(entries.filter((entry) => entry.temporal && entry.postgres)).toEqual([]);
-    expect(entries.filter((entry) => !entry.temporal && !entry.postgres)).toEqual([]);
-
-    for (const entry of entries.filter((candidate) => candidate.temporal)) {
-      const id = scheduledActionWorkflowId(scheduleId, Date.parse(entry.time));
-      await temporal.workflow
-        .getHandle(id)
-        .terminate("test: the fire ended")
-        .catch(() => undefined);
-    }
-    await shared!
-      .admin`update scheduled_tasks set status = 'paused', deleted_at = now() where id = ${subject.id}::uuid`;
-    await shared!
-      .admin`delete from scheduled_task_orchestration where task_id = ${subject.id}::uuid`;
-  }, 120_000);
 });

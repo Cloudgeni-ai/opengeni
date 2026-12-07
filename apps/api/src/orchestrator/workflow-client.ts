@@ -8,12 +8,16 @@ import {
 import type { ScheduledTask } from "@opengeni/contracts";
 import type { DocumentIndexClient, SessionWorkflowClient } from "@opengeni/core";
 import {
+  bindOrchestratorHintCounters,
   createOrchestratorSessionRouter,
+  describeOrchestratorError,
   markSessionWorkflowWakeDelivered,
   notifyOrchestratorWakeOutbox,
   orchestratorCoordinatorStatus,
   orchestratorCutoverMarkerExists,
   orchestratorDatabaseNowMs,
+  orchestratorPostgresOverdueWork,
+  orchestratorPostgresOwnedTotal,
   orchestratorPostgresOwnedWork,
   readOrchestratorSessionByWorkflowId,
   recordOrchestratorCutoverMarker,
@@ -72,6 +76,12 @@ type Logger = {
     labels?: Record<string, string>;
     value: number;
   }) => void;
+  incrementCounter?: (input: {
+    name: string;
+    help?: string;
+    labels?: Record<string, string>;
+    amount?: number;
+  }) => void;
 };
 
 /** How often a Temporal-only API re-reads the cutover marker (and the liveness check cadence). */
@@ -79,6 +89,9 @@ export const API_ORCHESTRATOR_RECHECK_MS = 30_000;
 /** Seconds since a Postgres session coordinator last reported (-1: never). */
 export const ORCHESTRATOR_COORDINATOR_SEEN_METRIC =
   "opengeni_orchestrator_coordinator_seen_seconds";
+/** Postgres-owned schedules and jobs overdue by more than five minutes (same name as the worker's). */
+export const API_ORCHESTRATOR_OVERDUE_WORK_METRIC = "opengeni_orchestrator_postgres_overdue_work";
+const API_ORCHESTRATOR_OVERDUE_GRACE_MS = 5 * 60_000;
 
 /**
  * Engines this API runs at startup: with default settings one marker read.
@@ -113,30 +126,50 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
   let active: B | undefined;
   let activating: Promise<void> | null = null;
   let closed = false;
-  const warn = (message: string, error: unknown) =>
-    logger?.warn?.(message, {
-      surface: "postgres_orchestrator",
-      error: error instanceof Error ? error.message : String(error),
-    });
+  let consecutiveFailures = 0;
+  // The first failure of a check is expected in one window (the migration
+  // created the orchestrator tables before role provisioning granted them,
+  // SQLSTATE 42501) or is transient: info, then a warning if it persists.
+  const reportFailure = (what: string, error: unknown) => {
+    consecutiveFailures += 1;
+    const message = `Postgres orchestrator ${what} failed (${consecutiveFailures} in a row; retrying every ${Math.round(recheckMs / 1000)} s): ${describeOrchestratorError(error)}`;
+    const fields = { surface: "postgres_orchestrator" };
+    if (consecutiveFailures === 1) logger?.info?.(message, fields);
+    else logger?.warn?.(message, fields);
+  };
   const recheck = async () => {
     if (closed || active || activating) return;
+    let markerExists = false;
     try {
       if (mode === "drain_disabled") {
         const owned = await orchestratorPostgresOwnedWork(db);
-        if (owned.sessions + owned.dispatches > 0) {
+        consecutiveFailures = 0;
+        if (orchestratorPostgresOwnedTotal(owned) > 0) {
           logger?.error?.(
-            "OPENGENI_ORCHESTRATOR_DRAIN=false but the Postgres orchestrator still owns open work; it will not run until a process drains it (set OPENGENI_ORCHESTRATOR_DRAIN=auto)",
+            `OPENGENI_ORCHESTRATOR_DRAIN=false but the Postgres orchestrator still owns open work (${owned.sessions} sessions, ${owned.dispatches} unprocessed turns, ${owned.schedules} schedules, ${owned.jobs} unfinished jobs); it will not run until a process drains it (set OPENGENI_ORCHESTRATOR_DRAIN=auto)`,
             {
               surface: "postgres_orchestrator",
               sessions: String(owned.sessions),
               dispatches: String(owned.dispatches),
+              schedules: String(owned.schedules),
+              jobs: String(owned.jobs),
             },
           );
         }
         return;
       }
-      if (!(await orchestratorCutoverMarkerExists(db))) return;
-      activating = (async () => {
+      markerExists = await orchestratorCutoverMarkerExists(db);
+      consecutiveFailures = 0;
+    } catch (error) {
+      reportFailure(
+        mode === "drain_disabled" ? "Postgres-owned work check" : "cutover marker check",
+        error,
+      );
+      return;
+    }
+    if (!markerExists) return;
+    activating = (async () => {
+      try {
         const opened = await createOrchestratorApiWorkflowClient<B>({
           ...input,
           engines: { ...engines, postgres: true },
@@ -151,13 +184,16 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
           "Postgres orchestrator cutover marker appeared: session signals now follow recorded ownership",
           { surface: "postgres_orchestrator" },
         );
-      })();
-      await activating;
-    } catch (error) {
-      warn("Postgres orchestrator periodic check failed", error);
-    } finally {
-      activating = null;
-    }
+      } catch (error) {
+        logger?.warn?.(
+          `Postgres orchestrator could not start in this API; retrying on the next check (every ${Math.round(recheckMs / 1000)} s): ${describeOrchestratorError(error)}`,
+          { surface: "postgres_orchestrator" },
+        );
+      } finally {
+        activating = null;
+      }
+    })();
+    await activating;
   };
   if (mode === "drain_disabled") await recheck();
   const timer = setInterval(() => void recheck(), recheckMs);
@@ -207,7 +243,10 @@ function startCoordinatorLivenessWatch(input: {
     if (running) return;
     running = true;
     try {
-      const status = await orchestratorCoordinatorStatus(input.db, { taskQueue: input.taskQueue });
+      const status = await orchestratorCoordinatorStatus(input.db, {
+        taskQueue: input.taskQueue,
+        parked: false,
+      });
       input.logger?.setGauge?.({
         name: ORCHESTRATOR_COORDINATOR_SEEN_METRIC,
         help: "Seconds since a Postgres orchestrator session coordinator last reported (-1: never).",
@@ -230,11 +269,33 @@ function startCoordinatorLivenessWatch(input: {
           },
         );
       }
-    } catch (error) {
-      input.logger?.warn?.("Postgres orchestrator liveness check failed", {
-        surface: "postgres_orchestrator",
-        error: error instanceof Error ? error.message : String(error),
+      // Schedules and jobs the Postgres engine owns that no process runs
+      // (for example the API flipped while no worker runs the engine).
+      const overdue = await orchestratorPostgresOverdueWork(input.db, {
+        graceMs: API_ORCHESTRATOR_OVERDUE_GRACE_MS,
       });
+      for (const [kind, value] of [
+        ["schedules", overdue.schedules],
+        ["jobs", overdue.jobs],
+      ] as const) {
+        input.logger?.setGauge?.({
+          name: API_ORCHESTRATOR_OVERDUE_WORK_METRIC,
+          help: "Postgres-owned user schedules past their fire time and pg-boss jobs waiting to start, both by more than five minutes (nonzero: no process runs the Postgres engine's schedule tick or job lanes, or they are far behind).",
+          labels: { kind },
+          value,
+        });
+      }
+      if (overdue.schedules + overdue.jobs > 0) {
+        input.logger?.error?.(
+          `Postgres orchestrator work is overdue: ${overdue.schedules} Postgres-owned schedule fires (oldest ${Math.round((overdue.oldestScheduleAgeMs ?? 0) / 60_000)} min late), ${overdue.jobs} queued jobs (oldest ${Math.round((overdue.oldestJobAgeMs ?? 0) / 60_000)} min waiting). Run control workers with the Postgres engine (OPENGENI_ORCHESTRATOR=postgres or OPENGENI_ORCHESTRATOR_DRAIN) and check they are not saturated.`,
+          { surface: "postgres_orchestrator" },
+        );
+      }
+    } catch (error) {
+      input.logger?.warn?.(
+        `Postgres orchestrator liveness check failed: ${describeOrchestratorError(error)}`,
+        { surface: "postgres_orchestrator" },
+      );
     } finally {
       running = false;
     }
@@ -337,6 +398,10 @@ export async function createOrchestratorApiWorkflowClient<
     for (const closeOne of closers.splice(0).reverse()) await closeOne().catch(() => undefined);
   };
   if (temporalBundle) closers.push(() => temporalBundle.close());
+  if (input.logger) {
+    const unbind = bindOrchestratorHintCounters(input.logger);
+    closers.push(async () => unbind());
+  }
   let jobs: Awaited<ReturnType<typeof import("./postgres-jobs").openApiPostgresJobs>>;
   let schedules: { synchronizer: ScheduledTaskSynchronizer; close: () => Promise<void> };
   try {

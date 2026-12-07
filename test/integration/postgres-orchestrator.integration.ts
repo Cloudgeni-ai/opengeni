@@ -2,17 +2,21 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import {
   abandonOrchestratorSessionLease,
+  bootstrapWorkspace,
   claimDueOrchestratorSessions,
   completeOrchestratorTurnDispatch,
+  createSession,
   flipOrchestratorSessionToTemporal,
   insertOrchestratorTurnDispatch,
   orchestratorSessionHasUnprocessedDispatch,
   orchestratorTemporalPeekFence,
   pickupOrchestratorTurnDispatch,
+  pickupOrchestratorTurnDispatches,
   readOrchestratorSession,
   readOrchestratorTurnDispatch,
   releaseOrchestratorSession,
   renewOrchestratorSessionLeases,
+  renewOrchestratorSessionLeasesSkipLocked,
   requestOrchestratorSessionHandover,
   requestOrchestratorTurnCancel,
   signalOrchestratorSession,
@@ -32,6 +36,10 @@ import { waitFor } from "@opengeni/testing/process";
 import { rawRows } from "../../packages/db/src/database";
 import { currentActivityContext } from "../../apps/worker/src/activities/streaming";
 import type { OrchestratorObservability } from "../../apps/worker/src/orchestrator/metrics";
+import {
+  fixedTurnAdmission,
+  PostgresTurnRunner,
+} from "../../apps/worker/src/orchestrator/turn-runner";
 import {
   acquireOrchestratorTestDatabase,
   orchestratorResultsWithin,
@@ -156,6 +164,89 @@ describe("Postgres orchestrator", () => {
         worker.shutdown();
         await run;
       }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "lease renewal skips a row another transaction holds instead of waiting on it",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const a = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      const b = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      await signalOrchestratorSession(db, { ...a, kind: "queueChanged", start: true });
+      await signalOrchestratorSession(db, { ...b, kind: "queueChanged", start: true });
+      const claimed = await claimDueOrchestratorSessions(db, {
+        taskQueue,
+        owner: "renewer",
+        leaseMs: 30_000,
+        limit: 10,
+      });
+      expect(claimed).toHaveLength(2);
+      const sessions = claimed.map((row) => ({ sessionId: row.sessionId, epoch: row.epoch }));
+      const expiryOf = async (sessionId: string) => {
+        const [row] = await rawRows<{ ms: number }>(
+          db,
+          sql`select (extract(epoch from lease_expires_at) * 1000)::float8 as ms
+            from orchestrator_sessions where session_id = ${sessionId}::uuid`,
+        );
+        return Number(row!.ms);
+      };
+      const before = await expiryOf(a.sessionId);
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let locked!: () => void;
+      const isLocked = new Promise<void>((resolve) => {
+        locked = resolve;
+      });
+      // Another transaction holds session a's row (as a signal writer would).
+      const holder = db.transaction(async (tx) => {
+        await rawRows(
+          tx as never,
+          sql`select session_id from orchestrator_sessions
+            where session_id = ${a.sessionId}::uuid for update`,
+        );
+        locked();
+        await released;
+      });
+      await isLocked;
+      try {
+        const startedAt = Date.now();
+        const result = await renewOrchestratorSessionLeasesSkipLocked(db, {
+          owner: "renewer",
+          leaseMs: 60_000,
+          sessions,
+        });
+        // It did not wait for the holder.
+        expect(Date.now() - startedAt).toBeLessThan(2_000);
+        expect(result.renewed.map((row) => row.sessionId)).toEqual([b.sessionId]);
+        expect(result.busy).toEqual([a.sessionId]);
+      } finally {
+        release();
+        await holder;
+      }
+      // The busy row kept its old lease; once free it renews.
+      expect(await expiryOf(a.sessionId)).toBe(before);
+      const again = await renewOrchestratorSessionLeasesSkipLocked(db, {
+        owner: "renewer",
+        leaseMs: 60_000,
+        sessions,
+      });
+      expect(again.renewed.map((row) => row.sessionId).sort()).toEqual(
+        [a.sessionId, b.sessionId].sort(),
+      );
+      expect(again.busy).toEqual([]);
+      expect(await expiryOf(a.sessionId)).toBeGreaterThan(before);
+      // A row this owner no longer holds is neither renewed nor busy (lost).
+      const lost = await renewOrchestratorSessionLeasesSkipLocked(db, {
+        owner: "someone-else",
+        leaseMs: 60_000,
+        sessions,
+      });
+      expect(lost).toEqual({ renewed: [], busy: [] });
     },
     testTimeoutMs,
   );
@@ -620,8 +711,12 @@ describe("Postgres orchestrator", () => {
         expect(Date.now() - pausedAt).toBeLessThan(2_000);
         expect(String((reason as { message?: string })?.message ?? reason)).toContain("CANCELLED");
         await handle.result();
-        const cancelStops = stages.filter((entry) => entry.stage === "cancel_to_stop");
-        expect(cancelStops.length).toBeGreaterThan(0);
+        // TRY_CANCEL: the loop stopped observing the turn when it asked for
+        // the cancel, so the run can close before the turn worker records
+        // the cancelled outcome (where cancel_to_stop is observed).
+        await waitFor(() => stages.some((entry) => entry.stage === "cancel_to_stop"), {
+          timeoutMs: 5_000,
+        });
       } finally {
         control.shutdown();
         turns.shutdown();
@@ -893,11 +988,11 @@ describe("Postgres orchestrator", () => {
         sql`select id, session_id from orchestrator_turn_dispatches where task_queue = ${turnQueue} limit 1`,
       );
       const completeVisited = await rowsVisited(
-        "uuid, text",
+        "uuid, uuid, text",
         `update orchestrator_turn_dispatches set state = 'completed', worker_lease_owner = null,
             worker_lease_expires_at = null, finished_at = now()
-          where id = $1 and state = 'running' and worker_lease_owner = $2`,
-        [one!.id, "w"],
+          where id = $1 and session_id = $2 and state = 'running' and worker_lease_owner = $3`,
+        [one!.id, one!.session_id, "w"],
       );
       expect(completeVisited).toBeLessThan(live / 4);
       const processedVisited = await rowsVisited(
@@ -983,6 +1078,7 @@ describe("Postgres orchestrator", () => {
       );
       await completeOrchestratorTurnDispatch(db, {
         id,
+        sessionId: target.sessionId,
         owner: "w",
         state: "cancelled",
         failure: { kind: "cancelled" },
@@ -1213,13 +1309,18 @@ describe("Postgres orchestrator", () => {
         });
         // The worker dies right after its last renewal (the pickup).
         const diedAt = Date.now();
+        // Its lease ends one turn lease after the pickup statement's own
+        // database time (started_at = now()), which can be well before this
+        // process saw the result on a loaded host.
+        const leaseEndsAt = holder.dead!.startedAtMs! + turnLeaseMs;
         attempts += 1;
         await waitFor(() => recoveredAt.length === 1, { timeoutMs: 15_000, intervalMs: 20 });
         const recoveryMs = recoveredAt[0]! - diedAt;
         console.info(
           `dead turn worker recovered ${recoveryMs} ms after its last renewal (turn lease ${turnLeaseMs} ms, sweep every ${sweepEveryMs} ms)`,
         );
-        expect(recoveryMs).toBeGreaterThanOrEqual(turnLeaseMs - 100);
+        // Never declared lost before its lease ended.
+        expect(recoveredAt[0]!).toBeGreaterThanOrEqual(leaseEndsAt - 100);
         expect(recoveryMs).toBeLessThan(turnLeaseMs + sweepEveryMs + 1_000);
         turns = postgresTestWorker(database, taskQueue, activities, { roles: ["turn"] });
         void turns.run();
@@ -1273,6 +1374,7 @@ describe("Postgres orchestrator", () => {
       });
       await completeOrchestratorTurnDispatch(db, {
         id: finished,
+        sessionId: target.sessionId,
         owner: "w",
         state: "completed",
         result: {},
@@ -1543,6 +1645,74 @@ describe("Postgres orchestrator", () => {
   );
 
   test(
+    "a message sent while a parked turn runs is not stranded when that turn fails",
+    async () => {
+      // Review proof (pgorch/review-concurrency, round 2). The loop parks while
+      // its turn runs; a message arrives meanwhile; the turn then fails. The
+      // re-attaching claim processes the failure (runTurn false) and must peek
+      // again, as the Temporal run does (its close version predates the turn).
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const queue = ["first"];
+      const ran: string[] = [];
+      let started = false;
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async () => (queue.length > 0 ? { kind: "runnable" } : { kind: "idle" }),
+          markSessionIdle: async () => undefined,
+          failSessionAttempt: async () => undefined,
+          settleSessionInterruptions: async () => ({ action: "continue" }),
+          runAgentTurn: async (input: { attemptId: string }) => {
+            const item = queue.shift();
+            if (!item) return { status: "unclaimed", reason: "no-work" };
+            ran.push(item);
+            if (item === "first") {
+              started = true;
+              await gate;
+              return { status: "failed", turnId: item, attemptId: input.attemptId };
+            }
+            return { status: "idle", turnId: item, attemptId: input.attemptId };
+          },
+        },
+        { parkTurnAfterMs: 200 },
+      );
+      const run = worker.run();
+      try {
+        const client = postgresSessionClient(database.db);
+        const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+        const handle = await client.workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId: s.workflowId,
+          args: [s],
+        });
+        await waitFor(() => started);
+        await waitFor(async () => {
+          const row = await readOrchestratorSession(database.db, s.sessionId);
+          return row?.leaseOwner === null && row.nextWakeAtMs !== null;
+        });
+        // The person sends a second message while the first turn runs.
+        queue.push("second");
+        await handle.signal("userMessage", "event-2");
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        release();
+        await handle.result();
+        // The queued message ran; the loop did not close with it pending.
+        expect(ran).toEqual(["first", "second"]);
+      } finally {
+        release();
+        worker.shutdown();
+        await run;
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
     "a Pause during a parked running turn wakes the session and cancels the turn promptly",
     async () => {
       const taskQueue = `pg-orch-${crypto.randomUUID()}`;
@@ -1609,6 +1779,194 @@ describe("Postgres orchestrator", () => {
         control.shutdown();
         turns.shutdown();
         await Promise.all(runs);
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "retention reaches deleted sessions behind more than one page of live idle sessions",
+    async () => {
+      // Review proof (pgorch/review-concurrency, round 2). The retention pass
+      // reads the 100 oldest idle rows and removes the deleted ones. Idle rows
+      // of live sessions stay (correctly), so once the 100 oldest idle rows
+      // all belong to live sessions, every pass reads the same page and no
+      // deleted session behind it is ever removed.
+      const db = database.db;
+      const id = crypto.randomUUID();
+      const context = await bootstrapWorkspace(db, {
+        accountExternalSource: "test:orchestrator-retention",
+        accountExternalId: `account:${id}`,
+        accountName: "Retention account",
+        workspaceExternalSource: "test:orchestrator-retention",
+        workspaceExternalId: `workspace:${id}`,
+        workspaceName: "Retention workspace",
+        subjectId: `test:orchestrator-retention:${id}`,
+        subjectLabel: "Retention",
+      });
+      const grant = context.workspaceGrants[0]!;
+      const live = await createSession(db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        initialMessage: "still here",
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      } as never);
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      // 120 idle rows of the live session's workspace that the pass keeps
+      // (one real session per row).
+      const liveIds: string[] = [live.id];
+      for (let index = 1; index < 120; index += 1) {
+        const session = await createSession(db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          initialMessage: `still here ${index}`,
+          resources: [],
+          metadata: {},
+          model: "scripted-model",
+          reasoningEffort: "medium",
+          latencyMode: "standard",
+          sandboxBackend: "none",
+        } as never);
+        liveIds.push(session.id);
+      }
+      for (const [index, sessionId] of liveIds.entries()) {
+        await rawRows(
+          db,
+          sql`insert into orchestrator_sessions (session_id, account_id, workspace_id, workflow_id,
+              task_queue, backend, updated_at)
+            values (${sessionId}::uuid, ${grant.accountId}::uuid, ${grant.workspaceId}::uuid,
+              ${`session-${sessionId}`}, ${taskQueue}, 'postgres',
+              now() - interval '2 days' + ${index} * interval '1 second')
+            on conflict (session_id) do update set updated_at = excluded.updated_at,
+              lease_owner = null, lease_expires_at = null, next_wake_at = null
+            returning session_id`,
+        );
+      }
+      // A deleted session's idle row, younger than every live idle row.
+      const gone = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+      await rawRows(
+        db,
+        sql`insert into orchestrator_sessions (session_id, account_id, workspace_id, workflow_id,
+            task_queue, backend, updated_at)
+          values (${gone.sessionId}::uuid, ${gone.accountId}::uuid, ${gone.workspaceId}::uuid,
+            ${gone.workflowId}, ${taskQueue}, 'postgres', now() - interval '1 day')
+          returning session_id`,
+      );
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async () => ({ kind: "idle" }),
+          markSessionIdle: async () => undefined,
+        },
+        { roles: ["control"], retentionIdleMs: 400, statusEveryMs: 100 },
+      );
+      const run = worker.run();
+      try {
+        // Many retention passes (one per 100 ms status report).
+        await waitFor(async () => !(await readOrchestratorSession(db, gone.sessionId)), {
+          timeoutMs: 8_000,
+        });
+        for (const sessionId of liveIds) {
+          expect(await readOrchestratorSession(db, sessionId)).not.toBeNull();
+        }
+      } finally {
+        worker.shutdown();
+        await run;
+        await rawRows(
+          db,
+          sql`delete from orchestrator_sessions where task_queue = ${taskQueue} returning session_id`,
+        );
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "one failing housekeeping statement does not stop dead-worker detection",
+    async () => {
+      // Review proof (pgorch/review-concurrency, round 2). Every failed
+      // database call resets the coordinator's "healthy since", and the
+      // sweeper only declares turns lost after a full turn lease of healthy
+      // access. A statement that keeps failing for its own reason (here the
+      // dispatch read every 250 ms; in production e.g. a statement timeout
+      // on one slow query) keeps the process "unhealthy" although every
+      // other call succeeds, so a dead turn worker's turn is never declared
+      // lost and its session hangs.
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const recoveries: string[] = [];
+      const activities = {
+        peekSessionWork: async () =>
+          recoveries.length > 0 ? { kind: "idle" } : { kind: "runnable" },
+        markSessionIdle: async () => undefined,
+        failSessionAttempt: async () => ({ action: "failed" }),
+        settleSessionInterruptions: async () => ({ action: "continue" }),
+        recoverDispatch: async (input: { attemptId: string }) => {
+          recoveries.push(input.attemptId);
+          return { action: "exceeded" };
+        },
+      };
+      // The control process's pool: every statement works except reads of
+      // the dispatch table by id list (the coordinator's outcome poll).
+      const flaky = new Proxy(database.db, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver) as unknown;
+          if (property === "execute" && typeof value === "function") {
+            return (query: { queryChunks?: unknown[] }) => {
+              const text = JSON.stringify(query?.queryChunks ?? "");
+              if (
+                text.includes("from orchestrator_turn_dispatches d") &&
+                text.includes("jsonb_array_elements_text")
+              ) {
+                return Promise.reject(new Error("canceling statement due to statement timeout"));
+              }
+              return (value as (q: unknown) => unknown).call(target, query);
+            };
+          }
+          return typeof value === "function" ? (value as Function).bind(target) : value;
+        },
+      }) as typeof database.db;
+      const control = postgresTestWorker(database, taskQueue, activities, {
+        roles: ["control"],
+        db: flaky,
+        sweepEveryMs: 250,
+        dispatchPollMs: 250,
+        leaseMs: 3_000,
+        turnLeaseMs: 1_000,
+        parkTurnAfterMs: 0,
+      });
+      const run = control.run();
+      try {
+        const client = postgresSessionClient(database.db);
+        const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+        await client.workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId: s.workflowId,
+          args: [s],
+        });
+        const holder: { dead?: Awaited<ReturnType<typeof pickupOrchestratorTurnDispatch>> } = {};
+        await waitFor(async () => {
+          holder.dead = await pickupOrchestratorTurnDispatch(database.db, {
+            taskQueue: `${taskQueue}-turns`,
+            owner: "dead-turn-worker",
+            leaseMs: 500,
+          });
+          return holder.dead !== null;
+        });
+        // A healthy coordinator declares it lost after one turn lease (1 s).
+        await waitFor(
+          async () =>
+            (await readOrchestratorTurnDispatch(database.db, holder.dead!.id))?.state === "lost",
+          { timeoutMs: 10_000 },
+        );
+      } finally {
+        control.shutdown();
+        await run;
       }
     },
     testTimeoutMs,
@@ -1697,7 +2055,7 @@ describe("Postgres orchestrator", () => {
       });
       await waitFor(() => source.connected());
       const before = orchestratorHintStats();
-      const ids = Array.from({ length: 40 }, () => crypto.randomUUID());
+      const ids: string[] = Array.from({ length: 40 }, () => crypto.randomUUID());
       for (const id of ids) {
         // Each distinct hint twice: the duplicate is dropped within the window.
         for (let copy = 0; copy < 2; copy += 1) {
@@ -1719,7 +2077,110 @@ describe("Postgres orchestrator", () => {
   );
 
   test(
-    "the sweeper compacts processed payloads and keeps purging while batches are full",
+    "a turn worker takes a burst of queued turns in batches up to its free slots, oldest first",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pickup-${crypto.randomUUID()}-turns`;
+      const total = 500;
+      await rawRows(
+        db,
+        sql`insert into orchestrator_turn_dispatches (id, attempt_id, session_id, account_id,
+            workspace_id, workflow_id, workflow_run_id, coordinator_epoch, task_queue, state, input,
+            queued_at)
+          select gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(),
+            gen_random_uuid(), 'session-pickup', 'pg:pickup', 1, ${taskQueue},
+            'queued', '{}'::jsonb, now() - (${total} - g) * interval '1 millisecond'
+          from generate_series(1, ${total}) g returning id`,
+      );
+      const startedAt = performance.now();
+      let statements = 0;
+      const taken: number[] = [];
+      for (;;) {
+        const rows = await pickupOrchestratorTurnDispatches(db, {
+          taskQueue,
+          owner: "batch",
+          leaseMs: 60_000,
+          limit: 32,
+        });
+        statements += 1;
+        if (rows.length === 0) break;
+        expect(rows.length).toBeLessThanOrEqual(32);
+        for (const row of rows) {
+          expect(row.state).toBe("running");
+          taken.push(row.queuedAtMs);
+        }
+      }
+      const elapsedMs = performance.now() - startedAt;
+      console.info(
+        `batched pickup: ${total} queued turns in ${statements} statements, ${elapsedMs.toFixed(0)} ms`,
+      );
+      expect(taken).toHaveLength(total);
+      // Oldest first across batches.
+      expect([...taken].sort((x, y) => x - y)).toEqual(taken);
+      expect(statements).toBe(Math.ceil(total / 32) + 1);
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a turn runner starts a burst of queued turns in growing batches",
+    async () => {
+      const db = database.db;
+      const taskQueue = `burst-${crypto.randomUUID()}-turns`;
+      const total = 500;
+      await rawRows(
+        db,
+        sql`insert into orchestrator_turn_dispatches (id, attempt_id, session_id, account_id,
+            workspace_id, workflow_id, workflow_run_id, coordinator_epoch, task_queue, state, input,
+            queued_at)
+          select gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(),
+            gen_random_uuid(), 'session-burst', 'pg:burst', 1, ${taskQueue},
+            'queued', '{"attemptId":"burst","turn":{}}'::jsonb, now()
+          from generate_series(1, ${total}) g returning id`,
+      );
+      let started = 0;
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const runner = new PostgresTurnRunner({
+        db,
+        taskQueue,
+        activities: {
+          runAgentTurn: async () => {
+            started += 1;
+            await released;
+            return { status: "idle" };
+          },
+        },
+        admission: fixedTurnAdmission(total + 10),
+        leaseMs: 60_000,
+        renewEveryMs: 10_000,
+        pollMs: 60_000,
+      });
+      const startedAt = performance.now();
+      runner.start();
+      try {
+        await waitFor(() => started === total, { timeoutMs: 20_000 });
+        const elapsedMs = performance.now() - startedAt;
+        console.info(`burst: ${total} queued turns started in ${elapsedMs.toFixed(0)} ms`);
+        expect(runner.runningTurns).toBe(total);
+      } finally {
+        release();
+        await runner.shutdown();
+      }
+      const [left] = await rawRows<{ n: number }>(
+        db,
+        sql`select count(*)::int as n from orchestrator_turn_dispatches
+          where task_queue = ${taskQueue} and state <> 'completed'`,
+      );
+      expect(left!.n).toBe(0);
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "the sweeper keeps purging while batches are full and leaves payloads of retained rows",
     async () => {
       const db = database.db;
       const sessionId = crypto.randomUUID();
@@ -1732,35 +2193,113 @@ describe("Postgres orchestrator", () => {
           select gen_random_uuid(), gen_random_uuid(), ${sessionId}::uuid, gen_random_uuid(),
             gen_random_uuid(), 'session-retention', 'pg:retention', 1, 'retention-test-turns',
             'completed', '{"big":"payload"}'::jsonb, '{"ok":true}'::jsonb,
-            now() - interval '2 hours', now() - interval '2 hours',
-            now() - case when g % 2 = 0 then interval '2 hours' else interval '20 minutes' end
+            now() - interval '5 hours', now() - interval '5 hours',
+            now() - case when g % 2 = 0 then interval '4 hours' else interval '20 minutes' end
           from generate_series(1, ${total}) g returning id`,
       );
-      const compact = await sweepOrchestratorTurnDispatches(db, {
-        retentionMs: 24 * 3_600_000,
-        compactAfterMs: 10 * 60_000,
+      const first = await sweepOrchestratorTurnDispatches(db, {
+        retentionMs: 3 * 3_600_000,
         purgeLimit: 500,
         maxBatches: 1,
       });
-      expect(compact.compacted).toBe(500);
-      expect(compact.backlogged).toBe(true);
+      expect(first.purged).toBe(500);
+      expect(first.backlogged).toBe(true);
       const rest = await sweepOrchestratorTurnDispatches(db, {
-        retentionMs: 3_600_000,
-        compactAfterMs: 10 * 60_000,
+        retentionMs: 3 * 3_600_000,
         purgeLimit: 500,
         maxBatches: 20,
       });
-      expect(rest.compacted).toBe(total - 500);
-      // The older half is past retention: two full batches and one partial.
-      expect(rest.purged).toBe(total / 2);
+      // The older half is past retention: the rest of it in one partial batch.
+      expect(rest.purged).toBe(total / 2 - 500);
       expect(rest.backlogged).toBe(false);
       const [left] = await rawRows<{ rows: number; payloads: number }>(
         db,
         sql`select count(*)::int as rows,
-            count(*) filter (where input <> 'null'::jsonb or result is not null)::int as payloads
+            count(*) filter (where input <> 'null'::jsonb and result is not null)::int as payloads
           from orchestrator_turn_dispatches where session_id = ${sessionId}::uuid`,
       );
-      expect(left).toEqual({ rows: total / 2, payloads: 0 });
+      // Retained rows keep their payloads: no compaction rewrite.
+      expect(left).toEqual({ rows: total / 2, payloads: total / 2 });
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "the purge backlog gauge keeps counting once a sweep that kept up starts failing",
+    async () => {
+      // Review proof (pgorch/review-concurrency, round 3). The status report
+      // counts the purge backlog only while the last sweep left work behind.
+      // A sweep that fails leaves that flag as it was, so once one sweep kept
+      // up and the purge then keeps failing (a statement timeout on a grown
+      // table, a lock), opengeni_orchestrator_purge_backlog reads 0 while
+      // processed turns pile up past retention.
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const sessionId = crypto.randomUUID();
+      let failPurge = false;
+      const flaky = new Proxy(db, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver) as unknown;
+          if (property === "execute" && typeof value === "function") {
+            return (query: { queryChunks?: unknown[] }) => {
+              const text = JSON.stringify(query?.queryChunks ?? "");
+              if (failPurge && text.includes("delete from orchestrator_turn_dispatches")) {
+                return Promise.reject(new Error("canceling statement due to statement timeout"));
+              }
+              return (value as (q: unknown) => unknown).call(target, query);
+            };
+          }
+          return typeof value === "function" ? (value as Function).bind(target) : value;
+        },
+      }) as typeof db;
+      const backlog: number[] = [];
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async () => ({ kind: "idle" }),
+          markSessionIdle: async () => undefined,
+        },
+        {
+          roles: ["control"],
+          db: flaky,
+          sweepEveryMs: 100,
+          statusEveryMs: 100,
+          observability: {
+            setGauge: ((input: { name: string; value: number }) => {
+              if (input.name === "opengeni_orchestrator_purge_backlog") backlog.push(input.value);
+            }) as never,
+          },
+        },
+      );
+      const run = worker.run();
+      try {
+        // Sweeps that keep up: the report stops counting the backlog.
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        expect(backlog.at(-1)).toBe(0);
+        failPurge = true;
+        await rawRows(
+          db,
+          sql`insert into orchestrator_turn_dispatches (id, attempt_id, session_id, account_id,
+              workspace_id, workflow_id, workflow_run_id, coordinator_epoch, task_queue, state, input,
+              result, queued_at, finished_at, outcome_processed_at)
+            select gen_random_uuid(), gen_random_uuid(), ${sessionId}::uuid, gen_random_uuid(),
+              gen_random_uuid(), 'session-purge-gauge', 'pg:purge-gauge', 1, 'purge-gauge-turns',
+              'completed', '{}'::jsonb, '{}'::jsonb, now() - interval '5 hours',
+              now() - interval '5 hours', now() - interval '4 hours'
+            from generate_series(1, 25) g returning id`,
+        );
+        // The purge now fails every pass: the backlog must show.
+        await waitFor(() => (backlog.at(-1) ?? 0) >= 25, { timeoutMs: 3_000 });
+      } finally {
+        failPurge = false;
+        worker.shutdown();
+        await run;
+        await rawRows(
+          db,
+          sql`delete from orchestrator_turn_dispatches where session_id = ${sessionId}::uuid returning id`,
+        );
+      }
     },
     testTimeoutMs,
   );

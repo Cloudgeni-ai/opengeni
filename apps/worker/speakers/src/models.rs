@@ -218,11 +218,12 @@ impl Embedder {
         let (_, values) = outputs[0]
             .try_extract_tensor::<f32>()
             .map_err(err("embedding output"))?;
-        Ok(normalized(values.to_vec()))
+        Ok(values.to_vec())
     }
 
-    /// A unit-length voice vector for `samples` (16 kHz mono).
-    pub fn embed(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
+    /// The voice vector for `samples` (16 kHz mono) as the model gives it,
+    /// not unit length: a PLDA expects the model's own scale.
+    pub fn embed_raw(&mut self, samples: &[f32]) -> Result<Vec<f32>> {
         Self::run(
             &mut self.session,
             &self.fbank,

@@ -10,6 +10,7 @@ import {
   listOrchestratorHandovers,
   listOwedOrchestratorTemporalStarts,
   listPostgresOwnedOrchestratorSessions,
+  describeOrchestratorError,
   orchestratorDatabaseNowMs,
   orchestratorSessionHasUnprocessedDispatch,
   orchestratorTemporalPeekFence,
@@ -347,10 +348,10 @@ export function startOrchestratorMigrationSweep(input: {
         }
       },
       (error: unknown) =>
-        input.observability?.warn?.("Postgres orchestrator migration sweep failed", {
-          surface: "postgres_orchestrator",
-          error: error instanceof Error ? error.message : String(error),
-        }),
+        input.observability?.warn?.(
+          `Postgres orchestrator migration sweep failed: ${describeOrchestratorError(error)}`,
+          { surface: "postgres_orchestrator" },
+        ),
     );
   }, input.everyMs ?? 30_000);
   timer.unref?.();

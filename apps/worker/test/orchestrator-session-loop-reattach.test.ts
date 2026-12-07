@@ -129,13 +129,52 @@ describe("session loop re-attach (review proof)", () => {
     });
     const loop = runSessionLoop(host);
     // Temporal replays the signal after the dispatch and takes the control
-    // branch: settle the interruption, TRY_CANCEL the turn, close.
+    // branch: settle the interruption and TRY_CANCEL the turn.
     expect(await settleWithin(loop, 500)).toBe("settled");
+    expect(calls.slice(0, 2).map((call) => call.name)).toEqual([
+      "settleSessionInterruptions",
+      "turn.cancel",
+    ]);
+  });
+
+  test("after a Pause at re-attach the loop peeks again before closing, as the Temporal run does", async () => {
+    // The Pause landed while the loop was parked on its running turn. The
+    // Temporal run captured its close version before the peek that started
+    // the turn, so the Pause makes `signalVersion !== closeSignalVersion` and
+    // it peeks again (cancellation wait) instead of returning.
+    const { host, calls } = fakeHost({
+      claimCounters: counters({ wake: 1, interruption: 1 }),
+      attached: attachedTurn(counters({ wake: 1, interruption: 0 })),
+      outcome: new Promise<TurnOutcome>(() => undefined),
+      control: { settleSessionInterruptions: { action: "paused" } },
+    });
+    expect(await settleWithin(runSessionLoop(host), 500)).toBe("settled");
+    // (The fake peek reports the session deleted, which ends the loop.)
     expect(calls.map((call) => call.name)).toEqual([
       "settleSessionInterruptions",
       "turn.cancel",
-      "close",
+      "peek",
     ]);
+  });
+
+  test("a message that arrived while a parked turn ran is not stranded when the turn fails", async () => {
+    // Since a loop parks while its turn runs (parkTurnAfterMs, 2 s), every
+    // longer turn's outcome is processed by a re-attaching claim. A message
+    // sent during the turn (wake 1 -> 2) made the session due; the turn then
+    // failed. Temporal: runTurn returns false, signalVersion differs from
+    // the close version captured before the turn, so it peeks and runs the
+    // queued message. Closing here leaves the message queued with its wake
+    // already delivered.
+    const { host, calls } = fakeHost({
+      claimCounters: counters({ wake: 2 }),
+      attached: attachedTurn(counters({ wake: 1 })),
+      outcome: Promise.resolve({
+        kind: "result",
+        result: { status: "failed", attemptId: "a1" },
+      } as never),
+    });
+    await runSessionLoop(host);
+    expect(calls.map((call) => call.name)).toEqual(["turn.processed", "peek"]);
   });
 
   test("a message that arrived during a deferred turn is not baselined away at re-attach", async () => {

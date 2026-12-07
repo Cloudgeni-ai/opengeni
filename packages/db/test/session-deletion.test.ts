@@ -9,6 +9,7 @@ import {
   createWorkspace,
   deleteSessionTreeIfQuiescent,
   deleteWorkspaceIfQuiescent,
+  definitivelyDeletedSessions,
   initializeSessionStartAtomically,
   isSessionDefinitivelyDeleted,
   peekSessionWork,
@@ -121,6 +122,31 @@ test("application-role deletion proof distinguishes tenant/actor invisibility an
       attemptId: crypto.randomUUID(),
     }),
   ).resolves.toBeUndefined();
+}, 60_000);
+
+test("the batched deletion proof agrees with the single-session proof", async () => {
+  const { grant, workspaceId, session } = await fixture();
+  const other = await fixture();
+  const absentId = crypto.randomUUID();
+  const absentElsewhere = crypto.randomUUID();
+  const goneWorkspaceSession = crypto.randomUUID();
+  const wrongAccount = crypto.randomUUID();
+  const deleted = await definitivelyDeletedSessions(client.db, [
+    { workspaceId, sessionId: session.id, accountId: grant.accountId },
+    { workspaceId, sessionId: absentId, accountId: grant.accountId },
+    { workspaceId, sessionId: wrongAccount, accountId: crypto.randomUUID() },
+    { workspaceId: other.workspaceId, sessionId: other.session.id, accountId: null },
+    { workspaceId: other.workspaceId, sessionId: absentElsewhere },
+    { workspaceId: crypto.randomUUID(), sessionId: goneWorkspaceSession },
+  ]);
+  expect([...deleted].sort()).toEqual([absentId, absentElsewhere, goneWorkspaceSession].sort());
+  // An actor-scoped context proves nothing, as for one session.
+  expect(
+    await withSessionRlsActorContext({ subjectId: "other-human" }, () =>
+      definitivelyDeletedSessions(client.db, [{ workspaceId, sessionId: absentId }]),
+    ),
+  ).toEqual(new Set());
+  expect(await definitivelyDeletedSessions(client.db, [])).toEqual(new Set());
 }, 60_000);
 
 async function settledFixture(waitForInput = false) {

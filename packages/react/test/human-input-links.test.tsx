@@ -164,6 +164,8 @@ describe("links in human-input questions", () => {
     expect(anchors[0]!.getAttribute("rel")).toContain("noopener");
     expect(anchors[0]!.className).toContain("[overflow-wrap:anywhere]");
     expect(anchors[0]!.parentElement!.className).toContain("[overflow-wrap:anywhere]");
+    // A prompt with a link to open keeps more lines in view before "more".
+    expect(anchors[0]!.closest("[data-og-clamped]")?.getAttribute("data-og-clamped")).toBe("4");
   });
 
   test("prompts and help text in a multi-question request are linked on each step", async () => {

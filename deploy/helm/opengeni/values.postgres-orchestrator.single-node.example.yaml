@@ -34,10 +34,12 @@ config:
   OPENGENI_TEMPORAL_TASK_QUEUE: null
 
 # The orchestrator keeps its coordination rows in the application database.
-# Sizing and autovacuum settings for them are documented in docs/deployment.md
-# ("Postgres sizing and autovacuum"); measured values will be added there. Set
-# them here through postgres.parameters once chosen, for example:
+# Measured (docs/deployment.md, "Postgres sizing and autovacuum"): about 17
+# statements and 6.4 KB of WAL per turn; API 2, control worker 10 and turn
+# worker 5 connections each after startup (pools grow to their maxima: API 32,
+# workers 10 per pool, plus one LISTEN connection per process); parked
+# sessions cost nothing; default autovacuum kept up at 500 active sessions.
+# Size max_connections for the pool maxima of every pod plus headroom:
 # postgres:
 #   parameters:
-#     max_connections: "<measured>"
-#     autovacuum_naptime: "<measured>"
+#     max_connections: "200"

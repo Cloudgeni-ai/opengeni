@@ -138,13 +138,13 @@ function ownInstances(integrations: readonly ListedIntegration[], definitionId: 
   );
 }
 
-/** The account to reconnect: the most recently used one that lost its sign-in. */
+/** The most recently used account that needs sign-in and was not revoked. */
 export function reconnectCandidate(
   integrations: readonly ListedIntegration[],
   definitionId: string,
 ): ListedIntegration | null {
   const disconnected = ownInstances(integrations, definitionId).filter(
-    (instance) => !instance.connected,
+    (instance) => !instance.connected && !instance.connectionRevoked && !!instance.connectionId,
   );
   const lastUsed = (instance: ListedIntegration) =>
     instance.connectionLastUsedAt ? Date.parse(instance.connectionLastUsedAt) || 0 : 0;
@@ -507,8 +507,8 @@ export function useIntegrationCapabilityConnect({
     setBusy(true);
     let signingIn = false;
     void (async () => {
-      // Reconnect an account of yours that lost its sign-in (expired or
-      // revoked), the most recently used one, instead of adding another.
+      // Repair a sign-in that lapsed, but don't silently pin a new sign-in
+      // to a revoked account or transfer an old instance to another account.
       const existing = reconnectCandidate(
         (await client.listApiIntegrations(workspaceId)).integrations,
         definitionId,
