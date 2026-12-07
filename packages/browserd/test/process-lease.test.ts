@@ -63,6 +63,38 @@ function running(pid: number): boolean {
   }
 }
 
+/** Whether any process of the group still runs; zombies that whoever
+ * inherited them has not reaped yet are gone. */
+function groupRunning(pgid: number): boolean {
+  if (process.platform !== "linux") {
+    try {
+      process.kill(-pgid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const fs = require("node:fs") as typeof import("node:fs");
+  for (const entry of fs.readdirSync("/proc")) {
+    if (!/^[0-9]+$/u.test(entry)) continue;
+    let stat: string;
+    try {
+      stat = fs.readFileSync(`/proc/${entry}/stat`, "utf8");
+    } catch {
+      continue;
+    }
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    if (fields[0] !== "Z" && Number(fields[2]) === pgid) return true;
+  }
+  return false;
+}
+
+async function groupEndsWithin(pgid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (groupRunning(pgid) && Date.now() < deadline) await Bun.sleep(50);
+  return !groupRunning(pgid);
+}
+
 async function exitsWithin(pid: number, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -170,7 +202,7 @@ guardTest(
     expect(await exitsWithin(pid, 3_000)).toBe(true);
     expect(await watcher.exited).toBe(0);
     // Nothing of the group is left.
-    expect(() => process.kill(-pid, 0)).toThrow();
+    expect(await groupEndsWithin(pid, 3_000)).toBe(true);
   },
   30_000,
 );
@@ -287,7 +319,7 @@ guardTest(
     expect(await exitsWithin(pid, 15_000)).toBe(true);
     expect(await watcher.exited).toBe(0);
     // Nothing of the group is left.
-    expect(() => process.kill(-pid, 0)).toThrow();
+    expect(await groupEndsWithin(pid, 3_000)).toBe(true);
   },
   30_000,
 );
