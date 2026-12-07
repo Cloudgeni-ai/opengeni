@@ -68,7 +68,7 @@ export function orchestratorOption(args: readonly string[]): ShardOrchestrator |
 
 export function environment(
   source: Record<string, string | undefined> = process.env,
-  options: { orchestrator?: ShardOrchestrator } = {},
+  options: { orchestrator?: ShardOrchestrator | undefined } = {},
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(source)) {
