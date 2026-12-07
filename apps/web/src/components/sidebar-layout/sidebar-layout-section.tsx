@@ -51,6 +51,7 @@ import {
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { pathHasAppPage } from "@/lib/onboarding-return";
 import { SidebarEntryMenu } from "@/components/rail/sidebar-entry-menu";
+import { restoreNavKey } from "@/components/rail/nav-order";
 import { appPageLocation, appPagePathname, appRowActive } from "./app-page-location";
 import { MoveToGroupMenu, type SidebarGroupChoice } from "./group-menu";
 import { inAppLinkPath } from "./in-app-link";
@@ -971,12 +972,18 @@ export function restorable(
           type: "app",
           appId: item.appId,
           ...(item.path ? { path: item.path } : {}),
+          ...(item.renamed ? { label: item.label } : {}),
           ...icon,
         };
       case "link":
         return { id: item.id, type: "link", url: item.url, label: item.label, ...icon };
       case "agent":
-        return { id: item.id, type: "agent", agentId: item.agentId };
+        return {
+          id: item.id,
+          type: "agent",
+          agentId: item.agentId,
+          ...(item.renamed ? { label: item.label } : {}),
+        };
       case "live_list":
         return {
           id: item.id,
@@ -985,15 +992,21 @@ export function restorable(
           label: item.label,
           limit: item.limit,
         };
-      case "group":
+      case "group": {
+        // Only a group that comes back whole: none of its items left out
+        // (ones this person can't open) or unknown to this version.
+        if (item.omitted) return null;
+        const children = item.items.map((child) => restorable(child));
+        if (children.some((child) => child === null)) return null;
         return {
           id: item.id,
           type: "group",
           label: item.label,
           ...(item.collapsed ? { collapsed: true } : {}),
           ...icon,
-          items: item.items.flatMap((child) => restorable(child) ?? []),
+          items: children,
         };
+      }
       default:
         return null;
     }
@@ -1001,6 +1014,16 @@ export function restorable(
   // Only what the API takes back (an icon or list kind this version knows).
   const parsed = NewSidebarItem.safeParse(candidate);
   return parsed.success ? parsed.data : null;
+}
+
+/** The change that puts a removed item's key back in the rail's order, if it had one. */
+function restoreNavOrder(
+  current: readonly string[] | null,
+  before: readonly string[] | null,
+  id: string,
+): SidebarLayoutChange[] {
+  const navOrder = before && restoreNavKey(current ?? [], before, sidebarNavItemKey(id));
+  return navOrder ? [{ op: "options", navOrder }] : [];
 }
 
 /** The add change that puts a removed item of a person's own back where it was, or null. */
@@ -1031,7 +1054,10 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
   const rail = useRail();
   const router = useRouter();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const { layout, update, reload } = useSidebarLayout(rail.workspaceId);
+  const { layout, options, update, reload } = useSidebarLayout(rail.workspaceId);
+  // The rail's order as it is now, for an Undo clicked later.
+  const navOrder = useRef(options?.navOrder ?? null);
+  navOrder.current = options?.navOrder ?? null;
   const archive = useSidebarAppArchive(rail.workspaceId, reload);
   const [openGroups, setOpenGroups] = useState(readOpenGroups);
   // Groups closed while they hold the open page, until the page changes: such
@@ -1056,15 +1082,20 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
       toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
     );
   const remove = (item: ResolvedSidebarItem) => {
-    const undo =
+    // Removing a person's own item deletes it, and its place among the
+    // entries with it; Undo puts both back.
+    const before = options?.navOrder ?? null;
+    const add = item.origin === "workspace" ? null : addBack(item, layout?.items ?? []);
+    // Read when Undo is clicked: the order may have changed since.
+    const undo: (() => SidebarLayoutChange[]) | null =
       item.origin === "workspace"
-        ? ({ op: "show", itemId: item.id } as const)
-        : addBack(item, layout?.items ?? []);
+        ? () => [{ op: "show", itemId: item.id }]
+        : add && (() => [add, ...restoreNavOrder(navOrder.current, before, item.id)]);
     setRemoving((current) => new Set([...current, item.id]));
     void update({ scope: "personal", changes: [{ op: "remove", itemId: item.id }] })
       .then(() =>
         toast(`Removed ${item.label} from your sidebar`, {
-          ...(undo ? { action: { label: "Undo", onClick: () => change([undo]) } } : {}),
+          ...(undo ? { action: { label: "Undo", onClick: () => change(undo()) } } : {}),
         }),
       )
       .catch((error: unknown) =>

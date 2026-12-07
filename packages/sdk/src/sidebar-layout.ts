@@ -77,6 +77,8 @@ export type ResolvedSidebarAppLink = {
   path: string | null;
   /** Its own label, else the app's title. */
   label: string;
+  /** Whether `label` is its own (it was renamed), not the app's title. */
+  renamed?: boolean;
   icon?: SidebarItemIcon;
 };
 
@@ -117,6 +119,8 @@ export type ResolvedSidebarAgentLink = {
   agentId: string;
   /** Its own label, else the agent's name. */
   label: string;
+  /** Whether `label` is its own (it was renamed), not the agent's name. */
+  renamed?: boolean;
   /** The agent's avatar, or its initials when it has none. */
   avatar: SessionAvatar;
 };
@@ -131,6 +135,8 @@ export type ResolvedSidebarGroup = {
   collapsed: boolean;
   icon?: SidebarItemIcon;
   items: ResolvedSidebarChild[];
+  /** How many of its items this person can't open, so they are left out of `items`. */
+  omitted?: number;
 };
 
 export type ResolvedSidebarItem = ResolvedSidebarGroup | ResolvedSidebarChild;

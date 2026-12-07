@@ -15,6 +15,7 @@ import {
   readStoredSidebarLayout,
   readStoredSidebarPersonalChanges,
   readWorkspaceSidebarLayout,
+  pruneSidebarNavOrder,
   reanchorSidebarNavOrder,
   sidebarItemsShown,
   sidebarLayoutIsOlder,
@@ -991,7 +992,7 @@ describe("rail entry order", () => {
     expect(plain.options?.navOrder).toEqual(["inbox", "agents"]);
   });
 
-  test("Undo after removing an app placed above Inbox brings it back to the same place", () => {
+  test("removing an app drops its key; Undo's add with the key put back restores its place", () => {
     const workspace = applyWorkspaceSidebarChanges(
       EMPTY_SIDEBAR_LAYOUT,
       parseChanges([{ op: "add", item: { id: "crm", type: "app", appId: APP_A } }]),
@@ -1010,12 +1011,102 @@ describe("rail entry order", () => {
     const placedOrder = member.options?.navOrder;
     expect(placedOrder).toEqual(["new_session", "item:my-b", "inbox", "agents", "setup"]);
     member = apply(member, [{ op: "remove", itemId: "my-b" }]);
+    expect(member.options?.navOrder).toEqual(["new_session", "inbox", "agents", "setup"]);
+    // The web's Undo: the item, and its key back in the order as it is now.
     member = apply(member, [
       { op: "add", item: { id: "my-b", type: "app", appId: APP_B }, beforeId: "crm" },
+      { op: "options", navOrder: placedOrder },
     ]);
     expect(member.options?.navOrder).toEqual(placedOrder);
     expect(mergeSidebarLayout(workspace, member).items.map((item) => item.id)).toEqual([
       "my-b",
+      "crm",
+    ]);
+  });
+
+  test("moves on the Sidebar page re-anchor the default's item keys as the person's own", () => {
+    const workspace = applyWorkspaceSidebarChanges(
+      EMPTY_SIDEBAR_LAYOUT,
+      parseChanges([
+        { op: "add", item: { id: "a", type: "app", appId: APP_A } },
+        { op: "add", item: { id: "b", type: "app", appId: APP_B } },
+        { op: "add", item: { id: "c", type: "app", appId: APP_C } },
+        { op: "options", navOrder: ["new_session", "item:a", "item:b", "inbox"] },
+      ]),
+      ids(),
+    );
+    const member = applyPersonalSidebarChanges(
+      workspace,
+      EMPTY_SIDEBAR_PERSONAL_CHANGES,
+      parseChanges([{ op: "move", itemId: "a", groupId: null, afterId: "c" }]),
+      ids(),
+    );
+    expect(mergeSidebarLayout(workspace, member).items.map((item) => item.id)).toEqual([
+      "b",
+      "c",
+      "a",
+    ]);
+    // b stays above Inbox; c and a follow the entries, in the layout's order.
+    expect(member.options?.navOrder).toEqual(["new_session", "item:b", "inbox"]);
+    expect(workspace.options?.navOrder).toEqual(["new_session", "item:a", "item:b", "inbox"]);
+  });
+
+  test("several moves in one request re-anchor as one, against the final order", () => {
+    const order = ["new_session", "item:a", "item:b", "inbox", "agents"];
+    // a and b moved after c, which follows the entries: all three follow them.
+    expect(reanchorSidebarNavOrder(order, ["c", "a", "b"], ["a", "b"])).toEqual([
+      "new_session",
+      "inbox",
+      "agents",
+    ]);
+    // a and b moved before c's slot holder d: they join d, in the final order.
+    expect(
+      reanchorSidebarNavOrder(
+        ["new_session", "item:a", "inbox", "item:d", "agents"],
+        ["b", "a", "d"],
+        ["a", "b"],
+      ),
+    ).toEqual(["new_session", "inbox", "item:b", "item:a", "item:d", "agents"]);
+    // Keys of items not in the top (hidden ones) stay.
+    expect(reanchorSidebarNavOrder(["item:h", "inbox", "item:a"], ["b", "a"], ["b"])).toEqual([
+      "item:h",
+      "inbox",
+      "item:b",
+      "item:a",
+    ]);
+    expect(pruneSidebarNavOrder(["item:gone", "inbox", "item:a"], new Set(["a"]))).toEqual([
+      "inbox",
+      "item:a",
+    ]);
+  });
+
+  test("a hidden workspace item keeps its key and its place through moves and rail saves", () => {
+    const workspace = applyWorkspaceSidebarChanges(
+      EMPTY_SIDEBAR_LAYOUT,
+      parseChanges([
+        { op: "add", item: { id: "crm", type: "app", appId: APP_A } },
+        { op: "add", item: { id: "incidents", type: "app", appId: APP_B } },
+        { op: "add", item: { id: "abuse", type: "app", appId: APP_C } },
+      ]),
+      ids(),
+    );
+    const apply = (member: StoredSidebarPersonalChanges, changes: unknown[]) =>
+      applyPersonalSidebarChanges(workspace, member, parseChanges(changes), ids());
+    let member = apply(EMPTY_SIDEBAR_PERSONAL_CHANGES, [
+      { op: "options", navOrder: ["new_session", "item:abuse", "inbox"] },
+      { op: "move", itemId: "abuse", groupId: null, index: 0 },
+    ]);
+    member = apply(member, [{ op: "remove", itemId: "abuse" }]);
+    // A move on the Sidebar page, then a rail save that keeps the hidden key.
+    member = apply(member, [{ op: "move", itemId: "incidents", groupId: null, beforeId: "crm" }]);
+    member = apply(member, [
+      { op: "options", navOrder: ["new_session", "item:abuse", "inbox", "agents"] },
+    ]);
+    expect(member.options?.navOrder).toContain("item:abuse");
+    member = apply(member, [{ op: "show", itemId: "abuse" }]);
+    expect(mergeSidebarLayout(workspace, member).items.map((item) => item.id)).toEqual([
+      "abuse",
+      "incidents",
       "crm",
     ]);
   });

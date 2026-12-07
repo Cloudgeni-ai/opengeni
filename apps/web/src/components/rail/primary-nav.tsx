@@ -582,15 +582,12 @@ function useNavOrder(workspaceId: string) {
     },
     /** Save `moved`, with `changes` to the items (their own order) in the same request. */
     save: (moved: NavArrangement, changes: SidebarLayoutChange[] = []) => {
-      // Entries this interface doesn't show keep their saved places; keys of
-      // items that are gone are left behind. Item keys stay as anchors, so
-      // an entry put back lands on the same side of an item as before.
-      const kept = new Set(moved.top);
-      const anchors = (list: readonly string[] | null) =>
-        list?.filter((key) => sidebarNavItemId(key) === null || kept.has(key)) ?? null;
+      // Entries this interface doesn't show, and items it doesn't (hidden,
+      // or ones the person can't open now), keep their saved places; the
+      // server drops keys of items that are gone.
       const next = keepSavedElsewhere(
         moved,
-        anchors(pending?.top ?? savedOrder),
+        pending?.top ?? savedOrder,
         pending?.group ?? savedGroup,
       );
       setPending(next);

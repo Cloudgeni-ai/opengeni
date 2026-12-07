@@ -231,6 +231,31 @@ export function storedNavOrder(top: readonly string[]): string[] {
   return top.slice(0, end);
 }
 
+/**
+ * `current` with `key` put back just after what came before it in `before`
+ * (the order when it left), or null when `before` lacks it or `current`
+ * already has it: Undo returns an item to its place among the entries.
+ */
+export function restoreNavKey(
+  current: readonly string[],
+  before: readonly string[],
+  key: string,
+): string[] | null {
+  const index = before.indexOf(key);
+  if (index < 0 || current.includes(key)) return null;
+  const out = [...current];
+  let at = 0;
+  for (let back = index - 1; back >= 0; back--) {
+    const found = out.indexOf(before[back]!);
+    if (found >= 0) {
+      at = found + 1;
+      break;
+    }
+  }
+  out.splice(at, 0, key);
+  return out;
+}
+
 /** The item ids in `top`, in order. */
 export function itemIdsIn(top: readonly string[]): string[] {
   return top.flatMap((key) => sidebarNavItemId(key) ?? []);

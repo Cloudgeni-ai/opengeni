@@ -171,6 +171,7 @@ export function sidebarLayoutPreviewClient(
             appId: item.appId,
             path: item.path ?? null,
             label: item.label ?? APP_TITLES[item.appId] ?? "App",
+            ...(item.label ? { renamed: true } : {}),
             ...(item.icon ? { icon: item.icon } : {}),
           };
         case "live_list":

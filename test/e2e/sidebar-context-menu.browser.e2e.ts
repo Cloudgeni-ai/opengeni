@@ -261,6 +261,36 @@ test("Undo brings a removed app back to its place above the routes, and a remove
     await page.waitForFunction(
       `!(${qa})().personal().options?.hiddenNavEntries?.includes("capabilities")`,
     );
+
+    // Remove, move another entry while the toast is open, then Undo: the
+    // app still comes back above Agents.
+    await abuse.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Remove from sidebar" }).click();
+    await abuse.waitFor({ state: "detached" });
+    await page.locator('[data-sidebar-entry="meetings"] a').focus();
+    await page.keyboard.press("Alt+ArrowUp");
+    await page.waitForFunction(() => {
+      const rows = [...document.querySelectorAll<HTMLElement>("[data-sidebar-entry]")].map(
+        (row) => row.dataset.sidebarEntry,
+      );
+      return rows.indexOf("meetings") < rows.indexOf("apps");
+    });
+    await page.getByRole("button", { name: "Undo" }).click();
+    await until(
+      page,
+      (order) =>
+        order.includes("item:my-abuse") &&
+        order.indexOf("item:my-abuse") < order.indexOf("agents") &&
+        order.indexOf("meetings") < order.indexOf("apps"),
+    );
+    await page.waitForFunction(
+      `(${qa})().personal().options?.navOrder?.includes("item:my-abuse") && (${qa})().personal().added.some((e) => e.item.id === "my-abuse")`,
+    );
+    await page.reload();
+    await abuse.waitFor({ timeout: 90_000 });
+    const after = await entries(page);
+    expect(after.indexOf("item:my-abuse")).toBeLessThan(after.indexOf("agents"));
+    expect(after.indexOf("meetings")).toBeLessThan(after.indexOf("apps"));
     expect(errors).toEqual([]);
   } finally {
     await context.close();

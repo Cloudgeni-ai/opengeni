@@ -138,7 +138,16 @@ test("Undo rebuilds a person's own group with its links, and a list, as the add 
           label: "Docs",
           iconUrl: null,
         },
-        { id: "my-crm", origin: "personal", type: "app", appId: app, path: "/deals", label: "CRM" },
+        {
+          id: "my-crm",
+          origin: "personal",
+          type: "app",
+          appId: app,
+          path: "/deals",
+          label: "Deals",
+          renamed: true,
+        },
+        { id: "my-ops", origin: "personal", type: "app", appId: app, path: null, label: "Ops" },
       ],
     } as never),
   ).toEqual({
@@ -148,9 +157,23 @@ test("Undo rebuilds a person's own group with its links, and a list, as the add 
     icon: "rocket",
     items: [
       { id: "my-docs", type: "link", url: "https://docs.example.com", label: "Docs" },
-      { id: "my-crm", type: "app", appId: app, path: "/deals" },
+      // A renamed link keeps its own name; one that shows the app's title follows it.
+      { id: "my-crm", type: "app", appId: app, path: "/deals", label: "Deals" },
+      { id: "my-ops", type: "app", appId: app },
     ],
   });
+  // A group with items this person can't open can't come back whole: no Undo.
+  expect(
+    restorable({
+      id: "my-team",
+      origin: "personal",
+      type: "group",
+      label: "Team",
+      collapsed: false,
+      items: [],
+      omitted: 1,
+    }),
+  ).toBeNull();
   expect(
     restorable({
       id: "my-recent",

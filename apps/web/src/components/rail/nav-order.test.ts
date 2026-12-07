@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-
 import {
   arrangeNav,
   itemIdsIn,
@@ -9,6 +8,7 @@ import {
   moveNavEntry,
   NAV_GROUP_KEY,
   placeSidebarItems,
+  restoreNavKey,
   stepNavEntry,
   storedNavOrder,
 } from "./nav-order";
@@ -223,4 +223,23 @@ describe("sidebar items among the entries", () => {
     expect(layoutPlacement(["item:only"], [], "only")).toEqual({});
     expect(layoutPlacement(moved, before, "missing")).toBeNull();
   });
+});
+
+test("Undo puts an item's key back after what came before it, in the order as it is now", () => {
+  const before = ["new_session", "item:my-b", "inbox", "agents"];
+  // Entries moved since: the key still follows new_session.
+  expect(restoreNavKey(["inbox", "new_session", "agents"], before, "item:my-b")).toEqual([
+    "inbox",
+    "new_session",
+    "item:my-b",
+    "agents",
+  ]);
+  expect(restoreNavKey(["new_session", "inbox"], ["item:x", "inbox"], "item:x")).toEqual([
+    "item:x",
+    "new_session",
+    "inbox",
+  ]);
+  // Nothing to do when it had no key, or has it already.
+  expect(restoreNavKey(["inbox"], ["inbox"], "item:my-b")).toBeNull();
+  expect(restoreNavKey(before, before, "item:my-b")).toBeNull();
 });
