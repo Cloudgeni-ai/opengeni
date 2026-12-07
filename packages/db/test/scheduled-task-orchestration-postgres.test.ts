@@ -402,7 +402,9 @@ describe("migration 1877", () => {
     expect(read!.row.taskId).toBe(owned.id);
     expect(read!.nowMs).toBeGreaterThanOrEqual(before);
     expect(read!.task).toEqual({ visible: true, deleted: false, manual: false });
-    await shared.admin`update scheduled_tasks set deleted_at = now() where id = ${owned.id}::uuid`;
+    await shared.admin`
+      update scheduled_tasks set deleted_at = now(), status = 'paused' where id = ${owned.id}::uuid
+    `;
     const deleted = await withScheduledTaskScope(client.db, scope, (tx) =>
       lockScheduledTaskFire(tx, owned.id),
     );
