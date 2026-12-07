@@ -2110,6 +2110,15 @@ function isUncertainMutationOutcome(node: unknown): boolean {
 }
 
 /**
+ * Whether a mutation in this failure may already have taken effect. A
+ * transport failing around it proves nothing about the mutation itself.
+ */
+function hasUncertainMutationOutcome(error: unknown): boolean {
+  const graph = structuredRecoveryCauseGraph(error);
+  return (graph ? [...graph.keys()] : causeChain(error)).some(isUncertainMutationOutcome);
+}
+
+/**
  * A sandbox service's typed failure at any wrapper depth: `cause` chains, the
  * agents SDK's ToolCallError (`.error`) when a lazily provisioned sandbox fails
  * inside a tool call, and AggregateError members. Compute's ComputeControlError
@@ -2403,16 +2412,34 @@ export function agentRunFailurePayload(
   error: unknown,
   options: { isCodexTurn?: boolean } = {},
 ): ReturnType<typeof baseAgentRunFailurePayload> {
-  return withProviderAccountRefusal(
+  return withUncertainMutationVeto(
     error,
-    withProviderCondition(
+    withProviderAccountRefusal(
       error,
-      withSandboxProviderAttribution(
+      withProviderCondition(
         error,
-        withProviderWebPageExplained(classifyAgentRunFailurePayload(error, options)),
+        withSandboxProviderAttribution(
+          error,
+          withProviderWebPageExplained(classifyAgentRunFailurePayload(error, options)),
+        ),
       ),
     ),
   );
+}
+
+/**
+ * A retryable failure around a mutation whose outcome is unknown (a routed
+ * write that could not be settled, a command that may have started) stays
+ * terminal: replaying the turn could apply the effect twice. Typed recoveries
+ * already veto this themselves; this covers the generic transport classes,
+ * whose cause-chain match cannot see the mutation wrapped around it.
+ */
+function withUncertainMutationVeto(
+  error: unknown,
+  failure: ReturnType<typeof baseAgentRunFailurePayload>,
+): ReturnType<typeof baseAgentRunFailurePayload> {
+  if (failure.retryable !== true || !hasUncertainMutationOutcome(error)) return failure;
+  return automaticRecoveryUnavailableFailure(failure);
 }
 
 const PROVIDER_WEB_PAGE = /^(\d{3})\s+(?:<!doctype html|<html)/i;

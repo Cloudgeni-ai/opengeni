@@ -3,6 +3,7 @@ import { goalContinuationFailedRationale, turnFailureRecoveryHint } from "@openg
 import * as db from "@opengeni/db";
 import * as events from "@opengeni/events";
 import { PrefixedMcpServer } from "@opengeni/runtime";
+import { RoutingMutationOutcomeUnknownError } from "@opengeni/runtime/sandbox";
 import type { MCPServer } from "@openai/agents";
 import * as parentWake from "../src/activities/parent-wake";
 import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
@@ -316,5 +317,30 @@ describe("a connect timeout to another internal service", () => {
       type: "turn.failed",
       payload: { recoveryExhausted: true },
     });
+  });
+
+  test("never replays a mutation whose outcome is unknown, whatever transport failed", async () => {
+    // A routed write was admitted, then settling it lost its connection: the
+    // write may have happened, so the turn fails instead of running it again.
+    const recovery = runtime();
+    for (const code of ["UND_ERR_CONNECT_TIMEOUT", "ETIMEDOUT", "ECONNRESET", "ECONNREFUSED"]) {
+      const unknown = new RoutingMutationOutcomeUnknownError(
+        "writeFile",
+        "mutation settlement unknown",
+        { cause: Object.assign(new Error("transport failed"), { code }) },
+      );
+      for (const error of [
+        unknown,
+        new Error("Failed to run function tools", { cause: unknown }),
+      ]) {
+        const { deps, settle } = failureDeps(error, { modelRequestStarted: true });
+        expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "failed" });
+        expect(settledFailure(settle).events[0]).toMatchObject({
+          type: "turn.failed",
+          payload: { retryable: false, automaticRecovery: "unavailable" },
+        });
+      }
+    }
+    expect(recovery).not.toHaveBeenCalled();
   });
 });
