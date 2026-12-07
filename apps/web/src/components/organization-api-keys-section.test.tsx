@@ -339,12 +339,9 @@ describe("organization API keys section", () => {
     expect(options().some((each) => each.startsWith("Release bot"))).toBe(false);
     await act(async () => holderPicker!.click());
     await flush();
-    // It starts at Full member access, as for the owner.
-    const accessPicker = pickers(container).find((each) =>
-      each.textContent?.includes("Full member access"),
-    );
-    if (!accessPicker) throw new Error("Missing access picker at Full member access");
-    expect(container.textContent).toContain(MEMBER_FULL_HINT);
+    // It starts at Read only, as before.
+    const accessPicker = pickers(container).find((each) => each.textContent?.includes("Read only"));
+    if (!accessPicker) throw new Error("Missing access picker at Read only");
     await act(async () => accessPicker.click());
     await flush();
     expect(options().some((each) => each.startsWith("Custom"))).toBe(true);
@@ -486,6 +483,16 @@ describe("organization API keys section", () => {
     await flush();
     expect(container.textContent).toContain("Full member access");
     expect(container.textContent).not.toContain("including people, keys, billing");
+    // Developer setup can't be judged without the role: off, saying so.
+    const accessPicker = pickers(container).find((each) =>
+      each.textContent?.includes("Full member access"),
+    );
+    await act(async () => accessPicker!.click());
+    expect(option("Developer setup")?.getAttribute("aria-disabled")).toBe("true");
+    expect(option("Developer setup")?.textContent).toContain(
+      "Couldn't load this service account's role.",
+    );
+    await act(async () => accessPicker!.click());
     await act(async () => container.querySelector("form")!.requestSubmit());
     await flush();
     expect(createApiKey).toHaveBeenCalledWith({

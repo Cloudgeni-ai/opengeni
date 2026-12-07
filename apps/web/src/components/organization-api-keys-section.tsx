@@ -113,11 +113,14 @@ const KEY_ACCESS_CHOICES: SelectOption<KeyAccessChoice>[] = [
 
 /**
  * The most a key can be given: everything (`admin`), or what a member service
- * account's keys may hold, because its holder is a member or because the
- * person creating it isn't the owner (`ownerOnly`). `null` while the chosen
- * holder's role is still loading.
+ * account's keys may hold, `because` the person creating it isn't the owner,
+ * its holder is a member, or its holder's role couldn't be loaded. `null`
+ * while the chosen holder's role is still loading.
  */
-type KeyCeiling = { role: "admin" } | { role: "member"; ownerOnly: boolean } | null;
+type KeyCeiling =
+  | { role: "admin" }
+  | { role: "member"; because: "not_owner" | "member_holder" | "unknown_holder" }
+  | null;
 
 /** What a choice's key would hold under a role, as the server judges it. */
 function choiceKey(
@@ -152,9 +155,12 @@ function keyAccessChoices(ceiling: KeyCeiling): SelectOption<KeyAccessChoice>[] 
     return {
       ...choice,
       disabled: true,
-      disabledReason: ceiling.ownerOnly
-        ? "Sets budgets, which only the organization owner can give."
-        : "Sets budgets, which needs an admin service account.",
+      disabledReason:
+        ceiling.because === "not_owner"
+          ? "Sets budgets, which only the organization owner can give."
+          : ceiling.because === "unknown_holder"
+            ? "Couldn't load this service account's role."
+            : "Sets budgets, which needs an admin service account.",
     };
   });
 }
@@ -482,7 +488,7 @@ function CreateApiKeyPage({
   }, [initialServiceAccountId, listServiceAccounts, memberLevelOnly]);
   const [name, setName] = useState(defaultKeyName);
   const [description, setDescription] = useState("");
-  const [access, setAccess] = useState<KeyAccessChoice>("full");
+  const [access, setAccess] = useState<KeyAccessChoice>(memberLevelOnly ? "read" : "full");
   // The key's ceiling is its service account's role. A new service account
   // becomes an admin only when the key needs it, which only the owner can give.
   const chosenHolder =
@@ -490,13 +496,14 @@ function CreateApiKeyPage({
   // An existing holder missing from the list: still loading, or its role is
   // unknown (the list failed). Member level works for either role.
   const holderRoleUnknown = holder !== NEW_HOLDER && !chosenHolder;
-  const ceiling: KeyCeiling =
-    memberLevelOnly || chosenHolder?.role === "member"
-      ? { role: "member", ownerOnly: memberLevelOnly }
+  const ceiling: KeyCeiling = memberLevelOnly
+    ? { role: "member", because: "not_owner" }
+    : chosenHolder?.role === "member"
+      ? { role: "member", because: "member_holder" }
       : holderRoleUnknown && holders === null && listServiceAccounts
         ? null
         : holderRoleUnknown
-          ? { role: "member", ownerOnly: false }
+          ? { role: "member", because: "unknown_holder" }
           : { role: "admin" };
   const ceilingRole: OrganizationServiceAccountRole = ceiling?.role ?? "admin";
   const accessChoices = keyAccessChoices(ceiling);
@@ -684,9 +691,10 @@ function CreateApiKeyPage({
                 canGrant={canGrant}
                 {...(ceiling?.role === "member"
                   ? {
-                      withheldHint: ceiling.ownerOnly
-                        ? "only the organization owner"
-                        : "needs an admin service account",
+                      withheldHint:
+                        ceiling.because === "not_owner"
+                          ? "only the organization owner"
+                          : "needs an admin service account",
                     }
                   : {})}
                 onChange={(next) => {
