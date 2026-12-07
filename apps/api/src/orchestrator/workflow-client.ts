@@ -170,11 +170,14 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
     if (!markerExists) return;
     activating = (async () => {
       try {
-        const opened = await createOrchestratorApiWorkflowClient<B>({
-          ...input,
-          engines: { ...engines, postgres: true },
-          temporal: async () => temporalBundle,
-        });
+        // The Temporal bundle is lent: this API keeps serving through it if
+        // the attempt fails, so only a composition that succeeds takes it over.
+        const opened = await openOrchestratedApiWorkflowClient<B>(
+          input,
+          { ...engines, postgres: true },
+          recheckMs,
+          temporalBundle,
+        );
         if (closed) {
           await opened.close();
           return;
@@ -374,22 +377,42 @@ export async function createOrchestratorApiWorkflowClient<
     if (recheckMs <= 0 || !mode) return await input.temporal();
     return await createDormantApiWorkflowClient(input, engines, mode, recheckMs);
   }
+  return await openOrchestratedApiWorkflowClient(input, engines, recheckMs);
+}
+
+/**
+ * The orchestrated client for engines that include Postgres. With a
+ * `borrowedTemporal` bundle (an API that started Temporal-only and saw the
+ * cutover marker), a failed attempt leaves that bundle open for its lender
+ * and closes only what the attempt opened; the composed client owns it once
+ * this returns.
+ */
+async function openOrchestratedApiWorkflowClient<B extends ApiWorkflowClientBundle>(
+  input: Parameters<typeof createOrchestratorApiWorkflowClient<B>>[0],
+  engines: OrchestratorEngines,
+  recheckMs: number,
+  borrowedTemporal?: B,
+): Promise<B> {
+  const { settings, db } = input;
   // Before anything is routed to Postgres: Temporal-primary processes that
   // re-read the marker start their Postgres engine (fence and drain).
   if (engines.primary === "postgres") await recordOrchestratorCutoverMarker(db);
 
-  const temporalBundle = engines.temporal
-    ? await input.temporal().catch((error: unknown) => {
-        if (engines.primary !== "postgres") throw error;
-        // Name the drain: with OPENGENI_ORCHESTRATOR=postgres an operator may
-        // not expect Temporal to be needed at all.
-        const detail = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          `Cannot reach Temporal at ${settings.temporalHost}: the Temporal drain (OPENGENI_ORCHESTRATOR=postgres with OPENGENI_ORCHESTRATOR_DRAIN=true, or auto with OPENGENI_TEMPORAL_HOST set) needs it to finish the work Temporal still owns; once the drain check is 0, unset OPENGENI_TEMPORAL_HOST. ${detail}`,
-          { cause: error },
-        );
-      })
-    : undefined;
+  const temporalBundle =
+    borrowedTemporal ??
+    (engines.temporal
+      ? await input.temporal().catch((error: unknown) => {
+          if (engines.primary !== "postgres") throw error;
+          // Name the drain: with OPENGENI_ORCHESTRATOR=postgres an operator may
+          // not expect Temporal to be needed at all.
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new Error(
+            `Cannot reach Temporal at ${settings.temporalHost}: the Temporal drain (OPENGENI_ORCHESTRATOR=postgres with OPENGENI_ORCHESTRATOR_DRAIN=true, or auto with OPENGENI_TEMPORAL_HOST set) needs it to finish the work Temporal still owns; once the drain check is 0, unset OPENGENI_TEMPORAL_HOST. ${detail}`,
+            { cause: error },
+          );
+        })
+      : undefined);
+  let ownsTemporalBundle = borrowedTemporal === undefined;
   let connection: Connection | undefined;
   let port: TemporalSessionSignalPort | undefined;
   const closers: Array<() => Promise<void>> = [];
@@ -397,7 +420,11 @@ export async function createOrchestratorApiWorkflowClient<
     // Newest first: sweep, jobs, then the Temporal client and connection.
     for (const closeOne of closers.splice(0).reverse()) await closeOne().catch(() => undefined);
   };
-  if (temporalBundle) closers.push(() => temporalBundle.close());
+  if (temporalBundle) {
+    closers.push(async () => {
+      if (ownsTemporalBundle) await temporalBundle.close();
+    });
+  }
   if (input.logger) {
     const unbind = bindOrchestratorHintCounters(input.logger);
     closers.push(async () => unbind());
@@ -443,6 +470,7 @@ export async function createOrchestratorApiWorkflowClient<
     await closeAll();
     throw error;
   }
+  ownsTemporalBundle = true;
   const router = createOrchestratorSessionRouter({
     db,
     engines,

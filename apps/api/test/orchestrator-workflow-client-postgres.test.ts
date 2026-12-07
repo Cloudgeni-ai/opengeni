@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createDb, type DbClient } from "@opengeni/db";
+import { createDb, recordOrchestratorCutoverMarker, type DbClient } from "@opengeni/db";
 import { orchestratorJobsSchema } from "@opengeni/db/orchestrator-jobs";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -84,6 +84,12 @@ const engines = {
     postgres: true,
     postgresDrainNeedsMarker: false,
   },
+  temporalOnlyWatchingMarker: {
+    primary: "temporal",
+    temporal: true,
+    postgres: false,
+    postgresDrainNeedsMarker: true,
+  },
 } as const;
 
 describe("API workflow client composition", () => {
@@ -135,5 +141,43 @@ describe("API workflow client composition", () => {
       await composed.close();
     }
     expect(created).toEqual([]);
+  });
+
+  test("a Temporal-only API keeps serving through its own Temporal client when starting the Postgres engine in place fails", async () => {
+    if (!shared) return;
+    const calls: string[] = [];
+    const warnings: string[] = [];
+    const composed = await createOrchestratorApiWorkflowClient({
+      // Invalid TLS material: the in-place start fails at its own Temporal
+      // connection, after the API's existing bundle was lent to it.
+      settings: testSettings({
+        dbSchema: shared.schema,
+        temporalTlsClientCertificateBase64: "!not-base64!",
+        temporalTlsClientPrivateKeyBase64: "!not-base64!",
+      }),
+      db: client!.db,
+      temporal: async () => fakeTemporal(calls),
+      engines: engines.temporalOnlyWatchingMarker,
+      handoverSweepIntervalMs: 0,
+      recheckMs: 25,
+      logger: { warn: (message) => void warnings.push(message) },
+    });
+    try {
+      await recordOrchestratorCutoverMarker(client!.db);
+      const deadline = Date.now() + 10_000;
+      while (
+        warnings.filter((message) => message.includes("could not start in this API")).length < 2
+      ) {
+        if (Date.now() > deadline) throw new Error(`no failed start: ${warnings.join(" | ")}`);
+        await Bun.sleep(20);
+      }
+      // The failed attempts closed only what they opened.
+      expect(calls).not.toContain("temporal:close");
+      await composed.client.signalUserMessage({} as never);
+      expect(calls).toContain("signalUserMessage");
+    } finally {
+      await composed.close();
+    }
+    expect(calls.filter((call) => call === "temporal:close")).toEqual(["temporal:close"]);
   });
 });

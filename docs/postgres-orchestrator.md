@@ -195,6 +195,12 @@ re-exports).
   that parked while the turn ran) re-attaches to a dispatch that is in flight
   or terminal-but-unprocessed instead of dispatching again, judging signals
   against the baseline counters recorded in the dispatch row.
+  The cancel decision is resumable too: when a loop settled the turn's
+  interruption (Pause, Stop, Steer) but stopped before it asked the turn to
+  stop, the re-attached loop's own settlement answers `stale`; it then reads
+  the decision already applied for that exact attempt (its settled
+  interruption rows, `readAppliedSessionInterruption`) and still cancels the
+  turn, as a Temporal run replays the settlement's result from its history.
 - Attempt rows keep `workflow_id`/`workflow_run_id`/`activity_id`; Postgres
   runs use a `pg:`-prefixed run id, and `inspectSessionAttemptActivity` answers
   from the dispatch row for those.
@@ -211,7 +217,9 @@ These refine §2.1–§2.2 as built (worker W1):
   read it at startup and every 30 s while it is absent
   (`postgresDrainNeedsMarker`), never per request. Processes that run both
   engines refresh `temporal_engine_seen_at` every 30 s (see §3, drain check);
-  running coordinators refresh `coordinator_seen_at` every 15 s.
+  running coordinators refresh `coordinator_seen_at` every 15 s; the
+  scheduled-task handover sweep of a Postgres-primary API refreshes
+  `postgres_primary_seen_at` on each pass (§2.4, handover precedence).
 - **Coordinator liveness.** An API running the Postgres engine reports
   `opengeni_orchestrator_coordinator_seen_seconds` (-1: never) and logs an
   error every 30 s while due sessions have waited over a minute and no
@@ -399,6 +407,15 @@ would leave Postgres-only installs unable to fire schedules in this one).
   A Postgres-only install has no Temporal Schedules to list: its tasks get
   their rows from the sync, and an existing install moves its tasks through
   transitional mode (§3).
+  When APIs of both primaries run at once (`OPENGENI_ORCHESTRATOR=postgres`
+  on some APIs only, or during the flip, while Temporal-primary APIs of this
+  release run the Postgres engine because the marker exists), the Postgres
+  primary takes precedence: each Postgres-primary pass records
+  `postgres_primary_seen_at` in the cutover marker, and a Temporal-primary
+  sweep moves nothing while that is under two minutes old
+  (`POSTGRES_PRIMARY_PRECEDENCE_MS`; it logs once at info when it starts and
+  stops deferring). Without this the two sweeps would move every schedule
+  back and forth on each pass.
 
 ## 3. Cutover and rollback
 
@@ -551,7 +568,10 @@ pending this way.
 - **Rollback** flips `OPENGENI_ORCHESTRATOR` back; the cutover marker keeps the
   Postgres engine draining what it owns (`auto`), so every Temporal-primary
   process of a release that knows the marker fences and drains. Do not use
-  `DRAIN=false` until Postgres owns no open work (§1).
+  `DRAIN=false` until Postgres owns no open work (§1). User schedules move
+  back to Temporal once no Postgres-primary API has run a handover pass for
+  two minutes (§2.4, handover sweep); until then the Temporal-primary APIs'
+  sweeps defer and the schedules keep firing from Postgres.
 
 **Postgres-owned drain check.** The mirror of the drain check above, for
 leaving the Postgres engine: `opengeni_orchestrator_postgres_owned_work{kind}`,
@@ -675,7 +695,8 @@ Saturation and liveness of the Postgres session engine:
 `opengeni_orchestrator_listen_connected`, `opengeni_orchestrator_purge_backlog`,
 the counter `opengeni_orchestrator_events_total{event}` (`lost_dispatch`,
 `purged_dispatch`, `takeover`, `claim_error`,
-`renew_error`, `turn_renew_error`, `sweep_error`, `read_error`) and
+`renew_error`, `turn_renew_error`, `sweep_error`, `read_error`,
+`session_failed`) and
 `opengeni_orchestrator_coordinator_seen_seconds` (API), the hint counters
 `opengeni_orchestrator_hint_statements_total{outcome}` and
 `opengeni_orchestrator_hints_total`, and the Postgres-owned drain gauges
@@ -687,3 +708,7 @@ Readiness: with the Postgres engine running, the API's and worker's
 `/readyz` report it as `orchestrator`, and `temporal` only when the process
 uses Temporal (Postgres-only processes have no `temporal` entry). Without the
 Postgres engine the output is unchanged (`db`, `nats`, `temporal`).
+A control worker is unready while its process-wide paths fail (claims, lease
+renewals, sweeps, the wake outbox) within the last lease interval; one
+session's failed run or loop is logged and counted as `session_failed` and
+does not affect readiness.

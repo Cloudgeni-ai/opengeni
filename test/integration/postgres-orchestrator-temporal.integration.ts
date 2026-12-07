@@ -479,7 +479,13 @@ suite("scheduled task handover with a real Temporal server", () => {
     await tick(paused);
     expect((await row(paused))!.nextFireAtMs).toBeNull();
     expect((await postgresFired(paused)).size).toBe(0);
-    // And back.
+    // And back, once no Postgres-primary API has swept for a while (a
+    // rollback): until then a Temporal-primary sweep moves nothing.
+    const yielded = await runScheduledTaskHandoverSweep({ ...context(), primary: "temporal" });
+    expect(yielded).toMatchObject({ yieldedToPostgresPrimary: true, listed: 0 });
+    expect((await row(active))!.backend).toBe("postgres");
+    await shared!
+      .admin`update orchestrator_cutover_marker set postgres_primary_seen_at = now() - interval '1 hour'`;
     const back = await runScheduledTaskHandoverSweep({ ...context(), primary: "temporal" });
     expect(back.failed).toBe(0);
     for (const subject of [active, paused]) {

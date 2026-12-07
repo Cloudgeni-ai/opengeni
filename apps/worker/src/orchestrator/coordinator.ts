@@ -340,7 +340,12 @@ export class PostgresSessionCoordinator {
     return this.loops.size;
   }
 
-  /** Readiness: started, not stopping, and no recent claim/renewal failure. */
+  /**
+   * Readiness: started, not stopping, and no recent process-wide failure
+   * (claims, renewals, sweeps, the wake outbox). One session's failed run or
+   * loop is logged and counted (`session_failed`) but does not make the
+   * whole control worker unready.
+   */
   health(): { ok: boolean; activeLoops: number; lastError?: string } {
     const recentError =
       this.lastError && Date.now() - this.lastError.atMs < this.options.leaseMs
@@ -460,6 +465,15 @@ export class PostgresSessionCoordinator {
     const text = `${message}: ${describeOrchestratorError(error)}`;
     this.lastError = { atMs: Date.now(), message: text };
     this.config.observability?.warn?.(text, { surface: "postgres_orchestrator" });
+  }
+
+  /** One session's failure: logged and counted, never readiness. */
+  private recordSessionFailure(message: string, sessionId: string, error: unknown): void {
+    countOrchestratorEvent(this.config.observability, "session_failed");
+    this.config.observability?.warn?.(
+      `${message} (session ${sessionId}): ${describeOrchestratorError(error)}`,
+      { surface: "postgres_orchestrator" },
+    );
   }
 
   private onNotification(event: OrchestratorNotification): void {
@@ -619,7 +633,11 @@ export class PostgresSessionCoordinator {
     if (row.accountId === null) {
       // Unreachable: a Postgres-owned row always records its account (check
       // constraint). Leave it for an operator rather than guess.
-      this.recordError("Postgres orchestrator claimed a session without an account", row.sessionId);
+      this.recordSessionFailure(
+        "Postgres orchestrator claimed a session without an account",
+        row.sessionId,
+        "no account recorded",
+      );
       await abandon(60_000);
       return;
     }
@@ -724,7 +742,7 @@ export class PostgresSessionCoordinator {
         // Temporal fails the execution and the next signal-with-start begins
         // a new run. Close the same way; a signal that raced the failure
         // (counters moved) keeps the row due, so that new run starts at once.
-        this.recordError("Postgres session run failed", outcome);
+        this.recordSessionFailure("Postgres session run failed", state.sessionId, outcome);
         try {
           this.config.onRunFailed?.({
             sessionId: state.sessionId,
@@ -754,7 +772,7 @@ export class PostgresSessionCoordinator {
       // A loop that failed outside its activities (a bug or a database
       // outage) hands its lease back with a short delay, as Temporal retries
       // a failed workflow task.
-      this.recordError("Postgres session loop failed", outcome);
+      this.recordSessionFailure("Postgres session loop failed", state.sessionId, outcome);
       await abandonOrchestratorSessionLease(this.db, {
         sessionId: state.sessionId,
         epoch: state.epoch,
@@ -1260,6 +1278,24 @@ export class PostgresSessionCoordinator {
         return false;
       },
       fenced: () => state.deletedBy === "fence",
+      appliedSettlement: async (attemptId) => {
+        // Activity sets without it (test harnesses) keep the plain `stale`.
+        if (!this.activities.readAppliedSessionInterruption) return null;
+        const result = await call<{ applied: "paused" | "continue" | null }>(
+          "readAppliedSessionInterruption",
+          CONTROL_ACTIVITY_OPTIONS,
+          [
+            {
+              accountId: row.accountId!,
+              workspaceId: row.workspaceId,
+              sessionId: row.sessionId,
+              attemptId,
+              workflowId: row.workflowId,
+            },
+          ],
+        );
+        return result.applied;
+      },
       removeProof: async (key) => {
         await removeOrchestratorQuiescenceProof(this.db, { sessionId: state.sessionId, key });
         state.row = {

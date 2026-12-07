@@ -122,6 +122,13 @@ export type SessionLoopHost = {
   /** True when the last peek's `deleted` came from the ownership fence. */
   fenced(): boolean;
   removeProof(key: string): Promise<void>;
+  /**
+   * The decision a settlement already applied for this exact attempt, read
+   * when this loop's settlement answers `stale` (see
+   * appliedSessionAttemptInterruptionDecision): the loop that settled it may
+   * have stopped before it cancelled the turn.
+   */
+  appliedSettlement?(attemptId: string): Promise<"paused" | "continue" | null>;
   /** A turn this session dispatched whose outcome no loop processed yet. */
   attached?: AttachedTurn;
   /** A recorded post-turn hold still running at claim time. */
@@ -723,7 +730,15 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
         attemptId,
         workflowId,
       });
-      if (settlement.action === "stale") {
+      // A loop that settled this attempt may have stopped after the
+      // settlement committed and before it asked the turn to stop: then this
+      // settlement is `stale`, and the applied decision still cancels the
+      // turn, as a Temporal run replays the settlement's result from history.
+      const action =
+        settlement.action === "stale"
+          ? ((await host.appliedSettlement?.(attemptId)) ?? "stale")
+          : settlement.action;
+      if (action === "stale") {
         interruptionBaseline = observedInterruptionWakeups;
         continue;
       }
@@ -731,7 +746,7 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
       // dispatch processed).
       processed = true;
       await host.turn.cancel(dispatchId);
-      return settlement.action !== "paused";
+      return action !== "paused";
     }
 
     if (outcome.kind === "failure") {

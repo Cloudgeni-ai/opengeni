@@ -1172,6 +1172,33 @@ export async function recordOrchestratorCoordinatorSeen(db: Database): Promise<v
 }
 
 /**
+ * A Postgres-primary process runs the schedule handover sweep (refreshed on
+ * every pass): Temporal-primary sweeps defer to it (docs/postgres-orchestrator.md §3).
+ */
+export async function recordOrchestratorPostgresPrimarySeen(db: Database): Promise<void> {
+  await rawRows(
+    db,
+    sql`insert into orchestrator_cutover_marker as m (singleton, postgres_primary_seen_at)
+      values (true, now())
+      on conflict (singleton) do update set postgres_primary_seen_at = now()
+      returning singleton`,
+  );
+}
+
+/** A Postgres-primary schedule handover sweep ran within the last `withinMs`. */
+export async function orchestratorPostgresPrimarySeen(
+  db: Database,
+  withinMs: number,
+): Promise<boolean> {
+  const [row] = await rawRows<{ seen: boolean }>(
+    db,
+    sql`select coalesce(postgres_primary_seen_at > now() - ${withinMs} * interval '1 millisecond', false) as seen
+      from orchestrator_cutover_marker limit 1`,
+  );
+  return row?.seen === true;
+}
+
+/**
  * Saturation and liveness of the session engine on one control queue: due
  * sessions no loop has claimed (claim lag) and when a coordinator was last
  * seen. Reads the due index only.

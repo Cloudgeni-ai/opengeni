@@ -5,6 +5,7 @@ import {
   createScheduledTask,
   orchestratorPostgresOverdueWork,
   orchestratorPostgresOwnedWork,
+  recordOrchestratorCutoverMarker,
   type DbClient,
 } from "@opengeni/db";
 import {
@@ -337,5 +338,51 @@ describe("Postgres orchestrator rollout visibility", () => {
       await admin.unsafe(`grant select on ${SCHEMA}.orchestrator_cutover_marker to "${role}"`);
       await runtime!.close();
     }
+  }, 60_000);
+
+  test("a dormant worker whose in-place start fails keeps its own Temporal signaler open", async () => {
+    if (!client || !shared) return;
+    const db = client.db;
+    await shared.admin.unsafe(`delete from ${SCHEMA}.orchestrator_cutover_marker`);
+    const seen = capture();
+    const runtime = await createOrchestratorWorkerRuntime({
+      role: "turn",
+      // Invalid TLS material: the engine's own Temporal connection fails.
+      settings: testSettings({
+        dbSchema: SCHEMA,
+        orchestrator: "temporal",
+        orchestratorDrain: "auto",
+        temporalTlsClientCertificateBase64: "!not-base64!",
+        temporalTlsClientPrivateKeyBase64: "!not-base64!",
+      }),
+      db,
+      markerRecheckMs: 50,
+      observability: seen.observability,
+    });
+    const calls: string[] = [];
+    const signaler = await runtime!.createSignaler(
+      async () =>
+        ({
+          wakeSessionWorkflow: async () => void calls.push("temporal:wake"),
+          close: async () => void calls.push("temporal:close"),
+        }) as never,
+    );
+    try {
+      expect(runtime!.worker.dormant).toBe(true);
+      await recordOrchestratorCutoverMarker(db);
+      await waitFor(
+        () =>
+          seen.lines.filter((line) => line.message.includes("could not start in place")).length >=
+          2,
+        { timeoutMs: 10_000 },
+      );
+      await signaler.wakeSessionWorkflow({} as never);
+      expect(calls).toEqual(["temporal:wake"]);
+    } finally {
+      await runtime!.close();
+      await signaler.close();
+      await shared.admin.unsafe(`delete from ${SCHEMA}.orchestrator_cutover_marker`);
+    }
+    expect(calls).toEqual(["temporal:wake", "temporal:close"]);
   }, 60_000);
 });

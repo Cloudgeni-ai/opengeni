@@ -58,8 +58,9 @@ export function observeOrchestratorStage(
  * Postgres orchestrator events, by a bounded `event` name:
  * `lost_dispatch` (a turn worker's lease expired), `purged_dispatch`,
  * `takeover` (an expired session lease was taken over),
- * and `claim_error`, `renew_error`, `turn_renew_error`, `sweep_error`,
- * `read_error` (database failures of those paths).
+ * `claim_error`, `renew_error`, `turn_renew_error`, `sweep_error`,
+ * `read_error` (database failures of those paths), and `session_failed`
+ * (one session's run or loop failed; it does not affect readiness).
  */
 export const ORCHESTRATOR_EVENTS_METRIC = "opengeni_orchestrator_events_total";
 export type OrchestratorEvent =
@@ -70,7 +71,8 @@ export type OrchestratorEvent =
   | "renew_error"
   | "turn_renew_error"
   | "sweep_error"
-  | "read_error";
+  | "read_error"
+  | "session_failed";
 
 export function countOrchestratorEvent(
   observability: OrchestratorObservability | undefined,
@@ -81,7 +83,7 @@ export function countOrchestratorEvent(
   try {
     observability.incrementCounter({
       name: ORCHESTRATOR_EVENTS_METRIC,
-      help: "Postgres orchestrator events: lost and purged turn dispatches, lease takeovers, and database errors by path.",
+      help: "Postgres orchestrator events: lost and purged turn dispatches, lease takeovers, database errors by path, and failed session runs.",
       labels: { event },
       amount,
     });

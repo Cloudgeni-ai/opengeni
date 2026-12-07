@@ -11,7 +11,13 @@ import {
   scheduledFireRunning,
   type ScheduledFireJobs,
 } from "@opengeni/core/orchestrator-schedules";
-import { getScheduledTaskIncludingDeleted, withWorkspaceRls, type Database } from "@opengeni/db";
+import {
+  getScheduledTaskIncludingDeleted,
+  orchestratorPostgresPrimarySeen,
+  recordOrchestratorPostgresPrimarySeen,
+  withWorkspaceRls,
+  type Database,
+} from "@opengeni/db";
 import {
   databaseClockMs,
   deleteScheduledTaskOrchestration,
@@ -414,7 +420,23 @@ export type ScheduledTaskHandoverSweepResult = {
   deferred: number;
   pending: number;
   failed: number;
+  /**
+   * A Temporal-primary sweep that moved nothing because a Postgres-primary
+   * sweep ran within POSTGRES_PRIMARY_PRECEDENCE_MS.
+   */
+  yieldedToPostgresPrimary?: boolean;
 };
+
+/**
+ * How long after the last Postgres-primary sweep pass (every 30 s) a
+ * Temporal-primary sweep still moves nothing. Two kinds of API can run at
+ * once (OPENGENI_ORCHESTRATOR=postgres set on some APIs only, or a rolling
+ * flip): without this the two sweeps move every schedule back and forth on
+ * each pass. Postgres takes precedence; once no Postgres-primary API has run
+ * a pass for this long (a rollback to Temporal), Temporal-primary sweeps move
+ * the schedules back.
+ */
+export const POSTGRES_PRIMARY_PRECEDENCE_MS = 2 * 60_000;
 
 /**
  * Move every task the other backend owns (and finish unfinished handovers)
@@ -438,6 +460,11 @@ export async function runScheduledTaskHandoverSweep(
     pending: 0,
     failed: 0,
   };
+  if (context.primary === "postgres") {
+    await recordOrchestratorPostgresPrimarySeen(context.db);
+  } else if (await orchestratorPostgresPrimarySeen(context.db, POSTGRES_PRIMARY_PRECEDENCE_MS)) {
+    return { ...result, yieldedToPostgresPrimary: true };
+  }
   const logger = context.logger ?? console;
   const pageSize = context.pageSize ?? 100;
   const maxPages = context.maxPages ?? 20;
@@ -513,12 +540,22 @@ export function startScheduledTaskHandoverSweep(
   const logger = context.logger ?? console;
   const intervalMs = context.intervalMs ?? 30_000;
   const state = { closed: false };
+  let yielding = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let wake: (() => void) | null = null;
   const loop = (async () => {
     while (!state.closed) {
       try {
         const swept = await runScheduledTaskHandoverSweep(context);
+        const yielded = swept.yieldedToPostgresPrimary === true;
+        if (yielded !== yielding) {
+          yielding = yielded;
+          logger.info(
+            yielded
+              ? "A Postgres-primary API runs the schedule handover: this Temporal-primary API moves no schedules while it does"
+              : "No Postgres-primary API runs the schedule handover any more: this Temporal-primary API moves schedules back to Temporal",
+          );
+        }
         if (swept.failed > 0 || swept.pending > 0) {
           logger.warn("Scheduled task handover sweep left work for its next pass", swept);
         }

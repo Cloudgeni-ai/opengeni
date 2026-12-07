@@ -172,7 +172,11 @@ CREATE TABLE orchestrator_cutover_marker (
   temporal_engine_seen_at timestamptz,
   -- Refreshed by running session coordinators, so the API can tell whether
   -- any coordinator is alive while Postgres-owned sessions are due.
-  coordinator_seen_at timestamptz
+  coordinator_seen_at timestamptz,
+  -- Refreshed by the schedule handover sweep of Postgres-primary APIs; a
+  -- Temporal-primary sweep defers while it is recent, so the two never move
+  -- schedules back and forth.
+  postgres_primary_seen_at timestamptz
 );
 COMMENT ON TABLE orchestrator_cutover_marker IS 'Set once the Postgres orchestrator ran on this database, so Temporal-primary processes keep draining it (OPENGENI_ORCHESTRATOR_DRAIN=auto).';
 

@@ -195,4 +195,38 @@ describe("session loop re-attach (review proof)", () => {
     // (The fake peek reports the session deleted, which ends the loop.)
     expect(calls.slice(0, 2).map((call) => call.name)).toEqual(["turn.processed", "peek"]);
   });
+
+  test("a settlement the previous loop applied before it could cancel still cancels the re-attached turn", async () => {
+    // Coordinator A settled the Pause for this attempt (committed) and lost
+    // its lease before turn.cancel persisted. The interruption rows are
+    // settled now, so this settlement answers `stale`; the applied decision
+    // (appliedSessionAttemptInterruptionDecision, tested in
+    // packages/db/test/session-control-plane.test.ts) answers as A's did.
+    const { host, calls } = fakeHost({
+      claimCounters: counters({ wake: 1, interruption: 1 }),
+      attached: attachedTurn(counters({ wake: 1, interruption: 0 })),
+      outcome: new Promise<TurnOutcome>(() => undefined),
+    });
+    host.appliedSettlement = async (attemptId) => {
+      calls.push({ name: "appliedSettlement", input: attemptId });
+      return "paused";
+    };
+    expect(await settleWithin(runSessionLoop(host), 500)).toBe("settled");
+    expect(calls.slice(0, 3)).toEqual([
+      expect.objectContaining({ name: "settleSessionInterruptions" }),
+      { name: "appliedSettlement", input: "a1" },
+      { name: "turn.cancel", input: "d1" },
+    ]);
+  });
+
+  test("a stale settlement without an applied decision keeps waiting for the turn", async () => {
+    const { host, calls } = fakeHost({
+      claimCounters: counters({ wake: 1, interruption: 1 }),
+      attached: attachedTurn(counters({ wake: 1, interruption: 0 })),
+      outcome: new Promise<TurnOutcome>(() => undefined),
+    });
+    host.appliedSettlement = async () => null;
+    expect(await settleWithin(runSessionLoop(host), 300)).toBe("timed out");
+    expect(calls.map((call) => call.name)).toEqual(["settleSessionInterruptions"]);
+  });
 });

@@ -905,10 +905,18 @@ async function createDormantOrchestratorWorkerRuntime(
       const temporal = await temporalFactory();
       if (mode !== "marker") return temporal;
       let routed: Promise<WorkerWorkflowSignaler> | undefined;
+      // `temporal` stays this signaler's: the routed one borrows it and never
+      // closes it, and a failed start is retried on the next signal.
+      const lent: WorkerWorkflowSignaler = { ...temporal, close: async () => undefined };
       const current = async () => {
         if (!active) return temporal;
-        routed ??= active.createSignaler(async () => temporal);
-        return await routed;
+        routed ??= active.createSignaler(async () => lent);
+        try {
+          return await routed;
+        } catch (error) {
+          routed = undefined;
+          throw error;
+        }
       };
       // Session signals follow ownership once the engine runs; until then
       // they go straight to Temporal, as before.

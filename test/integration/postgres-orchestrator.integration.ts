@@ -32,6 +32,7 @@ import {
   orchestratorHintStats,
   sendOrchestratorHint,
 } from "@opengeni/db";
+import { ApplicationFailure } from "@temporalio/activity";
 import { waitFor } from "@opengeni/testing/process";
 import { rawRows } from "../../packages/db/src/database";
 import { currentActivityContext } from "../../apps/worker/src/activities/streaming";
@@ -2299,6 +2300,63 @@ describe("Postgres orchestrator", () => {
           db,
           sql`delete from orchestrator_turn_dispatches where session_id = ${sessionId}::uuid returning id`,
         );
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "one session's failed run is logged and counted but leaves the control worker ready",
+    async () => {
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const events: string[] = [];
+      const warnings: string[] = [];
+      const observability = {
+        incrementCounter: (input: { labels?: Record<string, string> }) =>
+          void events.push(String(input.labels?.event)),
+        warn: (message: string) => void warnings.push(message),
+      } as unknown as OrchestratorObservability;
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async () => {
+            throw ApplicationFailure.create({
+              message: "this session is broken",
+              type: "TestFailure",
+              nonRetryable: true,
+            });
+          },
+          runAgentTurn: async () => ({ status: "unclaimed", reason: "no-work" }),
+        },
+        { observability },
+      );
+      const run = worker.run();
+      try {
+        await waitFor(() => worker.coordinator!.health().ok);
+        const client = postgresSessionClient(database.db);
+        const sessionScope = scope();
+        await client.workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId: `session-${sessionScope.sessionId}`,
+          args: [sessionScope],
+        });
+        await waitFor(() =>
+          warnings.some((message) => message.includes("Postgres session run failed")),
+        );
+        // Readiness reflects process-wide failures only.
+        expect(worker.coordinator!.health()).toMatchObject({ ok: true });
+        expect(events).toContain("session_failed");
+        expect(
+          warnings.some(
+            (message) =>
+              message.includes("Postgres session run failed") &&
+              message.includes(sessionScope.sessionId),
+          ),
+        ).toBe(true);
+      } finally {
+        worker.shutdown();
+        await run;
       }
     },
     testTimeoutMs,
