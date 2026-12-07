@@ -448,6 +448,7 @@ describe("generated secrets", () => {
     ]) {
       expect(writes.runtime![key]?.length).toBeGreaterThanOrEqual(32);
     }
+    expect(writes.runtime!.OPENGENI_FIRST_ACCOUNT_SETUP_CODE).toMatch(/^[0-9a-f]{24}$/u);
   });
 
   test("existing values are never replaced, and missing keys reuse them", () => {

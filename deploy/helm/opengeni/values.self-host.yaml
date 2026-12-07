@@ -68,6 +68,8 @@ config:
   # OPENGENI_ALLOWED_USER_EMAILS (set it in your values file). No email is
   # sent, so nothing proves who owns an address: only one address is accepted
   # until email verification is on (or selfHost.unverifiedSignUps: true).
+  # The first account also needs the generated setup code
+  # (OPENGENI_FIRST_ACCOUNT_SETUP_CODE; the install prints how to read it).
   OPENGENI_PRODUCT_ACCESS_MODE: managed
   # Required: the addresses that may sign up, comma-separated.
   OPENGENI_ALLOWED_USER_EMAILS: ""

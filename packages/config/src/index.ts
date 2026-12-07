@@ -2718,6 +2718,14 @@ const SettingsSchema = z.object({
     .array(z.email().transform((email) => email.toLowerCase()))
     .min(1)
     .optional(),
+  // While no account exists yet, email sign-up needs this code, so nobody who
+  // learns an allowed address and the URL can create that account first. The
+  // Helm self-host profile generates it. Unset asks for no code.
+  firstAccountSetupCode: z
+    .string()
+    .trim()
+    .min(16, "OPENGENI_FIRST_ACCOUNT_SETUP_CODE must be at least 16 characters")
+    .optional(),
   managedAuthSessionSetMode: z.enum(["legacy", "dual", "broker"]).default("legacy"),
   // Owners and admins confirm admin changes in a browser session confirmed
   // with a passkey (CASA 3.3.1). Off by default; production sets required.
@@ -7367,6 +7375,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
       source.OPENGENI_ALLOWED_USER_EMAILS === undefined
         ? undefined
         : source.OPENGENI_ALLOWED_USER_EMAILS.split(",").map((email) => email.trim()),
+    firstAccountSetupCode: optional("OPENGENI_FIRST_ACCOUNT_SETUP_CODE"),
     managedAuthSessionSetMode: optional("OPENGENI_MANAGED_AUTH_SESSION_SET_MODE"),
     adminPasskeyStepUp: optional("OPENGENI_ADMIN_PASSKEY_STEP_UP"),
     aiProcessingConsentProviders: optional("OPENGENI_AI_PROCESSING_CONSENT_PROVIDERS")

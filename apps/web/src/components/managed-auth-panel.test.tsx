@@ -909,3 +909,99 @@ for (const [label, props] of [
       await panel.unmount();
     }
   });
+
+test("the first account's sign-up asks for the setup code and sends it", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const submits: Array<Record<string, unknown>> = [];
+  let refuse = true;
+  const setField = async (selector: string, value: string) => {
+    const input = host.querySelector<HTMLInputElement>(selector)!;
+    const propsKey = Object.keys(input).find((k) => k.startsWith("__reactProps$"))!;
+    await act(async () => {
+      (input as unknown as Record<string, { onChange: (e: unknown) => void }>)[propsKey]!.onChange({
+        target: { value },
+      });
+    });
+  };
+  const submit = () =>
+    act(async () =>
+      host
+        .querySelector("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+    );
+  const render = (setupCodeRequired: boolean) =>
+    act(async () =>
+      root.render(
+        <ManagedAuthPanel
+          initialMode="signup"
+          emailVerificationRequired={false}
+          setupCodeRequired={setupCodeRequired}
+          onSubmit={async (_mode, input) => {
+            submits.push(input);
+            if (refuse)
+              throw new AuthApiError(403, "SETUP_CODE_REQUIRED", null, "setup code required");
+          }}
+        />,
+      ),
+    );
+  try {
+    // Config that predates the install: the server's refusal shows the field.
+    await render(false);
+    expect(host.querySelector("#managed-auth-setup-code")).toBeNull();
+    await setField("#managed-auth-name", "Owner");
+    await setField("#managed-auth-email", "owner@example.test");
+    await setField('input[type="password"]', "long-enough-password");
+    await submit();
+    expect(submits).toHaveLength(1);
+    expect("setupCode" in submits[0]!).toBe(false);
+    expect(host.querySelector("#managed-auth-setup-code")).not.toBeNull();
+    expect(host.textContent).toContain("Enter your install's setup code.");
+
+    // An empty code is caught before any request.
+    await submit();
+    expect(submits).toHaveLength(1);
+
+    await setField("#managed-auth-setup-code", " wrong ");
+    await submit();
+    expect(submits[1]!.setupCode).toBe("wrong");
+    expect(host.textContent).toContain("That setup code isn't right.");
+
+    refuse = false;
+    await setField("#managed-auth-setup-code", "0123456789abcdef01234567");
+    await submit();
+    expect(submits[2]!.setupCode).toBe("0123456789abcdef01234567");
+    expect(host.textContent).toContain("Account created.");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test("config shows the setup code field on sign-up, not on sign-in", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  let root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(<ManagedAuthPanel setupCodeRequired onSubmit={async () => undefined} />),
+    );
+    expect(host.querySelector("#managed-auth-setup-code")).toBeNull();
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <ManagedAuthPanel
+          initialMode="signup"
+          setupCodeRequired
+          onSubmit={async () => undefined}
+        />,
+      ),
+    );
+    expect(host.querySelector("#managed-auth-setup-code")).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

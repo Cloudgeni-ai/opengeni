@@ -135,10 +135,17 @@ Run these on the VM, as a user that can use `sudo`.
    The chart creates every password and key it needs in Kubernetes Secrets
    (see [Back up](#back-up)).
 
-6. Open `https://opengeni.example.com`, choose **Sign up**, and create your
-   account with an address from `OPENGENI_ALLOWED_USER_EMAILS`. Do this right
-   away: no email is sent to confirm addresses, so whoever signs up first
-   with a listed address gets that account. When asked what you do, choose
+6. Get the install's setup code, which the first account needs (the install
+   prints this command too):
+
+   ```bash
+   kubectl -n opengeni get secret opengeni-runtime \
+     -o jsonpath='{.data.OPENGENI_FIRST_ACCOUNT_SETUP_CODE}' | base64 -d; echo
+   ```
+
+   Open `https://opengeni.example.com`, choose **Sign up**, and create your
+   account with an address from `OPENGENI_ALLOWED_USER_EMAILS` and the setup
+   code. Later accounts don't need it. When asked what you do, choose
    **Software engineer**: the other choice hides the settings this guide uses
    (turn **Simplified interface** off under **Settings → Preferences** to get
    them back).
@@ -254,8 +261,9 @@ password reset link. To send them, use Amazon SES with the machine's AWS
 identity (no stored key), or Resend with an API key.
 
 Email also proves that whoever signs up owns the address. Without it, anyone
-who knows a listed address and your URL could sign up as that person first,
-so the install accepts only one address in `OPENGENI_ALLOWED_USER_EMAILS`.
+who knows a listed address and your URL could sign up as that person first.
+The setup code protects your own first account; for everyone else, the
+install accepts only one address in `OPENGENI_ALLOWED_USER_EMAILS`.
 Turn email on, with `OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION: "true"`
 as below, before you add colleagues. To list several addresses without email
 anyway, set `selfHost.unverifiedSignUps: true` in `my-values.yaml` and have

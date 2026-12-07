@@ -22988,6 +22988,8 @@ export const ClientAuthConfig = /* @__PURE__ */ defineModelContractSchema(() =>
       signupChallengeSiteKey: z.string().optional(),
       /** Email sign-in also needs the challenge (same site key); omitted means no. */
       signInChallengeRequired: primitives.boolean.optional(),
+      /** Email sign-up for the first account needs the install's setup code; omitted means no. */
+      setupCodeRequired: primitives.boolean.optional(),
       /** Heedeo signup scoring's browser script; present only while scoring is on. */
       heedeo: z
         .object({ publishableKey: z.string(), scriptUrl: z.string() })
@@ -23025,6 +23027,13 @@ export const MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE = "SIGNUP_EMAIL_NOT_ALLO
  * OAuth sign-in refusals redirect with `error=sign_in_email_not_allowed` instead.
  */
 export const MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE = "SIGN_IN_EMAIL_NOT_ALLOWED" as const;
+
+/**
+ * Error code returned (HTTP 403, `{ code, message }`) when email sign-up for a
+ * deployment's first account comes without the install's setup code
+ * (`OPENGENI_FIRST_ACCOUNT_SETUP_CODE`), or with a wrong one.
+ */
+export const MANAGED_AUTH_SETUP_CODE_REQUIRED_CODE = "SETUP_CODE_REQUIRED" as const;
 
 // The negotiated capability handshake document (sandbox contract C.3). ONE shape;
 // collapses the parallel per-module definitions. A capability cell is always

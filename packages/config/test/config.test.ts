@@ -948,6 +948,24 @@ describe("managed auth social providers", () => {
       ),
     ).toThrow(/OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID must be the Entra tenant ID/);
   });
+  test("the first-account setup code is optional and at least 16 characters", () => {
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+    };
+    expect(withEnv(managed, () => getSettings()).firstAccountSetupCode).toBeUndefined();
+    expect(
+      withEnv({ ...managed, OPENGENI_FIRST_ACCOUNT_SETUP_CODE: " 0123456789abcdef01234567 " }, () =>
+        getSettings(),
+      ).firstAccountSetupCode,
+    ).toBe("0123456789abcdef01234567");
+    expect(() =>
+      withEnv({ ...managed, OPENGENI_FIRST_ACCOUNT_SETUP_CODE: "short" }, () => getSettings()),
+    ).toThrow(/OPENGENI_FIRST_ACCOUNT_SETUP_CODE must be at least 16 characters/);
+  });
   test("loads independently configured Google and GitHub login clients", () => {
     expect(
       withEnv(

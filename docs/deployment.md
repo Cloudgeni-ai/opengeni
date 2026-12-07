@@ -5231,6 +5231,13 @@ Addresses are case-insensitive; email verification follows the
 open registration; an explicitly empty or invalid list fails startup. Apply the
 same value to all API replicas and restart them when changing the list.
 
+`OPENGENI_FIRST_ACCOUNT_SETUP_CODE` (at least 16 characters) protects a new
+deployment's first account: while no account exists, email sign-up needs this
+code, and the client config reports `setupCodeRequired` so the sign-up form
+asks for it. Once any account exists the code is neither asked for nor
+accepted. Microsoft, Google, GitHub and Apple sign-up prove the address and
+need no code. The Helm self-host profile generates it in the runtime Secret.
+
 This is deployment admission, not an organization membership grant. It does not
 change organization API keys, external-user authentication, sandbox credentials,
 webhook signatures or signed storage URLs. Review existing issued credentials

@@ -221,6 +221,8 @@ export function planSecretWrites(plan, existing) {
     want(name, "OPENGENI_DELEGATION_SECRET", randomSecret);
     if (runtime.managedAuth) {
       want(name, "OPENGENI_BETTER_AUTH_SECRET", randomSecret);
+      // Email sign-up for the first account needs it (docs/self-hosting.md).
+      want(name, "OPENGENI_FIRST_ACCOUNT_SETUP_CODE", () => randomBytes(12).toString("hex"));
     }
     if (runtime.integrations) {
       want(name, "OPENGENI_INTEGRATIONS_STATE_SECRET", randomSecret);
