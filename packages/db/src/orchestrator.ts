@@ -1221,17 +1221,34 @@ export async function orchestratorPostgresOwnedWork(
   return { sessions: Number(row?.sessions ?? 0), dispatches: Number(row?.dispatches ?? 0) };
 }
 
-/** Idle orchestrator rows (no lease, no timer) not changed for a while, oldest first. */
+/**
+ * Idle orchestrator rows (no lease, no timer) not changed for a while, oldest
+ * first, after `after` (the last row of the previous page). Idle rows of live
+ * sessions stay idle, so a caller that skips them must page past them: without
+ * a cursor every page would be the same oldest rows.
+ */
 export async function listIdleOrchestratorSessions(
   db: Database,
-  input: { limit: number; idleForMs: number },
+  input: {
+    limit: number;
+    idleForMs: number;
+    after?: { updatedAtMs: number; sessionId: string } | null;
+  },
 ): Promise<OrchestratorSessionRow[]> {
+  // The cursor time is floored to the millisecond, so a row is re-read at
+  // worst (harmless) and never skipped.
+  const after = input.after
+    ? sql`and (s.updated_at, s.session_id) > (
+        timestamptz 'epoch' + floor(${input.after.updatedAtMs}::float8) * interval '1 millisecond',
+        ${input.after.sessionId}::uuid)`
+    : sql``;
   const rows = await rawRows<SessionSqlRow>(
     db,
     sql`select ${SESSION_COLUMNS} from orchestrator_sessions s
       where s.lease_owner is null and s.next_wake_at is null
         and s.updated_at < now() - ${input.idleForMs} * interval '1 millisecond'
-      order by s.updated_at limit ${input.limit}`,
+        ${after}
+      order by s.updated_at, s.session_id limit ${input.limit}`,
   );
   return rows.map(sessionRow);
 }
