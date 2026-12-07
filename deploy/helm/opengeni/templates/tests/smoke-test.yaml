@@ -73,6 +73,12 @@ spec:
               name: {{ . }}
               key: password
               optional: true
+        - name: OPENGENI_SMOKE_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ . }}
+              key: accessKey
+              optional: true
         {{- end }}
       resources:
         requests:

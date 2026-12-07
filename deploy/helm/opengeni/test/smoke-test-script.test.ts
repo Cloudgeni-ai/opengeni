@@ -7,7 +7,11 @@ const script = resolve(import.meta.dir, "../files/smoke-test.mjs");
  * Runs the `helm test` smoke script against a small fake API whose event
  * pages can end early at their byte limit, as the real API's do.
  */
-async function runAgainstFakeApi(options: { shortFirstPage: boolean }) {
+async function runAgainstFakeApi(options: {
+  shortFirstPage: boolean;
+  deploymentKey?: string;
+  accessKey?: string;
+}) {
   let reply = "";
   const server = Bun.serve({
     port: 0,
@@ -17,7 +21,19 @@ async function runAgainstFakeApi(options: { shortFirstPage: boolean }) {
         Response.json(body, { headers });
       if (url.pathname === "/readyz") return json({ ok: true, checks: {} });
       if (url.pathname === "/healthz") return json({ ok: true, environment: "test" });
-      if (url.pathname === "/v1/config/client") return json({ auth: { mode: "localAdmin" } });
+      if (url.pathname === "/v1/config/client") {
+        return json({
+          auth: options.deploymentKey
+            ? { mode: "deploymentKey", headerName: "x-opengeni-access-key" }
+            : { mode: "localAdmin" },
+        });
+      }
+      if (
+        options.deploymentKey &&
+        request.headers.get("x-opengeni-access-key") !== options.deploymentKey
+      ) {
+        return Response.json({ code: "unauthorized" }, { status: 401 });
+      }
       if (url.pathname === "/v1/access/me") return json({ defaultWorkspaceId: "w-1" });
       if (url.pathname === "/v1/workspaces/w-1/sessions" && request.method === "POST") {
         const body = (await request.json()) as { initialMessage: string };
@@ -54,6 +70,7 @@ async function runAgainstFakeApi(options: { shortFirstPage: boolean }) {
         OPENGENI_SMOKE_PUBLIC_URL: "",
         OPENGENI_SANDBOX_BACKEND: "none",
         OPENGENI_SMOKE_TIMEOUT_SECONDS: "20",
+        OPENGENI_SMOKE_ACCESS_KEY: options.accessKey ?? "",
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -70,4 +87,23 @@ test("the smoke check reads past an event page that ends at its byte limit", asy
   expect(stdout).toContain("PASS  model");
   expect(stdout).toContain("SKIP  sandbox");
   expect(exitCode).toBe(0);
+}, 60_000);
+
+test("on an access-key deployment the smoke check uses the key from its Secret", async () => {
+  const withKey = await runAgainstFakeApi({
+    shortFirstPage: false,
+    deploymentKey: "k-123",
+    accessKey: "k-123",
+  });
+  expect(withKey.stdout).toContain(
+    "PASS  sign-in   auth mode is deploymentKey; the access key works",
+  );
+  expect(withKey.stdout).toContain("PASS  model");
+  expect(withKey.exitCode).toBe(0);
+
+  const withoutKey = await runAgainstFakeApi({ shortFirstPage: false, deploymentKey: "k-123" });
+  expect(withoutKey.stdout).toContain("SKIP  sign-in");
+  expect(withoutKey.stdout).toContain("key accessKey");
+  expect(withoutKey.stdout).toContain("SKIP  model");
+  expect(withoutKey.exitCode).toBe(0);
 }, 60_000);

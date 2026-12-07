@@ -81,7 +81,8 @@ generatedSecrets:
 smokeTest:
   enabled: false
   # A Secret with keys `email` and `password` of an account that can sign in
-  # (managed sign-in). Without it, the checks that need an account are skipped.
+  # (managed sign-in), or `accessKey` for a deployment that uses an access key.
+  # Without it, the checks that need an account are skipped.
   existingSecret: ""
   # Ask the agent to run a command in a sandbox. "auto" checks it when the
   # deployment has a sandbox backend (with selfhosted, when a Connected Machine

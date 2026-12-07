@@ -13,6 +13,8 @@ const publicUrl = (env.OPENGENI_SMOKE_PUBLIC_URL ?? "").replace(/\/+$/u, "");
 const consoleOrigin = (env.OPENGENI_SMOKE_ORIGIN || publicUrl).replace(/\/+$/u, "");
 const email = env.OPENGENI_SMOKE_EMAIL ?? "";
 const password = env.OPENGENI_SMOKE_PASSWORD ?? "";
+// Deployments without managed sign-in (an access key) use this instead.
+const accessKey = env.OPENGENI_SMOKE_ACCESS_KEY ?? "";
 const sandboxMode = env.OPENGENI_SMOKE_SANDBOX ?? "auto";
 const sandboxBackend = env.OPENGENI_SANDBOX_BACKEND ?? "";
 const timeoutMs = Number(env.OPENGENI_SMOKE_TIMEOUT_SECONDS ?? "300") * 1000;
@@ -20,7 +22,14 @@ const release = env.OPENGENI_SMOKE_RELEASE ?? "opengeni";
 const namespace = env.OPENGENI_SMOKE_NAMESPACE ?? "opengeni";
 
 const results = [];
-const state = { baseUrl: apiUrl, cookie: "", workspaceId: "", authMode: "", contract: "" };
+const state = {
+  baseUrl: apiUrl,
+  cookie: "",
+  authHeader: {},
+  workspaceId: "",
+  authMode: "",
+  contract: "",
+};
 // The API rejects state changes from a client built for another API version;
 // this script is built for the server it runs against, so it echoes the
 // revision the server announces.
@@ -46,6 +55,7 @@ function headers(extra = {}) {
     accept: "application/json",
     ...(consoleOrigin ? { origin: consoleOrigin } : {}),
     ...(state.cookie ? { cookie: state.cookie } : {}),
+    ...state.authHeader,
     ...(state.contract ? { [CONTRACT_HEADER]: state.contract } : {}),
     ...extra,
   };
@@ -261,14 +271,27 @@ const signedIn = await check("sign-in", async () => {
   const config = await request("GET", "/v1/config/client");
   state.authMode = config.json?.auth?.mode ?? "unknown";
   if (state.authMode !== "managedSession") {
+    const headerName = config.json?.auth?.headerName;
+    if (headerName && !accessKey) {
+      throw new Skip(
+        `auth mode is ${state.authMode}. To also test a model and sandbox, set smokeTest.existingSecret to a Secret with the key accessKey (the deployment's access key)`,
+      );
+    }
+    if (headerName) {
+      const scheme = config.json?.auth?.scheme === "bearer" ? "Bearer " : "";
+      state.authHeader = { [headerName]: `${scheme}${accessKey}` };
+    }
     const me = await request("GET", "/v1/access/me");
     if (me.status !== 200) {
+      const hint = headerName ? " Check accessKey in the smoke test Secret." : "";
       throw new Error(
-        `auth mode is ${state.authMode} and /v1/access/me returned HTTP ${me.status}`,
+        `auth mode is ${state.authMode} and /v1/access/me returned HTTP ${me.status}.${hint}`,
       );
     }
     state.workspaceId = me.json?.defaultWorkspaceId ?? "";
-    return `auth mode is ${state.authMode}; no sign-in needed`;
+    return headerName
+      ? `auth mode is ${state.authMode}; the access key works`
+      : `auth mode is ${state.authMode}; no sign-in needed`;
   }
   const wrong = await request("POST", "/v1/auth/sign-in/email", {
     email: `smoke-${randomBytes(4).toString("hex")}@invalid.example`,

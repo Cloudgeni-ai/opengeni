@@ -415,6 +415,10 @@ sandbox, chosen with `OPENGENI_SANDBOX_BACKEND`:
   for self-hosting yet; see [compute operations](../compute/docs/operations.md).
 - **None** (`none`): chat only; agents cannot run commands.
 
+Use compute whenever the machine has `/dev/kvm` (bare metal, or a cloud VM
+with nested virtualization). Use Connected Machines when KVM isn't available
+or agents must work on an existing machine or desktop.
+
 ## Check that it works
 
 The chart includes a check that signs in, runs a chat and has the agent run
@@ -425,6 +429,9 @@ one for this if you like, with an allowed address):
 kubectl -n opengeni create secret generic opengeni-smoke-test \
   --from-literal=email=you@example.com --from-literal=password='<password>'
 ```
+
+On a deployment that uses an access key instead of sign-in, use
+`--from-literal=accessKey='<key>'` instead.
 
 Add it to `my-values.yaml`, run the install command (step 5) again, then run
 the check:
@@ -509,6 +516,7 @@ On a cloud VM, scheduled disk snapshots cover Postgres and files together.
 | Emails don't arrive | `kubectl -n opengeni logs deploy/opengeni-api \| grep ManagedEmail` names the error and the fix. With SES in the sandbox, verify the recipient or request production access. |
 | Bedrock chats fail with "could not get AWS credentials" | On EC2, set the metadata hop limit to 2 (see [Models](#models)) and check the instance role. |
 | A chat waits for a sandbox | Connect a machine under **Settings → Machines**, or set `OPENGENI_SANDBOX_BACKEND: none`. |
+| Right after an install with compute, chats fail with "no such image: opengeni" | The first sandbox image is still being built on the host. Wait a few minutes and try again. |
 | A chat says the model is not available | Connect a provider (see [Models](#models)) and check its key and credit. |
 | Anything else | Run the [check](#check-that-it-works); each failure says what to look at. |
 
