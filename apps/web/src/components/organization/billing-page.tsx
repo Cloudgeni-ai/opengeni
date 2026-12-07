@@ -428,6 +428,32 @@ function BillingOverview({
         </Section>
       </section>
 
+      {canReadBilling && accountId && (!routes || routes.openInsights) ? (
+        <Section title="Usage">
+          <SettingRowGroup>
+            <SettingRow
+              label="Where credits went"
+              controlWidth="auto"
+              control={
+                <RowButton
+                  onClick={() =>
+                    routes?.openInsights
+                      ? routes.openInsights()
+                      : void navigate({
+                          to: "/workspaces/$workspaceId/organization",
+                          params: { workspaceId },
+                          search: { section: "insights", view: "credits" },
+                        })
+                  }
+                >
+                  See usage
+                </RowButton>
+              }
+            />
+          </SettingRowGroup>
+        </Section>
+      ) : null}
+
       {canReadBilling && accountId ? (
         <Suspense fallback={null}>
           <CreditProtectionSettings
@@ -464,33 +490,6 @@ function BillingOverview({
         <Suspense fallback={null}>
           <PersonalWorkspaceLimitSection key={accountId} organizationId={accountId} />
         </Suspense>
-      ) : null}
-
-      {canReadBilling && accountId && (!routes || routes.openInsights) ? (
-        <Section title="Usage">
-          <SettingRowGroup>
-            <SettingRow
-              label="Insights"
-              description="Spend, tokens and model calls across every workspace, by model, workspace, person and more."
-              controlWidth="auto"
-              control={
-                <RowButton
-                  onClick={() =>
-                    routes?.openInsights
-                      ? routes.openInsights()
-                      : void navigate({
-                          to: "/workspaces/$workspaceId/organization",
-                          params: { workspaceId },
-                          search: { section: "insights" },
-                        })
-                  }
-                >
-                  Open Insights
-                </RowButton>
-              }
-            />
-          </SettingRowGroup>
-        </Section>
       ) : null}
     </SectionStack>
   );

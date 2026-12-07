@@ -1405,7 +1405,7 @@ const workspaceOrganizationRoute = createRoute({
     checkoutSession?: string;
     section?: OrganizationAdminSection;
     account?: string;
-    view?: ModelsView | OrganizationView | DeveloperView | ConnectorView;
+    view?: ModelsView | OrganizationView | DeveloperView | ConnectorView | "credits";
     person?: string;
     invitation?: string;
     workspace?: string;
@@ -1473,7 +1473,10 @@ const workspaceOrganizationRoute = createRoute({
       ...(section === "insights"
         ? Object.fromEntries(
             INSIGHTS_SEARCH_KEYS.flatMap((key) =>
-              key !== "view" && typeof search[key] === "string" ? [[key, search[key]]] : [],
+              // Organization usage has one extra view: where credits went.
+              (key !== "view" || search[key] === "credits") && typeof search[key] === "string"
+                ? [[key, search[key]]]
+                : [],
             ),
           )
         : {}),

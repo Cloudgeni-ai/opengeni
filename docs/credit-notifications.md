@@ -101,6 +101,16 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   `{ notifications: BillingCreditNotification[] }`, newest 100 for the current
   authorized human recipient. `POST /v1/billing/notifications/:notificationId/read`
   (same account query) marks that person's notice read.
+- `GET /v1/billing/credit-spend?accountId=<uuid>&from=<YYYY-MM-DD>&to=<YYYY-MM-DD>[&hourEndingAt=<ISO>]`
+  requires `billing:read` and returns `BillingCreditDailySpend`: credits spent per
+  UTC day (at most 31 days, inclusive) and, with `hourEndingAt`, in the hour that
+  ends then. It counts exactly what the spending notices count (every debit but
+  accounting movements, media included) and splits out `nonModelMicros`. One
+  account's bounded window, read through `(account_id, created_at)`.
+- Usage notices (`unusual_spend`, `low_balance`, `exhausted`) open the
+  organization usage view `?section=insights&view=credits` ("See usage"); a
+  spike adds `&at=<UTC instant>` so the view lists the hour before it. Manage
+  billing stays a quiet second action, and emails list both links.
 - Existing `GET /v1/inbox` adds optional `billingNotifications`; these are not
   fabricated chat items. Workspace-filtered reads omit organization notices.
   Existing chat unread/needs-you counts keep their historical meaning.
@@ -112,9 +122,12 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   The workspace-only view omits billing, and identity/credential/grant changes
   retire the old inbox cache and its pending responses.
 - SDK: `getBillingAlertSettings`, `updateBillingAlertSettings`,
-  `listBillingCreditNotifications`, `markBillingCreditNotificationRead`.
+  `listBillingCreditNotifications`, `markBillingCreditNotificationRead`,
+  `getBillingCreditDailySpend`.
 - Contracts are root-exported and available at
-  `@opengeni/contracts/billing-credit-notifications`; the SDK exports the types.
+  `@opengeni/contracts/billing-credit-notifications`; the credit spend read's
+  schemas are at `@opengeni/contracts/billing-credit-spend`, so pages that only
+  show notices don't load them. The SDK exports the types.
 
 `enqueueBillingCreditNotification(dbOrTx, { accountId, operationKey, kind, details })`
 is exported from `@opengeni/db` and `@opengeni/core` and returns the durable UUID.

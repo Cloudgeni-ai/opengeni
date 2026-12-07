@@ -50,6 +50,14 @@
       "types": "./src/billing-credit-notifications.ts",
       "default": "./src/billing-credit-notifications.ts"
     },
+    "./billing-credit-spend": {
+      "types": "./src/billing-credit-spend.ts",
+      "default": "./src/billing-credit-spend.ts"
+    },
+    "./billing-credit-usage-path": {
+      "types": "./src/billing-credit-usage-path.ts",
+      "default": "./src/billing-credit-usage-path.ts"
+    },
     "./event-triggers": {
       "types": "./src/event-triggers.ts",
       "default": "./src/event-triggers.ts"
