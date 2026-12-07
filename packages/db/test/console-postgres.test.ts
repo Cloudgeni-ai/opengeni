@@ -567,6 +567,72 @@ test("end-user display details: a burst of the same change waits on the row once
   expect(row!.display_name).toBe("Noor Haddad");
 });
 
+test("end-user display details: a value sent back while a change is in flight still lands last", async () => {
+  const { accountId } = await organization();
+  const subjectId = `external_user:${crypto.randomUUID()}`;
+  const remember = (displayName: string) =>
+    rememberEndUserLabel(client.db, {
+      accountId,
+      subjectId,
+      source: "default",
+      externalId: "auth0|rin",
+      displayName,
+    });
+  const storedName = async () =>
+    (
+      await shared.admin<{ display_name: string }[]>`
+        select display_name from organization_end_user_profiles
+        where account_id = ${accountId}::uuid and subject_id = ${subjectId}`
+    )[0]!.display_name;
+  await remember("Rin Original");
+  const holdRow = () => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    const holder = shared.admin.begin(async (tx) => {
+      await tx`select 1 from organization_end_user_profiles
+        where account_id = ${accountId}::uuid and subject_id = ${subjectId} for update`;
+      locked();
+      await released;
+    });
+    return { isLocked, release: async () => (release(), await holder) };
+  };
+
+  // This process: a change waits on the row, then the original is sent again.
+  const row = holdRow();
+  await row.isLocked;
+  const change = remember("Rin Changed");
+  await Bun.sleep(200);
+  const back = remember("Rin Original");
+  await Bun.sleep(200);
+  await row.release();
+  await Promise.all([change, back]);
+  expect(await storedName()).toBe("Rin Original");
+
+  // Another replica is writing a change and has not committed yet (it holds
+  // the end user's turn, as rememberEndUserLabel does there); this replica
+  // sends the stored value again, so it must wait and land after it.
+  let commit!: () => void;
+  const committed = new Promise<void>((resolve) => (commit = resolve));
+  let writing!: () => void;
+  const isWriting = new Promise<void>((resolve) => (writing = resolve));
+  const replica = shared.admin.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${`end-user-profile:${accountId}:${subjectId}`}, 0))`;
+    await tx`update organization_end_user_profiles set display_name = 'Rin Elsewhere'
+      where account_id = ${accountId}::uuid and subject_id = ${subjectId}`;
+    writing();
+    await committed;
+  });
+  await isWriting;
+  const again = remember("Rin Original");
+  await Bun.sleep(300);
+  commit();
+  await replica;
+  await again;
+  expect(await storedName()).toBe("Rin Original");
+});
+
 test("review level, workspace kind and the audit log", async () => {
   const { accountId, managedId, adminSubjectId } = await organization();
   expect((await getConsoleReviewSettings(client.db, accountId)).reviewLevel).toBe("full");

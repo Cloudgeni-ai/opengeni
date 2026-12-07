@@ -457,16 +457,23 @@ export async function listConsoleAuditEvents(
 // what is already stored. That call must neither write nor lock: an
 // `INSERT … ON CONFLICT DO UPDATE … WHERE` locks the existing row even when its
 // WHERE makes the update a no-op, which serialised every request of one end
-// user on that row. So the stored value is read first (a plain snapshot read,
-// no lock) and only a real difference writes, through an UPDATE whose WHERE
-// re-checks the difference and so locks only a row it actually changes.
+// user on that row.
+//
+// So changes take turns on a per-end-user advisory lock, and the common call
+// only checks, without waiting, that no change holds or awaits that turn
+// (a shared try-lock) before it compares the stored value (a plain snapshot
+// read). A snapshot taken while a change is still being written would miss it;
+// the try-lock rules that out, and the shared lock it holds until commit makes a
+// change that starts later wait for this read. Any difference, or a change in
+// flight, takes the turn exclusively and upserts, so changes from every replica
+// apply in the order they reach the database.
 const rememberedLabels = new Set<string>();
 const REMEMBERED_LABELS_MAX = 20_000;
-// A call identical to the newest one still running for its end user shares
-// that database visit, so a burst of requests costs one read, not one each.
-// Only the newest: joining an older visit could let a different value sent in
-// between land last.
-const pendingEndUserLabels = new Map<string, { sent: string; visit: Promise<void> }>();
+// Within one process an end user's calls run one after another in the order
+// they were made, and a call identical to the newest one still waiting to start
+// shares it, so a burst of requests costs one database visit, not one each.
+type EndUserLabelVisit = { sent: string; started: boolean; done: Promise<void> };
+const endUserLabelVisits = new Map<string, EndUserLabelVisit>();
 
 /**
  * Remember the product's own id for an external user subject so Console can
@@ -493,13 +500,19 @@ export async function rememberEndUserLabel(
   const hasProfile = displayName !== null || email !== null;
   if (rememberedLabels.has(key) && !hasProfile) return;
   const sent = JSON.stringify([input.source, input.externalId, displayName, email]);
-  const pending = pendingEndUserLabels.get(key);
-  if (pending?.sent === sent) return await pending.visit;
-  const visit = storeEndUserLabel(db, input, key, displayName, email).finally(() => {
-    if (pendingEndUserLabels.get(key)?.visit === visit) pendingEndUserLabels.delete(key);
+  const previous = endUserLabelVisits.get(key);
+  if (previous && !previous.started && previous.sent === sent) return await previous.done;
+  const visit: EndUserLabelVisit = { sent, started: false, done: Promise.resolve() };
+  visit.done = (async () => {
+    // storeEndUserLabel never rejects.
+    await previous?.done;
+    visit.started = true;
+    await storeEndUserLabel(db, input, key, displayName, email);
+  })().finally(() => {
+    if (endUserLabelVisits.get(key) === visit) endUserLabelVisits.delete(key);
   });
-  pendingEndUserLabels.set(key, { sent, visit });
-  await visit;
+  endUserLabelVisits.set(key, visit);
+  await visit.done;
 }
 
 async function storeEndUserLabel(
@@ -510,49 +523,49 @@ async function storeEndUserLabel(
   email: string | null,
 ): Promise<void> {
   const hasProfile = displayName !== null || email !== null;
+  const turn = sql`hashtextextended(${`end-user-profile:${key}`}, 0)`;
   try {
-    await withAccountRls(db, input.accountId, async (tx) => {
+    const unchanged = await withAccountRls(db, input.accountId, async (tx) => {
       // DO NOTHING never locks the existing row, unlike DO UPDATE.
       if (!rememberedLabels.has(key))
         await tx.execute(sql`insert into organization_end_user_labels (account_id, subject_id, source, external_id)
           values (${input.accountId}::uuid, ${input.subjectId}, ${input.source.slice(0, 200)},
             ${input.externalId.slice(0, 1024)})
           on conflict (account_id, subject_id) do nothing`);
-      if (!hasProfile) return;
+      if (!hasProfile) return true;
+      // Before the read, so its snapshot already holds every change that finished.
+      const [turnFree] = await rawRows<{ free: boolean }>(
+        tx,
+        sql`select pg_try_advisory_xact_lock_shared(${turn}) as free`,
+      );
+      if (!turnFree?.free) return false;
       const [stored] = await rawRows<{ display_name: string | null; email: string | null }>(
         tx,
         sql`select display_name, email from organization_end_user_profiles
           where account_id = ${input.accountId}::uuid and subject_id = ${input.subjectId}`,
       );
       // An omitted field keeps its stored value.
-      if (
-        stored &&
+      return (
+        stored !== undefined &&
         (displayName ?? stored.display_name) === stored.display_name &&
         (email ?? stored.email) === stored.email
-      )
-        return;
-      const updateIfDifferent = sql`update organization_end_user_profiles as p set
-            display_name = coalesce(${displayName}, p.display_name),
-            email = coalesce(${email}, p.email),
-            updated_at = now()
-          where p.account_id = ${input.accountId}::uuid and p.subject_id = ${input.subjectId}
-            and (p.display_name, p.email) is distinct from
-              (coalesce(${displayName}, p.display_name), coalesce(${email}, p.email))`;
-      if (stored) {
-        await tx.execute(updateIfDifferent);
-        return;
-      }
-      const inserted = await rawRows<{ inserted: number }>(
-        tx,
-        sql`insert into organization_end_user_profiles (account_id, subject_id, display_name, email)
-          values (${input.accountId}::uuid, ${input.subjectId}, ${displayName}, ${email})
-          on conflict (account_id, subject_id) do nothing
-          returning 1 as inserted`,
       );
-      // A concurrent first call stored its row first; this one was sent too
-      // and still applies where it differs.
-      if (inserted.length === 0) await tx.execute(updateIfDifferent);
     });
+    // A change runs in a transaction of its own: upgrading the shared lock in
+    // place would deadlock two readers that both saw a difference.
+    if (!unchanged)
+      await withAccountRls(db, input.accountId, async (tx) => {
+        await tx.execute(sql`select pg_advisory_xact_lock(${turn})`);
+        await tx.execute(sql`insert into organization_end_user_profiles as p
+            (account_id, subject_id, display_name, email)
+          values (${input.accountId}::uuid, ${input.subjectId}, ${displayName}, ${email})
+          on conflict (account_id, subject_id) do update set
+            display_name = coalesce(excluded.display_name, p.display_name),
+            email = coalesce(excluded.email, p.email),
+            updated_at = now()
+          where (p.display_name, p.email) is distinct from
+            (coalesce(excluded.display_name, p.display_name), coalesce(excluded.email, p.email))`);
+      });
     if (rememberedLabels.size >= REMEMBERED_LABELS_MAX) rememberedLabels.clear();
     rememberedLabels.add(key);
   } catch {
