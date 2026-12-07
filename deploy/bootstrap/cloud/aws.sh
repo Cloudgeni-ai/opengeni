@@ -21,11 +21,12 @@ blob_get() { aws s3 cp --only-show-errors --region "$REGION" "s3://$BUCKET/$1" "
 
 # secret_get NAME: print a hand-off secret (the access key, the model key, a
 # host's first certificate); nothing while it has no value yet, and fail on
-# any other error. secret_put NAME FILE: replace its value.
+# any other error, a missing secret included. secret_put NAME FILE: replace
+# its value.
 secret_get() {
   local err
   { err=$(aws secretsmanager get-secret-value --region "$REGION" --secret-id "$1" --query SecretString --output text 2>&1 >&3); } 3>&1 && return 0
-  case $err in *ResourceNotFoundException*) return 0 ;; esac
+  case $err in *ResourceNotFoundException*AWSCURRENT*) return 0 ;; esac
   printf '%s\n' "$err" >&2
   return 1
 }

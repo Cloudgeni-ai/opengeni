@@ -98,8 +98,12 @@ endpoint is off. No AWS keys are stored.
   `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` (Converse
   uses the same two) on Anthropic Claude models and this account's inference
   profiles, plus model discovery. `models` adds more ids people may pick;
-  `resources` replaces the allowed model ARNs. Enable model access in the
-  Bedrock console first. See `docs/amazon-bedrock.md`.
+  `resources` replaces the allowed model ARNs. Check the account can call
+  the model first (`aws bedrock-runtime converse --model-id <id> ...`): Claude
+  models before Opus 4.7 need Anthropic's first-time-use form once per
+  account (open the model in the Bedrock console, or
+  `aws bedrock put-use-case-for-model-access`), and a new account may not be
+  offered the newest models yet. See `docs/amazon-bedrock.md`.
 - **Agents working in AWS accounts:** list the roles in `agent_role_arns`.
   The stack role may then `sts:AssumeRole` exactly those, and the workspace
   AWS IAM role setting is turned on. Each role's trust policy must allow

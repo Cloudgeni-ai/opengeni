@@ -30,7 +30,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=$self
+ExecStart=/bin/bash $self
 TimeoutStartSec=2h
 EOF
   cat >/etc/systemd/system/opengeni-sync.timer <<EOF
