@@ -35,7 +35,7 @@ config:
 
 # The orchestrator keeps its coordination rows in the application database.
 # Sizing and autovacuum settings for them are documented in docs/deployment.md
-# ("Postgres orchestrator sizing"); measured values will be added there. Set
+# ("Postgres sizing and autovacuum"); measured values will be added there. Set
 # them here through postgres.parameters once chosen, for example:
 # postgres:
 #   parameters:

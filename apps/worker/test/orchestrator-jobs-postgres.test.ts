@@ -641,13 +641,66 @@ describe("job engine on PostgreSQL", () => {
       runtime: { idlePollMs: 100, shutdownGraceMs: 1_000 },
     });
     expect(opened?.primary).toBe(false);
+    // A Postgres-owned schedule that is due: the control worker's tick fires
+    // it, on the database as the migrations leave it (no extra grant).
+    const { bootstrapWorkspace, createScheduledTask } = await import("@opengeni/db");
+    const { databaseClockMs, saveScheduledTaskOrchestration, withScheduledTaskScope } =
+      await import("@opengeni/db/orchestrator-schedules");
+    const scope = (
+      await bootstrapWorkspace(client!.db, {
+        accountExternalSource: "test",
+        accountExternalId: crypto.randomUUID(),
+        accountName: "Worker entry tick",
+        workspaceExternalSource: "test",
+        workspaceExternalId: crypto.randomUUID(),
+        workspaceName: "Worker entry tick",
+        subjectId: crypto.randomUUID(),
+      })
+    ).workspaceGrants[0]!;
+    const task = await createScheduledTask(client!.db, {
+      ...scope,
+      name: "Worker entry tick",
+      status: "active",
+      schedule: { type: "interval", everySeconds: 2 },
+      temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
+      runMode: "new_session_per_run",
+      overlapPolicy: "allow_concurrent",
+      agentConfig: { prompt: "Review activity", resources: [], tools: [], metadata: {} },
+      metadata: {},
+      createdBy: { kind: "subject", subjectId: scope.subjectId },
+    });
+    await withScheduledTaskScope(client!.db, task, async (tx) => {
+      const nowMs = await databaseClockMs(tx);
+      await saveScheduledTaskOrchestration(tx, {
+        taskId: task.id,
+        accountId: task.accountId,
+        workspaceId: task.workspaceId,
+        backend: "postgres",
+        temporalScheduleId: task.temporalScheduleId,
+        appliedSchedule: task.schedule,
+        overlapPolicy: "allow_all",
+        paused: false,
+        nextFireAtMs: nowMs - 1_000,
+        processedThroughMs: nowMs - 5_000,
+        specUpdatedAtMs: nowMs - 5_000,
+        bufferedFireAtMs: null,
+        runningFireKey: null,
+        remainingActions: null,
+        claimUntilMs: null,
+        handover: null,
+      });
+    });
     await opened!.run({});
-    // Migration 1875 withholds the tick's claim routine until a later grant
-    // migration; the tick says so once and idles.
     await until(
-      async () => lines.some((line) => line.includes("Postgres scheduled tasks are not firing")),
-      (found) => found,
+      async () =>
+        await shared!.admin.unsafe<{ n: number }[]>(
+          `select count(*)::int as n from ${orchestratorJobsSchema(shared!.schema)}.job
+           where singleton_key like $1`,
+          [`${task.temporalScheduleId}-workflow-%`],
+        ),
+      (found) => (found[0]?.n ?? 0) >= 1,
     );
+    expect(lines.some((line) => line.includes("Scheduled task tick failed"))).toBe(false);
     await opened!.close();
   }, 60_000);
 });

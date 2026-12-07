@@ -40,7 +40,7 @@ import type { ScheduledTaskSynchronizer } from "./scheduled-task-sync";
 export type TemporalScheduleWriters = {
   /** Today's Temporal Schedule synchronizer. */
   synchronizer: ScheduledTaskSynchronizer;
-  schedule: Pick<ScheduleClient, "getHandle">;
+  schedule: Pick<ScheduleClient, "getHandle" | "list">;
   withDeadline<T>(deadline: number, work: () => Promise<T>): Promise<T>;
   upsert(task: ScheduledTask): Promise<void>;
   remove(temporalScheduleId: string): Promise<void>;

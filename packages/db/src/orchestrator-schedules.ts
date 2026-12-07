@@ -6,10 +6,14 @@ import { withRlsContext, type Database } from "./database";
  * SQL for the Postgres orchestrator's user schedules
  * (docs/postgres-orchestrator.md §2.4, migration 1875): one
  * `scheduled_task_orchestration` row per task the orchestrator has taken
- * over. A task without a row is owned by Temporal.
+ * over, and its content-free `scheduled_task_orchestration_claims` row (ids,
+ * owner, next fire time, a tick's claim, an unfinished handover). A task
+ * without a row is owned by Temporal.
  *
- * Every reader and writer here except the two cross-workspace definers runs
- * inside a workspace RLS scope (`withScheduledTaskScope`). Times are epoch
+ * Every reader and writer of a task's schedule runs inside its workspace RLS
+ * scope (`withScheduledTaskScope`) and writes both rows in one transaction.
+ * Only the tick's claim and the handover sweep's listing read the claims
+ * table across workspaces, and they return ids only. Times are epoch
  * milliseconds; the database stores them as timestamptz.
  *
  * Only processes that run the Postgres engine call into this module, so a
@@ -91,15 +95,20 @@ const timestamp = (ms: number | null) =>
     : sql`(timestamptz 'epoch' + ${ms}::float8 * interval '1 millisecond')`;
 
 const SELECT_COLUMNS = sql`
-  task_id::text as task_id, account_id::text as account_id, workspace_id::text as workspace_id,
-  backend, temporal_schedule_id, applied_schedule, overlap_policy, paused,
-  ${epochMs(sql`next_fire_at`)} as next_fire_at,
-  ${epochMs(sql`processed_through`)} as processed_through,
-  ${epochMs(sql`spec_updated_at`)} as spec_updated_at,
-  ${epochMs(sql`buffered_fire_at`)} as buffered_fire_at,
-  running_fire_key, remaining_actions,
-  ${epochMs(sql`claim_until`)} as claim_until,
-  handover`;
+  o.task_id::text as task_id, o.account_id::text as account_id,
+  o.workspace_id::text as workspace_id, o.backend, o.temporal_schedule_id,
+  o.applied_schedule, o.overlap_policy, o.paused,
+  ${epochMs(sql`c.next_fire_at`)} as next_fire_at,
+  ${epochMs(sql`o.processed_through`)} as processed_through,
+  ${epochMs(sql`o.spec_updated_at`)} as spec_updated_at,
+  ${epochMs(sql`o.buffered_fire_at`)} as buffered_fire_at,
+  o.running_fire_key, o.remaining_actions,
+  ${epochMs(sql`c.claim_until`)} as claim_until,
+  o.handover`;
+
+const FROM_ROWS = sql`
+  scheduled_task_orchestration o
+  left join scheduled_task_orchestration_claims c on c.task_id = o.task_id`;
 
 function fromRow(row: OrchestrationRow): ScheduledTaskOrchestration {
   return {
@@ -146,9 +155,9 @@ export async function lockScheduledTaskOrchestration(
 ): Promise<ScheduledTaskOrchestration | null> {
   const [row] = rows<OrchestrationRow>(
     await tx.execute(sql`
-      select ${SELECT_COLUMNS} from scheduled_task_orchestration
-      where task_id = ${taskId}::uuid
-      for update
+      select ${SELECT_COLUMNS} from ${FROM_ROWS}
+      where o.task_id = ${taskId}::uuid
+      for update of o
     `),
   );
   return row ? fromRow(row) : null;
@@ -161,13 +170,13 @@ export async function readScheduledTaskOrchestration(
 ): Promise<ScheduledTaskOrchestration | null> {
   const [row] = rows<OrchestrationRow>(
     await tx.execute(sql`
-      select ${SELECT_COLUMNS} from scheduled_task_orchestration where task_id = ${taskId}::uuid
+      select ${SELECT_COLUMNS} from ${FROM_ROWS} where o.task_id = ${taskId}::uuid
     `),
   );
   return row ? fromRow(row) : null;
 }
 
-/** Insert or replace a task's row (the caller holds its lock). */
+/** Insert or replace a task's rows (the caller holds its lock). */
 export async function saveScheduledTaskOrchestration(
   tx: Database,
   row: ScheduledTaskOrchestration,
@@ -175,15 +184,14 @@ export async function saveScheduledTaskOrchestration(
   await tx.execute(sql`
     insert into scheduled_task_orchestration (
       task_id, account_id, workspace_id, backend, temporal_schedule_id, applied_schedule,
-      overlap_policy, paused, next_fire_at, processed_through, spec_updated_at,
-      buffered_fire_at, running_fire_key, remaining_actions, claim_until, handover
+      overlap_policy, paused, processed_through, spec_updated_at,
+      buffered_fire_at, running_fire_key, remaining_actions, handover
     ) values (
       ${row.taskId}::uuid, ${row.accountId}::uuid, ${row.workspaceId}::uuid, ${row.backend},
       ${row.temporalScheduleId}, ${JSON.stringify(row.appliedSchedule)}::jsonb,
-      ${row.overlapPolicy}, ${row.paused}, ${timestamp(row.nextFireAtMs)},
+      ${row.overlapPolicy}, ${row.paused},
       ${timestamp(row.processedThroughMs)}, ${timestamp(row.specUpdatedAtMs)},
       ${timestamp(row.bufferedFireAtMs)}, ${row.runningFireKey}, ${row.remainingActions},
-      ${timestamp(row.claimUntilMs)},
       ${row.handover === null ? null : JSON.stringify(row.handover)}::jsonb
     )
     on conflict (task_id) do update set
@@ -192,23 +200,38 @@ export async function saveScheduledTaskOrchestration(
       applied_schedule = excluded.applied_schedule,
       overlap_policy = excluded.overlap_policy,
       paused = excluded.paused,
-      next_fire_at = excluded.next_fire_at,
       processed_through = excluded.processed_through,
       spec_updated_at = excluded.spec_updated_at,
       buffered_fire_at = excluded.buffered_fire_at,
       running_fire_key = excluded.running_fire_key,
       remaining_actions = excluded.remaining_actions,
-      claim_until = excluded.claim_until,
       handover = excluded.handover,
+      updated_at = now()
+  `);
+  await tx.execute(sql`
+    insert into scheduled_task_orchestration_claims (
+      task_id, account_id, workspace_id, backend, next_fire_at, claim_until, handover_pending
+    ) values (
+      ${row.taskId}::uuid, ${row.accountId}::uuid, ${row.workspaceId}::uuid, ${row.backend},
+      ${timestamp(row.nextFireAtMs)}, ${timestamp(row.claimUntilMs)}, ${row.handover !== null}
+    )
+    on conflict (task_id) do update set
+      account_id = excluded.account_id,
+      workspace_id = excluded.workspace_id,
+      backend = excluded.backend,
+      next_fire_at = excluded.next_fire_at,
+      claim_until = excluded.claim_until,
+      handover_pending = excluded.handover_pending,
       updated_at = now()
   `);
 }
 
-/** Remove a task's row (deleted task, or a schedule that became manual). */
+/** Remove a task's rows (deleted task, or a schedule that became manual). */
 export async function deleteScheduledTaskOrchestration(
   tx: Database,
   taskId: string,
 ): Promise<void> {
+  // The claims row goes with it (ON DELETE CASCADE).
   await tx.execute(sql`delete from scheduled_task_orchestration where task_id = ${taskId}::uuid`);
 }
 
@@ -227,13 +250,27 @@ export async function compareAndSetScheduledTaskOwner(
 ): Promise<boolean> {
   const updated = rows<{ task_id: string }>(
     await tx.execute(sql`
-      update scheduled_task_orchestration
-      set backend = ${input.to},
-          handover = ${input.handover === null ? null : JSON.stringify(input.handover)}::jsonb,
+      with flipped as (
+        update scheduled_task_orchestration
+        set backend = ${input.to},
+            handover = ${input.handover === null ? null : JSON.stringify(input.handover)}::jsonb,
+            updated_at = now()
+        where task_id = ${input.taskId}::uuid and backend = ${input.from}
+        returning task_id, account_id, workspace_id
+      ), mirrored as (
+        insert into scheduled_task_orchestration_claims (
+          task_id, account_id, workspace_id, backend, handover_pending
+        )
+        select task_id, account_id, workspace_id, ${input.to}, ${input.handover !== null}
+        from flipped
+        on conflict (task_id) do update set
+          backend = excluded.backend,
           claim_until = null,
+          handover_pending = excluded.handover_pending,
           updated_at = now()
-      where task_id = ${input.taskId}::uuid and backend = ${input.from}
-      returning task_id::text as task_id
+        returning task_id
+      )
+      select flipped.task_id::text as task_id from flipped
     `),
   );
   return updated.length === 1;
@@ -241,19 +278,50 @@ export async function compareAndSetScheduledTaskOwner(
 
 /**
  * Claim due rows the Postgres orchestrator owns, across workspaces, for
- * `leaseSeconds` (claim_due_scheduled_task_fires_v1). A claim only keeps
- * other ticks away; the tick still locks and re-checks the row.
+ * `leaseSeconds`. Reads and writes only the content-free claims rows; a
+ * claim only keeps other ticks away, and the tick still locks and re-checks
+ * the task's row inside its workspace scope.
  */
+/**
+ * The tick's claim statement. Its time bound is statement_timestamp() (stable
+ * within the statement), not clock_timestamp() (volatile), so the planner can
+ * use it as a bound on the due index and a tick reads only due rows instead of
+ * every Postgres-owned task. Exported for the plan regression test.
+ */
+export function scheduledTaskFireClaimQuery(input: { limit: number; leaseSeconds: number }) {
+  if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 500) {
+    throw new Error("A scheduled task fire claim takes 1 to 500 tasks");
+  }
+  if (!Number.isInteger(input.leaseSeconds) || input.leaseSeconds < 5 || input.leaseSeconds > 600) {
+    throw new Error("A scheduled task fire claim lasts 5 to 600 seconds");
+  }
+  return sql`
+      with candidates as (
+        select task_id
+        from scheduled_task_orchestration_claims
+        where backend = 'postgres'
+          and next_fire_at <= statement_timestamp()
+          and (claim_until is null or claim_until <= statement_timestamp())
+        order by next_fire_at, task_id
+        for update skip locked
+        limit ${input.limit}
+      )
+      update scheduled_task_orchestration_claims claims
+      set claim_until = statement_timestamp() + make_interval(secs => ${input.leaseSeconds})
+      from candidates
+      where claims.task_id = candidates.task_id
+      returning claims.account_id::text as account_id,
+        claims.workspace_id::text as workspace_id, claims.task_id::text as task_id
+    `;
+}
+
 export async function claimDueScheduledTaskFires(
   db: Database,
   input: { limit: number; leaseSeconds: number },
 ): Promise<ScheduledTaskRef[]> {
+  const query = scheduledTaskFireClaimQuery(input);
   const claimed = rows<{ account_id: string; workspace_id: string; task_id: string }>(
-    await db.execute(sql`
-      select account_id::text as account_id, workspace_id::text as workspace_id,
-        task_id::text as task_id
-      from opengeni_private.claim_due_scheduled_task_fires_v1(${input.limit}, ${input.leaseSeconds})
-    `),
+    await db.execute(query),
   );
   return claimed.map((row) => ({
     accountId: row.account_id,
@@ -263,9 +331,10 @@ export async function claimDueScheduledTaskFires(
 }
 
 /**
- * Live scheduled tasks whose recorded owner is not `backend` (a task without
- * a row counts as Temporal's), and tasks with an unfinished handover, after
- * `after` in task id order (list_scheduled_task_handover_candidates_v1).
+ * Tasks with a row whose recorded owner is not `backend`, and tasks with an
+ * unfinished handover, after `after` in task id order (ids only). A task
+ * without a row is Temporal's; a transitional sweep finds those from the
+ * Temporal schedules themselves.
  */
 export async function listScheduledTaskHandoverCandidates(
   db: Database,
@@ -275,9 +344,11 @@ export async function listScheduledTaskHandoverCandidates(
     await db.execute(sql`
       select account_id::text as account_id, workspace_id::text as workspace_id,
         task_id::text as task_id
-      from opengeni_private.list_scheduled_task_handover_candidates_v1(
-        ${input.backend}, ${input.after}::uuid, ${input.limit}
-      )
+      from scheduled_task_orchestration_claims
+      where (backend <> ${input.backend} or handover_pending)
+        and (${input.after}::uuid is null or task_id > ${input.after}::uuid)
+      order by task_id
+      limit ${input.limit}
     `),
   );
   return listed.map((row) => ({
@@ -299,39 +370,16 @@ export async function nudgeScheduledTaskFire(
   return await withScheduledTaskScope(db, task, async (tx) => {
     const nudged = rows<{ task_id: string }>(
       await tx.execute(sql`
-        update scheduled_task_orchestration
-        set next_fire_at = least(coalesce(next_fire_at, now()), now()), updated_at = now()
-        where task_id = ${task.taskId}::uuid
-          and backend = 'postgres'
-          and buffered_fire_at is not null
-        returning task_id::text as task_id
+        update scheduled_task_orchestration_claims claims
+        set next_fire_at = least(coalesce(claims.next_fire_at, now()), now()), updated_at = now()
+        from scheduled_task_orchestration o
+        where claims.task_id = ${task.taskId}::uuid
+          and o.task_id = claims.task_id
+          and o.backend = 'postgres'
+          and o.buffered_fire_at is not null
+        returning claims.task_id::text as task_id
       `),
     );
     return nudged.length === 1;
   });
-}
-
-export const SCHEDULED_TASK_ORCHESTRATION_ROUTINES = [
-  "opengeni_private.claim_due_scheduled_task_fires_v1(integer,integer)",
-  "opengeni_private.list_scheduled_task_handover_candidates_v1(text,uuid,integer)",
-] as const;
-
-/**
- * Whether this role may run the cross-workspace claim and listing. Migration
- * 1875 creates them withheld from the runtime until a later migration grants
- * them, and the tick and the sweep stay idle (and say so) until then.
- */
-export async function scheduledTaskOrchestrationRoutinesGranted(db: Database): Promise<boolean> {
-  const [row] = rows<{ granted: boolean }>(
-    await db.execute(sql`
-      select coalesce(bool_and(
-        to_regprocedure(signature) is not null
-        and has_function_privilege(to_regprocedure(signature), 'EXECUTE')
-      ), false) as granted
-      from unnest(${sql.raw(
-        `array[${SCHEDULED_TASK_ORCHESTRATION_ROUTINES.map((name) => `'${name}'`).join(",")}]`,
-      )}::text[]) as signature
-    `),
-  );
-  return row?.granted === true;
 }

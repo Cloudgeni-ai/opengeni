@@ -17,6 +17,7 @@ import {
   PgBoss,
 } from "@opengeni/db/orchestrator-jobs";
 import {
+  claimDueScheduledTaskFires,
   databaseClockMs,
   readScheduledTaskOrchestration,
   withScheduledTaskScope,
@@ -51,14 +52,8 @@ beforeAll(async () => {
     return;
   }
   client = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
-  // The API's send-only options, with the two values the base commit sets
-  // outside pg-boss 12's limits corrected as W2's later revision does.
-  const { warningQueueSize: _warningQueueSize, ...options } = orchestratorPgBossOptions({
-    db: client.db,
-    dbSchema: SCHEMA,
-    role: "api",
-  }) as ConstructorParameters<typeof PgBoss>[0] & { warningQueueSize?: number };
-  boss = new PgBoss({ ...options, cronMonitorIntervalSeconds: 30 });
+  // The API's send-only options.
+  boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
   await boss.start();
   jobs = new OrchestratorJobs(boss, client.db, { dbSchema: SCHEMA });
   sync = createScheduledTaskSynchronizer({
@@ -274,5 +269,21 @@ describe("Postgres schedule synchronizer", () => {
       ),
     ).rejects.toThrow("receipt");
     expect(await row(subject)).toBeNull();
+  });
+
+  // Review proof (pgorch/review-security): a schedule the synchronizer hands
+  // to Postgres must be one the tick can claim on a database exactly as the
+  // migrations and provisioning leave it (no GRANT anywhere in this file).
+  test("a schedule the synchronizer makes Postgres-owned is one the tick can claim", async () => {
+    if (!client) return;
+    const created = await task();
+    await sync!.sync(created);
+    expect((await row(created))?.backend).toBe("postgres");
+    await shared!.admin`
+      update scheduled_task_orchestration_claims
+      set next_fire_at = now() - interval '1 second', claim_until = null
+      where task_id = ${created.id}::uuid`;
+    const claimed = await claimDueScheduledTaskFires(client.db, { limit: 500, leaseSeconds: 5 });
+    expect(claimed.map((ref) => ref.taskId)).toContain(created.id);
   });
 });

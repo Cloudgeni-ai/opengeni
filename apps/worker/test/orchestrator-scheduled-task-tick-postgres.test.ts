@@ -18,7 +18,6 @@ import {
   nudgeScheduledTaskFire,
   readScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
-  SCHEDULED_TASK_ORCHESTRATION_ROUTINES,
   withScheduledTaskScope,
   type ScheduledTaskOrchestration,
 } from "@opengeni/db/orchestrator-schedules";
@@ -49,20 +48,10 @@ beforeAll(async () => {
     if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") throw new Error("PostgreSQL required");
     return;
   }
-  // As the grant migration will.
-  await shared.admin.unsafe(
-    `GRANT EXECUTE ON FUNCTION ${SCHEDULED_TASK_ORCHESTRATION_ROUTINES.join(", ")} TO opengeni_app`,
-  );
   first = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
   second = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
-  // The API's send-only options, with the two values the base commit sets
-  // outside pg-boss 12's limits corrected as W2's later revision does.
-  const { warningQueueSize: _warningQueueSize, ...options } = orchestratorPgBossOptions({
-    db: first.db,
-    dbSchema: SCHEMA,
-    role: "api",
-  }) as ConstructorParameters<typeof PgBoss>[0] & { warningQueueSize?: number };
-  boss = new PgBoss({ ...options, cronMonitorIntervalSeconds: 30 });
+  // The API's send-only options.
+  boss = new PgBoss(orchestratorPgBossOptions({ db: first.db, dbSchema: SCHEMA, role: "api" }));
   await boss.start();
   jobs = new OrchestratorJobs(boss, first.db, { dbSchema: SCHEMA });
   secondJobs = new OrchestratorJobs(boss, second.db, { dbSchema: SCHEMA });
@@ -147,7 +136,7 @@ async function current(of: ScheduledTask) {
 /** Make a row claimable again (time passing for the claim). */
 async function due(of: ScheduledTask) {
   await shared!.admin`
-    update scheduled_task_orchestration
+    update scheduled_task_orchestration_claims
     set next_fire_at = now() - interval '1 second', claim_until = null
     where task_id = ${of.id}::uuid`;
 }

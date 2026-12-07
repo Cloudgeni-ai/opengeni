@@ -1203,7 +1203,9 @@ them from there.
 
 #### Postgres-only install
 
-A new install needs no Temporal at all:
+A new install needs no Temporal at all: chats, background jobs, user scheduled
+tasks and the internal maintenance cadences all run on PostgreSQL after the
+normal migrations, with no extra grant or manual step.
 
 - Single machine: add
   `deploy/helm/opengeni/values.postgres-orchestrator.single-node.example.yaml`
@@ -1236,7 +1238,26 @@ Turn-worker autoscaling is unchanged: the backlog metric keeps its names and
 labels (`temporal_namespace` and `task_queue` keep the built-in values) and is
 counted in PostgreSQL, so the HPA, the queue-demand rules and dashboards keep
 working. Liveness and readiness probes do not depend on Temporal when no
-Temporal host is configured.
+Temporal host is configured. `/readyz` keeps its `temporal` key for existing
+monitors; in Postgres-only mode that check reports the Postgres orchestrator
+(its database clock and job queue), not a Temporal server.
+
+A Temporal host set by mistake (or `OPENGENI_ORCHESTRATOR_DRAIN=true` with no
+reachable Temporal) makes every process wait for Temporal at startup, retrying
+`OPENGENI_STARTUP_DEPENDENCY_RETRY_ATTEMPTS` times and then exiting with
+`Failed to connect before the deadline`. Remove `OPENGENI_TEMPORAL_HOST` (an
+empty value counts as unset) and leave drain at `auto`.
+
+#### Scheduled tasks on the Postgres orchestrator
+
+Control workers fire due schedules from
+`scheduled_task_orchestration_claims` (migration 1875), a table that holds
+only ids, the owning engine and the next fire time; the task itself is read
+inside its workspace when it fires. No new `SECURITY DEFINER` routine is
+involved, so the previous release's readiness check and role provisioning
+accept the schema during a rolling upgrade or a rollback. A schedule fires on
+exactly one engine: each task records its owner, and a fire is started with
+the same id Temporal Schedules use, so a boundary fire is never doubled.
 
 #### Moving an existing release off Temporal
 
@@ -1257,18 +1278,48 @@ gradual and reversible:
 3. Set `orchestrator.backend=postgres` (`OPENGENI_ORCHESTRATOR=postgres`) and
    keep the Temporal connection: `temporal.enabled`, `OPENGENI_TEMPORAL_HOST`
    and the queue-name settings stay as they are, and drain stays `true` (or
-   `auto` with the host set). New work starts on Postgres; idle sessions move
-   over as their Temporal loops close, and schedules are handed over one at a
-   time.
-4. Wait until Temporal owns nothing. Drain check, all must read 0:
+   `auto` with the host set). New work starts on Postgres. Every process keeps
+   running the Temporal engine for the work Temporal still owns: idle sessions
+   move over as their Temporal loops close, and schedules are handed over one
+   at a time (the API's handover sweep runs every 30 seconds). The sweep finds
+   the schedules Temporal still owns from Temporal's own schedule list, so keep
+   Temporal reachable until step 4 passes; without Temporal, a task still on it
+   moves only when it is next saved. Control workers delete the two internal
+   Temporal Schedules (file-upload reaper, session storage maintenance) and run
+   them on PostgreSQL.
+4. Wait until Temporal owns nothing. Control workers emit the drain check every
+   30 s while they run both engines; all of these must read 0:
    - `opengeni_orchestrator_temporal_owned_sessions` for every `state`
-     (`running`, `start_owed`, `handover_pending`), emitted every 30 s by
-     control workers while they run both engines;
-   - live Temporal turn attempts, queried with the migration or an admin role
-     (the table is under row level security):
-     `select count(*) from session_turn_attempts where state in ('claimed', 'running') and temporal_workflow_run_id not like 'pg:%';`
-   - Temporal schedules and background workflows: none running in the
-     Temporal UI or `temporal workflow count`.
+     (`running`, `start_owed`, `handover_pending`);
+   - `opengeni_orchestrator_temporal_owned_work` for every `kind`
+     (`schedules`: `scheduled-task-*` Temporal Schedules;
+     `schedule_rows`: scheduled tasks recorded as Temporal-owned or with a
+     handover in progress; `workflows`: running Temporal workflows of any
+     type, which covers scheduled runs and background jobs);
+   - live Temporal turn attempts and the SQL below, run as the migration
+     owner (row level security hides rows from other roles):
+
+   ```sql
+   SELECT
+     (SELECT count(*) FROM session_turn_attempts
+      WHERE state IN ('claimed', 'running')
+        AND temporal_workflow_run_id NOT LIKE 'pg:%') AS temporal_turns,
+     (SELECT count(*) FROM scheduled_tasks t
+        LEFT JOIN scheduled_task_orchestration o ON o.task_id = t.id
+      WHERE t.deleted_at IS NULL AND t.schedule->>'type' <> 'manual'
+        AND coalesce(o.backend, 'temporal') = 'temporal') AS temporal_schedules,
+     (SELECT count(*) FROM scheduled_task_orchestration
+      WHERE handover IS NOT NULL) AS schedule_handovers,
+     (SELECT count(*) FROM orchestrator_sessions
+      WHERE backend = 'temporal' AND handover_requested_at IS NOT NULL)
+       AS session_handovers;
+   ```
+
+   `temporal workflow count --query 'ExecutionStatus="Running"'` and
+   `temporal schedule list` (no `scheduled-task-*` schedules) give the same
+   answer from Temporal's side. Sessions without an open Temporal loop need no
+   move: rows still marked `temporal` in `orchestrator_sessions`, and sessions
+   with no row, are taken over by the Postgres engine on their next message.
    While Temporal is configured, processes keep running both engines even if
    it is unreachable (nothing Temporal owns is taken over); only once the host
    is removed does a wake take a Temporal-owned session over.
@@ -1286,7 +1337,10 @@ Rollback: set `orchestrator.backend=temporal` again, with Temporal reachable
 durable cutover marker keeps the Postgres engine draining what it owns. Leave
 drain at `auto` (or `true`) until Postgres owns nothing; `false` would strand
 that work, so a worker with `false` logs an error and fails readiness while
-Postgres still owns sessions or unprocessed turns (it does not exit).
+Postgres still owns sessions or unprocessed turns (it does not exit). A
+reinstalled Temporal starts empty: the control workers recreate the internal
+Schedules and the handover recreates each user schedule, so restoring the
+`temporal` databases is not needed.
 
 #### Postgres sizing and autovacuum
 

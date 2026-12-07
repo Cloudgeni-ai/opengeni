@@ -9,7 +9,6 @@ import {
   deleteScheduledTaskOrchestration,
   lockScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
-  scheduledTaskOrchestrationRoutinesGranted,
   withScheduledTaskScope,
   type ScheduledTaskRef,
 } from "@opengeni/db/orchestrator-schedules";
@@ -148,38 +147,21 @@ async function advanceClaimedTask(
 
 export type ScheduledTaskTickHandle = { close(): Promise<void> };
 
-/**
- * Run the tick every `intervalMs` until closed. Stays idle, and says so once,
- * while the cross-workspace claim routine is withheld from this role
- * (migration 1875 creates it withheld; a later migration grants it).
- */
+/** Run the tick every `intervalMs` until closed. */
 export function startScheduledTaskTick(
   input: ScheduledTaskTickInput & { intervalMs?: number },
 ): ScheduledTaskTickHandle {
   const logger = input.logger ?? console;
   const intervalMs = input.intervalMs ?? SCHEDULED_TASK_TICK_DEFAULTS.intervalMs;
   const state = { closed: false };
-  let granted = false;
-  let reportedWithheld = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let wake: (() => void) | null = null;
   const loop = (async () => {
     while (!state.closed) {
       try {
-        if (!granted) {
-          granted = await scheduledTaskOrchestrationRoutinesGranted(input.db);
-          if (!granted && !reportedWithheld) {
-            reportedWithheld = true;
-            logger.error(
-              "Postgres scheduled tasks are not firing: this database role may not execute opengeni_private.claim_due_scheduled_task_fires_v1 yet",
-            );
-          }
-        }
-        if (granted) {
-          const tick = await runScheduledTaskTick(input);
-          // A full claim means more is due: go again at once.
-          if (tick.claimed >= (input.limit ?? SCHEDULED_TASK_TICK_DEFAULTS.limit)) continue;
-        }
+        const tick = await runScheduledTaskTick(input);
+        // A full claim means more is due: go again at once.
+        if (tick.claimed >= (input.limit ?? SCHEDULED_TASK_TICK_DEFAULTS.limit)) continue;
       } catch (error) {
         logger.error("Scheduled task tick failed", {
           error: error instanceof Error ? error.message : String(error),
@@ -188,7 +170,7 @@ export function startScheduledTaskTick(
       if (state.closed) break;
       await new Promise<void>((resolve) => {
         wake = resolve;
-        timer = setTimeout(resolve, granted ? intervalMs : Math.max(intervalMs, 60_000));
+        timer = setTimeout(resolve, intervalMs);
       });
       wake = null;
     }

@@ -279,16 +279,31 @@ As built:
 
 ### 2.4 User schedules
 
-The owning backend, `next_fire_at` and the scheduler bookkeeping live in a
-side table, `scheduled_task_orchestration` (migration 1875), one row per task
-the orchestrator has taken over; a task without a row is Temporal's. It is
-not columns on `scheduled_tasks`: that table has many BEFORE UPDATE triggers
-and change notifications, and the tick writes its row on every fire. The row
+The owning backend and the scheduler bookkeeping live in a side table,
+`scheduled_task_orchestration` (migration 1875), one row per task the
+orchestrator has taken over; a task without a row is Temporal's. It is not
+columns on `scheduled_tasks`: that table has many BEFORE UPDATE triggers and
+change notifications, and the tick writes its row on every fire. The row
 holds the schedule as last applied (spec, overlap policy, paused, like a
 Temporal Schedule's copy; the tick never reads the live task row), Temporal's
 scheduler state (LastProcessedTime as `processed_through`, UpdateTime as
 `spec_updated_at`, the BUFFER_ONE entry, remaining actions), the last
-started fire, a short tick claim and an unfinished handover's state.
+started fire and an unfinished handover's state. It is workspace-scoped
+(RLS), like the task.
+
+Each row has a content-free companion in `scheduled_task_orchestration_claims`:
+the task, account and workspace ids, the owner, `next_fire_at`, a tick's
+short claim (`claim_until`) and whether a handover is unfinished. Every write
+to a task's row writes its claims row in the same transaction. The claims
+table is coordination state like the 1873 tables: control workers read it
+for every tenant by design, so its policy admits every row to the runtime
+role, and it carries ids and times only; the schedule and the task are read
+inside the task's workspace scope. This needs no SECURITY DEFINER routine. A
+release that does not know a definer refuses readiness when the runtime may
+execute it, and provisioning grants EXECUTE on every private function, so a
+new definer would break both a rolling deploy beside the previous release
+and a rollback to it, or would have to wait a release for its grant (which
+would leave Postgres-only installs unable to fire schedules in this one).
 
 - **Calculator and state machine** (`packages/core/src/orchestrator`): a port
   of the Temporal server's spec and scheduler code, checked against a real
@@ -296,8 +311,8 @@ started fire, a short tick claim and an unfinished handover's state.
   phase from `startAt`, `startAt`/`endAt`, run once, 24 h catch-up window,
   buffer of 1000, overlap SKIP / BUFFER_ONE / ALLOW_ALL, pause, update).
 - **Tick** (`apps/worker/src/orchestrator/schedules`, control workers): claims
-  due Postgres-owned rows across workspaces (`claim_due_scheduled_task_fires_v1`,
-  `SKIP LOCKED` plus a lease), then per task, in its workspace scope, locks
+  due Postgres-owned claims rows across workspaces (`SKIP LOCKED` plus a
+  lease, ids only), then per task, in its workspace scope, locks
   the row, re-checks it, runs one scheduler pass and enqueues each start as
   `scheduledTaskFireWorkflow` with Temporal's action workflow id
   (`<schedule id>-workflow-<UTC second>Z`, REJECT_DUPLICATE) in the same
@@ -311,10 +326,18 @@ started fire, a short tick claim and an unfinished handover's state.
   factory returns the Temporal synchronizer itself. This replaces
   `temporal-schedule-sync.ts` and its outboxes on the Postgres path (the
   lifecycle and cleanup pumps keep calling the same client methods).
-- The claim and the handover listing are SECURITY DEFINER routines created
-  without runtime EXECUTE (the previous release's readiness refuses unknown
-  definers it can execute); a later migration grants them, and until then
-  the tick and the sweep log that they are unavailable.
+- **Handover sweep** (`scheduled-task-handover.ts`, API processes running the
+  Postgres engine): lists tasks whose claims row names the other owner or an
+  unfinished handover, and, in transitional mode with Postgres the primary,
+  the scheduled tasks' Temporal Schedules (`scheduled-task-<task id>`; task,
+  account and workspace ids from the schedule memo the API sets, or from the
+  fire workflow's input), since a task Temporal owns has no row yet. Each
+  task is then read and moved inside its workspace scope; a schedule whose
+  ids do not match its task is skipped. Temporal lists schedules from its
+  visibility store, so a just-created schedule can take a pass to appear.
+  A Postgres-only install has no Temporal Schedules to list: its tasks get
+  their rows from the sync, and an existing install moves its tasks through
+  transitional mode (§3).
 
 ## 3. Cutover and rollback
 
@@ -455,13 +478,21 @@ pending this way.
 | API workflow client | `apps/api/src/orchestrator/` (composed in `apps/api/src/index.ts`) |
 | Deployment | Helm `orchestrator.*` values, compose, `bun run dev` |
 
-Release note: migration 1875 creates the tick's claim routine and the
-handover listing without runtime EXECUTE (the previous release's readiness
-refuses unknown definers it can execute). A migration in the following
-release grants both to the application roles and removes them from
-`DEFERRED_RUNTIME_PRIVATE_ROUTINES`; until then the tick and the handover
-sweep idle and log that they are unavailable, so `OPENGENI_ORCHESTRATOR=postgres`
-must not be turned on before that release.
+Release note: migrations 1873 to 1875 add tables and the pg-boss schema
+only, and no SECURITY DEFINER routine, so the previous release runs beside
+this one on the same database and a rollback to it passes its readiness
+check after its own provisioning. A freshly migrated database runs
+`OPENGENI_ORCHESTRATOR=postgres`, user schedules included, with no manual
+grant.
+
+Job payloads carry workflow inputs only: ids, small enums and timestamps
+(for example a recording's visibility and bundle hash, a sandbox sweep's
+drain plan), the same arguments the Temporal workflows receive today;
+account deletion carries its existing per-request worker ticket, as it does
+on Temporal. Finished jobs are deleted 7 days after they finish
+(`deleteAfterSeconds` 604800 on every queue, run by the control workers'
+pg-boss maintenance every 5 minutes); queued jobs expire after 30 days;
+pg-boss 12 keeps no archive table.
 
 ## 5. Latency signals
 
