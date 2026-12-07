@@ -150,13 +150,22 @@ type CallingWorkspaceRequest = {
   /** What the endpoint authorized, recorded right after it did. */
   reached?: McpEndpointReach;
   exchangeChecked?: boolean;
+  /** Whether the calling workspace is one of this deployment's, read once when first needed. */
+  here?: Promise<boolean>;
 };
 const callingWorkspaceRequests = new WeakMap<Request, CallingWorkspaceRequest>();
+/**
+ * Requests whose calling-workspace proof this deployment didn't sign (another
+ * Opengeni deployment's agent): outside clients.
+ */
+const outsideCallingRequests = new WeakSet<Request>();
 
 /**
  * The Opengeni workspace calling, from its signed header: null when the
- * request names none (it doesn't come from a workspace agent); 403 when the
- * proof isn't one Opengeni signed. Reveals nothing about what it reaches.
+ * request names none, or when this deployment didn't sign the proof (another
+ * Opengeni deployment's agent, for example staging calling production). The
+ * proof grants nothing and only lets the endpoint refuse, so a proof this
+ * deployment can't open means exactly what no header means.
  */
 export async function callingWorkspaceOf(
   settings: Settings,
@@ -165,12 +174,23 @@ export async function callingWorkspaceOf(
   const header = request.headers.get(OPENGENI_CALLING_WORKSPACE_HEADER);
   if (header === null) return null;
   const secret = resolveFirstPartyDelegationSecret(settings);
-  const calling = secret ? await verifyCallingWorkspaceProof(secret, header) : null;
-  if (!calling)
-    throw new HTTPException(403, {
-      message: "Nothing was run: the calling workspace couldn't be confirmed.",
-    });
-  return calling;
+  return secret ? await verifyCallingWorkspaceProof(secret, header) : null;
+}
+
+/**
+ * Whether a calling workspace is one of this deployment's. A proof can name a
+ * workspace this deployment doesn't have when another deployment shares its
+ * secret; that caller is an outside client here, like any other. A failed
+ * read throws.
+ */
+async function isWorkspaceHere(db: Database, calling: WorkspaceContentFlowEnd): Promise<boolean> {
+  if (!UUID.test(calling.workspaceId)) return false;
+  return (await workspaceContentFlowEnd(db, calling.workspaceId.toLowerCase())) !== null;
+}
+
+function callingWorkspaceIsHere(db: Database, state: CallingWorkspaceRequest): Promise<boolean> {
+  state.here ??= isWorkspaceHere(db, state.calling);
+  return state.here;
 }
 
 /** Whether a JSON-RPC request asks for more than the handshake; unreadable counts as more. */
@@ -247,14 +267,19 @@ export async function requireCallingWorkspaceContentExchange(
   if (!state) {
     // A request naming a calling workspace that the guard never saw (an
     // endpoint mounted outside it, or a rebuilt request): nothing was checked.
-    if (request.headers.has(OPENGENI_CALLING_WORKSPACE_HEADER))
+    if (
+      request.headers.has(OPENGENI_CALLING_WORKSPACE_HEADER) &&
+      !outsideCallingRequests.has(request)
+    )
       throw new HTTPException(503, { message: UNCHECKED_CALL });
     return;
   }
   state.reached = reached;
   if (!state.carriesContent) return;
   try {
-    await assertCallingWorkspaceExchangeAllowed(db, reached, state.calling);
+    // Another deployment's workspace is an outside client here.
+    if (await callingWorkspaceIsHere(db, state))
+      await assertCallingWorkspaceExchangeAllowed(db, reached, state.calling);
   } catch (error) {
     if (error instanceof WorkspaceContentFlowRefusedError) throw error;
     throw new HTTPException(503, { message: UNCHECKED_CALL, cause: error });
@@ -268,7 +293,9 @@ export async function requireCallingWorkspaceContentExchange(
  * For a request naming the Opengeni workspace calling (the runtime adds the
  * header when a workspace agent calls Opengeni itself as a remote MCP server):
  *
- * - the proof is verified first (403, nothing runs);
+ * - a proof this deployment didn't sign, or one naming a workspace it doesn't
+ *   have, comes from outside (another Opengeni deployment): no check, as for
+ *   any outside client;
  * - the endpoint refuses a call beyond the handshake before it runs unless
  *   content may move both ways (`requireCallingWorkspaceContentExchange`);
  * - the answer is withheld unless content of what was reached may go to the
@@ -284,7 +311,11 @@ export function callingWorkspaceContentFlowGuard(deps: {
     if (!WORKSPACE_MCP_ENDPOINT.test(path) && !ORGANIZATION_MCP_ENDPOINT.test(path))
       return await next();
     const calling = await callingWorkspaceOf(deps.settings, c.req.raw);
-    if (!calling) return await next();
+    if (!calling) {
+      if (c.req.raw.headers.has(OPENGENI_CALLING_WORKSPACE_HEADER))
+        outsideCallingRequests.add(c.req.raw);
+      return await next();
+    }
     const state: CallingWorkspaceRequest = {
       calling,
       carriesContent: await carriesContent(c.req.raw),
@@ -293,6 +324,8 @@ export function callingWorkspaceContentFlowGuard(deps: {
     await next();
     if (c.res.status >= 400) return;
     try {
+      // Another deployment's workspace is an outside client here.
+      if (!(await callingWorkspaceIsHere(deps.db, state))) return;
       if (!state.reached || (state.carriesContent && !state.exchangeChecked))
         throw new WorkspaceInferenceResidencyUnknownError();
       await assertCallingWorkspaceMayReceive(deps.db, state.reached, calling);
@@ -369,7 +402,8 @@ export async function assertOAuthConsentContentFlowAllowed(
   },
 ): Promise<void> {
   const requesting = oauthRequestingWorkspace(deps.settings, input.request, input.requestUrl);
-  if (!requesting) return;
+  // Another deployment's workspace is an outside client here.
+  if (!requesting || !(await isWorkspaceHere(deps.db, requesting))) return;
   // The grant lets that workspace's agent read and change what it reaches.
   await assertCallingWorkspaceExchangeAllowed(deps.db, input.reached, requesting);
 }

@@ -474,17 +474,48 @@ describe("Opengeni's own MCP endpoints called from another workspace", () => {
       expect((await fromOther.request(paths(other)[0]!, eu, method)).status, method).toBe(200);
   });
 
-  test("a request naming no workspace isn't a workspace agent; a bad proof runs nothing", async () => {
+  test("a request naming no workspace, or with a proof this deployment didn't sign, is an outside client", async () => {
     const eu = await workspace(true);
     const { request, ran } = endpoints(client.db, eu.accountId);
     for (const path of paths(eu)) expect((await request(path)).status, path).toBe(200);
     ran.length = 0;
-    for (const proof of ["ogcw_forged-signature", "not-a-proof"]) {
-      for (const path of paths(eu)) expect((await request(path, proof)).status, path).toBe(403);
+    // Another deployment signs under its own secret; a forged proof is no
+    // different. The proof only lets the endpoint refuse, so it counts as none.
+    const otherDeployment = await signCallingWorkspaceProof("another-deployment-secret", {
+      accountId: crypto.randomUUID(),
+      workspaceId: crypto.randomUUID(),
+    });
+    for (const proof of ["ogcw_forged-signature", "not-a-proof", otherDeployment]) {
+      for (const path of paths(eu)) expect((await request(path, proof)).status, path).toBe(200);
     }
-    expect(ran).toEqual([]);
+    expect(ran.length).toBe(15);
     // Not an MCP endpoint: the header means nothing there.
     expect((await request(`/v1/workspaces/${eu.workspaceId}/sessions`, "x")).status).toBe(200);
+  });
+
+  test("another deployment's workspace sharing the secret is an outside client", async () => {
+    // Staging calling production's MCP: the proof opens, but names a workspace
+    // production doesn't have. It answered every request with 503 before.
+    const eu = await workspace(true);
+    const elsewhere = { accountId: crypto.randomUUID(), workspaceId: crypto.randomUUID() };
+    const { request, ran } = endpoints(client.db, eu.accountId);
+    for (const path of paths(eu)) {
+      for (const method of ["initialize", "tools/list", "tools/call"]) {
+        const response = await request(path, elsewhere, method);
+        expect(response.status, `${path} ${method}`).toBe(200);
+        expect(await response.json()).toEqual({ answer: "EU-only content" });
+      }
+    }
+    expect(ran.length).toBe(15);
+    // Whether it is this deployment's workspace can't be read: fails closed.
+    const unreadable = endpoints(unreadableDb(), eu.accountId);
+    for (const method of ["tools/list", "tools/call"]) {
+      const response = await unreadable.request("/v1/mcp", elsewhere, method);
+      expect(response.status, method).toBe(503);
+      expect(JSON.stringify(await response.json())).not.toContain("EU-only content");
+    }
+    // Only the handshake ran; its answer was withheld.
+    expect(unreadable.ran).toEqual(["/v1/mcp"]);
   });
 
   test("an endpoint's own refusal is passed on, never replaced by the setting", async () => {
@@ -648,6 +679,13 @@ describe("Opengeni's own MCP endpoints called from another workspace", () => {
         { workspaceId: other.workspaceId },
         { redirectUri: callback, state: stateFor(otherElsewhere) },
       );
+      // Another deployment's workspace is an outside client.
+      for (const reached of [{ workspaceId: eu.workspaceId }, { accountId: eu.accountId }]) {
+        await consent(client.db, reached, {
+          redirectUri: callback,
+          state: stateFor({ accountId: crypto.randomUUID(), workspaceId: crypto.randomUUID() }),
+        });
+      }
       // A setting that can't be read refuses.
       await expect(
         consent(
