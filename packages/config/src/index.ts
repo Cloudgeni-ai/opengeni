@@ -10731,31 +10731,33 @@ export function configuredProviders(
       : undefined;
     builtin.apiKey = usableDeploymentSecret(settings.openaiApiKey);
   }
-  const registry = configuredRegistryProviders(settings).map((provider): ResolvedModelProvider => ({
-    id: provider.id,
-    label: provider.label ?? provider.id,
-    kind: provider.kind,
-    api: provider.api,
-    anthropic: provider.anthropic,
-    ...(provider.bedrock ? { bedrock: provider.bedrock } : {}),
-    wireProfile: provider.wireProfile,
-    builtin: false,
-    baseUrl: provider.baseUrl,
-    apiKey: resolveProviderApiKey(provider, source),
-    ...(provider.azureEntra ? { azureEntra: provider.azureEntra } : {}),
-    defaultQuery: provider.defaultQuery,
-    defaultHeaders: provider.defaultHeaders,
-    publicDefaultQueryNames: provider.publicDefaultQueryNames,
-    publicDefaultHeaderNames: provider.publicDefaultHeaderNames,
-    ...(provider.streamIdleTimeoutMs !== undefined
-      ? { streamIdleTimeoutMs: provider.streamIdleTimeoutMs }
-      : {}),
-    ...(provider.streamProgressTimeoutMs !== undefined
-      ? { streamProgressTimeoutMs: provider.streamProgressTimeoutMs }
-      : {}),
-    credentialSource: registryCredentialSource(provider),
-    billing: registryBilling(provider),
-  }));
+  const registry = configuredRegistryProviders(settings).map(
+    (provider): ResolvedModelProvider => ({
+      id: provider.id,
+      label: provider.label ?? provider.id,
+      kind: provider.kind,
+      api: provider.api,
+      anthropic: provider.anthropic,
+      ...(provider.bedrock ? { bedrock: provider.bedrock } : {}),
+      wireProfile: provider.wireProfile,
+      builtin: false,
+      baseUrl: provider.baseUrl,
+      apiKey: resolveProviderApiKey(provider, source),
+      ...(provider.azureEntra ? { azureEntra: provider.azureEntra } : {}),
+      defaultQuery: provider.defaultQuery,
+      defaultHeaders: provider.defaultHeaders,
+      publicDefaultQueryNames: provider.publicDefaultQueryNames,
+      publicDefaultHeaderNames: provider.publicDefaultHeaderNames,
+      ...(provider.streamIdleTimeoutMs !== undefined
+        ? { streamIdleTimeoutMs: provider.streamIdleTimeoutMs }
+        : {}),
+      ...(provider.streamProgressTimeoutMs !== undefined
+        ? { streamProgressTimeoutMs: provider.streamProgressTimeoutMs }
+        : {}),
+      credentialSource: registryCredentialSource(provider),
+      billing: registryBilling(provider),
+    }),
+  );
   return [builtin, ...registry];
 }
 
@@ -12307,10 +12309,12 @@ export function calculateModelListUsageCostSnapshot(
         costs.cacheWrite =
           Math.ceil((fiveMinute * native.publishedRates.fiveMinute) / 1_000_000) +
           Math.ceil((oneHour * native.publishedRates.oneHour) / 1_000_000);
-      } else if (!(
-        (native.declaredTtl === "5m" && oneHour === 0) ||
-        (native.declaredTtl === "1h" && fiveMinute === 0)
-      )) {
+      } else if (
+        !(
+          (native.declaredTtl === "5m" && oneHour === 0) ||
+          (native.declaredTtl === "1h" && fiveMinute === 0)
+        )
+      ) {
         // A single explicit override cannot establish two different TTL prices.
         return unknown;
       }
