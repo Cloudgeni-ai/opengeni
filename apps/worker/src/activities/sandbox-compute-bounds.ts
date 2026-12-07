@@ -41,7 +41,7 @@ import {
   sandboxPlanLimitFor,
 } from "@opengeni/db";
 import {
-  paidSandboxPlanLimit,
+  sandboxPlanLimitForStanding,
   sandboxFleetLimits,
   sandboxPlanLimits,
   UNPAID_SANDBOX_PLAN_TIERS,
@@ -185,10 +185,11 @@ export async function boundComputeBoundedWarmBoxes(
         workspaceId,
         limits: planLimits,
       });
-      // An organization that bought credit or paid is outside the unpaid-only
-      // bounds (daily box time, idle drain of every holder).
-      const tierLimit = sandboxPlanLimitFor(planLimits, standing.tier);
-      const limit = standing.paidHistory ? paidSandboxPlanLimit(tierLimit) : tierLimit;
+      // An unpaid-tier organization that bought credit or paid gets a paid
+      // plan's limits: none of the daily box time or all-holder idle drain.
+      const limit = sandboxPlanLimitForStanding(planLimits, standing, {
+        subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+      });
       const turnlessYoung = await youngOrganizationTurnless(db, fleetLimits, {
         accountId,
         unpaid:
@@ -465,8 +466,9 @@ export async function drainClosedComputeOrganizations(
         workspaceId: [...workspaces][0]!,
         limits: planLimits,
       });
-      const tierLimit = sandboxPlanLimitFor(planLimits, standing.tier);
-      const limit = standing.paidHistory ? paidSandboxPlanLimit(tierLimit) : tierLimit;
+      const limit = sandboxPlanLimitForStanding(planLimits, standing, {
+        subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+      });
       let isClosed = limit.runningBoxesPerOrganization === 0;
       const unpaid = UNPAID_SANDBOX_PLAN_TIERS.includes(standing.tier) && !standing.paidHistory;
       if (!isClosed && !unpaid) return;

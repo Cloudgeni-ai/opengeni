@@ -614,6 +614,9 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["recordingKey", /^rec_[0-9a-f]{32}$/],
   ["recordingTimingSource", /^(?:client|capture_timestamp)$/],
   ["recordingProviderRegion", /^[a-z0-9][a-z0-9-]{0,63}$/],
+  // A dictation's microphone as its client saw it up to Stop: `silent` when
+  // it sent no sound at all, so an empty transcript can be told apart.
+  ["recordingMicrophone", /^(?:silent|sound)$/],
 ]);
 
 const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
@@ -632,6 +635,12 @@ const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
   "transcribeWallSeconds",
   "segmentWallSeconds",
   "finishWallSeconds",
+  // How much a completed transcript holds (never its words), so an empty one
+  // stands out, and how long refused audio was against what it declared.
+  "transcriptSegments",
+  "transcriptCharacters",
+  "audioMeasuredMilliseconds",
+  "audioDeclaredMilliseconds",
 ]);
 
 /** Worker per-activity memory (apps/worker activity-memory-telemetry.ts): the

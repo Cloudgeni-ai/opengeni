@@ -78,6 +78,7 @@ import {
   managedSignUpOfVerificationRequest,
   managedSignUpRequestFields,
   managedSignUpVerificationClaims,
+  refuseChangeEmailVerificationLink,
   replaceManagedSignUpPassword,
   verifyManagedSignUpEmail,
 } from "./managed-sign-up-verification";
@@ -577,7 +578,11 @@ export function createManagedAuth(
       before: createManagedAuthEmailThrottleHook(
         db,
         settings.betterAuthSecret ?? MANAGED_AUTH_EMAIL_THROTTLE_FALLBACK_KEY,
-        async ({ path, body }) => {
+        async ({ path, body, query }) => {
+          if (path === "/verify-email") {
+            refuseChangeEmailVerificationLink((query as { token?: unknown } | undefined)?.token);
+            return;
+          }
           // A new password found in a breach is refused before Better Auth
           // hashes it (sign-up, including a repeated unverified sign-up, and
           // password reset).

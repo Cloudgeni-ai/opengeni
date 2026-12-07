@@ -82,7 +82,7 @@ describe("codemode token mint and sandbox delivery pointers", () => {
 
     expect(result.codemodeToken).toMatch(/^ogd_/);
     expect(result.environment.OPENGENI_CODEMODE_TOKEN_FILE).toBe(
-      "/workspace/.opengeni/codemode-token",
+      "/tmp/opengeni-credentials/codemode-token",
     );
     expect(result.environment.OPENGENI_CODEMODE_URL).toBe(
       `http://127.0.0.1:3000/v1/workspaces/${workspaceId}/codemode`,

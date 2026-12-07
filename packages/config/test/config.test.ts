@@ -12,7 +12,8 @@ import {
   personalGitHubOffersWorkflowScope,
   DEFAULT_SANDBOX_PLAN_LIMITS,
   modalSandboxResourceBounds,
-  paidSandboxPlanLimit,
+  sandboxPlanLimitForStanding,
+  sandboxPlanLimitTier,
   parseSandboxPlanLimitsJson,
   sandboxResourceClassForPlanTier,
   sandboxPlanLimits,
@@ -2027,7 +2028,7 @@ describe("sandbox preparation profiles", () => {
     const local = withEnv({}, () => getSettings());
     expect(local.ogtoolPackageSpec).toBeUndefined();
     expect(stableSandboxEnvironmentForRun(local, { workspaceId: "ws-1" })).toMatchObject({
-      OPENGENI_CODEMODE_TOKEN_FILE: "/workspace/.opengeni/codemode-token",
+      OPENGENI_CODEMODE_TOKEN_FILE: "/tmp/opengeni-credentials/codemode-token",
       OPENGENI_CODEMODE_URL: "http://host.docker.internal:8000/v1/workspaces/ws-1/codemode",
     });
 
@@ -2041,7 +2042,7 @@ describe("sandbox preparation profiles", () => {
     );
     expect(configured.ogtoolPackageSpec).toBe("@opengeni/ogtool@0.1.0");
     expect(stableSandboxEnvironmentForRun(configured, { workspaceId: "ws-1" })).toMatchObject({
-      OPENGENI_CODEMODE_TOKEN_FILE: "/workspace/.opengeni/codemode-token",
+      OPENGENI_CODEMODE_TOKEN_FILE: "/tmp/opengeni-credentials/codemode-token",
       OPENGENI_CODEMODE_URL: "http://host.docker.internal:8000/v1/workspaces/ws-1/codemode",
       OPENGENI_OGTOOL_PACKAGE_SPEC: "@opengeni/ogtool@0.1.0",
     });
@@ -2077,8 +2078,8 @@ describe("sandbox preparation profiles", () => {
     const settings = withEnv({}, () => getSettings());
     const env = stableSandboxEnvironmentForRun(settings, { workspaceId: "ws-1" });
 
-    expect(env.OPENGENI_GIT_CREDENTIALS_DIR).toBe("/workspace/.opengeni/git-credentials");
-    expect(env.OPENGENI_GIT_TOKEN_FILE).toBe("/workspace/.opengeni/git-token");
+    expect(env.OPENGENI_GIT_CREDENTIALS_DIR).toBe("/tmp/opengeni-credentials/git-credentials");
+    expect(env.OPENGENI_GIT_TOKEN_FILE).toBe("/tmp/opengeni-credentials/git-token");
     expect(env.OPENGENI_GIT_CLI_WRAPPER_DIR).toBe("/workspace/.opengeni/bin");
     expect(env.PATH?.split(":")[0]).toBe("/workspace/.opengeni/bin");
     expect(Object.values(env)).not.toContain("ghs_liveToken123");
@@ -3243,9 +3244,10 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
       "non-negative integer",
     );
     // A paying customer has no card trial to spend.
-    expect(paidSandboxPlanLimit(DEFAULT_SANDBOX_PLAN_LIMITS.free!).cardTrialBoxSeconds).toBe(
-      undefined,
-    );
+    expect(
+      sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, { tier: "free", paidHistory: true })
+        .cardTrialBoxSeconds,
+    ).toBe(undefined);
   });
 
   test("unpaid tiers share two running boxes, two per person and 12 box-hours a day", () => {
@@ -3369,19 +3371,82 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
       memoryLimitMiB: 4096,
     });
     expect(settingsForSandboxPlanTier(settings, "pro")).toBe(settings);
-    // An unpaid-tier organization that bought credit keeps the paid ceilings
-    // and loses only the unpaid-only bounds, not its running-box limits.
+    // An unpaid-tier organization that bought credit or had a paid
+    // subscription is a paying customer: the standard ceilings and a paid
+    // plan's limits, not the unpaid bounds.
     expect(sandboxResourceClassForPlanTier("free", { paidHistory: true })).toBe("standard");
     expect(settingsForSandboxPlanTier(settings, "free", { paidHistory: true })).toBe(settings);
-    const paidFree = paidSandboxPlanLimit(DEFAULT_SANDBOX_PLAN_LIMITS.free!);
-    expect(paidFree).toEqual({
-      viewerOnlyBoxesPerOrganization: 2,
-      viewerOnlyBoxesPerMember: 1,
-      runningBoxesPerOrganization: 2,
-    });
-    expect(paidSandboxPlanLimit(DEFAULT_SANDBOX_PLAN_LIMITS.pro!)).toBe(
-      DEFAULT_SANDBOX_PLAN_LIMITS.pro!,
+    for (const tier of ["free", "new", "none"]) {
+      expect(sandboxPlanLimitTier(DEFAULT_SANDBOX_PLAN_LIMITS, { tier, paidHistory: true })).toBe(
+        "pro",
+      );
+      expect(
+        sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, { tier, paidHistory: true }),
+      ).toBe(DEFAULT_SANDBOX_PLAN_LIMITS.pro!);
+      // One that never paid keeps its tier's bounds.
+      expect(
+        sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, { tier, paidHistory: false }),
+      ).toBe(DEFAULT_SANDBOX_PLAN_LIMITS[tier]!);
+      expect(sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, { tier })).toBe(
+        DEFAULT_SANDBOX_PLAN_LIMITS[tier]!,
+      );
+    }
+    // Paid plans keep their own tier; restricted and unbounded tiers are
+    // never raised to a paid plan's limits.
+    for (const tier of ["pro", "max", "enterprise", "embedded", "restricted"]) {
+      expect(sandboxPlanLimitTier(DEFAULT_SANDBOX_PLAN_LIMITS, { tier, paidHistory: true })).toBe(
+        tier,
+      );
+    }
+    const withoutPlans = parseSandboxPlanLimitsJson("", { subscriptionPlansEnabled: false });
+    expect(sandboxPlanLimitForStanding(withoutPlans, { tier: "none", paidHistory: true })).toEqual(
+      {},
     );
+    // Without subscription plans `none` is every organization's ordinary
+    // tier: an operator's caps on it hold for one that bought credit too.
+    const noneCaps = parseSandboxPlanLimitsJson(
+      '{"none":{"runningBoxesPerOrganization":1,"viewerOnlyBoxesPerOrganization":1}}',
+      { subscriptionPlansEnabled: false },
+    );
+    const plansOff = { subscriptionPlansEnabled: false };
+    expect(sandboxPlanLimitTier(noneCaps, { tier: "none", paidHistory: true }, plansOff)).toBe(
+      "none",
+    );
+    expect(
+      sandboxPlanLimitForStanding(noneCaps, { tier: "none", paidHistory: true }, plansOff),
+    ).toEqual({ runningBoxesPerOrganization: 1, viewerOnlyBoxesPerOrganization: 1 });
+    // Free stays an unpaid tier there and is still raised.
+    expect(
+      sandboxPlanLimitTier(
+        DEFAULT_SANDBOX_PLAN_LIMITS,
+        { tier: "free", paidHistory: true },
+        plansOff,
+      ),
+    ).toBe("pro");
+    // An operator's paid-plan limits apply; a table without one leaves the
+    // paying customer unbounded, as it leaves Pro.
+    const operator = parseSandboxPlanLimitsJson(
+      '{"free":{"runningBoxesPerOrganization":2},"pro":{"runningBoxesPerOrganization":7}}',
+    );
+    expect(sandboxPlanLimitForStanding(operator, { tier: "free", paidHistory: true })).toEqual({
+      runningBoxesPerOrganization: 7,
+    });
+    // Never the unpaid-only bounds, even ones an operator sets on Pro:
+    // admission does not check them for an organization that has paid.
+    const proBudget = parseSandboxPlanLimitsJson(
+      '{"free":{"runningBoxesPerOrganization":2},"pro":{"runningBoxesPerOrganization":7,"boxSecondsPerOrganizationPerDay":60,"idleDrainAllHolders":true}}',
+    );
+    for (const tier of ["free", "pro"]) {
+      expect(sandboxPlanLimitForStanding(proBudget, { tier, paidHistory: true })).toEqual({
+        runningBoxesPerOrganization: 7,
+      });
+    }
+    expect(
+      sandboxPlanLimitForStanding(parseSandboxPlanLimitsJson('{"free":{}}'), {
+        tier: "free",
+        paidHistory: true,
+      }),
+    ).toEqual({});
     // A reservation never exceeds its ceiling.
     expect(
       modalSandboxResourceBounds({ ...unpaid, modalSandboxCpu: 4, modalSandboxMemoryMiB: 8192 }),

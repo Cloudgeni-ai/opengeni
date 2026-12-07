@@ -1199,7 +1199,7 @@ import {
 } from "@opengeni/contracts";
 import {
   environmentsEncryptionKeyBytes,
-  paidSandboxPlanLimit,
+  sandboxPlanLimitForStanding,
   sandboxPlanTierUnpaid,
   UNPAID_SANDBOX_PLAN_TIERS,
   SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS,
@@ -14664,23 +14664,45 @@ export async function persistProviderOAuthConnection(
         ) {
           return null;
         }
+        const sameAccount = [
+          eq(schema.connections.workspaceId, input.workspaceId),
+          exactOwner,
+          eq(schema.connections.providerDomain, input.providerDomain),
+          eq(schema.connections.kind, "oauth2"),
+          sql`${schema.connections.metadata} ->> 'credentialRole' = ${input.credentialRole}`,
+          sql`${schema.connections.metadata} ->> 'providerFamily' = ${input.providerFamily}`,
+          sql`${schema.connections.metadata} ->> 'providerPrincipalId' = ${input.providerPrincipalId}`,
+        ];
+        // Reconnecting a row that was revoked while another live row holds the
+        // same account (a duplicate from before one live row per account)
+        // continues on that live row, as a new sign-in does: reactivating the
+        // revoked row would collide with it.
+        const live =
+          requested?.status === "revoked"
+            ? (
+                await tx
+                  .select(connectionMetadataColumns)
+                  .from(schema.connections)
+                  .where(
+                    and(
+                      ...sameAccount,
+                      ne(schema.connections.status, "revoked"),
+                      ne(schema.connections.id, requested.id),
+                    ),
+                  )
+                  .orderBy(desc(schema.connections.updatedAt), desc(schema.connections.id))
+                  .for("update")
+                  .limit(1)
+              )[0]
+            : undefined;
         const existing =
+          live ??
           requested ??
           (
             await tx
               .select(connectionMetadataColumns)
               .from(schema.connections)
-              .where(
-                and(
-                  eq(schema.connections.workspaceId, input.workspaceId),
-                  exactOwner,
-                  eq(schema.connections.providerDomain, input.providerDomain),
-                  eq(schema.connections.kind, "oauth2"),
-                  sql`${schema.connections.metadata} ->> 'credentialRole' = ${input.credentialRole}`,
-                  sql`${schema.connections.metadata} ->> 'providerFamily' = ${input.providerFamily}`,
-                  sql`${schema.connections.metadata} ->> 'providerPrincipalId' = ${input.providerPrincipalId}`,
-                ),
-              )
+              .where(and(...sameAccount))
               // A live row first: reactivating a revoked duplicate would
               // collide with the live row that holds the account.
               .orderBy(
@@ -19544,6 +19566,43 @@ export async function recordConnectionUsed(
           connectionExactSubject(subjectId),
         ),
       );
+  });
+}
+
+/**
+ * Save or clear a diagnostic on an active connection, such as a server that
+ * answered MCP setup with an error. It describes the server, not the
+ * credential: the version stays, so nothing holding the connection is
+ * invalidated. Writes only to the exact version that was read, still active,
+ * and only a change; false otherwise.
+ */
+export async function recordConnectionDiagnostic(
+  db: Database,
+  workspaceId: string,
+  lastError: string | null,
+  guard: { id: string; version: number; subjectId?: string | null },
+  /** Write only while the saved value is still this one (the value read). */
+  replacing?: string | null,
+): Promise<boolean> {
+  return await withConnectionSubjectRls(db, workspaceId, guard.subjectId, async (scopedDb) => {
+    const updated = await scopedDb
+      .update(schema.connections)
+      .set({ lastError })
+      .where(
+        and(
+          eq(schema.connections.workspaceId, workspaceId),
+          eq(schema.connections.id, guard.id),
+          eq(schema.connections.version, guard.version),
+          eq(schema.connections.status, "active"),
+          sql`${schema.connections.lastError} is distinct from ${lastError}`,
+          ...(replacing === undefined
+            ? []
+            : [sql`${schema.connections.lastError} is not distinct from ${replacing}`]),
+          connectionExactSubject(guard.subjectId),
+        ),
+      )
+      .returning({ id: schema.connections.id });
+    return updated.length > 0;
   });
 }
 
@@ -48472,6 +48531,32 @@ export async function getSessionHistoryItems(
   });
 }
 
+/** One stored history item of a session by its row id, or null. */
+export async function getSessionHistoryItemById(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  historyItemId: string,
+): Promise<Record<string, unknown> | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({
+        item: schema.sessionHistoryItems.item,
+        itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
+      })
+      .from(schema.sessionHistoryItems)
+      .where(
+        and(
+          eq(schema.sessionHistoryItems.workspaceId, workspaceId),
+          eq(schema.sessionHistoryItems.sessionId, sessionId),
+          eq(schema.sessionHistoryItems.id, historyItemId),
+        ),
+      )
+      .limit(1);
+    return row ? fromPostgresLosslessJson(row.item, row.itemCodecVersion) : null;
+  });
+}
+
 /**
  * The LIVE conversation-truth read path: only active rows, position-ordered.
  * After a client-side context compaction this returns [retained user messages,
@@ -51964,7 +52049,7 @@ export async function resolveSandboxComputeStanding(
     // subscription plans a plan-less organization is unbounded, but the
     // promotion decisions of its people still apply.
     const restrictable = UNPAID_SANDBOX_PLAN_TIERS.includes(standing.tier) && !standing.paidHistory;
-    const limit = sandboxPlanLimitFor(input.limits, standing.tier);
+    const limit = sandboxPlanLimitForStanding(input.limits, standing, plans);
     const needsSeconds =
       bounded &&
       (limit.boxSecondsPerOrganizationPerDay !== undefined ||
@@ -54087,23 +54172,26 @@ async function acquireLeaseOnce(
         // The standing read before this transaction carries the tier (and any
         // linked restriction); without one (no plan limits, or its read
         // failed) the tier is read here.
-        const planTier =
+        const planStanding: Pick<SandboxPlanStanding, "tier" | "paidHistory"> | null =
           standing !== null
-            ? standing.tier
+            ? standing
             : input.sandboxPlanLimits || (input.viewerOnlyBoxLimit ?? 0) > 0
-              ? await resolveSandboxPlanTier(tx, accountId, input.sandboxPlanLimits)
+              ? await resolveSandboxPlanStanding(tx, accountId, input.sandboxPlanLimits)
               : null;
+        const planTier = planStanding?.tier ?? null;
         const viewerOnlyBoxLimit =
           planTier !== null && sandboxPlanTierExemptFromViewerOnlyBounds(planTier)
             ? 0
             : (input.viewerOnlyBoxLimit ?? 0);
         // An unpaid-tier organization that bought credit or paid for a plan
-        // is a paying customer: none of the unpaid-only bounds apply.
-        const tierLimit =
-          input.sandboxPlanLimits && planTier !== null
-            ? sandboxPlanLimitFor(input.sandboxPlanLimits, planTier)
+        // is a paying customer: it gets a paid plan's limits, not the unpaid
+        // bounds (sandboxPlanLimitTier).
+        const planLimit =
+          input.sandboxPlanLimits && planStanding !== null
+            ? sandboxPlanLimitForStanding(input.sandboxPlanLimits, planStanding, {
+                subscriptionPlansEnabled: input.subscriptionPlansEnabled,
+              })
             : {};
-        const planLimit = standing?.paidHistory ? paidSandboxPlanLimit(tierLimit) : tierLimit;
         // Free-compute bounds shared by every holder kind (docs/deployment.md,
         // "Free compute bounds"). A closed tier (running limit 0) or a spent
         // daily box-time budget refuses every holder, including a join, a
@@ -54697,7 +54785,7 @@ async function acquireLeaseOnce(
           return {
             role,
             ...(planTier !== null ? { sandboxPlanTier: planTier } : {}),
-            ...(standing?.paidHistory ? { sandboxPaidHistory: true } : {}),
+            ...(planStanding?.paidHistory ? { sandboxPaidHistory: true } : {}),
             lease: {
               ...mapLeaseRow(updated),
               historicalRecoveryAuthorized:
@@ -104311,6 +104399,7 @@ function connectionBrokerDeps(): ConnectionBrokerDeps {
     recordRefresh: recordConnectionTokenRefresh,
     setStatus: setConnectionStatus,
     recordUsed: recordConnectionUsed,
+    recordDiagnostic: recordConnectionDiagnostic,
     refresh: refreshOAuthConnectionCredentialCore,
     findGrantReauthSiblings: oauthGrantReauthSiblings,
     encrypt: encryptEnvironmentValue,

@@ -13220,6 +13220,8 @@
         "$.instructions": "string!",
         "$.name": "string!",
         "$.oneClick": "boolean?",
+        "$.quietSeconds": "integer?",
+        "$.runPerSubject": "boolean?",
         "$.schedule": "ref(AutomationTemplateSchedule)! null",
         "$.triggers": "array!",
         "$.triggers[]": "ref(AutomationTemplateTrigger)"
@@ -13760,6 +13762,8 @@
         "$.events": "object?",
         "$.events.maxRunsPerHour": "integer?",
         "$.events.once": "boolean?",
+        "$.events.quietSeconds": "integer? null",
+        "$.events.runPerSubject": "boolean?",
         "$.events.triggers": "array!",
         "$.events.triggers[]": "ref(EventTriggerInput)",
         "$.fields": "array? null",
@@ -15982,7 +15986,7 @@
         "input"
       ],
       "shape": {
-        "$": "enum=[\"\\\"builtin:agents\\\"\",\"\\\"builtin:document-parsing\\\"\",\"\\\"builtin:documents\\\"\",\"\\\"builtin:event-triggers\\\"\",\"\\\"builtin:opengeni-client\\\"\",\"\\\"builtin:opengeni-documents\\\"\",\"\\\"builtin:opengeni-help\\\"\",\"\\\"builtin:opengeni-presentations\\\"\",\"\\\"builtin:opengeni-projects\\\"\",\"\\\"builtin:opengeni-schedules\\\"\",\"\\\"builtin:opengeni-secrets\\\"\",\"\\\"builtin:opengeni-sites\\\"\",\"\\\"builtin:opengeni-skills\\\"\",\"\\\"builtin:opengeni-spreadsheets\\\"\",\"\\\"builtin:opengeni-video-generation\\\"\",\"\\\"builtin:opengeni-visualize\\\"\",\"\\\"builtin:presentations\\\"\",\"\\\"builtin:projects\\\"\",\"\\\"builtin:schedules\\\"\",\"\\\"builtin:secrets\\\"\",\"\\\"builtin:sites\\\"\",\"\\\"builtin:skill-management\\\"\",\"\\\"builtin:spreadsheets\\\"\",\"\\\"builtin:video-generation\\\"\",\"\\\"builtin:visualize\\\"\"]"
+        "$": "enum=[\"\\\"builtin:agents\\\"\",\"\\\"builtin:code-review\\\"\",\"\\\"builtin:document-parsing\\\"\",\"\\\"builtin:documents\\\"\",\"\\\"builtin:event-triggers\\\"\",\"\\\"builtin:opengeni-client\\\"\",\"\\\"builtin:opengeni-documents\\\"\",\"\\\"builtin:opengeni-help\\\"\",\"\\\"builtin:opengeni-presentations\\\"\",\"\\\"builtin:opengeni-projects\\\"\",\"\\\"builtin:opengeni-schedules\\\"\",\"\\\"builtin:opengeni-secrets\\\"\",\"\\\"builtin:opengeni-sites\\\"\",\"\\\"builtin:opengeni-skills\\\"\",\"\\\"builtin:opengeni-spreadsheets\\\"\",\"\\\"builtin:opengeni-video-generation\\\"\",\"\\\"builtin:opengeni-visualize\\\"\",\"\\\"builtin:presentations\\\"\",\"\\\"builtin:projects\\\"\",\"\\\"builtin:schedules\\\"\",\"\\\"builtin:secrets\\\"\",\"\\\"builtin:sites\\\"\",\"\\\"builtin:skill-management\\\"\",\"\\\"builtin:spreadsheets\\\"\",\"\\\"builtin:video-generation\\\"\",\"\\\"builtin:visualize\\\"\"]"
       }
     },
     "CancelBillingSubscriptionRequest": {
@@ -20248,6 +20252,14 @@
         "$": "object",
         "$.idempotencyKey": "string!",
         "$.title": "string?"
+      }
+    },
+    "EarlierTurnToolOutputMode": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"clear\\\"\",\"\\\"keep\\\"\"]"
       }
     },
     "EditSessionQueueItemRequest": {
@@ -29083,6 +29095,7 @@
       "shape": {
         "$": "object",
         "$.finalizeMs": "number?",
+        "$.microphoneSilent": "boolean?",
         "$.purpose": "ref(RecordingCapturePurpose)!",
         "$.stopToComposerMs": "number?",
         "$.stopToLastPutMs": "number?",
@@ -29763,6 +29776,7 @@
         "$.id": "string!",
         "$.label": "string!",
         "$.origin": "ref(ConnectionOwnership)!",
+        "$.renamed": "boolean?",
         "$.type": "const!=[\"\\\"agent\\\"\"]"
       }
     },
@@ -29778,6 +29792,7 @@
         "$.label": "string!",
         "$.origin": "ref(ConnectionOwnership)!",
         "$.path": "string! null",
+        "$.renamed": "boolean?",
         "$.type": "const!=[\"\\\"app\\\"\"]"
       }
     },
@@ -29816,6 +29831,7 @@
         "$.collapsed": "boolean!",
         "$.icon": "string?",
         "$.id": "string!",
+        "$.incomplete": "boolean?",
         "$.items": "array!",
         "$.items[]": "ref(ResolvedSidebarChild)",
         "$.label": "string!",
@@ -30878,6 +30894,8 @@
         "$.completedAt": "string! null",
         "$.maxRunsPerHour": "integer!",
         "$.once": "boolean!",
+        "$.quietSeconds": "integer! null",
+        "$.runPerSubject": "boolean!",
         "$.throttledSince": "string! null",
         "$.triggers": "array!",
         "$.triggers[]": "ref(EventTrigger)"
@@ -30891,6 +30909,8 @@
         "$": "object",
         "$.maxRunsPerHour": "integer?",
         "$.once": "boolean?",
+        "$.quietSeconds": "integer? null",
+        "$.runPerSubject": "boolean?",
         "$.triggers": "array!",
         "$.triggers[]": "ref(EventTriggerInput)"
       }
@@ -37127,6 +37147,7 @@
         "$.codexCompactionDefault": "ref(CodexCompactionMode)?",
         "$.defaultExecutionTarget": "ref(WorkspaceDefaultExecutionTarget)? null",
         "$.defaultSandboxImage": "string? null",
+        "$.earlierTurnToolOutput": "ref(EarlierTurnToolOutputMode)? null",
         "$.maxNestedAgentDepth": "integer? null",
         "$.memoryEnabled": "boolean?",
         "$.memoryPromptMode": "ref(WorkspaceMemoryPromptMode)?",
@@ -43006,6 +43027,13 @@
     "@opengeni/sdk/realtime-websocket-transport": {
       "createRealtimeWebsocketTransportStarter": "value"
     },
+    "@opengeni/sdk/recording-silence": {
+      "MicrophoneSilence": "type",
+      "microphoneSilenceWatch": "value",
+      "SILENT_MICROPHONE_AFTER_MS": "value",
+      "SILENT_MICROPHONE_LEVEL": "value",
+      "SILENT_MICROPHONE_REOPENS": "value"
+    },
     "@opengeni/sdk/recordings": {
       "audioFileCreatedAt": "value",
       "audioFileDurationMilliseconds": "value",
@@ -43037,6 +43065,8 @@
       "LiveWebSocket": "type",
       "LiveWebSocketConstructor": "type",
       "localRecordingsOf": "value",
+      "MicrophoneSilence": "type",
+      "microphoneSilenceWatch": "value",
       "OpenGeniRecordingsClient": "value",
       "OpenGeniRecordingsTransport": "type",
       "preferredRecordingMimeType": "value",
@@ -43057,6 +43087,9 @@
       "RecordingUploadStatus": "type",
       "resamplePcm16": "value",
       "sha256Hex": "value",
+      "SILENT_MICROPHONE_AFTER_MS": "value",
+      "SILENT_MICROPHONE_LEVEL": "value",
+      "SILENT_MICROPHONE_REOPENS": "value",
       "StoredRecording": "type",
       "StoredRecordingChunk": "type",
       "SystemAudioCapture": "type",
