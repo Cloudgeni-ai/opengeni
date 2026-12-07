@@ -233,16 +233,23 @@ async function runTransition(wire: Wire, transition: Transition) {
     earlierTurnToolOutput: "clear",
     ...transition.before,
   };
-  // Two turns before the transition, so the compared request carries a
+  // Three turns before the transition, so the compared request carries a
   // conversation of earlier turns, not only the first message. Each takes
-  // screenshots and reads a large output: every transition must also keep
-  // history images and earlier turns' tool output in place.
+  // screenshots and reads a large output; the third follows a long pause, so
+  // the first turn's output is already cleared: every transition must also
+  // keep history images and cleared and whole tool output in place.
   await chat.turn(before, { kind: "message", text: "Hello." });
   for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-1-${index}`);
   chat.addToolResult("call-read-1", "exec_command", "line 1\n".repeat(2_000));
   await chat.turn(before, MESSAGE);
   for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-2-${index}`);
   chat.addToolResult("call-read-2", "exec_command", "line 2\n".repeat(2_000));
+  chat.wait(31 * 60_000);
+  await chat.turn(before, MESSAGE);
+  chat.addToolResult("call-read-3", "exec_command", "line 3\n".repeat(2_000));
+  if (before.earlierTurnToolOutput === "clear") {
+    expect(chat.requests.at(-1)!.prefix.items.join("\n")).toContain("is left out to save context");
+  }
   chat.transition(transition.name);
   transition.act?.(chat);
   await chat.turn({ ...before, ...transition.after }, transition.trigger ?? MESSAGE);

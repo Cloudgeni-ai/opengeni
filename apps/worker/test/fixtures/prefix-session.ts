@@ -924,19 +924,18 @@ export function prefixChat(wire: Wire) {
         item: item as Record<string, unknown>,
       }));
       const omit = historyImagesToOmitForTurn(storedRows);
+      // As in the worker, outputs are cleared on the provider's projection.
+      const providerHistory = projectHistoryForProvider(
+        omitOlderHistoryImages(history as Array<Record<string, unknown>>, { omit }),
+        api,
+      ) as Array<Record<string, unknown>>;
       const modelHistory =
         state.earlierTurnToolOutput === "clear"
-          ? clearEarlierTurnToolOutputs(
-              history as Array<Record<string, unknown>>,
-              earlierTurnToolOutputsToClear(storedRows),
-            )
-          : (history as Array<Record<string, unknown>>);
+          ? clearEarlierTurnToolOutputs(providerHistory, earlierTurnToolOutputsToClear(storedRows))
+          : providerHistory;
       const prepared = await prepareRunInput(built.agent, {
         kind: "message",
-        historyItems: projectHistoryForProvider(
-          omitOlderHistoryImages(modelHistory, { omit }),
-          api,
-        ) as AgentInputItem[],
+        historyItems: modelHistory as AgentInputItem[],
         modelInputAlreadyProjected: true,
       });
       const first = requests.length;

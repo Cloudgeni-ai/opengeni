@@ -1,4 +1,7 @@
-import { toolResultReaderInEveryRequest, type EarlierTurnToolOutputMode } from "@opengeni/contracts";
+import {
+  toolResultReaderInEveryRequest,
+  type EarlierTurnToolOutputMode,
+} from "@opengeni/contracts";
 import { getSessionHistoryItemById, type Database } from "@opengeni/db";
 import { historyTurnStarts } from "./history-turn-starts";
 
@@ -162,8 +165,14 @@ export function earlierTurnToolOutputsToClear(
     const bytes = Buffer.byteLength(text, "utf8");
     return bytes >= EARLIER_TURN_TOOL_OUTPUT_MIN_BYTES ? bytes : 0;
   };
-  const plan = new Map<string, ClearedToolOutput>();
+  // A call id is unique only within a turn: one a later row reuses stays, so
+  // the previous and current turns' results are never touched.
   const seen = new Set<string>();
+  for (let index = clearedBefore; index < rows.length; index += 1) {
+    const callId = toolCallId(rows[index]!.item);
+    if (callId) seen.add(callId);
+  }
+  const plan = new Map<string, ClearedToolOutput>();
   for (let index = 0; index < clearedBefore; index += 1) {
     const { id, item } = rows[index]!;
     const callId = toolCallId(item);
@@ -252,6 +261,14 @@ export function readStoredOrEarlierTurnToolOutput(
   db: Database,
   session: { workspaceId: string; sessionId: string },
 ): (resultId: string) => Promise<Buffer | null> {
-  return async (resultId) =>
-    (await readStored(resultId)) ?? (await readEarlierTurnToolOutput(db, { ...session, resultId }));
+  // A long cleared output is read in pages: keep the last one read.
+  let last: { resultId: string; bytes: Buffer } | null = null;
+  return async (resultId) => {
+    const stored = await readStored(resultId);
+    if (stored) return stored;
+    if (last?.resultId === resultId) return last.bytes;
+    const bytes = await readEarlierTurnToolOutput(db, { ...session, resultId });
+    if (bytes) last = { resultId, bytes };
+    return bytes;
+  };
 }

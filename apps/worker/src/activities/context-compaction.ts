@@ -405,12 +405,18 @@ export async function maybeCompactContext(
       canonicalTurnIds.push(row.turnId ?? null);
     }
   }
+  // Decided once from the stored rows: every projection below (retention
+  // counts, prefix fitting) reuses them.
+  const historyImagesToOmit = historyImagesToOmitForTurn(active);
+  let earlierTurnToolOutputs: EarlierTurnToolOutputPlan | undefined;
+  const earlierTurnToolOutputPlan = () =>
+    (earlierTurnToolOutputs ??= earlierTurnToolOutputsToClear(active));
   const projectForWire = async (input: CompactionItem[]): Promise<CompactionItem[]> => {
     const materialized = options.materializeHistory
-      ? // The turn's requests omit the same images, so this one reads their cache.
+      ? // The turn's requests omit the same images and outputs, so this one reads their cache.
         await options.materializeHistory(input, {
-          historyImagesToOmit: historyImagesToOmitForTurn(active),
-          earlierTurnToolOutputs: () => earlierTurnToolOutputsToClear(active),
+          historyImagesToOmit,
+          earlierTurnToolOutputs: earlierTurnToolOutputPlan,
         })
       : input;
     return sanitizeHistoryItemsForModel(

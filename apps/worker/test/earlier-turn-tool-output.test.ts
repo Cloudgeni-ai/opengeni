@@ -160,6 +160,18 @@ describe("which earlier turns' outputs a turn clears", () => {
     expect(JSON.stringify(projected).split("is left out to save context").length).toBe(2);
   });
 
+  test("a call id a later turn reuses is never cleared", () => {
+    // Call ids are unique only within a turn; the later turn's result must stay whole.
+    const rows = chat([
+      { at: 0, outputs: [20 * KB, 20 * KB] },
+      { at: MINUTE, outputs: [] },
+      { at: MINUTE + COLD, outputs: [20 * KB] },
+    ]);
+    const reused = rows.filter((row) => row.item.callId === "call-3-0");
+    for (const row of reused) row.item = { ...row.item, callId: "call-1-0" };
+    expect([...earlierTurnToolOutputsToClear(rows).keys()]).toEqual(["call-1-1"]);
+  });
+
   test("results with an image or a file are never cleared", () => {
     const rows = chat([
       {

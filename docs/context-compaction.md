@@ -377,13 +377,17 @@ The cleared set is decided from the stored rows (with the same turn starts as
 older history images, see "Prompt-cache stability"): it only grows at the
 start of a turn that follows an idle gap of 30 minutes
 (`EARLIER_TURN_TOOL_OUTPUT_IDLE_GAP_MS`), longer than the providers keep the
-prompt cache, so a clearing never throws away a warm cache. Turns that follow
+prompt cache (a deployment that gives Claude the optional 1-hour cache
+lifetime may still clear a warm Claude cache after 30 to 60 idle minutes, once
+per such turn), so a clearing does not throw away a warm cache. Turns that follow
 more closely clear nothing; compaction bounds them as before. Every request of
 a turn, the turn's compaction request and every later turn reproduce the same
 set, so later turns read the cleared prefix from the cache. The summarizer sees
 the same cleared copy, so compaction reads the turn's cache; a summary rarely
 keeps the result ids, so after compaction a cleared output is in practice only
-recovered by running the tool again. The smaller history also delays
+recovered by running the tool again. Automatic compaction still decides on
+the previous request's reported size, so the turn that clears may compact as
+before; later turns start smaller and compact later. Clearing never adds a
 compaction.
 
 ## What the summarizer sees
