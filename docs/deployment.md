@@ -1636,7 +1636,10 @@ What the setting does not do:
   (`9188040d-6c67-4c5b-b112-36a304b66dad`) is refused at startup.
 - With a tenant ID, organizations can connect only that tenant for Entra ID
   single sign-on. A tenant connected earlier that no longer matches stays
-  connected until an admin disconnects it; nobody can sign in through it.
+  connected until an admin disconnects it; nobody can sign in through it. Its
+  admins can turn its SSO or Require SSO off, remove domains or disconnect it,
+  but not turn either on or add domains, so the restriction cannot lock its
+  domains out.
 
 It is not a secret: with Helm, set it under `config`. The chart also accepts
 it in the runtime Secret with the other Microsoft settings; set it in one

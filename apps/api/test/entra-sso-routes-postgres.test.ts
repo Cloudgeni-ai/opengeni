@@ -1,7 +1,16 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { Settings } from "@opengeni/config";
 import type { ApiRouteDeps } from "@opengeni/core";
-import { bootstrapWorkspace, createApiKey, createDb, type DbClient } from "@opengeni/db";
+import {
+  bootstrapWorkspace,
+  createApiKey,
+  createDb,
+  ensureCanonicalHumanIdentityForAuthUser,
+  saveEntraSsoConnection,
+  synchronizeCanonicalHumanLoginBindings,
+  updateEntraSsoConnection,
+  type DbClient,
+} from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
@@ -21,10 +30,8 @@ let client: DbClient;
 let accountId: string;
 let token: string;
 
-beforeAll(async () => {
-  shared = await acquireSharedTestDatabase("entra-sso-routes");
-  if (!shared) throw new Error("PostgreSQL test database unavailable");
-  client = createDb(shared.appUrl);
+/** An organization with no plan row, and a full-access organization API key for it. */
+async function organization(): Promise<{ accountId: string; token: string }> {
   const access = await bootstrapWorkspace(client.db, {
     accountExternalSource: "entra-sso-routes-test",
     accountExternalId: crypto.randomUUID(),
@@ -34,17 +41,27 @@ beforeAll(async () => {
     workspaceName: "SSO routes",
     subjectId: `user:entra-sso-routes:${crypto.randomUUID()}`,
   });
-  ({ accountId } = access.workspaceGrants[0]!);
-  token = `ogk_${crypto.randomUUID().replaceAll("-", "")}`;
+  const created = {
+    accountId: access.workspaceGrants[0]!.accountId,
+    token: `ogk_${crypto.randomUUID().replaceAll("-", "")}`,
+  };
   await createApiKey(client.db, {
-    accountId,
+    accountId: created.accountId,
     workspaceId: null,
     name: "SSO admin",
-    prefix: token.slice(0, 14),
-    keyHash: new Bun.CryptoHasher("sha256").update(token).digest("hex"),
+    prefix: created.token.slice(0, 14),
+    keyHash: new Bun.CryptoHasher("sha256").update(created.token).digest("hex"),
     credentialKind: "organization",
     permissions: organizationApiKeyPermissionsForAccess("full"),
   });
+  return created;
+}
+
+beforeAll(async () => {
+  shared = await acquireSharedTestDatabase("entra-sso-routes");
+  if (!shared) throw new Error("PostgreSQL test database unavailable");
+  client = createDb(shared.appUrl);
+  ({ accountId, token } = await organization());
 }, 180_000);
 afterAll(async () => {
   await client?.close();
@@ -52,7 +69,10 @@ afterAll(async () => {
 }, 60_000);
 
 /** The SSO routes of a deployment with these settings; the organization has no plan row. */
-function deployment(overrides: Partial<Settings> = {}) {
+function deployment(
+  overrides: Partial<Settings> = {},
+  as: { accountId: string; token: string } = { accountId, token },
+) {
   const app = new Hono();
   registerEntraSsoRoutes(app, {
     db: client.db,
@@ -66,19 +86,23 @@ function deployment(overrides: Partial<Settings> = {}) {
       ...overrides,
     }),
   } as ApiRouteDeps);
-  const request = (method: string, path: string) =>
+  const request = (method: string, path: string, body: unknown = {}) =>
     app.request(path, {
       method,
       headers: {
-        authorization: `Bearer ${token}`,
+        authorization: `Bearer ${as.token}`,
         ...(method === "GET" ? {} : { "content-type": "application/json" }),
       },
-      ...(method === "GET" ? {} : { body: "{}" }),
+      ...(method === "GET" ? {} : { body: JSON.stringify(body) }),
     });
-  const base = () => `/v1/organizations/${accountId}/sso/microsoft`;
+  const base = () => `/v1/organizations/${as.accountId}/sso/microsoft`;
   return {
     get: () => request("GET", base()),
     connect: () => request("POST", `${base()}/connect`),
+    update: (change: Record<string, unknown>) => request("PATCH", base(), change),
+    disconnect: () => request("DELETE", base()),
+    /** Microsoft returning the admin to the callback with `query`. */
+    callback: (query: string) => request("GET", `/v1/sso/microsoft/callback?${query}`),
     /** Microsoft returning the admin to the callback after consent in `tenant`. */
     consented: async (tenant: string) => {
       const started = (await (await request("POST", `${base()}/connect`)).json()) as {
@@ -156,5 +180,125 @@ describe("Entra SSO availability and sign-in tenant (PostgreSQL)", () => {
     const routes = deployment({ managedAuthMicrosoftTenantId: signInTenant });
     expect(await (await routes.get()).json()).toEqual({ available: false, connection: null });
     expect((await routes.connect()).status).toBe(403);
+  });
+});
+
+describe("An existing connection to a tenant the deployment no longer accepts (PostgreSQL)", () => {
+  /** An organization connected to a tenant other than `signInTenant`, with SSO on for one domain. */
+  async function connectedToOtherTenant() {
+    const org = await organization();
+    const covered = `${crypto.randomUUID().slice(0, 8)}.example`;
+    const added = `${crypto.randomUUID().slice(0, 8)}.example`;
+    await saveEntraSsoConnection(client.db, {
+      accountId: org.accountId,
+      tenantId: crypto.randomUUID(),
+      tenantName: null,
+      verifiedDomains: [covered, added],
+      connectedBySubjectId: "user:entra-sso-routes-connector",
+      connectedByLabel: null,
+    });
+    await updateEntraSsoConnection(client.db, org.accountId, {
+      expectedRevision: 1,
+      domains: [covered],
+      enabled: true,
+    });
+    return { org, covered, added };
+  }
+
+  /** A person at `domain` signed in with a password, which Require SSO would end. */
+  async function signedInPerson(domain: string) {
+    const userId = crypto.randomUUID();
+    await shared!.admin`insert into auth_users (id, name, email, email_verified)
+      values (${userId}, 'Covered person', ${`person@${domain}`}, true)`;
+    await shared!.admin`insert into auth_identities (id, user_id, provider_id, account_id)
+      values (${crypto.randomUUID()}, ${userId}, 'credential', ${userId})`;
+    await ensureCanonicalHumanIdentityForAuthUser(client.db, userId);
+    const identity = await synchronizeCanonicalHumanLoginBindings(client.db, userId);
+    await shared!.admin`insert into auth_sessions (
+        id, user_id, token, expires_at, identity_id, identity_revision, auth_revision
+      ) values (
+        ${crypto.randomUUID()}, ${userId}, ${crypto.randomUUID()}, now() + interval '1 hour',
+        ${identity.identityId}, ${identity.identityRevision}, ${identity.authRevision}
+      )`;
+    return async () =>
+      Number(
+        (
+          await shared!
+            .admin`select count(*)::int as count from auth_sessions where user_id = ${userId}`
+        )[0]!.count,
+      );
+  }
+
+  test("turning SSO on or widening it is refused, turning it off and disconnecting are not", async () => {
+    const { org, covered, added } = await connectedToOtherTenant();
+    const sessions = await signedInPerson(covered);
+    const routes = deployment(
+      { entraSsoAvailability: "all_organizations", managedAuthMicrosoftTenantId: signInTenant },
+      org,
+    );
+    const connection = async () =>
+      ((await (await routes.get()).json()) as { connection: Record<string, unknown> }).connection;
+    const before = await connection();
+    expect(before).toMatchObject({ enabled: true, requireSso: false, domains: [covered] });
+
+    for (const change of [
+      { requireSso: true },
+      { domains: [covered, added] },
+      { enabled: true, requireSso: true },
+    ]) {
+      const refused = await routes.update({ expectedRevision: before.revision, ...change });
+      expect(refused.status).toBe(422);
+      expect(await refused.text()).toContain("only accepts Microsoft sign-in from another tenant");
+    }
+    // Nothing changed: no Require SSO, no new domain, the password session kept.
+    expect(await connection()).toEqual(before);
+    expect(await sessions()).toBe(1);
+
+    // Narrowing and turning SSO off stay available, but not turning it back on.
+    const narrowed = await routes.update({ expectedRevision: before.revision, domains: [] });
+    expect(narrowed.status).toBe(200);
+    let revision = (await connection()).revision as number;
+    const off = await routes.update({ expectedRevision: revision, enabled: false });
+    expect(off.status).toBe(200);
+    revision = (await connection()).revision as number;
+    const on = await routes.update({ expectedRevision: revision, enabled: true });
+    expect(on.status).toBe(422);
+    expect(await connection()).toMatchObject({ enabled: false, requireSso: false, revision });
+    expect((await routes.disconnect()).status).toBe(204);
+    expect(await (await routes.get()).json()).toEqual({ available: true, connection: null });
+    expect(await sessions()).toBe(1);
+  });
+
+  test("the same connection may still be widened while the deployment accepts its tenant", async () => {
+    const { org, covered, added } = await connectedToOtherTenant();
+    const routes = deployment({ entraSsoAvailability: "all_organizations" }, org);
+    const before = ((await (await routes.get()).json()) as { connection: { revision: number } })
+      .connection;
+    const widened = await routes.update({
+      expectedRevision: before.revision,
+      domains: [covered, added],
+    });
+    expect(widened.status).toBe(200);
+  });
+
+  test("a restriction set between consent and verification refuses the verification", async () => {
+    // Consent while the deployment accepted any tenant.
+    const open = deployment({ entraSsoAvailability: "all_organizations" });
+    const consented = await open.consented(otherTenant);
+    const verifyState = new URL(consented.headers.get("location")!).searchParams.get("state")!;
+
+    // The operator restricts sign-in before Microsoft sends the admin back.
+    const restricted = deployment({
+      entraSsoAvailability: "all_organizations",
+      managedAuthMicrosoftTenantId: signInTenant,
+    });
+    const back = await restricted.callback(
+      `code=authorization-code&state=${encodeURIComponent(verifyState)}`,
+    );
+    expect(back.status).toBe(303);
+    const location = new URL(back.headers.get("location")!);
+    expect(location.origin).toBe(publicBaseUrl);
+    expect(location.searchParams.get("entra_sso")).toBe("tenant_not_allowed");
+    expect(await (await restricted.get()).json()).toMatchObject({ connection: null });
   });
 });

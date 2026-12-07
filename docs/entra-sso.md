@@ -13,7 +13,11 @@ to one tenant ID: the provider then uses that tenant's authorize and token
 endpoints, `getUserInfo` refuses a token from any other tenant
 (`microsoftTenantAllowed`), the session-set sign-in start expects that
 endpoint, and connecting SSO asks that tenant for admin consent and refuses
-any other. See
+any other, at consent and again before the verification sign-in is redeemed.
+An organization connected earlier to a tenant the setting now excludes keeps
+its connection, but the settings route refuses turning SSO or Require SSO on
+or adding domains for it; turning them off, removing domains and
+disconnecting stay available. See
 [Restrict sign-in to one Microsoft tenant](deployment.md#restrict-sign-in-to-one-microsoft-tenant).
 
 - The app authenticates with a certificate (RS256 client assertion with an

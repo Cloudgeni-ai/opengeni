@@ -325,11 +325,34 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
       status: 422,
     });
     const current = await getEntraSsoConnection(deps.db, accountId);
+    const turningOn = request.requireSso === true && !current?.requireSso;
+    // A deployment restricted to another Microsoft tenant signs nobody in from
+    // this one (the restriction can come after connecting), so SSO for it could
+    // only lock its domains out. Turning it on or widening it is refused for
+    // everyone; turning it off, narrowing it and disconnecting stay available.
+    if (
+      current &&
+      !microsoftTenantAllowed(deps.settings.managedAuthMicrosoftTenantId, current.tenantId) &&
+      ((request.enabled === true && !current.enabled) ||
+        turningOn ||
+        ((request.enabled ?? current.enabled) &&
+          Boolean(
+            request.domains?.some(
+              (domain) => !current.domains.includes(domain.trim().toLowerCase()),
+            ),
+          )))
+    ) {
+      throw new ApiHttpError(422, {
+        code: "validation_failed",
+        message:
+          "This Opengeni server only accepts Microsoft sign-in from another tenant, so single sign-on for this tenant can't be turned on or extended. Turn it off or disconnect it.",
+        details: { code: "tenant_not_allowed" },
+      });
+    }
     // Only an owner signed in as themselves turns Require SSO on, and they
     // become the emergency owner who keeps password and passkey sign-in.
     // While it is on, only owners change single sign-on.
     let emergencyOwnerSubjectId: string | undefined;
-    const turningOn = request.requireSso === true && !current?.requireSso;
     if (turningOn || current?.requireSso) requireOwner(context, accountId, subjectId);
     if (turningOn) emergencyOwnerSubjectId = subjectId;
     // Turning SSO on needs it offered to the organization; turning it off never does.
@@ -442,6 +465,10 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
     const tenantId = state.tenantId;
     const code = c.req.query("code");
     if (!tenantId || !code) return back(state, "sign_in_failed");
+    // The deployment's tenant setting may have changed since consent.
+    if (!microsoftTenantAllowed(deps.settings.managedAuthMicrosoftTenantId, tenantId)) {
+      return back(state, "tenant_not_allowed");
+    }
     let tokens;
     try {
       tokens = await requestMicrosoftToken(signInApp, tenantId, {
