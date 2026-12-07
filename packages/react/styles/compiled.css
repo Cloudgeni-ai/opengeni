@@ -16282,6 +16282,12 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]):where(.og-root),:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]):has(:where(.og-root)),:where(.og-root) :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]) {
   --og-connection-mark-plate: var(--og-connection-icon-background, var(--og-color-surface-2,#f1f3f5));
 }
+:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img):where(.og-root),:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img):has(:where(.og-root)),:where(.og-root) :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img) {
+  filter: var(--og-logo-dark-ink-filter, invert(1));
+}
+:where(:where([data-og-theme="light"]) .og-connection-logo[data-ink="light"] img):where(.og-root),:where(:where([data-og-theme="light"]) .og-connection-logo[data-ink="light"] img):has(:where(.og-root)),:where(.og-root) :where(:where([data-og-theme="light"]) .og-connection-logo[data-ink="light"] img) {
+  filter: var(--og-logo-light-ink-filter, invert(1));
+}
 :where(:where([data-og-theme="light"]) .og-connection-logo):where(.og-root),:where(:where([data-og-theme="light"]) .og-connection-logo):has(:where(.og-root)),:where(.og-root) :where(:where([data-og-theme="light"]) .og-connection-logo) {
   --og-connection-mark-plate: var(--og-color-surface,#ffffff);
 }

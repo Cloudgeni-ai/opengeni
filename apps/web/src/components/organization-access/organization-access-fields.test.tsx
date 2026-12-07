@@ -151,6 +151,18 @@ describe("access choice", () => {
     await view.unmount();
   });
 
+  test("a saved custom set that opens in the checklist drops hidden permissions on the next tick", async () => {
+    const view = await render({
+      preset: "custom",
+      permissions: ["sessions:read", "agents:read"],
+      workspaceScope: { kind: "all" },
+    });
+    expect(view.button("Choose permissions")).toBeUndefined();
+    await view.click(view.checkbox("Start sessions"));
+    expect([...view.seen.policy.permissions].sort()).toEqual(["sessions:create", "sessions:read"]);
+    await view.unmount();
+  });
+
   test("a preset sends its exact permissions; Everyday work goes as Custom", async () => {
     const view = await render(connectedAgentDefaultPolicy());
     await view.click(view.card("Read only"));

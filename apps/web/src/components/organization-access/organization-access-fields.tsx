@@ -150,7 +150,12 @@ export function AccessPresetFields({
   };
   const choosePreset = (next: Exclude<AccessChoice, "custom">) =>
     send(choicePolicy(next, policy, ceiling), false, state.picks);
-  const pickPermissions = (permissions: string[]) =>
+  // Both ways into the checklist meet here, so it never sends a permission
+  // it doesn't show or the person can't give.
+  const pickPermissions = (picked: string[]) => {
+    const permissions = picked.filter(
+      (permission) => SHOWN_PERMISSIONS.has(permission) && canGrant(permission),
+    );
     send(
       {
         ...policy,
@@ -160,10 +165,8 @@ export function AccessPresetFields({
       true,
       permissions,
     );
-  const chooseOwn = () =>
-    pickPermissions(
-      state.picks.filter((permission) => SHOWN_PERMISSIONS.has(permission) && canGrant(permission)),
-    );
+  };
+  const chooseOwn = () => pickPermissions(state.picks);
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <ChoiceCards
