@@ -1,0 +1,159 @@
+import { describe, expect, test } from "bun:test";
+import type { OrchestratorSessionCounters } from "@opengeni/db";
+import {
+  runSessionLoop,
+  type AttachedTurn,
+  type SessionLoopHost,
+  type TurnOutcome,
+} from "../src/orchestrator/session-loop";
+
+/**
+ * Review proof (pgorch/review-concurrency): a coordinator that re-attaches to
+ * a turn another coordinator dispatched (graceful shutdown during a deploy,
+ * lease loss) must judge the signals that landed while the turn ran against
+ * the counters as they stood at dispatch, exactly as a Temporal run replays
+ * them from history. Re-baselining at re-attach swallows them.
+ */
+
+type Calls = Array<{ name: string; input?: unknown }>;
+
+function counters(partial: Partial<OrchestratorSessionCounters>): OrchestratorSessionCounters {
+  return { wake: 0, interruption: 0, approval: 0, capacity: 0, proof: 0, ...partial };
+}
+
+function fakeHost(input: {
+  /** The row's counters when the new coordinator claimed it. */
+  claimCounters: OrchestratorSessionCounters;
+  attached: AttachedTurn;
+  outcome: Promise<TurnOutcome>;
+  control?: Record<string, unknown>;
+}): { host: SessionLoopHost; calls: Calls } {
+  const calls: Calls = [];
+  const row = { counters: input.claimCounters };
+  const host: SessionLoopHost = {
+    input: { accountId: "acc", workspaceId: "ws", sessionId: "s1" },
+    workflowId: "session-s1",
+    runId: "pg:new-claim",
+    counters: () => row.counters,
+    pendingProofs: () => [],
+    wait: async (predicate, timeoutMs, options) => {
+      if (predicate()) return true;
+      if (options?.signal?.aborted) return false;
+      // Nothing changes in this fake: a wait without a timeout never ends
+      // unless aborted; a timed wait ends at once with its predicate.
+      if (timeoutMs === undefined) {
+        return await new Promise<boolean>((resolve) =>
+          options?.signal?.addEventListener("abort", () => resolve(false), { once: true }),
+        );
+      }
+      return predicate();
+    },
+    control: async <T>(name: string, value: unknown) => {
+      calls.push({ name, input: value });
+      return (input.control?.[name] ?? { action: "stale" }) as T;
+    },
+    peek: async (value) => {
+      calls.push({ name: "peek", input: value });
+      return { kind: "deleted" } as never;
+    },
+    maybeContinueGoal: async () => ({ action: "none" }) as never,
+    turn: {
+      dispatch: async () => {
+        calls.push({ name: "dispatch" });
+        return "unexpected-dispatch";
+      },
+      outcome: async () => await input.outcome,
+      cancel: async (dispatchId) => {
+        calls.push({ name: "turn.cancel", input: dispatchId });
+      },
+      processed: async (dispatchId) => {
+        calls.push({ name: "turn.processed", input: dispatchId });
+      },
+    },
+    close: async () => {
+      calls.push({ name: "close" });
+      return true;
+    },
+    fenced: () => true,
+    removeProof: async () => undefined,
+    attached: input.attached,
+    holdUntilMs: null,
+    now: () => Date.now(),
+    random: () => 0,
+    warn: () => undefined,
+  };
+  return { host, calls };
+}
+
+function attachedTurn(dispatchCounters: OrchestratorSessionCounters): AttachedTurn {
+  // The dispatch row's input as the first coordinator wrote it. With the fix
+  // it records the counters the loop saw before it dispatched.
+  return {
+    dispatchId: "d1",
+    attemptId: "a1",
+    turn: {
+      accountId: "acc",
+      workspaceId: "ws",
+      sessionId: "s1",
+      workflowId: "session-s1",
+      workflowRunId: "pg:first-claim",
+      attemptId: "a1",
+      trigger: { kind: "next" },
+    },
+    baseline: {
+      wakeups: dispatchCounters.wake,
+      interruptionWakeups: dispatchCounters.interruption,
+      approvalWakeups: dispatchCounters.approval,
+      capacityWakeups: dispatchCounters.capacity,
+    },
+  };
+}
+
+async function settleWithin<T>(promise: Promise<T>, ms: number): Promise<"settled" | "timed out"> {
+  return await Promise.race([
+    promise.then(() => "settled" as const),
+    new Promise<"timed out">((resolve) => setTimeout(() => resolve("timed out"), ms)),
+  ]);
+}
+
+describe("session loop re-attach (review proof)", () => {
+  test("a Pause accepted while no coordinator held the session still interrupts the re-attached turn", async () => {
+    // Coordinator A dispatched at interruption 0 and shut down; the person
+    // pressed Pause (interruption 1) before coordinator B claimed the row.
+    const { host, calls } = fakeHost({
+      claimCounters: counters({ wake: 1, interruption: 1 }),
+      attached: attachedTurn(counters({ wake: 1, interruption: 0 })),
+      // The turn is still running on its turn worker.
+      outcome: new Promise<TurnOutcome>(() => undefined),
+      control: { settleSessionInterruptions: { action: "paused" } },
+    });
+    const loop = runSessionLoop(host);
+    // Temporal replays the signal after the dispatch and takes the control
+    // branch: settle the interruption, TRY_CANCEL the turn, close.
+    expect(await settleWithin(loop, 500)).toBe("settled");
+    expect(calls.map((call) => call.name)).toEqual([
+      "settleSessionInterruptions",
+      "turn.cancel",
+      "close",
+    ]);
+  });
+
+  test("a message that arrived during a deferred turn is not baselined away at re-attach", async () => {
+    // A wake landed while the turn ran (wake 1 -> 2) and coordinator B
+    // re-attached; the turn then deferred until the next wake.
+    const { host, calls } = fakeHost({
+      claimCounters: counters({ wake: 2 }),
+      attached: attachedTurn(counters({ wake: 1 })),
+      outcome: Promise.resolve({
+        kind: "result",
+        result: { status: "idle", attemptId: "a1", deferredUntilWake: true },
+      } as never),
+    });
+    await runSessionLoop(host);
+    // deferredResultMayContinue(1, 2) is true for the Temporal run: it peeks
+    // again and runs the queued message. Closing here strands it (its wake
+    // was already delivered).
+    // (The fake peek reports the session deleted, which ends the loop.)
+    expect(calls.slice(0, 2).map((call) => call.name)).toEqual(["turn.processed", "peek"]);
+  });
+});
