@@ -428,6 +428,8 @@ describe("connections table and helpers", () => {
     const refused = await resolver(request);
     if (refused.status !== "ok") throw new Error("Expected credentials");
     expect(await refused.reportMcpDestinationRefusal!("unresolvable")).toBe(true);
+    // One destination write per resolve, even for the resolve that won.
+    expect(await refused.reportMcpDestinationRefusal!("blocked")).toBe(false);
     const answered = await resolver(request);
     if (answered.status !== "ok") throw new Error("Expected credentials");
     expect(await answered.clearMcpDestinationRefusal!()).toBe(true);

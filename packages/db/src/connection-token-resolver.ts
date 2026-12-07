@@ -859,17 +859,18 @@ export function buildConnectionTokenResolver(
     const savedDestinationError = Object.values<string>(MCP_DESTINATION_CONNECTION_ERRORS).find(
       (message) => message === cred.lastError,
     );
-    // The row as this resolve last wrote it. Clearing a destination diagnostic
-    // bumps the version, so a setup diagnostic the same request saves after it
-    // (the address answered, but with an error) targets the new version.
+    // The row as this resolve last wrote it. Destination writes stay guarded
+    // by the version read (one write per resolve), but clearing one bumps the
+    // version, so a setup diagnostic the same request saves after it (the
+    // address answered, but with an error) targets the new version.
     let current = { version: cred.version, lastError: cred.lastError ?? null };
     const recordDestinationDiagnostic = async (lastError: string | null) => {
       const written = await deps.setStatus(db, cred.workspaceId, "active", lastError, {
         id: cred.id,
-        version: current.version,
+        version: cred.version,
         subjectId: cred.subjectId,
       });
-      if (written) current = { version: current.version + 1, lastError };
+      if (written) current = { version: cred.version + 1, lastError };
       return written;
     };
     const destinationDiagnostics =
