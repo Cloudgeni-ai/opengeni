@@ -954,6 +954,51 @@ describe("capability continuation API", () => {
     expect(wakes()).toBe(wakesBefore + 1);
   });
 
+  test("a card whose wait fails to clear after queueing answers retryable, and the retry clears it once", async () => {
+    const f = await fixture();
+    const waitingIn = async (sessionId: string) => {
+      const [row] = await shared.admin<Array<{ since: Date | null }>>`
+        select awaiting_connection_since as since from sessions where id = ${sessionId}`;
+      return row!.since !== null;
+    };
+    const wakes = () => f.workflow.calls.filter((call) => call === "wakeSessionWorkflow").length;
+    const session = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
+    await connectFiken(f);
+    await attachFiken(f, session.id);
+    const wakesBefore = wakes();
+    const alreadyDone = () =>
+      continueAfterSetup(f, session.id, "api:fiken", f.host, { alreadyDone: true });
+    // A transient database failure while clearing this chat's wait.
+    const failClear = `fail_card_withdrawal_${session.id.replaceAll("-", "")}`;
+    await shared.admin.unsafe(
+      `create function ${failClear}() returns trigger language plpgsql as $$
+       begin raise exception 'transient failure'; end $$`,
+    );
+    await shared.admin.unsafe(
+      `create trigger ${failClear} before insert on session_events for each row
+       when (new.session_id = '${session.id}'::uuid
+         and new.type = 'session.notification.withdrawn')
+       execute function ${failClear}()`,
+    );
+    try {
+      const failed = await alreadyDone();
+      expect(failed.status).toBe(503);
+      expect(await waitingIn(session.id)).toBe(true);
+      // The continuation was queued before the clear failed.
+      expect(wakes()).toBe(wakesBefore + 1);
+    } finally {
+      await shared.admin.unsafe(`drop trigger ${failClear} on session_events`);
+      await shared.admin.unsafe(`drop function ${failClear}()`);
+    }
+
+    // The next view clears the wait without waking the agent again.
+    const retried = await alreadyDone();
+    expect(retried.status, await retried.clone().text()).toBe(200);
+    expect(((await retried.json()) as { outcome: string }).outcome).toBe("already_queued");
+    expect(await waitingIn(session.id)).toBe(false);
+    expect(wakes()).toBe(wakesBefore + 1);
+  });
+
   test("a request to add a server counts as the card of the capability it became", async () => {
     const f = await fixture();
     const created = await f.app.request(sessionsPath(f), {

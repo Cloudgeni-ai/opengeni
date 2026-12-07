@@ -3459,7 +3459,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     workspaceId: string,
     sessionId: string,
     keys: readonly ConnectionCardWithdrawalKey[],
-    options: { thisChatOnly?: boolean } = {},
+    options: { thisChatOnly?: boolean; throwOnFailure?: boolean } = {},
   ): Promise<void> {
     const sessions = connectionCardWithdrawals(
       { workspaceId, sessionId },
@@ -3467,7 +3467,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       options.thisChatOnly ? [] : await listInboxItems(db, person),
     );
     for (const [id, entry] of sessions) {
-      await appendAndPublishEvents(
+      const appended = appendAndPublishEvents(
         db,
         bus,
         entry.workspaceId,
@@ -3476,7 +3476,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           type: "session.notification.withdrawn" as const,
           payload: { key },
         })),
-      ).catch(() => undefined);
+      );
+      await (options.throwOnFailure ? appended : appended.catch(() => undefined));
     }
   }
 
@@ -3716,13 +3717,18 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           sessionId,
           noticeKeys,
         ).catch(() => undefined);
+      // True once this chat no longer waits on the card; false when clearing
+      // failed, which the route reports as retryable so the next view retries.
       const settleThisChat = () =>
         withdrawConnectionCardNotices(
           { accountId: grant.accountId, subjectId: grant.subjectId },
           workspaceId,
           sessionId,
           noticeKeys,
-          { thisChatOnly: true },
+          { thisChatOnly: true, throwOnFailure: true },
+        ).then(
+          () => true,
+          () => false,
         );
       // A wait older than a day is only cleared: opening an old chat never
       // starts its agent on a task the person has likely moved on from.
@@ -3731,7 +3737,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         session.awaitingConnectionSince &&
         Date.now() - Date.parse(session.awaitingConnectionSince) > ALREADY_DONE_CONTINUE_WINDOW_MS
       ) {
-        await settleThisChat();
+        if (!(await settleThisChat())) throw alreadyDoneSettleRetryError();
         return c.json({
           outcome: "not_needed",
           reason: "no_card",
@@ -3747,12 +3753,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       // Queued, already queued or not needed: this card's wait is settled
       // either way. The continuation is deduped per card, so a retry after a
       // failed withdrawal queues nothing new; the wake below still runs.
-      const settled = alreadyDone
-        ? await settleThisChat().then(
-            () => true,
-            () => false,
-          )
-        : true;
+      const settled = alreadyDone ? await settleThisChat() : true;
       if (result.outcome === "not_needed") {
         if (!settled) throw alreadyDoneSettleRetryError();
         return c.json({
