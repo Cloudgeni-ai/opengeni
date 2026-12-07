@@ -194,7 +194,10 @@ USER bun
 # CAM++ "common advanced", trained on about 200,000 Chinese and English
 # speakers, Apache-2.0), both as exported by sherpa-onnx. On real phone and
 # laptop meetings it tells voices apart far better than the VoxCeleb-only
-# models (docs/recordings.md).
+# models (docs/recordings.md), so it makes the voice vectors that recognise
+# people across recordings. Telling the speakers of one recording apart uses
+# WeSpeaker ResNet34-LM (VoxCeleb, CC-BY-4.0) with the VBx PLDA trained for
+# it (BUT Speech@FIT, as pyannote community-1 ships it, CC-BY-4.0).
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.9.0@sha256:c64defb9ed5a91eacb37f96ccc3d4cd72521c4bd18d5442905b95e2226b0e707 AS speakers-xx
 FROM --platform=$BUILDPLATFORM rust:1.97.1-trixie AS speakers-build
 COPY --from=speakers-xx / /
@@ -220,6 +223,12 @@ ADD --checksum=sha256:24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4
 # Commit-pinned: upstream re-uploaded the GitHub release asset with new bytes.
 ADD --checksum=sha256:aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2 https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/0743f301363dec56491a490f6d6cbc9d67f9a3bf/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx /tmp/embedding.onnx
 ADD --checksum=sha256:c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 https://raw.githubusercontent.com/modelscope/3D-Speaker/065629c313eaf1a01c65c640c46d77e61e9607b4/LICENSE /tmp/embedding-LICENSE
+ADD --checksum=sha256:ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/7829dca2f727a909e19d85983779c16db91a8f98/wespeaker_en_voxceleb_resnet34_LM.onnx /tmp/diarization-embedding.onnx
+ADD --checksum=sha256:34a46fc9faeb6a5c8204c840a06b1ca94fc5ac3c52d5460f5bd6c1bf9aa701cf https://raw.githubusercontent.com/wenet-e2e/wespeaker/9fecd6cb4f47475d01761d87c826298dff4ef18c/docs/pretrained.md /tmp/diarization-embedding-LICENSE
+ARG PLDA_URL=https://huggingface.co/pyannote-community/speaker-diarization-community-1/resolve/8a527374977391da736e0daaef26855d949d9685
+ADD --checksum=sha256:325f1ce8e48f7e55e9c8aa47e05d2766b7c48c4b25b8de8dd751e7a4cc5fbe8f ${PLDA_URL}/plda/xvec_transform.npz /tmp/xvec_transform.npz
+ADD --checksum=sha256:9b77bcd840692710dd3496f62ecfeed8d8e5f002fd991b785079b244eab7d255 ${PLDA_URL}/plda/plda.npz /tmp/plda.npz
+ADD --checksum=sha256:2db91f9265bd81f1653ff088b5bff22bf6aebebea03328513af65501643f8a31 ${PLDA_URL}/README.md /tmp/plda-LICENSE
 # The word aligner: Meta's Omnilingual ASR CTC 300M (Apache-2.0, about 1,600
 # languages) as exported to int8 ONNX by sherpa-onnx, 365 MB.
 ARG ALIGNMENT_MODEL_URL=https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12/resolve/6abf1ece20cd2308bdb7d13cd78ec1c44fa4c094
@@ -237,6 +246,11 @@ RUN set -eux; \
   install -m 0444 /tmp/sherpa-onnx-pyannote-segmentation-3-0/LICENSE "$models/segmentation-LICENSE"; \
   install -m 0444 /tmp/embedding.onnx "$models/embedding.onnx"; \
   install -m 0444 /tmp/embedding-LICENSE "$models/embedding-LICENSE"; \
+  install -m 0444 /tmp/diarization-embedding.onnx "$models/diarization-embedding.onnx"; \
+  install -m 0444 /tmp/diarization-embedding-LICENSE "$models/diarization-embedding-LICENSE"; \
+  install -m 0444 /tmp/xvec_transform.npz "$models/xvec_transform.npz"; \
+  install -m 0444 /tmp/plda.npz "$models/plda.npz"; \
+  install -m 0444 /tmp/plda-LICENSE "$models/plda-LICENSE"; \
   install -m 0444 /tmp/alignment.onnx "$models/alignment.onnx"; \
   install -m 0444 /tmp/alignment-tokens.txt "$models/alignment-tokens.txt"; \
   install -m 0444 /tmp/alignment-LICENSE "$models/alignment-LICENSE"; \

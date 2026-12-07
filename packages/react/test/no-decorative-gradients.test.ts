@@ -62,6 +62,10 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
     count: 1,
     reason: "fixture HTML for a user app preview",
   },
+  "packages/react/src/components/decision-card.tsx": {
+    count: 1,
+    reason: 'fade behind the inline "more" toggle over a clamped prompt\'s last line',
+  },
   "apps/api/src/routes/github-browser-pages.ts": {
     count: 2,
     reason: "solid hover layer on option rows",

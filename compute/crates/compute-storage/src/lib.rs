@@ -5,11 +5,13 @@
 //! that pointer belongs to the host agent, and is kept by a
 //! [`pointer_store::PointerStore`]: in a fleet the control service's.
 
+mod builders;
 pub mod chunk;
 pub mod copy;
 #[cfg(test)]
 mod fake;
 pub mod fresh;
+pub mod gcp_tokens;
 pub mod manifest;
 mod pace;
 pub mod pack;

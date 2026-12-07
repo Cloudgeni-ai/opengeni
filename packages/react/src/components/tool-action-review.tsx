@@ -266,7 +266,7 @@ export function ToolReviewFrame({
           className={cn(
             "min-w-0",
             fit && "shrink-0",
-            bare ? "pt-3" : cn(decisionCardPad, "pb-4 pt-4"),
+            bare ? "pt-3" : cn(decisionCardPad, "pb-3.5 pt-3"),
           )}
         >
           {chrome?.failure ? <div className="mb-3">{chrome.failure}</div> : null}

@@ -1,5 +1,7 @@
 # @opengeni/artifact-kernel-wasm-spreadsheet
 
+## 6.46.0
+
 ## 6.45.1
 
 ## 6.45.0

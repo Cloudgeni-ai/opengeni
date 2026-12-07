@@ -3326,14 +3326,20 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
 
   app.put("/v1/workspaces/:workspaceId/sessions/:sessionId/tool-policy", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      workspaceId,
+      "sessions:control",
+    );
+    const { grant } = authorization;
     const sessionId = c.req.param("sessionId");
     const payload = parseRequestBody(
       UpdateSessionToolPolicyRequest,
       await c.req.json().catch(() => null),
     );
     try {
-      const session = await updateSessionToolPolicy(deps, grant, sessionId, payload);
+      const session = await updateSessionToolPolicy(deps, grant, sessionId, payload, authorization);
       return c.json(
         await withEffectivePolicy(
           deps,

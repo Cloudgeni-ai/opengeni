@@ -14,6 +14,7 @@ import {
   ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
   organizationAccessPresetPermissions,
   serviceAccountAllowsPermission,
+  organizationKeyCreatorGives,
   type OrganizationServiceAccountRole,
   type Permission,
 } from "@opengeni/contracts";
@@ -76,6 +77,65 @@ export function serviceAccountFullAccessPermissions(
  */
 export function memberLevelPermission(permission: string): boolean {
   return serviceAccountAllowsPermission("member", normalizePermission(permission) as Permission);
+}
+
+/**
+ * A person's own grants, as the access context carries them: what they can
+ * give an organization key (`creatorCanGive`).
+ */
+export type KeyCreatorGrants = {
+  organizationId: string;
+  accountGrants: readonly { accountId: string; permissions: readonly string[] }[];
+  workspaceGrants: readonly {
+    accountId: string;
+    workspaceId: string;
+    permissions: readonly string[];
+    permissionMode?: "legacy" | "explicit" | undefined;
+  }[];
+};
+
+/**
+ * Whether an organization admin who isn't the owner can give an organization
+ * key this permission wherever it reaches, by the server's rule
+ * (`organizationKeyCreatorGives`): a key for every workspace gets everyday
+ * work, never secret values; selected workspaces also what they hold in each.
+ */
+export function creatorCanGive(
+  creator: KeyCreatorGrants,
+  scope: OrganizationWorkspaceScope,
+  permission: string,
+): boolean {
+  return organizationKeyCreatorGives(
+    {
+      organizationPermissions:
+        creator.accountGrants.find((grant) => grant.accountId === creator.organizationId)
+          ?.permissions ?? [],
+      administersOrganization: true,
+      workspaceGrant: (workspaceId) =>
+        creator.workspaceGrants.find(
+          (grant) =>
+            grant.accountId === creator.organizationId && grant.workspaceId === workspaceId,
+        ),
+    },
+    scope,
+    permission,
+  );
+}
+
+/**
+ * Whether the creator could give this permission to a key for one of the
+ * workspaces a key can choose (`workspaceIds`, the organization's shared
+ * workspaces): a key for every workspace can't, because it also reaches ones
+ * created later, but one for chosen workspaces can.
+ */
+export function creatorCanGiveInChosenWorkspaces(
+  creator: KeyCreatorGrants,
+  permission: string,
+  workspaceIds: readonly string[],
+): boolean {
+  return workspaceIds.some((workspaceId) =>
+    creatorCanGive(creator, { kind: "selected", workspaceIds: [workspaceId] }, permission),
+  );
 }
 
 /**
