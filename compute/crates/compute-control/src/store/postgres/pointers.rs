@@ -7,7 +7,7 @@
 //! recorded no such host is admitted again, and the import sees every one
 //! admitted before.
 
-use compute_fleet::{OwnerEpoch, Stamp};
+use compute_fleet::{HostId, OwnerEpoch, Stamp};
 use deadpool_postgres::{GenericClient, Transaction};
 use tokio_postgres::Row;
 
@@ -51,18 +51,22 @@ pub(super) async fn outdated(tx: &Transaction<'_>, in_service: bool) -> Result<b
 }
 
 impl PostgresStore {
-    pub(super) async fn registered_now(&self, epoch: u64, names: &[String]) -> Result<bool> {
-        let row = self
-            .client()
+    pub(super) async fn registered_now(
+        &self,
+        epoch: u64,
+        names: &[String],
+    ) -> Result<Option<HostId>> {
+        self.client()
             .await?
-            .query_one(
-                "select exists (select 1 from compute_hosts where epoch = $1 \
-                 and state <> 'lost' and name = any($2))",
+            .query_opt(
+                "select id from compute_hosts where epoch = $1 \
+                 and state <> 'lost' and name = any($2) limit 1",
                 &[&big(epoch)?, &names],
             )
             .await
-            .map_err(database)?;
-        Ok(row.get(0))
+            .map_err(database)?
+            .map(|row| small(row.get(0)).map(HostId))
+            .transpose()
     }
 
     pub(super) async fn pointer_now(&self, name: &str) -> Result<Option<PointerRow>> {

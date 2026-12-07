@@ -122,9 +122,48 @@ resource "google_storage_bucket" "archive" {
 }
 
 resource "google_storage_bucket_iam_member" "host_objects" {
+  count  = var.host_objects_by_prefix ? 0 : 1
   bucket = google_storage_bucket.archive.name
   role   = "roles/storage.objectUser"
   member = "serviceAccount:${google_service_account.host.email}"
+}
+
+moved {
+  from = google_storage_bucket_iam_member.host_objects
+  to   = google_storage_bucket_iam_member.host_objects[0]
+}
+
+# With host_objects_by_prefix, hosts change only the fleet's own objects
+# (archive_prefix) and read only host_read_only_prefixes, such as the host
+# bundles: nothing else an operator keeps in the bucket, such as database
+# dumps, is theirs to read or replace. Listing is allowed only under those
+# prefixes too.
+locals {
+  archive_objects = "projects/_/buckets/${google_storage_bucket.archive.name}/objects/"
+}
+
+resource "google_storage_bucket_iam_member" "host_archive_objects" {
+  count  = var.host_objects_by_prefix ? 1 : 0
+  bucket = google_storage_bucket.archive.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${google_service_account.host.email}"
+  condition {
+    title       = "fleet-objects-only"
+    description = "Only objects under ${var.archive_prefix}/."
+    expression  = "resource.name.startsWith(\"${local.archive_objects}${var.archive_prefix}/\") || api.getAttribute(\"storage.googleapis.com/objectListPrefix\", \"\").startsWith(\"${var.archive_prefix}/\")"
+  }
+}
+
+resource "google_storage_bucket_iam_member" "host_read_only_objects" {
+  for_each = var.host_objects_by_prefix ? toset(var.host_read_only_prefixes) : toset([])
+  bucket   = google_storage_bucket.archive.name
+  role     = "roles/storage.objectViewer"
+  member   = "serviceAccount:${google_service_account.host.email}"
+  condition {
+    title       = "read-only-${trimsuffix(replace(each.value, "/[^A-Za-z0-9_-]/", "-"), "-")}"
+    description = "Read only objects under ${each.value}."
+    expression  = "resource.name.startsWith(\"${local.archive_objects}${each.value}\") || api.getAttribute(\"storage.googleapis.com/objectListPrefix\", \"\").startsWith(\"${each.value}\")"
+  }
 }
 
 resource "google_storage_bucket_iam_member" "control_objects" {
@@ -141,17 +180,32 @@ resource "google_storage_bucket_iam_member" "control_objects" {
 # for a week and anew every day, and each host's, for the instance name
 # the host's identity token proves. Hosts trust the authority's certificate
 # alone (and previous_host_authority_pem while one is replaced), from the
-# instance template's metadata. The key lives in this
-# state and the service's Secret, never in the service's database; replace
-# it as operations.md, Keys and certificates says.
+# instance template's metadata. By default Terraform makes the authority,
+# so its key lives in this state and the service's Secret, never in the
+# service's database. With host_authority_pem the authority is made outside
+# Terraform (compute-control new-host-authority) and its key is never in
+# this state: only the certificate is. Replace it as operations.md, Keys
+# and certificates says.
+
+locals {
+  authority_in_state = var.host_authority_pem == ""
+  host_authority_pem = local.authority_in_state ? tls_self_signed_cert.authority[0].cert_pem : var.host_authority_pem
+}
 
 resource "tls_private_key" "authority" {
+  count       = local.authority_in_state ? 1 : 0
   algorithm   = "ECDSA"
   ecdsa_curve = "P256"
 }
 
+moved {
+  from = tls_private_key.authority
+  to   = tls_private_key.authority[0]
+}
+
 resource "tls_self_signed_cert" "authority" {
-  private_key_pem       = tls_private_key.authority.private_key_pem
+  count                 = local.authority_in_state ? 1 : 0
+  private_key_pem       = tls_private_key.authority[0].private_key_pem
   is_ca_certificate     = true
   validity_period_hours = 87600
   allowed_uses          = ["cert_signing", "crl_signing"]
@@ -160,6 +214,11 @@ resource "tls_self_signed_cert" "authority" {
     organization = "Opengeni compute"
     common_name  = "${var.name_prefix} hosts"
   }
+}
+
+moved {
+  from = tls_self_signed_cert.authority
+  to   = tls_self_signed_cert.authority[0]
 }
 
 # The secrets the hosts' prelude may read (host_readable_secrets).
@@ -224,6 +283,7 @@ resource "google_compute_instance_template" "host" {
 
   advanced_machine_features {
     enable_nested_virtualization = var.nested
+    threads_per_core             = var.threads_per_core
   }
 
   disk {
@@ -285,7 +345,9 @@ resource "google_compute_instance_template" "host" {
   }
 
   metadata = merge({
-    block-project-ssh-keys   = length(var.ssh_source_ranges) == 0 ? "true" : "false"
+    # OS Login decides who may SSH; keys in the project's metadata never
+    # reach a host.
+    block-project-ssh-keys   = "true"
     enable-oslogin           = "TRUE"
     enable-guest-attributes  = "TRUE"
     compute-bundle-url       = var.host_bundle.url
@@ -293,7 +355,7 @@ resource "google_compute_instance_template" "host" {
     compute-control          = var.control_url
     compute-store            = local.store
     compute-base-image       = var.base_image_ref
-    compute-host-authority   = "${tls_self_signed_cert.authority.cert_pem}${var.previous_host_authority_pem}"
+    compute-host-authority   = "${local.host_authority_pem}${var.previous_host_authority_pem}"
     compute-memory-profile   = local.memory_profile
     compute-huge-pages-pct   = tostring(var.huge_pages_percent)
     compute-host-args        = var.host_args

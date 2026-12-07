@@ -693,11 +693,15 @@ pub trait Store: Send + Sync + 'static {
     fn collected(&self, image: ImageId, collector: &str)
     -> impl Future<Output = Result<()>> + Send;
 
-    /// Whether a host holds the registration of host epoch `epoch` (no two
+    /// The host that holds the registration of host epoch `epoch` (no two
     /// registrations share one), is not given up on and is named one of
-    /// `names`: a host whose pointer requests the service answers.
-    fn registered(&self, epoch: u64, names: &[String])
-    -> impl Future<Output = Result<bool>> + Send;
+    /// `names`, if there is one: a host whose pointer requests the service
+    /// answers, for the pointers that host may use.
+    fn registered(
+        &self,
+        epoch: u64,
+        names: &[String],
+    ) -> impl Future<Output = Result<Option<HostId>>> + Send;
 
     /// Pointer `name`, or `None` when there is none.
     fn pointer(&self, name: &str) -> impl Future<Output = Result<Option<PointerRow>>> + Send;

@@ -1020,13 +1020,17 @@ impl Store for MemoryStore {
         &self,
         epoch: u64,
         names: &[String],
-    ) -> impl Future<Output = Result<bool>> + Send {
+    ) -> impl Future<Output = Result<Option<HostId>>> + Send {
         let inner = self.lock();
-        ready(Ok(inner.hosts.values().any(|host| {
-            host.row.epoch == HostEpoch(epoch)
-                && host.row.state != HostState::Lost
-                && names.contains(&host.row.info.name)
-        })))
+        ready(Ok(inner
+            .hosts
+            .values()
+            .find(|host| {
+                host.row.epoch == HostEpoch(epoch)
+                    && host.row.state != HostState::Lost
+                    && names.contains(&host.row.info.name)
+            })
+            .map(|host| host.row.id)))
     }
 
     fn pointer(&self, name: &str) -> impl Future<Output = Result<Option<PointerRow>>> + Send {

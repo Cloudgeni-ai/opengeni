@@ -25,12 +25,12 @@ output "host_service_account" {
 
 output "host_authority_pem" {
   description = "The hosts' authority's certificate: ca.crt of computeControl.hostsTls.secretName."
-  value       = tls_self_signed_cert.authority.cert_pem
+  value       = local.host_authority_pem
 }
 
 output "host_authority_key_pem" {
-  description = "The hosts' authority's key, PKCS#8: ca.key of computeControl.hostsTls.secretName. Every host trusts what it signs: keep it as the service's other keys."
-  value       = tls_private_key.authority.private_key_pem_pkcs8
+  description = "The hosts' authority's key, PKCS#8: ca.key of computeControl.hostsTls.secretName. Every host trusts what it signs: keep it as the service's other keys. Null with host_authority_pem, whose key Terraform never sees."
+  value       = local.authority_in_state ? tls_private_key.authority[0].private_key_pem_pkcs8 : null
   sensitive   = true
 }
 

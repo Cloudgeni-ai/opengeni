@@ -162,6 +162,20 @@ async fn registration<S: Store>(store: S) {
     );
     let next = register(&name, attempt - 1, Vec::new());
     assert_eq!(store.register(&next).await.unwrap(), Admission::StillLive);
+    // Its pointer requests are answered for it, by its registration and a
+    // name its certificate gives, and for no other.
+    let names = [format!("other-{name}"), name.clone()];
+    assert_eq!(store.registered(epoch, &names).await.unwrap(), Some(host));
+    assert_eq!(
+        store.registered(epoch, &names[..1]).await.unwrap(),
+        None,
+        "another name"
+    );
+    assert_eq!(
+        store.registered(epoch + 1, &names).await.unwrap(),
+        None,
+        "another registration"
+    );
     let renew = Renew {
         host: host.0,
         epoch,
@@ -205,6 +219,14 @@ async fn registration<S: Store>(store: S) {
     );
     assert_eq!(store.give_up(host, count, now_ms()).await.unwrap(), Some(0));
     assert_eq!(renewals(&store, host).await, None);
+    assert_eq!(
+        store
+            .registered(epoch, std::slice::from_ref(&name))
+            .await
+            .unwrap(),
+        None,
+        "a host given up on"
+    );
     assert!(
         !store
             .renew(&renew, std::slice::from_ref(&name))

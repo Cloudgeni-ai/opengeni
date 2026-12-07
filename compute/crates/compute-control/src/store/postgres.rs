@@ -1105,7 +1105,7 @@ impl Store for PostgresStore {
         self.collected_now(image, collector).await
     }
 
-    async fn registered(&self, epoch: u64, names: &[String]) -> Result<bool> {
+    async fn registered(&self, epoch: u64, names: &[String]) -> Result<Option<HostId>> {
         self.registered_now(epoch, names).await
     }
 
