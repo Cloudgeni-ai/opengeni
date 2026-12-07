@@ -2,7 +2,6 @@ import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import type { ChatClient } from "@opengeni/sdk";
 import {
   DEVELOPER_SETUP_API_KEY_PRESET,
-  OWNER_LEVEL_API_KEY_CREATOR_SENTENCE,
   type OrganizationServiceAccountRole,
   type Permission,
 } from "@opengeni/contracts";
@@ -118,10 +117,7 @@ const KEY_ACCESS_CHOICES: SelectOption<KeyAccessChoice>[] = [
  * person creating it isn't the owner (`ownerOnly`). `null` while the chosen
  * holder's role is still loading.
  */
-type KeyCeiling =
-  | { role: "admin" }
-  | { role: "member"; holderName: string | null; ownerOnly: boolean }
-  | null;
+type KeyCeiling = { role: "admin" } | { role: "member"; ownerOnly: boolean } | null;
 
 /** What a choice's key would hold under a role, as the server judges it. */
 function choiceKey(
@@ -139,24 +135,26 @@ function choiceKey(
 
 /**
  * The access choices under a ceiling. Full access is everything the ceiling
- * allows; a choice it can't hold stays visible, off, saying why.
+ * allows (for a member, "Full member access"); a choice it can't hold stays
+ * visible, off, saying why.
  */
 function keyAccessChoices(ceiling: KeyCeiling): SelectOption<KeyAccessChoice>[] {
   if (ceiling?.role !== "member") return KEY_ACCESS_CHOICES;
-  const holder = ceiling.holderName ?? "A member service account";
   return KEY_ACCESS_CHOICES.map((choice) => {
     if (choice.value === "full")
       return {
         ...choice,
-        description: `Everything ${ceiling.holderName ? `${ceiling.holderName} can do as a member` : "a member service account can do"}: workspaces, tools, sessions and secret values. Not people, keys or billing.`,
+        label: "Full member access",
+        description:
+          "Everything except managing people, keys, billing and budgets. Includes secret values.",
       };
     if (isMemberLevelApiKey(choiceKey(choice.value, "member"))) return choice;
     return {
       ...choice,
       disabled: true,
       disabledReason: ceiling.ownerOnly
-        ? OWNER_LEVEL_API_KEY_CREATOR_SENTENCE
-        : `${holder} is a member, so its keys can't manage people, keys, billing or budgets.`,
+        ? "Sets budgets, which only the organization owner can give."
+        : "Sets budgets, which needs an admin service account.",
     };
   });
 }
@@ -484,17 +482,22 @@ function CreateApiKeyPage({
   }, [initialServiceAccountId, listServiceAccounts, memberLevelOnly]);
   const [name, setName] = useState(defaultKeyName);
   const [description, setDescription] = useState("");
-  const [access, setAccess] = useState<KeyAccessChoice>(memberLevelOnly ? "read" : "full");
+  const [access, setAccess] = useState<KeyAccessChoice>("full");
   // The key's ceiling is its service account's role. A new service account
   // becomes an admin only when the key needs it, which only the owner can give.
   const chosenHolder =
     holder === NEW_HOLDER ? undefined : holders?.find((each) => each.id === holder);
+  // An existing holder missing from the list: still loading, or its role is
+  // unknown (the list failed). Member level works for either role.
+  const holderRoleUnknown = holder !== NEW_HOLDER && !chosenHolder;
   const ceiling: KeyCeiling =
     memberLevelOnly || chosenHolder?.role === "member"
-      ? { role: "member", holderName: chosenHolder?.name ?? null, ownerOnly: memberLevelOnly }
-      : holder !== NEW_HOLDER && holders === null
+      ? { role: "member", ownerOnly: memberLevelOnly }
+      : holderRoleUnknown && holders === null && listServiceAccounts
         ? null
-        : { role: "admin" };
+        : holderRoleUnknown
+          ? { role: "member", ownerOnly: false }
+          : { role: "admin" };
   const ceilingRole: OrganizationServiceAccountRole = ceiling?.role ?? "admin";
   const accessChoices = keyAccessChoices(ceiling);
   const chosenAccess = accessChoices.find((choice) => choice.value === access);
@@ -669,6 +672,7 @@ function CreateApiKeyPage({
                 setAccess(next);
                 setAccessError({});
               }}
+              loading={ceiling === null}
               showMetaInTrigger={false}
               className="w-full"
             />
