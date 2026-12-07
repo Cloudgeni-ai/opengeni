@@ -537,10 +537,10 @@ export async function createOrchestratorApiWorkflowClient<
     ...sessionMethods,
     syncScheduledTask: async ({ task, onFailure }) =>
       await openSchedules.synchronizer.sync(task, onFailure),
-    deleteScheduledTaskSchedule: async (input) =>
+    deleteScheduledTaskSchedule: async (removal) =>
       await openSchedules.synchronizer.remove(
-        input.temporalScheduleId,
-        scheduledTaskRemovalOf(input),
+        removal.temporalScheduleId,
+        scheduledTaskRemovalOf(removal),
       ),
     check: async () => {
       await Promise.all([
