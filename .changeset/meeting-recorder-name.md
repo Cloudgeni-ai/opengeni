@@ -1,6 +1,0 @@
----
-"@opengeni/db": patch
-"@opengeni/api-router": patch
----
-
-Agents can tell who recorded a meeting when the recorder is a product's end user. `meeting_read` named the recorder only for an Opengeni account, and `meetings_search` never did. Both now return `recordedBy` for every meeting whose recorder has a name: the name on their account or the `displayName` the embedding product sent for its end user, else their member name in the workspace, else that email. Next to it, `recordedById` is the recorder's stable person id: an account's user id, or the id the embedding product knows its end user by (prefixed with `<source>/` for a non-default source). `notify_user`'s `recipient`, `set_waiting_on`'s `person` and the call tools accept that same id, `notify_user` returns it as `recipientId`, `set_waiting_on` as `personId`, and the recipient retry list offers it; no tool shows the model a raw subject string. The new `readWorkspacePeople` and `workspacePersonId` in `@opengeni/db` resolve names and ids in one batch, and `personLabel` (notification and call labels) now uses them too. Notifications and calls from an end user now show the product's display name instead of "A teammate". Notifications and calls from an account show its name before the member name, which is usually the sign-up email.
