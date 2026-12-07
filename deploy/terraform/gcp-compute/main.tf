@@ -45,6 +45,9 @@ resource "google_project_service" "apis" {
   for_each = toset(concat(
     ["compute.googleapis.com", "storage.googleapis.com", "iam.googleapis.com"],
     length(var.host_readable_secrets) > 0 ? ["secretmanager.googleapis.com"] : [],
+    # Federation exchanges the Kubernetes token at STS, and impersonating
+    # the control service account mints its tokens through IAM Credentials.
+    var.control_federated_identity != null ? ["sts.googleapis.com", "iamcredentials.googleapis.com"] : [],
   ))
   project            = var.project_id
   service            = each.value
