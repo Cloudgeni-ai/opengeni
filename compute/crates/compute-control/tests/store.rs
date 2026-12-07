@@ -1190,6 +1190,56 @@ async fn a_returning_host_gets_back_only_what_nobody_took() {
     each(reclaim, reclaim).await;
 }
 
+async fn reclaim_by_another<S: Store>(store: S) {
+    let owner = name();
+    let (host, _) = registered(&store, &register(&owner, random(), Vec::new())).await;
+    let row = sandbox(host);
+    assert_eq!(store.insert(&row).await.unwrap(), Write::Done);
+    // Its owner hands it off: nobody owns it, and nobody took it since.
+    let mut stored = store.sandbox(row.id).await.unwrap().unwrap();
+    stored.ownership = stored.ownership.release().set;
+    assert_eq!(store.replace(&stored).await.unwrap(), Write::Done);
+    let held = vec![Held {
+        id: row.id,
+        owner_epoch: row.ownership.epoch.0,
+    }];
+    let verdict = |admission: Admission| {
+        let Admission::Registered { rulings, .. } = admission else {
+            panic!("{admission:?}");
+        };
+        rulings
+            .iter()
+            .find(|ruling| ruling.id == row.id)
+            .map(|ruling| ruling.verdict)
+    };
+
+    // Another host lists it under the epoch its owner ran it: it gets
+    // nothing, and nobody owns it still.
+    let other = store
+        .register(&register(&name(), random(), held.clone()))
+        .await
+        .unwrap();
+    assert_eq!(verdict(other), Some(Verdict::Drop));
+    let after = store.sandbox(row.id).await.unwrap().unwrap();
+    assert_eq!(after.ownership.owner, None);
+
+    // Its owner, back with its copy, gets it back.
+    let count = renewals(&store, host).await.unwrap();
+    store.give_up(host, count, now_ms()).await.unwrap();
+    let back = store
+        .register(&register(&owner, random(), held))
+        .await
+        .unwrap();
+    assert!(matches!(verdict(back), Some(Verdict::Keep { .. })));
+    let after = store.sandbox(row.id).await.unwrap().unwrap();
+    assert_eq!(after.ownership.owner, Some(host));
+}
+
+#[tokio::test]
+async fn a_released_sandbox_goes_back_to_no_other_host() {
+    each(reclaim_by_another, reclaim_by_another).await;
+}
+
 async fn respec<S: Store>(store: S) {
     let returning = name();
     let (host, _) = registered(&store, &register(&returning, random(), Vec::new())).await;

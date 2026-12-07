@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_10,
     MIGRATION_11,
     MIGRATION_12,
+    MIGRATION_13,
 ];
 
 /// Version 1: the tables, made if missing.
@@ -238,6 +239,16 @@ alter table compute_hosts add column if not exists restarts bigint not null defa
 const MIGRATION_12: &str = "
 alter table compute_hosts add column if not exists drained_by text;
 alter table compute_hosts add column if not exists drained_at bigint;
+";
+
+/// Version 13: the host that last left each sandbox without an owner, by
+/// name, and the owner epoch it left it under (`Left`): only that host
+/// gets the sandbox back by listing it. Nullable and written only by
+/// builds that read it; a row an older build changed since keeps a note
+/// under an earlier epoch, which gives nothing back.
+const MIGRATION_13: &str = "
+alter table compute_sandboxes add column if not exists left_by text;
+alter table compute_sandboxes add column if not exists left_at bigint;
 ";
 
 /// The transaction-scoped advisory lock replicas starting together take

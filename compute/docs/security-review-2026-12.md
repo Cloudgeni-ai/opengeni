@@ -6,12 +6,12 @@ Modal the default, until the decisions below are made and signed off
 
 An independent, read-only review of the six items in operations.md's
 "What the review must check", made on 7 December 2026 against `main` at
-`9c7a532`, with live checks on the staging fleet
-(`opengeni-compute-staging`, seven hosts in `europe-west1-b`) from inside
-a sandbox on host ttxc and through read-only GCP and AKS calls. The
-reviewer changed nothing. This file records what it found, what the
-change that adds this file fixes, and what still needs an operator step
-or a decision.
+`9c7a532`, with live checks on the staging fleet from inside a sandbox
+and through read-only cloud calls. The reviewer changed nothing. This
+file records what it found, what the change that adds this file fixes,
+and what still needs an operator step or a decision. The live evidence
+(projects, accounts, buckets, addresses, hosts, kernel builds) is kept
+in the operators' private records, not in this repository.
 
 ## Verdicts
 
@@ -29,14 +29,14 @@ or a decision.
 1. **Jailer** (`compute-engine/src/firecracker/jail.rs`): its own uid and
    gid per VM (root refused), `--chroot-base-dir`, cgroup v2, its own
    network and pid namespaces; Firecracker's default seccomp filters;
-   Firecracker 1.17.0 pinned by SHA-256 (`deploy/host/pins.env`). The
-   chroot holds the copied binary, the jailer's device nodes, the API and
-   vsock sockets, drives handed over by descriptor (no links, no second
-   names), sealed read-only images and a per-VM copy of the kernel; the
-   guest has no `/dev/kvm`. Findings: `memory.max` only for ready-pool
-   fills (L1), no I/O or network limits (M5), a pager less confined than
-   its VMM (L2). Not seen live: the jailer's process arguments and the
-   device nodes on a running host.
+   Firecracker pinned by SHA-256 (`deploy/host/pins.env`). The chroot
+   holds the copied binary, the jailer's device nodes, the API and vsock
+   sockets, drives handed over by descriptor (no links, no second names),
+   sealed read-only images and a per-VM copy of the kernel; the guest has
+   no `/dev/kvm`. Findings: `memory.max` only for ready-pool fills (L1),
+   no I/O or network limits (M5), a pager less confined than its VMM
+   (L2). Not seen live: the jailer's process arguments and the device
+   nodes on a running host.
 2. **Network**: everything not allowed is dropped in the namespace and
    again on the host; IPv6 is off in each namespace. From inside a guest
    the metadata server, the gateway's other ports, the VPC, the link
@@ -60,12 +60,12 @@ or a decision.
    certificate's name hold; `iam.serviceAccountUser` on the host account
    is the control account's alone; nothing in the cluster reads the
    hosts' TLS Secret. Fails on C1, C2 and M1.
-6. **Host image**: Ubuntu 24.04 kernels 7.0.0-1021-gcp (1z1n, 8w1n,
-   pn8z) and 1017 (c1dx, mt60); "TAA CPU bug present and SMT on, data
-   leak possible", the same for MMIO Stale Data, without microcode (H3);
-   nested virtualization and Shielded VM on; the project holds only the
-   hosts, their disks and two buckets, but an unused default network with
-   open rules (L3).
+6. **Host image**: Ubuntu 24.04 with two kernel builds side by side
+   (M3), both reporting "TAA CPU bug present and SMT on, data leak
+   possible", the same for MMIO Stale Data, without microcode (H3);
+   nested virtualization and Shielded VM on; the hosts' project holds
+   only the hosts, their disks and their buckets, but an unused default
+   network with open rules (L3).
 
 ## Findings
 
@@ -75,13 +75,13 @@ but for `block-project-ssh-keys` (L3).
 
 | ID | Severity | Finding | Status |
 |---|---|---|---|
-| C1 | Critical | A shared workspace credential can take over the fleet | Decision (Bendik); this change adds a way to keep the authority's key out of Terraform state |
+| C1 | Critical | A shared credential can take over the fleet | Decision (Bendik); this change adds a way to keep the authority's key out of Terraform state |
 | C2 | Critical | Any host can rewrite any sandbox's pointer | Fixed in this change |
 | H3 | High | SMT on; TAA and MMIO Stale Data unmitigated | Opt-in in this change; turning it on is a decision (Bendik) |
 | M1 | Medium | Host account reads and writes the whole bucket | Opt-in in this change; operator step to move backups out |
-| M2 | Medium | IP-options drop missing in sandbox namespaces | Fixed in this change; operator step for the prelude |
+| M2 | Medium | IP-options drop missing in sandbox namespaces | Fixed in this change; operator step for the host prelude |
 | M3 | Medium | Hosts drift in kernel, template and bundle | Separate change (host rotation) |
-| M4 | Medium | Two hosts stopped logging | Separate change (journald console drop-in) |
+| M4 | Medium | Some hosts stopped logging | Separate change (journald console drop-in) |
 | M5 | Medium | No per-sandbox network or disk limits | Follow-up |
 | L1 | Low | No per-VM memory ceiling | Fixed in this change |
 | L2 | Low | The pager is not confined beyond its user | Fixed in this change |
@@ -90,24 +90,23 @@ but for `block-project-ssh-keys` (L3).
 | L5 | Low | Deduplication shared across tenants | Accepted; no change |
 | Info | Info | Guest kernel without KASLR, BHI vulnerable | Accepted; no change |
 
-### C1. A shared workspace credential can take over the fleet (critical)
+### C1. A shared credential can take over the fleet (critical)
 
-- **Evidence.** The GCP account `cloudgeni-opengeni@cloudgeni-production`
-  has no grant on the compute projects' own policies but inherits from
-  the organization, on `opengeni-compute-staging` and
-  `opengeni-compute-prod`: `compute.instances.create`, `setMetadata`,
-  `setServiceAccount`, `instanceTemplates.create`,
-  `iam.serviceAccounts.actAs`, `iam.serviceAccountKeys.create` and
-  `resourcemanager.projects.setIamPolicy`. It can read the staging state
-  `gs://opengeni-compute-staging-tfstate/staging-compute/default.tfstate`,
-  which holds `tls_private_key.authority` (the hosts' authority's key)
-  and `google_service_account_key.control`. The shared Azure service
-  principal can call `listClusterAdminCredential`, so it can read the
-  `compute-hosts-tls`, `compute-gcp` and `compute-link` Secrets.
-- **Impact.** Whoever holds that credential (every agent session that
-  reads the shared secret) can act as any host or as the service, or
-  start an instance as the host account: full control of every sandbox
-  and archive.
+- **Evidence.** A GCP service account shared with other workloads has no
+  grant on the compute projects' own policies but inherits from the
+  organization, on the staging and production compute projects:
+  `compute.instances.create`, `setMetadata`, `setServiceAccount`,
+  `instanceTemplates.create`, `iam.serviceAccounts.actAs`,
+  `iam.serviceAccountKeys.create` and
+  `resourcemanager.projects.setIamPolicy`. It can read the staging
+  Terraform state, which holds `tls_private_key.authority` (the hosts'
+  authority's key) and `google_service_account_key.control`. A shared
+  Azure service principal can list the cluster's admin credentials, so
+  it can read the service's Secrets (the hosts' TLS, GCP and link
+  credentials).
+- **Impact.** Whoever holds those credentials can act as any host or as
+  the service, or start an instance as the host account: full control of
+  every sandbox and archive.
 - **In this change.** The GCP root takes `host_authority_pem`: the
   authority is then made outside Terraform (`compute-control
   new-host-authority`), its key goes only into the service's Secret, and
@@ -119,7 +118,7 @@ but for `block-project-ssh-keys` (L3).
     `host_authority_pem` and replace the current one at once
     (operations.md, Revoking a host): the current key was readable by
     that credential, and earlier state versions keep it.
-  - Operator: restrict the tfstate bucket to the operator account.
+  - Operator: restrict the state bucket to the operator account.
   - The never-expiring control key (`google_service_account_key.control`)
     is the keyless-credentials change's (Workload Identity Federation).
 
@@ -140,53 +139,71 @@ but for `block-project-ssh-keys` (L3).
   empties a stored one (a fetch checks every image against its digest
   anyway). Any other name is refused. Refusals are 403, which a host
   retries as a failed transfer, and are logged.
+- **Ownership a host cannot claim.** A registering host gets back a
+  sandbox nobody owns, by listing it, only if it is the host that left
+  the sandbox without an owner (by the name its certificate gives it),
+  under the sandbox's current owner epoch. The store notes that host and
+  epoch whenever a change takes a sandbox from an owner to none (schema
+  version 13). Before, a listed epoch was the host's word alone, so a
+  host could list a sandbox released elsewhere and take it, and with it
+  its pointer.
 - **Rolling deploys.** The protocol is unchanged. A host is told a
   sandbox's owner epoch before it is sent any work for it, and a sandbox
   leaves its owner only after hand-off or once the service gave up on
-  that host, so hosts of earlier releases pass too. Deletion and
+  that host, so hosts of earlier releases pass too. A row a service
+  replica of an earlier release changed has no note, or one under an
+  older epoch, and gives nothing back: a released sandbox is then taken
+  up from its stored copy, which the hand-off made whole, and a copy from
+  a host declared gone is set aside, never deleted. Deletion and
   tombstones are the service's own work, through its own pointers.
 - **Tests.** `tests/fleet/pointers.rs`:
   `a_host_uses_only_the_pointers_of_sandboxes_it_owns_under_the_epoch_it_was_given`
   and `hosts_store_images_but_never_replace_one_stored` fail on the old
-  code; `tests/store.rs` checks the store's `registered` answer.
+  code; `tests/store.rs` checks the store's `registered` answer. The
+  ownership rule: `only_the_host_that_left_a_sandbox_gets_it_back`
+  (`compute-fleet`), `a_sandbox_nobody_owns_goes_back_only_to_the_host_that_left_it`
+  and `only_a_change_from_an_owner_to_none_notes_who_left` (the store's
+  rulings), `a_released_sandbox_goes_back_to_no_other_host` (memory and
+  Postgres stores), and the fleet protocol simulation.
 
 ### H3. SMT on; TAA and MMIO Stale Data unmitigated (high)
 
-- **Evidence.** Boot logs of 1z1n and pn8z: "TAA CPU bug present and SMT
-  on, data leak possible", the same for MMIO Stale Data, and "Clear CPU
-  buffers attempted, no microcode". The template sets no
-  `threads_per_core`.
+- **Evidence.** Host boot logs: "TAA CPU bug present and SMT on, data
+  leak possible", the same for MMIO Stale Data, and "Clear CPU buffers
+  attempted, no microcode". The template sets no `threads_per_core`.
 - **In this change.** The GCP root's `threads_per_core` (null by
   default, so nothing changes): 1 turns SMT off.
 - **Decision for Bendik**, below: the cost.
 
 ### M1. The host account reads and writes the whole bucket (medium)
 
-- **Evidence.** The archive bucket also holds
-  `backups/compute-schema-pre-7b12b21c-20261204.dump` (a dump of the
-  service's schema), `bundles/` and `e2e-0f8835aa/`, and the host
-  account has `objectUser` on all of it.
+- **Evidence.** The archive bucket also holds a dump of the service's
+  schema under `backups/`, the host bundles under `bundles/` and
+  end-to-end runs, and the host account has `objectUser` on all of it.
 - **Impact.** A host taken over reads the dump, or replaces a bundle so
   that new hosts never start.
 - **In this change.** The GCP root's `host_objects_by_prefix` (off by
   default): hosts then change only objects under `archive_prefix`, and
   only read those under `host_read_only_prefixes` (default `bundles/`),
-  through IAM conditions on the bucket. Turning it on replaces the hosts'
+  through IAM conditions on the bucket. Hosts can still list every
+  object's name: Cloud Storage authorizes listing on the bucket, and IAM
+  conditions cannot test the listed prefix (only credential access
+  boundaries can). Names only, never contents; anything whose name
+  matters goes in another bucket. Turning it on replaces the hosts'
   binding; requests in flight during the apply may fail once and are
   retried.
 - **Operator steps.** Move `backups/` out of the bucket (or delete the
-  dump), and keep end-to-end runs (`e2e-*`) in their own bucket or under
-  a prefix their hosts are given. A bundle bucket of its own is an
-  alternative to the read-only prefix; with the condition in place it is
-  not needed for safety.
+  dump), and keep end-to-end runs in their own bucket or under a prefix
+  their hosts are given. A bundle bucket of its own is an alternative to
+  the read-only prefix; with the condition in place it is not needed for
+  safety.
 
 ### M2. The IP-options drop did not cover sandbox namespaces (medium)
 
-- **Evidence.** The prelude (`opengeni-ops`,
-  `infra/staging-compute/host-prelude.sh`) drops TCP with IP options in
+- **Evidence.** The hosts' startup prelude drops TCP with IP options in
   the host's root namespace only; the sandbox's name server listens on
-  TCP 53 in the sandbox's own namespace. Kernels 1017 and 1021 carry
-  Ubuntu's fix (from 7.0.0-1017.19).
+  TCP 53 in the sandbox's own namespace. The running kernels already
+  carry Ubuntu's fix.
 - **Fixed in this change.** Each sandbox namespace's `input` and
   `forward` chains drop IPv4 TCP whose header is longer than five words,
   first. Namespaces made by an earlier agent get it when they are made
@@ -197,16 +214,15 @@ but for `block-project-ssh-keys` (L3).
   dropped, while a plain SYN is answered.
 - **Operator steps.** Refresh the prelude's comment ("no fix yet" is out
   of date) or drop the prelude rule once every host runs a fixed kernel;
-  check `uname -r` on 890l and ttxc.
+  check the kernel of the hosts the review could not reach.
 
 ### M3 and M4. Host drift; hosts that stopped logging (medium)
 
 Handled by a separate change (host rotation for patching, host memory
 settings, a journald console drop-in). Evidence: an unpinned image
-family, kernels 1017 and 1021 side by side, 890l, mt60 and ttxc on the
-12 November template and an older bundle, an `OPPORTUNISTIC` update
-policy; mt60's and c1dx's serial output stopped after unattended-upgrades
-restarted journald.
+family, two kernel builds side by side, hosts on an older template and
+bundle, an `OPPORTUNISTIC` update policy; some hosts' serial output
+stopped after unattended-upgrades restarted journald.
 
 ### M5. No per-sandbox network or disk limits (medium)
 
@@ -249,8 +265,8 @@ restarted journald.
 
 ### L3. Leftover SSH exposure (low)
 
-- **Evidence.** The default network allows SSH, RDP and ICMP from
-  anywhere; a project-wide `ssh-keys` entry for one user;
+- **Evidence.** The project's default network allows SSH, RDP and ICMP
+  from anywhere; a project-wide `ssh-keys` entry for one user;
   `block-project-ssh-keys=false` (OS Login makes those keys inert).
 - **Fixed in Terraform in this change.** The template always sets
   `block-project-ssh-keys=true`.
@@ -259,10 +275,9 @@ restarted journald.
 
 ### L4, L5 and guest hardening (low, info)
 
-- **L4.** The service's host endpoint (`20.107.192.121:8443`) is open to
-  the internet, guests included. Mutual TLS protects it, and a source
-  restriction would not help: guests leave from their hosts' addresses.
-  No change.
+- **L4.** The service's host endpoint is open to the internet, guests
+  included. Mutual TLS protects it, and a source restriction would not
+  help: guests leave from their hosts' addresses. No change.
 - **L5.** Identical chunks are shared across tenants within one prefix, a
   known "does this content exist" side channel; no path shows tenants
   upload timing or sizes. No change; a prefix per tenant would close it
@@ -275,48 +290,47 @@ restarted journald.
 - The jailer's process arguments and the device nodes on a running host,
   and the live nftables rules on a host.
 - The organization's IAM policy (permission denied).
-- The kernels of 890l and ttxc.
+- The kernels of two hosts.
 - The database dump's contents (deliberately not read).
 
 ## Decisions for Bendik
 
-1. **The organization grant (C1).** The shared credential
-   `cloudgeni-opengeni@cloudgeni-production` can create instances, act
-   as any account and change IAM in both compute projects, inherited from
-   the organization. Choices: remove the grant for the compute projects
-   (move them to a folder without it, or add an IAM deny policy), and give
-   reviewers a read-only account (Viewer and Security Reviewer); or keep
-   it, accepting that any agent session with that secret controls every
-   sandbox. Removing it means agents can no longer change the compute
-   projects with the shared credential; changes go through the operator
-   account.
+1. **The organization grant (C1).** The shared GCP credential can create
+   instances, act as any account and change IAM in both compute
+   projects, inherited from the organization. Choices: remove the grant
+   for the compute projects (move them to a folder without it, or add an
+   IAM deny policy), and give reviewers a read-only account (Viewer and
+   Security Reviewer); or keep it, accepting that anyone holding that
+   credential controls every sandbox. Removing it means the shared
+   credential can no longer change the compute projects; changes go
+   through the operator account.
 2. **AKS local accounts (C1).** The shared Azure principal can list the
    cluster's admin credentials, which read the compute Secrets. Setting
    `disableLocalAccounts` on the cluster stops that, but every
    kubeconfig must then use Entra ID, so automation relying on admin
    credentials has to move first.
-3. **Separate production credentials (C1).** Production compute
-   (`opengeni-compute-prod`) would get its own operator account and
-   secrets, never shared with staging or agent sessions.
+3. **Separate production credentials (C1).** Production compute would
+   get its own operator account and secrets, never shared with staging
+   or other workloads.
 4. **SMT (H3).** `threads_per_core = 1` closes the cross-thread leaks but
-   gives half the vCPUs: the same machine type (n2-standard-8 on staging)
-   drops from 8 vCPUs to 4, so keeping 8 vCPUs per host means
-   n2-standard-16, about double the VM cost. Firecracker's guidance for
-   multi-tenant hosts is SMT off. A narrower alternative, core
-   scheduling per VMM, needs code and keeps the full vCPU count.
+   gives half the vCPUs: the same machine type keeps half its vCPUs, so
+   keeping the vCPUs per host means the next size up (n2-standard-16 for
+   an n2-standard-8 host), about double the VM cost. Firecracker's
+   guidance for multi-tenant hosts is SMT off. A narrower alternative,
+   core scheduling per VMM, needs code and keeps the full vCPU count.
 5. **The bucket split (M1).** Turn on `host_objects_by_prefix` (hosts
    limited to `archive/`, read-only `bundles/`), and decide where
    backups and end-to-end runs live.
 
 ## Operator steps
 
-- Delete the default network and the project's `ssh-keys` entry in
-  `opengeni-compute-staging` (L3).
-- Refresh or remove the prelude's IP-options rule and comment in
-  `opengeni-ops` (M2); check `uname -r` on 890l and ttxc.
+- Delete the default network and the project's `ssh-keys` entry in the
+  hosts' project (L3).
+- Refresh or remove the host prelude's IP-options rule and comment (M2);
+  check the kernels the review could not reach.
 - Move `backups/` out of the archive bucket (M1).
 - After decision 1: a new authority kept out of state, replacing the
-  current one at once, and the tfstate bucket restricted to the operator
+  current one at once, and the state bucket restricted to the operator
   (C1).
 
 ## Sign-off

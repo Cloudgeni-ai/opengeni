@@ -20,8 +20,8 @@ use tokio_postgres::types::{Json, ToSql};
 
 use super::{
     Admission, Admits, AgentRef, Collector, Counted, Forsaken, Found, Gone, HostRow, Import,
-    Imported, Inserted, LifecycleRow, Linked, LostCopy, PointerRow, RequestRow, Result, SandboxRow,
-    Spec, Store, StoreError, TEMPLATE_PREFIX, TemplateRow, Write, admits, rule,
+    Imported, Inserted, Left, LifecycleRow, Linked, LostCopy, PointerRow, RequestRow, Result,
+    SandboxRow, Spec, Store, StoreError, TEMPLATE_PREFIX, TemplateRow, Write, admits, rule,
 };
 
 mod connect;
@@ -278,6 +278,17 @@ fn lost_of(row: &Row) -> Result<Option<LostCopy>> {
     Ok(lost.map(|Json(lost)| lost))
 }
 
+/// The note in a sandbox `row` of who last left it without an owner.
+fn left_of(row: &Row) -> Result<Option<Left>> {
+    let host: Option<String> = row.try_get("left_by").map_err(corrupt)?;
+    Ok(host
+        .zip(optional(row, "left_at")?)
+        .map(|(host, epoch)| Left {
+            host,
+            epoch: OwnerEpoch(epoch),
+        }))
+}
+
 /// A sandbox row's fields as statement parameters, in
 /// [`SANDBOX_COLUMNS`] order without the version.
 struct Fields {
@@ -503,8 +514,8 @@ impl PostgresStore {
         let mut rows = BTreeMap::new();
         for row in tx
             .query(
-                "select id, owner, epoch, taken, whole_epoch, lost from compute_sandboxes \
-                 where id = any($1) or owner = $2 order by id for update",
+                "select id, owner, epoch, taken, whole_epoch, lost, left_by, left_at \
+                 from compute_sandboxes where id = any($1) or owner = $2 order by id for update",
                 &[&ids, &id],
             )
             .await
@@ -517,7 +528,7 @@ impl PostgresStore {
                 taken: OwnerEpoch(small(row.get("taken"))?),
                 whole: optional(&row, "whole_epoch")?.map(OwnerEpoch),
             };
-            rows.insert(id, (ownership, lost_of(&row)?));
+            rows.insert(id, (ownership, lost_of(&row)?, left_of(&row)?));
         }
         let sets_aside = register.capacity.sets_aside;
         let mut rulings: Vec<Ruling> = Vec::with_capacity(register.held.len());
@@ -525,18 +536,18 @@ impl PostgresStore {
             let row = rows.remove(name);
             let ruled = row
                 .as_ref()
-                .map(|(ownership, lost)| (*ownership, lost.as_ref()));
-            let (ruling, change) = rule(host, *held, ruled, sets_aside);
+                .map(|(ownership, lost, left)| (*ownership, lost.as_ref(), left.as_ref()));
+            let (ruling, change) = rule(host, &register.info.name, *held, ruled, sets_aside);
             match (change, row, ruling.verdict) {
                 // A reclaim: nobody took it since, so nothing was lost.
                 (Some(change), _, _) => lost::write(tx, name, change.set, None).await?,
-                (None, Some((ownership, Some(mut lost))), Wire::SetAside) => {
+                (None, Some((ownership, Some(mut lost), _)), Wire::SetAside) => {
                     lost.set_aside_ms.get_or_insert(crate::service::now_ms());
                     lost::write(tx, name, ownership, Some(&lost)).await?;
                 }
                 // Kept as it waited, under the same epoch: raised all the
                 // same, so a write read before this registration is refused.
-                (None, Some((ownership, lost)), _) if ownership.owner == Some(host) => {
+                (None, Some((ownership, lost, _)), _) if ownership.owner == Some(host) => {
                     lost::write(tx, name, ownership, lost.as_ref()).await?;
                 }
                 _ => {}
@@ -544,7 +555,7 @@ impl PostgresStore {
             rulings.push(ruling);
         }
         // What waited for it that it no longer has goes on from the store.
-        for (name, (ownership, lost)) in &rows {
+        for (name, (ownership, lost, _)) in &rows {
             if ownership.owner == Some(host) {
                 lost::write(tx, name, ownership.lose().set, lost.as_ref()).await?;
             }
@@ -799,9 +810,10 @@ impl Store for PostgresStore {
                      update compute_sandboxes set metadata = $2, owner = $3, epoch = $4, \
                      taken = $5, unanswered_epoch = $6, unanswered_stamp = $7, \
                      landed_epoch = $8, landed_host_epoch = $9, landed_seq = $10, class = $11, \
-                     whole_epoch = $13, version = version + 1 where id = $1 and version = $12 \
+                     whole_epoch = $13, {}, version = version + 1 where id = $1 and version = $12 \
                      and not exists (select 1 from owner where lost) returning 1) {WRITTEN}",
-                    owner_lost(3, Some(1))
+                    owner_lost(3, Some(1)),
+                    lost::left(3, 4)
                 ),
                 &[
                     &fields.id,

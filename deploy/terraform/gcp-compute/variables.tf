@@ -243,7 +243,7 @@ variable "archive_prefix" {
 }
 
 variable "host_objects_by_prefix" {
-  description = "Let hosts change only objects under archive_prefix, and read only those under host_read_only_prefixes, instead of every object in the bucket. Needs everything hosts fetch from the bucket (such as the host bundle) under one of those prefixes."
+  description = "Let hosts change only objects under archive_prefix, and read only those under host_read_only_prefixes, instead of every object in the bucket. Hosts can still list every object name in the bucket (IAM conditions cannot limit listing by prefix). Needs everything hosts fetch from the bucket (such as the host bundle) under one of those prefixes."
   type        = bool
   default     = false
 }

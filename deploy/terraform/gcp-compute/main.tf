@@ -136,8 +136,11 @@ moved {
 # With host_objects_by_prefix, hosts change only the fleet's own objects
 # (archive_prefix) and read only host_read_only_prefixes, such as the host
 # bundles: nothing else an operator keeps in the bucket, such as database
-# dumps, is theirs to read or replace. Listing is allowed only under those
-# prefixes too.
+# dumps, is theirs to read or replace. Hosts still list the whole bucket:
+# Cloud Storage authorizes listing on the bucket, and IAM conditions cannot
+# test the listed prefix (that attribute exists only in credential access
+# boundaries). So a host sees the names of other objects, never their
+# contents; keep anything whose name is itself sensitive in another bucket.
 locals {
   archive_objects = "projects/_/buckets/${google_storage_bucket.archive.name}/objects/"
 }
@@ -149,8 +152,8 @@ resource "google_storage_bucket_iam_member" "host_archive_objects" {
   member = "serviceAccount:${google_service_account.host.email}"
   condition {
     title       = "fleet-objects-only"
-    description = "Only objects under ${var.archive_prefix}/."
-    expression  = "resource.name.startsWith(\"${local.archive_objects}${var.archive_prefix}/\") || api.getAttribute(\"storage.googleapis.com/objectListPrefix\", \"\").startsWith(\"${var.archive_prefix}/\")"
+    description = "Only objects under ${var.archive_prefix}/, and listing the bucket."
+    expression  = "(resource.type == \"storage.googleapis.com/Object\" && resource.name.startsWith(\"${local.archive_objects}${var.archive_prefix}/\")) || resource.type == \"storage.googleapis.com/Bucket\""
   }
 }
 
@@ -162,7 +165,7 @@ resource "google_storage_bucket_iam_member" "host_read_only_objects" {
   condition {
     title       = "read-only-${trimsuffix(replace(each.value, "/[^A-Za-z0-9_-]/", "-"), "-")}"
     description = "Read only objects under ${each.value}."
-    expression  = "resource.name.startsWith(\"${local.archive_objects}${each.value}\") || api.getAttribute(\"storage.googleapis.com/objectListPrefix\", \"\").startsWith(\"${each.value}\")"
+    expression  = "resource.type == \"storage.googleapis.com/Object\" && resource.name.startsWith(\"${local.archive_objects}${each.value}\")"
   }
 }
 
