@@ -39,9 +39,16 @@ locals {
   bundle_key = "bundles/${basename(var.host_bundle.path)}"
   archive    = "az://${azurerm_storage_container.archive.name}/fleet"
   # Azure requires an SSH key on a Linux VM. Without ssh_public_key the
-  # machines get this one, whose private half was discarded: SSH stays
-  # closed and shells go through Run Command (output shell_commands).
-  ssh_key     = var.ssh_public_key != "" ? var.ssh_public_key : "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBZcE5SyfHaNwupw4hHKj6KXoF5JUXkQvXccwITd4dnz opengeni-no-ssh"
+  # machines are created with this placeholder and remove it at first boot
+  # (no_ssh below), so no key works: SSH stays closed and shells go
+  # through Run Command (output shell_commands).
+  ssh_key = var.ssh_public_key != "" ? var.ssh_public_key : "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBZcE5SyfHaNwupw4hHKj6KXoF5JUXkQvXccwITd4dnz opengeni-no-ssh"
+  no_ssh  = var.ssh_public_key == "" ? "#!/bin/bash\n# No ssh_public_key: drop the placeholder key Azure required.\nrm -f /home/azureuser/.ssh/authorized_keys\n" : ""
+  # Azure's WireServer (168.63.129.16) is public, so the host's built-in
+  # private and link-local blocks miss it; sandbox-host.sh passes BLOCK to
+  # the host as --block. Guests' DNS goes to the host's own name server
+  # (public upstreams), not to it.
+  host_block  = "export BLOCK='168.63.129.16/32'\n"
   control_url = local.stack ? "https://${local.stack_ip}:${local.hosts_port}" : var.existing_control.url
   # Each machine's identity, by host name (the Opengeni VM's for its own).
   host_identity = merge(
@@ -54,7 +61,7 @@ locals {
   user_data = { for name, config in merge(
     { for name in local.host_names : name => "hosts/${name}.env bootstrap/sandbox-host.sh" },
     local.stack ? { stack = join(",", compact(["stack/opengeni-vm.env bootstrap/opengeni-vm.sh", local.vm_host == null ? "" : "hosts/${local.vm_host}.env bootstrap/sandbox-host.sh"])) } : {},
-    ) : name => base64gzip(templatefile("${local.bootstrap}/templates/user-data.tftpl", {
+    ) : name => base64gzip("${local.no_ssh}${templatefile("${local.bootstrap}/templates/user-data.tftpl", {
       settings = {
         CLOUD     = "azure"
         REGION    = var.region
@@ -66,7 +73,7 @@ locals {
       config = config
       cloud  = file("${local.bootstrap}/cloud/azure.sh")
       sync   = file("${local.bootstrap}/sync.sh")
-  })) }
+  })}") }
   # A host's settings (templates/sandbox-host.env.tftpl). Behind the
   # Opengeni VM, the agent link is reached at its private address and
   # compute-control dials the host's private one.
@@ -244,7 +251,7 @@ resource "azurerm_key_vault" "main" {
 resource "azurerm_role_assignment" "deployer" {
   for_each = { for p in setproduct(
     ["Storage Blob Data Contributor", "Key Vault Secrets Officer"],
-    coalescelist(var.operator_principal_ids, [data.azurerm_client_config.current.object_id]),
+    coalescelist(distinct(var.operator_principal_ids), [data.azurerm_client_config.current.object_id]),
   ) : "${p[0]}/${p[1]}" => { role = p[0], principal = p[1] } }
   scope                = each.value.role == "Key Vault Secrets Officer" ? azurerm_key_vault.main.id : azurerm_storage_account.main.id
   role_definition_name = each.value.role
@@ -304,7 +311,7 @@ resource "azurerm_storage_blob" "host_env" {
   name                 = "hosts/${each.key}.env"
   storage_container_id = azurerm_storage_container.config.id
   type                 = "Block"
-  source_content       = templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", each.value)
+  source_content       = "${templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", each.value)}${local.host_block}"
 }
 
 # Each host's first certificate: an empty placeholder the Opengeni VM (or

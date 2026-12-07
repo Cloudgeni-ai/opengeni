@@ -10,8 +10,7 @@ stack_vm_size              = "Standard_D8s_v6"
 # Or separate sandbox hosts: opengeni_vm_runs_sandboxes = false and
 # host_count = 1 or more (host_vm_size, default Standard_D4s_v6).
 
-# From a compute release cut after #8582 (it blocks Azure's WireServer,
-# 168.63.129.16, from sandboxes; older bundles don't).
+# From the compute release workflow.
 host_bundle = {
   path   = "./compute-host-<version>-x86_64-linux.tar.gz"
   sha256 = "<sha256 of the bundle>"

@@ -123,6 +123,14 @@ run "machines_sync_their_roles_from_the_deployment_container" {
     error_message = "a host's settings carry its name, its own secret and its public address (blocked for its guests)"
   }
   assert {
+    condition     = alltrue([for b in azurerm_storage_blob.host_env : endswith(b.source_content, "export BLOCK='168.63.129.16/32'\n")])
+    error_message = "every host blocks Azure's WireServer for its guests"
+  }
+  assert {
+    condition     = strcontains(local.no_ssh, "rm -f /home/azureuser/.ssh/authorized_keys")
+    error_message = "without ssh_public_key, the placeholder key is removed at first boot"
+  }
+  assert {
     condition     = azurerm_storage_account.main.shared_access_key_enabled == false && azurerm_key_vault.main.rbac_authorization_enabled == true
     error_message = "storage takes no shared keys and the vault uses RBAC"
   }
@@ -215,11 +223,21 @@ run "refuses_open_access" {
   expect_failures = [var.allowed_cidrs]
 }
 
-run "refuses_service_tags_and_any_address" {
+run "refuses_any_address" {
   command = plan
 
   variables {
-    allowed_cidrs = ["203.0.113.10/32", "Internet", "::/0"]
+    allowed_cidrs = ["203.0.113.10/32", "::/0"]
+  }
+
+  expect_failures = [var.allowed_cidrs]
+}
+
+run "refuses_service_tags" {
+  command = plan
+
+  variables {
+    allowed_cidrs = ["203.0.113.10/32", "Internet"]
   }
 
   expect_failures = [var.allowed_cidrs]
@@ -229,13 +247,37 @@ run "every_operator_can_plan" {
   command = plan
 
   variables {
-    operator_principal_ids = ["00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b"]
+    operator_principal_ids = ["00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b", "00000000-0000-0000-0000-00000000000a"]
   }
 
   assert {
     condition     = length(azurerm_role_assignment.deployer) == 4 && alltrue([for k, r in azurerm_role_assignment.deployer : contains(["00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b"], r.principal_id)])
     error_message = "each listed operator gets the storage and vault data roles, nobody else"
   }
+}
+
+run "an_operators_ssh_key_stays" {
+  command = plan
+
+  variables {
+    ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBZcE5SyfHaNwupw4hHKj6KXoF5JUXkQvXccwITd4dnz operator"
+  }
+
+  assert {
+    condition     = local.no_ssh == "" && length(azurerm_network_security_rule.ssh) == 1
+    error_message = "with ssh_public_key, the key stays and SSH opens to allowed_cidrs"
+  }
+}
+
+run "refuses_dial_cidrs_that_are_not_addresses" {
+  command = plan
+
+  variables {
+    allowed_cidrs    = []
+    existing_control = { url = "https://203.0.113.20:8443", dial_cidrs = ["Internet"] }
+  }
+
+  expect_failures = [var.existing_control]
 }
 
 run "azure_openai_as_the_vms_identity" {

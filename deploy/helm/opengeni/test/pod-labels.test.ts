@@ -2,20 +2,26 @@ import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
 import { parseAllDocuments } from "yaml";
 
-// <component>.podLabels: extra labels on each Deployment's pods (for example
-// AKS workload identity's azure.workload.identity/use), never on its selector.
+// <component>.podLabels: extra labels on each Deployment's and CronJob's pods
+// (for example AKS workload identity's azure.workload.identity/use), never on
+// a selector.
 const chart = resolve(import.meta.dir, "..");
 const helm = Bun.which("helm");
-type Deployment = {
+type PodTemplate = { metadata: { labels: Record<string, string> } };
+type Workload = {
   kind: string;
   metadata: { labels: Record<string, string> };
   spec: {
-    selector: { matchLabels: Record<string, string> };
-    template: { metadata: { labels: Record<string, string> } };
+    selector?: { matchLabels: Record<string, string> };
+    template?: PodTemplate;
+    jobTemplate?: { spec: { template: PodTemplate } };
   };
 };
 
-async function render(values: Record<string, unknown>): Promise<Map<string, Deployment>> {
+const podLabels = (workload: Workload) =>
+  (workload.spec.template ?? workload.spec.jobTemplate!.spec.template).metadata.labels;
+
+async function render(values: Record<string, unknown>): Promise<Map<string, Workload>> {
   if (!helm) throw new Error("helm is required for pod label render tests");
   const process = Bun.spawn([helm, "template", "labels-test", chart, "-f", "-"], {
     stdin: new Blob([JSON.stringify(values)]),
@@ -30,8 +36,8 @@ async function render(values: Record<string, unknown>): Promise<Map<string, Depl
   if (exitCode !== 0) throw new Error(`helm template failed: ${stderr}`);
   return new Map(
     parseAllDocuments(stdout, { version: "1.1" })
-      .map((document) => document.toJS() as Deployment)
-      .filter((manifest) => manifest?.kind === "Deployment")
+      .map((document) => document.toJS() as Workload)
+      .filter((manifest) => manifest?.kind === "Deployment" || manifest?.kind === "CronJob")
       .map((manifest) => [manifest.metadata.labels["app.kubernetes.io/component"]!, manifest]),
   );
 }
@@ -50,7 +56,7 @@ const computeControl = {
   },
 };
 
-// Each values key and the Deployments whose pods it labels.
+// Each values key and the workloads whose pods it labels.
 const owners: Record<string, string[]> = {
   api: ["api"],
   worker: ["worker-control", "worker-turns"],
@@ -58,7 +64,7 @@ const owners: Record<string, string[]> = {
   relay: ["relay"],
   artifactMaterializer: ["artifact-materializer"],
   artifactOutboxDispatcher: ["artifact-outbox-dispatcher"],
-  computeControl: ["compute-control"],
+  computeControl: ["compute-control", "compute-sweep"],
 };
 
 describe("podLabels", () => {
@@ -77,31 +83,29 @@ describe("podLabels", () => {
         podLabels: { [label]: "true", owner: key },
       };
     }
-    const deployments = await render(values);
+    const workloads = await render(values);
     for (const [key, components] of Object.entries(owners)) {
       for (const component of components) {
-        const deployment = deployments.get(component);
-        expect(deployment, component).toBeDefined();
-        expect(deployment!.spec.template.metadata.labels).toMatchObject({
+        const workload = workloads.get(component);
+        expect(workload, component).toBeDefined();
+        expect(podLabels(workload!)).toMatchObject({
           [label]: "true",
           owner: key,
         });
-        expect(deployment!.spec.selector.matchLabels[label]).toBeUndefined();
+        expect(workload!.spec.selector?.matchLabels[label]).toBeUndefined();
       }
     }
   });
 
   test("adds nothing by default", async () => {
-    const deployments = await render({
+    const workloads = await render({
       postgres: { enabled: true },
       computeControl,
     });
-    expect(deployments.size).toBeGreaterThan(0);
-    for (const deployment of deployments.values()) {
-      expect(
-        deployment.spec.template.metadata.labels["azure.workload.identity/use"],
-      ).toBeUndefined();
-      expect(deployment.spec.template.metadata.labels.owner).toBeUndefined();
+    expect(workloads.has("compute-sweep")).toBe(true);
+    for (const workload of workloads.values()) {
+      expect(podLabels(workload)["azure.workload.identity/use"]).toBeUndefined();
+      expect(podLabels(workload).owner).toBeUndefined();
     }
   });
 });

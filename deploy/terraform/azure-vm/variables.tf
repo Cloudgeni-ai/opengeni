@@ -74,8 +74,8 @@ variable "existing_control" {
   default = null
 
   validation {
-    condition     = var.existing_control == null || (startswith(try(var.existing_control.url, ""), "https://") && length(try(var.existing_control.dial_cidrs, [])) > 0 && !contains(try(var.existing_control.dial_cidrs, []), "0.0.0.0/0"))
-    error_message = "existing_control needs an https:// url and the exact dial_cidrs compute-control connects from; 0.0.0.0/0 is refused."
+    condition     = var.existing_control == null || (startswith(try(var.existing_control.url, ""), "https://") && length(try(var.existing_control.dial_cidrs, [])) > 0 && alltrue([for c in try(var.existing_control.dial_cidrs, []) : can(cidrhost(c, 0)) && !endswith(c, "/0")]))
+    error_message = "existing_control needs an https:// url and the exact dial_cidrs (CIDRs) compute-control connects from; /0 ranges and service tags are refused."
   }
 }
 

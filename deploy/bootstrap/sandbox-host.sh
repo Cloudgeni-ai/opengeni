@@ -87,6 +87,9 @@ address=$(private_ip)
 huge=$(($(awk '/MemTotal/ {print $2}' /proc/meminfo) * HUGE_PCT / 100 / 2048))
 args="--memory-profile nested"
 [ -n "$PUBLIC_IP" ] && args="$args --block $PUBLIC_IP/32"
+# Ranges the cloud's root adds (BLOCK, space-separated), such as Azure's
+# public WireServer address.
+for range in ${BLOCK:-}; do args="$args --block $range"; done
 # Sharing the machine with Opengeni: the sandboxes' share is the huge pages.
 machine=dedicated
 share=""

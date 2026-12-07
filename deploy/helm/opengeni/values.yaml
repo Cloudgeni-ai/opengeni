@@ -378,7 +378,9 @@ api:
         - ALL
   podAnnotations: {}
   # Labels added to the pods, for example `azure.workload.identity/use:
-  # "true"` for AKS workload identity. Every Deployment has its own.
+  # "true"` for AKS workload identity. Each component here has its own (not
+  # the app runtime, which runs untrusted code). Never reuse a selector key
+  # such as app.kubernetes.io/component.
   podLabels: {}
   priorityClassName: ""
   # After SIGTERM the API drains: responses close their keep-alive connections, idle
@@ -1871,8 +1873,9 @@ computeControl:
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
-  # Labels added to compute-control's pods, for example
+  # Labels added to compute-control's pods and its sweep's, for example
   # `azure.workload.identity/use: "true"` for its archive identity on AKS.
+  # Never reuse a selector key such as app.kubernetes.io/component.
   podLabels: {}
   serviceAccount:
     # A ServiceAccount of its own, for the cloud identity that reads the

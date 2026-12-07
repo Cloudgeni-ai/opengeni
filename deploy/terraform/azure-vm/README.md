@@ -33,9 +33,7 @@ Azure resources around them.
   module uses the Standard security type. If a size has no capacity
   (`AllocationFailed`), try another series or leave `zone` empty.
 - The compute host bundle (`compute-host-<version>-x86_64-linux.tar.gz`,
-  from the compute release workflow) and its SHA-256, from a release cut
-  after #8582: older bundles let sandboxes reach Azure's platform address
-  168.63.129.16 (WireServer).
+  from the compute release workflow) and its SHA-256.
 - A commit of this repository and the matching image tags (see
   `terraform.tfvars.example`).
 - Optional: an OpenAI-compatible model endpoint (`model`); otherwise
@@ -190,9 +188,10 @@ inside a sandbox: Azure's instance metadata service (169.254.169.254, so no
 managed identity token), the host's and the Opengeni VM's own addresses and
 ports, k3s's service and pod networks (Postgres, NATS, Garage, Temporal,
 compute-control, the Kubernetes API), the virtual network and the Azure
-platform address 168.63.129.16 (WireServer, blocked by host bundles from
-a commit that includes the compute fix for it; older bundles leave it
-reachable) are all unreachable.
+platform address 168.63.129.16 (WireServer, which the host's built-in
+blocks miss because it is public; this root has every host block it, and
+guests' DNS goes through the host's own name server to public ones, not
+to it) are all unreachable.
 With `existing_control`, sandboxes can also reach compute-control's hosts
 endpoint on its public address; it accepts only hosts' certificates.
 
@@ -256,12 +255,16 @@ No Opengeni VM, model or Opengeni image is created then; `host_bundle` and
    names it.
 2. Set `computeControl.archive` to `terraform output archive`, and give
    compute-control an identity allowed to write the archive container:
-   AKS workload identity (a federated credential on a user-assigned
-   identity with Storage Blob Data Contributor on `terraform output
-   archive_container_id`, for the subject
+   AKS workload identity (`az aks update -g <rg> -n <cluster>
+   --enable-oidc-issuer --enable-workload-identity` if the cluster lacks
+   it), with a federated credential on a user-assigned identity that has
+   Storage Blob Data Contributor on `terraform output
+   archive_container_id`, for the issuer `az aks show -g <rg> -n <cluster>
+   --query oidcIssuerProfile.issuerUrl -o tsv` and the subject
    `system:serviceaccount:<namespace>:<compute-control's ServiceAccount>`;
    `kubectl -n <namespace> get sa` shows its name, `<release>-opengeni-compute-control`,
    or `opengeni-compute-control` for a release named `opengeni`).
+   The label also reaches compute-control's hourly sweep.
 
    ```yaml
    computeControl:
