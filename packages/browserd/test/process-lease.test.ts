@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  extendProcessLease,
   handOffProcessLease,
   holdProcessLease,
   processGuardCommand,
@@ -366,3 +367,56 @@ guardTest("a handoff replaces the renewing holder's lease and is not overwritten
   await Bun.sleep(600);
   expect(await readFile(lease, "utf8")).toBe("1234\n");
 });
+
+guardTest("a wait extends a held lease, and once more one a killed controller left", async () => {
+  const path = await scenario("wait");
+  const lease = join(path, "browser-lease");
+  const until = Date.now() + 60_000;
+  // Held: renewed to the wait's end plus the lease lifetime (1.5 s here).
+  const hold = await holdProcessLease(lease, 60_000);
+  await extendProcessLease(lease, until, 60_000);
+  expect(Number(await readFile(lease, "utf8"))).toBe(until + 1_500);
+  await Bun.sleep(400);
+  expect(Number(await readFile(lease, "utf8"))).toBe(until + 1_500);
+  hold.release();
+
+  // Not held (its controller was killed): extended once, never shortened.
+  await writeFile(lease, `${Date.now()}\n`);
+  await extendProcessLease(lease, until, 60_000);
+  expect(await readFile(lease, "utf8")).toBe(`${until + 1_500}\n`);
+  await extendProcessLease(lease, until - 30_000, 60_000);
+  expect(await readFile(lease, "utf8")).toBe(`${until + 1_500}\n`);
+
+  // A handed-off browser's lease follows its record; a missing one stays so.
+  await writeFile(lease, "1234 handoff 1000 2000\n");
+  await extendProcessLease(lease, until, 60_000);
+  expect(await readFile(lease, "utf8")).toBe("1234 handoff 1000 2000\n");
+  await rm(lease);
+  await extendProcessLease(lease, until, 60_000);
+  expect(existsSync(lease)).toBe(false);
+});
+
+guardTest(
+  "a group whose leader exits before its lease lapses is still stopped",
+  async () => {
+    for (const tools of await shells()) {
+      const path = await scenario("leaderless");
+      const lease = join(path, "process-lease");
+      await writeFile(lease, `${Date.now() + 60_000}\n`);
+      const pid = target("sleep 1000 & wait");
+      await Bun.sleep(200);
+      const watcher = guard(tools, { leasePath: lease, pids: [pid] });
+      await Bun.sleep(300);
+      // The leader crashes; a child it started stays in its group.
+      process.kill(pid, "SIGKILL");
+      expect(await exitsWithin(pid, 2_000)).toBe(true);
+      await Bun.sleep(1_000);
+      expect(groupRunning(pid)).toBe(true);
+      expect(watcher.exitCode).toBeNull();
+      await writeFile(lease, `${Date.now() - 1}\n`);
+      expect(await groupEndsWithin(pid, 5_000)).toBe(true);
+      expect(await watcher.exited).toBe(0);
+    }
+  },
+  30_000,
+);

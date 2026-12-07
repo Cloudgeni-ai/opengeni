@@ -103,6 +103,32 @@ describe("Lightpanda native lifecycle", () => {
     }
   });
 
+  test("a server whose start terminate() overtakes is never left running", async () => {
+    const directory = await mkdtemp("/tmp/ogb-lightpanda-overtaken-");
+    const binaryPath = join(directory, "fixture-lightpanda");
+    const pidPath = join(directory, "pid");
+    await writeFile(
+      binaryPath,
+      `#!${process.execPath}\nimport { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidPath)}, String(process.pid));\nprocess.stderr.write('$msg="server running" address=127.0.0.1:43212\\n');\nawait Bun.sleep(60_000);\n`,
+      { mode: 0o700 },
+    );
+    const runner = await LightpandaRunner.create({
+      binary: { ...fixtureBinary(), path: binaryPath },
+      sessionDirectory: join(directory, "session"),
+    });
+    try {
+      const pending = runner.run(["get", "cdp-url"]);
+      await runner.terminate();
+      await expect(pending).rejects.toThrow();
+      await Bun.sleep(500);
+      const pid = Number(await readFile(pidPath, "utf8").catch(() => "0"));
+      if (pid > 0) expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      await runner.terminate();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
     "a server whose controller stops renewing its lease is stopped by its guard",
     async () => {

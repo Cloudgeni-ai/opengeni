@@ -82,7 +82,12 @@ import { uploadBrowserDownload } from "./download-upload";
 import { BrowserRecording, type RecordingFrameSource, type RecordingSummary } from "./recording";
 import type { ResolvedLightpandaBinary } from "./lightpanda-binary";
 import { LightpandaRunner } from "./lightpanda-runner";
-import { browserLeasePath, handOffProcessLease } from "./process-lease";
+import {
+  BROWSER_LEASE_TTL_MS,
+  browserLeasePath,
+  extendProcessLease,
+  handOffProcessLease,
+} from "./process-lease";
 import { ExternalProviderCdpRunner } from "./external-provider-runner";
 import { BrowserPasskeyManager } from "./passkeys";
 import {
@@ -1530,6 +1535,10 @@ export class BrowserSupervisor {
       this.detachedWaitHolds.delete(options.browserSessionId);
       if (detachedHold !== undefined && runtime.waitHoldUntil === null) {
         runtime.waitHoldUntil = detachedHold;
+        await this.leaseWaitHold(
+          runtime.sessionDirectory,
+          waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil),
+        );
       }
       this.sessions.set(options.browserSessionId, runtime);
       const observation =
@@ -3731,9 +3740,23 @@ export class BrowserSupervisor {
     if (runtime) {
       if (runtime.options.controllerGeneration !== reference.controllerGeneration) return false;
       runtime.waitHoldUntil = nextWaitHold(runtime.waitHoldUntil, hold, this.now());
-      return this.now() < waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil);
+      const ends = waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil);
+      await this.leaseWaitHold(runtime.sessionDirectory, ends);
+      return this.now() < ends;
     }
     return await this.holdDetachedForWait(reference.browserSessionId, hold);
+  }
+
+  /** A wait hold keeps the browser's lease too (process-lease.ts), so a
+   * browser whose controller is killed during the wait outlives the wait,
+   * and the session finds it again when it resumes. Best effort. */
+  private async leaseWaitHold(sessionDirectory: string, ends: number): Promise<void> {
+    if (!Number.isFinite(ends) || ends <= this.now()) return;
+    await extendProcessLease(
+      browserLeasePath(sessionDirectory),
+      Date.now() + (ends - this.now()),
+      BROWSER_LEASE_TTL_MS,
+    );
   }
 
   private detachedUnsettled(browserSessionId: string): boolean {
@@ -3754,7 +3777,18 @@ export class BrowserSupervisor {
     if (this.detachedUnsettled(browserSessionId)) return false;
     const sessionDirectory = join(this.rootDirectory, "sessions", browserSessionId);
     const record = await readDetachedBrowserRecord(sessionDirectory, browserSessionId);
-    if (!record || this.detachedUnsettled(browserSessionId)) return false;
+    if (!record) {
+      // A browser a killed controller left has no record; it is not held,
+      // but its lease is kept past the wait for the session to recover it.
+      if (!this.detachedUnsettled(browserSessionId)) {
+        await this.leaseWaitHold(
+          sessionDirectory,
+          Math.min(hold.until, this.now() + BROWSER_WAIT_HOLD_MAX_MS),
+        );
+      }
+      return false;
+    }
+    if (this.detachedUnsettled(browserSessionId)) return false;
     const current = this.detachedWaitHolds.get(browserSessionId) ?? record.waitHoldUntil ?? null;
     const next = nextWaitHold(current, hold, this.now());
     if (next === null) this.detachedWaitHolds.delete(browserSessionId);

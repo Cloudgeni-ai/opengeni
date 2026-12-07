@@ -1088,6 +1088,54 @@ recoveryE2e(
 );
 
 recoveryE2e(
+  "a browser its successor adopts after its controller is killed during a wait keeps its page past the lease",
+  async () => {
+    await withShortLeases(async () => {
+      const { rootDirectory, options, profile, cleanup } = await orphanFixture("orphan-waiting");
+      const controller = Bun.spawn(
+        [
+          process.execPath,
+          join(import.meta.dir, "fixtures", "managed-recovery-fixture.ts"),
+          JSON.stringify({ rootDirectory, options }),
+        ],
+        { stdout: "pipe", stderr: "inherit", env: { ...process.env } },
+      );
+      let second: BrowserSupervisor | undefined;
+      let browserPid: number | undefined;
+      try {
+        const line = await firstLine(controller.stdout as ReadableStream<Uint8Array>, 30_000);
+        expect((JSON.parse(line) as { state: string }).state).toBe("completed");
+        browserPid = await chromiumProfilePid(profile);
+        controller.kill("SIGKILL");
+        await controller.exited;
+        // The session waits; the control plane renews its short hold with
+        // the successor, which has no record of this browser.
+        second = await openManagedRecoverySupervisor(rootDirectory, {
+          idleReleaseMs: SHORT_IDLE_RELEASE_MS,
+        });
+        const waitEnds = Date.now() + 12_000;
+        while (Date.now() < waitEnds) {
+          await second.holdForWait(options, { until: Date.now() + 2_000 });
+          await Bun.sleep(1_000);
+        }
+        // Well past the killed controller's last lease and grace.
+        expect(processRunning(browserPid)).toBe(true);
+        const { initialUrl: _initialUrl, ...recoveryOptions } = options;
+        await second.createSession({ ...recoveryOptions, recoverExistingWorkingDirectory: true });
+        expect(await chromiumProfilePid(profile)).toBe(browserPid);
+        const targets = await second.listTargets(options);
+        expect(semanticNames(await second.observe(options, targets[0]!.id))).toContain("Orphan");
+      } finally {
+        if (controller.exitCode === null) controller.kill("SIGKILL");
+        await second?.close();
+        await cleanup(browserPid);
+      }
+    });
+  },
+  90_000,
+);
+
+recoveryE2e(
   "a browser its successor adopts outlives the handoff deadline and stops on its own after the next handoff",
   async () => {
     await withShortLeases(async () => {

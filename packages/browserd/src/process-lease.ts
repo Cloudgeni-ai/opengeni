@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { access, rename, rm, writeFile } from "node:fs/promises";
+import { access, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /**
@@ -85,6 +85,9 @@ export type ProcessLeaseHold = {
 type Hold = { readonly ttlMs: number; released: boolean };
 
 const holds = new Map<string, Set<Hold>>();
+/** A held lease never expires before this (wall clock): its controller's
+ * wait hold. Cleared when nothing holds the lease any more. */
+const floors = new Map<string, number>();
 const writes = new Map<string, Promise<void>>();
 const failedPaths = new Set<string>();
 let renewal: ReturnType<typeof setInterval> | null = null;
@@ -117,7 +120,10 @@ export async function holdProcessLease(
       hold.released = true;
       const current = holds.get(path);
       current?.delete(hold);
-      if (current?.size === 0) holds.delete(path);
+      if (current?.size === 0) {
+        holds.delete(path);
+        floors.delete(path);
+      }
       if (holds.size === 0 && renewal) {
         clearInterval(renewal);
         renewal = null;
@@ -142,11 +148,46 @@ export async function handOffProcessLease(
 ): Promise<void> {
   for (const hold of holds.get(path) ?? []) hold.released = true;
   holds.delete(path);
+  floors.delete(path);
   const expiresAt = Math.max(0, Math.ceil(lease.expiresAt));
   const line = lease.handoff
     ? `${expiresAt} handoff ${Math.max(0, Math.ceil(lease.handoff.idleMs))} ${Math.max(0, Math.ceil(lease.handoff.waitHoldMaxMs))}\n`
     : `${expiresAt}\n`;
   await enqueueWrite(path, () => line, true);
+}
+
+/** Keep the lease at `path` from expiring until `until` (wall clock), the end
+ * of a wait, plus its lifetime after it, as after a last use. A lease this
+ * controller holds is renewed that far from now on; otherwise the lease file
+ * a killed controller left is extended once, so the browser it held outlives
+ * its session's wait for that session to recover. Never shortens a lease,
+ * never creates one, and leaves a handed-off browser's to its record. */
+export async function extendProcessLease(
+  path: string,
+  until: number,
+  ttlMs: number,
+): Promise<void> {
+  const expiresAt = Math.ceil(until + (processLeaseTiming().ttlMs ?? ttlMs));
+  if (holds.has(path)) {
+    floors.set(path, Math.max(floors.get(path) ?? 0, expiresAt));
+    await renewLease(path);
+    return;
+  }
+  await enqueue(path, async () => {
+    let line: string;
+    try {
+      line = (await readFile(path, "utf8")).trim();
+    } catch {
+      return;
+    }
+    if (!/^[0-9]+$/u.test(line) || Number(line) >= expiresAt || holds.has(path)) return;
+    await writeLeaseFile(path, `${expiresAt}\n`);
+  }).catch((error: unknown) => {
+    console.warn("browserd.process_lease_write_failed", {
+      path,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 }
 
 function ensureRenewal(): void {
@@ -166,7 +207,8 @@ async function renewLease(path: string): Promise<void> {
     for (const hold of holds.get(path) ?? [])
       if (!hold.released) ttlMs = Math.max(ttlMs, hold.ttlMs);
     if (ttlMs === 0) return null;
-    return `${Date.now() + (processLeaseTiming().ttlMs ?? ttlMs)}\n`;
+    const expiresAt = Date.now() + (processLeaseTiming().ttlMs ?? ttlMs);
+    return `${Math.max(expiresAt, floors.get(path) ?? 0)}\n`;
   }).catch(() => undefined);
 }
 
@@ -220,12 +262,14 @@ async function writeLeaseFile(path: string, text: string): Promise<void> {
  * <pollSeconds> <gracePolls> <lease> <record> <pid>...`. POSIX sh only. A
  * target is identified by its start time (procfs, or `ps -o lstart` on
  * macOS) and whether it led its own process group when the guard started.
+ * A group a target leads is watched too, while it has members, even after
+ * its leader exits (a group's ID cannot be reused while it has members).
  * Stopping sends SIGTERM to each target, so a browser shuts its own children
- * down in order, waits up to ten seconds, then sends SIGKILL to a target still
- * running and to any group it led that still has members (a group's ID cannot
- * be reused while it has members), such as helpers that outlived it. A guard
- * started from a browser's launch wrapper is itself in that group and ends
- * with it. Its argv never names a browser profile, so profile-use inventories
+ * down in order, and to each such group whose leader is gone; waits up to ten
+ * seconds; then sends SIGKILL to a target still running and to each group
+ * that still has members. A guard started from a browser's launch wrapper is
+ * itself in that group: it does not watch it and ends it, itself included,
+ * last. Its argv never names a browser profile, so profile-use inventories
  * never count it.
  */
 export const PROCESS_GUARD_SCRIPT = `date=$1 sleep=$2 ps=$3 poll=$4 grace=$5 lease=$6 record=$7
@@ -293,24 +337,46 @@ expired() {
   case $now in '' | *[!0-9]*) return 1 ;; esac
   [ "$now" -ge "$((limit / 1000))" ]
 }
-targets=
-seen=
+occupied() {
+  live=
+  for q in $groups; do
+    case " $targets " in
+      *" $q "*) live="$live $q" ;;
+      *)
+        # Its leader is gone (or a zombie): watch its members while any are
+        # left. A live process with that PID is another process, so the group
+        # with that ID may be another group: stop watching it.
+        identify "$q"
+        if [ -z "$b" ] && kill -s 0 -- "-$q" 2>/dev/null; then live="$live $q"; fi
+        ;;
+    esac
+  done
+  groups=$live
+}
+identify "$$"
+own=$g
+targets= groups= seen=
 for p; do
   case $p in '' | *[!0-9]*) continue ;; esac
   identify "$p"
   [ -n "$b" ] || continue
   eval "born_$p=\\$b lead_$p=\\$g"
   targets="$targets $p"
+  if [ "$g" = "$p" ] && [ "$g" != "$own" ]; then groups="$groups $p"; fi
 done
 misses=0
-while [ -n "$targets" ]; do
+while [ -n "$targets$groups" ]; do
   "$sleep" "$poll"
   alive
-  [ -n "$targets" ] || exit 0
+  occupied
+  [ -n "$targets$groups" ] || exit 0
   if expired; then misses=$((misses + 1)); else misses=0; fi
   [ "$misses" -ge "$grace" ] || continue
   all=$targets
   for p in $all; do kill -s TERM "$p" 2>/dev/null; done
+  for q in $groups; do
+    case " $all " in *" $q "*) ;; *) kill -s TERM -- "-$q" 2>/dev/null ;; esac
+  done
   i=0
   while [ "$i" -lt 20 ] && [ -n "$targets" ]; do
     "$sleep" 0.5
@@ -319,15 +385,17 @@ while [ -n "$targets" ]; do
   done
   "$sleep" 1
   alive
+  last=
   for p in $all; do
+    case " $targets " in *" $p "*) kill -s KILL "$p" 2>/dev/null ;; esac
+    # Started from the launch wrapper, the guard is in its target's group:
+    # it ends that group, itself included, last.
     eval "g=\\$lead_$p"
-    case " $targets " in *" $p "*) live=1 ;; *) live= ;; esac
-    if [ "$g" = "$p" ]; then
-      if [ -n "$live" ] || kill -s 0 -- "-$p" 2>/dev/null; then kill -s KILL -- "-$p" 2>/dev/null; fi
-    elif [ -n "$live" ]; then
-      kill -s KILL "$p" 2>/dev/null
-    fi
+    if [ "$g" = "$p" ] && [ "$g" = "$own" ]; then last=$p; fi
   done
+  occupied
+  for q in $groups; do kill -s KILL -- "-$q" 2>/dev/null; done
+  [ -z "$last" ] || kill -s KILL -- "-$last" 2>/dev/null
   exit 0
 done
 `;
