@@ -69,6 +69,10 @@ test("automation rules deduplicate API replicas and sum only this deployment's a
     `opengeni_automation_runs_total{environment="production",namespace="fixture",release="${release}",outcome="ok",trigger_kind="event",instance="${instance}"}`;
   const costSeries = (instance: string, source: string, payer = "deployment") =>
     `opengeni_model_provider_cost_micros_total{${labels},source="${source}",payer="${payer}",instance="${instance}"}`;
+  // 0.06 USD/min except for two-hour bursts starting at 24h and 192h.
+  // Last week's burst was 0.60 USD/min ($36 in the hour).
+  const weeklyCosts = (currentMicrosPerMinute: number) =>
+    `0+60000x1440 87000000+600000x119 158460000+60000x9959 ${756000000 + currentMicrosPerMinute}+${currentMicrosPerMinute}x119`;
   const directory = mkdtempSync(join(tmpdir(), "opengeni-automation-rules-"));
   try {
     writeFileSync(join(directory, "rules.yml"), Bun.YAML.stringify({ groups }));
@@ -120,7 +124,7 @@ test("automation rules deduplicate API replicas and sum only this deployment's a
           {
             // A steady day of 1 run and 0.06 USD a minute, then two hours at
             // ten times that: both ramps fire. Another release's ramp does not.
-            name: "a ramp against the deployment's own trailing day warns",
+            name: "without week-old history a ramp against the deployment's own trailing day warns",
             interval: "1m",
             input_series: [
               { series: runSeries("api-a"), values: "0+1x1440 1450+10x120" },
@@ -142,6 +146,36 @@ test("automation rules deduplicate API replicas and sum only this deployment's a
                 eval_time: "25h50m",
                 alertname: "OpenGeniAutomationCostRamp",
                 exp_alerts: firing("OpenGeniAutomationCostRamp", 36),
+              },
+            ],
+          },
+          {
+            name: "an equally expensive spike in the same hour as last week stays quiet",
+            interval: "1m",
+            input_series: [
+              {
+                series: costSeries("worker-a", "schedule", "external"),
+                values: weeklyCosts(600000),
+              },
+            ],
+            alert_rule_test: [
+              { eval_time: "193h50m", alertname: "OpenGeniAutomationCostRamp", exp_alerts: [] },
+            ],
+          },
+          {
+            name: "a new spend ramp above both baselines warns even for externally paid usage",
+            interval: "1m",
+            input_series: [
+              {
+                series: costSeries("worker-a", "schedule", "external"),
+                values: weeklyCosts(2400000),
+              },
+            ],
+            alert_rule_test: [
+              {
+                eval_time: "193h50m",
+                alertname: "OpenGeniAutomationCostRamp",
+                exp_alerts: firing("OpenGeniAutomationCostRamp", 144),
               },
             ],
           },

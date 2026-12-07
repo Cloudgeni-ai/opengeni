@@ -597,8 +597,8 @@
     },
     {
       "id": 15,
-      "title": "Runs and cost against the trailing day",
-      "description": "The last hour against the hourly average of the trailing 24 hours, the inputs of the non-paging OpenGeniAutomationRunsRamp and OpenGeniAutomationCostRamp alerts (3x by default, above 20 runs or 5 USD an hour).",
+      "title": "Hourly runs and cost against their alert baselines",
+      "description": "Run count is compared with its trailing 24h hourly average. Cost is compared with the larger of its trailing 24h hourly average and its cost in the same hour one week ago. If the week-old sample is missing, cost uses the daily average alone. Both alerts are non-paging (3x by default, with floors of 20 runs or 5 USD an hour).",
       "type": "timeseries",
       "gridPos": {
         "h": 8,
@@ -664,6 +664,17 @@
           "refId": "D",
           "expr": "sum(increase(opengeni_model_provider_cost_micros_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\",source=\"schedule\"}[24h])) / 1e6 / 24",
           "legendFormat": "cost hourly average, 24h (USD)",
+          "editorMode": "code",
+          "range": true,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          }
+        },
+        {
+          "refId": "E",
+          "expr": "sum(opengeni:automation_provider_cost_usd:increase1h{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"} offset 1w)",
+          "legendFormat": "cost same hour last week (USD)",
           "editorMode": "code",
           "range": true,
           "datasource": {
