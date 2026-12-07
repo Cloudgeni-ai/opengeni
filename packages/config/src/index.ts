@@ -13862,19 +13862,24 @@ export function sandboxPlanLimitTier(
 }
 
 /** The plan limits that bound an organization with this standing (see
- * sandboxPlanLimitTier). A tier absent from the table is unbounded. */
+ * sandboxPlanLimitTier). A tier absent from the table is unbounded. An
+ * organization that has paid never gets the unpaid-only fields
+ * (paidSandboxPlanLimit), even from a paid plan an operator gave them: lease
+ * admission does not meter or check those for it, so the reaper must not
+ * enforce them either. */
 export function sandboxPlanLimitForStanding(
   limits: SandboxPlanLimits,
   standing: { tier: string; paidHistory?: boolean | undefined },
   options: { subscriptionPlansEnabled?: boolean | undefined } = {},
 ): SandboxPlanLimit {
   const tier = sandboxPlanLimitTier(limits, standing, options);
-  return Object.hasOwn(limits, tier) ? (limits[tier] ?? {}) : {};
+  const limit = Object.hasOwn(limits, tier) ? (limits[tier] ?? {}) : {};
+  return standing.paidHistory === true ? paidSandboxPlanLimit(limit) : limit;
 }
 
-/** @deprecated Opengeni no longer uses it: an organization that has paid
- * gets a paid plan's limits (sandboxPlanLimitForStanding). Kept for
- * existing importers. */
+/** Plan-limit fields that bound only an organization that has not paid:
+ * one that has gets none of them, whatever its plan's limits say
+ * (sandboxPlanLimitForStanding). */
 export const UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS = [
   "runningBoxesPerPerson",
   "boxSecondsPerOrganizationPerDay",
@@ -13883,8 +13888,7 @@ export const UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS = [
   "cardTrialBoxSeconds",
 ] as const satisfies readonly (keyof SandboxPlanLimit)[];
 
-/** @deprecated `limit` without UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS; use
- * sandboxPlanLimitForStanding. Kept for existing importers. */
+/** `limit` without UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS. */
 export function paidSandboxPlanLimit(limit: SandboxPlanLimit): SandboxPlanLimit {
   if (!UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS.some((field) => limit[field] !== undefined)) {
     return limit;

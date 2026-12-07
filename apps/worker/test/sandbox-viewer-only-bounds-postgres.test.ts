@@ -17,6 +17,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { createObservability } from "@opengeni/observability";
 import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
 import type { ActivityServices } from "../src/activities/types";
+import { boundComputeBoundedWarmBoxes } from "../src/activities/sandbox-compute-bounds";
 import {
   boundViewerOnlyWarmBoxes,
   planViewerOnlyIdleDrains,
@@ -410,6 +411,42 @@ describe("boundViewerOnlyWarmBoxes (real PostgreSQL)", () => {
     for (const box of boxes) {
       expect(await liveness(ids.workspaceId, box.groupId)).toBe("warm");
     }
+  }, 180_000);
+
+  test("the compute reaper never enforces a daily budget on a free organization that bought credit, even one set on Pro", async () => {
+    const make = async (paid: boolean) => {
+      const ids = await workspace();
+      await admin`insert into organization_plans (account_id, plan_key, status)
+        values (${ids.accountId}, 'free', 'active')`;
+      await admin`update managed_accounts set created_at = now() - interval '10 days'
+        where id = ${ids.accountId}`;
+      if (paid) {
+        await admin`insert into credit_ledger_entries (account_id, type, amount_micros, idempotency_key)
+          values (${ids.accountId}::uuid, 'credit_topup', 5000000, ${crypto.randomUUID()})`;
+      }
+      return { ids, box: await warmViewerBox(ids, 1) };
+    };
+    const paying = await make(true);
+    const unpaid = await make(false);
+    // A spent day on Free and on Pro.
+    const settings = testSettings({
+      sandboxBackend: "modal",
+      sandboxViewerIdleDrainMs: 30 * MINUTE,
+      sandboxMaxViewerOnlyBoxesPerWorkspace: 0,
+      sandboxPlanLimitsJson:
+        '{"free":{"boxSecondsPerOrganizationPerDay":0},"pro":{"boxSecondsPerOrganizationPerDay":0}}',
+    }) satisfies Settings;
+    const { observability } = recordingObservability();
+    const warm = (await listMeterableWarmLeases(db)).filter(
+      (row) => row.accountId === paying.ids.accountId || row.accountId === unpaid.ids.accountId,
+    );
+    const result = await boundComputeBoundedWarmBoxes(
+      { db, settings, observability: observability as never },
+      warm,
+    );
+    expect(result.drained.compute_daily_budget).toBe(1);
+    expect(await liveness(paying.ids.workspaceId, paying.box.groupId)).toBe("warm");
+    expect(await liveness(unpaid.ids.workspaceId, unpaid.box.groupId)).not.toBe("warm");
   }, 180_000);
 
   test("host-provisioned and enterprise organizations are outside both bounds", async () => {

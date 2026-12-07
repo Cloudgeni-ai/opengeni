@@ -3405,6 +3405,16 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
     expect(sandboxPlanLimitForStanding(operator, { tier: "free", paidHistory: true })).toEqual({
       runningBoxesPerOrganization: 7,
     });
+    // Never the unpaid-only bounds, even ones an operator sets on Pro:
+    // admission does not check them for an organization that has paid.
+    const proBudget = parseSandboxPlanLimitsJson(
+      '{"free":{"runningBoxesPerOrganization":2},"pro":{"runningBoxesPerOrganization":7,"boxSecondsPerOrganizationPerDay":60,"idleDrainAllHolders":true}}',
+    );
+    for (const tier of ["free", "pro"]) {
+      expect(sandboxPlanLimitForStanding(proBudget, { tier, paidHistory: true })).toEqual({
+        runningBoxesPerOrganization: 7,
+      });
+    }
     expect(
       sandboxPlanLimitForStanding(parseSandboxPlanLimitsJson('{"free":{}}'), {
         tier: "free",
