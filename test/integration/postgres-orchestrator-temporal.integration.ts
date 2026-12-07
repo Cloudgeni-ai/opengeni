@@ -7,9 +7,13 @@ import {
   createDb,
   createOrchestratorSessionRouter,
   createScheduledTask,
+  deleteScheduledTask,
+  orchestratorPostgresOwnedWork,
+  orchestratorTemporalScheduleDrainCount,
   readOrchestratorSession,
   recordOrchestratorCutoverMarker,
   signalOrchestratorSession,
+  updateScheduledTask,
   type DbClient,
 } from "@opengeni/db";
 import { resolveOrchestratorEngines } from "@opengeni/config";
@@ -56,6 +60,11 @@ import {
   createOrchestratorApiWorkflowClient,
   type ApiWorkflowClientBundle,
 } from "../../apps/api/src/orchestrator/workflow-client";
+import {
+  processTemporalScheduleCleanupClaims,
+  scheduleCleanupDeleteInput,
+  scheduledTaskRemovalOf,
+} from "../../apps/api/src/temporal-schedule-cleanup";
 import { createOrchestratorWorkerRuntime } from "../../apps/worker/src/orchestrator/runtime";
 import { runScheduledTaskTick } from "../../apps/worker/src/orchestrator/schedules";
 import { fixedTurnAdmission } from "../../apps/worker/src/orchestrator/turn-runner";
@@ -488,6 +497,106 @@ suite("scheduled task handover with a real Temporal server", () => {
     }
     expect((await port.describe(paused.temporalScheduleId))!.paused).toBe(true);
     for (const subject of [active, paused]) await retire(subject);
+  }, 90_000);
+
+  // Review finding (P2): deleting a task without a next fire left its
+  // Postgres row, so the rollback drain check never reached 0.
+  test("deleting tasks without a next fire drops their rows; a stale row goes with the rollback sweep, and both drain checks reach 0", async () => {
+    if (!client || !port) return;
+    const sync = createOrchestratedScheduleSynchronizer({
+      db: client.db,
+      jobs: jobs!,
+      primary: "postgres",
+      temporal: port,
+    });
+    const deleteLikeTheApi = async (subject: ScheduledTask, settle: boolean) => {
+      const deleted = await deleteScheduledTask(client!.db, scope.workspaceId, subject.id);
+      if (!settle) return;
+      const settled = await processTemporalScheduleCleanupClaims(
+        {
+          db: client!.db,
+          deleteSchedule: async (temporalScheduleId, claim) => {
+            const input = scheduleCleanupDeleteInput(temporalScheduleId, claim);
+            await sync.remove(input.temporalScheduleId, scheduledTaskRemovalOf(input));
+          },
+        },
+        [deleted.cleanup!],
+      );
+      expect(settled).toMatchObject({ claimed: 1, deleted: 1, failed: 0 });
+    };
+
+    const paused = await task(60, "skip");
+    await sync.sync(paused);
+    await updateScheduledTask(client.db, scope.workspaceId, paused.id, { status: "paused" });
+    await sync.sync(paused);
+    expect((await row(paused))!).toMatchObject({ backend: "postgres", nextFireAtMs: null });
+
+    const runAt = new Date((await databaseClockMs(client.db)) + 1_500).toISOString();
+    const once = await createScheduledTask(client.db, {
+      ...scope,
+      name: "Handed-over one-off",
+      status: "active",
+      schedule: { type: "once", runAt },
+      temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
+      runMode: "new_session_per_run",
+      overlapPolicy: "skip",
+      agentConfig: { prompt: "Review activity", resources: [], tools: [], metadata: {} },
+      metadata: {},
+      createdBy: { kind: "subject", subjectId: scope.subjectId },
+    });
+    await sync.sync(once);
+    await Bun.sleep(2_500);
+    await tick(once);
+    expect((await row(once))!).toMatchObject({ remainingActions: 0, nextFireAtMs: null });
+
+    const nowMs = await databaseClockMs(client.db);
+    const ended = await createScheduledTask(client.db, {
+      ...scope,
+      name: "Handed-over ended",
+      status: "active",
+      schedule: {
+        type: "interval",
+        everySeconds: 60,
+        startAt: new Date(nowMs - 600_000).toISOString(),
+        endAt: new Date(nowMs - 60_000).toISOString(),
+      },
+      temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
+      runMode: "new_session_per_run",
+      overlapPolicy: "skip",
+      agentConfig: { prompt: "Review activity", resources: [], tools: [], metadata: {} },
+      metadata: {},
+      createdBy: { kind: "subject", subjectId: scope.subjectId },
+    });
+    await sync.sync(ended);
+    expect((await row(ended))!.nextFireAtMs).toBeNull();
+
+    // A paused task deleted by a replica that only removed the Temporal
+    // Schedule (the release before this fix): its row stays behind.
+    const stale = await task(60, "skip");
+    await sync.sync(stale);
+    await updateScheduledTask(client.db, scope.workspaceId, stale.id, { status: "paused" });
+    await sync.sync(stale);
+    await deleteLikeTheApi(stale, false);
+    await port.remove(stale.temporalScheduleId);
+
+    for (const subject of [paused, once, ended]) {
+      await deleteLikeTheApi(subject, true);
+      expect(await row(subject)).toBeNull();
+      expect(await port.describe(subject.temporalScheduleId)).toBeNull();
+    }
+    expect((await row(stale))?.backend).toBe("postgres");
+    expect((await orchestratorPostgresOwnedWork(client.db)).schedules).toBe(1);
+
+    // Roll back: Temporal primary. The sweep drops the stale row instead of
+    // settling on it, and creates no Temporal Schedule for a deleted task.
+    const back = await runScheduledTaskHandoverSweep({ ...context(), primary: "temporal" });
+    expect(back.failed).toBe(0);
+    expect(await row(stale)).toBeNull();
+    expect(await port.describe(stale.temporalScheduleId)).toBeNull();
+    expect((await orchestratorPostgresOwnedWork(client.db)).schedules).toBe(0);
+    expect(await orchestratorTemporalScheduleDrainCount(client.db)).toBe(0);
+    const again = await runScheduledTaskHandoverSweep({ ...context(), primary: "temporal" });
+    expect(again).toMatchObject({ listed: 0, failed: 0 });
   }, 90_000);
 });
 

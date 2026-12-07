@@ -4,7 +4,10 @@ import {
   deleteScheduledTaskLifecycle,
   type ApiRouteDeps,
 } from "@opengeni/core";
-import { processTemporalScheduleCleanupClaims } from "./temporal-schedule-cleanup";
+import {
+  processTemporalScheduleCleanupClaims,
+  scheduleCleanupDeleteInput,
+} from "./temporal-schedule-cleanup";
 
 /** Shared HTTP/MCP domain operation: authorize, tombstone, persist, then accelerate cleanup. */
 export async function deleteScheduledTaskWithDurableCleanup(
@@ -21,8 +24,10 @@ export async function deleteScheduledTaskWithDurableCleanup(
       await processTemporalScheduleCleanupClaims(
         {
           db: deps.db,
-          deleteSchedule: async (temporalScheduleId) =>
-            await deps.workflowClient.deleteScheduledTaskSchedule({ temporalScheduleId }),
+          deleteSchedule: async (temporalScheduleId, claim) =>
+            await deps.workflowClient.deleteScheduledTaskSchedule(
+              scheduleCleanupDeleteInput(temporalScheduleId, claim),
+            ),
         },
         claims,
       );

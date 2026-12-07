@@ -30,6 +30,7 @@ import {
 import type { OrchestratorJobs } from "@opengeni/db/orchestrator-jobs";
 import type { ScheduleClient } from "@temporalio/client";
 import type { ScheduledTaskSynchronizer } from "./scheduled-task-sync";
+import { scheduledTaskRemovalOf } from "../temporal-schedule-cleanup";
 
 /**
  * The API's session workflow client when the Postgres orchestrator runs
@@ -536,8 +537,11 @@ export async function createOrchestratorApiWorkflowClient<
     ...sessionMethods,
     syncScheduledTask: async ({ task, onFailure }) =>
       await openSchedules.synchronizer.sync(task, onFailure),
-    deleteScheduledTaskSchedule: async ({ temporalScheduleId }) =>
-      await openSchedules.synchronizer.remove(temporalScheduleId),
+    deleteScheduledTaskSchedule: async (input) =>
+      await openSchedules.synchronizer.remove(
+        input.temporalScheduleId,
+        scheduledTaskRemovalOf(input),
+      ),
     check: async () => {
       await Promise.all([
         base?.check ? base.check() : orchestratorDatabaseNowMs(db),

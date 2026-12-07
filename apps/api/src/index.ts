@@ -77,7 +77,10 @@ import { startTeamsBotPump } from "./integrations/teams-bot";
 import { startSlackInteractionPump } from "./integrations/slack-interactions";
 import { startSlackAgentUpdatePump } from "./integrations/slack-agent-updates";
 import { startMemorySlackPublicationPump } from "./memory-slack-delivery";
-import { startTemporalScheduleCleanupPump } from "./temporal-schedule-cleanup";
+import {
+  scheduleCleanupDeleteInput,
+  startTemporalScheduleCleanupPump,
+} from "./temporal-schedule-cleanup";
 import { closeNativeExternalVaultProviders } from "./integrations/external-vault-providers";
 import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
 import { createTemporalScheduleSynchronizer } from "./temporal-schedule-sync";
@@ -606,8 +609,10 @@ export async function startApi(options: StartApiOptions = {}) {
   });
   const stopTemporalScheduleCleanupPump = startTemporalScheduleCleanupPump({
     db: dbClient.db,
-    deleteSchedule: async (temporalScheduleId) => {
-      await workflowClient.client.deleteScheduledTaskSchedule({ temporalScheduleId });
+    deleteSchedule: async (temporalScheduleId, claim) => {
+      await workflowClient.client.deleteScheduledTaskSchedule(
+        scheduleCleanupDeleteInput(temporalScheduleId, claim),
+      );
     },
     observability,
   });

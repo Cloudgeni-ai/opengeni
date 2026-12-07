@@ -17,7 +17,9 @@ import {
   deleteScheduledTaskOrchestration,
   listScheduledTaskHandoverCandidates,
   lockScheduledTaskOrchestration,
+  readScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
+  withScheduledTaskScope,
   type ScheduledTaskOrchestration,
   type ScheduledTaskOrchestrationBackend,
   type ScheduledTaskRef,
@@ -102,6 +104,25 @@ function liveTask(
   if (!task || task.deletedAt !== null || task.schedule.type === "manual") return null;
   const { deletedAt: _deletedAt, ...live } = task;
   return live;
+}
+
+/**
+ * Delete the orchestration row (and its claims row) of a task that is
+ * tombstoned or gone, in `tx` under the task's schedule writer lock and its
+ * workspace scope. A live task, or a row under another schedule id, is left
+ * alone. True when a row was deleted.
+ */
+export async function forgetRemovedScheduledTask(
+  tx: Database,
+  taskId: string,
+  temporalScheduleId: string,
+): Promise<boolean> {
+  const row = await lockScheduledTaskOrchestration(tx, taskId);
+  if (!row || row.temporalScheduleId !== temporalScheduleId) return false;
+  const current = await getScheduledTaskIncludingDeleted(tx, row.workspaceId, taskId);
+  if (current && current.deletedAt === null) return false;
+  await deleteScheduledTaskOrchestration(tx, taskId);
+  return true;
 }
 
 /**
@@ -190,9 +211,13 @@ async function handoverStep(
 
   const owner = row?.backend ?? "temporal";
   if (!live) {
-    // Nothing to own. The synchronizer removes a Postgres row of a deleted
-    // task; a Temporal-owned one has no row.
-    return stop(owner, "settled");
+    // Nothing to own (deleted, or now manual). Drop the row as the sync
+    // does, so a task without a next fire (paused, finished run-once, past
+    // its end) does not stay counted by either drain check.
+    if (!row) return stop(owner, "settled");
+    if (temporal) await temporal.remove(task.temporalScheduleId);
+    await deleteScheduledTaskOrchestration(tx, task.id);
+    return stop("temporal", "settled");
   }
   if (owner === target) return stop(owner, "settled");
 
@@ -446,7 +471,13 @@ export async function runScheduledTaskHandoverSweep(
     visited.add(ref.taskId);
     try {
       const task = await getScheduledTaskIncludingDeleted(context.db, ref.workspaceId, ref.taskId);
-      if (!task) return;
+      if (!task) {
+        // A row whose task is gone (its foreign key normally deletes it).
+        if (temporalScheduleId === null && (await forgetOrphanedScheduledTask(context, ref))) {
+          result.settled += 1;
+        }
+        return;
+      }
       // A Temporal Schedule names its task in its memo; skip one that does
       // not match the task (a stale or foreign schedule is not this task's).
       if (
@@ -499,6 +530,25 @@ export async function runScheduledTaskHandoverSweep(
     }
   }
   return result;
+}
+
+/** Delete the orchestration row of a task that no longer exists, under its writer lock. */
+async function forgetOrphanedScheduledTask(
+  context: ScheduledTaskHandoverContext,
+  ref: ScheduledTaskRef,
+): Promise<boolean> {
+  const row = await withScheduledTaskScope(context.db, ref, (tx) =>
+    readScheduledTaskOrchestration(tx, ref.taskId),
+  );
+  if (!row) return false;
+  return await context.db.transaction(async (tx) => {
+    await lockScheduledTaskScheduleWriter(tx, row.temporalScheduleId);
+    const deleted = await withWorkspaceRls(tx, ref.workspaceId, (scoped) =>
+      forgetRemovedScheduledTask(scoped, ref.taskId, row.temporalScheduleId),
+    );
+    if (deleted && context.temporal) await context.temporal.remove(row.temporalScheduleId);
+    return deleted;
+  });
 }
 
 export type ScheduledTaskHandoverSweepHandle = { close(): Promise<void> };

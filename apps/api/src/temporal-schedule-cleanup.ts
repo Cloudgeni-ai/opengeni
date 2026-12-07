@@ -15,9 +15,33 @@ const CLEANUP_POLL_INTERVAL_MS = 1_000;
 
 type TemporalScheduleCleanupDependencies = {
   db: Database;
-  deleteSchedule: (temporalScheduleId: string) => Promise<void>;
+  /** `claim` names the deleted task, so its orchestration state can go too. */
+  deleteSchedule: (
+    temporalScheduleId: string,
+    claim?: Pick<TemporalScheduleCleanupClaim, "workspaceId" | "scheduledTaskId">,
+  ) => Promise<void>;
   observability?: Pick<Observability, "info" | "warn" | "error">;
 };
+
+/** The workflow client's `deleteScheduledTaskSchedule` input for a cleanup claim. */
+export function scheduleCleanupDeleteInput(
+  temporalScheduleId: string,
+  claim?: Pick<TemporalScheduleCleanupClaim, "workspaceId" | "scheduledTaskId">,
+): { temporalScheduleId: string; workspaceId?: string; scheduledTaskId?: string | null } {
+  return claim
+    ? { temporalScheduleId, workspaceId: claim.workspaceId, scheduledTaskId: claim.scheduledTaskId }
+    : { temporalScheduleId };
+}
+
+/** The deleted task a `deleteScheduledTaskSchedule` input names, when it names one. */
+export function scheduledTaskRemovalOf(input: {
+  workspaceId?: string;
+  scheduledTaskId?: string | null;
+}): { workspaceId: string; taskId: string } | undefined {
+  return input.workspaceId && input.scheduledTaskId
+    ? { workspaceId: input.workspaceId, taskId: input.scheduledTaskId }
+    : undefined;
+}
 
 export type TemporalScheduleCleanupBatchResult = {
   claimed: number;
@@ -47,7 +71,7 @@ export async function processTemporalScheduleCleanupClaims(
   const results = await Promise.all(
     claims.map(async (claim): Promise<"deleted" | "failed" | "stale"> => {
       try {
-        await deps.deleteSchedule(claim.temporalScheduleId);
+        await deps.deleteSchedule(claim.temporalScheduleId, claim);
         const settled = await settleTemporalScheduleCleanup(deps.db, {
           id: claim.id,
           claimId: claim.claimId,
