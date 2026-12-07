@@ -2912,8 +2912,9 @@ const SettingsSchema = z.object({
   // false accepts any certificate and is logged as a warning at startup.
   smtpTlsVerify: EnvBoolean.default(true),
   // Base64 of a PEM CA certificate (or bundle) the relay's certificate chains
-  // to, for a relay behind a private CA. Trusted in addition to the system
-  // roots, for the SMTP connection only.
+  // to, for a relay behind a private CA. When set it is the only CA trusted
+  // for the SMTP connection (the system roots are not), and it applies to that
+  // connection only.
   smtpTlsCaCertificateBase64: z.string().optional(),
   smtpUsername: z.string().optional(),
   smtpPassword: z.string().optional(),
