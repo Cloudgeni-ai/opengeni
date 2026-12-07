@@ -912,6 +912,48 @@ describe("capability continuation API", () => {
     expect(wakes()).toBe(wakesBefore + 1);
   });
 
+  test("a card whose continuation fails to queue keeps its chat's wait for the next view", async () => {
+    const f = await fixture();
+    const waitingIn = async (sessionId: string) => {
+      const [row] = await shared.admin<Array<{ since: Date | null }>>`
+        select awaiting_connection_since as since from sessions where id = ${sessionId}`;
+      return row!.since !== null;
+    };
+    const wakes = () => f.workflow.calls.filter((call) => call === "wakeSessionWorkflow").length;
+    const session = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
+    await connectFiken(f);
+    await attachFiken(f, session.id);
+    const wakesBefore = wakes();
+    const alreadyDone = () =>
+      continueAfterSetup(f, session.id, "api:fiken", f.host, { alreadyDone: true });
+    // A transient database failure while queueing this chat's continuation.
+    const failQueue = `fail_capability_continuation_${session.id.replaceAll("-", "")}`;
+    await shared.admin.unsafe(
+      `create function ${failQueue}() returns trigger language plpgsql as $$
+       begin raise exception 'transient failure'; end $$`,
+    );
+    await shared.admin.unsafe(
+      `create trigger ${failQueue} before insert on session_system_updates for each row
+       when (new.session_id = '${session.id}'::uuid) execute function ${failQueue}()`,
+    );
+    try {
+      const failed = await alreadyDone();
+      expect(failed.status).toBeGreaterThanOrEqual(500);
+      expect(await waitingIn(session.id)).toBe(true);
+      expect(wakes()).toBe(wakesBefore);
+    } finally {
+      await shared.admin.unsafe(`drop trigger ${failQueue} on session_system_updates`);
+      await shared.admin.unsafe(`drop function ${failQueue}()`);
+    }
+
+    // The next view retries: the agent continues and the wait clears.
+    const retried = await alreadyDone();
+    expect(retried.status, await retried.clone().text()).toBe(200);
+    expect(((await retried.json()) as { outcome: string }).outcome).toBe("queued");
+    expect(await waitingIn(session.id)).toBe(false);
+    expect(wakes()).toBe(wakesBefore + 1);
+  });
+
   test("a request to add a server counts as the card of the capability it became", async () => {
     const f = await fixture();
     const created = await f.app.request(sessionsPath(f), {

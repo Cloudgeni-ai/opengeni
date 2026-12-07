@@ -264,16 +264,19 @@ export function continueAfterCapabilitySetup(
  * usable here, that this chat still waits on this card and that the viewer is
  * the person it asked; then it clears the wait and lets the agent continue,
  * as finishing setup on the card would have. Never fails the card. Sent once
- * per chat and capability for the page's life: every view and remount of the
- * same card shares it.
+ * per wait (`awaitingSince`, when the chat began waiting): every view and
+ * remount of the card shares it, and a later wait in the same chat is settled
+ * again. A request that failed in transit or found the capability not yet
+ * ready is sent again by the next view.
  */
 export function settleFinishedCapabilityCard(
   client: ChatClient<OpenGeniClient>,
   workspaceId: string,
   sessionId: string,
   capabilityId: string,
+  awaitingSince: string,
 ): void {
-  const key = `${workspaceId}\u0000${sessionId}\u0000${capabilityId}`;
+  const key = `${workspaceId}\u0000${sessionId}\u0000${capabilityId}\u0000${awaitingSince}`;
   if (settledCards.has(key)) return;
   settledCards.add(key);
   void Promise.resolve()
@@ -283,11 +286,16 @@ export function settleFinishedCapabilityCard(
         alreadyDone: true,
       }),
     )
-    // A request that failed in transit may be sent again by the next view of
-    // the card; one the server refused (an older server) is not.
-    .catch((error: unknown) => {
-      if (!(error instanceof OpenGeniApiError) || error.status >= 500) settledCards.delete(key);
-    });
+    .then(
+      (response) => {
+        if (response?.outcome === "not_needed" && response.reason === "not_ready")
+          settledCards.delete(key);
+      },
+      // One the server refused (an older server) is not sent again.
+      (error: unknown) => {
+        if (!(error instanceof OpenGeniApiError) || error.status >= 500) settledCards.delete(key);
+      },
+    );
 }
 
 const settledCards = new Set<string>();

@@ -438,7 +438,6 @@ export function useMcpCapabilityConnect({
   // on "couldn't check", never on Connect.
   const checkedOnce = useRef(remembered !== null);
   // This mount already asked the server to settle a wait its card found done.
-  const settledWait = useRef(false);
   const startKey = useRef(crypto.randomUUID());
   const advanceKey = useRef(crypto.randomUUID());
   const startInput = useRef<string | null>(null);
@@ -545,16 +544,14 @@ export function useMcpCapabilityConnect({
     // connection card: setup finished where no card saw it (another window or
     // device, or after the card was closed). Settle that wait once, as
     // finishing setup here would have; the server checks it is this card's.
-    if (
-      options.mount &&
-      reading.complete &&
-      sessionId &&
-      session?.awaitingConnectionSince &&
-      !settledWait.current
-    ) {
-      settledWait.current = true;
-      settleFinishedCapabilityCard(client, workspaceId, sessionId, resolved.id);
-    }
+    if (options.mount && reading.complete && sessionId && session?.awaitingConnectionSince)
+      settleFinishedCapabilityCard(
+        client,
+        workspaceId,
+        sessionId,
+        resolved.id,
+        session.awaitingConnectionSince,
+      );
     if (checkFailedRef.current) {
       checkFailedRef.current = false;
       setCheckFailed(false);

@@ -513,6 +513,14 @@ type SessionRouteDeps = ApiRouteDeps & Pick<ViewerServices, "establishSandboxSes
 const BACKGROUND_COMMAND_STOP_DELIVERY_TIMEOUT_MS = 5_000;
 /** How long after a chat began waiting a card found already done still continues its agent. */
 const ALREADY_DONE_CONTINUE_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** The chat still waits on the card: its next view sends the request again. */
+function alreadyDoneSettleRetryError(): ApiHttpError {
+  return new ApiHttpError(503, {
+    code: "upstream_unavailable",
+    message: "The chat's wait could not be cleared. Try again.",
+    retryable: true,
+  });
+}
 /** Readers without schedule authority see no schedule relationship at all. */
 const NO_SESSION_SCHEDULE_TARGETS: SessionScheduleTargets = {
   scheduled: new Set<string>(),
@@ -3698,25 +3706,37 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       }
       // The card is done: it no longer needs the person, here or in another
       // chat that asked for the same account, whatever the agent does next.
-      // A card that found it already done settles its own chat only.
-      await withdrawConnectionCardNotices(
-        { accountId: grant.accountId, subjectId: grant.subjectId },
-        workspaceId,
-        sessionId,
-        noticeKeys,
-        { thisChatOnly: alreadyDone },
-      ).catch(() => undefined);
+      // A card that found it already done settles its own chat only, and
+      // only after the agent's continuation is durably queued: a failure
+      // before then leaves the wait in place for the next view to retry.
+      if (!alreadyDone)
+        await withdrawConnectionCardNotices(
+          { accountId: grant.accountId, subjectId: grant.subjectId },
+          workspaceId,
+          sessionId,
+          noticeKeys,
+        ).catch(() => undefined);
+      const settleThisChat = () =>
+        withdrawConnectionCardNotices(
+          { accountId: grant.accountId, subjectId: grant.subjectId },
+          workspaceId,
+          sessionId,
+          noticeKeys,
+          { thisChatOnly: true },
+        );
       // A wait older than a day is only cleared: opening an old chat never
       // starts its agent on a task the person has likely moved on from.
       if (
         alreadyDone &&
         session.awaitingConnectionSince &&
         Date.now() - Date.parse(session.awaitingConnectionSince) > ALREADY_DONE_CONTINUE_WINDOW_MS
-      )
+      ) {
+        await settleThisChat();
         return c.json({
           outcome: "not_needed",
           reason: "no_card",
         } satisfies ContinueAfterCapabilitySetupResponse);
+      }
       const result = await enqueueCapabilitySetupContinuation(db, {
         accountId: grant.accountId,
         workspaceId,
@@ -3724,7 +3744,17 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         ...target,
         requesterSubjectId: grant.subjectId,
       });
+      // Queued, already queued or not needed: this card's wait is settled
+      // either way. The continuation is deduped per card, so a retry after a
+      // failed withdrawal queues nothing new; the wake below still runs.
+      const settled = alreadyDone
+        ? await settleThisChat().then(
+            () => true,
+            () => false,
+          )
+        : true;
       if (result.outcome === "not_needed") {
+        if (!settled) throw alreadyDoneSettleRetryError();
         return c.json({
           outcome: "not_needed",
           reason: result.reason,
@@ -3742,6 +3772,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           wakeRevision: result.workflowWakeRevision,
         });
       }
+      if (!settled) throw alreadyDoneSettleRetryError();
       return c.json({
         outcome: result.outcome,
         updateId: result.update.id,

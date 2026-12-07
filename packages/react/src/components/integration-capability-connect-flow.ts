@@ -299,7 +299,13 @@ export function useIntegrationCapabilityConnect({
         )
           .then((session) => {
             if (live() && session?.awaitingConnectionSince)
-              settleFinishedCapabilityCard(client, workspaceId, sessionId, capabilityId);
+              settleFinishedCapabilityCard(
+                client,
+                workspaceId,
+                sessionId,
+                capabilityId,
+                session.awaitingConnectionSince,
+              );
           })
           .catch(() => undefined);
         return;

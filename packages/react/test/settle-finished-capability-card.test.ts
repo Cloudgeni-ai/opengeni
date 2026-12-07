@@ -1,0 +1,66 @@
+import { expect, test } from "bun:test";
+import { OpenGeniApiError } from "@opengeni/sdk";
+import { settleFinishedCapabilityCard } from "../src/session-capability-policy";
+
+type Reply = { outcome: string; reason?: string; updateId?: string } | Error;
+
+function client(replies: Reply[]) {
+  const calls: unknown[] = [];
+  const fake = {
+    continueAfterCapabilitySetup: async (...args: unknown[]) => {
+      calls.push(args);
+      const reply = replies.shift() ?? { outcome: "not_needed", reason: "no_card" };
+      if (reply instanceof Error) throw reply;
+      return reply;
+    },
+  };
+  return { calls, client: fake as unknown as Parameters<typeof settleFinishedCapabilityCard>[0] };
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("a card's views settle each wait once, and a later wait in the same chat again", async () => {
+  const { calls, client: fake } = client([{ outcome: "queued", updateId: "u1" }]);
+  const settle = (since: string) =>
+    settleFinishedCapabilityCard(fake, "ws-waits", "chat", "api:fiken", since);
+  settle("2026-12-07T10:00:00.000Z");
+  settle("2026-12-07T10:00:00.000Z");
+  await flush();
+  settle("2026-12-07T10:00:00.000Z");
+  await flush();
+  expect(calls).toHaveLength(1);
+  // The chat waits again later (the connection expired and was reconnected
+  // elsewhere): the same card settles that new wait.
+  settle("2026-12-07T12:00:00.000Z");
+  await flush();
+  expect(calls).toHaveLength(2);
+});
+
+test("a failed or not-yet-ready settle is sent again by the next view; a refused one is not", async () => {
+  const { calls, client: fake } = client([
+    new TypeError("network down"),
+    new OpenGeniApiError(503, "", {}),
+    { outcome: "not_needed", reason: "not_ready" },
+    { outcome: "queued", updateId: "u1" },
+  ]);
+  const settle = () =>
+    settleFinishedCapabilityCard(fake, "ws-retry", "chat", "api:fiken", "2026-12-07T10:00:00.000Z");
+  for (let view = 0; view < 5; view += 1) {
+    settle();
+    await flush();
+  }
+  expect(calls).toHaveLength(4);
+
+  const refused = client([new OpenGeniApiError(400, "", {})]);
+  for (let view = 0; view < 3; view += 1) {
+    settleFinishedCapabilityCard(
+      refused.client,
+      "ws-refused",
+      "chat",
+      "api:fiken",
+      "2026-12-07T10:00:00.000Z",
+    );
+    await flush();
+  }
+  expect(refused.calls).toHaveLength(1);
+});
