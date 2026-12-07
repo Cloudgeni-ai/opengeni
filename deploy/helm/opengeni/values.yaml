@@ -1676,6 +1676,9 @@ computeControl:
   hostIdentity:
     gcpProject: ""
     gcpAccount: ""
+    # The zones those instances must be in (the identity_tokens output's
+    # zones), such as a regional group's. Empty: any zone of the project.
+    gcpZones: []
   # HTTPS for the public API (tls.crt, tls.key naming apiTls.host, and the
   # ca.crt that signed it), required outside local development: Opengeni
   # sends the API key to it and refuses plain HTTP there. When set, the API,
@@ -1716,8 +1719,28 @@ computeControl:
   # Identity) or the environment. Off Google Cloud, mount a service account
   # key through extraVolumes and extraVolumeMounts and name it in
   # GOOGLE_APPLICATION_CREDENTIALS through extraEnv: the archive, gcpGroup
-  # and the sweep all use it.
+  # and the sweep all use it; or, with no key, gcpFederation.
   archive: ""
+  # Keyless Google Cloud access from a cluster outside Google Cloud, such as
+  # AKS with its OIDC issuer on, through workload identity federation (the
+  # Terraform module's control_federated_identity and control_federation
+  # output). The pod's Kubernetes service account token, projected for the
+  # pool provider and renewed by the kubelet, is exchanged at Google's STS,
+  # and with serviceAccount for that account's token; gcpGroup, the archive
+  # and the sweep share it. Replaces a key file named in extraEnv's
+  # GOOGLE_APPLICATION_CREDENTIALS, which must then be removed. Off: as
+  # before.
+  gcpFederation:
+    enabled: false
+    # //iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
+    audience: ""
+    # The Google service account to act as. Empty: the federated principal's
+    # own roles.
+    serviceAccount: ""
+    # The projected token's audience. Empty: the provider's default,
+    # https: followed by audience.
+    tokenAudience: ""
+    tokenExpirationSeconds: 3600
   # The image creates start from when they name none, and the stored images
   # creates may name (name: image id, as `compute-host build-image` prints).
   defaultImage: base
@@ -1731,7 +1754,9 @@ computeControl:
   imageSources: {}
   diskMib: 1024
   # Grow and fence a GCP managed instance group of hosts:
-  # projects/P/zones/Z/instanceGroupManagers/N. Empty: hosts are added and
+  # projects/P/zones/Z/instanceGroupManagers/N, or a regional one over
+  # several zones, projects/P/regions/R/instanceGroupManagers/N (the
+  # Terraform module's host_group output). Empty: hosts are added and
   # removed by hand, and a lost host is fenced only by its own guard.
   gcpGroup: ""
   # How the service grows gcpGroup. hostMemoryMib, the memory a new host

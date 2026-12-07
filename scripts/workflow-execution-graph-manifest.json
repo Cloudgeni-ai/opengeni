@@ -50,7 +50,7 @@
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "fca68a908ed15847b2ac24d3d36d57f1feaee0f7cea9827c7e74a4030f456f39"
+      "sha256": "52a517be47b7dd1c53c0da216f933ad2b2df7ff74dda424b95f5f54a2fa425d3"
     },
     {
       "path": ".github/workflows/compute-release.yml",
@@ -1239,7 +1239,7 @@
       "workflow": ".github/workflows/compute-ci.yml",
       "job": "deploy",
       "step": "Terraform (GCP host fleet)",
-      "sha256": "cff12b37177650c612d1bf7fabe8b3fac4c08b8e709521a41c94ba709b93e36a"
+      "sha256": "5d815da262d003b05ea81ba3eee1917194d4556b7a1f86bdb62c056e4fc12e09"
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",
