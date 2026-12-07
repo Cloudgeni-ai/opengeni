@@ -183,7 +183,8 @@ export function AutoTopUpForm(props: {
   const [saved, setSaved] = useState(props.settings);
   const [draft, setDraft] = useState(() => autoTopUpDraft(props.settings));
   const [busy, setBusy] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  // Which action is in flight, so each button shows its own progress.
+  const [pendingAction, setPendingAction] = useState<"save" | "turnOff" | "setup" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [unconfirmed, setUnconfirmed] = useState(false);
@@ -239,7 +240,7 @@ export function AutoTopUpForm(props: {
     pending.current = true;
     setBusy(true);
     // The form's own Save shows its progress; row buttons show theirs in place.
-    if (explicit === undefined) setSubmitting(true);
+    setPendingAction(explicit === undefined ? "save" : "turnOff");
     setError(null);
     setMessage(null);
     const values: AutoTopUpValues = {
@@ -274,7 +275,7 @@ export function AutoTopUpForm(props: {
       pending.current = false;
       if (live.current) {
         setBusy(false);
-        setSubmitting(false);
+        setPendingAction(null);
       }
     }
   }
@@ -283,6 +284,7 @@ export function AutoTopUpForm(props: {
     if (!showPurchasePrompts || !props.canManage || pending.current) return;
     pending.current = true;
     setBusy(true);
+    setPendingAction("setup");
     setError(null);
     try {
       await props.onSetupPaymentMethod();
@@ -290,7 +292,10 @@ export function AutoTopUpForm(props: {
       if (live.current) setError(userErrorText(failure, "Couldn't open payment settings."));
     } finally {
       pending.current = false;
-      if (live.current) setBusy(false);
+      if (live.current) {
+        setBusy(false);
+        setPendingAction(null);
+      }
     }
   }
 
@@ -358,7 +363,7 @@ export function AutoTopUpForm(props: {
                     disabled={busy}
                     onClick={() => void save({ ...saved, enabled: false })}
                   >
-                    Turn off automatic top-up
+                    {pendingAction === "turnOff" ? "Turning off…" : "Turn off automatic top-up"}
                   </RowButton>
                 ) : (
                   <RowButton
@@ -435,7 +440,7 @@ export function AutoTopUpForm(props: {
                   control={
                     props.canManage && saved.paymentMethod ? (
                       <RowButton type="button" onClick={() => void setup()} disabled={busy}>
-                        Update card
+                        {pendingAction === "setup" ? "Opening Stripe…" : "Update card"}
                       </RowButton>
                     ) : undefined
                   }
@@ -486,7 +491,8 @@ export function AutoTopUpForm(props: {
                   >
                     {busy ? "Opening Stripe…" : "Set up card"}
                   </RowButton>
-                ) : (draft.enabled || saved.enabled || unconfirmed) && (savable || submitting) ? (
+                ) : (draft.enabled || saved.enabled || unconfirmed) &&
+                  (savable || pendingAction === "save") ? (
                   <RowButton
                     type="submit"
                     variant="default"

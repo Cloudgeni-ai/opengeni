@@ -184,7 +184,7 @@ function ReceiptRow({ receipt }: { receipt: BillingReceipt }) {
               {formatMinorAmount(receipt.amount, receipt.currency)}
             </span>
             {refund ? (
-              <span className="whitespace-nowrap text-xs text-muted-foreground">{refund}</span>
+              <span className="whitespace-nowrap text-xs text-fg-muted">{refund}</span>
             ) : null}
           </span>
           {href ? (
