@@ -268,7 +268,7 @@ the model names `gpt-4o` and `claude-sonnet`, set these on the API and both
 workers:
 
 ```dotenv
-LITELLM_API_KEY=<a LiteLLM key>
+LITELLM_API_KEY="<a LiteLLM key>"
 OPENGENI_MODEL_PROVIDERS_JSON='[{"id":"litellm","label":"LiteLLM","api":"chat","baseUrl":"http://litellm.litellm.svc.cluster.local:4000/v1","apiKeyEnv":"LITELLM_API_KEY","models":[{"id":"litellm/gpt-4o","upstreamModelId":"gpt-4o","label":"GPT-4o (LiteLLM)","contextWindowTokens":128000},{"id":"litellm/claude-sonnet","upstreamModelId":"claude-sonnet","label":"Claude Sonnet (LiteLLM)","contextWindowTokens":200000}]}]'
 # Optional: offer only the gateway's models. No OpenAI key is needed for chat then.
 OPENGENI_OPENAI_MODEL=litellm/gpt-4o
@@ -281,9 +281,13 @@ too (LiteLLM serves `/embeddings`): set `OPENGENI_DOCUMENT_EMBEDDING_BASE_URL`
 to the gateway's `/v1` URL, `OPENGENI_DOCUMENT_EMBEDDING_API_KEY` to a gateway
 key, and `OPENGENI_DOCUMENT_EMBEDDING_MODEL` and
 `OPENGENI_DOCUMENT_EMBEDDING_DIMENSIONS` to an embedding model the gateway
-serves. Otherwise Knowledge documents are not indexed and tool search ranks by
-keywords only; `OPENGENI_DOCUMENT_EMBEDDING_PROVIDER=deterministic` makes that
-explicit.
+serves. Otherwise no embedder is available: Knowledge documents stay queued
+until one is configured, and tool search ranks by keywords only. To index
+Knowledge without an embedding endpoint, set
+`OPENGENI_DOCUMENT_EMBEDDING_PROVIDER=deterministic` instead. That local
+embedder makes no network calls and still indexes Knowledge, but it matches
+shared words rather than meaning, and tool search skips embedding-based ranking
+with it.
 
 With Helm, the JSON and the two model settings go under `config`, and
 `LITELLM_API_KEY` goes in the runtime Secret. When
