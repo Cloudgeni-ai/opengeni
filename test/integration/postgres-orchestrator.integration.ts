@@ -2,8 +2,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import {
   abandonOrchestratorSessionLease,
+  bootstrapWorkspace,
   claimDueOrchestratorSessions,
   completeOrchestratorTurnDispatch,
+  createSession,
   flipOrchestratorSessionToTemporal,
   insertOrchestratorTurnDispatch,
   orchestratorSessionHasUnprocessedDispatch,
@@ -1543,6 +1545,74 @@ describe("Postgres orchestrator", () => {
   );
 
   test(
+    "a message sent while a parked turn runs is not stranded when that turn fails",
+    async () => {
+      // Review proof (pgorch/review-concurrency, round 2). The loop parks while
+      // its turn runs; a message arrives meanwhile; the turn then fails. The
+      // re-attaching claim processes the failure (runTurn false) and must peek
+      // again, as the Temporal run does (its close version predates the turn).
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const queue = ["first"];
+      const ran: string[] = [];
+      let started = false;
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async () => (queue.length > 0 ? { kind: "runnable" } : { kind: "idle" }),
+          markSessionIdle: async () => undefined,
+          failSessionAttempt: async () => undefined,
+          settleSessionInterruptions: async () => ({ action: "continue" }),
+          runAgentTurn: async (input: { attemptId: string }) => {
+            const item = queue.shift();
+            if (!item) return { status: "unclaimed", reason: "no-work" };
+            ran.push(item);
+            if (item === "first") {
+              started = true;
+              await gate;
+              return { status: "failed", turnId: item, attemptId: input.attemptId };
+            }
+            return { status: "idle", turnId: item, attemptId: input.attemptId };
+          },
+        },
+        { parkTurnAfterMs: 200 },
+      );
+      const run = worker.run();
+      try {
+        const client = postgresSessionClient(database.db);
+        const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+        const handle = await client.workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId: s.workflowId,
+          args: [s],
+        });
+        await waitFor(() => started);
+        await waitFor(async () => {
+          const row = await readOrchestratorSession(database.db, s.sessionId);
+          return row?.leaseOwner === null && row.nextWakeAtMs !== null;
+        });
+        // The person sends a second message while the first turn runs.
+        queue.push("second");
+        await handle.signal("userMessage", "event-2");
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        release();
+        await handle.result();
+        // The queued message ran; the loop did not close with it pending.
+        expect(ran).toEqual(["first", "second"]);
+      } finally {
+        release();
+        worker.shutdown();
+        await run;
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
     "a Pause during a parked running turn wakes the session and cancels the turn promptly",
     async () => {
       const taskQueue = `pg-orch-${crypto.randomUUID()}`;
@@ -1609,6 +1679,194 @@ describe("Postgres orchestrator", () => {
         control.shutdown();
         turns.shutdown();
         await Promise.all(runs);
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "retention reaches deleted sessions behind more than one page of live idle sessions",
+    async () => {
+      // Review proof (pgorch/review-concurrency, round 2). The retention pass
+      // reads the 100 oldest idle rows and removes the deleted ones. Idle rows
+      // of live sessions stay (correctly), so once the 100 oldest idle rows
+      // all belong to live sessions, every pass reads the same page and no
+      // deleted session behind it is ever removed.
+      const db = database.db;
+      const id = crypto.randomUUID();
+      const context = await bootstrapWorkspace(db, {
+        accountExternalSource: "test:orchestrator-retention",
+        accountExternalId: `account:${id}`,
+        accountName: "Retention account",
+        workspaceExternalSource: "test:orchestrator-retention",
+        workspaceExternalId: `workspace:${id}`,
+        workspaceName: "Retention workspace",
+        subjectId: `test:orchestrator-retention:${id}`,
+        subjectLabel: "Retention",
+      });
+      const grant = context.workspaceGrants[0]!;
+      const live = await createSession(db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        initialMessage: "still here",
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      } as never);
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      // 120 idle rows of the live session's workspace that the pass keeps
+      // (one real session per row).
+      const liveIds: string[] = [live.id];
+      for (let index = 1; index < 120; index += 1) {
+        const session = await createSession(db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          initialMessage: `still here ${index}`,
+          resources: [],
+          metadata: {},
+          model: "scripted-model",
+          reasoningEffort: "medium",
+          latencyMode: "standard",
+          sandboxBackend: "none",
+        } as never);
+        liveIds.push(session.id);
+      }
+      for (const [index, sessionId] of liveIds.entries()) {
+        await rawRows(
+          db,
+          sql`insert into orchestrator_sessions (session_id, account_id, workspace_id, workflow_id,
+              task_queue, backend, updated_at)
+            values (${sessionId}::uuid, ${grant.accountId}::uuid, ${grant.workspaceId}::uuid,
+              ${`session-${sessionId}`}, ${taskQueue}, 'postgres',
+              now() - interval '2 days' + ${index} * interval '1 second')
+            on conflict (session_id) do update set updated_at = excluded.updated_at,
+              lease_owner = null, lease_expires_at = null, next_wake_at = null
+            returning session_id`,
+        );
+      }
+      // A deleted session's idle row, younger than every live idle row.
+      const gone = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+      await rawRows(
+        db,
+        sql`insert into orchestrator_sessions (session_id, account_id, workspace_id, workflow_id,
+            task_queue, backend, updated_at)
+          values (${gone.sessionId}::uuid, ${gone.accountId}::uuid, ${gone.workspaceId}::uuid,
+            ${gone.workflowId}, ${taskQueue}, 'postgres', now() - interval '1 day')
+          returning session_id`,
+      );
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async () => ({ kind: "idle" }),
+          markSessionIdle: async () => undefined,
+        },
+        { roles: ["control"], retentionIdleMs: 400, statusEveryMs: 100 },
+      );
+      const run = worker.run();
+      try {
+        // Many retention passes (one per 100 ms status report).
+        await waitFor(async () => !(await readOrchestratorSession(db, gone.sessionId)), {
+          timeoutMs: 8_000,
+        });
+        for (const sessionId of liveIds) {
+          expect(await readOrchestratorSession(db, sessionId)).not.toBeNull();
+        }
+      } finally {
+        worker.shutdown();
+        await run;
+        await rawRows(
+          db,
+          sql`delete from orchestrator_sessions where task_queue = ${taskQueue} returning session_id`,
+        );
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "one failing housekeeping statement does not stop dead-worker detection",
+    async () => {
+      // Review proof (pgorch/review-concurrency, round 2). Every failed
+      // database call resets the coordinator's "healthy since", and the
+      // sweeper only declares turns lost after a full turn lease of healthy
+      // access. A statement that keeps failing for its own reason (here the
+      // dispatch read every 250 ms; in production e.g. a statement timeout
+      // on one slow query) keeps the process "unhealthy" although every
+      // other call succeeds, so a dead turn worker's turn is never declared
+      // lost and its session hangs.
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const recoveries: string[] = [];
+      const activities = {
+        peekSessionWork: async () =>
+          recoveries.length > 0 ? { kind: "idle" } : { kind: "runnable" },
+        markSessionIdle: async () => undefined,
+        failSessionAttempt: async () => ({ action: "failed" }),
+        settleSessionInterruptions: async () => ({ action: "continue" }),
+        recoverDispatch: async (input: { attemptId: string }) => {
+          recoveries.push(input.attemptId);
+          return { action: "exceeded" };
+        },
+      };
+      // The control process's pool: every statement works except reads of
+      // the dispatch table by id list (the coordinator's outcome poll).
+      const flaky = new Proxy(database.db, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver) as unknown;
+          if (property === "execute" && typeof value === "function") {
+            return (query: { queryChunks?: unknown[] }) => {
+              const text = JSON.stringify(query?.queryChunks ?? "");
+              if (
+                text.includes("from orchestrator_turn_dispatches d") &&
+                text.includes("jsonb_array_elements_text")
+              ) {
+                return Promise.reject(new Error("canceling statement due to statement timeout"));
+              }
+              return (value as (q: unknown) => unknown).call(target, query);
+            };
+          }
+          return typeof value === "function" ? (value as Function).bind(target) : value;
+        },
+      }) as typeof database.db;
+      const control = postgresTestWorker(database, taskQueue, activities, {
+        roles: ["control"],
+        db: flaky,
+        sweepEveryMs: 250,
+        dispatchPollMs: 250,
+        leaseMs: 3_000,
+        turnLeaseMs: 1_000,
+        parkTurnAfterMs: 0,
+      });
+      const run = control.run();
+      try {
+        const client = postgresSessionClient(database.db);
+        const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+        await client.workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId: s.workflowId,
+          args: [s],
+        });
+        const holder: { dead?: Awaited<ReturnType<typeof pickupOrchestratorTurnDispatch>> } = {};
+        await waitFor(async () => {
+          holder.dead = await pickupOrchestratorTurnDispatch(database.db, {
+            taskQueue: `${taskQueue}-turns`,
+            owner: "dead-turn-worker",
+            leaseMs: 500,
+          });
+          return holder.dead !== null;
+        });
+        // A healthy coordinator declares it lost after one turn lease (1 s).
+        await waitFor(
+          async () =>
+            (await readOrchestratorTurnDispatch(database.db, holder.dead!.id))?.state === "lost",
+          { timeoutMs: 10_000 },
+        );
+      } finally {
+        control.shutdown();
+        await run;
       }
     },
     testTimeoutMs,
