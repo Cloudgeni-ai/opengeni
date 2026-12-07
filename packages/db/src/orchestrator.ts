@@ -338,6 +338,11 @@ export async function signalOrchestratorSession(
  * expired and `next_wake_at` reached. Each claim bumps the fencing epoch and
  * starts a new `pg:` run id. `next_wake_at` stays set, so a loop whose
  * process dies is claimable again once its lease expires.
+ *
+ * Free rows come from the due index, which holds no leased row, so a claim
+ * costs the due rows it takes rather than every live loop of the queue.
+ * Expired leases are read from the leased index, which covers every live
+ * loop, so only `takeoverExpired` claims read it (the coordinator's poll).
  */
 export async function claimDueOrchestratorSessions(
   db: Database,
@@ -755,7 +760,7 @@ export async function findUnprocessedOrchestratorTurnDispatch(
 
 export async function markOrchestratorTurnDispatchProcessed(
   db: Database,
-  id: string,
+  input: { id: string; sessionId: string },
   /** The loop's claim: refused (false) once another claim or a flip moved the epoch. */
   fence?: { epoch: number; owner: string },
 ): Promise<boolean> {
@@ -764,17 +769,20 @@ export async function markOrchestratorTurnDispatchProcessed(
         where s.session_id = d.session_id and s.epoch = ${fence.epoch}
           and s.lease_owner = ${fence.owner} and s.backend = 'postgres')`
     : sql``;
-  // The outer select sees the snapshot before the update, so `already` means
-  // a loop processed the outcome earlier (a retry of this same call).
+  // The session id lets every plan use the unprocessed index's key instead
+  // of filtering every unprocessed dispatch. The outer select sees the
+  // snapshot before the update, so `already` means a loop processed the
+  // outcome earlier (a retry of this same call).
   const [row] = await rawRows<{ updated: boolean; already: boolean }>(
     db,
     sql`with up as (
       update orchestrator_turn_dispatches d set outcome_processed_at = now(), updated_at = now()
-      where d.id = ${id}::uuid and d.outcome_processed_at is null ${fenced}
+      where d.id = ${input.id}::uuid and d.session_id = ${input.sessionId}::uuid
+        and d.outcome_processed_at is null ${fenced}
       returning d.id)
     select exists (select 1 from up) as updated,
       exists (select 1 from orchestrator_turn_dispatches d
-        where d.id = ${id}::uuid and d.outcome_processed_at is not null ${fenced}) as already`,
+        where d.id = ${input.id}::uuid and d.outcome_processed_at is not null ${fenced}) as already`,
   );
   if (!fence) return true;
   return row?.updated === true || row?.already === true;

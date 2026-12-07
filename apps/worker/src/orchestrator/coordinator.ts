@@ -218,6 +218,8 @@ export class PostgresSessionCoordinator {
   private unsubscribe: (() => void) | undefined;
   private claiming: Promise<void> | null = null;
   private claimAgain = false;
+  /** The next claim also looks for expired leases (crashed owners). */
+  private expiredScanDue = true;
   private outboxRunning: Promise<void> | null = null;
   private outboxAgain = false;
   private started = false;
@@ -290,7 +292,7 @@ export class PostgresSessionCoordinator {
       timer.unref?.();
       this.timers.push(timer);
     };
-    every(this.options.claimPollMs, () => this.kickClaim());
+    every(this.options.claimPollMs, () => this.kickClaim({ expired: true }));
     every(this.options.renewEveryMs, () => void this.renewLeases());
     every(this.options.dispatchPollMs, () => void this.pollDispatches([...this.watched.keys()]));
     every(this.options.sweepEveryMs, () => void this.sweep());
@@ -346,7 +348,7 @@ export class PostgresSessionCoordinator {
     if (event.type === "connected") {
       // Anything sent while not listening is picked up by the polls; claim
       // and re-read at once instead of waiting for them.
-      this.kickClaim();
+      this.kickClaim({ expired: true, now: true });
       void this.renewLeases();
       for (const loop of this.loops.values()) this.scheduleRefresh(loop);
       return;
@@ -368,8 +370,15 @@ export class PostgresSessionCoordinator {
   // -------------------------------------------------------------------------
   // Claiming
 
-  kickClaim(): void {
+  /**
+   * Claim due sessions. Wakes claim free rows only; the poll (and a fresh
+   * LISTEN connection) also takes over leases a crashed owner left, a read
+   * that visits every live loop of the queue.
+   */
+  kickClaim(options?: { expired?: boolean; now?: boolean }): void {
     if (this.stopping || !this.started) return;
+    if (options?.expired) this.expiredScanDue = true;
+    if (options?.now) this.lastExpiredScanAtMs = 0;
     if (this.claiming) {
       this.claimAgain = true;
       return;
@@ -384,12 +393,18 @@ export class PostgresSessionCoordinator {
           const free = this.options.maxConcurrentLoops - this.loops.size;
           if (free <= 0) break;
           const limit = Math.min(free, 64);
-          // Expired leases are taken over on the sweep cadence, and only once
-          // this process had healthy database access for a full lease.
+          // Expired leases are looked for on the claim poll and after a LISTEN
+          // reconnect, never on a wake (that read visits every live loop of
+          // the queue), at most once per sweep interval, and only once this
+          // process had healthy database access for a full lease.
           const takeoverExpired =
+            this.expiredScanDue &&
             this.healthyFor(this.options.leaseMs) &&
             Date.now() - this.lastExpiredScanAtMs >= this.options.sweepEveryMs;
-          if (takeoverExpired) this.lastExpiredScanAtMs = Date.now();
+          if (takeoverExpired) {
+            this.expiredScanDue = false;
+            this.lastExpiredScanAtMs = Date.now();
+          }
           const requestedAtMs = Date.now();
           const rows = await claimDueOrchestratorSessions(this.db, {
             taskQueue: this.taskQueue,
@@ -978,7 +993,11 @@ export class PostgresSessionCoordinator {
         },
         processed: async (dispatchId) => {
           ensureLease();
-          if (!(await markOrchestratorTurnDispatchProcessed(this.db, dispatchId, claim))) {
+          if (!(await markOrchestratorTurnDispatchProcessed(
+              this.db,
+              { id: dispatchId, sessionId: state.sessionId },
+              claim,
+            ))) {
             this.stopLoop(state, "lease lost");
             throw new SessionLoopStopped("lease lost");
           }

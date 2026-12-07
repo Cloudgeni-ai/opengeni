@@ -79,14 +79,17 @@ CREATE TABLE orchestrator_sessions (
   autovacuum_analyze_scale_factor = 0.05
 );
 COMMENT ON TABLE orchestrator_sessions IS 'Postgres orchestrator: session owner engine, loop lease and epoch, wake counters and durable timer (docs/postgres-orchestrator.md).';
--- Claim path: due unleased rows of one control queue owned by the Postgres
--- engine. Leased rows are not in it, so a claim poll never walks the
--- sessions other loops are running.
+-- Claim path: due rows of one control queue owned by the Postgres engine
+-- with no lease. A claimed row keeps next_wake_at (so its loop can be taken
+-- over), so without the lease predicate every claim would step over every
+-- live loop of the queue. Claim and release change lease_owner (one index
+-- entry each); lease renewal and dispatch never do, so renewals stay HOT.
 CREATE INDEX orchestrator_sessions_due_idx ON orchestrator_sessions (task_queue, next_wake_at)
   WHERE backend = 'postgres' AND next_wake_at IS NOT NULL AND lease_owner IS NULL;
--- Expired-lease takeover (on the slower sweep cadence): leased rows of one
--- queue. Keyed on the queue only, so lease renewals (lease_expires_at) stay
--- HOT updates.
+-- Takeover path: leased rows of one queue, read on the claim poll (at most
+-- once per sweep interval) for leases a crashed control worker left behind.
+-- Keyed on the queue only (the expiry is checked on the row), so renewals
+-- stay HOT.
 CREATE INDEX orchestrator_sessions_leased_idx ON orchestrator_sessions (task_queue)
   WHERE backend = 'postgres' AND lease_owner IS NOT NULL;
 -- Cutover: sessions whose owner was asked to hand over.
@@ -137,13 +140,19 @@ COMMENT ON TABLE orchestrator_turn_dispatches IS 'Postgres orchestrator: one row
 -- Pickup and backlog: queued turns of one turn queue, oldest first.
 CREATE INDEX orchestrator_turn_dispatches_queued_idx ON orchestrator_turn_dispatches (task_queue, queued_at)
   WHERE state = 'queued';
--- Sweeper: running turns (few; the lease expiry is checked on the row so
--- renewals stay HOT).
-CREATE INDEX orchestrator_turn_dispatches_running_idx ON orchestrator_turn_dispatches (queued_at)
+-- Running turns by worker: lease renewal and completion find their rows by
+-- owner and id, and the sweeper reads them all (the lease expiry is checked
+-- on the row, so renewals stay HOT). Keyed rather than bare, so a generic
+-- plan that picks this index for a completion does not filter every running
+-- turn.
+CREATE INDEX orchestrator_turn_dispatches_running_idx ON orchestrator_turn_dispatches (worker_lease_owner, id)
   WHERE state = 'running';
--- Re-attach: a session's dispatch whose outcome no loop has processed yet.
+-- Re-attach: a session's dispatch whose outcome no loop has processed yet,
+-- or that still runs after its loop stopped observing it (TRY_CANCEL). The
+-- predicate matches the router's and the rollback flip's "open dispatch"
+-- check, which otherwise scans the whole table per call.
 CREATE INDEX orchestrator_turn_dispatches_unprocessed_idx ON orchestrator_turn_dispatches (session_id, queued_at)
-  WHERE outcome_processed_at IS NULL;
+  WHERE outcome_processed_at IS NULL OR state IN ('queued', 'running');
 -- Retention: processed dispatches are removed after a while.
 CREATE INDEX orchestrator_turn_dispatches_processed_idx ON orchestrator_turn_dispatches (outcome_processed_at)
   WHERE outcome_processed_at IS NOT NULL;

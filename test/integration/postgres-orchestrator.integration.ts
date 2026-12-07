@@ -812,6 +812,125 @@ describe("Postgres orchestrator", () => {
   );
 
   test(
+    "claims and turn settlement cost the rows they touch, not every live loop or running turn",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const turnQueue = `${taskQueue}-turns`;
+      // 400 live loops (leased, still due: a claimed row keeps next_wake_at)
+      // and 400 running turns of one worker.
+      const live = 400;
+      await rawRows(
+        db,
+        sql`insert into orchestrator_sessions (session_id, account_id, workspace_id, workflow_id,
+            task_queue, backend, epoch, lease_owner, lease_expires_at, next_wake_at)
+          select gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'session-' || g, ${taskQueue},
+            'postgres', 1, 'busy', now() + interval '1 hour', now() - interval '1 second'
+          from generate_series(1, ${live}) g returning session_id`,
+      );
+      await rawRows(
+        db,
+        sql`insert into orchestrator_turn_dispatches (id, attempt_id, session_id, account_id,
+            workspace_id, workflow_id, workflow_run_id, coordinator_epoch, task_queue, state, input,
+            worker_lease_owner, worker_lease_expires_at, started_at)
+          select gen_random_uuid(), gen_random_uuid(), s.session_id, s.account_id, s.workspace_id,
+            s.workflow_id, 'pg:x', 1, ${turnQueue}, 'running', '{}'::jsonb, 'w', now() + interval '1 hour', now()
+          from orchestrator_sessions s where s.task_queue = ${taskQueue} returning id`,
+      );
+      const target = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      await signalOrchestratorSession(db, { ...target, kind: "queueChanged", start: true });
+      await rawRows(db, sql`analyze orchestrator_sessions, orchestrator_turn_dispatches`);
+      // Plans are checked as the driver runs them after a few executions:
+      // prepared, generic (bound values do not steer the index choice).
+      const rowsVisited = async (parameters: string, statement: string, values: string[]) => {
+        const name = `review_${crypto.randomUUID().replaceAll("-", "")}`;
+        const literals = values.map((value) => `'${value.replaceAll("'", "''")}'`).join(", ");
+        const [plan] = await db.transaction(async (tx) => {
+          await tx.execute(sql`set local plan_cache_mode = force_generic_plan`);
+          await tx.execute(sql.raw(`prepare ${name}(${parameters}) as ${statement}`));
+          const result = await rawRows<{ "QUERY PLAN": unknown }>(
+            tx,
+            sql.raw(`explain (analyze, format json) execute ${name}(${literals})`),
+          );
+          await tx.execute(sql.raw(`deallocate ${name}`));
+          return result;
+        });
+        let visited = 0;
+        const walk = (node: Record<string, unknown>) => {
+          visited +=
+            Number(node["Actual Rows"] ?? 0) * Number(node["Actual Loops"] ?? 1) +
+            Number(node["Rows Removed by Filter"] ?? 0) +
+            Number(node["Rows Removed by Join Filter"] ?? 0);
+          for (const child of (node.Plans as Record<string, unknown>[] | undefined) ?? [])
+            walk(child);
+        };
+        const root = (plan!["QUERY PLAN"] as Array<{ Plan: Record<string, unknown> }>)[0]!.Plan;
+        walk(root);
+        return visited;
+      };
+      // The free-row claim (run on every wake) reads only the due row.
+      const claimVisited = await rowsVisited(
+        "text",
+        `select session_id from orchestrator_sessions
+          where backend = 'postgres' and task_queue = $1
+            and lease_owner is null and next_wake_at is not null and next_wake_at <= now()
+          order by next_wake_at limit 64`,
+        [taskQueue],
+      );
+      expect(claimVisited).toBeLessThan(live / 4);
+      const [claim] = await claimDueOrchestratorSessions(db, {
+        taskQueue,
+        owner: "c",
+        leaseMs: 30_000,
+        limit: 64,
+      });
+      expect(claim?.sessionId).toBe(target.sessionId);
+      const [one] = await rawRows<{ id: string; session_id: string }>(
+        db,
+        sql`select id, session_id from orchestrator_turn_dispatches where task_queue = ${turnQueue} limit 1`,
+      );
+      const completeVisited = await rowsVisited(
+        "uuid, text",
+        `update orchestrator_turn_dispatches set state = 'completed', worker_lease_owner = null,
+            worker_lease_expires_at = null, finished_at = now()
+          where id = $1 and state = 'running' and worker_lease_owner = $2`,
+        [one!.id, "w"],
+      );
+      expect(completeVisited).toBeLessThan(live / 4);
+      const processedVisited = await rowsVisited(
+        "uuid, uuid",
+        `update orchestrator_turn_dispatches set outcome_processed_at = now()
+          where id = $1 and session_id = $2 and outcome_processed_at is null`,
+        [one!.id, one!.session_id],
+      );
+      expect(processedVisited).toBeLessThan(live / 4);
+      // A crashed owner's loops are still taken over by the full claim.
+      await rawRows(
+        db,
+        sql`update orchestrator_sessions set lease_expires_at = now() - interval '1 second'
+          where task_queue = ${taskQueue} and lease_owner = 'busy' returning session_id`,
+      );
+      const taken = await claimDueOrchestratorSessions(db, {
+        taskQueue,
+        owner: "d",
+        leaseMs: 30_000,
+        limit: 10,
+        takeoverExpired: true,
+      });
+      expect(taken).toHaveLength(10);
+      expect(
+        await claimDueOrchestratorSessions(db, {
+          taskQueue,
+          owner: "e",
+          leaseMs: 30_000,
+          limit: 10,
+        }),
+      ).toEqual([]);
+    },
+    testTimeoutMs,
+  );
+
+  test(
     "a rollback flip waits for a cancelled turn that still runs",
     async () => {
       const db = database.db;
@@ -1172,14 +1291,14 @@ describe("Postgres orchestrator", () => {
       expect(takeover?.epoch).toBe(claim!.epoch + 1);
       const stale = { epoch: claim!.epoch, owner: "a" };
       const current = { epoch: takeover!.epoch, owner: "b" };
-      expect(await markOrchestratorTurnDispatchProcessed(db, finished, stale)).toBe(false);
+      expect(await markOrchestratorTurnDispatchProcessed(db, { id: finished, sessionId: target.sessionId }, stale)).toBe(false);
       expect((await readOrchestratorTurnDispatch(db, finished))?.outcomeProcessed).toBe(false);
       expect(await requestOrchestratorTurnCancel(db, finished, stale)).toBe(false);
       expect((await readOrchestratorTurnDispatch(db, finished))?.cancelRequested).toBe(false);
       // The current claim processes it, and a retry of the same call still answers true.
-      expect(await markOrchestratorTurnDispatchProcessed(db, finished, current)).toBe(true);
-      expect(await markOrchestratorTurnDispatchProcessed(db, finished, current)).toBe(true);
-      expect(await markOrchestratorTurnDispatchProcessed(db, finished, stale)).toBe(false);
+      expect(await markOrchestratorTurnDispatchProcessed(db, { id: finished, sessionId: target.sessionId }, current)).toBe(true);
+      expect(await markOrchestratorTurnDispatchProcessed(db, { id: finished, sessionId: target.sessionId }, current)).toBe(true);
+      expect(await markOrchestratorTurnDispatchProcessed(db, { id: finished, sessionId: target.sessionId }, stale)).toBe(false);
     },
     testTimeoutMs,
   );
