@@ -1670,7 +1670,9 @@ Register a dedicated app in Microsoft Entra (**App registrations > New
 registration**), separate from any Teams or Dynamics app:
 
 - Supported account types: **Accounts in any organizational directory and
-  personal Microsoft accounts**.
+  personal Microsoft accounts**, or, for people of one tenant only,
+  **Accounts in this organizational directory only** with
+  `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` set to its Directory (tenant) ID.
 - Web redirect URIs: `<OPENGENI_PUBLIC_BASE_URL>/v1/auth/callback/microsoft`
   (sign-in) and `<OPENGENI_PUBLIC_BASE_URL>/v1/sso/microsoft/callback`
   (organizations connecting Entra ID SSO).
@@ -1689,6 +1691,8 @@ registration**), separate from any Teams or Dynamics app:
 | `OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY` | The certificate's RSA private key, PEM (literal `\n` line breaks accepted) |
 | `OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT` | The certificate's SHA-256 thumbprint, hex or base64url |
 | `OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET` | Instead of the certificate: a client secret |
+| `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` | Optional: the tenant ID of a single-tenant app. Sign-in, ID tokens and SSO consent are then limited to that tenant; unset uses `common` |
+| `OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS` | Optional, `true` offers Entra ID SSO to every organization instead of only those on the `enterprise` plan (the self-host profile sets it) |
 
 Set the client ID with either the key and thumbprint or the secret, not both.
 Apply migration `1703_microsoft_sign_in_entra_sso` before enabling the
@@ -1832,7 +1836,7 @@ SendEmail) with the AWS SDK default credential chain instead, so no email key
 is stored: set `OPENGENI_SES_REGION` and `OPENGENI_EMAIL_FROM` (an identity
 verified in SES), leave `OPENGENI_RESEND_API_KEY` unset, and allow
 `ses:SendEmail` on that identity. SES has no idempotency keys, so a send whose
-outcome was lost is retried for five minutes and may arrive twice. Optional:
+outcome was lost is not retried (it may not arrive). Optional:
 `OPENGENI_SES_CONFIGURATION_SET` and `OPENGENI_SES_ENDPOINT_URL`. See
 [Email](self-hosting.md#email). Embedded hosts may bind an
 equivalent host-owned `ManagedEmailTransport` at API composition, but that seam

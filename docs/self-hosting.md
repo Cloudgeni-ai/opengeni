@@ -185,7 +185,8 @@ below the table.
 | `OPENGENI_ALLOWED_USER_EMAILS` | `config` | Addresses that may sign up and sign in, comma-separated. Required. |
 | `OPENGENI_MANAGED_AUTH_NEW_SIGNUPS_ENABLED` | `config` | `"false"` stops new sign-ups; existing accounts keep working. |
 | Email (verification, invitations, password reset) | `config` | Off by default. To send email, see [Email](#email). |
-| Google, GitHub or Microsoft sign-in | Secret | `OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_ID` and `_CLIENT_SECRET`, likewise `GITHUB` and `MICROSOFT`. Register the redirect URL `<publicUrl>/v1/auth/callback/google` (or `github`, `microsoft`) with the provider. |
+| Google or GitHub sign-in | Secret | `OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_ID` and `_CLIENT_SECRET`, likewise `GITHUB`. Register the redirect URL `<publicUrl>/v1/auth/callback/google` (or `github`) with the provider. |
+| Microsoft sign-in and Entra ID single sign-on | Secret and `config` | See [Sign in with Microsoft / Entra ID](#sign-in-with-microsoft--entra-id). |
 | `OPENGENI_OPENAI_API_KEY` | Secret | OpenAI API key for the built-in OpenAI models. |
 | `OPENGENI_BEDROCK_REGION` | `config` | Turns on Claude on Amazon Bedrock in this region (see [Models](#models)). |
 | `OPENGENI_OPENAI_MODEL` | `config` | The model new chats use when the organization has not chosen one. |
@@ -290,6 +291,48 @@ and add `OPENGENI_RESEND_API_KEY` to the Secret.
 
 A failed email is logged by the API with the provider's error and what to
 change: `kubectl -n opengeni logs deploy/opengeni-api | grep ManagedEmail`.
+
+### Sign in with Microsoft / Entra ID
+
+People can sign in with their work Microsoft account, and an organization
+can connect its Entra ID tenant for single sign-on.
+
+1. In the Microsoft Entra admin center, open **App registrations → New
+   registration**:
+
+   | Field | Value |
+   | --- | --- |
+   | Supported account types | **Accounts in this organizational directory only** for your own tenant, or **Accounts in any organizational directory and personal Microsoft accounts** for anyone |
+   | Redirect URI (Web) | `https://opengeni.example.com/v1/auth/callback/microsoft`, then under **Authentication** add `https://opengeni.example.com/v1/sso/microsoft/callback` |
+   | API permissions | Microsoft Graph, delegated: `openid`, `profile`, `email`, `offline_access`, `User.Read` |
+   | Token configuration | Optional ID token claims `email`, `acct`, `xms_edov`; groups claim **Directory roles** |
+   | Certificates & secrets | **New client secret** (or upload a certificate, see [Sign in with Microsoft](deployment.md#sign-in-with-microsoft)) |
+
+2. Add the app to Opengeni. For an app in your tenant only, also set its
+   **Directory (tenant) ID** in `my-values.yaml`:
+
+   ```bash
+   kubectl -n opengeni patch secret opengeni-runtime --type merge -p '{"stringData":{
+     "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID":"<Application (client) ID>",
+     "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET":"<client secret value>"}}'
+   ```
+
+   ```yaml
+   config:
+     OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: <Directory (tenant) ID>
+   ```
+
+   Run the install command (step 5) again. The sign-in page then offers
+   **Sign in with Microsoft**. New accounts still need an address in
+   `OPENGENI_ALLOWED_USER_EMAILS`.
+
+3. Optional, single sign-on: an organization admin opens **Settings →
+   Organization → Security & data → Single sign-on**, chooses **Connect** next
+   to **Microsoft Entra ID** and approves with a Global Administrator of the
+   tenant. People with the tenant's domains then sign in with Microsoft, and
+   **Require SSO** can turn other sign-in methods off for them. The self-host
+   profile offers this to every organization
+   (`OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS`).
 
 ### GitHub on a self-hosted install
 
@@ -434,7 +477,7 @@ On a cloud VM, scheduled disk snapshots cover Postgres and files together.
 | Symptom | Fix |
 | --- | --- |
 | The install stops with a message naming a setting | Set that setting in `my-values.yaml` and run the install again. |
-| The install failed at the `opengeni-generated-secrets` hook | `kubectl -n opengeni logs job/opengeni-generated-secrets` shows why. Fix it and run the install again; a successful run removes the hook's temporary access. If you give up instead, remove it: `kubectl -n opengeni delete serviceaccount,role,rolebinding opengeni-generated-secrets`. |
+| The install failed at the `opengeni-generated-secrets` hook | `kubectl -n opengeni logs job/opengeni-generated-secrets` shows why; if the Job was never created, the reason is in the `helm` output. Fix it and run the install again; a successful run removes the hook's temporary access. If you give up instead, remove it: `kubectl -n opengeni delete serviceaccount,role,rolebinding,configmap opengeni-generated-secrets`. |
 | The browser warns about the certificate | `kubectl -n opengeni describe certificate`. Let's Encrypt needs the DNS record to point at the machine and port 80 to be open. |
 | Pods keep restarting long after the install | `kubectl -n opengeni get pods`, then `kubectl -n opengeni logs <pod>`. A setting error in the log names the variable to fix. |
 | Sign-up says the address is not allowed | Add it to `OPENGENI_ALLOWED_USER_EMAILS` and run the install again. |

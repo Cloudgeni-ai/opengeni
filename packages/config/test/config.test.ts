@@ -915,6 +915,39 @@ describe("managed auth social providers", () => {
     }
     expect(() => withEnv(certificate, () => getSettings())).toThrow(/PRODUCT_ACCESS_MODE=managed/);
   });
+  test("Microsoft sign-in can be limited to one Entra tenant, and SSO offered to everyone", () => {
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET: "microsoft-secret",
+    };
+    expect(withEnv(managed, () => getSettings())).toMatchObject({
+      managedAuthMicrosoftTenantId: undefined,
+      entraSsoForAllOrganizations: false,
+    });
+    expect(
+      withEnv(
+        {
+          ...managed,
+          OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: " 017DCEE4-ABAB-4D45-9546-A26F65D15431 ",
+          OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS: "true",
+        },
+        () => getSettings(),
+      ),
+    ).toMatchObject({
+      managedAuthMicrosoftTenantId: "017dcee4-abab-4d45-9546-a26f65d15431",
+      entraSsoForAllOrganizations: true,
+    });
+    expect(() =>
+      withEnv({ ...managed, OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: "contoso.com" }, () =>
+        getSettings(),
+      ),
+    ).toThrow(/OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID must be the Entra tenant ID/);
+  });
   test("loads independently configured Google and GitHub login clients", () => {
     expect(
       withEnv(

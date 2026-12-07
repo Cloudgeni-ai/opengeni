@@ -307,7 +307,7 @@ describe("managed email transport", () => {
     );
     expect(transport).toBeInstanceOf(SesManagedEmailTransport);
     expect(transport.sender).toBe("Opengeni <opengeni@example.test>");
-    expect(transport.idempotency).toEqual({ scope: "ses-v2:eu-west-1", retentionSeconds: 300 });
+    expect(transport.idempotency).toEqual({ scope: "ses-v2:eu-west-1", retentionSeconds: 1 });
     expect(() => assertManagedEmailTransportMetadata(transport)).not.toThrow();
   });
 

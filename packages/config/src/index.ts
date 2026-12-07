@@ -2697,6 +2697,21 @@ const SettingsSchema = z.object({
   managedAuthMicrosoftPrivateKey: z.string().optional(),
   managedAuthMicrosoftCertificateThumbprint: z.string().optional(),
   managedAuthMicrosoftClientSecret: z.string().optional(),
+  // Microsoft sign-in through a single-tenant app registration: the Entra
+  // tenant ID it is registered in. Unset signs in through `common`
+  // (multi-tenant app with personal accounts).
+  managedAuthMicrosoftTenantId: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u,
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID must be the Entra tenant ID (a GUID, shown as Directory (tenant) ID on the app registration)",
+    )
+    .optional(),
+  // Offer Entra ID single sign-on to every organization instead of only
+  // those on the operator-only `enterprise` plan (self-hosted installs).
+  entraSsoForAllOrganizations: EnvBoolean.default(false),
   // Rolling browser login-slot compatibility. Repository/deployment default is
   // deliberately legacy; changing to broker is an operator-authorized rollout.
   allowedUserEmails: z
@@ -7346,6 +7361,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
       "OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT",
     ),
     managedAuthMicrosoftClientSecret: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET"),
+    managedAuthMicrosoftTenantId: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID"),
+    entraSsoForAllOrganizations: optional("OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS"),
     allowedUserEmails:
       source.OPENGENI_ALLOWED_USER_EMAILS === undefined
         ? undefined

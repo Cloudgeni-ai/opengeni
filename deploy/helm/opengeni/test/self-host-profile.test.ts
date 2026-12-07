@@ -97,6 +97,7 @@ describe("self-host profile", () => {
     expect(config.OPENGENI_SELFHOSTED_RELAY_URL).toBe("wss://opengeni.example.com");
     expect(config.OPENGENI_MANAGED_EMAIL_DELIVERY).toBe("disabled");
     expect(config.OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS).toBe("false");
+    expect(config.OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS).toBe("true");
 
     const api = find(manifests, "Deployment", "t-opengeni-api");
     const env = api.spec!.template!.spec!.containers!.flatMap((container) => container.env ?? []);
@@ -345,6 +346,10 @@ describe("self-host profile", () => {
       const manifests = await render(args);
       const names = manifests.map((m) => `${m.kind}/${m.metadata.name}`);
       expect(names.filter((name) => /generated-secrets|smoke-test/u.test(name))).toEqual([]);
+      const config = manifests.find(
+        (m) => m.kind === "ConfigMap" && m.metadata.name === "t-opengeni-config",
+      );
+      expect(config?.data?.OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS).toBeUndefined();
       const ingress = manifests.find(
         (m) => m.kind === "Ingress" && m.metadata.name === "t-opengeni",
       );

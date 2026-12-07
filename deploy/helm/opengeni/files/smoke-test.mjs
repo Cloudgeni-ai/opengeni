@@ -51,13 +51,13 @@ function headers(extra = {}) {
   };
 }
 
-async function request(method, path, body, base = state.baseUrl) {
+async function request(method, path, body, base = state.baseUrl, requestTimeoutMs = 30_000) {
   const response = await fetch(`${base}${path}`, {
     method,
     headers: headers(body === undefined ? {} : { "content-type": "application/json" }),
     body: body === undefined ? undefined : JSON.stringify(body),
     redirect: "manual",
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.timeout(requestTimeoutMs),
   });
   state.contract = response.headers.get(CONTRACT_HEADER) ?? state.contract;
   const text = await response.text();
@@ -167,13 +167,16 @@ console.log(`Opengeni smoke check (${publicUrl || apiUrl})`);
 
 const apiReady = await check("api", async () => {
   // Right after an install or upgrade the pods are still starting, so wait
-  // up to three minutes for the API to report ready.
+  // up to three minutes in all for the API to report ready, so the failure
+  // is printed well within `helm test --timeout`.
+  const readyDeadline = Date.now() + 180_000;
   let ready;
   let lastError;
-  for (let attempt = 0; attempt < 36; attempt += 1) {
-    if (attempt > 0) await sleep(5_000);
+  for (let attempt = 0; attempt === 0 || Date.now() < readyDeadline; attempt += 1) {
+    if (attempt > 0) await sleep(Math.min(5_000, Math.max(0, readyDeadline - Date.now())));
     try {
-      ready = await request("GET", "/readyz", undefined, apiUrl);
+      const remaining = Math.max(1_000, readyDeadline - Date.now());
+      ready = await request("GET", "/readyz", undefined, apiUrl, Math.min(30_000, remaining));
       lastError = undefined;
       if (ready.status === 200) break;
     } catch (error) {

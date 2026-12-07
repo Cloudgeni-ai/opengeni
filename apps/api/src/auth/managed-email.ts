@@ -291,8 +291,10 @@ export class SesManagedEmailTransport implements ManagedEmailTransport {
     private readonly observability: ManagedEmailObservability,
   ) {
     this.idempotency = {
-      // SES has no idempotency keys. A short window still lets a send whose
-      // outcome was lost be retried; the person may then get the email twice.
+      // SES has no idempotency keys, so no send is ever repeated: one second
+      // is the shortest window the outboxes accept, and each of them waits a
+      // minute or more before a retry. A send whose outcome was lost stays
+      // unknown rather than risk a second copy.
       scope: `ses-v2:${region}`,
       retentionSeconds: SES_RETRY_WINDOW_SECONDS,
     };
@@ -327,7 +329,7 @@ export class SesManagedEmailTransport implements ManagedEmailTransport {
   }
 }
 
-const SES_RETRY_WINDOW_SECONDS = 300;
+const SES_RETRY_WINDOW_SECONDS = 1;
 
 function sesDeliveryResult(answer: SesSendResult): ManagedEmailDeliveryResult {
   switch (answer.kind) {

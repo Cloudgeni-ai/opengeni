@@ -77,6 +77,10 @@ config:
   # reach services inside the cluster, so a shared deployment turns it off.
   # Set "true" to use a model server on your own network.
   OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS: "false"
+  # Every organization may connect Entra ID single sign-on once Microsoft
+  # sign-in is set up (docs/self-hosting.md), not only those on the hosted
+  # service's Enterprise plan.
+  OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS: "true"
 
 # `helm test opengeni -n opengeni --logs` checks the deployment end to end.
 smokeTest:

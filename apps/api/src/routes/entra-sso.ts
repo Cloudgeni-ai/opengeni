@@ -26,7 +26,9 @@ import { isActiveOrganizationAdmin } from "../auth/entra-sso-sign-in";
 import {
   MICROSOFT_AUTHORITY,
   MICROSOFT_CONSUMER_TENANT_ID,
+  microsoftAdminConsentUrl,
   microsoftCredentials,
+  microsoftTenantAllowed,
   requestMicrosoftToken,
   verifyMicrosoftIdToken,
   type MicrosoftCredentials,
@@ -222,6 +224,10 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
     return value;
   };
   const redirectUri = () => new URL(CALLBACK_PATH, deps.settings.publicBaseUrl).toString();
+  const offeredTo = async (accountId: string) =>
+    entraSsoOfferedToOrganization(deps.db, accountId, {
+      allOrganizations: deps.settings.entraSsoForAllOrganizations,
+    });
   /**
    * SSO adds people as an admin it recorded. When none of them is an active
    * admin any more, the admin viewing the settings takes over.
@@ -256,7 +262,7 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
       await keepJoinActor(row, accountId, subjectId).catch(() => undefined);
     }
     // Shown to Enterprise organizations, and to any that is still connected.
-    const offered = row !== null || (await entraSsoOfferedToOrganization(deps.db, accountId));
+    const offered = row !== null || (await offeredTo(accountId));
     return c.json(
       GetEntraSsoResponse.parse({
         available:
@@ -272,7 +278,7 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
       deps,
       c.req.param("organizationId"),
     );
-    requireOffered(await entraSsoOfferedToOrganization(deps.db, accountId));
+    requireOffered(await offeredTo(accountId));
     if ((await getEntraSsoConnection(deps.db, accountId))?.requireSso) {
       requireOwner(context, accountId, subjectId);
     }
@@ -288,7 +294,7 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
       subjectId,
       returnPath: safeReturnPath(body.returnPath),
     });
-    const url = new URL(`${MICROSOFT_AUTHORITY}/organizations/v2.0/adminconsent`);
+    const url = microsoftAdminConsentUrl(signInApp);
     url.searchParams.set("client_id", signInApp.clientId);
     url.searchParams.set("scope", "https://graph.microsoft.com/.default");
     url.searchParams.set("redirect_uri", redirectUri());
@@ -319,7 +325,7 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
       turningOn ||
       (request.domains && current?.enabled)
     ) {
-      requireOffered(await entraSsoOfferedToOrganization(deps.db, accountId));
+      requireOffered(await offeredTo(accountId));
     }
     try {
       const result = await updateEntraSsoConnection(deps.db, accountId, {
@@ -389,6 +395,7 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
       if (c.req.query("admin_consent")?.toLowerCase() !== "true" || !uuid.safeParse(tenant).success)
         return back(state, "consent_failed");
       if (tenant === MICROSOFT_CONSUMER_TENANT_ID) return back(state, "personal_account");
+      if (!microsoftTenantAllowed(signInApp, tenant!)) return back(state, "consent_failed");
       const next = mintState(secret!, {
         step: "verify",
         organizationId: state.organizationId,
