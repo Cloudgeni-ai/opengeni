@@ -104,7 +104,13 @@ if [ ! -s /root/stack/src/.ref ] || [ "$(cat /root/stack/src/.ref)" != "$OPENGEN
       '*/deploy/helm/opengeni/*' '*/deploy/stacks/k3s-source.lock' '*/scripts/operator/bootstrap-opensandbox-k3s.sh'
   echo "$OPENGENI_REF" >/root/stack/src/.ref
 fi
-/usr/local/bin/k3s kubectl get --raw=/readyz >/dev/null 2>&1 || bash /root/stack/src/scripts/operator/bootstrap-opensandbox-k3s.sh
+# Until the bootstrap has finished once (it writes the kubeconfig last). A
+# k3s that has just started may not have registered its node yet, which
+# fails the bootstrap at older refs: try again.
+boot=/root/stack/src/scripts/operator/bootstrap-opensandbox-k3s.sh
+if [ ! -s /root/.kube/config ] || ! /usr/local/bin/k3s kubectl get --raw=/readyz >/dev/null 2>&1; then
+  bash "$boot" || { sleep 10; bash "$boot"; }
+fi
 ln -sf /usr/local/bin/k3s /usr/local/bin/kubectl
 export KUBECONFIG=/root/.kube/config
 k() { kubectl -n "$ns" "$@"; }
