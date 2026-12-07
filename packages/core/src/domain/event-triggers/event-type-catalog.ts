@@ -150,7 +150,10 @@ const TAILSCALE_TYPES: CatalogEntry[] = [
 const AZURE_MONITOR_ALERT_FIELDS: Array<[string, string]> = [
   ["data.data.essentials.alertRule", "The alert rule's name"],
   ["data.data.essentials.severity", "Sev0 (most severe) to Sev4"],
-  ["data.data.essentials.signalType", "Metric, Log or Activity Log"],
+  [
+    "data.data.essentials.signalType",
+    "Metric, Log, Activity Log, or ActivityLog (Service Health alerts); use in to match both activity log spellings",
+  ],
   [
     "data.data.essentials.monitoringService",
     "What raised the alert, such as Platform, Log Alerts V2 or ServiceHealth",

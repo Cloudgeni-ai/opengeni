@@ -22,7 +22,8 @@ import {
 // `metricResolved` is "Sample alert payload" from
 // https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-common-schema
 // and the others are the "Sample test action" payloads (metric with a static
-// threshold, log alert V1 by number of results, log alert V2, activity log) from
+// threshold, log alert V1 by number of results, log alert V2, activity log,
+// service health) from
 // https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-payload-samples
 import samples from "./fixtures/azure-monitor-common-alert-schema.json";
 
@@ -265,6 +266,33 @@ describe("Azure Monitor's format: the common alert schema with a secret in the a
         },
       }).url,
     ).toBe(investigationLink);
+  });
+
+  test("a Service Health alert spells its signal ActivityLog, so the catalog names both spellings and in matches them", () => {
+    const health = boundEvent(read(samples.serviceHealthFired), receivedAt);
+    expect(health).toMatchObject({ type: "Fired", subject: "test-ServiceHealthAlertRule" });
+    expect(readPath(health.data, "data.essentials.signalType")).toBe("ActivityLog");
+    const activity = boundEvent(read(samples.activityLogFired), receivedAt);
+    expect(readPath(activity.data, "data.essentials.signalType")).toBe("Activity Log");
+    const signalType = webhookEventTypeCatalog(
+      { adapter: "custom", format: { preset: "azure-monitor" } },
+      [],
+    )[0]!.fields.find((entry) => entry.field === "data.data.essentials.signalType");
+    expect(signalType?.description).toContain("Activity Log,");
+    expect(signalType?.description).toContain("ActivityLog");
+    const trigger = (condition: EventCondition) => ({
+      eventTypes: ["Fired"],
+      conditions: [condition],
+      includeOwnEvents: false,
+    });
+    const field = "data.data.essentials.signalType";
+    // equals on one spelling misses the other kind of activity log alert.
+    const spaced = trigger({ field, op: "equals", value: "Activity Log" });
+    expect(eventMatchesTrigger({ ...activity }, spaced)).toBe(true);
+    expect(eventMatchesTrigger({ ...health }, spaced)).toBe(false);
+    const both = trigger({ field, op: "in", value: ["Activity Log", "ActivityLog"] });
+    expect(eventMatchesTrigger({ ...activity }, both)).toBe(true);
+    expect(eventMatchesTrigger({ ...health }, both)).toBe(true);
   });
 
   test("a body that is not a common alert schema alert is refused, saying what is missing", () => {
