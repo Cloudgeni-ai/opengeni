@@ -1,9 +1,10 @@
 //! A regional host group, spread over zones, against a fake Compute Engine
-//! API that holds each instance in one zone only: the group finds each
-//! instance's zone and acts on it there, waits for an instance's operation
-//! in its zone and the group's in its region, and finds an instance gone
-//! only when no zone of the group has it. Before, a regional group was
-//! refused, so the fleet could live in one zone only.
+//! API whose instances share names only across zones: the group takes
+//! each instance's zone from its listing and acts on it there, never on a
+//! machine of the same name in another zone, waits for an instance's
+//! operation in its zone and the group's in its region, and finds an
+//! instance gone only when no zone of the group has it. Before, a regional
+//! group was refused, so the fleet could live in one zone only.
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -31,8 +32,9 @@ const ZONES: [&str; 2] = ["r-a", "r-b"];
 #[derive(Default)]
 struct Compute {
     target_size: AtomicU32,
-    /// Instances by name, with their zone and status.
-    instances: Mutex<HashMap<String, (String, String)>>,
+    /// Instances by zone and name: their status, and whether the group
+    /// manages them (lists them) or they only share its zones.
+    instances: Mutex<HashMap<(String, String), (String, bool)>>,
     /// A zone whose reads fail while named.
     failing_zone: Mutex<Option<String>>,
     /// What it was asked, in order: `get ZONE NAME`, `ACTION ZONE NAME`,
@@ -49,11 +51,30 @@ impl Compute {
         self.asked.lock().unwrap().push(what);
     }
 
+    /// Puts the group's instance `name` in `zone`, from any other zone.
     fn put(&self, name: &str, zone: &str, status: &str) {
+        let mut instances = self.instances.lock().unwrap();
+        instances.retain(|(_, at), (_, managed)| !(*managed && at == name));
+        instances.insert(
+            (zone.to_owned(), name.to_owned()),
+            (status.to_owned(), true),
+        );
+    }
+
+    /// Puts a machine the group does not manage, named `name`, in `zone`.
+    fn put_standalone(&self, name: &str, zone: &str, status: &str) {
+        self.instances.lock().unwrap().insert(
+            (zone.to_owned(), name.to_owned()),
+            (status.to_owned(), false),
+        );
+    }
+
+    fn status(&self, name: &str, zone: &str) -> Option<String> {
         self.instances
             .lock()
             .unwrap()
-            .insert(name.to_owned(), (zone.to_owned(), status.to_owned()));
+            .get(&(zone.to_owned(), name.to_owned()))
+            .map(|(status, _)| status.clone())
     }
 }
 
@@ -83,7 +104,8 @@ async fn group_action(
                 .lock()
                 .unwrap()
                 .iter()
-                .map(|(name, (zone, status))| {
+                .filter(|(_, (_, managed))| *managed)
+                .map(|((zone, name), (status, _))| {
                     json!({
                         "instance": format!("https://www.googleapis.com/compute/v1/projects/p/zones/{zone}/instances/{name}"),
                         "instanceStatus": status,
@@ -102,13 +124,12 @@ async fn group_action(
                     .and_then(|rest| rest.split_once("/instances/"))
                     .unwrap();
                 // A regional group's instance is named with its zone.
-                if compute
+                if !compute
                     .instances
                     .lock()
                     .unwrap()
-                    .get(name)
-                    .map(|i| i.0.as_str())
-                    != Some(zone)
+                    .get(&(zone.to_owned(), name.to_owned()))
+                    .is_some_and(|(_, managed)| *managed)
                 {
                     return StatusCode::BAD_REQUEST.into_response();
                 }
@@ -131,11 +152,9 @@ async fn instance(
     if compute.failing_zone.lock().unwrap().as_deref() == Some(zone.as_str()) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    match compute.instances.lock().unwrap().get(&name) {
-        Some((at, status)) if *at == zone => {
-            Json(json!({ "name": name, "status": status })).into_response()
-        }
-        _ => StatusCode::NOT_FOUND.into_response(),
+    match compute.status(&name, &zone) {
+        Some(status) => Json(json!({ "name": name, "status": status })).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -144,7 +163,7 @@ async fn instance_action(
     Path((zone, name, action)): Path<(String, String, String)>,
 ) -> Response {
     let mut instances = compute.instances.lock().unwrap();
-    let Some((at, status)) = instances.get_mut(&name).filter(|(at, _)| *at == zone) else {
+    let Some((status, _)) = instances.get_mut(&(zone.clone(), name.clone())) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if action == "getGuestAttributes" {
@@ -156,9 +175,8 @@ async fn instance_action(
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     next.clone_into(status);
-    let at = at.clone();
     drop(instances);
-    compute.note(format!("{action} {at} {name}"));
+    compute.note(format!("{action} {zone} {name}"));
     Json(json!({ "name": format!("{action}-{name}"), "status": "RUNNING" })).into_response()
 }
 
@@ -288,9 +306,9 @@ async fn each_instance_is_acted_on_in_its_own_zone() {
     assert_eq!(compute.target_size.load(Ordering::SeqCst), 1);
 }
 
-/// An instance the group has not listed yet is looked for in each of its
-/// zones, and then read where it was found; one in no zone is gone, and a
-/// zone that cannot be read proves nothing.
+/// An instance whose zone is not known yet is found through the group's
+/// listing, then read where it is; one in no zone is gone, and a zone that
+/// cannot be read proves nothing.
 #[tokio::test]
 async fn an_instance_is_found_in_its_zone_and_gone_only_from_every_zone() {
     let (compute, _, group) = regional().await;
@@ -305,8 +323,8 @@ async fn an_instance_is_found_in_its_zone_and_gone_only_from_every_zone() {
     };
     assert_eq!(
         gets("hosts-b1"),
-        ["get r-a hosts-b1", "get r-b hosts-b1", "get r-b hosts-b1"],
-        "found once, then read in its zone"
+        ["get r-b hosts-b1", "get r-b hosts-b1"],
+        "listed in its zone, and read only there"
     );
 
     assert!(!group.may_hold_memory("hosts-gone", None).await.unwrap());
@@ -336,8 +354,8 @@ async fn an_instance_is_found_in_its_zone_and_gone_only_from_every_zone() {
         "an unreadable zone may hold it"
     );
 
-    // A zone that cannot be read does not hide an instance another zone
-    // holds: the group goes on looking, and fences it where it is.
+    // A zone that cannot be read does not hide the group's instance in
+    // another zone: its listing says where it is, and it is fenced there.
     compute.put("hosts-b2", "r-b", "RUNNING");
     assert_eq!(
         group
@@ -348,6 +366,93 @@ async fn an_instance_is_found_in_its_zone_and_gone_only_from_every_zone() {
     );
     assert!(
         compute.asked().contains(&"reset r-b hosts-b2".to_owned()),
+        "{:?}",
+        compute.asked()
+    );
+}
+
+/// A machine the group does not manage, named as its host is, in a zone
+/// looked at first, is never taken for the host: with nothing known of
+/// where the host is, it is fenced in the zone the group's listing puts
+/// it in, and the other machine is left alone. Before, the first zone to
+/// have an instance of that name was taken as the host's, so a fence
+/// reset (or found stopped) the wrong machine and the leader gave up on a
+/// host still running.
+#[tokio::test]
+async fn a_machine_of_the_same_name_outside_the_group_is_not_fenced() {
+    let (compute, _, group) = regional().await;
+    compute.put_standalone("hosts-b1", "r-a", "TERMINATED");
+    assert_eq!(
+        group
+            .fence("hosts-b1", None, Duration::from_secs(10))
+            .await
+            .unwrap(),
+        Fenced::Reset
+    );
+    let asked = compute.asked();
+    assert!(
+        asked.contains(&"reset r-b hosts-b1".to_owned()),
+        "{asked:?}"
+    );
+    assert!(
+        !asked.iter().any(|asked| asked.ends_with("r-a hosts-b1")),
+        "the other machine was looked at: {asked:?}"
+    );
+    assert_eq!(
+        compute.status("hosts-b1", "r-a").as_deref(),
+        Some("TERMINATED")
+    );
+    assert_eq!(group.start("hosts-b1").await.unwrap(), Started::Asked);
+    assert!(
+        compute.asked().contains(&"start r-b hosts-b1".to_owned()),
+        "{:?}",
+        compute.asked()
+    );
+}
+
+/// An instance the group does not list is acted on only where it is the
+/// one instance of its name in the group's zones, as a zonal group's
+/// would be. Two of that name, or one where another zone cannot be read,
+/// leave which is which unknown: the fence fails, so the leader keeps the
+/// host's leases and tries again, and neither machine is touched.
+#[tokio::test]
+async fn an_unlisted_instance_is_fenced_only_where_it_is_the_one_of_its_name() {
+    let (compute, _, group) = regional().await;
+    compute.put_standalone("hosts-left", "r-b", "RUNNING");
+    assert_eq!(
+        group
+            .fence("hosts-left", None, Duration::from_secs(10))
+            .await
+            .unwrap(),
+        Fenced::Reset
+    );
+    assert!(
+        compute.asked().contains(&"reset r-b hosts-left".to_owned()),
+        "{:?}",
+        compute.asked()
+    );
+
+    compute.put_standalone("hosts-twice", "r-a", "RUNNING");
+    compute.put_standalone("hosts-twice", "r-b", "RUNNING");
+    let error = group
+        .fence("hosts-twice", None, Duration::from_secs(5))
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("unknown"), "{error:#}");
+
+    *compute.failing_zone.lock().unwrap() = Some("r-a".into());
+    assert!(
+        group
+            .fence("hosts-left", None, Duration::from_secs(5))
+            .await
+            .is_err(),
+        "the unreadable zone may hold another of its name"
+    );
+    assert!(
+        !compute
+            .asked()
+            .iter()
+            .any(|asked| asked.starts_with("reset ") && asked.ends_with("hosts-twice")),
         "{:?}",
         compute.asked()
     );

@@ -82,7 +82,7 @@ mod tests {
         assert_eq!(tokens.0.load(Ordering::SeqCst), 2);
     }
 
-    /// A Cloud Storage store opens with given tokens without reading the
+    /// A Cloud Storage store opens with given tokens without the
     /// environment's credentials, and other stores open as they would.
     #[test]
     fn stores_open_with_given_tokens() {
@@ -97,5 +97,48 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// gcloud credentials of a kind the Cloud Storage client cannot read,
+    /// where it looks for them, stop a store with given tokens from
+    /// opening (`object_store` 0.12 reads them all the same): the failure
+    /// names the file and what to do.
+    #[test]
+    fn unreadable_gcloud_credentials_are_named() {
+        let home = std::env::temp_dir().join(format!(
+            "compute-storage-gcloud-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let file = home.join(crate::builders::GCLOUD_CREDENTIALS);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"type":"external_account","audience":"a","subject_token_type":"t","token_url":"u","credential_source":{"file":"f"}}"#,
+        )
+        .unwrap();
+        let tokens: Arc<dyn GcpTokens> = Arc::new(Counted::default());
+        let builder = || {
+            crate::builders::gcs_builder(None, Some(tokens.clone()))
+                .unwrap()
+                .with_bucket_name("bucket")
+                // Where object_store would look under `home`, read as it
+                // would without one: `$HOME` is the process's.
+                .with_application_credentials(file.to_str().unwrap())
+        };
+        let error = crate::builders::build_gcs_with_credentials(builder(), Some(home.as_os_str()))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&file.display().to_string()), "{error}");
+        assert!(error.contains("remove the file"), "{error}");
+        let elsewhere = home.join("elsewhere");
+        assert!(
+            !crate::builders::build_gcs_with_credentials(builder(), Some(elsewhere.as_os_str()))
+                .unwrap_err()
+                .to_string()
+                .contains("remove the file"),
+            "a failure with no gcloud credentials there is passed on as it is"
+        );
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

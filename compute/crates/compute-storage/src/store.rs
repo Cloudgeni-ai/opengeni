@@ -30,7 +30,7 @@ use object_store::{ClientOptions, ObjectStore, PutMode, PutOptions, path::Path};
 
 use crate::{
     Error, Result,
-    builders::{configured, gcs_builder},
+    builders::{build_gcs_with_credentials, configured, gcs_builder},
     chunk::{ChunkRef, EncodedChunk, MAX_PACK, decode},
     fresh::{Clock, period_of},
     manifest::{DiskManifest, MAX_MANIFEST_BYTES},
@@ -422,9 +422,13 @@ impl ChunkStore {
         let (backend, uploads, uploader): (Arc<dyn ObjectStore>, Arc<dyn ObjectStore>, _) =
             match scheme {
                 "gs" => {
-                    let store = gcs_builder(settings, tokens)?
-                        .with_bucket_name(bucket)
-                        .build()?;
+                    let given = tokens.is_some();
+                    let builder = gcs_builder(settings, tokens)?.with_bucket_name(bucket);
+                    let store = if given {
+                        build_gcs_with_credentials(builder, std::env::var_os("HOME").as_deref())?
+                    } else {
+                        builder.build()?
+                    };
                     let client = ReqwestConnector::default()
                         .connect(&ClientOptions::new().with_timeout(UPLOAD_TIMEOUT))?;
                     let gcs = Gcs::new(

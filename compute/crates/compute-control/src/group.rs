@@ -12,10 +12,13 @@
 //! instances all in its zone, or regional
 //! (`projects/P/regions/R/instanceGroupManagers/N`), its instances spread
 //! over the zones its distribution policy names. An instance's name is
-//! unique only within its zone, so a regional group finds each instance's
-//! zone: from the group's listing, or by looking in each of its zones, and
-//! acts on the instance there. An operation on the group itself is the
-//! region's, one on an instance its zone's.
+//! unique only within its zone, so a regional group takes each instance's
+//! zone from its own listing, which names the instance it manages, and
+//! acts on the instance there: another machine of the same name in another
+//! zone is never taken for it. One the group does not list is acted on
+//! only where it is the one instance of that name in the group's zones.
+//! An operation on the group itself is the region's, one on an instance
+//! its zone's.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -36,11 +39,11 @@ enum Location {
     /// A zonal group's zone, as `projects/p/zones/z`.
     Zone(String),
     /// A regional group's region, as `projects/p/regions/r`, and the zones
-    /// it spreads over and its instances are in, once found.
+    /// it spreads over and its instances are in, as its listing last said.
     Region {
         region: String,
         zones: Mutex<Option<Vec<String>>>,
-        /// Each instance's zone, as `projects/p/zones/z`, by name.
+        /// Each listed instance's zone, as `projects/p/zones/z`, by name.
         found: Mutex<HashMap<String, String>>,
     },
 }
@@ -252,21 +255,26 @@ impl GcpGroup {
         }
     }
 
-    /// Notes that instance `name` is in zone `zone` (`projects/p/zones/z`),
-    /// for a regional group; or forgets where it was, without a zone.
-    fn note_zone(&self, name: &str, zone: Option<&str>) {
-        if let Location::Region { found, .. } = &self.location {
-            let mut found = found
+    /// The zone of instance `name` as the group knows it: a zonal group's
+    /// zone, or where a regional group's listing last put it.
+    fn known_zone(&self, name: &str) -> Option<String> {
+        match &self.location {
+            Location::Zone(zone) => Some(zone.clone()),
+            Location::Region { found, .. } => found
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match zone {
-                Some(zone) => {
-                    found.insert(name.to_owned(), zone.to_owned());
-                }
-                None => {
-                    found.remove(name);
-                }
-            }
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(name)
+                .cloned(),
+        }
+    }
+
+    /// Forgets where a regional group's instance `name` was.
+    fn forget_zone(&self, name: &str) {
+        if let Location::Region { found, .. } = &self.location {
+            found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(name);
         }
     }
 
@@ -312,35 +320,35 @@ impl GcpGroup {
 
     /// The zone (`projects/p/zones/z`) instance `name` is in, or `None` if
     /// it is in none of the group's: a zonal group's zone; for a regional
-    /// group, where it was last found, or where looking in each of its
-    /// zones finds it now.
+    /// group, where its listing put it ([`Self::locate`]).
     async fn zone_of(&self, name: &str) -> anyhow::Result<Option<String>> {
-        let Location::Region { found, .. } = &self.location else {
-            return Ok(Some(self.home().to_owned()));
-        };
-        if let Some(zone) = found
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(name)
-        {
-            return Ok(Some(zone.clone()));
+        if let Some(zone) = self.known_zone(name) {
+            return Ok(Some(zone));
         }
-        Ok(self.find(name).await?.map(|(zone, _)| zone))
+        self.locate(name).await
     }
 
-    /// Looks for instance `name` in each of a regional group's zones: its
-    /// zone and status where it is, `None` if none has it. An instance in
-    /// none is gone only if every zone said so: an error proves nothing,
-    /// so one zone that cannot be read does not stop the others from
-    /// finding it, and fails the lookup only if none of them does.
-    async fn find(&self, name: &str) -> anyhow::Result<Option<(String, String)>> {
+    /// Where a regional group's instance `name` is, its zone not known:
+    /// where the group's listing, read again, puts it. The listing names
+    /// the instance the group manages, so a machine of the same name in
+    /// another zone is never taken for it. One the group does not list
+    /// (left out of it, or gone) is looked for in each of its zones, and
+    /// found only where it is the one instance of that name: two of that
+    /// name, or a zone that cannot be read, leave which one it is unknown,
+    /// and fail the lookup, as a fence must not act on the wrong machine.
+    /// `None` when every zone says it has none.
+    async fn locate(&self, name: &str) -> anyhow::Result<Option<String>> {
+        self.members()
+            .await
+            .context("listing the group's instances")?;
+        if let Some(zone) = self.known_zone(name) {
+            return Ok(Some(zone));
+        }
+        let mut holding = Vec::new();
         let mut unread = None;
         for zone in self.zones().await? {
             match self.status_in(&zone, name).await {
-                Ok(Some(status)) => {
-                    self.note_zone(name, Some(&zone));
-                    return Ok(Some((zone, status)));
-                }
+                Ok(Some(_)) => holding.push(zone),
                 Ok(None) => {}
                 Err(error) => {
                     unread.get_or_insert(error.context(format!("reading {name} in {zone}")));
@@ -348,10 +356,15 @@ impl GcpGroup {
             }
         }
         if let Some(error) = unread {
-            return Err(error);
+            return Err(error.context(format!("{name} is not the group's")));
         }
-        self.note_zone(name, None);
-        Ok(None)
+        anyhow::ensure!(
+            holding.len() <= 1,
+            "{name} is not the group's, and {} each hold an instance of that name: \
+             which one it is is unknown",
+            holding.join(" and ")
+        );
+        Ok(holding.pop())
     }
 
     /// The group's target size and base name.
@@ -421,27 +434,22 @@ impl GcpGroup {
     }
 
     /// The status of instance `name`, or `None` if it does not exist in any
-    /// of the group's zones. A regional group's instance not where it was
-    /// last found is looked for in each zone again.
+    /// of the group's zones. A regional group's instance not where its
+    /// listing put it is located again ([`Self::locate`]).
     async fn status(&self, name: &str) -> anyhow::Result<Option<String>> {
-        let known = match &self.location {
-            Location::Zone(zone) => Some(zone.clone()),
-            Location::Region { found, .. } => found
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(name)
-                .cloned(),
-        };
-        if let Some(zone) = known {
+        if let Some(zone) = self.known_zone(name) {
             if let Some(status) = self.status_in(&zone, name).await? {
                 return Ok(Some(status));
             }
             if matches!(self.location, Location::Zone(_)) {
                 return Ok(None);
             }
-            self.note_zone(name, None);
+            self.forget_zone(name);
         }
-        Ok(self.find(name).await?.map(|(_, status)| status))
+        match self.locate(name).await? {
+            Some(zone) => self.status_in(&zone, name).await,
+            None => Ok(None),
+        }
     }
 
     /// The status of instance `name` in zone `zone`, or `None` if it does
