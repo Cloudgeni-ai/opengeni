@@ -20,15 +20,17 @@ test("the window is 14 UTC days ending today, or a week after an older spike", (
   const plain = creditsWindow(undefined, NOW);
   expect(plain).toMatchObject({ from: "2026-11-24", to: "2026-12-07", focus: null, hour: null });
   expect(plain.days).toHaveLength(14);
-  // The spike is the hour before the notice, in whole minutes that cover it.
+  // The spike is the detector's hour up to and including the notice; the
+  // dashboard link gets the whole minutes that cover it.
   expect(creditsWindow("2026-12-07T13:07:15Z", NOW)).toMatchObject({
     from: "2026-11-24",
     to: "2026-12-07",
     focus: "2026-12-07",
     hour: {
-      start: "2026-12-07T12:07Z",
-      end: "2026-12-07T13:08Z",
+      start: "2026-12-07T12:07:15.000Z",
+      end: "2026-12-07T13:07:15.001Z",
       at: "2026-12-07T13:07:15.000Z",
+      minutes: { start: "2026-12-07T12:07Z", end: "2026-12-07T13:08Z" },
     },
   });
   // A spike two weeks ago sits mid-chart, with the week after it.
@@ -40,9 +42,10 @@ test("the window is 14 UTC days ending today, or a week after an older spike", (
   // A notice just after midnight is about the day before, where most of its hour was.
   expect(creditsWindow("2026-12-07T00:20:00Z", NOW)).toMatchObject({
     focus: "2026-12-06",
-    hour: { start: "2026-12-06T23:20Z", end: "2026-12-07T00:20Z" },
+    hour: { start: "2026-12-06T23:20:00.000Z", end: "2026-12-07T00:20:00.001Z" },
   });
-  // Future and ancient moments are ignored.
+  // A viewer's clock a little behind the server keeps the hour; the far future and past don't.
+  expect(creditsWindow("2026-12-07T15:32:00Z", NOW).hour?.at).toBe("2026-12-07T15:32:00.000Z");
   expect(creditsWindow("2026-12-08T00:00Z", NOW)).toMatchObject({ focus: null, hour: null });
   expect(creditsWindow("2024-01-01T00:00Z", NOW).focus).toBeNull();
 });

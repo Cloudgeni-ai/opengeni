@@ -14,6 +14,7 @@ const NOW = new Date("2026-12-07T15:30:00Z");
 const requests: Array<Record<string, string> & { path: string }> = [];
 let denied = false;
 let spendMissing = false;
+let privateMicros = 4_000_000;
 const measures = (chargedMicros: number) => ({ ...emptyMeasures(), calls: 1, chargedMicros });
 
 function respond(query: Record<string, string>): UsageResponse {
@@ -31,7 +32,7 @@ function respond(query: Record<string, string>): UsageResponse {
         kind: "private",
         label: "Private chats",
         personKey: "user:linus",
-        measures: measures(4_000_000),
+        measures: measures(privateMicros),
       },
     ],
     person: [
@@ -145,6 +146,7 @@ beforeEach(() => {
   requests.length = 0;
   denied = false;
   spendMissing = false;
+  privateMicros = 4_000_000;
 });
 
 const { CreditsView } = await import("./credits-view");
@@ -192,7 +194,11 @@ test("a spike opens on its hour: credits per day against a usual day, and the ch
   // Two bounded reads: the ledger's 14 days plus the noticed hour, and that hour's chats.
   expect(requests.map((request) => [request.path, request.from, request.to])).toEqual([
     ["/v1/billing/credit-spend", "2026-11-24", "2026-12-07"],
-    [`/v1/organizations/${ACCOUNT}/insights/usage`, "2026-12-07T12:07Z", "2026-12-07T13:08Z"],
+    [
+      `/v1/organizations/${ACCOUNT}/insights/usage`,
+      "2026-12-07T12:07:15.000Z",
+      "2026-12-07T13:07:15.001Z",
+    ],
   ]);
   expect(requests[0]).toMatchObject({
     accountId: ACCOUNT,
@@ -260,6 +266,24 @@ test("people narrow the list to their chats", async () => {
     filtered.container.querySelector('[aria-label="Remove filter Person: Ada"]'),
   ).not.toBeNull();
   await filtered.unmount();
+});
+
+test("the list ranks by amount, private chats included, and a narrowed list doesn't claim media spend", async () => {
+  privateMicros = 90_000_000;
+  const view = await render({ at: AT, group: "rootSession", filters: {} });
+  const names = [...view.container.querySelectorAll('[role="table"] [role="row"]')]
+    .map((row) => row.textContent ?? "")
+    .filter((text) => text.includes("$"));
+  expect(names[0]).toContain("Private chats");
+  expect(names[1]).toContain("Translate the help center");
+  await view.unmount();
+  const narrowed = await render({
+    at: AT,
+    group: "rootSession",
+    filters: { person: ["user:ada"] },
+  });
+  expect(narrowed.container.textContent).not.toContain("went to images");
+  await narrowed.unmount();
 });
 
 test("a server without the daily read still lists where credits went", async () => {

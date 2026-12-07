@@ -138,6 +138,10 @@ export function CreditsView(props: {
   const listWindow = window.hour
     ? { from: window.hour.start, to: window.hour.end }
     : { from: window.from, to: window.to };
+  // The dashboard reads whole minutes or days.
+  const detailsWindow = window.hour
+    ? { from: window.hour.minutes.start, to: window.hour.minutes.end }
+    : listWindow;
   const listQuery: UsageQuery = {
     range: "custom",
     ...listWindow,
@@ -194,9 +198,13 @@ export function CreditsView(props: {
     ? creditsHourWords(window.hour, mountedAt)
     : `in the last ${CREDITS_DAYS} days`;
   // Credits the list can't split by chat: the hour's, or the whole window's.
-  const unlisted = window.hour
-    ? daily?.hour?.nonModelMicros
-    : daily?.days.reduce((sum, day) => sum + day.nonModelMicros, 0);
+  // They are the organization's, so a narrowed list doesn't claim them.
+  const narrowed = Object.values(props.search.filters).some((values) => (values?.length ?? 0) > 0);
+  const unlisted = narrowed
+    ? 0
+    : window.hour
+      ? daily?.hour?.nonModelMicros
+      : daily?.days.reduce((sum, day) => sum + day.nonModelMicros, 0);
 
   return (
     <div data-credits-view className="flex min-w-0 flex-col gap-6">
@@ -249,7 +257,7 @@ export function CreditsView(props: {
           )}
           onSearchChange={props.onSearchChange}
           onOpenSession={props.onOpenSession}
-          onOpenDetails={() => props.onOpenDetails(listWindow)}
+          onOpenDetails={() => props.onOpenDetails(detailsWindow)}
         />
       )}
     </div>
@@ -277,7 +285,11 @@ function WhereItWent(props: {
     () => (usage ? breakdownRows(usage, props.labels) : []),
     [usage, props.labels],
   );
-  const shown = rows.slice(0, LIST_LIMIT);
+  // The largest amounts, private and folded rows included; breakdownRows puts named rows first.
+  const shown = useMemo(
+    () => [...rows].sort((a, b) => b.cost - a.cost).slice(0, LIST_LIMIT),
+    [rows],
+  );
   const total = usage?.totals.chargedMicros ?? 0;
   const dimensions = activeDimensions(search, usage ?? props.stale, rows, props.labels);
   const setFilter = (field: UsageFilterField, values: string[]) => {

@@ -14,6 +14,8 @@ const HOUR_MS = 3_600_000;
 export const CREDITS_DAYS = 14;
 /** Older focus moments are not worth a window of their own. */
 const FOCUS_MAX_AGE_DAYS = 365;
+/** A viewer's clock may run a little behind the server that stamped the notice. */
+const CLOCK_SKEW_MS = 5 * 60_000;
 
 export type CreditsGroup = Extract<UsageGroupBy, "rootSession" | "person" | "model" | "agent">;
 export const CREDITS_GROUPS: ReadonlyArray<{ value: CreditsGroup; label: string }> = [
@@ -78,10 +80,17 @@ export type CreditsWindow = {
   from: string;
   to: string;
   /**
-   * The hour a spending notice measured: the hour up to the moment it was
-   * sent, as UTC minutes (`start` inclusive, `end` exclusive). Null without one.
+   * The hour a spending notice measured: the hour up to and including the
+   * moment it was sent (`start` inclusive, `end` exclusive, exact instants),
+   * and the whole minutes that cover it for the usage dashboard's link.
+   * Null without one.
    */
-  hour: { start: string; end: string; at: string } | null;
+  hour: {
+    start: string;
+    end: string;
+    at: string;
+    minutes: { start: string; end: string };
+  } | null;
   /** The day the spike hour mostly falls on, inside `days`. */
   focus: string | null;
 };
@@ -92,7 +101,7 @@ export function creditsWindow(at: string | undefined, now: Date): CreditsWindow 
   const atMs = at ? Date.parse(at) : Number.NaN;
   const valid =
     Number.isFinite(atMs) &&
-    atMs <= now.getTime() &&
+    atMs <= now.getTime() + CLOCK_SKEW_MS &&
     now.getTime() - atMs <= FOCUS_MAX_AGE_DAYS * DAY_MS;
   // The spike is the hour before the notice; its middle names the day, so a
   // notice at 00:20 points at the day before, where most of that hour was.
@@ -101,18 +110,22 @@ export function creditsWindow(at: string | undefined, now: Date): CreditsWindow 
   const days = Array.from({ length: CREDITS_DAYS }, (_, index) =>
     utcDay(end - (CREDITS_DAYS - 1 - index) * DAY_MS),
   );
-  // Whole minutes that cover the whole hour (the list reads whole minutes).
-  const startMinute = Math.floor((atMs - HOUR_MS) / 60_000) * 60_000;
-  const endMinute = Math.ceil(atMs / 60_000) * 60_000;
+  // The detector's own hour, its end inclusive; the dashboard link reads whole minutes.
+  const startMs = atMs - HOUR_MS;
+  const endMs = atMs + 1;
   return {
     days,
     from: days[0]!,
     to: days[days.length - 1]!,
     hour: valid
       ? {
-          start: minute(startMinute),
-          end: minute(endMinute),
+          start: new Date(startMs).toISOString(),
+          end: new Date(endMs).toISOString(),
           at: new Date(atMs).toISOString(),
+          minutes: {
+            start: minute(Math.floor(startMs / 60_000) * 60_000),
+            end: minute(Math.ceil(endMs / 60_000) * 60_000),
+          },
         }
       : null,
     focus: focusMs === null ? null : utcDay(focusMs),
