@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 
 import {
@@ -2188,6 +2188,7 @@ describe("API Integration provider OAuth", () => {
       definition: IntegrationDefinition,
       granted: readonly string[],
       card: Record<string, unknown> = {},
+      checkAuthorize?: (url: URL) => Promise<void> | void,
     ) => {
       const begun = await app.request(base, {
         method: "POST",
@@ -2203,8 +2204,9 @@ describe("API Integration provider OAuth", () => {
       expect(begun.status).toBe(200);
       const attempt = await begun.json();
       fixture.microsoftPlans.push({ scopes: graph(granted), refreshToken: "microsoft-refresh" });
-      const state = new URL(attempt.nextAction.url).searchParams.get("state")!;
-      const returned = await callback(fixture, state);
+      const authorize = new URL(attempt.nextAction.url);
+      await checkAuthorize?.(authorize);
+      const returned = await callback(fixture, authorize.searchParams.get("state")!);
       expect(returned.status).toBe(302);
       expect(returned.headers.get("location")).toBe("https://host.example/chat");
       return await (await app.request(`${base}/${attempt.id}`, { headers })).json();
@@ -2263,8 +2265,7 @@ describe("API Integration provider OAuth", () => {
       );
     }, 60_000);
 
-  test("reconnecting a service whose account row was revoked as a duplicate binds it to the live account", async () => {
-    if (!available) return;
+  async function legacyRevokedMail() {
     const card = await cardConnector("external user");
     const calendar = await card.connect(
       MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
@@ -2295,7 +2296,6 @@ describe("API Integration provider OAuth", () => {
       MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
     ]);
     const before = await card.account(live);
-    // The card offers to reconnect the Mail that lost its sign-in.
     const listed = (
       await (
         await card.app.request(`/v1/workspaces/${card.workspace.workspaceId}/integrations`, {
@@ -2310,6 +2310,12 @@ describe("API Integration provider OAuth", () => {
         !instance.connected,
     )!;
     expect(lapsed.connectionId).toBe(duplicate);
+    return { card, live, duplicate, before, lapsed };
+  }
+
+  test("reconnecting a service whose account row was revoked as a duplicate binds it to the live account", async () => {
+    if (!available) return;
+    const { card, live, duplicate, before, lapsed } = await legacyRevokedMail();
     const reconnected = await card.connect(
       MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
       MAIL_AND_CALENDAR,
@@ -2339,6 +2345,55 @@ describe("API Integration provider OAuth", () => {
     expect((await card.account(duplicate))?.status ?? "revoked").toBe("revoked");
   }, 60_000);
 
+  for (const existingAccount of [false, true]) {
+    test(`a chat card can connect another mailbox when its old Mail instance is bound to a revoked duplicate (${existingAccount ? "existing" : "new"} account)`, async () => {
+      if (!available) return;
+      const { card, live, duplicate, before, lapsed } = await legacyRevokedMail();
+      card.fixture.setMicrosoftPrincipalId("microsoft-principal-2");
+      const calendarDefinition = MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION;
+      const mailDefinition = MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION;
+      const otherAccount = existingAccount
+        ? (await card.connect(calendarDefinition, calendarDefinition.authentication.scopes)).account
+            .id
+        : null;
+      // Follow the card's policy using this workspace's actual installation list.
+      // A revoked binding is history; don't ask for it to be repaired.
+      const connected = await card.connect(
+        mailDefinition,
+        otherAccount ? MAIL_AND_CALENDAR : mailDefinition.authentication.scopes,
+        lapsed.connectionRevoked
+          ? {}
+          : {
+              reconnectAccountId: lapsed.connectionId,
+              installationTarget: {
+                instanceKey: lapsed.instanceKey,
+                displayName: lapsed.displayName,
+                expectedInstanceVersion: lapsed.instanceVersion,
+              },
+            },
+      );
+      expect(connected).toMatchObject({
+        state: "complete",
+        credentialsCommitted: true,
+        integrationInstalled: true,
+      });
+      expect(connected.account.id).not.toBe(live);
+      expect(connected.account.id).not.toBe(duplicate);
+      expect(connected.installationTarget.instanceKey).not.toBe(lapsed.instanceKey);
+      expect(await card.account(connected.account.id)).toMatchObject({
+        subjectId: card.subjectId,
+        metadata: { providerPrincipalId: "microsoft-principal-2" },
+      });
+      if (otherAccount) expect(connected.account.id).toBe(otherAccount);
+      expect(await card.boundTo(connected.account.id)).toEqual(
+        (otherAccount ? [calendarDefinition.id, mailDefinition.id] : [mailDefinition.id]).sort(),
+      );
+      expect(await card.boundTo(live)).toEqual([calendarDefinition.id]);
+      expect(await card.account(live)).toEqual(before);
+      expect(await card.boundTo(duplicate)).toEqual([mailDefinition.id]);
+    }, 60_000);
+  }
+
   test("a sign-in that cannot be saved ends its attempt failed with the reason, never as finished", async () => {
     if (!available) return;
     const card = await cardConnector("external user");
@@ -2349,18 +2404,51 @@ describe("API Integration provider OAuth", () => {
     const before = await card.account(calendar.account.id);
     // A reconnect of this account, signed in to another one.
     card.fixture.setMicrosoftPrincipalId("microsoft-principal-2");
-    const switched = await card.connect(
-      MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
-      MAIL_AND_CALENDAR,
-      { reconnectAccountId: calendar.account.id },
-    );
+    const warn = spyOn(console, "warn");
+    const switched = await card
+      .connect(
+        MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+        MAIL_AND_CALENDAR,
+        { reconnectAccountId: calendar.account.id },
+        async (url) => {
+          expect(url.searchParams.get("login_hint")).toBe("microsoft.user@example.com");
+          expect(url.searchParams.has("prompt")).toBe(false);
+          const state = readSignedState(
+            await fullStateOf(url.searchParams.get("state")!),
+            STATE_SECRET,
+          );
+          expect(state).toMatchObject({ expectedProviderPrincipalId: "microsoft-principal-1" });
+        },
+      )
+      .then((result) => {
+        const logged = warn.mock.calls.find(([message]) =>
+          String(message).startsWith("[connect] provider sign-in callback failed "),
+        );
+        expect(logged).toHaveLength(1);
+        expect(logged![0]).not.toContain("\n");
+        expect(
+          JSON.parse(
+            String(logged![0]).slice("[connect] provider sign-in callback failed ".length),
+          ),
+        ).toEqual({
+          providerId: MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+          attemptId: result.id,
+          reason: "account_mismatch",
+        });
+        return result;
+      })
+      .finally(() => warn.mockRestore());
     expect(switched).toMatchObject({
       revision: 2,
       state: "failed",
       credentialsCommitted: false,
       integrationInstalled: false,
       nextAction: { type: "none" },
-      error: { code: "account_mismatch", retryable: true },
+      error: {
+        code: "account_mismatch",
+        message: expect.stringContaining("Sign in as microsoft.user@example.com"),
+        retryable: true,
+      },
     });
     expect(await card.account(calendar.account.id)).toMatchObject({ version: before.version });
     expect(await card.boundTo(calendar.account.id)).toEqual([
