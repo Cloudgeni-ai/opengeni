@@ -91,6 +91,7 @@ function ScopedRequest({ request, ...props }: SessionConnectionRequestProps) {
   return (
     <SessionMcpCapabilityCard
       {...props}
+      cardId={props.cardId ?? request.id}
       capabilityId={resolved.capability.id}
       name={resolved.capability.name}
       rationale={resolved.capability.rationale}
