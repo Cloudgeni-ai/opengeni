@@ -309,6 +309,44 @@ describe("SMTP delivery outcomes", () => {
     }
   });
 
+  test("a multiline final reply whose lines disagree is outcome_unknown", async () => {
+    for (const endOfData of [
+      "250-first line\r\n451 declined",
+      "451-first line\r\n250 queued",
+      "250-first line\r\n250-second line\r\n554 rejected",
+      "550-first line\r\n550-second line\r\n551 rejected",
+      "250-first line\r\nqueued",
+    ]) {
+      const server = await fixture({ startTls: true, replies: { endOfData } });
+
+      const delivery = await deliverSmtpEmail(relay(server), message);
+
+      expect({ endOfData, result: delivery.result }).toEqual({
+        endOfData,
+        result: { status: "outcome_unknown", errorClass: "smtp_reply_unrecognized_after_data" },
+      });
+      expect(delivery.replyCode).toBeNull();
+      expect(server.received).toHaveLength(1);
+    }
+  });
+
+  test("a well-formed multiline final reply is a definite outcome", async () => {
+    const accepted = await fixture({
+      startTls: true,
+      replies: { endOfData: "250-2.0.0 first line\r\n250-\r\n250 2.0.0 queued" },
+    });
+    const deferred = await fixture({
+      startTls: true,
+      replies: { endOfData: "451-4.3.0 try\r\n451 4.3.0 again later" },
+    });
+
+    const sent = await deliverSmtpEmail(relay(accepted), message);
+    expect(sent.result).toEqual({ status: "sent", providerMessageId: sent.messageId });
+    const refusal = await deliverSmtpEmail(relay(deferred), message);
+    expect(refusal.result).toEqual({ status: "failed", errorClass: "smtp_message_deferred" });
+    expect(refusal.replyCode).toBe(451);
+  });
+
   test("a final reply line ending right after its code is still a definite outcome", async () => {
     const accepted = await fixture({ startTls: true, replies: { endOfData: "250" } });
     const rejected = await fixture({ startTls: true, replies: { endOfData: "554" } });

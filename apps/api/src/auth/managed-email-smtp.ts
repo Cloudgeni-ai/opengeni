@@ -22,11 +22,11 @@ const QUIT_GRACE_MS = 2_000;
 
 const BARE_ADDRESS_PATTERN = /^([^\s<>@"(),:;[\]\\]{1,64})@([^\s<>@"(),:;[\]\\]{1,253})$/;
 /**
- * The start of a well-formed SMTP reply line (RFC 5321 section 4.2): a
- * three-digit code followed by a space, a hyphen (more lines follow) or the
- * end of the line.
+ * The last line of a well-formed SMTP reply (RFC 5321 section 4.2): a
+ * three-digit code followed by a space or the end of the line. Every earlier
+ * line of a multiline reply is the same code followed by a hyphen.
  */
-const REPLY_LINE_PATTERN = /^([2-5][0-9]{2})(?:[ -]|$)/;
+const FINAL_REPLY_LINE_PATTERN = /^([2-5][0-9]{2})(?: |$)/;
 const CERTIFICATE_REFUSAL_PATTERN =
   /certificate|self[- ]signed|altname|CERT_|UNABLE_TO_VERIFY|issuer/i;
 
@@ -202,10 +202,10 @@ export async function deliverSmtpEmail(
             messageId,
           });
         }
-        const code = replyLineCode(info.response);
+        const code = completeReplyCode(info.response);
         if (code === null || code < 200 || code > 299) {
           // The client library calls any reply starting with 2 a success; only a
-          // well-formed 2xx reply line proves the relay took the message.
+          // complete, well-formed 2xx reply proves the relay took the message.
           return settle({
             result: { status: "outcome_unknown", errorClass: "smtp_reply_unrecognized_after_data" },
             replyCode: null,
@@ -257,14 +257,14 @@ function classifyFailure(
   if (state.released) {
     // Message bytes left this process. Only the relay's own complete negative
     // reply to the message proves it was not accepted, and the client library
-    // takes the code from leading digits alone, so the raw reply line must be
-    // well formed and carry that same code.
+    // takes the code from leading digits alone, so the whole raw reply must be
+    // well formed and carry that same code on every line.
     if (
       !state.timedOut &&
       error?.code === "EMESSAGE" &&
       error.command === "DATA" &&
       replyCode !== null &&
-      replyLineCode(error.response) === replyCode
+      completeReplyCode(error.response) === replyCode
     ) {
       return {
         result: {
@@ -327,11 +327,19 @@ function classifyFailure(
   }
 }
 
-/** The code of a reply whose first line is a well-formed SMTP reply line, else null. */
-function replyLineCode(response: unknown): number | null {
+/**
+ * The code of a complete, well-formed SMTP reply, else null. Every line but the
+ * last must be `<code>-`, and the last `<code>` followed by a space or the end
+ * of the line, with one code throughout: a reply whose lines disagree (say
+ * `250-` then `451 `) proves neither acceptance nor refusal.
+ */
+function completeReplyCode(response: unknown): number | null {
   if (typeof response !== "string") return null;
-  const match = REPLY_LINE_PATTERN.exec(response.split(/\r?\n/, 1)[0] ?? "");
-  return match ? Number(match[1]) : null;
+  const lines = response.replace(/\r?\n$/, "").split(/\r?\n/);
+  const final = FINAL_REPLY_LINE_PATTERN.exec(lines.pop() ?? "");
+  if (!final) return null;
+  const continuation = `${final[1]}-`;
+  return lines.every((line) => line.startsWith(continuation)) ? Number(final[1]) : null;
 }
 
 /** The bare recipient for RCPT TO, with an internationalized domain in its ASCII form. */
