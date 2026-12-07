@@ -789,6 +789,14 @@ export function createLiveTranscriber(options: LiveTranscriberOptions): LiveTran
     let opened: LiveWebSocket;
     if (session.protocol === "openai.realtime") {
       const track = mediaTrack;
+      if (Peer && options.mediaTrack && !track) {
+        // The grant came while the recorder was opening the input again.
+        // Nothing is wrong with the device: the next audio from the new
+        // input asks again.
+        connecting = false;
+        session = null;
+        return;
+      }
       if (Peer && track && session.webrtcUrl && session.token) {
         viaWebRtc = true;
         opened = openWebRtc(Peer, track, session.webrtcUrl, session.token);

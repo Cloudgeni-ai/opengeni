@@ -761,6 +761,47 @@ describe("live transcriber on OpenAI Realtime", () => {
     }
   });
 
+  test("a grant that arrives while the input is opened again waits for it", async () => {
+    FakePeer.created = [];
+    let grant: (session: RecordingLiveSession) => void = () => undefined;
+    const api = client({ grant: openAiGrant });
+    let asked = 0;
+    api.createRecordingLiveSession = async () => {
+      asked += 1;
+      if (asked > 1) return openAiGrant;
+      return new Promise<RecordingLiveSession>((done) => {
+        grant = done;
+      });
+    };
+    const live = createLiveTranscriber({
+      client: api,
+      workspaceId: "w",
+      recordingId: "r",
+      trackNumber: 0,
+      RTCPeerConnection: FakePeer,
+      mediaTrack: new FakeTrack(),
+      fetch: offers().post,
+    });
+    live.push(tenth(), 16_000, 0);
+    await settle();
+    // The recorder opens the input again while the grant is on its way.
+    live.replaceTrack(null);
+    grant(openAiGrant);
+    await settle();
+    expect(live.snapshot.state).not.toBe("unavailable");
+    expect(FakePeer.created).toHaveLength(0);
+    const reopened = new FakeTrack();
+    live.replaceTrack(reopened);
+    live.push(tenth(), 16_000, 100);
+    await settle();
+    await settle();
+    expect(asked).toBe(2);
+    expect(FakePeer.created[0]!.tracks).toEqual([reopened.copies[0]!]);
+    FakePeer.created[0]!.channel!.open();
+    expect(live.snapshot.state).toBe("live");
+    live.abort();
+  });
+
   test("no session starts while the input is being opened again", async () => {
     FakePeer.created = [];
     const api = client({ grant: openAiGrant });
