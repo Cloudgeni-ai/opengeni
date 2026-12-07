@@ -1,14 +1,16 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
   ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
   organizationAccessPresetPermissions,
 } from "@opengeni/contracts";
+import * as dbModule from "@opengeni/db";
 import {
   acceptOrganizationInvitation,
   createDb,
   createManagedOrganization,
   createOrganizationInvitation,
   createWorkspace,
+  OrganizationApiKeyChangedError,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -21,8 +23,10 @@ import { createApp } from "../src/app";
    gets a permission its creator doesn't hold. An organization admin who isn't
    the owner (or an agent acting for them) can't mint or widen a key that reads
    secret values unless they read them themselves in every workspace the key
-   reaches; the owner and organization keys are unaffected, and everyday
-   member-level keys still work. */
+   reaches, and a key for every workspace reaches ones created later; the
+   owner's own access and organization keys are unaffected, an agent acting as
+   the owner stays within its setting, and everyday member-level keys still
+   work. */
 
 const origin = "http://opengeni.test";
 let shared: SharedTestDatabase;
@@ -111,7 +115,7 @@ describe("organization API keys never exceed their creator's access", () => {
     // Two shared workspaces: the admin works in Team and has no access in Ops,
     // so "all workspaces" reaches one where they read no secret values.
     const team = await createWorkspace(client.db, { accountId: organizationId, name: "Team" });
-    await createWorkspace(client.db, { accountId: organizationId, name: "Ops" });
+    const ops = await createWorkspace(client.db, { accountId: organizationId, name: "Ops" });
     const invitation = await createOrganizationInvitation(client.db, {
       organizationId,
       actorSubjectId: owner.subjectId,
@@ -128,15 +132,16 @@ describe("organization API keys never exceed their creator's access", () => {
       invitationId: invitation.id,
       expectedRevision: invitation.revision,
     });
-    const setTeamAccess = async (permissions: string[]) => {
+    const setAccess = async (workspaceId: string, permissions: string[]) => {
       await shared.admin`
         insert into workspace_memberships (
           account_id, workspace_id, subject_id, subject_label, role, permissions
         ) values (
-          ${organizationId}, ${team.id}, ${admin.subjectId}, ${admin.email}, 'member',
+          ${organizationId}, ${workspaceId}, ${admin.subjectId}, ${admin.email}, 'member',
           ${shared.admin.json(permissions)}
         ) on conflict (workspace_id, subject_id) do update set permissions = excluded.permissions`;
     };
+    const setTeamAccess = async (permissions: string[]) => await setAccess(team.id, permissions);
     await setTeamAccess(["workspace:read", "sessions:read"]);
 
     const send = async (
@@ -204,15 +209,33 @@ describe("organization API keys never exceed their creator's access", () => {
     );
 
     // Once the admin reads secrets in Team, a key for Team may too, but not
-    // one reaching every workspace (Ops is still out of reach).
+    // one also reaching Ops.
     await setTeamAccess(["workspace:read", "sessions:read", "secrets:read"]);
     await created(
       await mint(browser(admin), { policy: policy(["workspace:read", "secrets:read"], [team.id]) }),
     );
     await refusal(
-      await mint(browser(admin), { policy: policy(["workspace:read", "secrets:read"]) }),
+      await mint(browser(admin), {
+        policy: policy(["workspace:read", "secrets:read"], [team.id, ops.id]),
+      }),
       "secrets:read",
     );
+    // Even reading secrets in every workspace today, a key for every workspace
+    // can't: it would also reach the ones created later.
+    await setAccess(ops.id, ["workspace:read", "secrets:read"]);
+    await created(
+      await mint(browser(admin), {
+        policy: policy(["workspace:read", "secrets:read"], [team.id, ops.id]),
+      }),
+    );
+    expect(
+      await refusal(
+        await mint(browser(admin), { policy: policy(["workspace:read", "secrets:read"]) }),
+        "secrets:read",
+      ),
+    ).toContain("created later");
+    // The Console's older access tiers still work for an admin.
+    await created(await mint(browser(admin), { access: "read" }));
 
     // The owner is unaffected.
     const ownerHeaders = browser(owner);
@@ -248,6 +271,7 @@ describe("organization API keys never exceed their creator's access", () => {
         })
       ).status,
     ).toBe(200);
+    // Narrowed to Team, it can't reach every workspace with it again.
     await setTeamAccess(["workspace:read", "sessions:read"]);
     await refusal(
       await send(browser(admin), ownerKeyPath, "PATCH", {
@@ -255,6 +279,30 @@ describe("organization API keys never exceed their creator's access", () => {
       }),
       "secrets:read",
     );
+    // An older key with legacy permissions can still be narrowed.
+    const ownerRead = await created(await mint(ownerHeaders, { access: "read" }));
+    expect(
+      (
+        await send(browser(admin), `/api-keys/${ownerRead.apiKey.id}`, "PATCH", {
+          policy: policy(["account:read", "workspace:read", "sessions:read"]),
+        })
+      ).status,
+    ).toBe(200);
+    // A change checked against access that changed in between is refused.
+    const changed = spyOn(dbModule, "updateOrganizationApiKey").mockRejectedValueOnce(
+      new OrganizationApiKeyChangedError(),
+    );
+    try {
+      expect(
+        (
+          await send(browser(admin), ownerKeyPath, "PATCH", {
+            policy: policy(["workspace:read"]),
+          })
+        ).status,
+      ).toBe(409);
+    } finally {
+      changed.mockRestore();
+    }
     expect(
       (
         await send(browser(admin), ownerKeyPath, "PATCH", {
@@ -277,6 +325,35 @@ describe("organization API keys never exceed their creator's access", () => {
       "sessions:create",
     );
     await created(await mint(asAgent, { policy: policy(["workspace:read", "sessions:read"]) }));
+    // Organization powers outside its setting too.
+    await refusal(
+      await mint(asAgent, { policy: policy(["workspace:read", "workspace:create"]) }),
+      "workspace:create",
+    );
+
+    // An agent acting as the owner stays within its setting as well: its
+    // permissions and its workspaces.
+    const ownerPersonal = (await (
+      await send(ownerHeaders, "/personal-api-keys", "POST", {
+        name: "Owner's agent",
+        access: policy(
+          ["account:admin", "account:read", "workspace:read", "sessions:read"],
+          [team.id],
+        ),
+      })
+    ).json()) as { token: string };
+    const asOwnerAgent = { authorization: `Bearer ${ownerPersonal.token}` };
+    await refusal(
+      await mint(asOwnerAgent, { policy: policy(["workspace:read", "secrets:read"], [team.id]) }),
+      "secrets:read",
+    );
+    await refusal(
+      await mint(asOwnerAgent, { policy: policy(["workspace:read", "sessions:read"]) }),
+      "sessions:read",
+    );
+    await created(
+      await mint(asOwnerAgent, { policy: policy(["workspace:read", "sessions:read"], [team.id]) }),
+    );
 
     // Organization keys keep their own limits, unchanged: a full key holds key
     // administration, which only the owner gives, and setup flows use it to

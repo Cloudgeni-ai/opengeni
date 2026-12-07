@@ -481,5 +481,13 @@
     ],
     "approval": "https://github.com/Cloudgeni-ai/opengeni/pull/7395#issuecomment-6741026523",
     "reason": "A shared agent is available in every Slack workspace linked to its workspace, so turning it off in one Slack workspace now answers 409 agent_slack_always_available instead of removing it. Approved by Bendik on 2026-11-09 at 12:39 UTC; the route never shipped in a production release or a published SDK call path. Not a security exception."
+  },
+  {
+    "ids": [
+      "semantic:POST /v1/organizations/{organizationId}/api-keys:creator-ceiling",
+      "semantic:PATCH /v1/organizations/{organizationId}/api-keys/{apiKeyId}:creator-ceiling"
+    ],
+    "securityException": true,
+    "reason": "Privilege-escalation fix (PR8581): an organization admin who isn't the owner, or an agent or personal key acting as a person, could create an organization API key or widen one with permissions they don't hold themselves (for example secrets:read). Creating or changing a key's access now answers 403 naming what they can't give wherever the key reaches; a key for every workspace gets only what they can give in any workspace, since it also reaches workspaces created later. Callers newly refused: non-owner admins asking for secrets:read or members:manage beyond their own workspaces, agent attempt tokens asking for keys reaching every workspace, and the owner's personal keys or connected agents asking beyond their access setting. A PATCH checked against a stale read of the key answers 409. The owner acting themselves and organization keys are unchanged, and existing keys are not narrowed. Read-only production measurement on 2026-12-07: 84 active organization keys, none on admin-created service accounts, no session or schedule holding api_keys:manage. Recorded in docs/design/api-compatibility-policy.md."
   }
 ]

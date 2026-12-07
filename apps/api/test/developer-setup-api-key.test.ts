@@ -453,9 +453,6 @@ describe("Developer setup organization API keys", () => {
       ),
     );
     const workspaceRevoke = track(spyOn(db, "revokeApiKey").mockResolvedValue({ revoked: true }));
-    // A key never gets more than its creator holds: this attempt holds what a
-    // read key needs, in the organization's only shared workspace.
-    track(spyOn(db, "listSharedWorkspaceIdsForAccount").mockResolvedValue([workspaceId]));
     const token = await signDelegatedAccessToken(delegationSecret, {
       accountId,
       workspaceId,
@@ -465,10 +462,24 @@ describe("Developer setup organization API keys", () => {
       turnId: crypto.randomUUID(),
       attemptId: crypto.randomUUID(),
       executionGeneration: 1,
-      permissions: ["account:read", "workspace:admin", "api_keys:manage"],
+      permissions: ["workspace:admin", "api_keys:manage"],
       exp: Math.floor(Date.now() / 1000) + 3600,
     });
     const headers = { authorization: `Bearer ${token}` };
+    // A key never gets more than its creator holds: this attempt works in one
+    // workspace, so its organization keys reach only that one, never every
+    // workspace (which includes ones created later).
+    expect(
+      (
+        await request(
+          app,
+          organizationPath,
+          "POST",
+          { name: "Everywhere", access: "read" },
+          headers,
+        )
+      ).status,
+    ).toBe(403);
     for (const base of [organizationPath, `${workspacePath}/api-keys`]) {
       expect((await request(app, base, "GET", undefined, headers)).status).toBe(200);
       expect(
@@ -478,7 +489,14 @@ describe("Developer setup organization API keys", () => {
             base,
             "POST",
             base === organizationPath
-              ? { name: "Authorized", access: "read" }
+              ? {
+                  name: "Authorized",
+                  policy: {
+                    preset: "custom",
+                    permissions: ["workspace:read", "sessions:read"],
+                    workspaceScope: { kind: "selected", workspaceIds: [workspaceId] },
+                  },
+                }
               : { name: "Authorized", permissions: ["sessions:read"] },
             headers,
           )

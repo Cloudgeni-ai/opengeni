@@ -29,21 +29,25 @@ describe("what an organization admin who isn't the owner can give a key", () => 
     ],
   };
 
+  const all = { kind: "all" } as const;
+  const selected = (...workspaceIds: string[]) => ({ kind: "selected" as const, workspaceIds });
+
   test("everyday work everywhere, secret values only where they read them", () => {
-    expect(creatorCanGive(creator, ["team", "ops"], "sessions:write")).toBe(true);
-    expect(creatorCanGive(creator, ["team"], "secrets:read")).toBe(true);
+    expect(creatorCanGive(creator, all, "sessions:write")).toBe(true);
+    expect(creatorCanGive(creator, selected("team", "ops"), "sessions:write")).toBe(true);
+    expect(creatorCanGive(creator, selected("team"), "secrets:read")).toBe(true);
     // Another organization's grant doesn't count.
-    expect(creatorCanGive(creator, ["team", "ops"], "secrets:read")).toBe(false);
-    // "All workspaces" with none yet reaches nowhere they hold it.
-    expect(creatorCanGive(creator, [], "secrets:read")).toBe(false);
-    // Still loading: the server decides.
-    expect(creatorCanGive(creator, null, "secrets:read")).toBe(true);
+    expect(creatorCanGive(creator, selected("team", "ops"), "secrets:read")).toBe(false);
+    // Every workspace includes ones created later, where they hold nothing yet.
+    expect(creatorCanGive(creator, all, "secrets:read")).toBe(false);
+    expect(creatorCanGive(creator, all, "members:manage")).toBe(false);
   });
 
   test("organization powers only from their own organization grant", () => {
-    expect(creatorCanGive(creator, null, "billing:read")).toBe(true);
-    expect(creatorCanGive(creator, null, "billing:manage")).toBe(false);
-    expect(creatorCanGive(creator, ["team"], "account:admin")).toBe(false);
+    expect(creatorCanGive(creator, all, "billing:read")).toBe(true);
+    expect(creatorCanGive(creator, all, "billing:manage")).toBe(false);
+    expect(creatorCanGive(creator, selected("team"), "account:admin")).toBe(false);
+    expect(creatorCanGive(creator, selected("team"), "usage_allowances:manage")).toBe(false);
   });
 });
 

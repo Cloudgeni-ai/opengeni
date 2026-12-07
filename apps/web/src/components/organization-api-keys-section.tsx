@@ -528,10 +528,8 @@ function CreateApiKeyPage({
   const [custom, setCustom] = useState<string[]>(() => presetPermissions("read_only"));
   const [scope, setScope] = useState<OrganizationWorkspaceScope>({ kind: "all" });
   // A key never gets what its creator doesn't hold, wherever it reaches.
-  const reached =
-    scope.kind === "selected" ? scope.workspaceIds : (workspaces?.map((each) => each.id) ?? null);
   const creatorGives = (permission: string) =>
-    !creatorGrants || creatorCanGive(creatorGrants, reached, permission);
+    !creatorGrants || creatorCanGive(creatorGrants, scope, permission);
   const canGrant = (permission: string) =>
     (ceilingRole === "admin" || memberLevelPermission(permission)) && creatorGives(permission);
   const accessChoices = keyAccessChoices(

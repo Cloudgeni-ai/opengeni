@@ -12986,7 +12986,11 @@ export class OpenGeniClient {
     return response.apiKeys;
   }
 
-  /** The returned `token` is shown once; only its prefix is stored. */
+  /**
+   * The returned `token` is shown once; only its prefix is stored. The key
+   * can't get permissions the caller doesn't hold wherever it reaches (403
+   * naming them); the owner and organization keys keep their own limits.
+   */
   async createOrganizationApiKey(
     organizationId: string,
     request: CreateOrganizationApiKeyRequest,

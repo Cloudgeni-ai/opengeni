@@ -12,6 +12,7 @@ import {
   DEVELOPER_SETUP_API_KEY_PRESET,
   normalizePermission,
   organizationAccessPresetPermissions,
+  ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
   type AccountGrant,
   type AccessContext,
   type AccessGrant,
@@ -849,15 +850,10 @@ export function isVerifiedOrganizationServiceAuthorization(
   );
 }
 
-const accountScopedApiKeyAccountPermissions = new Set<Permission>([
-  "account:read",
-  "account:admin",
-  "workspace:create",
-  "billing:read",
-  "billing:manage",
-  "api_keys:manage",
-  "usage_allowances:manage",
-]);
+/** Organization powers an organization key holds in its organization grant. */
+const accountScopedApiKeyAccountPermissions = new Set<Permission>(
+  ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
+);
 const accountScopedApiKeyWorkspaceExcludedPermissions = new Set<Permission>([
   "account:read",
   "account:admin",

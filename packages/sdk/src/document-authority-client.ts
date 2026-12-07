@@ -34,7 +34,13 @@ export class OpenGeniDocumentAuthorityClient extends OpenGeniCoreClient {
     );
   }
 
-  /** Update metadata or replace the policy. Policy narrowing applies on the next request. */
+  /**
+   * Update metadata or replace the policy. Policy narrowing applies on the next
+   * request. A new policy can't give permissions the caller doesn't hold
+   * wherever the key reaches (403 naming them; what the key already had may
+   * stay); if the key's access changed since the caller's read, 409: read it
+   * again and retry.
+   */
   async updateOrganizationApiKey(
     organizationId: string,
     apiKeyId: string,

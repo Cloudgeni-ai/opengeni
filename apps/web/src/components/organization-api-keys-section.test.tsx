@@ -431,7 +431,8 @@ describe("organization API keys section", () => {
     const accessPicker = pickers(container).find((each) => each.textContent?.includes("Read only"));
     await act(async () => accessPicker!.click());
     await flush();
-    // Full member access says what it leaves out, and stays one click.
+    // Every workspace reaches ones created later: Full member access leaves out
+    // secret values, says so, and stays one click.
     expect(option("Full member access")?.getAttribute("aria-disabled")).not.toBe("true");
     expect(option("Full member access")?.textContent).toContain(
       "what's beyond your own access: Read secret values.",

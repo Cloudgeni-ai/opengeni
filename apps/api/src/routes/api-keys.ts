@@ -13,9 +13,11 @@ import {
   type OrganizationWorkspaceScope,
   serviceAccountAllowsPermission,
   OWNER_LEVEL_API_KEY_MESSAGE,
-  WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
+  ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
+  organizationKeyCreatorGives,
+  type OrganizationKeyCreator,
   organizationKeyCreatorRefusal,
-  workspaceAdminDelegates,
+  workspaceGrantDelegates,
   workspaceKeyLiteralRefusal,
 } from "@opengeni/contracts";
 import { permissionSetCovers } from "@opengeni/contracts/personal-integration-setup";
@@ -26,7 +28,6 @@ import {
   getOrganizationServiceAccount,
   listApiKeys,
   listOrganizationApiKeys,
-  listSharedWorkspaceIdsForAccount,
   getOrganizationApiKey,
   updateOrganizationApiKey,
   OrganizationApiKeyChangedError,
@@ -200,7 +201,7 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
         explicit: Boolean(body.policy),
         serviceAccountId: body.serviceAccountId,
       });
-      await requireWithinCreatorAccess(deps, context, organizationId, {
+      requireWithinCreatorAccess(context, organizationId, {
         permissions,
         permissionMode: body.policy ? "explicit" : "legacy",
         workspaceScope: body.policy?.workspaceScope ?? { kind: "all" },
@@ -275,8 +276,7 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
         )
           throw new HTTPException(403, { message: OWNER_LEVEL_API_KEY_MESSAGE });
         if (body.policy)
-          await requireWithinCreatorAccess(
-            deps,
+          requireWithinCreatorAccess(
             context,
             organizationId,
             { ...body.policy, permissionMode: "explicit" },
@@ -290,7 +290,11 @@ export function registerApiKeyRoutes(app: Hono, deps: ApiRouteDeps): void {
           organizationId,
           c.req.param("apiKeyId"),
           body,
-          checked ? { expectedAccess: checked } : {},
+          {
+            ...(checked ? { expectedAccess: checked } : {}),
+            // A holder promoted to admin in between makes the key the owner's.
+            memberHolderOnly: control === "member_level",
+          },
         );
         if (!apiKey) throw new HTTPException(404, { message: "API key not found" });
         return c.json(withOrganizationApiKeyAccess(apiKey));
@@ -353,32 +357,22 @@ function ensureDelegablePermissions(
   requested: Permission[],
 ): void {
   requireExplicitPermissionDelegation(authorization.grant, requested);
-  const grantPermissions = authorization.grant.permissions;
-  if (
-    grantPermissions.includes("workspace:admin") &&
-    authorization.grant.permissionMode !== "explicit"
-  ) {
-    const highTrustMissing = requested.filter(
-      (permission) =>
-        !workspaceAdminDelegates(
-          grantPermissions,
-          authorization.accountGrant?.permissions ?? [],
-          permission,
-        ),
-    );
-    if (highTrustMissing.length === 0) return;
-    throw new HTTPException(403, {
-      message: workspaceKeyLiteralRefusal(highTrustMissing, requested),
-    });
-  }
   const missing = requested.filter(
-    (permission) => !permissionSetCovers(grantPermissions, permission),
+    (permission) =>
+      !workspaceGrantDelegates(
+        authorization.grant,
+        authorization.accountGrant?.permissions ?? [],
+        permission,
+      ),
   );
-  if (missing.length > 0) {
-    throw new HTTPException(403, {
-      message: `cannot delegate missing permissions: ${missing.join(", ")}`,
-    });
-  }
+  if (missing.length === 0) return;
+  throw new HTTPException(403, {
+    message:
+      authorization.grant.permissions.includes("workspace:admin") &&
+      authorization.grant.permissionMode !== "explicit"
+        ? workspaceKeyLiteralRefusal(missing, requested)
+        : `cannot delegate missing permissions: ${missing.join(", ")}`,
+  });
 }
 
 /** Key management is not a way for a policy credential to amplify itself. */
@@ -426,119 +420,97 @@ function keyAccess(apiKey: ApiKey): OrganizationKeyAccess {
   };
 }
 
-/** Organization powers, held (and given) only literally, in the organization grant. */
-const ORGANIZATION_POWERS: ReadonlySet<Permission> = new Set(
-  WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
-);
-
-/** What a key's creator can give it: organization powers, and permissions per workspace. */
-type CreatorAccess = {
-  organization(permission: Permission): boolean;
-  /** True when the creator can give it in every workspace, without looking at each. */
-  everywhere(permission: Permission): boolean;
-  workspace(permission: Permission, workspaceId: string): boolean;
-};
+/** How a key's workspaces are named: every shared workspace, or selected ones. */
+type KeyScope = OrganizationKeyAccess["workspaceScope"];
 
 /**
- * What this caller can give an organization key, or null for no limit (the
- * owner: a literal `account:admin`; an organization key, whose limits stay
- * `ensureOrganizationPolicyDelegable`'s). A person (an organization admin who
- * isn't the owner, or an agent acting as someone) gives organization powers
- * they hold literally, and in each workspace what their own access there
- * could give a workspace key (`workspaceAdminDelegates`, the workspace key
- * rule). Organization administration counts as administering every shared
- * workspace, so an admin gives everyday work everywhere, but secret values
- * and people management only where they hold them themselves. An agent acting
- * as a person also stays within its own access setting.
+ * What this caller can give an organization key (a permission, wherever a
+ * scope reaches), or null for no limit: the owner acting themselves (a
+ * literal `account:admin`, including their session agent's attempt), or an
+ * organization key, whose limits stay `ensureOrganizationPolicyDelegable`'s.
+ * Anyone else gives what their own grants could give
+ * (`organizationKeyCreatorGives`, shared with the form). An agent or personal
+ * key acting as a person, the owner included, also stays within its access
+ * setting.
  */
-function creatorAccess(context: AccessContext, organizationId: string): CreatorAccess | null {
-  const accountGrant = context.accountGrants.find(
-    (candidate) => candidate.accountId === organizationId,
-  );
-  const organizationPermissions = accountGrant?.permissions ?? [];
-  if (organizationPermissions.includes("account:admin")) return null;
+function creatorGives(
+  context: AccessContext,
+  organizationId: string,
+): ((permission: Permission, scope: KeyScope) => boolean) | null {
+  const organizationPermissions =
+    context.accountGrants.find((candidate) => candidate.accountId === organizationId)
+      ?.permissions ?? [];
+  const setting = delegatedHumanAccessSetting(context);
+  const withinSetting = (permission: Permission, scope: KeyScope) =>
+    !setting ||
+    (hasPermission(setting.permissions, permission, "explicit") &&
+      (ORGANIZATION_KEY_ACCOUNT_PERMISSIONS.includes(permission) ||
+        (scope.kind === "all"
+          ? setting.workspaceScope.kind === "all"
+          : scope.workspaceIds.every((workspaceId) =>
+              organizationWorkspaceInScope(setting.workspaceScope, workspaceId),
+            ))));
+  if (organizationPermissions.includes("account:admin")) {
+    if (!setting) return null;
+    return (permission, scope) =>
+      withinSetting(permission, scope) &&
+      (!ORGANIZATION_KEY_ACCOUNT_PERMISSIONS.includes(permission) ||
+        organizationPermissions.includes(permission));
+  }
   // A full key holds key administration, which only the owner gives; an
   // explicit key keeps its exact policy ceiling. Both are unchanged.
   if (accountScopedApiKeyWorkspaceAuthority(context)) return null;
-  const administers = holdsOrganizationAdministration(context, organizationId);
-  const administered = (permission: Permission, literal: readonly Permission[]) =>
-    workspaceAdminDelegates(literal, organizationPermissions, permission);
-  const setting = delegatedHumanAccessSetting(context);
-  const withinSetting = (permission: Permission, workspaceId?: string) =>
-    !setting ||
-    (hasPermission(setting.permissions, permission, "explicit") &&
-      (workspaceId === undefined
-        ? setting.workspaceScope.kind === "all"
-        : organizationWorkspaceInScope(setting.workspaceScope, workspaceId)));
-  return {
-    organization: (permission) => organizationPermissions.includes(permission),
-    everywhere: (permission) =>
-      administers && administered(permission, []) && withinSetting(permission),
-    workspace: (permission, workspaceId) => {
-      if (!withinSetting(permission, workspaceId)) return false;
-      const grant = context.workspaceGrants.find(
+  const creator: OrganizationKeyCreator = {
+    organizationPermissions,
+    administersOrganization: holdsOrganizationAdministration(context, organizationId),
+    workspaceGrant: (workspaceId) =>
+      context.workspaceGrants.find(
         (candidate) =>
           candidate.accountId === organizationId && candidate.workspaceId === workspaceId,
-      );
-      if (!grant) return administers && administered(permission, []);
-      return administers ||
-        (grant.permissionMode !== "explicit" && grant.permissions.includes("workspace:admin"))
-        ? administered(permission, grant.permissions)
-        : hasPermission(grant.permissions, permission, grant.permissionMode);
-    },
+      ),
   };
+  return (permission, scope) =>
+    withinSetting(permission, scope) && organizationKeyCreatorGives(creator, scope, permission);
 }
 
 /**
- * An organization key never gets a permission its creator doesn't hold, in
- * any workspace it reaches (every current shared workspace for "all"). A
- * change never takes away what the key already had: a permission it held in
- * a workspace may stay there. Organization keys keep their own limits.
- * The refusal names what was withheld.
+ * An organization key never gets a permission its creator (or whoever changes
+ * it) doesn't hold wherever it reaches; a key for every workspace reaches ones
+ * created later too. A change never takes away what the key already had: a
+ * permission it held may stay where it was. Organization keys keep their own
+ * limits. The refusal names what was withheld.
  */
-async function requireWithinCreatorAccess(
-  deps: ApiRouteDeps,
+function requireWithinCreatorAccess(
   context: AccessContext,
   organizationId: string,
   requested: OrganizationKeyAccess,
   existing?: OrganizationKeyAccess,
-): Promise<void> {
+): void {
   if (accountScopedApiKeyWorkspaceAuthority(context)?.permissionMode === "explicit") {
     ensureOrganizationPolicyDelegable(context, requested, requested.permissionMode === "legacy");
     return;
   }
-  const creator = creatorAccess(context, organizationId);
-  if (!creator) return;
-  const before = new Set(existing ? effectiveKeyPermissions(existing) : []);
-  const kept = (permission: Permission, workspaceId?: string) =>
-    before.has(permission) &&
-    (workspaceId === undefined ||
-      organizationWorkspaceInScope(existing!.workspaceScope, workspaceId));
+  const gives = creatorGives(context, organizationId);
+  if (!gives) return;
   const scope = requested.workspaceScope;
-  let reached: string[] | undefined;
-  const missing: Permission[] = [];
-  for (const permission of effectiveKeyPermissions(requested)) {
-    if (ORGANIZATION_POWERS.has(permission)) {
-      if (!creator.organization(permission) && !kept(permission)) missing.push(permission);
-      continue;
-    }
-    if (creator.everywhere(permission)) continue;
-    reached ??=
-      scope.kind === "selected"
-        ? scope.workspaceIds
-        : await listSharedWorkspaceIdsForAccount(deps.db, organizationId);
-    // "All workspaces" with none yet: only what the key already had everywhere.
-    const allowed =
-      scope.kind === "all" && reached.length === 0
-        ? kept(permission) && existing!.workspaceScope.kind === "all"
-        : reached.every(
-            (workspaceId) =>
-              creator.workspace(permission, workspaceId) || kept(permission, workspaceId),
-          );
-    if (!allowed) missing.push(permission);
-  }
+  const before = new Set(existing ? effectiveKeyPermissions(existing) : []);
+  const missing = effectiveKeyPermissions(requested).filter((permission) => {
+    if (gives(permission, scope)) return false;
+    if (!existing || !before.has(permission)) return true;
+    // What it already had stays, but reaches no further than it did.
+    if (ORGANIZATION_KEY_ACCOUNT_PERMISSIONS.includes(permission)) return false;
+    if (existing.workspaceScope.kind === "all") return false;
+    if (scope.kind === "all") return true;
+    return !scope.workspaceIds.every(
+      (workspaceId) =>
+        organizationWorkspaceInScope(existing.workspaceScope, workspaceId) ||
+        gives(permission, { kind: "selected", workspaceIds: [workspaceId] }),
+    );
+  });
   if (missing.length > 0)
-    throw new HTTPException(403, { message: organizationKeyCreatorRefusal(missing) });
+    throw new HTTPException(403, {
+      message: organizationKeyCreatorRefusal(missing, scope.kind),
+    });
 }
 
 /**

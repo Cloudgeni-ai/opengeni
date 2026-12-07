@@ -14,8 +14,7 @@ import {
   ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
   organizationAccessPresetPermissions,
   serviceAccountAllowsPermission,
-  WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
-  workspaceAdminDelegates,
+  organizationKeyCreatorGives,
   type OrganizationServiceAccountRole,
   type Permission,
 } from "@opengeni/contracts";
@@ -91,40 +90,35 @@ export type KeyCreatorGrants = {
     accountId: string;
     workspaceId: string;
     permissions: readonly string[];
+    permissionMode?: "legacy" | "explicit" | undefined;
   }[];
 };
 
 /**
  * Whether an organization admin who isn't the owner can give an organization
- * key this permission in every workspace it reaches, as the server decides:
- * organization powers only from their own organization grant, and secret
- * values and people management only where their own workspace access holds
- * them. `workspaceIds` null: not known yet, so the server decides.
+ * key this permission wherever it reaches, by the server's rule
+ * (`organizationKeyCreatorGives`): a key for every workspace gets everyday
+ * work, never secret values; selected workspaces also what they hold in each.
  */
 export function creatorCanGive(
   creator: KeyCreatorGrants,
-  workspaceIds: readonly string[] | null,
+  scope: OrganizationWorkspaceScope,
   permission: string,
 ): boolean {
-  const organizationPermissions =
-    creator.accountGrants.find((grant) => grant.accountId === creator.organizationId)
-      ?.permissions ?? [];
-  if (workspaceAdminDelegates([], organizationPermissions, permission)) return true;
-  // An organization power the grant lacks is withheld in every workspace.
-  if (WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS.includes(permission as Permission)) return false;
-  if (workspaceIds === null) return true;
-  return (
-    workspaceIds.length > 0 &&
-    workspaceIds.every((workspaceId) =>
-      workspaceAdminDelegates(
+  return organizationKeyCreatorGives(
+    {
+      organizationPermissions:
+        creator.accountGrants.find((grant) => grant.accountId === creator.organizationId)
+          ?.permissions ?? [],
+      administersOrganization: true,
+      workspaceGrant: (workspaceId) =>
         creator.workspaceGrants.find(
           (grant) =>
             grant.accountId === creator.organizationId && grant.workspaceId === workspaceId,
-        )?.permissions ?? [],
-        organizationPermissions,
-        permission,
-      ),
-    )
+        ),
+    },
+    scope,
+    permission,
   );
 }
 
