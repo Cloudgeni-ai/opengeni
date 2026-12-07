@@ -183,7 +183,7 @@ const turnIdOf = (e: Ev) => (e.data?.turnId ?? e.data?.payload?.turnId ?? null) 
 const occurred = (e: Ev) => ts(e.data?.occurredAt);
 
 type Cfg = {
-  name: string; sessions: number; durationMs: number; rampMs: number; thinkMs: number;
+  name: string; runId: string; sessions: number; durationMs: number; rampMs: number; thinkMs: number;
   ttfbMs: number; streamMs: number; chunks: number; timerShare: number; humanShare: number; cancelShare: number;
   timerSeconds: number; turnTimeoutMs: number; seed: number; perWorkspace: number; schedules: number;
   shard: number; shards: number;
@@ -346,7 +346,9 @@ async function runTurn(cfg: Cfg, ws: string, sid: string, stream: SessionStream,
 }
 
 // ── session loop ─────────────────────────────────────────────────────────────
-const turnId = (cfg: Cfg, idx: number, turnNo: number) => `${cfg.name}-s${idx}-t${turnNo}`;
+// Ids embed the unique run id: re-running a level under the same name must not
+// reuse clientEventIds (the API rejects reused keys with 409 IDEMPOTENCY_KEY_REUSED).
+const turnId = (cfg: Cfg, idx: number, turnNo: number) => `${cfg.runId}-s${idx}-t${turnNo}`;
 function pickKind(cfg: Cfg, x: number): Kind {
   if (x < cfg.timerShare) return "timer";
   if (x < cfg.timerShare + cfg.humanShare) return "human";
@@ -359,7 +361,7 @@ async function sessionLoop(cfg: Cfg, ws: string, idx: number, endAt: number, ran
   const firstKind = pickKind(cfg, rand());
   const sendAt = Date.now();
   const c = await api("create_session", "POST", `/v1/workspaces/${ws}/sessions`, {
-    sandboxBackend: "none", metadata: { loadRun: cfg.name, loadIdx: idx },
+    sandboxBackend: "none", metadata: { loadRun: cfg.runId, loadName: cfg.name, loadIdx: idx },
     initialMessage: directive(turnId(cfg, idx, 1), cfg, firstKind),
   });
   if (c.status >= 300 || !c.json?.id) return;
@@ -395,10 +397,10 @@ async function schedules(cfg: Cfg, ws: string, startAt: number, endAt: number) {
   for (let i = 0; i < cfg.schedules; i++) {
     const runAt = Math.ceil((startAt + 60_000 + (window * i) / cfg.schedules) / 1000) * 1000;
     const r = await api("create_schedule", "POST", `/v1/workspaces/${ws}/scheduled-tasks`, {
-      name: `lt-${cfg.name}-${i}`, status: "active",
+      name: `lt-${cfg.runId}-${i}`, status: "active",
       schedule: { type: "once", runAt: new Date(runAt).toISOString().replace(/\.\d+Z$/, "Z"), timeZone: "UTC" },
       runMode: "new_session_per_run", overlapPolicy: "allow_concurrent",
-      agentConfig: { prompt: `Scheduled load test. [[fake ${JSON.stringify({ id: `${cfg.name}-sched${i}`, ttfbMs: 200, streamMs: 500 })}]]`, resources: [], tools: [], sandboxBackend: "none" },
+      agentConfig: { prompt: `Scheduled load test. [[fake ${JSON.stringify({ id: `${cfg.runId}-sched${i}`, ttfbMs: 200, streamMs: 500 })}]]`, resources: [], tools: [], sandboxBackend: "none" },
     });
     if (r.json?.id) tasks.push({ id: r.json.id, runAt });
   }
@@ -447,6 +449,13 @@ async function run(opts: Json) {
   out({ k: "meta", cfg, workspaces: wss.length, startAt, endAt, api: API });
   info(`run ${cfg.name}: ${cfg.sessions} sessions over ${wss.length} workspaces, ${cfg.durationMs / 1000}s`);
   const timer = setInterval(() => info(`api calls ${counters.apiCalls}, errors ${counters.apiErrors}`), 30_000);
+  // `kill <pid>` (or chaos/abort) ends a run early but still leaves an end record,
+  // so level-collect.sh and analyze work on the partial data.
+  process.once("SIGTERM", () => {
+    out({ k: "end", at: Date.now(), apiCalls: counters.apiCalls, apiErrors: counters.apiErrors, aborted: true });
+    info("aborted by SIGTERM");
+    process.exit(0);
+  });
   const loops: Promise<void>[] = [];
   // --shard i/n: this process drives sessions with idx % n == i; shard 0 owns schedules.
   if (cfg.shard === 0) loops.push(schedules(cfg, wss[0]!, startAt, endAt));
@@ -480,7 +489,7 @@ async function storm(opts: Json) {
       const ws = wss[i % wss.length]!;
       const sendAt = Date.now();
       const c = await api("create_session", "POST", `/v1/workspaces/${ws}/sessions`, {
-        sandboxBackend: "none", metadata: { loadRun: cfg.name, loadIdx: i }, initialMessage: directive(turnId(cfg, i, 1), cfg, "normal"),
+        sandboxBackend: "none", metadata: { loadRun: cfg.runId, loadName: cfg.name, loadIdx: i }, initialMessage: directive(turnId(cfg, i, 1), cfg, "normal"),
       });
       if (c.status >= 300 || !c.json?.id) return;
       const stream = new SessionStream(ws, c.json.id);
@@ -505,6 +514,8 @@ async function storm(opts: Json) {
 function config(opts: Json): Cfg {
   return {
     name: String(opts.name ?? `run${Date.now()}`),
+    // --run-id is shared by all shards of one run (run-level.sh passes it).
+    runId: String(opts["run-id"] ?? opts.name ?? `run${Date.now()}`),
     sessions: num(opts.sessions, 10),
     durationMs: num(opts.duration, 300) * 1000,
     rampMs: num(opts.ramp, 60) * 1000,

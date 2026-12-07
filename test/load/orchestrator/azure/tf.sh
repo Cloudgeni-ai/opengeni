@@ -19,7 +19,10 @@ mkdir -p "$GEN"
 chmod 700 "$GEN"
 
 : "${PG_ADMIN_PASSWORD:?PG_ADMIN_PASSWORD is required}"
-PG_FIREWALL_JSON="${PG_FIREWALL_JSON:-{\}}"
+# Extra Postgres firewall rules beyond the AKS egress IP; the default admits the
+# pgorch-dev VM (image builds, ad-hoc psql). Set PG_FIREWALL_JSON='{}' to drop it.
+PG_FIREWALL_JSON="${PG_FIREWALL_JSON:-{\"devvm\":{\"start_ip_address\":\"98.71.98.72\",\"end_ip_address\":\"98.71.98.72\"}}}"
+export PG_FIREWALL_JSON
 
 umask 077
 python3 - "$GEN/postgres.auto.tfvars.json" <<PY

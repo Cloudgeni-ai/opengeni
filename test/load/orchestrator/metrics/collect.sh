@@ -73,9 +73,9 @@ prom() {
   local base="/api/v1/namespaces/$LOADTEST_NAMESPACE/services/loadtest-prometheus:9090/proxy/api/v1/query_range"
   local step=15
   declare -A queries=(
-    [cpu_cores_by_component]='sum by (component) (label_replace(rate(container_cpu_usage_seconds_total{namespace=~"opengeni|opengeni-platform",container!="",container!="POD"}[1m]), "component", "$1", "pod", "(.*)-[a-z0-9]+-[a-z0-9]{5}"))'
-    [memory_bytes_by_component]='sum by (component) (label_replace(container_memory_working_set_bytes{namespace=~"opengeni|opengeni-platform",container!="",container!="POD"}, "component", "$1", "pod", "(.*)-[a-z0-9]+-[a-z0-9]{5}"))'
-    [node_cpu_cores]='sum by (node) (rate(container_cpu_usage_seconds_total{id="/"}[1m]))'
+    [cpu_cores_by_component]='sum by (component) (label_replace(rate(container_cpu_usage_seconds_total{namespace=~"opengeni|opengeni-platform",pod!="",id=~".*pod[^/]*[.]slice"}[1m]), "component", "$1", "pod", "(.*)-[a-z0-9]+-[a-z0-9]{5}"))'
+    [memory_bytes_by_component]='sum by (component) (label_replace(container_memory_working_set_bytes{namespace=~"opengeni|opengeni-platform",pod!="",id=~".*pod[^/]*[.]slice"}, "component", "$1", "pod", "(.*)-[a-z0-9]+-[a-z0-9]{5}"))'
+    [node_cpu_cores]='sum by (instance) (rate(container_cpu_usage_seconds_total{id="/"}[1m]))'
     [turns_inflight]='sum(opengeni_turns_inflight)'
     [turn_activities_inflight]='sum(opengeni_turn_worker_activities_inflight)'
     [fake_model_inflight]='sum(fake_model_inflight)'
@@ -107,10 +107,20 @@ accounting() {
   local run=${1:?run name}
   # Every user message of the run's sessions should produce exactly one turn that
   # reached a terminal state; a turn should have one attempt unless a worker died.
+  # A human-input turn that resumes has its trigger re-pointed to the
+  # user.humanInputResponse event, so a message without a direct trigger match is
+  # matched to the turn of the next turn.queued event (counted separately).
   q opengeni "with s as (select id from sessions where metadata->>'loadRun' = '$run'),
-    m as (select e.id, e.session_id from session_events e join s on s.id = e.session_id where e.type = 'user.message'),
+    m as (select e.id, e.session_id, e.sequence from session_events e join s on s.id = e.session_id where e.type = 'user.message'),
     t as (select st.* from session_turns st join s on s.id = st.session_id),
-    tm as (select m.id, count(t.id) n from m left join t on t.trigger_event_id = m.id group by m.id),
+    tm0 as (select m.id, m.session_id, m.sequence, count(t.id) n from m left join t on t.trigger_event_id = m.id group by 1, 2, 3),
+    retrig as (select tm0.id, t.id turn_id from tm0
+          cross join lateral (select q.turn_id from session_events q where q.session_id = tm0.session_id
+                and q.type = 'turn.queued' and q.sequence > tm0.sequence order by q.sequence limit 1) nq
+          join t on t.id = nq.turn_id
+          join session_events te on te.id = t.trigger_event_id and te.type = 'user.humanInputResponse'
+          where tm0.n = 0),
+    tm as (select tm0.id, tm0.n + (select count(*) from retrig r where r.id = tm0.id) n from tm0),
     a as (select st.id, count(sa.id) attempts, count(*) filter (where sa.closed_at is null) open_attempts
           from t st left join session_turn_attempts sa on sa.turn_id = st.id group by st.id),
     ev as (select e.turn_id, count(*) filter (where e.type = 'turn.completed') completions,
@@ -119,6 +129,7 @@ accounting() {
     select (select count(*) from s) sessions,
            (select count(*) from m) user_messages,
            (select count(*) from tm where n = 0) messages_without_turn,
+           (select count(*) from retrig) messages_turn_retriggered_by_human_input,
            (select count(*) from tm where n > 1) messages_with_multiple_turns,
            (select count(*) from t) turns,
            (select count(*) from t where status not in ('completed','failed','cancelled','superseded','withdrawn_for_edit')) turns_not_terminal,

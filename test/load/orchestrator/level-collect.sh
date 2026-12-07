@@ -33,7 +33,7 @@ for ((i = 0; i < procs; i++)); do
 done
 
 "$HERE/metrics/collect.sh" snapshot "$out" after
-"$HERE/metrics/collect.sh" accounting "$out" "$name"
+"$HERE/metrics/collect.sh" accounting "$out" "${run_id:-$name}"
 "$HERE/metrics/collect.sh" prom "$out" "$from_epoch" "$to_epoch"
 echo "{\"name\":\"$name\",\"multiplier\":$mult,\"sessions\":$sessions,\"turnReplicas\":$turn_replicas,\"from\":\"$from_iso\",\"to\":\"$to_iso\",\"imageTag\":\"$image_tag\",\"orchestrator\":\"$orchestrator\"}" > "$out/level.json"
 bun "$HERE/loadgen/loadgen.ts" analyze "$out"/loadgen.*.ndjson > "$out/summary.json"

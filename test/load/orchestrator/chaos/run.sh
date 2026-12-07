@@ -39,11 +39,12 @@ kubectl -n "$ns_lt" wait --for=condition=Ready pod/loadgen --timeout=300s >/dev/
 kubectl -n "$ns_lt" exec -i loadgen -- sh -c 'cat > /data/loadgen.ts' < "$ROOT/loadgen/loadgen.ts"
 "$ROOT/metrics/collect.sh" snapshot "$out" before
 from_iso=$(utc_now); from_epoch=$(date +%s)
+run_id="$name-$from_epoch" # unique per run: client idempotency keys and the loadRun tag derive from it
 
 start_probe() { # start_probe <loadgen subcommand and args...>
   kubectl -n "$ns_lt" exec loadgen -- sh -c "nohup bun /data/loadgen.ts $* > /data/$name.0.ndjson 2> /data/$name.0.log &"
 }
-probe_args=(--name "$name" --sessions "$PROBE_SESSIONS" --duration "$PROBE_SECONDS" --ramp 20
+probe_args=(--name "$name" --run-id "$run_id" --sessions "$PROBE_SESSIONS" --duration "$PROBE_SECONDS" --ramp 20
   --ttfb-ms 500 --stream-ms $(( PROBE_TURN_SECONDS * 1000 )) --chunks "$PROBE_TURN_SECONDS" --think-ms 2000
   --timers 0 --human 0 --cancel 0 --schedules 0 --per-workspace 25)
 action() { # action <json>
@@ -114,18 +115,18 @@ PY
   wake-storm)
     STORM_SESSIONS=${STORM_SESSIONS:-500}
     duration=120
-    start_probe storm --name "$name" --sessions "$STORM_SESSIONS" --ramp 60 --per-workspace 25 --idle-ms 30000
+    start_probe storm --name "$name" --run-id "$run_id" --sessions "$STORM_SESSIONS" --ramp 60 --per-workspace 25 --idle-ms 30000
     action "{\"scenario\":\"$scenario\",\"sessions\":$STORM_SESSIONS}"
     ;;
   timers)
     TIMER_SESSIONS=${TIMER_SESSIONS:-300}
     duration=90
-    start_probe run --name "$name" --sessions "$TIMER_SESSIONS" --duration 90 --ramp 10 --ttfb-ms 200 --stream-ms 500 --chunks 2 --think-ms 1000 \
+    start_probe run --name "$name" --run-id "$run_id" --sessions "$TIMER_SESSIONS" --duration 90 --ramp 10 --ttfb-ms 200 --stream-ms 500 --chunks 2 --think-ms 1000 \
       --timers 0.7 --human 0.3 --cancel 0 --timer-seconds 60 --schedules 0 --per-workspace 25
     action "{\"scenario\":\"$scenario\",\"sessions\":$TIMER_SESSIONS,\"timerSeconds\":60}"
     ;;
   cancel-cross-node)
-    start_probe run --name "$name" --sessions 40 --duration "$PROBE_SECONDS" --ramp 20 --ttfb-ms 500 --stream-ms 60000 --chunks 60 --think-ms 2000 \
+    start_probe run --name "$name" --run-id "$run_id" --sessions 40 --duration "$PROBE_SECONDS" --ramp 20 --ttfb-ms 500 --stream-ms 60000 --chunks 60 --think-ms 2000 \
       --timers 0 --human 0 --cancel 1 --schedules 0 --per-workspace 25
     placement=$(kubectl -n "$ns_app" get pod -o json | python3 -c 'import sys,json;print(json.dumps({p["metadata"]["name"]:p["spec"].get("nodeName") for p in json.load(sys.stdin)["items"] if "api" in p["metadata"]["name"] or "worker" in p["metadata"]["name"]}))')
     action "{\"scenario\":\"$scenario\",\"placement\":$placement}"
@@ -135,6 +136,7 @@ esac
 
 cat > "$out/run.env" <<EOF
 name=$name
+run_id=$run_id
 mult=0
 sessions=${PROBE_SESSIONS}
 procs=1

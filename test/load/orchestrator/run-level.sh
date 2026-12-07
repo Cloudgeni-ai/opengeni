@@ -41,8 +41,9 @@ kubectl -n "$LOADTEST_NAMESPACE" exec -i loadgen -- sh -c 'cat > /data/loadgen.t
 
 "$HERE/metrics/collect.sh" snapshot "$out" before
 from_iso=$(utc_now); from_epoch=$(date +%s)
+run_id="$name-$from_epoch" # unique per run: client idempotency keys and the loadRun tag derive from it
 
-args=(--name "$name" --sessions "$sessions" --duration "$duration" --ramp "${RAMP:-60}"
+args=(--name "$name" --run-id "$run_id" --sessions "$sessions" --duration "$duration" --ramp "${RAMP:-60}"
   --ttfb-ms 1000 --stream-ms $(( TURN_SECONDS * 1000 - 1000 )) --chunks "$TURN_SECONDS" --think-ms "$THINK_MS"
   --timers "${TIMERS:-0.05}" --human "${HUMAN:-0.02}" --cancel "${CANCEL:-0.03}" --schedules "${SCHEDULES:-10}"
   --per-workspace "${PER_WORKSPACE:-25}" --seed "${SEED:-42}")
@@ -55,6 +56,7 @@ done
 # run ./level-collect.sh <name> to wait for the shards and collect.
 cat > "$out/run.env" <<EOF
 name=$name
+run_id=$run_id
 mult=$mult
 sessions=$sessions
 procs=$procs
