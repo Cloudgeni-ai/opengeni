@@ -96,8 +96,10 @@ CREATE INDEX orchestrator_sessions_leased_idx ON orchestrator_sessions (task_que
 CREATE INDEX orchestrator_sessions_handover_idx ON orchestrator_sessions (handover_requested_at)
   WHERE handover_requested_at IS NOT NULL;
 -- Retention: idle rows (no lease, no timer), oldest first, checked against
--- the sessions table and removed once their session is gone.
-CREATE INDEX orchestrator_sessions_idle_idx ON orchestrator_sessions (updated_at)
+-- the sessions table and removed once their session is gone. Keyed by
+-- (updated_at, session_id), the order the retention pass pages in, so a page
+-- seeks to its cursor even where many rows share one updated_at.
+CREATE INDEX orchestrator_sessions_idle_idx ON orchestrator_sessions (updated_at, session_id)
   WHERE lease_owner IS NULL AND next_wake_at IS NULL;
 -- Rollback and drain check: Temporal-owned rows still owed a Temporal start
 -- (few, and only after a rollback flip), read by the migration sweep of
