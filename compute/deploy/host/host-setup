@@ -207,7 +207,9 @@ fi
 tty=$root/dev/ttyS0
 rsyslog_dropin=$root/etc/rsyslog.d/89-compute-console.conf
 # rsyslog's console rule is stopped only while compute-console-log runs:
-# one that could not start leaves it copying what it can.
+# one that could not start leaves it copying what it can. Type=exec makes
+# systemd-run fail when the unit cannot start its program, as when the
+# port cannot be opened or its user cannot be made.
 console_running=no
 if [ "$console_log" != off ] && [ -c "$tty" ]; then
   if systemctl is-active -q compute-console-log.service; then
@@ -216,7 +218,7 @@ if [ "$console_log" != off ] && [ -c "$tty" ]; then
     systemctl reset-failed compute-console-log.service >/dev/null 2>&1 || true
     if systemd-run --quiet --unit=compute-console-log \
       --description="Opengeni compute host journal on the serial console" \
-      --property=Restart=always --property=RestartSec=5 \
+      --property=Type=exec --property=Restart=always --property=RestartSec=5 \
       --property=DynamicUser=yes --property=SupplementaryGroups=systemd-journal \
       --property=StateDirectory=compute-console-log \
       --property=StandardOutput="file:$tty" --property=Nice=10 \

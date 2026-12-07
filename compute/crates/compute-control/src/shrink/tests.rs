@@ -1218,6 +1218,48 @@ fn a_new_leader_does_not_take_back_a_drain_before_it_knows_the_hosts_age() {
     );
 }
 
+/// A drain a new leader goes on with is not removed while its reason is
+/// unknown, however long the host's age stays unread (its reads keep
+/// failing): it may be a shrink's, which would be taken back. Through the
+/// group asking to grow, a drain that finds the host empty, and its quiet
+/// period, it holds; once the age is read and the host is not past it,
+/// the drain is a shrink's and is taken back.
+#[test]
+fn a_drain_whose_reason_is_unknown_is_never_removed() {
+    let start = Instant::now();
+    let draining_a = group(&[
+        ("h-a", 10, Ours(NOW_MS)),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+    ]);
+    let unread = vec!["h-a".to_owned()];
+    let look_at = |at: Instant, decision: ScaleDecision, unread: &'static [String]| {
+        let mut seen = look(at, NOW_MS, decision, &draining_a);
+        seen.unread = unread;
+        seen
+    };
+    let unread: &'static [String] = Vec::leak(unread);
+    let grow = ScaleDecision::Grow { to: 3 };
+    let mut leader = Shrinker::default();
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(start, grow, unread)),
+        Step::Drain("h-a".into())
+    );
+    leader.drained("h-a", start + secs(1), Ok(Drained::default()));
+    for at in [secs(30), RULES.quiet, RULES.quiet * 2, RULES.quiet * 5] {
+        let step = leader.plan(&ROTATING, &look_at(start + at, grow, unread));
+        assert_ne!(step, Step::Remove("h-a".into()), "at {at:?}");
+        assert_ne!(step, Step::TakeBack("h-a".into()), "at {at:?}");
+        let step = leader.plan(&ROTATING, &look_at(start + at, ScaleDecision::Hold, unread));
+        assert_ne!(step, Step::Remove("h-a".into()), "at {at:?}");
+    }
+    // Read, and not past its age: a shrink's, taken back on growth.
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(start + RULES.quiet * 6, grow, &[])),
+        Step::TakeBack("h-a".into())
+    );
+}
+
 /// A rotation whose sandboxes do not leave in time (one stays in use) is
 /// taken back and left be for a drain window, like a shrink's: the next
 /// host past its age goes meanwhile.

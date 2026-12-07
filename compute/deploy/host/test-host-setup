@@ -139,6 +139,10 @@ case "$run" in
   *--property=DynamicUser=yes*--property=SupplementaryGroups=systemd-journal*) ok "console log: as a user of its own that reads the journal" ;;
   *) bad "console log: runs as root: [$run]" ;;
 esac
+case "$run" in
+  *--property=Type=exec*) ok "console log: systemd-run fails if its program cannot start" ;;
+  *) bad "console log: started without Type=exec: [$run]" ;;
+esac
 dropin=$work/root/etc/rsyslog.d/89-compute-console.conf
 expect "console log: rsyslog's console rule stopped" 'daemon,kern.* stop' "$(tail -n 1 "$dropin" 2>/dev/null)"
 expect "console log: rsyslog restarted for it" 1 "$(calls 'try-restart rsyslog')"

@@ -699,7 +699,10 @@ impl Shrinker {
             let quiet = outgoing
                 .drained_since
                 .is_some_and(|since| now.duration_since(since) >= rules.quiet);
-            return Some(if due && quiet && capable {
+            // One whose reason is not known yet is not deleted: it may be
+            // a shrink's, which a group that would grow takes back.
+            let known = outgoing.why != Why::Unknown;
+            return Some(if due && quiet && capable && known {
                 outgoing.asked = Some(now);
                 Step::Remove(name)
             } else {

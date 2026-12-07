@@ -609,7 +609,8 @@ to hosts that offer them; other pools' teams reach none.
   meanwhile. The store keeps the leader's drain, and a new leader takes a
   drain of a host past its age as a rotation; until it has read the
   host's age it does not take the drain back when the group would grow,
-  in case it is one. The leader reads each
+  in case it is one, nor removes the host, in case it is a shrink the
+  group needs again. The leader reads each
   instance's creation time and template from the cloud at most hourly,
   beside its loop (four reads at once, a failed one again after a
   minute), so a slow cloud API never holds up watching leases or giving
