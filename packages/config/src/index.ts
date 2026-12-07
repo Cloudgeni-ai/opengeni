@@ -12959,12 +12959,6 @@ export function environmentsEncryptionKeyBytes(settings: Settings): Uint8Array |
   return new Uint8Array(decoded);
 }
 
-/**
- * Build one structurally compatible connection policy for both
- * `@temporalio/client` and `@temporalio/worker`. An API key or any custom TLS
- * material enables TLS automatically; the explicit flag covers server-auth TLS
- * without credentials. Secret values are never included in validation errors.
- */
 export type OrchestratorBackend = "temporal" | "postgres";
 
 /**
@@ -13000,6 +12994,12 @@ export function resolveOrchestratorEngines(
   };
 }
 
+/**
+ * Build one structurally compatible connection policy for both
+ * `@temporalio/client` and `@temporalio/worker`. An API key or any custom TLS
+ * material enables TLS automatically; the explicit flag covers server-auth TLS
+ * without credentials. Secret values are never included in validation errors.
+ */
 export function temporalConnectionOptions(settings: Settings): TemporalConnectionOptions {
   const apiKey = settings.temporalApiKey?.trim() || undefined;
   const serverNameOverride = settings.temporalTlsServerName?.trim() || undefined;

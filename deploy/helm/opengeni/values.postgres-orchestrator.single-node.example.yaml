@@ -7,17 +7,11 @@
 #     -f deploy/helm/opengeni/values.single-node.example.yaml \
 #     -f deploy/helm/opengeni/values.postgres-orchestrator.single-node.example.yaml
 #
-# For a new install this is the only values change, but use an Opengeni
-# release that contains the scheduled-task grant migration (the one after
-# migration 1875). On an earlier release the database withholds the user
-# schedule tick's routines: chats, turns and background jobs run, but saving an
-# active scheduled task is refused and the control worker's /readyz lists
-# `scheduled_tasks` under `degraded`. See "Postgres-only install" in
-# docs/deployment.md for how to check. An existing single-node release still
-# has sessions and schedules owned by its embedded Temporal: follow "Postgres
-# orchestrator" in docs/deployment.md, which switches the backend first and
-# removes Temporal (upgradeGuard.allowRemoval={temporal}) only after it has
-# drained.
+# This is the whole change for a new install. An existing single-node release
+# still has sessions and schedules owned by its embedded Temporal: follow
+# "Postgres orchestrator" in docs/deployment.md, which switches the backend
+# first and removes Temporal (upgradeGuard.allowRemoval={temporal}) only after
+# it has drained.
 
 orchestrator:
   backend: postgres

@@ -12,10 +12,6 @@
 # Temporal engine running to drain it. Moving an existing release off
 # Temporal follows "Postgres orchestrator" in docs/deployment.md.
 #
-# Use an Opengeni release that contains the scheduled-task grant migration (the
-# one after migration 1875); on an earlier one active scheduled tasks are
-# refused (see "Postgres-only install" in docs/deployment.md).
-#
 # Turn-worker autoscaling is unchanged: the backlog metric keeps its names and
 # labels and is counted in PostgreSQL.
 

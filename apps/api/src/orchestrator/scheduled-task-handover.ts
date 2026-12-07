@@ -18,13 +18,9 @@ import {
   listScheduledTaskHandoverCandidates,
   lockScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
-  SCHEDULED_TASK_ORCHESTRATION_GRANT_CHECK_SQL,
-  SCHEDULED_TASK_ORCHESTRATION_GRANT_MISSING,
-  SCHEDULED_TASK_ORCHESTRATION_GRANT_RECHECK_MS,
-  scheduledTaskOrchestrationGrantProbe,
-  type ScheduledTaskOrchestrationGrantProbe,
   type ScheduledTaskOrchestration,
   type ScheduledTaskOrchestrationBackend,
+  type ScheduledTaskRef,
 } from "@opengeni/db/orchestrator-schedules";
 import { sql } from "drizzle-orm";
 import type { ScheduledTaskTemporalPort } from "./scheduled-task-temporal-port";
@@ -423,7 +419,10 @@ export type ScheduledTaskHandoverSweepResult = {
 /**
  * Move every task the other backend owns (and finish unfinished handovers)
  * to `primary`, a page at a time. Transitional and Postgres-only API
- * processes run it on an interval.
+ * processes run it on an interval. Tasks with an orchestration row are listed
+ * from its content-free claims row; a task Temporal owns without a row yet
+ * is found from its Temporal Schedule (transitional mode, Postgres primary).
+ * Either way the task itself is read inside its workspace scope.
  */
 export async function runScheduledTaskHandoverSweep(
   context: ScheduledTaskHandoverContext & {
@@ -439,94 +438,89 @@ export async function runScheduledTaskHandoverSweep(
     pending: 0,
     failed: 0,
   };
+  const logger = context.logger ?? console;
+  const pageSize = context.pageSize ?? 100;
+  const maxPages = context.maxPages ?? 20;
+  const visited = new Set<string>();
+  const move = async (ref: ScheduledTaskRef, temporalScheduleId: string | null) => {
+    visited.add(ref.taskId);
+    try {
+      const task = await getScheduledTaskIncludingDeleted(context.db, ref.workspaceId, ref.taskId);
+      if (!task) return;
+      // A Temporal Schedule names its task in its memo; skip one that does
+      // not match the task (a stale or foreign schedule is not this task's).
+      if (
+        temporalScheduleId !== null &&
+        (task.accountId !== ref.accountId || task.temporalScheduleId !== temporalScheduleId)
+      ) {
+        return;
+      }
+      const moved = await moveScheduledTaskSchedule(context, task, context.primary);
+      result[moved.state] += 1;
+    } catch (error) {
+      result.failed += 1;
+      logger.warn("Moving a scheduled task's schedule failed; the sweep retries it", {
+        taskId: ref.taskId,
+        workspaceId: ref.workspaceId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
   let after: string | null = null;
-  for (let page = 0; page < (context.maxPages ?? 20); page += 1) {
+  for (let page = 0; page < maxPages; page += 1) {
     const refs = await listScheduledTaskHandoverCandidates(context.db, {
       backend: context.primary,
       after,
-      limit: context.pageSize ?? 100,
+      limit: pageSize,
     });
     if (refs.length === 0) break;
     result.listed += refs.length;
-    for (const ref of refs) {
-      try {
-        const task = await getScheduledTaskIncludingDeleted(
-          context.db,
-          ref.workspaceId,
-          ref.taskId,
-        );
-        if (!task) continue;
-        const moved = await moveScheduledTaskSchedule(context, task, context.primary);
-        result[moved.state] += 1;
-      } catch (error) {
-        result.failed += 1;
-        (context.logger ?? console).warn(
-          "Moving a scheduled task's schedule failed; the sweep retries it",
-          {
-            taskId: ref.taskId,
-            workspaceId: ref.workspaceId,
-            error: error instanceof Error ? error.message : String(error),
-          },
-        );
-      }
-    }
+    for (const ref of refs) await move(ref, null);
     after = refs[refs.length - 1]!.taskId;
-    if (refs.length < (context.pageSize ?? 100)) break;
+    if (refs.length < pageSize) break;
+  }
+
+  if (context.primary === "postgres" && context.temporal) {
+    let schedules: Awaited<ReturnType<ScheduledTaskTemporalPort["listScheduledTaskSchedules"]>>;
+    try {
+      schedules = await context.temporal.listScheduledTaskSchedules(pageSize * maxPages);
+    } catch (error) {
+      result.failed += 1;
+      logger.warn("Listing Temporal schedules for the handover failed; the sweep retries", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return result;
+    }
+    for (const schedule of schedules) {
+      if (visited.has(schedule.taskId)) continue;
+      result.listed += 1;
+      await move(schedule, schedule.scheduleId);
+    }
   }
   return result;
 }
 
 export type ScheduledTaskHandoverSweepHandle = { close(): Promise<void> };
 
-/**
- * Run the handover sweep every `intervalMs` until closed. While the routines
- * are withheld from this role (migration 1875 creates them withheld; the
- * grant migration of the following release grants them) it moves nothing,
- * so schedules stay where they fire, checks the grant again every
- * `grantRecheckMs`, and once granted starts without a restart.
- */
+/** Run the handover sweep every `intervalMs` until closed. */
 export function startScheduledTaskHandoverSweep(
   context: ScheduledTaskHandoverContext & {
     primary: ScheduledTaskOrchestrationBackend;
     intervalMs?: number;
-    grantRecheckMs?: number;
-    grants?: ScheduledTaskOrchestrationGrantProbe;
   },
 ): ScheduledTaskHandoverSweepHandle {
   const logger = context.logger ?? console;
   const intervalMs = context.intervalMs ?? 30_000;
-  const grantRecheckMs = context.grantRecheckMs ?? SCHEDULED_TASK_ORCHESTRATION_GRANT_RECHECK_MS;
-  const grants =
-    context.grants ??
-    scheduledTaskOrchestrationGrantProbe(context.db, { recheckMs: grantRecheckMs });
   const state = { closed: false };
-  let granted = false;
-  let reportedWithheld = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let wake: (() => void) | null = null;
   const loop = (async () => {
     while (!state.closed) {
       try {
-        if (!granted) {
-          granted = await grants.granted();
-          if (!granted && !reportedWithheld) {
-            reportedWithheld = true;
-            // The synchronizer keeps schedules on Temporal when it runs and
-            // refuses active ones without it; the worker's tick logs the
-            // missing grant as an error. This only explains the idle sweep.
-            logger.warn(
-              `Scheduled task handover sweep is idle. ${SCHEDULED_TASK_ORCHESTRATION_GRANT_MISSING}.`,
-              { check: SCHEDULED_TASK_ORCHESTRATION_GRANT_CHECK_SQL },
-            );
-          } else if (granted && reportedWithheld) {
-            logger.info("Scheduled task handover sweep runs: the scheduled-task grant is present");
-          }
-        }
-        if (granted) {
-          const swept = await runScheduledTaskHandoverSweep(context);
-          if (swept.failed > 0 || swept.pending > 0) {
-            logger.warn("Scheduled task handover sweep left work for its next pass", swept);
-          }
+        const swept = await runScheduledTaskHandoverSweep(context);
+        if (swept.failed > 0 || swept.pending > 0) {
+          logger.warn("Scheduled task handover sweep left work for its next pass", swept);
         }
       } catch (error) {
         logger.error("Scheduled task handover sweep failed", {
@@ -536,7 +530,7 @@ export function startScheduledTaskHandoverSweep(
       if (state.closed) break;
       await new Promise<void>((resolve) => {
         wake = resolve;
-        timer = setTimeout(resolve, granted ? intervalMs : Math.min(intervalMs, grantRecheckMs));
+        timer = setTimeout(resolve, intervalMs);
       });
       wake = null;
     }

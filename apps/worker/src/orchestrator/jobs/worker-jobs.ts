@@ -92,18 +92,8 @@ export type PostgresWorkerJobs = {
     observability: Observability;
     documentServices?: DocumentServices;
   }): Promise<{ close: () => Promise<void> }>;
-  /**
-   * Features this process runs degraded: the user schedule tick while its
-   * database grant is withheld (control workers only). Readiness reports
-   * them without failing.
-   */
-  degraded(): string[];
   close(): Promise<void>;
 };
-
-/** The gauge that reads 1 while the control worker's user schedule tick cannot claim fires. */
-export const SCHEDULED_TASK_TICK_UNAVAILABLE_GAUGE =
-  "opengeni_orchestrator_scheduled_task_tick_unavailable";
 
 /**
  * The worker process's entry to the job engine. Returns undefined when this
@@ -161,28 +151,8 @@ export async function openPostgresWorkerJobs(input: {
         db: input.db,
         jobs: runtime.jobs,
         logger: scheduleLogger(log),
-        temporalKeepsSchedules: input.engines.temporal,
-        onAvailability: (available) => {
-          try {
-            log.setGauge({
-              name: SCHEDULED_TASK_TICK_UNAVAILABLE_GAUGE,
-              help: "1 while the Postgres orchestrator's scheduled-task tick may not claim fires (the scheduled-task grant migration is missing).",
-              value: available ? 0 : 1,
-            });
-          } catch {
-            // Metrics are best effort.
-          }
-        },
       });
     },
-    degraded: () =>
-      tick && !tick.available()
-        ? [
-            input.engines.temporal
-              ? "scheduled_tasks: the Postgres engine cannot fire schedules until the scheduled-task grant migration runs; they stay on Temporal"
-              : "scheduled_tasks: schedules cannot fire until the scheduled-task grant migration runs (upgrade Opengeni to the release that contains it)",
-          ]
-        : [],
     startInternalSchedules: async ({ observability, documentServices }) => {
       if (!primary) {
         await unregisterPostgresInternalSchedules(runtime.boss);

@@ -11,12 +11,9 @@ import {
   deleteScheduledTaskOrchestration,
   lockScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
-  scheduledTaskOrchestrationGrantProbe,
-  type ScheduledTaskOrchestrationGrantProbe,
   type ScheduledTaskOrchestrationBackend,
 } from "@opengeni/db/orchestrator-schedules";
 import { isTemporalUnavailableError } from "../temporal-schedule-sync";
-import { ScheduledTaskOrchestrationUnavailableError } from "./scheduled-task-errors";
 import {
   lockScheduledTaskScheduleWriter,
   moveScheduledTaskSchedule,
@@ -36,14 +33,6 @@ import type { ScheduledTaskTemporalPort } from "./scheduled-task-temporal-port";
  * schedule writer lock, applies the task to its owner: the Temporal Schedule
  * upsert/remove the Temporal synchronizer does, or the Postgres row
  * (process due fires under the old schedule, apply the update, drain).
- *
- * A schedule only goes to an engine that can fire it. While the tick's claim
- * routine is withheld from this role (migration 1875; the grant migration
- * follows in the next release), schedules stay on, or go back to, Temporal
- * when it runs. Without Temporal an active schedule is refused with
- * ScheduledTaskOrchestrationUnavailableError; paused, manual and deleted
- * tasks still save. The grant is checked again periodically, so the grant
- * migration takes effect without a restart.
  */
 export type ScheduledTaskSynchronizer = {
   sync(
@@ -70,8 +59,6 @@ export function createOrchestratedScheduleSynchronizer(input: {
   /** Null when this process runs no Temporal engine (Postgres-only). */
   temporal: ScheduledTaskTemporalPort | null;
   logger?: ScheduledTaskHandoverContext["logger"];
-  /** Whether the tick may claim fires; defaults to a periodically rechecked probe. */
-  grants?: ScheduledTaskOrchestrationGrantProbe;
 }): ScheduledTaskSynchronizer {
   if (input.primary === "temporal" && !input.temporal) {
     throw new Error("A Temporal-primary schedule synchronizer needs the Temporal engine");
@@ -83,7 +70,6 @@ export function createOrchestratedScheduleSynchronizer(input: {
     ...(input.logger ? { logger: input.logger } : {}),
   };
   const temporal = input.temporal;
-  const grants = input.grants ?? scheduledTaskOrchestrationGrantProbe(input.db);
   const asSchedulerError = (error: unknown) =>
     error instanceof ScheduledTaskHandoverPendingError || isTemporalUnavailableError(error)
       ? new ScheduledTaskScheduleUnavailableError(error)
@@ -92,25 +78,10 @@ export function createOrchestratedScheduleSynchronizer(input: {
   return {
     async sync(task, onFailure) {
       let moveError: unknown = null;
-      // Postgres takes a schedule only when its tick can fire it. A failed
-      // check reaches onFailure like any other sync failure. With Temporal
-      // the primary (rollback) every schedule goes to Temporal anyway.
-      let granted = input.primary === "temporal";
-      if (!granted) {
-        try {
-          granted = await grants.granted();
-        } catch (error) {
-          moveError = error;
-        }
-      }
-      const target: ScheduledTaskOrchestrationBackend =
-        input.primary === "postgres" && !granted && temporal ? "temporal" : input.primary;
-      if (moveError === null && (granted || target === "temporal")) {
-        try {
-          await moveScheduledTaskSchedule(context, task, target);
-        } catch (error) {
-          moveError = error;
-        }
+      try {
+        await moveScheduledTaskSchedule(context, task, input.primary);
+      } catch (error) {
+        moveError = error;
       }
       const result = await input.db.transaction(async (tx) => {
         await lockScheduledTaskScheduleWriter(tx, task.temporalScheduleId);
@@ -118,7 +89,7 @@ export function createOrchestratedScheduleSynchronizer(input: {
           if (moveError !== null) throw moveError;
           // A savepoint, so a failed apply leaves the compensation a clean transaction.
           await tx.transaction(async (savepoint) =>
-            withWorkspaceRls(savepoint, task.workspaceId, (scoped) => apply(scoped, task, granted)),
+            withWorkspaceRls(savepoint, task.workspaceId, (scoped) => apply(scoped, task)),
           );
           return { ok: true as const };
         } catch (error) {
@@ -144,7 +115,6 @@ export function createOrchestratedScheduleSynchronizer(input: {
   async function apply(
     tx: Database,
     task: Pick<ScheduledTask, "id" | "workspaceId" | "temporalScheduleId">,
-    granted: boolean,
   ): Promise<void> {
     const current = await getScheduledTaskIncludingDeleted(tx, task.workspaceId, task.id);
     if (current && current.temporalScheduleId !== task.temporalScheduleId) {
@@ -161,19 +131,8 @@ export function createOrchestratedScheduleSynchronizer(input: {
     const live =
       current && current.deletedAt === null && current.schedule.type !== "manual" ? current : null;
     if ((row?.backend ?? "temporal") === "temporal") {
-      if (!temporal) {
-        if (!live) {
-          if (row) await deleteScheduledTaskOrchestration(tx, task.id);
-          return;
-        }
-        if (!granted) {
-          // Postgres-only and the tick may not claim yet. A paused task
-          // fires nothing; the handover sweep moves it once granted.
-          if (live.status === "paused") return;
-          throw new ScheduledTaskOrchestrationUnavailableError(task.id);
-        }
+      if (!temporal)
         throw new Error("The Temporal engine owns this schedule but does not run here");
-      }
       await temporal.withDeadline(Date.now() + WRITE_TIMEOUT_MS, async () => {
         if (!live) {
           await temporal.remove(task.temporalScheduleId);
@@ -192,10 +151,6 @@ export function createOrchestratedScheduleSynchronizer(input: {
     if (!live) {
       if (row) await deleteScheduledTaskOrchestration(tx, task.id);
       return;
-    }
-    if (!granted && !temporal && live.status !== "paused") {
-      // Postgres-only and the tick may not claim yet: nothing would fire it.
-      throw new ScheduledTaskOrchestrationUnavailableError(task.id);
     }
     const { deletedAt: _deletedAt, ...latest } = live;
     const applied = await applyScheduledTaskSchedule({
@@ -234,8 +189,6 @@ export function createScheduledTaskSynchronizer<T extends ScheduledTaskSynchroni
   /** Required when engines.temporal and engines.postgres. */
   temporal?: ScheduledTaskTemporalPort | null;
   logger?: ScheduledTaskHandoverContext["logger"];
-  /** Whether the tick may claim fires; defaults to a periodically rechecked probe. */
-  grants?: ScheduledTaskOrchestrationGrantProbe;
 }): T | ScheduledTaskSynchronizer {
   if (!input.engines.postgres) return input.temporalSynchronizer;
   if (!input.jobs)
@@ -250,6 +203,5 @@ export function createScheduledTaskSynchronizer<T extends ScheduledTaskSynchroni
     primary: input.engines.primary,
     temporal,
     ...(input.logger ? { logger: input.logger } : {}),
-    ...(input.grants ? { grants: input.grants } : {}),
   });
 }

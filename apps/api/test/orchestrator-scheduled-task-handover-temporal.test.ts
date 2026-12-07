@@ -15,7 +15,6 @@ import {
   lockScheduledTaskOrchestration,
   readScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
-  SCHEDULED_TASK_ORCHESTRATION_ROUTINES,
   withScheduledTaskScope,
 } from "@opengeni/db/orchestrator-schedules";
 import {
@@ -75,16 +74,9 @@ beforeAll(async () => {
     if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") throw new Error("PostgreSQL required");
     return;
   }
-  await shared.admin.unsafe(
-    `GRANT EXECUTE ON FUNCTION ${SCHEDULED_TASK_ORCHESTRATION_ROUTINES.join(", ")} TO opengeni_app`,
-  );
   client = createDb(shared.appUrl, { max: 8, searchPath: SCHEMA });
-  const { warningQueueSize: _warningQueueSize, ...options } = orchestratorPgBossOptions({
-    db: client.db,
-    dbSchema: SCHEMA,
-    role: "api",
-  }) as ConstructorParameters<typeof PgBoss>[0] & { warningQueueSize?: number };
-  boss = new PgBoss({ ...options, cronMonitorIntervalSeconds: 30 });
+  // The API's send-only options.
+  boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
   await boss.start();
   jobs = new OrchestratorJobs(boss, client.db, { dbSchema: SCHEMA });
   connection = await Connection.connect({ address: temporalAddress });
@@ -434,8 +426,20 @@ describe("scheduled task handover with a real Temporal server", () => {
     await upsertSchedule(active);
     await upsertSchedule({ ...paused, status: "paused" });
     await shared!.admin`update scheduled_tasks set status = 'paused' where id = ${paused.id}::uuid`;
-    const swept = await runScheduledTaskHandoverSweep({ ...context(), primary: "postgres" });
-    expect(swept.failed).toBe(0);
+    // Neither task has a row: the sweep finds them from their Temporal
+    // Schedules (this upsert sets no memo, so from the action's input).
+    // Temporal lists schedules from eventually consistent visibility.
+    expect(await row(active)).toBeNull();
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const swept = await runScheduledTaskHandoverSweep({ ...context(), primary: "postgres" });
+      expect(swept.failed).toBe(0);
+      if (
+        (await row(active))?.backend === "postgres" &&
+        (await row(paused))?.backend === "postgres"
+      )
+        break;
+      await Bun.sleep(500);
+    }
     for (const subject of [active, paused]) {
       expect((await row(subject))!.backend).toBe("postgres");
       expect(await port.describe(subject.temporalScheduleId)).toBeNull();

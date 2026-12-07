@@ -19,8 +19,6 @@ export type ReadinessResult = {
   ok: boolean;
   state?: WorkerLifecycleState;
   checks: Record<ReadinessCheckName, { ok: boolean; error?: string }>;
-  /** Features that are off without failing readiness (for example a withheld database grant). */
-  degraded?: string[];
 };
 
 export type WorkerLifecycleState = "starting" | "ready" | "draining" | "stopped" | "failed";
@@ -36,12 +34,6 @@ export type WorkerHttpServerInput = {
   checks: ReadinessChecks;
   timeoutMs?: number;
   lifecycle?: WorkerHttpLifecycle;
-  /**
-   * Features this process runs degraded, reported on /readyz and /healthz
-   * without failing them (as the runtime database posture reports a missing
-   * EXECUTE grant). Absent: the responses are unchanged.
-   */
-  degraded?: () => string[];
 };
 
 export function createWorkerHttpHandler(
@@ -49,10 +41,6 @@ export function createWorkerHttpHandler(
 ): (request: Request) => Promise<Response> {
   const { settings, observability, checks, lifecycle } = input;
   const timeoutMs = input.timeoutMs ?? 2_000;
-  const degradedFields = (): { degraded?: string[] } => {
-    const degraded = input.degraded?.() ?? [];
-    return degraded.length > 0 ? { degraded } : {};
-  };
   return async (request) => {
     const url = new URL(request.url);
     if (request.method !== "GET") {
@@ -69,7 +57,6 @@ export function createWorkerHttpHandler(
           deploymentRevision: settings.deploymentRevision,
           ...(lifecycle ? { role: lifecycle.role, state } : {}),
           ...(warnings.length > 0 ? { warnings } : {}),
-          ...degradedFields(),
           ok,
         },
         { status: ok ? 200 : 503 },
@@ -95,11 +82,7 @@ export function createWorkerHttpHandler(
                 ]),
               ) as ReadinessResult["checks"],
             }
-          : {
-              ...(await runReadinessChecks(checks, timeoutMs)),
-              ...(state ? { state } : {}),
-              ...degradedFields(),
-            };
+          : { ...(await runReadinessChecks(checks, timeoutMs)), ...(state ? { state } : {}) };
       return Response.json(result, { status: result.ok ? 200 : 503 });
     }
     return Response.json({ error: "not_found" }, { status: 404 });

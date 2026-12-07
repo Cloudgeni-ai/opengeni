@@ -166,15 +166,23 @@ describe.skipIf(!realDatabase)("1874 orchestrator job queue", () => {
     // The orchestrator's queues; pg-boss's own cron queue (__pgboss__send-it)
     // keeps pg-boss's defaults, with the same 7-day deletion.
     const [queueOptions] = await shared!.admin.unsafe<
-      { deletion: number[]; retention: number[]; every: number[] }[]
+      { deletion: number[]; retention: number[]; every: number[]; notify: boolean[] }[]
     >(
       `select array_agg(distinct deletion_seconds) filter (where name = any($1)) as deletion,
          array_agg(distinct retention_seconds) filter (where name = any($1)) as retention,
-         array_agg(distinct deletion_seconds) as every
+         array_agg(distinct deletion_seconds) as every,
+         array_agg(distinct notify) as notify
        from ${jobs}.queue`,
       [[...ORCHESTRATOR_JOB_QUEUE_NAMES]],
     );
-    expect(queueOptions).toEqual({ deletion: [604_800], retention: [2_592_000], every: [604_800] });
+    // No queue NOTIFYs on insert: a notifying commit takes Postgres's
+    // database-wide notify lock, so pg-boss polls instead.
+    expect(queueOptions).toEqual({
+      deletion: [604_800],
+      retention: [2_592_000],
+      every: [604_800],
+      notify: [false],
+    });
     // pg-boss 12 has no archive table: retention deletes the rows themselves.
     const [archive] = await shared!.admin.unsafe<{ archive: string | null }[]>(
       `select to_regclass('${jobs}.archive')::text as archive`,

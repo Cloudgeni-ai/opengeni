@@ -34,7 +34,6 @@ import {
   TranscriptionServiceError,
 } from "@opengeni/core";
 import { InferenceRegionRestrictedError } from "@opengeni/runtime/model-call";
-import { scheduledTaskOrchestrationUnavailable } from "../orchestrator/scheduled-task-errors";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { HTTPException } from "hono/http-exception";
 
@@ -183,25 +182,6 @@ export function scheduledTaskTargetAccessHttpError(error: unknown): ApiHttpError
         details: result.data,
       })
     : null;
-}
-
-/**
- * A scheduled-task write the Postgres-only orchestrator cannot schedule yet
- * (its database lacks the scheduled-task grant migration). The write was
- * compensated, so nothing changed; retrying helps only after the upgrade.
- */
-export function scheduledTaskOrchestrationUnavailableHttpError(
-  error: unknown,
-): ApiHttpError | null {
-  const unavailable = scheduledTaskOrchestrationUnavailable(error);
-  if (!unavailable) return null;
-  return new ApiHttpError(503, {
-    code: "upstream_unavailable",
-    message: unavailable.message,
-    retryable: false,
-    outcomeUnknown: false,
-    details: { code: unavailable.code },
-  });
 }
 
 /** Preserve typed admission details through the common public error envelope. */
