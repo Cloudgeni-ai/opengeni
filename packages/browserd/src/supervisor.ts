@@ -4312,7 +4312,8 @@ export function waitHoldEnds(lastUsedAt: number, waitHoldUntil: number | null): 
 
 /** Since when a browser counts as unused for its idle release: its last use,
  * or the end of a wait hold after it, so the turn a wait resumes gets the
- * normal idle time to use its browser again. */
+ * normal idle time to use its browser again. A handed-off browser's guard
+ * repeats this rule in sh (`expired` in process-lease.ts); keep them alike. */
 export function idleSince(lastUsedAt: number, waitHoldUntil: number | null): number {
   return Math.max(lastUsedAt, waitHoldEnds(lastUsedAt, waitHoldUntil));
 }

@@ -48,14 +48,15 @@ export class LightpandaRunner {
 
   async terminate(): Promise<void> {
     const child = this.child;
+    const leaseHold = this.leaseHold;
     this.child = null;
+    this.leaseHold = null;
     this.endpoint = null;
     this.starting = null;
     try {
       await this.stopChild(child);
     } finally {
-      this.leaseHold?.release();
-      this.leaseHold = null;
+      leaseHold?.release();
     }
   }
 
@@ -111,6 +112,10 @@ export class LightpandaRunner {
       throw new Error("Lightpanda process exists without a usable endpoint");
     }
     const storagePath = join(this.sessionDirectory, "storage.sqlite");
+    // Lightpanda serves only this controller: if it dies without stopping the
+    // server, the server's guard stops it once the lease lapses.
+    const leasePath = join(this.sessionDirectory, "process-lease");
+    const leaseHold = await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS);
     const child = spawn(
       this.binary.path,
       [
@@ -135,7 +140,13 @@ export class LightpandaRunner {
       },
     );
     this.child = child;
+    this.leaseHold = leaseHold;
+    child.once("exit", () => {
+      leaseHold.release();
+      if (this.leaseHold === leaseHold) this.leaseHold = null;
+    });
     try {
+      if (child.pid) await startProcessGuard({ leasePath, pids: [child.pid] });
       const endpoint = await waitForEndpoint(child);
       if (this.child !== child) throw new Error("Lightpanda lifecycle changed during startup");
       this.endpoint = endpoint;
@@ -143,23 +154,12 @@ export class LightpandaRunner {
         if (this.child !== child) return;
         this.child = null;
         this.endpoint = null;
-        this.leaseHold?.release();
-        this.leaseHold = null;
       });
-      // Lightpanda serves only this controller: if it dies without stopping
-      // the server, the server's guard stops it once the lease lapses.
-      if (child.pid) {
-        const leasePath = join(this.sessionDirectory, "process-lease");
-        this.leaseHold ??= await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS);
-        await startProcessGuard({ leasePath, pids: [child.pid] });
-        if (this.child !== child || child.exitCode !== null || child.signalCode !== null) {
-          this.leaseHold?.release();
-          this.leaseHold = null;
-        }
-      }
       return endpoint;
     } catch (error) {
       if (this.child === child) this.child = null;
+      if (this.leaseHold === leaseHold) this.leaseHold = null;
+      leaseHold.release();
       this.endpoint = null;
       child.kill("SIGKILL");
       await waitForExit(child, STOP_TIMEOUT_MS).catch(() => false);

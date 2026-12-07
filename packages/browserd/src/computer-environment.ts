@@ -9,20 +9,18 @@ import { InteractionControllerError } from "@opengeni/interaction";
 import { readWindowsSeat } from "./cua/windows-seat";
 import { UnsettledCleanupError } from "./cleanup-error";
 import type { LinuxDesktopSessionFinder } from "./linux-desktop-session";
-import {
-  HELPER_LEASE_TTL_MS,
-  holdProcessLease,
-  startProcessGuard,
-  type ProcessLeaseHold,
-} from "./process-lease";
+import { HELPER_LEASE_TTL_MS, holdProcessLease, startProcessGuard } from "./process-lease";
 
 const START_TIMEOUT_MS = 10_000;
 const STOP_TIMEOUT_MS = 3_000;
 const MAX_START_LINE_BYTES = 4_096;
 const processStartupErrors = new WeakMap<ChildProcess, Error>();
 
-function trackProcess(processes: ChildProcess[], child: ChildProcess): void {
+function trackProcess(processes: ChildProcess[], child: ChildProcess, leasePath: string): void {
   processes.push(child);
+  // The seat serves only this controller: if it dies without closing the
+  // seat, each process's guard stops it once the seat's lease lapses.
+  if (child.pid) void startProcessGuard({ leasePath, pids: [child.pid] });
   // Node-compatible spawn reports a missing executable asynchronously. Keep it
   // inside allocation's cleanup path instead of crashing the controller and
   // orphaning the display processes already started for this seat.
@@ -121,7 +119,9 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
     );
 
     const processes: ChildProcess[] = [];
-    let leaseHold: ProcessLeaseHold | null = null;
+    // Held from before the first process starts, so no guard sees it unheld.
+    const leasePath = join(context.sessionDirectory, "computer-environment-lease");
+    const leaseHold = await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS);
     try {
       const baseEnvironment = nativeComputerEnvironment(context.baseEnvironment);
       const xvfb = spawn(
@@ -144,7 +144,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
           stdio: ["ignore", "ignore", "pipe", "pipe"],
         },
       );
-      trackProcess(processes, xvfb);
+      trackProcess(processes, xvfb, leasePath);
       drain(xvfb.stderr);
       const displayPipe = xvfb.stdio[3];
       if (!displayPipe || !("readable" in displayPipe)) {
@@ -194,7 +194,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
           stdio: ["ignore", "pipe", "pipe"],
         },
       );
-      trackProcess(processes, dbus);
+      trackProcess(processes, dbus, leasePath);
       drain(dbus.stderr);
       const busAddress = await readStartupLine(dbus.stdout, dbus, "D-Bus address");
       if (
@@ -218,7 +218,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
             stdio: ["ignore", "ignore", "pipe"],
           },
         );
-        trackProcess(processes, windowManager);
+        trackProcess(processes, windowManager, leasePath);
         drain(windowManager.stderr);
         // XFWM must be ready before the first client maps. Otherwise a late
         // manager/client race can steal focus after the linked browser opens,
@@ -252,7 +252,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
           stdio: ["ignore", "ignore", "pipe"],
         },
       );
-      trackProcess(processes, terminal);
+      trackProcess(processes, terminal, leasePath);
       drain(terminal.stderr);
       await assertStillRunning(terminal, "virtual desktop terminal");
 
@@ -301,17 +301,9 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
           stdio: ["ignore", "ignore", "pipe"],
         },
       );
-      trackProcess(processes, rfb);
+      trackProcess(processes, rfb, leasePath);
       drain(rfb.stderr);
       await waitForLoopbackPort(rfbPort, rfb, "virtual RFB server");
-      // The seat serves only this controller: if it dies without closing the
-      // seat, the seat's guard stops these processes once the lease lapses.
-      const leasePath = join(context.sessionDirectory, "computer-environment-lease");
-      leaseHold = await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS);
-      await startProcessGuard({
-        leasePath,
-        pids: processes.flatMap((child) => (child.pid ? [child.pid] : [])),
-      });
 
       let closePromise: Promise<void> | null = null;
       return {
@@ -322,7 +314,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
         async close() {
           closePromise ??= (async () => {
             const failures = await stopProcessGroups([...processes].reverse());
-            leaseHold?.release();
+            leaseHold.release();
             if (failures.length === 0) failures.push(...(await removeDirectories(directories)));
             if (failures.length > 0)
               throw new UnsettledCleanupError(failures, "virtual ComputerSession cleanup failed");
@@ -332,7 +324,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
       };
     } catch (error) {
       const cleanup = await stopProcessGroups([...processes].reverse());
-      leaseHold?.release();
+      leaseHold.release();
       if (cleanup.length === 0) cleanup.push(...(await removeDirectories(directories)));
       if (cleanup.length > 0) {
         throw new UnsettledCleanupError(

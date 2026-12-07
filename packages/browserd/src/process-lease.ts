@@ -29,8 +29,9 @@ import { join } from "node:path";
  * lease (a successor's wait hold on a browser it has not adopted), and a
  * record that disappears means a controller that predates leases adopted the
  * browser without renewing: the guard then stands down until a lease is
- * written again. A missing lease file (its state was deleted) counts as
- * expired.
+ * written again. A lease file that disappears after the guard has read it
+ * (its state was deleted) counts as expired; one the guard never saw (its
+ * controller could not write it) leaves the process as it was before leases.
  */
 
 export const BROWSER_LEASE_FILE = "browser-lease";
@@ -80,7 +81,7 @@ export type ProcessLeaseHold = { release(): void };
 type Hold = { readonly ttlMs: number; released: boolean };
 
 const holds = new Map<string, Set<Hold>>();
-const writes = new Map<string, Promise<void>>();
+const writes = new Map<string, Promise<unknown>>();
 const failedPaths = new Set<string>();
 let renewal: ReturnType<typeof setInterval> | null = null;
 let renewalEveryMs = 0;
@@ -95,7 +96,10 @@ export async function holdProcessLease(path: string, ttlMs: number): Promise<Pro
   if (!held) holds.set(path, (held = new Set()));
   held.add(hold);
   ensureRenewal();
-  await renewLease(path);
+  // A lease that cannot be written must not leave an expired one from an
+  // earlier launch for a new guard to act on: without a lease file a guard
+  // leaves its process alone.
+  if (!(await renewLease(path))) await rm(path, { force: true }).catch(() => undefined);
   return {
     release() {
       if (hold.released) return;
@@ -139,25 +143,26 @@ function ensureRenewal(): void {
   renewal.unref?.();
 }
 
-async function renewLease(path: string): Promise<void> {
-  await enqueueWrite(path, () => {
+async function renewLease(path: string): Promise<boolean> {
+  return await enqueueWrite(path, () => {
     let ttlMs = 0;
     for (const hold of holds.get(path) ?? [])
       if (!hold.released) ttlMs = Math.max(ttlMs, hold.ttlMs);
     if (ttlMs === 0) return null;
     return `${Date.now() + (processLeaseTiming().ttlMs ?? ttlMs)}\n`;
-  }).catch(() => undefined);
+  }).catch(() => false);
 }
 
 /** Writes to one lease are applied in order, each computing its line when
  * its turn comes, so a renewal queued before a handoff cannot land after it. */
-function enqueueWrite(path: string, line: () => string | null, rethrow = false): Promise<void> {
+function enqueueWrite(path: string, line: () => string | null, rethrow = false): Promise<boolean> {
   const next = (writes.get(path) ?? Promise.resolve()).then(async () => {
     const text = line();
-    if (text === null) return;
+    if (text === null) return true;
     try {
       await writeLeaseFile(path, text);
       failedPaths.delete(path);
+      return true;
     } catch (error) {
       if (!failedPaths.has(path)) {
         failedPaths.add(path);
@@ -167,6 +172,7 @@ function enqueueWrite(path: string, line: () => string | null, rethrow = false):
         });
       }
       if (rethrow) throw error;
+      return false;
     }
   });
   const settled = next.catch(() => undefined);
@@ -195,10 +201,11 @@ async function writeLeaseFile(path: string, text: string): Promise<void> {
  * <pollSeconds> <gracePolls> <lease> <record> <pid>...`. POSIX sh only. A
  * target is identified by its start time (procfs, or `ps -o lstart` on
  * macOS) and whether it led its own process group when the guard started.
- * Stopping sends SIGTERM to each target, waits up to ten seconds, then sends
- * SIGKILL to a target still running (to its whole group when it leads one).
- * Its argv never names a browser profile, so profile-use inventories never
- * count it.
+ * Stopping sends SIGTERM to each target (to its whole group when it leads
+ * one), waits up to ten seconds, then sends SIGKILL to a target still running
+ * and to any group it led that still has members (a group's ID cannot be
+ * reused while it has members). Its argv never names a browser profile, so
+ * profile-use inventories never count it.
  */
 export const PROCESS_GUARD_SCRIPT = `date=$1 sleep=$2 ps=$3 poll=$4 grace=$5 lease=$6 record=$7
 shift 7
@@ -213,7 +220,7 @@ identify() {
     set +f
     if [ "$#" -ge 20 ] && [ "$1" != Z ]; then b=\${20} g=$3; fi
   elif [ -n "$ps" ]; then
-    b=$("$ps" -o lstart= -p "$1" 2>/dev/null)
+    b=$(TZ=UTC0 LC_ALL=C "$ps" -o lstart= -p "$1" 2>/dev/null)
     g=$("$ps" -o pgid= -p "$1" 2>/dev/null)
     g=\${g##* }
   fi
@@ -234,11 +241,15 @@ number() {
 expired() {
   line=
   read -r line 2>/dev/null <"$lease"
-  [ -n "$line" ] || return 0
+  if [ -z "$line" ]; then
+    [ -n "$seen" ]
+    return
+  fi
   set -f
   set -- $line
   set +f
   case $1 in '' | *[!0-9]*) return 0 ;; esac
+  seen=1
   limit=$1
   if [ "$2" = handoff ]; then
     rec=
@@ -262,6 +273,7 @@ expired() {
   [ "$now" -ge "$((limit / 1000))" ]
 }
 targets=
+seen=
 for p; do
   case $p in '' | *[!0-9]*) continue ;; esac
   identify "$p"
@@ -276,16 +288,30 @@ while [ -n "$targets" ]; do
   [ -n "$targets" ] || exit 0
   if expired; then misses=$((misses + 1)); else misses=0; fi
   [ "$misses" -ge "$grace" ] || continue
-  for p in $targets; do kill -s TERM "$p" 2>/dev/null; done
+  # Started from a browser's launch wrapper, the guard is in the group it
+  # stops; it ignores that SIGTERM only from here on.
+  trap '' TERM
+  all=$targets
+  for p in $all; do
+    eval "g=\\$lead_$p"
+    if [ "$g" = "$p" ]; then kill -s TERM -- "-$p" 2>/dev/null; else kill -s TERM "$p" 2>/dev/null; fi
+  done
   i=0
   while [ "$i" -lt 20 ] && [ -n "$targets" ]; do
     "$sleep" 0.5
     alive
     i=$((i + 1))
   done
-  for p in $targets; do
+  "$sleep" 1
+  alive
+  for p in $all; do
     eval "g=\\$lead_$p"
-    if [ "$g" = "$p" ]; then kill -s KILL -- "-$p" 2>/dev/null; else kill -s KILL "$p" 2>/dev/null; fi
+    case " $targets " in *" $p "*) live=1 ;; *) live= ;; esac
+    if [ "$g" = "$p" ]; then
+      if [ -n "$live" ] || kill -s 0 -- "-$p" 2>/dev/null; then kill -s KILL -- "-$p" 2>/dev/null; fi
+    elif [ -n "$live" ]; then
+      kill -s KILL "$p" 2>/dev/null
+    fi
   done
   exit 0
 done
@@ -303,9 +329,9 @@ export async function processGuardTools(): Promise<ProcessGuardTools | null> {
   guardTools ??= (async () => {
     const [shell, date, sleep, ps] = await Promise.all([
       firstExecutable(["/bin/sh"]),
-      firstExecutable(["/bin/date", "/usr/bin/date"]),
-      firstExecutable(["/bin/sleep", "/usr/bin/sleep"]),
-      firstExecutable(["/bin/ps", "/usr/bin/ps"]),
+      firstExecutable(["/bin/date", "/usr/bin/date", ...inPath("date")]),
+      firstExecutable(["/bin/sleep", "/usr/bin/sleep", ...inPath("sleep")]),
+      firstExecutable(["/bin/ps", "/usr/bin/ps", ...inPath("ps")]),
     ]);
     if (!shell || !date || !sleep || (process.platform === "darwin" && !ps)) {
       console.warn("browserd.process_guard_unavailable", { shell, date, sleep, ps });
@@ -355,7 +381,9 @@ export async function startProcessGuard(input: {
     pids: pids.map(String),
   });
   try {
-    const child = spawn(command!, args, { detached: true, stdio: "ignore" });
+    // Every tool is an absolute path: the guard needs none of this
+    // controller's environment.
+    const child = spawn(command!, args, { detached: true, stdio: "ignore", cwd: "/", env: {} });
     child.once("error", (error) => {
       console.warn("browserd.process_guard_failed", { error: error.message });
     });
@@ -370,6 +398,15 @@ export async function startProcessGuard(input: {
 function pollSeconds(pollMs: number): string {
   const seconds = Math.max(1, Math.round(pollMs)) / 1000;
   return String(Number(seconds.toFixed(3)));
+}
+
+/** Where PATH would find `name` (distributions such as NixOS keep no tools
+ * in /bin or /usr/bin). */
+function inPath(name: string): string[] {
+  return (process.env.PATH ?? "")
+    .split(":")
+    .filter((directory) => directory.startsWith("/"))
+    .map((directory) => join(directory, name));
 }
 
 async function firstExecutable(candidates: readonly string[]): Promise<string | undefined> {

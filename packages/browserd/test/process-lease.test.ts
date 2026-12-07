@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -119,16 +120,57 @@ guardTest(
 );
 
 guardTest(
-  "a process whose lease file is gone is stopped",
+  "a process whose lease file disappears is stopped",
   async () => {
     for (const tools of await shells()) {
       const path = await scenario("missing");
+      const lease = join(path, "browser-lease");
+      await writeFile(lease, `${Date.now() + 60_000}\n`);
       const pid = target();
-      const watcher = guard(tools, { leasePath: join(path, "browser-lease"), pids: [pid] });
+      const watcher = guard(tools, { leasePath: lease, pids: [pid] });
+      await Bun.sleep(500);
+      expect(running(pid)).toBe(true);
+      // Its state directory was deleted.
+      await rm(lease);
       expect(await exitsWithin(pid, 3_000)).toBe(true);
       expect(await watcher.exited).toBe(0);
       expect(await new Response(watcher.stderr).text()).toBe("");
     }
+  },
+  30_000,
+);
+
+guardTest(
+  "a guard that never sees a lease leaves its process alone",
+  async () => {
+    for (const tools of await shells()) {
+      const path = await scenario("unwritten");
+      // Its controller could not write the lease (a full or read-only disk).
+      const pid = target();
+      const watcher = guard(tools, { leasePath: join(path, "browser-lease"), pids: [pid] });
+      await Bun.sleep(1_500);
+      expect(running(pid)).toBe(true);
+      process.kill(pid, "SIGKILL");
+      expect(await watcher.exited).toBe(0);
+    }
+  },
+  30_000,
+);
+
+guardTest(
+  "a member a stopped target leaves in its process group is killed",
+  async () => {
+    const path = await scenario("leftover");
+    const lease = join(path, "browser-lease");
+    await writeFile(lease, `${Date.now() - 1}\n`);
+    // The leader exits on SIGTERM; a helper it started ignores it.
+    const pid = target("(trap '' TERM; exec sleep 1000) & sleep 1000; :");
+    await Bun.sleep(200);
+    const watcher = guard((await processGuardTools())!, { leasePath: lease, pids: [pid] });
+    expect(await exitsWithin(pid, 3_000)).toBe(true);
+    expect(await watcher.exited).toBe(0);
+    // Nothing of the group is left.
+    expect(() => process.kill(-pid, 0)).toThrow();
   },
   30_000,
 );
@@ -185,15 +227,35 @@ guardTest(
 );
 
 guardTest(
+  "a lease that cannot be written removes an expired one, so the new guard leaves its process alone",
+  async () => {
+    const path = await scenario("unwritable");
+    const lease = join(path, "browser-lease");
+    // An earlier launch's lease, long expired, and a write that fails.
+    await writeFile(lease, `${Date.now() - 60_000}\n`);
+    await mkdir(`${lease}.${process.pid}.tmp`);
+    const hold = await holdProcessLease(lease, 60_000);
+    expect(existsSync(lease)).toBe(false);
+    const pid = target();
+    const watcher = guard((await processGuardTools())!, { leasePath: lease, pids: [pid] });
+    await Bun.sleep(1_500);
+    expect(running(pid)).toBe(true);
+    hold.release();
+    process.kill(pid, "SIGKILL");
+    expect(await watcher.exited).toBe(0);
+  },
+  30_000,
+);
+
+guardTest(
   "a target that ignores SIGTERM is killed with its process group",
   async () => {
     const path = await scenario("stubborn");
+    const lease = join(path, "browser-lease");
+    await writeFile(lease, `${Date.now() - 1}\n`);
     const pid = target("trap '' TERM; sleep 1000 & wait");
     await Bun.sleep(200);
-    const watcher = guard((await processGuardTools())!, {
-      leasePath: join(path, "browser-lease"),
-      pids: [pid],
-    });
+    const watcher = guard((await processGuardTools())!, { leasePath: lease, pids: [pid] });
     await Bun.sleep(2_000);
     // SIGTERM was ignored; the guard waits before it kills.
     expect(running(pid)).toBe(true);

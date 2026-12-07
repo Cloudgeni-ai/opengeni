@@ -542,7 +542,7 @@ export class ManagedBrowserRunner {
       // Launched without the wrapper (a windowed macOS browser): guard the
       // browser, and the background launcher that keeps it, from here.
       const browserPid = this.launcherRecordsBrowserPid
-        ? await readManagedBrowserPid(this.browserPidFile)
+        ? await this.launcherRecordedBrowserPid()
         : null;
       await startProcessGuard({
         leasePath: this.leasePath,
@@ -552,6 +552,23 @@ export class ManagedBrowserRunner {
     }
     this.launched = launched;
     return launched;
+  }
+
+  /** The background launcher records the browser's PID as soon as
+   * LaunchServices reports it, normally before the DevTools endpoint exists.
+   * Best effort: without it the guard still watches the launcher. */
+  private async launcherRecordedBrowserPid(): Promise<number | null> {
+    const deadline = Date.now() + 2_000;
+    for (;;) {
+      try {
+        const pid = await readManagedBrowserPid(this.browserPidFile);
+        if (pid !== null) return pid;
+      } catch {
+        return null;
+      }
+      if (Date.now() >= deadline) return null;
+      await new Promise((done) => setTimeout(done, 100));
+    }
   }
 
   private async awaitBrowserExit(options: AgentBrowserRunOptions): Promise<void> {

@@ -68,9 +68,12 @@ across an agent update) keeps its caches until it stops.
 Nothing browserd starts outlives every controller. A managed browser, an
 isolated Linux desktop's helpers and a Lightpanda server each carry a lease
 file that their controller renews every minute, and a small POSIX `sh` guard
-started with them (inside the browser's own process group and systemd scope)
-stops them once the lease has stayed expired for two minutes of the guard's
-awake time. A controller that hands a browser off at shutdown writes the time
+started with them stops them once the lease has stayed expired for two
+minutes of the guard's awake time. A browser started through its launch
+wrapper (Linux, and headless or offscreen macOS) gets its guard inside its own
+process group and systemd scope; a windowed macOS browser, the desktop helpers
+and Lightpanda get a detached guard. A controller that hands a browser off at
+shutdown writes the time
 its successor would release it as idle, and a successor that adopts the
 browser renews the lease; so a browser whose machine never runs browserd again
 (an agent stopped or uninstalled, a controller killed) exits about when an idle
