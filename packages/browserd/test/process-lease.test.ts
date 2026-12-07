@@ -240,13 +240,13 @@ guardTest(
     await writeFile(lease, `${Date.now() - 60_000}\n`);
     const starting = await holdProcessLease(lease, 60_000, { starting: true });
     expect(existsSync(lease)).toBe(false);
-    const started = target();
-    const startedWatcher = guard(tools, { leasePath: lease, pids: [started] });
+    const fresh = target();
+    const freshWatcher = guard(tools, { leasePath: lease, pids: [fresh] });
     await Bun.sleep(1_500);
-    expect(running(started)).toBe(true);
+    expect(running(fresh)).toBe(true);
     starting.release();
-    process.kill(started, "SIGKILL");
-    expect(await startedWatcher.exited).toBe(0);
+    process.kill(fresh, "SIGKILL");
+    expect(await freshWatcher.exited).toBe(0);
 
     // Adopting: the handoff lease its guard follows stays, and the successor
     // removing the record makes the guard stand down.
