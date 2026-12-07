@@ -19547,6 +19547,38 @@ export async function recordConnectionUsed(
   });
 }
 
+/**
+ * Save or clear a diagnostic on an active connection, such as a server that
+ * answered MCP setup with an error. It describes the server, not the
+ * credential: the version stays, so nothing holding the connection is
+ * invalidated. Writes only to the exact version that was read, still active,
+ * and only a change; false otherwise.
+ */
+export async function recordConnectionDiagnostic(
+  db: Database,
+  workspaceId: string,
+  lastError: string | null,
+  guard: { id: string; version: number; subjectId?: string | null },
+): Promise<boolean> {
+  return await withConnectionSubjectRls(db, workspaceId, guard.subjectId, async (scopedDb) => {
+    const updated = await scopedDb
+      .update(schema.connections)
+      .set({ lastError })
+      .where(
+        and(
+          eq(schema.connections.workspaceId, workspaceId),
+          eq(schema.connections.id, guard.id),
+          eq(schema.connections.version, guard.version),
+          eq(schema.connections.status, "active"),
+          sql`${schema.connections.lastError} is distinct from ${lastError}`,
+          connectionExactSubject(guard.subjectId),
+        ),
+      )
+      .returning({ id: schema.connections.id });
+    return updated.length > 0;
+  });
+}
+
 export async function loadIntegrationOAuthClient(
   db: Database,
   settings: Settings,
@@ -104337,6 +104369,7 @@ function connectionBrokerDeps(): ConnectionBrokerDeps {
     recordRefresh: recordConnectionTokenRefresh,
     setStatus: setConnectionStatus,
     recordUsed: recordConnectionUsed,
+    recordDiagnostic: recordConnectionDiagnostic,
     refresh: refreshOAuthConnectionCredentialCore,
     findGrantReauthSiblings: oauthGrantReauthSiblings,
     encrypt: encryptEnvironmentValue,

@@ -11,6 +11,7 @@ import {
   ensureManagedAccessForUserWithOrganizationMemberships,
   updateOrganizationInferenceResidency,
   WorkspaceContentFlowRefusedError,
+  WorkspaceInferenceResidencyUnknownError,
   type Database,
   type DbClient,
   type WorkspaceContentFlowEnd,
@@ -507,6 +508,23 @@ describe("Opengeni's own MCP endpoints called from another workspace", () => {
       }
     }
     expect(ran.length).toBe(15);
+    // A workspace gone from an organization that is still here is this
+    // deployment's own (deleted while its agent ran): fails closed as before.
+    const deleted = { accountId: eu.accountId, workspaceId: crypto.randomUUID() };
+    const own = endpoints(client.db, eu.accountId);
+    for (const path of paths(eu)) {
+      const called = await own.request(path, deleted, "tools/call");
+      expect(called.status, path).toBe(503);
+      expect(await called.json()).toEqual({
+        message:
+          "Nothing was run: it couldn't be confirmed that content may move between these workspaces. Retry.",
+      });
+      const listed = await own.request(path, deleted, "tools/list");
+      expect(listed.status, path).toBe(503);
+      expect(JSON.stringify(await listed.json())).not.toContain("EU-only content");
+    }
+    // Only the handshakes ran; their answers were withheld.
+    expect(own.ran.length).toBe(5);
     // Whether it is this deployment's workspace can't be read: fails closed.
     const unreadable = endpoints(unreadableDb(), eu.accountId);
     for (const method of ["tools/list", "tools/call"]) {
@@ -516,6 +534,18 @@ describe("Opengeni's own MCP endpoints called from another workspace", () => {
     }
     // Only the handshake ran; its answer was withheld.
     expect(unreadable.ran).toEqual(["/v1/mcp"]);
+  });
+
+  test("an expired proof this deployment signed is its own agent's: refused, nothing runs", async () => {
+    const eu = await workspace(true);
+    const { request, ran } = endpoints(client.db, eu.accountId);
+    const expired = await signCallingWorkspaceProof(
+      secret,
+      { ...eu, expiresInSeconds: 1 },
+      Math.floor(Date.now() / 1000) - 600,
+    );
+    for (const path of paths(eu)) expect((await request(path, expired)).status, path).toBe(403);
+    expect(ran).toEqual([]);
   });
 
   test("an endpoint's own refusal is passed on, never replaced by the setting", async () => {
@@ -685,6 +715,13 @@ describe("Opengeni's own MCP endpoints called from another workspace", () => {
           redirectUri: callback,
           state: stateFor({ accountId: crypto.randomUUID(), workspaceId: crypto.randomUUID() }),
         });
+        // A workspace gone from an organization still here is this deployment's: refused.
+        await expect(
+          consent(client.db, reached, {
+            redirectUri: callback,
+            state: stateFor({ accountId: other.accountId, workspaceId: crypto.randomUUID() }),
+          }),
+        ).rejects.toBeInstanceOf(WorkspaceInferenceResidencyUnknownError);
       }
       // A setting that can't be read refuses.
       await expect(

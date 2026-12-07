@@ -1368,6 +1368,14 @@ export type ResolveConnectionCredentialResult =
       reportMcpDestinationRefusal?: (reason: "blocked" | "unresolvable") => Promise<boolean>;
       /** Clear that saved diagnostic once setup reached the address. */
       clearMcpDestinationRefusal?: () => Promise<boolean>;
+      /**
+       * Record that the server answered setup with this HTTP error status
+       * against the exact native credential used. A diagnostic only: the
+       * connection stays usable and retried.
+       */
+      reportMcpSetupFailure?: (status: number) => Promise<boolean>;
+      /** Clear that saved diagnostic once setup listed the server's tools. */
+      clearMcpSetupFailure?: () => Promise<boolean>;
       /** Metadata-only immutable authority binding supplied by the trusted worker resolver. */
       operationAuthorityDigest?: string;
       expiresAt?: Date | null;
@@ -9055,6 +9063,31 @@ function connectionBrokerFetch(
         try {
           // The broker guards this write by the exact version it resolved.
           await clear();
+        } catch {
+          // A diagnostic write failure must not replace the provider answer.
+        }
+      }
+      // What the server answered setup, for connection settings: an error
+      // (401 renews or asks for sign-in instead) is saved, and listing its
+      // tools clears it. A legacy server refuses the `server/discover` probe
+      // by design and the client falls back, so a probe counts only when its
+      // answer ends setup (403 or a server error).
+      const failed =
+        response.status >= 400 &&
+        response.status !== 401 &&
+        (request.method !== "server/discover" || response.status === 403 || response.status >= 500);
+      const setupAnswer = !setupRequest
+        ? undefined
+        : response.ok
+          ? request.method === "tools/list"
+            ? credential.clearMcpSetupFailure
+            : undefined
+          : failed && credential.reportMcpSetupFailure
+            ? credential.reportMcpSetupFailure.bind(undefined, response.status)
+            : undefined;
+      if (setupAnswer) {
+        try {
+          await setupAnswer();
         } catch {
           // A diagnostic write failure must not replace the provider answer.
         }

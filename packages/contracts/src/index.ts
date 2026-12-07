@@ -15943,6 +15943,34 @@ export const MCP_DESTINATION_CONNECTION_ERRORS = {
     "This deployment could not find the connector’s address the last time it tried. It is tried again each time the connector is used, so it works again once the address can be found.",
 } as const;
 
+/**
+ * The safe diagnostic MCP setup records on an active connection when the
+ * connector's server answered connecting or listing its tools with an HTTP
+ * error (other than 401, which renews or asks for sign-in), shown in
+ * connection settings. Only the status is kept, never the server's text. The
+ * connection stays active, every later setup tries again, and the next setup
+ * that lists its tools clears it.
+ */
+export function mcpSetupConnectionError(status: number): string {
+  const reason =
+    status === 403
+      ? "the server refused access"
+      : status === 404 || status === 410
+        ? "the server has no MCP endpoint at this address"
+        : status === 429
+          ? "the server is limiting requests"
+          : status >= 500
+            ? "the server had a problem"
+            : "the server refused the request";
+  return `Couldn’t load its tools: ${reason} (HTTP ${status}).`;
+}
+
+/** Whether a connection's last error is a diagnostic `mcpSetupConnectionError` saved. */
+export function isMcpSetupConnectionError(text: string | null | undefined): text is string {
+  const status = text ? /\(HTTP ([1-5]\d\d)\)\.$/u.exec(text)?.[1] : undefined;
+  return status !== undefined && text === mcpSetupConnectionError(Number(status));
+}
+
 export const ConnectionStatus = /* @__PURE__ */ defineSchema(() =>
   z.enum(["active", "needs_reauth", "revoked", "error"]),
 );

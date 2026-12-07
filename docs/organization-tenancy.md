@@ -1157,10 +1157,14 @@ key derived from the server secret, with a short expiry), so a relay that sees
 it learns no account or workspace id. It sends nothing it can't sign. One
 middleware on every MCP endpoint (`/v1/mcp` and everything under
 `/v1/workspaces/:workspaceId/mcp`, including `/mcp/files` and `/mcp/docs`)
-verifies the header first. A proof this deployment didn't sign, or one naming
-a workspace this deployment doesn't have, comes from another Opengeni
-deployment's agent (for example staging connected to production); that caller
-is an outside client, exactly as if it sent no header. Each
+verifies the header first. A proof this deployment can't open comes from
+another Opengeni deployment's agent (for example staging connected to
+production), and so does one it can open (deployments sharing a secret) when
+a check for it fails only because neither its workspace nor that workspace's
+organization exists here; that caller is an outside client, exactly as if it
+sent no header. A workspace this deployment deleted from an organization it
+still has stays its own and fails closed, a failed read fails closed, and an
+expired proof this deployment signed is refused (`403`). Each
 endpoint, right after it authorizes the request, names the workspace or
 organization it reached; any request beyond the handshake (`initialize`,
 `ping` and listing tools, resources and prompts) is then refused with
