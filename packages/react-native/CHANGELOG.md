@@ -1,5 +1,67 @@
 # @opengeni/react-native
 
+## 6.46.0
+
+### Minor Changes
+
+- e18c080: One standard tool approval card on the web (`ApprovalSurface`) and React Native (`ApprovalStrip`), drawn from the review's existing fields. It reads top to bottom: a quiet status line, the action as its heading, up to three named records in one quiet box, each led by a small icon tile, and "and N more", one calm consequence line with an icon, then the details as label over value. Decline and Approve sit side by side, 44 px tall, with Approve on the trailing side; long consequences and values show six lines with "Show all". Several waiting actions read as one stack: "N waiting" with a ‹ 1 of N › pager in the status line, two card edges peeking out above the card, and Decline all / Approve all under it. Approve all is left out while any waiting action has a `consequenceKind`, so such actions are approved one card at a time. While a review loads, the card shows what the call itself says and holds Approve; approving shows a spinner in the button; a send that fails says so on the card with Try again. On React Native a decided card leaves at once and the next waiting action takes its place, and the English decline label reads "Decline" as on the web.
+
+  For hosts: `ToolActionReview.samples` may now come from the host's own review (`provenance: "host"`), and `ToolActionReview.consequenceKind` (`"irreversible"` or `"external"`) picks the consequence's warning icon. `ApprovalSurface`, `ApprovalStrip` and `NativeSessionScreen` take `allowApproveAll` (default `true`); `false` leaves Approve all out of a stack always, and it can never bring Approve all back where the default rule hides it. `approveAllOffered` (from `@opengeni/react/approval-review-model`) is that rule. `ApprovalStrip`'s `messages.status` words a single action's status line. New message keys: `approvalSurface.countWaiting`, `approvalSurface.couldntSendApproval`, `approvalSurface.couldntSendDecline`, `toolActionReview.showAll` and `toolActionReview.showLess`.
+
+### Patch Changes
+
+- 2d9d20b: A turn that asks for approval before its first step (no tool call or text yet) no longer shows the "Approval needed" notice as a separate warning box above the approval card. Like any other waiting turn, it now opens its work row, which reads "Waiting for you", and the notice returns as the quiet recorded line once someone decides. The rule is in the shared timeline grouping, so web and React Native both follow it; approval notices now carry `approvalTurnId` to group with their turn.
+
+  On React Native, the approval card's six-line clamp with "Show all" now engages on iOS. It used to count lines once and key that count by the width from `onLayout`, which arrives after iOS has already reported the text's lines; iOS reports again only when the text is laid out again, so the count never matched and the text was never clamped. The visible text is now always clamped until opened, and a hidden, unclamped copy at the same width counts the lines on each of its own layout passes, so the clamp also follows rotation, resizing and text size changes.
+
+- ded07da: Question and secret cards in a chat are compact, so the conversation stays visible.
+
+  - A question's prompt and the agent's help text are one paragraph cut to two lines, with a quiet "more" to read the rest.
+  - A secret card names the site in the line under the prompt (beside "Question 1 of 2"), shows the format hint as the input's placeholder, and shows a field label like `access_key_id` as "Access key ID", or hides it when it only repeats the heading.
+  - Save to is one segmented control (Only me, This chat, Workspace) with one quiet line under it: "Suggested" when it is the agent's choice, who can use it, and the vault the agent named. Which target is preselected is unchanged. "Whole workspace" now reads "Workspace" on the web and native cards alike.
+  - The Save to radio inputs and their `data-secret-save-to-option` attribute, and the separate looks-like and vault hint elements, are gone; select the segmented control's `radio` items and `[data-secret-save-to-description]` instead.
+  - Tighter spacing on question cards; Skip, Back and Next stay on one row on phones, and narrow cards drop the question icon.
+  - `ClampedText` takes `inline` and `DecisionActions` takes `inline` for these layouts.
+
+- 96bdf39: Approve all and Decline all on React Native now decide only the actions the person saw, as they saw them: an action whose arguments or question changed during the run is skipped and stays waiting for its own decision, and a run that is still going when the strip unmounts starts no further decisions. The web stack already behaved this way; both now share one rule, `unchangedApproval` from `@opengeni/react/approval-review-model`.
+- Updated dependencies [f7f8bcb]
+- Updated dependencies [6e8b232]
+- Updated dependencies [9b610ba]
+- Updated dependencies [2d9d20b]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [aa863a7]
+- Updated dependencies [ded07da]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [e3a3ed3]
+- Updated dependencies [d3122ae]
+- Updated dependencies [163a701]
+- Updated dependencies [03f8484]
+- Updated dependencies [1ebd49e]
+- Updated dependencies [ab466be]
+- Updated dependencies [2abbfc8]
+- Updated dependencies [96bdf39]
+- Updated dependencies [12bfd00]
+- Updated dependencies [641c896]
+- Updated dependencies [92a123a]
+- Updated dependencies [133c183]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [140d90c]
+- Updated dependencies [8d971d0]
+- Updated dependencies [4ce4d70]
+- Updated dependencies [1cb7489]
+- Updated dependencies [d6727ef]
+- Updated dependencies [8ba3032]
+- Updated dependencies [11788d3]
+- Updated dependencies [4182772]
+- Updated dependencies [ffc2079]
+- Updated dependencies [e18c080]
+- Updated dependencies [9b610ba]
+  - @opengeni/sdk@6.46.0
+  - @opengeni/react@6.46.0
+  - @opengeni/contracts@6.46.0
+
 ## 6.45.1
 
 ### Patch Changes
