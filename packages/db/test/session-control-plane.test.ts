@@ -2668,10 +2668,11 @@ describe("clean session control plane", () => {
       const [row] = await shared.admin<
         Array<{ lastSequence: number; updatedAt: string; activityRevision: string }>
       >`
-        select last_sequence as "lastSequence",
-          to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "updatedAt",
-          activity_xid::text as "activityRevision"
-        from sessions where workspace_id = ${workspaceId} and id = ${sessionId}`;
+        select c.last_sequence as "lastSequence",
+          to_char(c.activity_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "updatedAt",
+          c.activity_xid::text as "activityRevision"
+        from session_event_cursors c
+        where c.workspace_id = ${workspaceId} and c.session_id = ${sessionId}`;
       return row!;
     };
 
@@ -2757,7 +2758,7 @@ describe("clean session control plane", () => {
     if (!rawResult) throw new Error("raw append waited on sessions FOR NO KEY UPDATE");
     expect(rawResult.accepted).toBeTrue();
     expect(await activity(attempt.grant.workspaceId!, attempt.session.id)).toEqual({
-      lastSequence: attemptBefore.lastSequence,
+      lastSequence: attemptBefore.lastSequence + SESSION_EVENT_RAW_DELTA_TYPES.length,
       updatedAt: baseline,
       activityRevision: attemptBefore.activityRevision,
     });
@@ -2797,9 +2798,11 @@ describe("clean session control plane", () => {
       [rawDeltas()[0]!],
     );
     expect(rawAfterSemantic.accepted).toBeTrue();
-    expect((await activity(attempt.grant.workspaceId!, attempt.session.id)).lastSequence).toBe(
-      attemptSemantic.lastSequence,
-    );
+    expect(await activity(attempt.grant.workspaceId!, attempt.session.id)).toEqual({
+      lastSequence: attemptSemantic.lastSequence + 1,
+      updatedAt: attemptSemantic.updatedAt,
+      activityRevision: attemptSemantic.activityRevision,
+    });
     expect(
       (await getSession(client.db, attempt.grant.workspaceId!, attempt.session.id))?.lastSequence,
     ).toBe(attemptSemantic.lastSequence + 1);
