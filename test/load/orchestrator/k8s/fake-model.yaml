@@ -7,7 +7,7 @@ metadata:
   namespace: opengeni-loadtest
   labels: { app: fake-model }
 spec:
-  replicas: 2
+  replicas: 4
   selector:
     matchLabels: { app: fake-model }
   template:
@@ -28,6 +28,14 @@ spec:
           readinessProbe:
             httpGet: { path: /healthz, port: 8080 }
             periodSeconds: 5
+          # A wedged server (event loop stuck) answers no request; restart it
+          # instead of leaving its streams hanging until the product's 300 s
+          # stream watchdog.
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
           resources:
             requests: { cpu: 250m, memory: 256Mi }
             limits: { cpu: "2", memory: 1Gi }

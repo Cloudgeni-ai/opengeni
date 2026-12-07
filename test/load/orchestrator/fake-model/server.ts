@@ -166,22 +166,41 @@ const nextId = (prefix: string) => `${prefix}_${Date.now().toString(36)}${(++seq
 function sse(events: AsyncGenerator<Json | string>, signal: AbortSignal): Response {
   const encoder = new TextEncoder();
   inflight++;
+  // Pull-based: one event per pull, so nothing is produced for a client that
+  // stopped reading, and cancel() (client gone) ends the generator. A
+  // start()-driven loop that kept enqueueing into a cancelled stream wedged
+  // a server's event loop at 3x load (P-3x-mt, 2026-12-07).
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    inflight--;
+  };
   const stream = new ReadableStream({
-    async start(controller) {
+    async pull(controller) {
       try {
-        for await (const event of events) {
-          if (signal.aborted) break;
-          const data = typeof event === "string" ? event : JSON.stringify(event);
-          controller.enqueue(encoder.encode(`data: ${data}\n\n`));
+        if (signal.aborted) throw new Error("aborted");
+        const next = await events.next();
+        if (next.done || signal.aborted) {
+          finish();
+          controller.close();
+          return;
         }
-      } catch (error) {
-        bump("stream_errors");
-      } finally {
-        inflight--;
+        const data = typeof next.value === "string" ? next.value : JSON.stringify(next.value);
+        controller.enqueue(encoder.encode(`data: ${data}\n\n`));
+      } catch {
+        if (!signal.aborted) bump("stream_errors");
+        finish();
         try {
           controller.close();
         } catch {}
+        void events.return(undefined);
       }
+    },
+    cancel() {
+      bump("streams_cancelled");
+      finish();
+      void events.return(undefined);
     },
   });
   return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
