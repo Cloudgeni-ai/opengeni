@@ -2848,6 +2848,61 @@ async fn a_hosts_pointer_write_lands_only_while_it_owns_the_sandbox_under_that_e
     each(held_pointer_writes, held_pointer_writes).await;
 }
 
+/// A host's pointer write that overlaps a change of the sandbox's owner
+/// waits for it, and lands on nothing once the sandbox moved on: the
+/// check is on the row the change wrote, not on what the write first saw.
+#[tokio::test]
+async fn a_hosts_pointer_write_overlapping_a_hand_off_waits_and_lands_on_nothing() {
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (mut client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let store = PostgresStore::connect(&url, None, 2).await.unwrap();
+    let (host, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let row = sandbox(host);
+    assert_eq!(store.insert(&row).await.unwrap(), Write::Done);
+    let name = row.id.to_string();
+    let epoch = row.ownership.epoch.0;
+    let first = store
+        .write_held_pointer(&name, host, stamp(epoch, 1), b"first", None)
+        .await
+        .unwrap()
+        .expect("made by its owner");
+
+    // A hand-off in flight, not yet committed.
+    let handoff = client.transaction().await.unwrap();
+    handoff
+        .execute(
+            "update compute_sandboxes set owner = null, epoch = epoch + 1, \
+             version = version + 1 where id = $1",
+            &[&name],
+        )
+        .await
+        .unwrap();
+    let write = tokio::spawn({
+        let store = store.clone();
+        let name = name.clone();
+        async move {
+            store
+                .write_held_pointer(&name, host, stamp(epoch, 2), b"late", Some(first))
+                .await
+                .unwrap()
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!write.is_finished(), "the write waits for the hand-off");
+    handoff.commit().await.unwrap();
+    assert_eq!(write.await.unwrap(), None, "and lands on nothing after it");
+    let kept = store.pointer(&name).await.unwrap().unwrap();
+    assert_eq!(
+        (kept.version, kept.pointer.as_slice()),
+        (first, b"first".as_slice())
+    );
+}
+
 async fn pointer_adoptions<S: Store>(store: S) {
     let kept = format!("s-{:016x}", random());
     let missed = format!("s-{:016x}", random());

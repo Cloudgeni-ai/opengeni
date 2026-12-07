@@ -98,11 +98,15 @@ impl PostgresStore {
         let held = held.map(|host| big(host.0)).transpose()?;
         // With a holder, the write lands only while the sandbox the
         // pointer is named for is that host's under the write's epoch,
-        // checked in the same statement.
+        // checked in the same statement on the sandbox's row, locked: a
+        // change of its owner in flight is waited for and the check made
+        // again on what it wrote, and one that starts after waits for the
+        // write.
         let holds = |host: usize, epoch: usize| {
             format!(
                 "(${host}::bigint is null or exists (select 1 from compute_sandboxes s \
-                 where s.id = $1 and s.owner = ${host}::bigint and s.epoch = ${epoch}::bigint))"
+                 where s.id = $1 and s.owner = ${host}::bigint and s.epoch = ${epoch}::bigint \
+                 for share))"
             )
         };
         let row = match on {

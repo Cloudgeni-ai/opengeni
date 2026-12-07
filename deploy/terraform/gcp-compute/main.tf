@@ -193,6 +193,10 @@ resource "google_storage_bucket_iam_member" "control_objects" {
 locals {
   authority_in_state = var.host_authority_pem == ""
   host_authority_pem = local.authority_in_state ? tls_self_signed_cert.authority[0].cert_pem : var.host_authority_pem
+  # What hosts trust: the current authority, and the one being retired while
+  # it is replaced, each ending in a newline, so two certificates never run
+  # together on one line (a PEM given without its last newline would).
+  host_trust_pem = join("", [for pem in compact([local.host_authority_pem, var.previous_host_authority_pem]) : "${trimspace(pem)}\n"])
 }
 
 resource "tls_private_key" "authority" {
@@ -358,7 +362,7 @@ resource "google_compute_instance_template" "host" {
     compute-control          = var.control_url
     compute-store            = local.store
     compute-base-image       = var.base_image_ref
-    compute-host-authority   = "${local.host_authority_pem}${var.previous_host_authority_pem}"
+    compute-host-authority   = local.host_trust_pem
     compute-memory-profile   = local.memory_profile
     compute-huge-pages-pct   = tostring(var.huge_pages_percent)
     compute-host-args        = var.host_args
