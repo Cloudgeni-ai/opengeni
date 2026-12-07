@@ -1224,14 +1224,24 @@ export async function orchestratorPostgresOwnedWork(
 /** Idle orchestrator rows (no lease, no timer) not changed for a while, oldest first. */
 export async function listIdleOrchestratorSessions(
   db: Database,
-  input: { limit: number; idleForMs: number },
+  input: {
+    limit: number;
+    idleForMs: number;
+    /** Paging cursor: rows after this one in (updated_at, session_id) order. */
+    after?: { updatedAtMs: number; sessionId: string };
+  },
 ): Promise<OrchestratorSessionRow[]> {
+  const after = input.after
+    ? sql`and (s.updated_at, s.session_id) >
+        (to_timestamp(${input.after.updatedAtMs}::float8 / 1000), ${input.after.sessionId}::uuid)`
+    : sql``;
   const rows = await rawRows<SessionSqlRow>(
     db,
     sql`select ${SESSION_COLUMNS} from orchestrator_sessions s
       where s.lease_owner is null and s.next_wake_at is null
         and s.updated_at < now() - ${input.idleForMs} * interval '1 millisecond'
-      order by s.updated_at limit ${input.limit}`,
+        ${after}
+      order by s.updated_at, s.session_id limit ${input.limit}`,
   );
   return rows.map(sessionRow);
 }

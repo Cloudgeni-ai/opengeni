@@ -250,6 +250,10 @@ export class PostgresSessionCoordinator {
    * access, so an outage that hit everyone does not sweep the fleet at once.
    */
   private healthySinceMs: number | null = null;
+  /** The last successful database call of this process. */
+  private lastDbSuccessAtMs: number | null = null;
+  /** Retention paging cursor: the last idle row the previous pass checked. */
+  private retentionCursor: { updatedAtMs: number; sessionId: string } | undefined;
   private lastExpiredScanAtMs = 0;
   private reporting = false;
   private lastRetentionAtMs = 0;
@@ -342,18 +346,45 @@ export class PostgresSessionCoordinator {
   }
 
   private dbHealthy(): void {
-    this.healthySinceMs ??= Date.now();
+    const now = Date.now();
+    // A gap without any successful call (an outage, a partition) restarts
+    // the healthy period. A statement that fails for its own reason (a
+    // timeout on one slow query) while the others succeed does not: other
+    // processes' work is judged by whether this process can reach the
+    // database, not by whether every statement it runs succeeds.
+    if (this.lastDbSuccessAtMs === null || now - this.lastDbSuccessAtMs > this.healthGapMs()) {
+      this.healthySinceMs = now;
+    }
+    this.lastDbSuccessAtMs = now;
   }
 
   private dbFailed(message: string, error: unknown, event: OrchestratorEvent = "read_error"): void {
-    this.healthySinceMs = null;
     countOrchestratorEvent(this.config.observability, event);
     this.recordError(message, error);
   }
 
-  /** Healthy database access for at least `ms` without a failure. */
+  /**
+   * The longest silence between successful calls that still counts as
+   * connected: the sweep (every `sweepEveryMs`) always queries, so a healthy
+   * process succeeds at least that often.
+   */
+  private healthGapMs(): number {
+    return Math.max(
+      2 * this.options.sweepEveryMs,
+      2 * this.options.claimPollMs,
+      Math.min(this.options.leaseMs, this.options.turnLeaseMs) / 4,
+    );
+  }
+
+  /** Connected to the database (no gap between successful calls) for at least `ms`. */
   private healthyFor(ms: number): boolean {
-    return this.healthySinceMs !== null && Date.now() - this.healthySinceMs >= ms;
+    const now = Date.now();
+    return (
+      this.healthySinceMs !== null &&
+      this.lastDbSuccessAtMs !== null &&
+      now - this.lastDbSuccessAtMs <= this.healthGapMs() &&
+      now - this.healthySinceMs >= ms
+    );
   }
 
   private recordError(message: string, error: unknown): void {
@@ -876,7 +907,16 @@ export class PostgresSessionCoordinator {
     const idle = await listIdleOrchestratorSessions(this.db, {
       limit: 100,
       idleForMs: this.options.retentionIdleMs,
+      ...(this.retentionCursor ? { after: this.retentionCursor } : {}),
     });
+    // Page through every idle row across passes: rows of live sessions stay
+    // idle (and oldest) forever, so re-reading the first page would never
+    // reach a deleted session behind it. Start over after the last page.
+    const last = idle.at(-1);
+    this.retentionCursor =
+      idle.length === 100 && last
+        ? { updatedAtMs: last.updatedAtMs, sessionId: last.sessionId }
+        : undefined;
     let removed = 0;
     for (const row of idle) {
       if (this.stopping) return;

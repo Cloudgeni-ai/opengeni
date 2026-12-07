@@ -339,10 +339,21 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
       // dispatch.
       const turn = attached;
       attached = undefined;
+      // The dispatching run captured its close version before the peek that
+      // started this turn; signals since then (counted in the dispatch-time
+      // baseline) must make the loop peek again rather than close.
+      const baseline = turn.baseline;
+      const attachCloseVersion = baseline
+        ? baseline.wakeups +
+          baseline.interruptionWakeups +
+          baseline.approvalWakeups +
+          baseline.capacityWakeups +
+          c().proof
+        : closeSignalVersion;
       if (
         !(await runTurn(turn.turn.trigger, turn.admissionFence, turn.admissionWakeRevision, turn))
       ) {
-        if (signalVersion() !== closeSignalVersion) continue;
+        if (signalVersion() !== attachCloseVersion || pendingProofCount() > 0) continue;
         if (await close()) return;
       }
       continue;
