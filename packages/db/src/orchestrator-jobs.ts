@@ -63,7 +63,9 @@ export function orchestratorStepJobOptions(policy: OrchestratorStepPolicy, extra
         ? UNLIMITED_JOB_RETRIES
         : Math.max(0, policy.maximumAttempts - 1 + extraAttempts),
     retryDelay: initial,
-    ...(maximum > initial ? { retryBackoff: true, retryDelayMax: maximum } : { retryBackoff: false }),
+    ...(maximum > initial
+      ? { retryBackoff: true, retryDelayMax: maximum }
+      : { retryBackoff: false }),
     expireInSeconds: Math.ceil(policy.startToCloseSeconds) + EXPIRY_GRACE_SECONDS,
     ...(policy.heartbeatSeconds !== undefined
       ? { heartbeatSeconds: Math.max(10, Math.ceil(policy.heartbeatSeconds)) }

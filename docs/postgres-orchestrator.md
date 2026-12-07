@@ -106,6 +106,60 @@ reuse policies map to deterministic job ids or singleton/stately policies;
 heartbeats; activities run in the same activity Context. Jobs whose activities
 ran on the turn task queue run on turn workers.
 
+As built:
+
+- **Engine.** pg-boss 12.41.0 (schema version 48), in-process. Migration 1874
+  creates its schema `opengeni_jobs` (`<data schema>_jobs` for a dedicated
+  data schema) from `getConstructionPlans`, owned by the migration owner; the
+  runtime role gets USAGE, table DML and EXECUTE, never CREATE, and
+  `provisionRoles` re-converges those grants. pg-boss talks to Postgres through
+  the process's own postgres.js pool (`orchestratorJobsDatabase`), so it opens
+  no connections of its own and LISTEN/NOTIFY is not used.
+- **Queues.** Four `exclusive` queues (one queued or active job per singleton
+  key): `opengeni-control`, `opengeni-lifecycle`, `opengeni-browser` on
+  control workers and `opengeni-turn` on turn workers, mirroring the Temporal
+  task queues the activities ran on.
+- **Workflows as step machines.** A workflow is a chain of step jobs sharing a
+  `pg:` run id (`apps/worker/src/orchestrator/jobs/definitions.ts`). Each step
+  calls the same activity function inside the activity Context shim with the
+  Temporal activity options of that call (`ORCHESTRATOR_STEP_POLICIES`). A
+  step completes its job and sends the next one in one transaction, fenced on
+  the job id and attempt (`OrchestratorJobs.advance`), and a workflow's last
+  job carries its outcome, which `describe()` reads.
+- **Id reuse.** The singleton key is the workflow id. `ALLOW_DUPLICATE` (the
+  Temporal default) rejects only while a run is queued or active;
+  `REJECT_DUPLICATE` uses a deterministic first-job id (UUIDv5 of the workflow
+  id), so it also rejects after the run finished, for as long as pg-boss keeps
+  the job (`deleteAfterSeconds`, 7 days); `ALLOW_DUPLICATE_FAILED_ONLY` reads
+  the latest run's outcome. Rejections raise the same
+  `WorkflowExecutionAlreadyStartedError` the start sites already handle.
+  `signalWithStart` (the wake dispatcher) coalesces into a queued run.
+- **Retries and timeouts.** `maximumAttempts` becomes `retryLimit`
+  (unlimited is 1,000,000), initial and maximum interval become
+  `retryDelay`/`retryDelayMax` with exponential backoff, start-to-close is a
+  local timer that cancels the activity with `TIMED_OUT`, heartbeat timeout a
+  local watchdog plus pg-boss `heartbeatSeconds` (throttled `touch`), so a
+  dead worker's job is retried by the supervisor. A step that handles
+  exhaustion itself (Temporal `catch` around the activity) gets one extra
+  attempt, so a lost last attempt still runs the failure handling with
+  `worker_stopped`/`timeout`.
+- **Delays.** `startDelay` and workflow `sleep` become `startAfter`.
+- **Internal cadences.** The file-upload reaper and session-storage
+  maintenance Temporal Schedules become pg-boss cron schedules on UTC with the
+  same ids and periods (singleton key = schedule id, so a still-running run
+  skips the tick); the in-process maintenance cadences start jobs instead of
+  workflows. When Postgres is primary, workers delete the two Temporal
+  Schedules; when Temporal is primary again they are recreated and the crons
+  removed.
+- **Load.** Only control workers supervise and run cron (supervise every 30 s,
+  maintenance every 5 min); queue statistics, warnings, reindexing, vacuum
+  monitoring and the instance registry are off.
+- **Starts.** `createOrchestratorWorkflowFacade` gives the start sites a
+  Temporal-shaped `client.workflow` (start, signalWithStart, getHandle
+  describe), so API and worker start code is shared between engines
+  (`apps/worker/src/workflow-starts.ts`,
+  `apps/api/src/orchestrator/workflow-starts.ts`).
+
 ### 2.4 User schedules
 
 `scheduled_tasks` gains the owning backend and `next_fire_at`. A tick claims
@@ -130,7 +184,13 @@ chooses the primary for new work.
   owner when no attempt is live and sends the old loop an interruption wake,
   so its next peek sees the fence and closes it.
 - **Jobs.** New jobs go to the primary; the other engine keeps running until
-  its in-flight work finishes.
+  its in-flight work finishes. Workers run the pg-boss lanes whenever the
+  Postgres engine is active (primary or draining) and the Temporal worker
+  whenever Temporal is. A non-primary Postgres engine gets no new starts and
+  no crons but keeps running its queued jobs and their next steps, so a
+  workflow never splits across engines. On shutdown the lanes stop fetching
+  and in-flight steps finish within the grace period
+  (`PostgresJobsRuntime.close`).
 - **Schedules.** Each task is handed over individually: pause the Temporal
   schedule, read its last and next action times, move `next_fire_at` there,
   flip the owner, delete the Temporal schedule. The shared producer key makes a
@@ -144,6 +204,8 @@ chooses the primary for new work.
 | --- | --- |
 | Settings | `packages/config` (`orchestrator`, `orchestratorDrain`, `resolveOrchestratorEngines`) |
 | Activity Context shim | `apps/worker/src/orchestrator/activity-context.ts` |
+| Job engine (pg-boss) | `packages/db/src/orchestrator-jobs.ts`, `apps/worker/src/orchestrator/jobs/`, migration 1874 |
+| Worker and API job starts | `apps/worker/src/workflow-starts.ts`, `apps/api/src/orchestrator/workflow-starts.ts`, `apps/api/src/orchestrator/workflow-client.ts` |
 | Coordinator, dispatch, pickup, sweeper | `apps/worker/src/orchestrator/` |
 | Orchestrator SQL | `packages/db/src/orchestrator*.ts`, migrations 1873+ |
 | API workflow client | `apps/api/src/orchestrator/` (composed in `apps/api/src/index.ts`) |

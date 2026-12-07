@@ -65,11 +65,13 @@ describe.skipIf(!realDatabase)("1874 orchestrator job queue", () => {
 
   test("creates schema version 48 and the four exclusive queues, owned by the migration owner", async () => {
     expect(jobs).toBe("og_jq_jobs");
-    const [version] = await shared!.admin.unsafe(`select version from ${jobs}.version`);
-    expect(version).toEqual({ version: ORCHESTRATOR_JOBS_SCHEMA_VERSION });
-    const queues = await shared!.admin.unsafe(
-      `select name, policy, partition from ${jobs}.queue order by name`,
+    const [version] = await shared!.admin.unsafe<{ version: number }[]>(
+      `select version from ${jobs}.version`,
     );
+    expect(version).toEqual({ version: ORCHESTRATOR_JOBS_SCHEMA_VERSION });
+    const queues = await shared!.admin.unsafe<
+      { name: string; policy: string; partition: boolean }[]
+    >(`select name, policy, partition from ${jobs}.queue order by name`);
     expect(Array.from(queues)).toEqual(
       [...ORCHESTRATOR_JOB_QUEUE_NAMES]
         .sort()
@@ -150,9 +152,10 @@ describe.skipIf(!realDatabase)("1874 orchestrator job queue", () => {
       const [job] = await boss.fetch(queue);
       expect(job?.id).toBe(id!);
       await boss.complete(queue, job!.id, { done: true });
-      const [row] = await shared!.admin.unsafe(`select state from ${jobs}.job where id = $1`, [
-        id!,
-      ]);
+      const [row] = await shared!.admin.unsafe<{ state: string }[]>(
+        `select state from ${jobs}.job where id = $1`,
+        [id!],
+      );
       expect(row).toEqual({ state: "completed" });
     } finally {
       await boss.stop({ graceful: false, timeout: 5_000 });
