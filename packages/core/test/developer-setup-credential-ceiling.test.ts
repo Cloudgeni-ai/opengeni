@@ -21,6 +21,7 @@ import {
   requireDeveloperSetupDelegatedPermissions,
   withDeveloperSetupCredentialRestriction,
 } from "../src/developer-setup-credential-ceiling";
+import { SessionAuthorizationDeniedError } from "../src/session-authorization";
 
 const settings = testSettings({ productAccessMode: "managed", delegationSecret: "ceiling-test" });
 const policy = resolveTurnExecutionPolicyV1(settings, {
@@ -53,7 +54,14 @@ const forgedContext: AccessContext = {
   defaultWorkspaceId: grant.workspaceId,
 };
 
-async function canonicalContext(restricted: boolean): Promise<AccessContext> {
+/**
+ * `untouched`: any database read fails the request. `stale_turn`: the read
+ * that looks up the token's live turn finds none, as for a finished turn.
+ */
+async function resolveCanonical(
+  restricted: boolean,
+  database: "untouched" | "stale_turn",
+): Promise<{ status: number; context: AccessContext | undefined }> {
   const token = await signDelegatedAccessToken("ceiling-test", {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId!,
@@ -74,6 +82,8 @@ async function canonicalContext(restricted: boolean): Promise<AccessContext> {
         {},
         {
           get() {
+            if (database === "stale_turn")
+              throw new SessionAuthorizationDeniedError("caller_stale");
             throw new Error("delegated resolution touched the database");
           },
         },
@@ -82,10 +92,17 @@ async function canonicalContext(restricted: boolean): Promise<AccessContext> {
     });
     return c.json({ authenticated: true });
   });
-  expect((await app.request("/", { headers: { authorization: `Bearer ${token}` } })).status).toBe(
-    200,
-  );
-  return resolved!;
+  const response = await app.request("/", { headers: { authorization: `Bearer ${token}` } });
+  return { status: response.status, context: resolved };
+}
+
+async function canonicalContext(
+  restricted: boolean,
+  database: "untouched" | "stale_turn" = "untouched",
+): Promise<AccessContext> {
+  const { status, context } = await resolveCanonical(restricted, database);
+  expect(status).toBe(200);
+  return context!;
 }
 
 describe("setup-specific inherited credential ceiling", () => {
@@ -168,7 +185,7 @@ describe("setup-specific inherited credential ceiling", () => {
   });
 
   test("verified authorized non-setup attempts retain their workspace scopes and key authority", async () => {
-    const context = await canonicalContext(false);
+    const context = await canonicalContext(false, "stale_turn");
     const authorization = accessGrantAuthorizationFromContext(context, context.workspaceGrants[0]!);
     expect(isDeveloperSetupAuthorization(authorization)).toBe(false);
     expect(withDeveloperSetupCredentialRestriction(policy, { authorization })).toBe(policy);
@@ -180,6 +197,12 @@ describe("setup-specific inherited credential ceiling", () => {
     expect(context.accountGrants[0]!.permissions).not.toContain("api_keys:manage");
     expect(context.accountGrants[0]!.permissions).not.toContain("account:admin");
     expect(context.workspaceGrants[0]!.permissions).not.toContain("account:admin");
+  });
+
+  test("a failed read of the turn's initiator surfaces instead of reading as no powers", async () => {
+    const { status, context } = await resolveCanonical(false, "untouched");
+    expect(status).toBe(500);
+    expect(context).toBeUndefined();
   });
 
   test("protected root, retry, or scheduled turn policy restrictions cannot be cleared", () => {

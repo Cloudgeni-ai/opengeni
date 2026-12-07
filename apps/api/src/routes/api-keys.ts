@@ -56,7 +56,7 @@ import {
   requireApiKeyManagementContext,
   requireExplicitPermissionDelegation,
   type AccessGrantAuthorization,
-  MissingPermissionRefusal,
+  organizationPermissionRefusal,
 } from "@opengeni/core";
 import { requireLimit } from "@opengeni/core";
 import { sha256Hex } from "@opengeni/contracts/values";
@@ -349,7 +349,7 @@ function requireAccountPermission(
     !grant ||
     (!grant.permissions.includes(permission) && !grant.permissions.includes("account:admin"))
   ) {
-    throw new MissingPermissionRefusal(permission);
+    throw organizationPermissionRefusal(context, permission);
   }
 }
 

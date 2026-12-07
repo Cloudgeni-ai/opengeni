@@ -55,7 +55,7 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import Stripe from "stripe";
 import { and, eq, sql } from "drizzle-orm";
-import { requireAccessContext, MissingPermissionRefusal } from "@opengeni/core";
+import { requireAccessContext, organizationPermissionRefusal } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
@@ -1427,7 +1427,7 @@ export function requireSelectedAccount(
     !grant ||
     (!grant.permissions.includes(permission) && !grant.permissions.includes("account:admin"))
   ) {
-    throw new MissingPermissionRefusal(permission);
+    throw organizationPermissionRefusal(context, permission);
   }
   return accountId;
 }

@@ -66,7 +66,10 @@ import {
   externalPersonPersonalWorkspaceId,
   type Database,
 } from "@opengeni/db";
-import { requireLiveAgentAttemptAuthorization } from "../session-authorization";
+import {
+  requireLiveAgentAttemptAuthorization,
+  SessionAuthorizationDeniedError,
+} from "../session-authorization";
 import type { Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
@@ -927,9 +930,11 @@ const agentWorkspaceOrganizationPowers = new Set<Permission>(
 
 /**
  * What the one who started an agent's turn holds in the organization right
- * now: the person, or without one the turn's recorded initiator (a key, or
- * the person a scheduled run acts for). A token without a live turn, a stale
- * attempt, or an initiator that isn't an active member or key holds nothing.
+ * now: the person, or without one the authenticated subject the turn records
+ * (a key, or the person a scheduled run acts for). A service name a key
+ * caller asserted is provenance, never an identity, so such a turn holds
+ * nothing; so does a token without a live turn, a stale attempt, or an
+ * initiator that isn't an active member or key.
  */
 async function agentTurnInitiatorOrganizationPermissions(
   deps: AccessDeps,
@@ -937,13 +942,17 @@ async function agentTurnInitiatorOrganizationPermissions(
 ): Promise<readonly Permission[]> {
   const sessionId = grant.metadata?.["sessionId"];
   if (typeof sessionId !== "string") return [];
-  let subjectId: string;
+  let subjectId: string | null;
   try {
     const actor = await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
-    subjectId = actor.initiatingHumanSubjectId ?? actor.initiator.subjectId;
-  } catch {
-    return [];
+    // Already `initiator.subjectId` only for `kind: "subject"` initiators.
+    subjectId = actor.initiatingHumanSubjectId;
+  } catch (error) {
+    // Only a finished or replaced turn holds nothing; a failed read surfaces.
+    if (error instanceof SessionAuthorizationDeniedError) return [];
+    throw error;
   }
+  if (!subjectId) return [];
   if (subjectId.startsWith("user:")) {
     const membership = (await listSelfOrganizationMemberships(deps.db, subjectId)).find(
       (candidate) => candidate.organizationId === grant.accountId && candidate.status === "active",
@@ -959,6 +968,26 @@ async function agentTurnInitiatorOrganizationPermissions(
     return apiKey ? apiKeyAccountPermissions(apiKey) : [];
   }
   return [];
+}
+
+/** Organization powers an agent token carried that its turn's initiator lacks. */
+const agentWithheldOrganizationPowers = new WeakMap<AccessContext, ReadonlySet<Permission>>();
+
+/**
+ * The refusal for an organization permission `context` lacks. When an agent
+ * token carried it (or `account:admin`) and its turn's initiator doesn't hold
+ * it, the message says so, since the agent's chat still lists it.
+ */
+export function organizationPermissionRefusal(
+  context: AccessContext,
+  permission: Permission,
+): MissingPermissionRefusal {
+  const withheld = agentWithheldOrganizationPowers.get(context);
+  return withheld?.has(permission) || withheld?.has("account:admin")
+    ? new MissingPermissionRefusal(permission, {
+        message: `This agent can't use ${permission} in the organization: whoever started its turn doesn't hold it there, or the turn has ended.`,
+      })
+    : new MissingPermissionRefusal(permission);
 }
 const accountScopedApiKeyWorkspaceExcludedPermissions = new Set<Permission>([
   "account:read",
@@ -3190,7 +3219,9 @@ async function delegatedAccessContext(
   // one who started its turn holds in the organization right now, whatever
   // its chat's permissions say. Read only when the token carries one, and
   // only where organizations have members (local and configured access have
-  // one built-in person who holds everything).
+  // one built-in person who holds everything). These grants are legacy-mode,
+  // where `hasPermission` lets `workspace:admin` cover organization powers:
+  // organization checks must stay literal (`includes`) for the cap to hold.
   const initiatorHolds =
     mode === "managed" &&
     payload.principalKind === "agent_attempt" &&
@@ -3212,6 +3243,9 @@ async function delegatedAccessContext(
     workspacePermissions,
     agentWorkspaceOrganizationPowers,
   );
+  const organizationPermissions = restricted
+    ? []
+    : withinInitiator(payload.permissions, agentOrganizationPowers);
   const context: AccessContext = {
     mode,
     subjectId: payload.subjectId,
@@ -3221,9 +3255,7 @@ async function delegatedAccessContext(
         accountId: payload.accountId,
         subjectId: payload.subjectId,
         ...(payload.subjectLabel ? { subjectLabel: payload.subjectLabel } : {}),
-        permissions: restricted
-          ? []
-          : withinInitiator(payload.permissions, agentOrganizationPowers),
+        permissions: organizationPermissions,
       },
     ],
     workspaceGrants: [workspaceGrant],
@@ -3231,6 +3263,12 @@ async function delegatedAccessContext(
     defaultWorkspaceId: payload.workspaceId,
   };
   if (restricted) developerSetupApiKeyContexts.add(context);
+  if (initiatorHolds !== null && !restricted) {
+    const withheld = payload.permissions.filter(
+      (permission) => !organizationPermissions.includes(permission),
+    );
+    if (withheld.length > 0) agentWithheldOrganizationPowers.set(context, new Set(withheld));
+  }
   return context;
 }
 

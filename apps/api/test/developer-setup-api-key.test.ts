@@ -86,6 +86,10 @@ function fixture(overrides: Partial<ApiKey> = {}, credentialKind = "organization
     } as never),
   );
   track(spyOn(db, "getWorkspaceGrant").mockResolvedValue(null));
+  // Agent tokens here name no live turn, so their initiator holds nothing.
+  track(
+    spyOn(db, "getSessionAuthorizationFacts").mockResolvedValue({ target: null, caller: null }),
+  );
   const workspace = track(spyOn(db, "requireWorkspace").mockResolvedValue(workspaceRecord));
   track(spyOn(db, "getWorkspace").mockImplementation(async (...args) => workspace(...args)));
   const deps = {

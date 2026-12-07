@@ -13,6 +13,7 @@ import {
   createOrganizationInvitation,
   createSession,
   createWorkspace,
+  getSession,
   initializeSessionStartAtomically,
   type DbClient,
 } from "@opengeni/db";
@@ -158,11 +159,15 @@ async function organization() {
   return { organizationId, workspaceId: team.id, owner, admin, member, ownerKey };
 }
 
-/** A chat started by `subjectId`, carrying `permissions`, with a live turn. */
+/**
+ * A chat started by `subjectId`, carrying `permissions`, with a live turn.
+ * `service` records it the way a key caller's asserted service name is.
+ */
 async function chatTurn(
   scope: { organizationId: string; workspaceId: string },
   subjectId: string,
   permissions: Permission[],
+  kind: "subject" | "service" = "subject",
 ): Promise<Attempt> {
   const session = await createSession(client.db, {
     accountId: scope.organizationId,
@@ -177,7 +182,7 @@ async function chatTurn(
     sandboxBackend: "none",
     firstPartyMcpTools: ["session_create"],
     firstPartyMcpPermissions: permissions,
-    createdBy: { kind: "subject", subjectId, label: subjectId },
+    createdBy: { kind, subjectId, label: subjectId },
     createdByContext: {},
   });
   const started = await initializeSessionStartAtomically(client.db, {
@@ -241,7 +246,10 @@ describe("agent tokens exercise organization powers only as far as the turn's in
       );
       const keys = `/v1/organizations/${org.organizationId}/api-keys`;
       // It can't list, revoke or mint organization keys.
-      expect((await server.request(keys, { headers })).status).toBe(403);
+      const listed = await server.request(keys, { headers });
+      expect(listed.status).toBe(403);
+      // The refusal says why, since the chat still lists the permission.
+      expect(await listed.text()).toContain("whoever started its turn doesn't hold it");
       expect(
         (await server.request(`${keys}/${org.ownerKey.id}`, { method: "DELETE", headers })).status,
       ).toBe(403);
@@ -329,6 +337,23 @@ describe("agent tokens exercise organization powers only as far as the turn's in
     ).toBe(403);
   });
 
+  test("a service name a key caller asserts never counts as the person or key it names", async () => {
+    const server = app();
+    const org = await organization();
+    for (const spoofed of [org.owner, `api_key:${org.ownerKey.id}`]) {
+      const headers = await agentToken(
+        org,
+        await chatTurn(org, spoofed, CHAT_PERMISSIONS, "service"),
+        CHAT_PERMISSIONS,
+      );
+      const keys = `/v1/organizations/${org.organizationId}/api-keys`;
+      expect((await server.request(keys, { headers })).status).toBe(403);
+      expect(
+        (await server.request(`${keys}/${org.ownerKey.id}`, { method: "DELETE", headers })).status,
+      ).toBe(403);
+    }
+  });
+
   test("a token narrowed below its chat can't give a child what it lacks", async () => {
     const server = app();
     const org = await organization();
@@ -337,16 +362,27 @@ describe("agent tokens exercise organization powers only as far as the turn's in
     const chat: Permission[] = [...CHAT_PERMISSIONS, "workspace:admin"];
     const narrowed = chat.filter((permission) => permission !== "account:admin");
     const headers = await agentToken(org, await chatTurn(org, org.owner, chat), narrowed);
-    const child = (firstPartyMcpPermissions: Permission[]) =>
+    const child = (firstPartyMcpPermissions?: Permission[]) =>
       server.request(`/v1/workspaces/${org.workspaceId}/sessions`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ initialMessage: "child", resources: [], firstPartyMcpPermissions }),
+        body: JSON.stringify({
+          initialMessage: "child",
+          resources: [],
+          ...(firstPartyMcpPermissions ? { firstPartyMcpPermissions } : {}),
+        }),
       });
     const regained = await child(["sessions:read", "account:admin"]);
     expect(regained.status).toBe(403);
     expect(await regained.text()).toContain("account:admin");
     // What the token does carry still passes to the child.
     expect((await child(["sessions:read", "api_keys:manage"])).status).toBe(202);
+    // Omitting the list inherits the chat's set without what the token lacks.
+    const inherited = await child();
+    expect(inherited.status).toBe(202);
+    const { id } = (await inherited.json()) as { id: string };
+    const stored = await getSession(client.db, org.workspaceId, id);
+    expect(stored?.firstPartyMcpPermissions).toContain("api_keys:manage");
+    expect(stored?.firstPartyMcpPermissions).not.toContain("account:admin");
   });
 });
