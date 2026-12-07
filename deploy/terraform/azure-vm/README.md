@@ -344,6 +344,9 @@ module:
   so sandboxes on the pool cannot reach Opengeni.
 - The kubelet counts huge pages only when it starts, and the cluster
   autoscaler may remove a node that holds sandboxes.
+- The host there doesn't get this module's WireServer block: add
+  `--block 168.63.129.16/32` to its `COMPUTE_HOST_ARGS`, as on any compute
+  host on Azure that this module didn't create.
 
 ## Limits
 

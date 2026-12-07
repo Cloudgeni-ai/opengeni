@@ -111,8 +111,9 @@ N2 or similar with nested virtualization on, on Azure Dv5, Ev5 or Dsv6,
 without Trusted Launch) or bare metal. Each host keeps its sandboxes on
 its own data disk (never a temporary disk) and archives them to the
 cloud's bucket. On Azure, the host's built-in blocks miss the public
-platform address 168.63.129.16 (WireServer); azure-vm has every host
-block it (`BLOCK`).
+platform address 168.63.129.16 (WireServer): azure-vm has every host
+block it (`BLOCK`), and any other compute host on Azure needs `--block
+168.63.129.16/32` in its `COMPUTE_HOST_ARGS`.
 
 - **On the Opengeni VM** (`opengeni_vm_runs_sandboxes = true`): the host
   shares the machine. Its huge pages
