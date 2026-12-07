@@ -756,7 +756,12 @@ import {
 import { withCodexAddFileApplyPatchInput, withCodexAddFileEditor } from "./apply-patch-add-file";
 import { APPLY_PATCH_THEN_PARAMETER, linkApplyPatchThen } from "./apply-patch-then";
 import { linkApplyPatchRobust } from "./apply-patch-robust";
-import type { McpLifecycleOutcome, McpToolCallOutcome, RuntimeMetricsHooks } from "./metrics";
+import type {
+  McpLifecycleOutcome,
+  McpServerOrigin,
+  McpToolCallOutcome,
+  RuntimeMetricsHooks,
+} from "./metrics";
 import { mcpToolMetricLabel } from "./metrics";
 import {
   MultiProviderModelProvider,
@@ -917,15 +922,18 @@ export {
   MCP_LIFECYCLE_OUTCOMES,
   MCP_LIFECYCLE_PHASES,
   MCP_LIFECYCLE_POLICIES,
+  MCP_SERVER_ORIGINS,
   MCP_TOOL_CALL_OUTCOMES,
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
   SANDBOX_READINESS_REPLACEMENT_OUTCOMES,
   WORKSPACE_CAPTURE_SKIP_REASONS,
   isMcpToolMetricLabel,
+  mcpServerOriginLabel,
   mcpToolMetricLabel,
   type McpLifecycleOutcome,
   type McpLifecyclePhase,
   type McpLifecyclePolicy,
+  type McpServerOrigin,
   type McpToolCallOutcome,
   type RuntimeMetricsHooks,
   type SandboxReadinessReplacementOutcome,
@@ -6880,10 +6888,13 @@ export async function connectMcpServersInBatches(
         });
       } catch (error) {
         const sdkError = error instanceof Error ? error : new Error(String(error));
-        failures.push({
-          index,
-          error: unwrapMcpLifecycleErrorFromServers([server], sdkError, "connect"),
-        });
+        const failure = unwrapMcpLifecycleErrorFromServers([server], sdkError, "connect");
+        // One server per slot, so this failure is that server's even when the
+        // SDK raised it outside the server's connect (its outer timeout).
+        if (server instanceof PrefixedMcpServer && server.serverOrigin === "customer") {
+          markCustomerMcpServerFailure(failure);
+        }
+        failures.push({ index, error: failure });
       }
     }
   };
@@ -6898,6 +6909,10 @@ export async function connectMcpServersInBatches(
   if (failures.length > 0) {
     await closeMcpServerBatches(batches).catch(() => undefined);
     failures.sort((left, right) => left.index - right.index);
+    attributeMcpSetupFailure(
+      failures[0]!.error,
+      failures.map((failure) => failure.error),
+    );
     throw failures[0]!.error;
   }
 
@@ -7299,6 +7314,13 @@ export async function prepareAgentTools(
                 local.effectAuthority,
                 false,
                 eagerToolNames,
+                [],
+                // A local registration is ours, unless it wraps a prepared
+                // server, whose own origin then holds.
+                local.server instanceof PrefixedMcpServer ? local.server.serverOrigin : "platform",
+                local.server instanceof PrefixedMcpServer
+                  ? local.server.toolCallOrigin
+                  : "platform",
               ),
               config,
               options,
@@ -7546,6 +7568,8 @@ export async function prepareAgentTools(
             firstParty,
             eagerToolNames,
             firstParty || bridge ? [] : mcpAccountParametersFor(config.url),
+            mcpServerOriginFor(config, firstParty, Boolean(bridge)),
+            mcpToolCallOriginFor(config, firstParty, Boolean(bridge)),
           ),
           config,
           options,
@@ -7901,9 +7925,27 @@ export async function prepareAgentTools(
       options,
       "eager_tool_list",
       async () => {
+        // Fails fast on the first rejection. It counts as a customer's only
+        // when no listing of ours is still running or failed, so a failure
+        // of ours alongside a customer's stays ours.
+        const listed = new Set<MCPServer>();
         await Promise.all(
           eagerActive.map(async (server) => {
-            if (server instanceof PrefixedMcpServer) await server.freezeTools();
+            if (!(server instanceof PrefixedMcpServer)) return;
+            try {
+              await server.freezeTools();
+              listed.add(server);
+            } catch (error) {
+              const oursUnsettled = eagerActive.some(
+                (other) =>
+                  other !== server &&
+                  other instanceof PrefixedMcpServer &&
+                  other.serverOrigin !== "customer" &&
+                  !listed.has(other),
+              );
+              attributeMcpSetupFailure(error, [error], oursUnsettled);
+              throw error;
+            }
           }),
         );
       },
@@ -8636,6 +8678,11 @@ async function prepareToolGatewayDefinitionsFromServers(
   await boundedParallelMap(preparedServers, MCP_MAX_CONCURRENT_SERVER_OPERATIONS, ({ server }) =>
     server.prefetchTools(),
   );
+  // A failure of ours alongside a customer's stays ours: the rethrown list
+  // failure counts as a customer's only when every server of ours listed
+  // (the map stops scheduling after the first failure).
+  const listFailures: unknown[] = [];
+  const listed = new Set<PrefixedMcpServer>();
   const perServerDefinitions = await boundedParallelMap(
     preparedServers,
     MCP_MAX_CONCURRENT_SERVER_OPERATIONS,
@@ -8663,8 +8710,12 @@ async function prepareToolGatewayDefinitionsFromServers(
               : {}),
           }
         : undefined;
-      const listed = await server.freezeTools();
-      return listed.map((tool) => {
+      const tools = await server.freezeTools().catch((error: unknown) => {
+        listFailures.push(error);
+        throw error;
+      });
+      listed.add(server);
+      return tools.map((tool) => {
         const toolName = server.unprefixedToolName(tool.name);
         return {
           identity: { serverId: server.registryId, toolName },
@@ -8768,7 +8819,16 @@ async function prepareToolGatewayDefinitionsFromServers(
         };
       });
     },
-  );
+  ).catch((error: unknown) => {
+    attributeMcpSetupFailure(
+      error,
+      listFailures,
+      preparedServers.some(
+        ({ server }) => server.serverOrigin !== "customer" && !listed.has(server),
+      ),
+    );
+    throw error;
+  });
   return { servers: preparedServers, definitions: perServerDefinitions.flat() };
 }
 
@@ -10020,6 +10080,103 @@ type McpTransportErrorOptions = {
 // classification out-of-band so exact Error identity and content are unchanged.
 const mcpTransportFailureKinds = new WeakMap<object, McpTransportFailureKind>();
 const firstPartyMcpSetupFailures = new WeakSet<object>();
+// Setup failures (connect, setup tools/list) of servers the customer attached.
+// Attribution only (see MCP_SERVER_ORIGINS); never a retry or authorization input.
+const customerMcpServerFailures = new WeakSet<object>();
+// Thrown setup failures that also carry a failure of one of our own servers.
+// Wins over customerMcpServerFailures, so a joint failure stays ours.
+const platformMcpServerFailures = new WeakSet<object>();
+
+function markCustomerMcpServerFailure(...errors: unknown[]): void {
+  for (const error of errors) {
+    if (error && typeof error === "object") customerMcpServerFailures.add(error);
+  }
+}
+
+/**
+ * `thrown` is the one failure surfaced for several concurrent server setups.
+ * When any of `failures` is not a customer server's, or a setup of ours had
+ * not finished when it was surfaced, it stays ours.
+ */
+function attributeMcpSetupFailure(
+  thrown: unknown,
+  failures: readonly unknown[],
+  oursStillRunning = false,
+): void {
+  if (!thrown || typeof thrown !== "object") return;
+  if (oursStillRunning || failures.some((failure) => !isCustomerMcpServerFailure(failure))) {
+    platformMcpServerFailures.add(thrown);
+  }
+}
+
+/**
+ * Whether a turn failed because a server the customer attached (not one
+ * Opengeni runs) could not be set up: its connect or setup tools/list failed.
+ * Follows `cause` links a bounded depth; an AggregateError counts only when
+ * every member does, and a failure surfaced for several servers counts only
+ * when none of them is ours, so a failure of one of our own servers stays ours.
+ */
+export function isCustomerMcpServerFailure(error: unknown): boolean {
+  return customerMcpServerFailureAt(error, 0, { nodes: 0 });
+}
+
+function customerMcpServerFailureAt(
+  error: unknown,
+  depth: number,
+  budget: { nodes: number },
+): boolean {
+  if (!error || typeof error !== "object" || depth > MCP_TRANSPORT_ERROR_MAX_DEPTH) return false;
+  // One node budget for the whole walk, like inspectMcpTransportError.
+  budget.nodes += 1;
+  if (budget.nodes > MCP_TRANSPORT_ERROR_MAX_NODES) return false;
+  if (platformMcpServerFailures.has(error)) return false;
+  if (customerMcpServerFailures.has(error)) return true;
+  try {
+    if (error instanceof AggregateError) {
+      const members = Array.isArray(error.errors) ? error.errors : [];
+      return (
+        members.length > 0 &&
+        members.every((member) => customerMcpServerFailureAt(member, depth + 1, budget))
+      );
+    }
+    return customerMcpServerFailureAt((error as { cause?: unknown }).cause, depth + 1, budget);
+  } catch {
+    // Hostile getters cannot move a failure off our own books.
+    return false;
+  }
+}
+
+/**
+ * Who runs this server, for metrics and failure attribution only. Our own
+ * first-party servers, in-process connector bridges and Codex Apps are ours
+ * whatever the config says. So is any server reached through our connection
+ * broker (`connectionRef`): a broker, credential or egress fault there is
+ * ours to fix. Otherwise only a server the customer attached by its URL
+ * (tagged `origin: "customer"` where it enters settings) is the customer's.
+ */
+function mcpServerOriginFor(
+  config: Settings["mcpServers"][number],
+  firstParty: boolean,
+  bridge: boolean,
+): McpServerOrigin {
+  return config.connectionRef ? "platform" : mcpToolCallOriginFor(config, firstParty, bridge);
+}
+
+/**
+ * Who answers a tool call sent to this server. Our broker takes part in
+ * connecting (`serverOrigin`); a call's outcome, including a sign-in the
+ * account needs, belongs to the server, so a brokered customer server is
+ * theirs here. A broker fault across many customers shows in the customer
+ * tool-failure safety-net alert.
+ */
+function mcpToolCallOriginFor(
+  config: Settings["mcpServers"][number],
+  firstParty: boolean,
+  bridge: boolean,
+): McpServerOrigin {
+  if (firstParty || bridge || isCodexAppsMcpServer(config)) return "platform";
+  return config.origin === "customer" ? "customer" : "platform";
+}
 
 function mcpTransportFailureKind(error: object): McpTransportFailureKind | undefined {
   try {
@@ -10960,7 +11117,7 @@ function publicMcpLifecycleError(
   return lifecycleError;
 }
 
-function logPublicMcpLifecycleFailure(error: Error): void {
+function logPublicMcpLifecycleFailure(error: Error, serverOrigin: McpServerOrigin): void {
   // Agents SDK 0.14.3 deliberately reduces tool errors to their JavaScript
   // type when tool-data logging is disabled. Emit our already-sanitized error
   // once at the boundary so operators retain stable code/server/status fields
@@ -10974,6 +11131,8 @@ function logPublicMcpLifecycleFailure(error: Error): void {
   };
   console.warn("[mcp] lifecycle operation failed", error, {
     name: error.name,
+    // Who runs the server (platform or customer); `origin` is the error's source.
+    serverOrigin,
     ...(structured.code === undefined ? {} : { code: structured.code }),
     ...(structured.serverId === undefined ? {} : { serverId: structured.serverId }),
     ...(structured.status === undefined ? {} : { status: structured.status }),
@@ -11318,6 +11477,13 @@ export class PrefixedMcpServer implements MCPServer {
      * Applied only by the wrapper around the physical server.
      */
     private readonly accountParameters: readonly McpAccountParameter[] = [],
+    /**
+     * Who runs this server (MCP_SERVER_ORIGINS): labels its metrics and marks
+     * its setup failures. Attribution only; behavior never depends on it.
+     */
+    readonly serverOrigin: McpServerOrigin = "platform",
+    /** Origin of tool calls already sent to the server (mcpToolCallOriginFor). */
+    readonly toolCallOrigin: McpServerOrigin = serverOrigin,
   ) {
     this.eagerToolNames = new Set(eagerToolNames ?? []);
     this.registryId = registryId;
@@ -11381,12 +11547,13 @@ export class PrefixedMcpServer implements MCPServer {
       const publicError = publicMcpLifecycleError(exactError, "connect", this.registryId, {
         recoverySafeSetup: this.recoverySafeSetup,
       });
+      if (this.serverOrigin === "customer") markCustomerMcpServerFailure(exactError, publicError);
       this.lifecycleFailures.connect = {
         phase: "connect",
         publicError,
         exactError,
       };
-      logPublicMcpLifecycleFailure(publicError);
+      logPublicMcpLifecycleFailure(publicError, this.serverOrigin);
       throw publicError;
     } finally {
       if (recordMetric) {
@@ -11395,6 +11562,7 @@ export class PrefixedMcpServer implements MCPServer {
           this.bestEffort ? "best_effort" : "strict",
           outcome,
           startedAt,
+          this.serverOrigin,
         );
       }
     }
@@ -11437,7 +11605,7 @@ export class PrefixedMcpServer implements MCPServer {
         publicError,
         exactError,
       };
-      logPublicMcpLifecycleFailure(publicError);
+      logPublicMcpLifecycleFailure(publicError, this.serverOrigin);
       throw publicError;
     } finally {
       if (recordMetric) {
@@ -11446,6 +11614,7 @@ export class PrefixedMcpServer implements MCPServer {
           this.bestEffort ? "best_effort" : "strict",
           outcome,
           startedAt,
+          this.serverOrigin,
         );
       }
     }
@@ -11833,9 +12002,11 @@ export class PrefixedMcpServer implements MCPServer {
       if (!this.bestEffort && !tooLarge) {
         // Let servers ordered after this one admit without waiting on it.
         this.releaseAggregateBudget();
-        throw mcpTransportErrorWithRetryMetadata(error, {
+        const setupError = mcpTransportErrorWithRetryMetadata(error, {
           recoverySafeSetup: this.recoverySafeSetup,
         });
+        if (this.serverOrigin === "customer") markCustomerMcpServerFailure(setupError);
+        throw setupError;
       }
       // Best-effort isolation. The SDK's run-time getAllMcpTools calls listTools
       // OUTSIDE the connect-time connectMcpServers({ strict: false }) guard, so a
@@ -12032,6 +12203,7 @@ export class PrefixedMcpServer implements MCPServer {
         outcome,
         mcpToolMetricLabel({ firstParty: this.firstPartyCatalog, toolName: unprefixed }),
         startedAt,
+        this.toolCallOrigin,
       );
     };
     const operationId =

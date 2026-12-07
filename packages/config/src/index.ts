@@ -2856,6 +2856,15 @@ const SettingsSchema = z.object({
         headers: z.record(z.string(), z.string()).optional(),
         connectionRef: McpServerConnectionRefSchema.optional(),
         operationRecovery: McpOperationRecoverySchema.optional(),
+        /**
+         * Set where a server the customer attached (a session's API
+         * `mcpServers`, a workspace, organization or plugin connector) enters
+         * the run's settings. Attribution only: its metrics and failed turns
+         * count as the customer's, not Opengeni's, unless it is reached
+         * through our connection broker (`connectionRef`), which stays ours.
+         * Never an access decision; absent means a server Opengeni runs.
+         */
+        origin: z.literal("customer").optional(),
       }),
     )
     .default([]),
