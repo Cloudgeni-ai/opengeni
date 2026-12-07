@@ -33,6 +33,7 @@ mod pointers;
 mod renewals;
 mod schema;
 mod templates;
+mod unmet;
 
 use connect::{OPEN_WITHIN, bounded};
 
@@ -1137,6 +1138,22 @@ impl Store for PostgresStore {
 
     async fn clock_ms(&self) -> Result<u64> {
         self.clock_ms_now().await
+    }
+
+    async fn want(&self, want: &super::Want) -> Result<()> {
+        self.want_now(want).await
+    }
+
+    async fn unmet(&self, since_ms: u64) -> Result<compute_fleet::Unmet> {
+        self.unmet_now(since_ms).await
+    }
+
+    async fn set_room_coming(&self, until_ms: u64) -> Result<()> {
+        self.set_room_coming_now(until_ms).await
+    }
+
+    async fn room_coming(&self) -> Result<Option<u64>> {
+        self.room_coming_now().await
     }
 
     async fn import_pointers(

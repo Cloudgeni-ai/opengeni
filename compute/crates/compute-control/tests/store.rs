@@ -12,9 +12,9 @@ use compute_control::e2b::lifecycle::{OnTimeout, Record, State};
 use compute_control::store::{
     Admission, AgentRef, Collector, Found, Gone, HostRow, Import, Imported, Inserted, LifecycleRow,
     Linked, MemoryStore, PointerRow, PostgresStore, RequestRow, SandboxRow, Spec, Store,
-    TEMPLATE_PREFIX, TemplateRow, Write, replace_lifecycle,
+    TEMPLATE_PREFIX, TemplateRow, Want, Write, replace_lifecycle,
 };
-use compute_fleet::{HostId, HostState, OwnerEpoch, Ownership, SandboxId, Sends, Stamp};
+use compute_fleet::{HostId, HostState, OwnerEpoch, Ownership, SandboxId, Sends, Stamp, Unmet};
 use compute_protocol::fleet::{Boot, Capacity, Held, HostInfo, Register, Renew, Report, Verdict};
 use compute_protocol::host::{Id, ImageId, SandboxConfig, SleepConfig};
 
@@ -1940,7 +1940,7 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(version, 12);
+    assert_eq!(version, 13);
     drop(again);
     client
         .batch_execute(&format!("drop schema {schema} cascade"))
@@ -2982,4 +2982,112 @@ where
 async fn a_fleets_pointers_are_imported_once_no_earlier_host_can_write_them() {
     importing(MemoryStore::new()).await;
     own_schema(importing).await;
+}
+
+/// What found no room counts for the leader once per sandbox, by its
+/// latest note, while it is not placed, and is forgotten once older than
+/// the window asked for; the leader's word on room coming reads back.
+async fn unmet_wants<S: Store>(store: S) {
+    let base = now_ms();
+    let (host, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let (other, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let want = |id: Id, epoch: Option<OwnerEpoch>, memory_mib: u64, at_ms: u64| Want {
+        id,
+        epoch,
+        memory_mib,
+        cpu_millis: memory_mib / 2,
+        at_ms,
+    };
+    let unmet = async |since_ms: u64| store.unmet(since_ms).await.unwrap();
+    let counted = |sandboxes: u64, memory_mib: u64| Unmet {
+        sandboxes,
+        memory_mib,
+        cpu_millis: memory_mib / 2,
+    };
+    assert_eq!(unmet(base).await, Unmet::default());
+
+    // A create refused, noted twice by two replicas: once. An older note
+    // arriving late changes nothing.
+    let created = sandbox(host);
+    store
+        .want(&want(created.id, None, 4096, base + 10))
+        .await
+        .unwrap();
+    store
+        .want(&want(created.id, None, 4096, base + 20))
+        .await
+        .unwrap();
+    store
+        .want(&want(created.id, None, 1, base + 15))
+        .await
+        .unwrap();
+    assert_eq!(unmet(base).await, counted(1, 4096));
+
+    // A wake waiting on its full owner counts beside it.
+    let woken = sandbox(host);
+    assert_eq!(store.insert(&woken).await.unwrap(), Write::Done);
+    let woken = store.sandbox(woken.id).await.unwrap().unwrap();
+    store
+        .want(&want(
+            woken.id,
+            Some(woken.ownership.epoch),
+            2048,
+            base + 20,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(unmet(base).await, counted(2, 6144));
+
+    // The create placed: its row stops it counting.
+    assert_eq!(store.insert(&created).await.unwrap(), Write::Done);
+    assert_eq!(unmet(base).await, counted(1, 2048));
+
+    // The wake's sandbox handed off, nobody owning it, still waits; given
+    // to a host, under a raised epoch, it was placed.
+    let mut handed = woken.clone();
+    handed.ownership = woken.ownership.clear().set;
+    assert_eq!(store.replace(&handed).await.unwrap(), Write::Done);
+    assert_eq!(unmet(base).await, counted(1, 2048));
+    let handed = store.sandbox(woken.id).await.unwrap().unwrap();
+    let mut placed = handed.clone();
+    placed.ownership = handed.ownership.give(other).set;
+    assert_eq!(store.replace(&placed).await.unwrap(), Write::Done);
+    assert_eq!(unmet(base).await, Unmet::default());
+
+    // Noted again under the epoch it has now, it counts again.
+    let placed = store.sandbox(woken.id).await.unwrap().unwrap();
+    store
+        .want(&want(
+            placed.id,
+            Some(placed.ownership.epoch),
+            2048,
+            base + 30,
+        ))
+        .await
+        .unwrap();
+    // A create refused later, of a sandbox never placed.
+    let refused = sandbox(host);
+    store
+        .want(&want(refused.id, None, 1024, base + 40))
+        .await
+        .unwrap();
+    assert_eq!(unmet(base).await, counted(2, 3072));
+    // Past the window, what was noted before it is forgotten for good.
+    assert_eq!(unmet(base + 35).await, counted(1, 1024));
+    assert_eq!(unmet(base).await, counted(1, 1024));
+    assert_eq!(unmet(base + 41).await, Unmet::default());
+
+    assert_eq!(store.room_coming().await.unwrap(), None);
+    store.set_room_coming(base + 60_000).await.unwrap();
+    assert_eq!(store.room_coming().await.unwrap(), Some(base + 60_000));
+    store.set_room_coming(base).await.unwrap();
+    assert_eq!(store.room_coming().await.unwrap(), Some(base));
+}
+
+/// What found no room is shared by every replica through the store, each
+/// sandbox counted once until it is placed or its note is old.
+#[tokio::test]
+async fn what_found_no_room_counts_once_until_placed_or_old() {
+    unmet_wants(MemoryStore::new()).await;
+    own_schema(unmet_wants).await;
 }

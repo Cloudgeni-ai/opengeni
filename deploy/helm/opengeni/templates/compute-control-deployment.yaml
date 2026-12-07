@@ -170,6 +170,18 @@ spec:
             {{- end }}
             - --scale-shrink-after-s={{ int64 $cc.scaling.shrinkAfterSeconds }}
             {{- end }}
+            {{- if not (kindIs "invalid" $cc.scaling.unmetWithinSeconds) }}
+            {{- if not (regexMatch "^[0-9]+$" (toString $cc.scaling.unmetWithinSeconds)) }}
+            {{- fail "computeControl.scaling.unmetWithinSeconds must be a whole number of seconds (0 sizes the group by its spare alone)" }}
+            {{- end }}
+            - --scale-unmet-within-s={{ int64 $cc.scaling.unmetWithinSeconds }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $cc.scaling.createWaitSeconds) }}
+            {{- if not (regexMatch "^[0-9]+$" (toString $cc.scaling.createWaitSeconds)) }}
+            {{- fail "computeControl.scaling.createWaitSeconds must be a whole number of seconds (0 never waits)" }}
+            {{- end }}
+            - --scale-create-wait-s={{ int64 $cc.scaling.createWaitSeconds }}
+            {{- end }}
             {{- end }}
             {{- if $cc.e2b.enabled }}
             - --e2b-listen=0.0.0.0:{{ int64 $cc.e2b.port }}

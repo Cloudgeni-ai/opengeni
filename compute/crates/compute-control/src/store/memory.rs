@@ -18,6 +18,7 @@ use super::{
 
 mod pointers;
 mod templates;
+mod unmet;
 
 #[derive(Debug)]
 struct Host {
@@ -49,6 +50,10 @@ struct Inner {
     /// Every image captured for a template.
     captured: HashMap<ImageId, templates::Captured>,
     pointers: pointers::Pointers,
+    /// What found no room, by sandbox.
+    wants: HashMap<Id, super::Want>,
+    /// Until when the leader said room is coming.
+    room_coming: Option<u64>,
     next_host: u64,
     next_host_epoch: u64,
     changes: u64,
@@ -1079,5 +1084,23 @@ impl Store for MemoryStore {
         seen: u64,
     ) -> impl Future<Output = Result<Import>> + Send {
         ready(Ok(self.lock().import_pointers(found, from, at_ms, seen)))
+    }
+
+    fn want(&self, want: &super::Want) -> impl Future<Output = Result<()>> + Send {
+        self.lock().want(want);
+        ready(Ok(()))
+    }
+
+    fn unmet(&self, since_ms: u64) -> impl Future<Output = Result<compute_fleet::Unmet>> + Send {
+        ready(Ok(self.lock().unmet(since_ms)))
+    }
+
+    fn set_room_coming(&self, until_ms: u64) -> impl Future<Output = Result<()>> + Send {
+        self.lock().room_coming = Some(until_ms);
+        ready(Ok(()))
+    }
+
+    fn room_coming(&self) -> impl Future<Output = Result<Option<u64>>> + Send {
+        ready(Ok(self.lock().room_coming))
     }
 }

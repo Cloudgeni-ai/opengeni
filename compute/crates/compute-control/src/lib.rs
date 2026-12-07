@@ -164,7 +164,7 @@ pub async fn start<S: Store>(store: Arc<S>, config: Config) -> anyhow::Result<Ru
         Arc::clone(&view),
         Hosts::new(config.tls.client.clone()),
         archive,
-        config.settings,
+        grown(config.settings, config.scaling.is_some()),
     ));
     let host_listener = TcpListener::bind(config.hosts)
         .await
@@ -236,6 +236,17 @@ pub async fn start<S: Store>(store: Arc<S>, config: Config) -> anyhow::Result<Ru
         service,
         tasks,
     })
+}
+
+/// `settings`, for a replica with a host group to grow if `grows`:
+/// without one, nothing that finds no room is noted and no create waits
+/// for room.
+fn grown(mut settings: Settings, grows: bool) -> Settings {
+    if !grows {
+        settings.unmet_within = Duration::ZERO;
+        settings.create_wait = Duration::ZERO;
+    }
+    settings
 }
 
 /// Serves the E2B-compatible API `listen` describes over `service` among

@@ -16,6 +16,7 @@ mod memory;
 mod pointers;
 mod postgres;
 mod templates;
+mod unmet;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -35,6 +36,7 @@ pub use memory::{Called, MemoryStore};
 pub use pointers::{Found, Import, Imported, PointerRow};
 pub use postgres::{PostgresLead, PostgresStore};
 pub use templates::{Collector, Inserted, TEMPLATE_PREFIX, TemplateRow, valid_template_name};
+pub use unmet::Want;
 
 /// What can go wrong reading or writing the store.
 #[derive(Debug, thiserror::Error)]
@@ -745,6 +747,24 @@ pub trait Store: Send + Sync + 'static {
         at_ms: u64,
         seen: u64,
     ) -> impl Future<Output = Result<Import>> + Send;
+
+    /// Notes that sandbox `want.id` found no room ([`Want`]), in place of
+    /// what was noted of it before, unless that was noted later.
+    fn want(&self, want: &Want) -> impl Future<Output = Result<()>> + Send;
+
+    /// What of what was noted at `since_ms` or later still waits for
+    /// room, each sandbox once: a create while it has no row, others while
+    /// their row has no owner or keeps the owner epoch noted. Forgets what
+    /// was noted before `since_ms`.
+    fn unmet(&self, since_ms: u64) -> impl Future<Output = Result<compute_fleet::Unmet>> + Send;
+
+    /// Notes that the leader's host group brings room until `until_ms`:
+    /// it is growing, or may grow, so a create that finds none may wait.
+    fn set_room_coming(&self, until_ms: u64) -> impl Future<Output = Result<()>> + Send;
+
+    /// Until when room is coming, as the leader last noted; `None` if it
+    /// never did.
+    fn room_coming(&self) -> impl Future<Output = Result<Option<u64>>> + Send;
 }
 
 /// How a conditional write of a sandbox's row went.

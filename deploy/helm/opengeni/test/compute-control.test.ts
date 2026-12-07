@@ -622,6 +622,56 @@ describe("computeControl", () => {
     }
   });
 
+  test("passes how long unmet demand counts and creates wait for room only when set", async () => {
+    const group = "projects/p/zones/z/instanceGroupManagers/hosts";
+    const args = async (scaling: Record<string, unknown>) =>
+      find(
+        await render({
+          ...enabled,
+          computeControl: {
+            ...enabled.computeControl,
+            gcpGroup: group,
+            scaling: { hostMemoryMib: 26_438, ...scaling },
+          },
+        }),
+        "Deployment",
+        "cc-opengeni-compute-control",
+      ).spec.template.spec.containers[0].args as string[];
+
+    // Unset, the service's own defaults hold: the arguments are as before.
+    const unset = await args({ unmetWithinSeconds: null, createWaitSeconds: null });
+    expect(unset.filter((arg) => arg.startsWith("--scale-"))).toEqual([
+      "--scale-host-memory-mib=26438",
+      "--scale-min=1",
+      "--scale-max=10",
+    ]);
+
+    const set = await args({ unmetWithinSeconds: 45, createWaitSeconds: "90" });
+    expect(set).toContain("--scale-unmet-within-s=45");
+    expect(set).toContain("--scale-create-wait-s=90");
+    const off = await args({ unmetWithinSeconds: 0, createWaitSeconds: 0 });
+    expect(off).toContain("--scale-unmet-within-s=0");
+    expect(off).toContain("--scale-create-wait-s=0");
+
+    for (const [key, message] of [
+      ["unmetWithinSeconds", "computeControl.scaling.unmetWithinSeconds must be a whole number"],
+      ["createWaitSeconds", "computeControl.scaling.createWaitSeconds must be a whole number"],
+    ]) {
+      for (const wrong of [-1, 1.5, "a minute"]) {
+        const refused = await helmTemplate({
+          ...enabled,
+          computeControl: {
+            ...enabled.computeControl,
+            gcpGroup: group,
+            scaling: { hostMemoryMib: 26_438, [key]: wrong },
+          },
+        });
+        expect(refused.exitCode).not.toBe(0);
+        expect(refused.stderr).toContain(message);
+      }
+    }
+  });
+
   test("serves its metrics to the scraper only, and passes its hosts' on when asked", async () => {
     const monitoring = {
       namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "observability" } },

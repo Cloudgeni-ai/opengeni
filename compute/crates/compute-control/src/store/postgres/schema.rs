@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_10,
     MIGRATION_11,
     MIGRATION_12,
+    MIGRATION_13,
 ];
 
 /// Version 1: the tables, made if missing.
@@ -238,6 +239,26 @@ alter table compute_hosts add column if not exists restarts bigint not null defa
 const MIGRATION_12: &str = "
 alter table compute_hosts add column if not exists drained_by text;
 alter table compute_hosts add column if not exists drained_at bigint;
+";
+
+/// Version 13: what found no room of late, by sandbox (`Store::want`),
+/// which the leader sizing a host group grows it for, and until when the
+/// leader says room is coming (`Store::set_room_coming`), which creates
+/// that find none wait for. Tables of their own, read and written only by
+/// builds that know them, so a build from before keeps working beside it.
+const MIGRATION_13: &str = "
+create table if not exists compute_wants (
+    id text primary key,
+    epoch bigint,
+    memory_mib bigint not null,
+    cpu_millis bigint not null,
+    at_ms bigint not null
+);
+create index if not exists compute_wants_at_ms on compute_wants (at_ms);
+create table if not exists compute_room (
+    one boolean primary key default true check (one),
+    coming_until_ms bigint not null
+);
 ";
 
 /// The transaction-scoped advisory lock replicas starting together take

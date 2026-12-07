@@ -24,6 +24,17 @@
 //! how many of it each live host can still take, counted host by host
 //! and summed. Rooms run short, and the group grows, even while the sums
 //! of spare look plenty.
+//!
+//! Spare is kept for what is yet to come; what came already and found no
+//! room is counted apart ([`Unmet`]): the sandboxes whose creates were
+//! refused for want of room, and the wakes waiting for it, of late, each
+//! once, until it is placed. Neither reserves anything, so without this a
+//! burst far larger than the spare reads as the spare run short by a host
+//! or so, and once that host is booting the group holds, growing about a
+//! host per boot while the burst waits. Their memory and processor time
+//! come on top of the spare to keep, so one resize asks for room for all
+//! of them, up to the most hosts the group may have. With nothing unmet,
+//! the group is sized by its spare alone.
 
 /// What a group should keep spare and how far it may grow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +56,18 @@ pub struct ScalePolicy {
     /// Most hosts that take sandboxes the group may have. Draining hosts
     /// take none and come on top (see compute-control's leader).
     pub max_hosts: u32,
+}
+
+/// Sandboxes that found no room of late and are not placed yet, each
+/// counted once: what they ask of a host, summed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Unmet {
+    /// How many.
+    pub sandboxes: u64,
+    /// Their guaranteed memory in MiB.
+    pub memory_mib: u64,
+    /// Their guaranteed processor time in millicores.
+    pub cpu_millis: u64,
 }
 
 /// A group as the service sees it.
@@ -82,6 +105,9 @@ pub struct GroupView {
     /// processor time both, on the same host: [`ScalePolicy::rooms`] of
     /// each host's free memory and processor time, summed.
     pub rooms: u64,
+    /// What found no room of late and waits for it, on top of the spare
+    /// to keep.
+    pub unmet: Unmet,
 }
 
 /// What to do with a group.
@@ -103,11 +129,13 @@ pub enum ScaleDecision {
 impl ScalePolicy {
     /// The spare memory in MiB `view` should keep: its share of the
     /// group's, and at least what the rooms for the largest sandboxes
-    /// take.
+    /// take; and beside it, what its unmet sandboxes ask.
     #[must_use]
     pub fn target_mib(&self, view: &GroupView) -> u64 {
         let share = view.memory_mib * u64::from(self.spare_per_mille) / 1_000;
-        share.max(u64::from(self.spare_largest) * self.largest_mib)
+        share
+            .max(u64::from(self.spare_largest) * self.largest_mib)
+            .saturating_add(view.unmet.memory_mib)
     }
 
     /// The spare processor time in millicores `view` should keep, when
@@ -119,7 +147,11 @@ impl ScalePolicy {
             return None;
         }
         let share = view.cpu_millis * u64::from(self.spare_per_mille) / 1_000;
-        Some(share.max(u64::from(self.spare_largest) * self.largest_cpu_millis))
+        Some(
+            share
+                .max(u64::from(self.spare_largest) * self.largest_cpu_millis)
+                .saturating_add(view.unmet.cpu_millis),
+        )
     }
 
     /// How many of the largest sandbox a host with `free_mib` of memory,
@@ -182,7 +214,10 @@ impl ScalePolicy {
             // A host too small for the largest sandbox has no rooms to lose.
             && (host_rooms.max(removed_rooms) == 0
                 || rooms >= rooms_target.saturating_add(host_rooms).saturating_add(removed_rooms));
-        if settled && plenty && view.hosts > self.min_hosts {
+        // A sandbox waiting for room, however roomy the group looks, is no
+        // time to take a host away.
+        let unmet = view.unmet.sandboxes > 0;
+        if settled && plenty && !unmet && view.hosts > self.min_hosts {
             return ScaleDecision::Shrink;
         }
         ScaleDecision::Hold
@@ -191,7 +226,7 @@ impl ScalePolicy {
 
 #[cfg(test)]
 mod tests {
-    use super::{GroupView, ScaleDecision, ScalePolicy};
+    use super::{GroupView, ScaleDecision, ScalePolicy, Unmet};
 
     const POLICY: ScalePolicy = ScalePolicy {
         spare_per_mille: 200,
@@ -221,6 +256,7 @@ mod tests {
             most_cpu_millis: 30_000,
             memory_rooms: POLICY.rooms(free_memory_mib, None),
             rooms: POLICY.rooms(free_memory_mib, Some(cpu_millis)),
+            unmet: Unmet::default(),
         }
     }
 
@@ -402,5 +438,105 @@ mod tests {
     fn it_never_passes_the_maximum() {
         assert_eq!(POLICY.decide(&view(49, 0)), ScaleDecision::Grow { to: 50 });
         assert_eq!(POLICY.decide(&view(50, 0)), ScaleDecision::Hold);
+    }
+
+    /// Staging's group on 7 December 2026: four n2-standard-8 hosts of
+    /// 29184 MiB for sandboxes, nearly full, the spare and largest at
+    /// their defaults, and at most seven hosts.
+    const STAGING: ScalePolicy = ScalePolicy {
+        spare_per_mille: 200,
+        spare_largest: 2,
+        largest_mib: 4096,
+        largest_cpu_millis: 2000,
+        host_memory_mib: 29_184,
+        min_hosts: 4,
+        max_hosts: 7,
+    };
+
+    /// Its four hosts as the leader saw them at 07:20:53, with 22022 MiB
+    /// free in all, in slivers of 1.4 to 5.4 GiB, and processor time to
+    /// spare.
+    fn staging_at_07_20() -> GroupView {
+        let free = [1434, 5530, 5530, 9528];
+        let cpu_millis = 4 * 7600;
+        GroupView {
+            hosts: 4,
+            memory_mib: 4 * 29_184,
+            free_memory_mib: free.iter().sum(),
+            cpu_millis,
+            free_cpu_millis: cpu_millis,
+            host_cpu_millis: 7600,
+            most_cpu_millis: 7600,
+            memory_rooms: free.iter().map(|free| STAGING.rooms(*free, None)).sum(),
+            rooms: free
+                .iter()
+                .map(|free| STAGING.rooms(*free, Some(7600)))
+                .sum(),
+            ..GroupView::default()
+        }
+    }
+
+    /// The burst of 7 December: 22 creates of 4 GiB in a minute, with
+    /// 2 processors guaranteed each, all refused.
+    const BURST: Unmet = Unmet {
+        sandboxes: 22,
+        memory_mib: 22 * 4096,
+        cpu_millis: 22 * 2000,
+    };
+
+    /// By its spare alone the group grows one host, then holds while that
+    /// host boots, however many creates it refuses: about a host per boot
+    /// of nearly three minutes. Counting what it refused, it asks for all
+    /// it may have at once, booting host or not.
+    #[test]
+    fn a_burst_it_refuses_grows_the_group_in_one_step() {
+        let mut seen = staging_at_07_20();
+        assert_eq!(STAGING.decide(&seen), ScaleDecision::Grow { to: 5 });
+        seen.booting = 1;
+        assert_eq!(STAGING.decide(&seen), ScaleDecision::Hold);
+
+        seen.unmet = BURST;
+        assert_eq!(STAGING.decide(&seen), ScaleDecision::Grow { to: 7 });
+        seen.booting = 0;
+        assert_eq!(STAGING.decide(&seen), ScaleDecision::Grow { to: 7 });
+        // Below its maximum, as many as the burst needs: 88 GiB beside the
+        // 23 to keep, less 22 free, is four hosts of 28.5.
+        let roomier = ScalePolicy {
+            max_hosts: 20,
+            ..STAGING
+        };
+        assert_eq!(roomier.decide(&seen), ScaleDecision::Grow { to: 8 });
+        // Hosts booting count for it as they count for the spare.
+        seen.booting = 4;
+        assert_eq!(roomier.decide(&seen), ScaleDecision::Hold);
+    }
+
+    /// What unmet sandboxes ask of processor time grows the group too,
+    /// once that runs short first.
+    #[test]
+    fn unmet_processor_time_grows_the_group() {
+        let mut seen = with_cpu(view(10, 600), 70);
+        assert_eq!(POLICY.decide(&seen), ScaleDecision::Hold);
+        seen.unmet = Unmet {
+            sandboxes: 20,
+            memory_mib: 20 * 1024,
+            cpu_millis: 20 * 4000,
+        };
+        // 60 to keep and 80 asked, 70 free: three hosts of 30.
+        assert_eq!(POLICY.decide(&seen), ScaleDecision::Grow { to: 13 });
+    }
+
+    /// A sandbox waiting for room holds off a shrink, however roomy the
+    /// group looks.
+    #[test]
+    fn anything_unmet_holds_off_a_shrink() {
+        let mut roomy = view(10, 500);
+        assert_eq!(POLICY.decide(&roomy), ScaleDecision::Shrink);
+        roomy.unmet = Unmet {
+            sandboxes: 1,
+            memory_mib: 1024,
+            cpu_millis: 1000,
+        };
+        assert_eq!(POLICY.decide(&roomy), ScaleDecision::Hold);
     }
 }

@@ -313,6 +313,16 @@ struct Serve {
     /// replica led then.
     #[arg(long, default_value_t = 0)]
     scale_adopt_drained_after_s: u64,
+    /// Seconds what found no room (creates refused for want of it, wakes
+    /// waiting for it) counts toward the group's size after it was last
+    /// noted, so one resize asks for room for a whole burst; 0 sizes the
+    /// group by its spare alone.
+    #[arg(long, default_value_t = 30)]
+    scale_unmet_within_s: u64,
+    /// Seconds a create with a request id that finds no room waits for it
+    /// while the group is growing or may grow; 0 never waits.
+    #[arg(long, default_value_t = 60)]
+    scale_create_wait_s: u64,
     /// Where the E2B front door listens; without it there is none.
     #[arg(long)]
     e2b_listen: Option<SocketAddr>,
@@ -665,6 +675,8 @@ async fn serve<S: Store>(store: Arc<S>, args: Serve) -> anyhow::Result<()> {
                         .insert(offer.clone());
                     reach
                 }),
+            unmet_within: Duration::from_secs(args.scale_unmet_within_s),
+            create_wait: Duration::from_secs(args.scale_create_wait_s),
             ..Settings::default()
         },
         operator: args.operator_team.clone(),

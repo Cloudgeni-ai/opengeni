@@ -536,6 +536,32 @@ to hosts that offer them; other pools' teams reach none.
   once. A stalled member counts against the maximum. Undraining a host
   while the group is past its maximum leaves it there until the leader
   shrinks the group (below), or remove the drained host by hand.
+- **Bursts.** Spare covers what is yet to come; what already came and
+  found no room is counted on top of it. Each replica notes in the store
+  every create it refuses for want of room and every wake waiting for
+  room, by sandbox, so the leader sees both replicas' alike. For
+  `--scale-unmet-within-s` (30 s by default) after a sandbox was last
+  noted, until it is placed, the leader adds its guaranteed memory and
+  processor time to the spare it keeps, each sandbox once. A burst far
+  larger than the spare so asks in one resize for the hosts it needs, up
+  to `--scale-max`, instead of a host per boot, and the group does not
+  shrink while anything waits. With nothing refused or waiting the group
+  is sized as before; 0 turns it off. A create with a `request_id` that
+  finds no room, while the group has hosts booting or fewer than
+  `--scale-max`, waits for room for up to `--scale-create-wait-s` (60 s
+  by default; 0 never waits) and is placed once a host comes, rather than
+  answering `no_capacity` at once. Wakes already wait (`--wake-within-s`),
+  and a wake whose owner is full moves to a host that came meanwhile.
+  Creates without a request id, and the E2B front door's, never wait:
+  their callers cannot ask again safely, and E2B clients give up sooner.
+  The leader logs `unmet_sandboxes` and `unmet_mib` with each "growing
+  the host group", and reports `compute_fleet_group_unmet_sandboxes`,
+  `compute_fleet_group_unmet_memory_mib` and
+  `compute_fleet_group_unmet_cpu_millis`; a value above 0 while
+  `compute_fleet_group_size` equals `compute_fleet_group_max_size` means
+  the maximum is too low for the load. With the chart,
+  `computeControl.scaling.unmetWithinSeconds` and `createWaitSeconds`
+  set the two flags. Without a group neither applies.
 - **Shrinking.** Once the group has had more spare than it needs for
   `--scale-shrink-after-s` (30 minutes by default, and as long since it
   last grew or lost a host; 0 turns shrinking off), the leader drains

@@ -13,6 +13,10 @@
 //! Of the callers waking one sandbox nobody owns, one at a time on each
 //! replica places it ([`Service::turn`]); the rest wait their turn, and
 //! then find it placed.
+//!
+//! A wake waiting for room is noted for the leader to grow its host group
+//! for ([`Service::no_room`]); its owner, full, is asked to hand it off
+//! once another host has room, such as one the group grew by.
 
 use std::collections::HashSet;
 use std::sync::{Arc, PoisonError};
@@ -197,6 +201,7 @@ impl<S: Store> Service<S> {
                         .adopt_or_wait(now, exclude.clone(), &mut waited_on)
                         .await?
                 {
+                    self.no_room(id, Some(row.ownership.epoch), &demand).await;
                     self.wait_for_room(&demand, &reach, &exclude, deadline)
                         .await;
                 }
@@ -232,9 +237,9 @@ impl<S: Store> Service<S> {
 
     /// Deals with `host`, the owner of `row`'s sandbox, refusing a wake of
     /// it as full: has it hand the sandbox off for the wake to place
-    /// elsewhere ([`Self::hand_on`]), once per owner and wake, or else
-    /// waits until it could have room. The caller reads the row again
-    /// after.
+    /// elsewhere ([`Self::hand_on`]), once per owner and wake once another
+    /// host has room, or else waits until it could have room. The caller
+    /// reads the row again after.
     async fn full_owner(
         &self,
         row: &SandboxRow,
@@ -243,10 +248,23 @@ impl<S: Store> Service<S> {
         waited_on: &mut String,
         deadline: Instant,
     ) {
-        if passed.asked.insert((host, row.ownership.epoch))
+        let mut elsewhere = passed.avoid.clone();
+        elsewhere.insert(host);
+        let demand = self.placing(row);
+        // Asked only once another host has room: while none has, moving it
+        // would not wake it sooner, and the host the group grows by may.
+        let room = self
+            .view
+            .has_room_now(&demand, &row.spec.config.reach, &elsewhere);
+        if room
+            && passed.asked.insert((host, row.ownership.epoch))
             && self.hand_on(row, host, &mut passed.avoid, waited_on).await
         {
             return;
+        }
+        if !room {
+            self.no_room(row.id, Some(row.ownership.epoch), &demand)
+                .await;
         }
         let full = Refused::Wake(row.id);
         self.wait_while(deadline, || self.view.refuses(host, &full))
@@ -254,14 +272,13 @@ impl<S: Store> Service<S> {
     }
 
     /// Has `host`, the owner of `row`'s sandbox, which refused a wake of it
-    /// as full, hand it off, if another host has room for it: the wake
+    /// as full, hand it off, another host having room for it: the wake
     /// then places it like a sandbox nobody owns, rather than waiting for
     /// room on the host that last ran it (ADR 38). Its files go with it;
     /// the owner stores what it has not stored yet before it lets go. True
     /// once it was handed off, after adding `host` to `avoid`. False when
-    /// no other host has room, so moving it would not wake it sooner, or
-    /// when the owner did not hand it off, after noting why in
-    /// `waited_on`: the wake waits for room where it is, as before.
+    /// the owner did not hand it off, after noting why in `waited_on`: the
+    /// wake waits for room where it is, as before.
     async fn hand_on(
         &self,
         row: &SandboxRow,
@@ -269,14 +286,6 @@ impl<S: Store> Service<S> {
         avoid: &mut HashSet<HostId>,
         waited_on: &mut String,
     ) -> bool {
-        let mut elsewhere = avoid.clone();
-        elsewhere.insert(host);
-        if !self
-            .view
-            .has_room_now(&self.placing(row), &row.spec.config.reach, &elsewhere)
-        {
-            return false;
-        }
         match self.hand_off(row, host, false).await {
             Ok(()) => {
                 tracing::info!(
@@ -317,6 +326,7 @@ impl<S: Store> Service<S> {
             }
         }
         let (demand, reach) = (self.placing(&row), row.spec.config.reach.clone());
+        let (id, epoch) = (row.id, row.ownership.epoch);
         // A host it was handed off from for want of room is a last resort.
         let exclude = if self.view.has_room_now(&demand, &reach, avoid) {
             avoid.clone()
@@ -324,6 +334,7 @@ impl<S: Store> Service<S> {
             HashSet::new()
         };
         if !self.adopt_or_wait(row, exclude, waited_on).await? {
+            self.no_room(id, Some(epoch), &demand).await;
             self.wait_for_room(&demand, &reach, &HashSet::new(), deadline)
                 .await;
         }
@@ -395,7 +406,7 @@ impl<S: Store> Service<S> {
     /// Waits until the view has room for `demand`, reaching `reach`,
     /// outside `exclude`, or [`READ_AGAIN_AFTER`] has passed, or
     /// `deadline`. Reads nothing but the view.
-    async fn wait_for_room(
+    pub(super) async fn wait_for_room(
         &self,
         demand: &Demand,
         reach: &[String],

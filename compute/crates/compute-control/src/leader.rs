@@ -35,6 +35,8 @@
 //! up on until one succeeds. A host outside any group has only its own
 //! deadline, the guard and the watchdog to stop it (ADR 18).
 
+mod unmet;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
@@ -180,6 +182,7 @@ pub async fn lead<S: Store>(
             boots: Boots::default(),
             shrinker: Shrinker::default(),
             shrinking: None,
+            room: None,
         };
         led(
             &store,
@@ -787,6 +790,9 @@ pub(crate) struct Sizing<S> {
     /// The drain or removal under way for the host on its way out: one at
     /// a time, beside the leader's loop, which it never holds up.
     shrinking: Option<tokio::task::JoinHandle<Shrunk>>,
+    /// Until when this leadership last told replicas room is coming
+    /// ([`Sizing::tell_room`]); `None` before it told them anything.
+    room: Option<u64>,
 }
 
 impl<S> Drop for Sizing<S> {
@@ -901,13 +907,15 @@ async fn scale<S: Store>(
     let members = scaling.group.members().await?;
     let hosts = view.group(|name| name.starts_with(&prefix));
     start_stopped(scaling, &hosts, &members).await;
-    let seen = sizing.boots.count(
+    let mut seen = sizing.boots.count(
         described.target_size,
         &members,
         &hosts,
         scaling.boot_within,
         &scaling.policy,
     );
+    // What found no room and waits for it comes on top of the spare.
+    seen.unmet = sizing.unmet().await;
     let mut decision = scaling.policy.decide(&seen);
     if let Some(shrinking) = &scaling.shrinking {
         sizing.collect().await;
@@ -949,6 +957,8 @@ async fn scale<S: Store>(
                     draining_allowance = draining,
                     stalled = seen.stalled,
                     free_mib = seen.free_memory_mib,
+                    unmet_sandboxes = seen.unmet.sandboxes,
+                    unmet_mib = seen.unmet.memory_mib,
                     "growing the host group"
                 );
                 scaling.group.resize(to).await?;
@@ -961,6 +971,9 @@ async fn scale<S: Store>(
         }
         ScaleDecision::Shrink | ScaleDecision::Hold => {}
     }
+    sizing
+        .tell_room(&seen, scaling.policy.max_hosts, scaling.every)
+        .await;
     let seen = GroupSeen {
         view: seen,
         size: described.target_size,

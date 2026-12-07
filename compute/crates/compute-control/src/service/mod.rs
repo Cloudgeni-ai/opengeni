@@ -13,10 +13,11 @@ mod moves;
 mod reach;
 mod requests;
 mod templates;
+mod unmet;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use compute_fleet::{
     Demand, HostId, LeaseTerms, Next, Offers, Op, Outcome, OwnerEpoch, Ownership, Prefer,
@@ -165,6 +166,17 @@ pub struct Settings {
     /// ([`SandboxConfig::reach`]), by team: a team not here may ask for
     /// none.
     pub reach: BTreeMap<String, BTreeSet<String>>,
+    /// How long what found no room counts toward the host group's size
+    /// after it was last noted ([`crate::store::Want`]): the creates
+    /// refused for want of room, and the wakes waiting for it. Zero notes
+    /// nothing, and the group is sized by its spare alone.
+    pub unmet_within: Duration,
+    /// How long a create with a request id that finds no room waits for
+    /// it, while the leader says its host group brings room
+    /// ([`crate::store::Store::room_coming`]). Zero waits never. A create
+    /// without a request id never waits: its caller cannot ask again
+    /// safely if it gives up waiting.
+    pub create_wait: Duration,
 }
 
 impl Settings {
@@ -221,6 +233,8 @@ impl Default for Settings {
             links: None,
             give_up_after: Duration::from_secs(120),
             reach: BTreeMap::new(),
+            unmet_within: Duration::from_secs(30),
+            create_wait: Duration::from_secs(60),
         }
     }
 }
@@ -249,6 +263,8 @@ pub struct Service<S> {
     /// full: that host holds nothing of it under that owner epoch, for
     /// good ([`Service::held_nothing`]).
     refused_adopts: std::sync::Mutex<HashMap<Id, (HostId, OwnerEpoch)>>,
+    /// What this replica noted of late as finding no room.
+    unmet: unmet::Noted,
 }
 
 /// The wall-clock time in milliseconds since the Unix epoch.
@@ -299,6 +315,7 @@ impl<S: Store> Service<S> {
             settings,
             turns: std::sync::Mutex::new(HashMap::new()),
             refused_adopts: std::sync::Mutex::new(HashMap::new()),
+            unmet: unmet::Noted::default(),
         }
     }
 
@@ -496,6 +513,10 @@ impl<S: Store> Service<S> {
 
     /// As [`Self::create_as`], for `team`'s create request `request` when
     /// given: its row is inserted only while that request is not retired.
+    /// One that finds no room is noted for the leader to grow its host
+    /// group for; with a request id, it waits for room while the leader
+    /// says room is coming, up to [`Settings::create_wait`], and tries
+    /// again.
     pub(crate) async fn create_for(
         &self,
         id: Id,
@@ -506,7 +527,36 @@ impl<S: Store> Service<S> {
     ) -> Result<SandboxRow, Failure> {
         let mut spec = spec;
         let image = self.image_of(team, &mut spec).await?;
-        let (mut row, demand) = self.new_row(id, team, spec, image, metadata)?;
+        let (row, demand) = self.new_row(id, team, spec, image, metadata)?;
+        let deadline = Instant::now() + self.settings.create_wait;
+        loop {
+            match self.create_once(row.clone(), &demand, request).await {
+                Err(Failure::NoCapacity) => {
+                    self.no_room(id, None, &demand).await;
+                    let waits = request.is_some()
+                        && Instant::now() < deadline
+                        && self.room_coming().await
+                        && self.store.sandbox(id).await?.is_none();
+                    if !waits {
+                        return Err(Failure::NoCapacity);
+                    }
+                    self.wait_for_room(&demand, &row.spec.config.reach, &HashSet::new(), deadline)
+                        .await;
+                }
+                done => return done,
+            }
+        }
+    }
+
+    /// Creates `row`'s sandbox, which asks `demand` of a host, as
+    /// [`Self::create_for`] does, without waiting for room.
+    async fn create_once(
+        &self,
+        mut row: SandboxRow,
+        demand: &Demand,
+        request: Option<&str>,
+    ) -> Result<SandboxRow, Failure> {
+        let demand = *demand;
         let id = row.id;
         let mut exclude = HashSet::new();
         let mut inserted = false;

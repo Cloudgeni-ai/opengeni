@@ -708,6 +708,26 @@ fn render_group(out: &mut Text, group: &GroupSeen) {
         out.family(name, "gauge", help);
         out.sample(name, &[], u64::from(value));
     }
+    for (name, help, value) in [
+        (
+            "compute_fleet_group_unmet_sandboxes",
+            "Sandboxes that found no room of late and are not placed yet (creates refused for want of room, wakes waiting for it), each once, across replicas, as the leader last sized the group on top of its spare.",
+            group.view.unmet.sandboxes,
+        ),
+        (
+            "compute_fleet_group_unmet_memory_mib",
+            "The guaranteed memory in MiB those sandboxes ask.",
+            group.view.unmet.memory_mib,
+        ),
+        (
+            "compute_fleet_group_unmet_cpu_millis",
+            "The guaranteed processor time in millicores those sandboxes ask.",
+            group.view.unmet.cpu_millis,
+        ),
+    ] {
+        out.family(name, "gauge", help);
+        out.sample(name, &[], value);
+    }
     if let Some(shrink) = &group.shrink {
         render_shrink(out, shrink);
     }
