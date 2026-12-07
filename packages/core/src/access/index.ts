@@ -895,23 +895,9 @@ const accountScopedApiKeyAccountPermissions = new Set<Permission>(
   ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
 );
 
-/** The organization permissions an API key holds, as its own requests get them. */
-function apiKeyAccountPermissions(apiKey: {
-  workspaceId?: string | null;
-  permissions: readonly Permission[];
-}): Permission[] {
-  return apiKey.workspaceId
-    ? apiKey.permissions.filter(
-        (permission) => permission === "billing:read" || permission === "billing:manage",
-      )
-    : apiKey.permissions.filter((permission) =>
-        accountScopedApiKeyAccountPermissions.has(permission),
-      );
-}
-
 /**
  * Organization powers: what an agent's token exercises only as far as the
- * person (or key) that started its turn holds them in the organization.
+ * person who started its turn holds them in the organization.
  */
 const agentOrganizationPowers = new Set<Permission>([
   ...ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
@@ -921,7 +907,8 @@ const agentOrganizationPowers = new Set<Permission>([
  * The same, in the agent's workspace grant: the organization-only ones, which
  * mean nothing for a workspace. `api_keys:manage`, `members:manage` and
  * `usage_allowances:manage` stay there, where they mean the workspace's own
- * keys and members, which a Workspace admin gives.
+ * keys and members, which a Workspace admin gives (no usage-allowance route
+ * accepts an agent).
  */
 const agentWorkspaceOrganizationPowers = new Set<Permission>(
   WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
@@ -3073,7 +3060,13 @@ async function apiKeyAccessContext(
     return context;
   }
   const subjectId = `api_key:${apiKey.id}`;
-  const accountPermissions = apiKeyAccountPermissions(apiKey);
+  const accountPermissions = apiKey.workspaceId
+    ? apiKey.permissions.filter(
+        (permission) => permission === "billing:read" || permission === "billing:manage",
+      )
+    : apiKey.permissions.filter((permission) =>
+        accountScopedApiKeyAccountPermissions.has(permission),
+      );
   const context: AccessContext = {
     mode,
     subjectId,
