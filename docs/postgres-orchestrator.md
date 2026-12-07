@@ -167,8 +167,9 @@ re-exports).
   heartbeat details, `cancel_requested_at`, and `outcome_processed_at`.
 - Turn workers pick up rows with `SKIP LOCKED` (a dispatch hint for latency,
   a short poll as backstop), only when the ported `MemoryAwareTurnSlotSupplier`
-  admits another turn: a pickup reserves the free slots (up to 32) and takes
-  that many queued turns, oldest first, in one statement. The activity runs inside a Temporal-shaped activity
+  admits another turn: a pickup reserves free slots and takes that many
+  queued turns, oldest first, in one statement, starting with one and
+  doubling up to 32 while pickups come back full (a burst). The activity runs inside a Temporal-shaped activity
   Context (`apps/worker/src/orchestrator/activity-context.ts`): its heartbeat
   renews the lease (~10 s cadence, `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` TTL,
   default 60 s; a failed renewal is retried every second, and at once when the
@@ -659,7 +660,9 @@ running a control and a turn worker; steady state after the first round):
 
 Without the hint delay (both bounds 0) the same run took 3.6 claims and 2.7
 pickups per turn (18.7 statements) with `wake_to_loop` p99 36 ms. A burst of
-500 queued turns is picked up in 17 statements (64 ms). NOTIFY inside the
+500 queued turns is picked up in 17 statements (64 ms) at a fixed batch of 32;
+a turn runner with 500 free slots, whose batch grows from 1 to 32, starts all
+500 in about 100 ms. NOTIFY inside the
 state change: a counter update alone ran at about 7,400 commits/s, the same
 update with `pg_notify` in its transaction at about 460 commits/s flat from 8
 to 32 clients, and the update followed by a separate post-commit hint

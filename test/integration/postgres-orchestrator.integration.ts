@@ -37,6 +37,10 @@ import { rawRows } from "../../packages/db/src/database";
 import { currentActivityContext } from "../../apps/worker/src/activities/streaming";
 import type { OrchestratorObservability } from "../../apps/worker/src/orchestrator/metrics";
 import {
+  fixedTurnAdmission,
+  PostgresTurnRunner,
+} from "../../apps/worker/src/orchestrator/turn-runner";
+import {
   acquireOrchestratorTestDatabase,
   orchestratorResultsWithin,
   outageDatabase,
@@ -2105,6 +2109,63 @@ describe("Postgres orchestrator", () => {
       // Oldest first across batches.
       expect([...taken].sort((x, y) => x - y)).toEqual(taken);
       expect(statements).toBe(Math.ceil(total / 32) + 1);
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a turn runner starts a burst of queued turns in growing batches",
+    async () => {
+      const db = database.db;
+      const taskQueue = `burst-${crypto.randomUUID()}-turns`;
+      const total = 500;
+      await rawRows(
+        db,
+        sql`insert into orchestrator_turn_dispatches (id, attempt_id, session_id, account_id,
+            workspace_id, workflow_id, workflow_run_id, coordinator_epoch, task_queue, state, input,
+            queued_at)
+          select gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(),
+            gen_random_uuid(), 'session-burst', 'pg:burst', 1, ${taskQueue},
+            'queued', '{"attemptId":"burst","turn":{}}'::jsonb, now()
+          from generate_series(1, ${total}) g returning id`,
+      );
+      let started = 0;
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const runner = new PostgresTurnRunner({
+        db,
+        taskQueue,
+        activities: {
+          runAgentTurn: async () => {
+            started += 1;
+            await released;
+            return { status: "idle" };
+          },
+        },
+        admission: fixedTurnAdmission(total + 10),
+        leaseMs: 60_000,
+        renewEveryMs: 10_000,
+        pollMs: 60_000,
+      });
+      const startedAt = performance.now();
+      runner.start();
+      try {
+        await waitFor(() => started === total, { timeoutMs: 20_000 });
+        const elapsedMs = performance.now() - startedAt;
+        console.info(`burst: ${total} queued turns started in ${elapsedMs.toFixed(0)} ms`);
+        expect(runner.runningTurns).toBe(total);
+      } finally {
+        release();
+        await runner.shutdown();
+      }
+      const [left] = await rawRows<{ n: number }>(
+        db,
+        sql`select count(*)::int as n from orchestrator_turn_dispatches
+          where task_queue = ${taskQueue} and state <> 'completed'`,
+      );
+      expect(left!.n).toBe(0);
     },
     testTimeoutMs,
   );

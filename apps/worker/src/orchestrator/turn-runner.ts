@@ -320,12 +320,16 @@ export class PostgresTurnRunner {
       try {
         do {
           this.pickAgain = false;
+          // Start with one slot and double while pickups come back full (a
+          // burst), up to TURN_PICKUP_BATCH_MAX: an idle poll reserves and
+          // returns one permit, a burst is taken in few statements.
+          let batch = 1;
           for (;;) {
             if (this.stopping) return;
-            // Reserve the free slots (bounded) and take that many queued
-            // turns in one statement; unused permits go back at once.
+            // Reserve that many free slots and take as many queued turns in
+            // one statement; unused permits go back at once.
             const permits: unknown[] = [];
-            while (permits.length < TURN_PICKUP_BATCH_MAX) {
+            while (permits.length < batch) {
               const permit = this.config.admission.tryReserveSlot({});
               if (!permit) break;
               permits.push(permit);
@@ -351,6 +355,7 @@ export class PostgresTurnRunner {
             }
             rows.forEach((row, index) => this.startTurn(row, permits[index]));
             if (rows.length < permits.length) break;
+            batch = Math.min(TURN_PICKUP_BATCH_MAX, batch * 2);
           }
         } while (this.pickAgain && !this.stopping);
       } catch (error) {
