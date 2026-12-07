@@ -46,15 +46,20 @@ variable "existing_control" {
 }
 
 variable "ami_id" {
-  description = "Ubuntu 24.04 image for all machines. Empty: the newest Canonical image (later applies keep the machines on the image they started with). A custom image needs a running SSM Agent, as Canonical's have, for shell_commands; otherwise set ssh_public_key."
+  description = "Ubuntu 24.04 image for all machines. Empty: the newest Canonical image (later applies keep the machines on the image they started with). A custom image needs a running SSM Agent, as Canonical's have, for shell_commands; otherwise set ssh_public_key and allowed_cidrs."
   type        = string
   default     = ""
 }
 
 variable "ssh_public_key" {
-  description = "Optional OpenSSH public key for the ubuntu user on all machines, with SSH open to allowed_cidrs. Empty: no key and no SSH port; use Session Manager (output shell_commands)."
+  description = "Optional OpenSSH public key for the ubuntu user on all machines, with SSH open to allowed_cidrs (so it needs at least one). Empty: no key and no SSH port; use Session Manager (output shell_commands)."
   type        = string
   default     = ""
+
+  validation {
+    condition     = var.ssh_public_key == "" || length(var.allowed_cidrs) > 0
+    error_message = "ssh_public_key opens SSH only to allowed_cidrs; add your address there."
+  }
 }
 
 variable "domain" {

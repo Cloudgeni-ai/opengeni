@@ -348,6 +348,19 @@ run "refuses_an_open_dial_range" {
   expect_failures = [var.existing_control]
 }
 
+run "refuses_an_ssh_key_with_nowhere_to_open_ssh" {
+  command   = plan
+  state_key = "hosts_only"
+
+  variables {
+    existing_control = { url = "https://compute.example.com:8443", dial_cidrs = ["192.0.2.0/24"] }
+    allowed_cidrs    = []
+    ssh_public_key   = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyForTestsOnly operator"
+  }
+
+  expect_failures = [var.ssh_public_key]
+}
+
 run "hosts_only_refuses_stack_settings" {
   command   = plan
   state_key = "hosts_only"
