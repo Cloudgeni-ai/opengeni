@@ -129,4 +129,28 @@ describe("service account Full access", () => {
     });
     expect(apiKeyPolicySummary(full)).toBe("Full access");
   });
+
+  test("reads legacy aliases and connections:write as the member set, as the server does", () => {
+    const member = serviceAccountFullAccessPermissions("member");
+    expect(member).toContain("secrets:list");
+    expect(member).toContain("secrets:use");
+    expect(member).toContain("connections:personal");
+    const legacy = member
+      .filter((permission) => permission !== "connections:personal")
+      .map(
+        (permission): Permission =>
+          permission === "secrets:list"
+            ? "variable-sets:list"
+            : permission === "secrets:use"
+              ? "environments:use"
+              : permission,
+      );
+    const policy = { preset: "custom" as const, workspaceScope: { kind: "all" as const } };
+    expect(apiKeyPolicySummary({ ...policy, permissions: legacy })).toBe("Full member access");
+    // Without connections:write, connections:personal is really missing.
+    const fewer = legacy.filter((permission) => permission !== "connections:write");
+    expect(apiKeyPolicySummary({ ...policy, permissions: fewer })).toBe(
+      `Custom · ${fewer.length} permissions`,
+    );
+  });
 });
