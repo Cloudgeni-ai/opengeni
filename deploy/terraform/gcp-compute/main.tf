@@ -143,6 +143,9 @@ moved {
 # contents; keep anything whose name is itself sensitive in another bucket.
 locals {
   archive_objects = "projects/_/buckets/${google_storage_bucket.archive.name}/objects/"
+  # The prefix as the archive client uses it, without the slashes a
+  # setting may carry ("archive/" and "archive" name the same objects).
+  archive_path = trim(var.archive_prefix, "/")
 }
 
 resource "google_storage_bucket_iam_member" "host_archive_objects" {
@@ -152,8 +155,15 @@ resource "google_storage_bucket_iam_member" "host_archive_objects" {
   member = "serviceAccount:${google_service_account.host.email}"
   condition {
     title       = "fleet-objects-only"
-    description = "Only objects under ${var.archive_prefix}/, and listing the bucket."
-    expression  = "(resource.type == \"storage.googleapis.com/Object\" && resource.name.startsWith(\"${local.archive_objects}${var.archive_prefix}/\")) || resource.type == \"storage.googleapis.com/Bucket\""
+    description = "Only objects under ${local.archive_path}/, and listing the bucket."
+    expression  = "(resource.type == \"storage.googleapis.com/Object\" && resource.name.startsWith(\"${local.archive_objects}${local.archive_path}/\")) || resource.type == \"storage.googleapis.com/Bucket\""
+  }
+
+  lifecycle {
+    precondition {
+      condition     = local.archive_path != ""
+      error_message = "host_objects_by_prefix needs a non-empty archive_prefix: without one, hosts would reach every object."
+    }
   }
 }
 
