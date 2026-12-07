@@ -48,6 +48,10 @@ import { requesterUnavailableReceiptText } from "./requester-unavailable-receipt
 import { RetainedAttachmentUnavailableError } from "./retained-image-unavailable";
 import { historyImagesToOmitForTurn } from "./retained-screenshots";
 import {
+  earlierTurnToolOutputsToClear,
+  type EarlierTurnToolOutputPlan,
+} from "./earlier-turn-tool-output";
+import {
   projectTurnHistoryForProvider,
   settleTurnSearchRecords,
   type TurnSearchRecords,
@@ -323,6 +327,12 @@ export type ModelHistoryMaterializer = (
   options: {
     /** Oldest tool-result images to omit, from {@link historyImagesToOmitForTurn}. */
     historyImagesToOmit: number;
+    /**
+     * Earlier turns' tool outputs the model's copy may clear, from
+     * {@link earlierTurnToolOutputsToClear}; built and applied only where the
+     * workspace opted in.
+     */
+    earlierTurnToolOutputs: () => EarlierTurnToolOutputPlan;
   },
 ) => Promise<Array<Record<string, unknown>>>;
 
@@ -1246,6 +1256,7 @@ async function messageInput(
         materializeModelHistory
           ? await materializeModelHistory(referencedHistory, {
               historyImagesToOmit: historyImagesToOmitForTurn(rows),
+              earlierTurnToolOutputs: () => earlierTurnToolOutputsToClear(rows),
             })
           : referencedHistory,
     );

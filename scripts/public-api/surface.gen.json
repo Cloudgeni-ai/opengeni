@@ -20252,6 +20252,14 @@
         "$.title": "string?"
       }
     },
+    "EarlierTurnToolOutputMode": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"clear\\\"\",\"\\\"keep\\\"\"]"
+      }
+    },
     "EditSessionQueueItemRequest": {
       "io": [
         "input"
@@ -37133,6 +37141,7 @@
         "$.codexCompactionDefault": "ref(CodexCompactionMode)?",
         "$.defaultExecutionTarget": "ref(WorkspaceDefaultExecutionTarget)? null",
         "$.defaultSandboxImage": "string? null",
+        "$.earlierTurnToolOutput": "ref(EarlierTurnToolOutputMode)? null",
         "$.maxNestedAgentDepth": "integer? null",
         "$.memoryEnabled": "boolean?",
         "$.memoryPromptMode": "ref(WorkspaceMemoryPromptMode)?",

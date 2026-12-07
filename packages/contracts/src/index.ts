@@ -2984,6 +2984,17 @@ export const CodexCompactionMode = /* @__PURE__ */ defineSchema(() =>
 );
 export type CodexCompactionMode = z.infer<typeof CodexCompactionMode>;
 
+/**
+ * What the model's copy of a chat keeps of earlier turns' tool output:
+ * `keep` (the default) keeps every output; `clear` replaces larger outputs of
+ * earlier turns with a note on how to read them again, at turn starts where
+ * the prompt cache has likely expired. Stored history is never changed.
+ */
+export const EarlierTurnToolOutputMode = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["keep", "clear"]),
+);
+export type EarlierTurnToolOutputMode = z.infer<typeof EarlierTurnToolOutputMode>;
+
 export const SlackReactionEmojiName = /* @__PURE__ */ defineSchema(() => z.literal("genie"));
 export type SlackReactionEmojiName = z.infer<typeof SlackReactionEmojiName>;
 
@@ -3629,6 +3640,10 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       codexCompactionDefault: CodexCompactionMode.optional(),
       // Read leniently; each exact-model preference is resolved independently.
       modelCompactionThresholds: z.unknown().optional(),
+      // Earlier turns' tool output in the model's copy of a chat. Absent or
+      // null follows the deployment default (keep). Read leniently so a value
+      // a newer release wrote never fails the bag.
+      earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional().catch(undefined),
       // Whether agents may expose and invoke the built-in structured human-input
       // tool. Absent preserves the historical enabled behavior.
       agentHumanInputEnabled: primitives.optionalBoolean,
@@ -3759,6 +3774,23 @@ export function resolveWorkspaceCodexCompactionDefault(settings: unknown): Codex
   return parsed.data.codexCompactionDefault ?? "remote_v2";
 }
 
+/**
+ * The workspace's choice for earlier turns' tool output, or `fallback` (the
+ * deployment default) when unset, null or unreadable.
+ */
+export function resolveWorkspaceEarlierTurnToolOutput(
+  settings: unknown,
+  fallback: EarlierTurnToolOutputMode,
+): EarlierTurnToolOutputMode {
+  // Read only this field, so an unreadable unrelated setting never changes it.
+  const value =
+    settings && typeof settings === "object" && !Array.isArray(settings)
+      ? (settings as Record<string, unknown>).earlierTurnToolOutput
+      : undefined;
+  const parsed = EarlierTurnToolOutputMode.safeParse(value);
+  return parsed.success ? parsed.data : fallback;
+}
+
 /** Whether agents may request structured human input (enabled when unset). */
 export function resolveWorkspaceAgentHumanInputEnabled(settings: unknown): boolean {
   const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
@@ -3857,6 +3889,8 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       maxNestedAgentDepth: NestedAgentDepthValue.nullable().optional(),
       codexCompactionDefault: CodexCompactionMode.optional(),
       modelCompactionThresholds: WorkspaceModelCompactionThresholdsPatch.optional(),
+      // null returns the workspace to the deployment default.
+      earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional(),
       agentHumanInputEnabled: primitives.optionalBoolean,
       // null returns the workspace to the deployment default.
       codeSearchEnabled: z.boolean().nullable().optional(),
