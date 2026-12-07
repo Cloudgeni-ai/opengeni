@@ -114,12 +114,21 @@ export function normalizedMailbox(email: string): string {
 }
 
 const MAX_INVITATION_PAGES = 50;
+const MAX_REMEMBERED_INVITATION_EMAILS = 10_000;
+
+/**
+ * The address each removed membership's accepted invitation was sent to (null:
+ * none found), by organization and membership. It never changes once
+ * accepted, so the invitations are scanned only when someone new is removed.
+ */
+const acceptedInvitationEmails = new Map<string, string | null>();
 
 /**
  * The mailboxes of people suspended or removed from the organization (by an
  * admin, or who left): their accounts' current emails, and the address each
  * accepted invitation of theirs was sent to, which stays after an account is
- * deleted. Read as an organization admin.
+ * deleted. Read as an organization admin. The scan stops after the newest
+ * MAX_INVITATION_PAGES pages of invitations.
  */
 async function removedMailboxes(
   db: Database,
@@ -139,9 +148,28 @@ async function removedMailboxes(
   for (const email of await listAuthUserEmails(db, authUserIds)) {
     mailboxes.add(normalizedMailbox(email));
   }
-  const removedMembershipIds = new Set(removed.map((member) => member.id));
+  const key = (membershipId: string) => `${organizationId}:${membershipId}`;
+  const unknown = new Set(
+    removed.map((member) => member.id).filter((id) => !acceptedInvitationEmails.has(key(id))),
+  );
+  if (unknown.size > 0)
+    await rememberAcceptedInvitationEmails(db, organizationId, actorSubjectId, unknown);
+  for (const member of removed) {
+    const email = acceptedInvitationEmails.get(key(member.id));
+    if (email) mailboxes.add(normalizedMailbox(email));
+  }
+  return mailboxes;
+}
+
+async function rememberAcceptedInvitationEmails(
+  db: Database,
+  organizationId: string,
+  actorSubjectId: string,
+  membershipIds: Set<string>,
+): Promise<void> {
+  const found = new Map<string, string>();
   let cursor: string | undefined;
-  for (let page = 0; page < MAX_INVITATION_PAGES; page += 1) {
+  for (let page = 0; page < MAX_INVITATION_PAGES && found.size < membershipIds.size; page += 1) {
     const { invitations, nextCursor } = await listOrganizationInvitations(db, {
       organizationId,
       actorSubjectId,
@@ -149,17 +177,23 @@ async function removedMailboxes(
       ...(cursor ? { cursor } : {}),
     });
     for (const invitation of invitations) {
-      if (
-        invitation.acceptedMembershipId &&
-        removedMembershipIds.has(invitation.acceptedMembershipId)
-      ) {
-        mailboxes.add(normalizedMailbox(invitation.targetEmail));
+      const membershipId = invitation.acceptedMembershipId;
+      if (membershipId && membershipIds.has(membershipId) && !found.has(membershipId)) {
+        found.set(membershipId, invitation.targetEmail);
       }
     }
     if (!nextCursor) break;
     cursor = nextCursor;
   }
-  return mailboxes;
+  if (acceptedInvitationEmails.size + membershipIds.size > MAX_REMEMBERED_INVITATION_EMAILS) {
+    acceptedInvitationEmails.clear();
+  }
+  for (const membershipId of membershipIds) {
+    acceptedInvitationEmails.set(
+      `${organizationId}:${membershipId}`,
+      found.get(membershipId) ?? null,
+    );
+  }
 }
 
 /** The first of these, then of the organization's people, who is an active owner or admin. */
