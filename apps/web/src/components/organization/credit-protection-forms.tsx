@@ -318,7 +318,7 @@ export function AutoTopUpForm(props: {
                 disabled={busy}
                 onClick={() => void save({ ...saved, enabled: false })}
               >
-                {busy ? "Turning off…" : "Turn off automatic top-up"}
+                {pendingAction === "turnOff" ? "Turning off…" : "Turn off automatic top-up"}
               </RowButton>
             ) : undefined
           }
@@ -480,7 +480,7 @@ export function AutoTopUpForm(props: {
                     onClick={() => void setup()}
                     disabled={busy}
                   >
-                    {busy ? "Opening Stripe…" : "Update card"}
+                    {pendingAction === "setup" ? "Opening Stripe…" : "Update card"}
                   </RowButton>
                 ) : needsCard ? (
                   <RowButton
@@ -489,7 +489,7 @@ export function AutoTopUpForm(props: {
                     onClick={() => void setup()}
                     disabled={busy}
                   >
-                    {busy ? "Opening Stripe…" : "Set up card"}
+                    {pendingAction === "setup" ? "Opening Stripe…" : "Set up card"}
                   </RowButton>
                 ) : (draft.enabled || saved.enabled || unconfirmed) &&
                   (savable || pendingAction === "save") ? (
@@ -498,7 +498,7 @@ export function AutoTopUpForm(props: {
                     variant="default"
                     disabled={busy || (!changed && !unconfirmed) || !next}
                   >
-                    {busy
+                    {pendingAction === "save"
                       ? "Saving…"
                       : !draft.enabled && saved.enabled
                         ? "Turn off automatic top-up"

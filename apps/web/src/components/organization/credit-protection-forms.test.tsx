@@ -323,6 +323,11 @@ test("turn-off is immediate but does not claim completion before the response", 
   await click("Turn off automatic top-up");
   expect(onSave).toHaveBeenCalledTimes(1);
   expect(onSave.mock.calls[0]![0].enabled).toBe(false);
+  // Only the clicked button shows progress; the card button keeps its label.
+  expect(document.body.textContent).toContain("Turning off…");
+  expect(document.body.textContent).toContain("Update card");
+  expect(document.body.textContent).not.toContain("Opening Stripe…");
+  expect(document.body.textContent).not.toContain("Saving…");
   expect(document.body.textContent).not.toContain("Automatic top-up is off.");
   await act(async () => resolve(settings()));
   expect(document.body.textContent).toContain("Automatic top-up is off.");
