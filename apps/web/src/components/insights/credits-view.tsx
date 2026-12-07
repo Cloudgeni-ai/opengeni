@@ -33,7 +33,7 @@ import {
 import { ShareCell } from "./usage-dashboard";
 import { formatBucket, formatMoney, formatMoneyAxis, sourceName } from "./usage-format";
 import { breakdownRows } from "./usage-groups";
-import { loadUsage, routeUnsupported } from "./usage-source";
+import { loadUsage, routeUnsupported, UsageWindowUnsupported } from "./usage-source";
 
 const PANEL = "min-w-0 rounded-lg border border-border";
 /** The list shows the largest few; the full dashboard has the rest. */
@@ -150,13 +150,20 @@ export function CreditsView(props: {
   };
   const list = useLoad<UsageResponse>(
     `${props.accountId}|${JSON.stringify(listQuery)}`,
-    async (signal) => (await loadUsage(client, scope, listQuery, signal)).usage,
+    async (signal) => {
+      const loaded = await loadUsage(client, scope, listQuery, signal, { legacy: false });
+      // Rows that ignore the window or a filter would answer a different question.
+      if (loaded.ignoredFilters.length > 0) throw new UsageWindowUnsupported();
+      return loaded.usage;
+    },
   );
   const labels = useMemo(() => catalogLabels(props.modelLabels ?? []), [props.modelLabels]);
 
   // A server from before the daily read still answers the list.
   const spendFailure = spend.error && !routeUnsupported(spend.error) ? spend.error : null;
-  const failure = spendFailure ?? list.error;
+  // A server from before the usage query API answers the chart only.
+  const listUnsupported = list.error instanceof UsageWindowUnsupported;
+  const failure = spendFailure ?? (listUnsupported ? null : list.error);
   if (failure && isPermissionDenied(failure)) {
     return (
       <p role="alert" className="text-sm text-fg-muted">
@@ -205,6 +212,15 @@ export function CreditsView(props: {
     : window.hour
       ? daily?.hour?.nonModelMicros
       : daily?.days.reduce((sum, day) => sum + day.nonModelMicros, 0);
+  // The ledger's model credits for the same window, to say when the list differs.
+  const ledgerModel =
+    narrowed || !daily
+      ? null
+      : window.hour
+        ? daily.hour
+          ? daily.hour.spendMicros - daily.hour.nonModelMicros
+          : null
+        : daily.days.reduce((sum, day) => sum + day.spendMicros - day.nonModelMicros, 0);
 
   return (
     <div data-credits-view className="flex min-w-0 flex-col gap-6">
@@ -239,7 +255,11 @@ export function CreditsView(props: {
           )}
         </section>
       )}
-      {list.error && !spendFailure ? (
+      {listUnsupported ? (
+        <p className="py-6 text-center text-sm text-fg-muted">
+          This server can&apos;t show where credits went yet.
+        </p>
+      ) : list.error && !spendFailure ? (
         failed
       ) : (
         <WhereItWent
@@ -249,6 +269,7 @@ export function CreditsView(props: {
           stale={list.previous}
           labels={labels}
           unlistedMicros={unlisted ?? 0}
+          ledgerModelMicros={ledgerModel}
           groups={CREDITS_GROUPS.filter(
             (option) =>
               !list.previous ||
@@ -272,6 +293,8 @@ function WhereItWent(props: {
   labels: ModelLabelSource;
   /** Credits in the window that aren't model usage, so not split by chat. */
   unlistedMicros: number;
+  /** The ledger's model credits for the window, or null when not comparable. */
+  ledgerModelMicros: number | null;
   /** The groupings this server answers. */
   groups: typeof CREDITS_GROUPS;
   onSearchChange: (next: CreditsSearch) => void;
@@ -291,6 +314,10 @@ function WhereItWent(props: {
     [rows],
   );
   const total = usage?.totals.chargedMicros ?? 0;
+  // Rows count each call when it ran; the total counts its debit when booked.
+  const ledger = props.ledgerModelMicros;
+  const drifts =
+    usage !== null && ledger !== null && Math.abs(total - ledger) > Math.max(10_000, ledger / 100);
   const dimensions = activeDimensions(search, usage ?? props.stale, rows, props.labels);
   const setFilter = (field: UsageFilterField, values: string[]) => {
     const filters = { ...search.filters };
@@ -402,6 +429,9 @@ function WhereItWent(props: {
           : ""}
         {rows.some((row) => row.kind === "private")
           ? "Other people's private chats show as amounts only. "
+          : ""}
+        {drifts
+          ? "Amounts are by when each call ran, so they can differ slightly from the total. "
           : ""}
         <button
           type="button"

@@ -14,6 +14,7 @@ const NOW = new Date("2026-12-07T15:30:00Z");
 const requests: Array<Record<string, string> & { path: string }> = [];
 let denied = false;
 let spendMissing = false;
+let usageMissing = false;
 let privateMicros = 4_000_000;
 const measures = (chargedMicros: number) => ({ ...emptyMeasures(), calls: 1, chargedMicros });
 
@@ -115,9 +116,13 @@ const context = {
       async (_method: string, path: string, _body: unknown, query: Record<string, string>) => {
         requests.push({ path, ...query });
         if (denied) throw Object.assign(new Error("Forbidden"), { status: 403 });
+        if (usageMissing) throw Object.assign(new Error("Not Found"), { status: 404 });
         return respond(query);
       },
     ),
+    getOrganizationModelUsage: mock(async () => {
+      throw new Error("the year-to-date fallback isn't this window");
+    }),
   },
 };
 mock.module("@opengeni/react/app/app-context", () => ({ useAppContext: () => context }));
@@ -146,10 +151,13 @@ beforeEach(() => {
   requests.length = 0;
   denied = false;
   spendMissing = false;
+  usageMissing = false;
   privateMicros = 4_000_000;
+  resetUsageSourceMemo();
 });
 
 const { CreditsView } = await import("./credits-view");
+const { resetUsageSourceMemo } = await import("./usage-source");
 
 async function render(search: CreditsSearch) {
   const container = document.createElement("div");
@@ -227,6 +235,8 @@ test("a spike opens on its hour: credits per day against a usual day, and the ch
   expect(view.container.textContent).toContain(
     "Other people's private chats show as amounts only.",
   );
+  // The hour's rows add up to the ledger's model credits, so no timing note.
+  expect(view.container.textContent).not.toContain("differ slightly");
   await act(async () => {
     link!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
   });
@@ -253,6 +263,10 @@ test("people narrow the list to their chats", async () => {
   // The window's media spend is named too, since the list can't split it by chat.
   expect(view.container.textContent).toContain(
     "$1.00 went to images, video, search and other services, which aren't listed here.",
+  );
+  // Rows count calls when they ran; this fixture's ledger differs, so the list says so.
+  expect(view.container.textContent).toContain(
+    "Amounts are by when each call ran, so they can differ slightly from the total.",
   );
   const ada = [
     ...view.container.querySelectorAll<HTMLButtonElement>("button[data-row-action]"),
@@ -283,6 +297,7 @@ test("the list ranks by amount, private chats included, and a narrowed list does
     filters: { person: ["user:ada"] },
   });
   expect(narrowed.container.textContent).not.toContain("went to images");
+  expect(narrowed.container.textContent).not.toContain("differ slightly");
   await narrowed.unmount();
 });
 
@@ -292,6 +307,17 @@ test("a server without the daily read still lists where credits went", async () 
   expect(view.container.querySelector('[aria-label="Credits per day"]')).toBeNull();
   expect(view.container.querySelector('[role="alert"]')).toBeNull();
   expect(view.container.textContent).toContain("Translate the help center");
+  await view.unmount();
+});
+
+test("a server without the usage query API shows the chart, not year-to-date rows", async () => {
+  usageMissing = true;
+  const view = await render({ at: AT, group: "rootSession", filters: {} });
+  expect(view.container.querySelector('[aria-label="Credits per day"]')).not.toBeNull();
+  expect(view.container.querySelector('[role="alert"]')).toBeNull();
+  expect(view.container.textContent).toContain("can't show where credits went");
+  expect(view.container.textContent).not.toContain("Translate the help center");
+  expect(context.client.getOrganizationModelUsage).not.toHaveBeenCalled();
   await view.unmount();
 });
 

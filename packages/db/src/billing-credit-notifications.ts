@@ -210,6 +210,9 @@ export type EnqueueBillingCreditNotificationInput = {
   operationKey: string;
   kind: BillingCreditNotificationKind;
   details: BillingCreditNotificationDetails;
+  /** The instant the notice describes, when the caller measured it earlier in
+   * the same transaction; usage links and email windows end here. */
+  createdAt?: string;
 };
 
 /** May use a caller's transaction: receipt, recipients and charge result can commit together. */
@@ -224,8 +227,9 @@ export async function enqueueBillingCreditNotification(
   return withAccountRls(db, input.accountId, async (tx) => {
     const inserted = await rawRows<{ id: string }>(
       tx,
-      sql`insert into billing_credit_notifications(account_id,operation_key,kind,details)
-      values (${input.accountId}::uuid,${input.operationKey},${kind},${JSON.stringify(details)}::jsonb)
+      sql`insert into billing_credit_notifications(account_id,operation_key,kind,details,created_at)
+      values (${input.accountId}::uuid,${input.operationKey},${kind},${JSON.stringify(details)}::jsonb,
+        coalesce(${input.createdAt ?? null}::timestamptz,clock_timestamp()))
       on conflict(account_id,operation_key) do nothing returning id`,
     );
     const [receipt] = await rawRows<{ id: string; matches: boolean }>(
@@ -344,6 +348,9 @@ export async function evaluateBillingCreditAlerts(
           operationKey: `crossing:${crypto.randomUUID()}`,
           kind,
           details,
+          // The notice's time is the cutoff the spend was measured at, so its
+          // usage link covers exactly the hour the detector counted.
+          createdAt: state.now,
         }),
       );
     };
