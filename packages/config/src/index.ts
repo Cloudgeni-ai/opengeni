@@ -190,7 +190,7 @@ export const DEFAULT_MANAGED_EMAIL_FROM = "Opengeni <auth@mail.opengeni.ai>";
  * SPEAKER_MODELS_ARTIFACT_REFERENCE, the Helm values and `.env.example`.
  */
 export const DEFAULT_RECORDING_SPEAKER_MODELS_ARTIFACT =
-  "ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:9d8f699f5f2183c524ee612be496d7645551a241d468c9abfef489953b61556e";
+  "ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:d189f43ead668a08e7ad4121ed4ef55194a0436430247030f6349140bce798c7";
 
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const registryId = /^[A-Za-z0-9_-]+$/;
@@ -1134,6 +1134,9 @@ const SettingsSchema = z.object({
   // rest by offset. The request-time safety truncation adds Codex's 1.2x
   // serialization allowance on top, so it never cuts a result within this.
   modelToolOutputTruncationTokens: z.coerce.number().int().positive().default(25_000),
+  // Deployment default for earlier turns' tool output in the model's copy of a
+  // chat (see EarlierTurnToolOutputMode); a workspace setting overrides it.
+  earlierTurnToolOutput: z.enum(["keep", "clear"]).default("keep"),
   authRequired: EnvBoolean.default(false),
   accessKey: z.string().optional(),
   authAllowHealth: EnvBoolean.default(true),
@@ -6769,6 +6772,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     contextReservedOutputTokens: optional("OPENGENI_CONTEXT_RESERVED_OUTPUT_TOKENS"),
     contextAutoCompactThresholdTokens: optional("OPENGENI_CONTEXT_AUTO_COMPACT_THRESHOLD_TOKENS"),
     modelToolOutputTruncationTokens: optional("OPENGENI_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS"),
+    earlierTurnToolOutput: optional("OPENGENI_EARLIER_TURN_TOOL_OUTPUT"),
     authRequired: optional("OPENGENI_AUTH_REQUIRED"),
     accessKey: optional("OPENGENI_ACCESS_KEY"),
     authAllowHealth: optional("OPENGENI_AUTH_ALLOW_HEALTH"),
@@ -13082,6 +13086,22 @@ export function sandboxManifestEnvironmentNamePredicate(
     deployment.has(name);
 }
 
+/**
+ * Where a managed sandbox keeps the credential files the platform writes: Git
+ * provider tokens, per-binding Git tokens and broker passes, and the Codemode
+ * bearer. A managed sandbox's HOME is its workspace, which workspace archives
+ * and snapshots save and later boxes restore, so these files live on the box's
+ * own disk instead, in a directory private to the user that writes them (mode
+ * 0700, created by the runtime's setup commands, refused when it is a link or
+ * belongs to another user). A box that replaces this one starts without them,
+ * and the next turn's setup writes them again. See docs/credentials.md
+ * ("Platform credential files in sandboxes").
+ */
+export const SANDBOX_PLATFORM_CREDENTIALS_DIR = "/tmp/opengeni-credentials";
+export const SANDBOX_GIT_CREDENTIALS_DIR = `${SANDBOX_PLATFORM_CREDENTIALS_DIR}/git-credentials`;
+export const SANDBOX_GIT_TOKEN_FILE = `${SANDBOX_PLATFORM_CREDENTIALS_DIR}/git-token`;
+export const SANDBOX_CODEMODE_TOKEN_FILE = `${SANDBOX_PLATFORM_CREDENTIALS_DIR}/codemode-token`;
+
 function prependPathEntry(pathValue: string | undefined, entry: string): string {
   const parts = (pathValue ?? DEFAULT_SANDBOX_PATH).split(":").filter(Boolean);
   return [entry, ...parts.filter((part) => part !== entry)].join(":");
@@ -13150,13 +13170,15 @@ export function stableSandboxEnvironmentForRun(
     settings.sandboxBackend !== "selfhosted";
   if (provisionedGitHelperBackend) {
     const home = environment.HOME ?? descriptor.workspaceRoot;
-    environment.OPENGENI_GIT_CREDENTIALS_DIR ??= `${home}/.opengeni/git-credentials`;
-    environment.OPENGENI_GIT_TOKEN_FILE ??= `${home}/.opengeni/git-token`;
+    // Credential files live outside the workspace (SANDBOX_PLATFORM_CREDENTIALS_DIR);
+    // the wrappers on PATH hold none and stay under HOME.
+    environment.OPENGENI_GIT_CREDENTIALS_DIR ??= SANDBOX_GIT_CREDENTIALS_DIR;
+    environment.OPENGENI_GIT_TOKEN_FILE ??= SANDBOX_GIT_TOKEN_FILE;
     environment.OPENGENI_GIT_CLI_WRAPPER_DIR ??= `${home}/.opengeni/bin`;
     environment.PATH = prependPathEntry(environment.PATH, environment.OPENGENI_GIT_CLI_WRAPPER_DIR);
   }
   if (settings.sandboxBackend !== "selfhosted" && resolveFirstPartyDelegationSecret(settings)) {
-    environment.OPENGENI_CODEMODE_TOKEN_FILE ??= `${environment.HOME ?? descriptor.workspaceRoot}/.opengeni/codemode-token`;
+    environment.OPENGENI_CODEMODE_TOKEN_FILE ??= SANDBOX_CODEMODE_TOKEN_FILE;
     if (settings.ogtoolPackageSpec) {
       environment.OPENGENI_OGTOOL_PACKAGE_SPEC ??= settings.ogtoolPackageSpec;
     }
@@ -13495,7 +13517,9 @@ export type SandboxPlanLimit = {
  * self-serve organization
  * younger than the `new` tier's `organizationsYoungerThanMs`, and `embedded`
  * for an organization a host provisioned (its own external source is not a
- * signup one). A tier absent from the table is unbounded.
+ * signup one). A tier absent from the table is unbounded. A Free, young Free
+ * or plan-less organization that bought credit or had a paid subscription is
+ * bounded by the `pro` entry instead of its own (sandboxPlanLimitTier).
  *
  * What `none` means depends on OPENGENI_SUBSCRIPTION_PLANS_ENABLED. With
  * subscription plans on, subscription maintenance enrolls every organization
@@ -13571,6 +13595,7 @@ export const DEFAULT_SANDBOX_PLAN_LIMITS: SandboxPlanLimits = {
     viewerOnlyBoxesPerMember: 1,
     ...UNPAID_SANDBOX_BOUNDS,
   },
+  // Also an unpaid-tier organization that has paid (sandboxPlanLimitTier).
   pro: {
     viewerOnlyBoxesPerOrganization: 10,
     viewerOnlyBoxesPerMember: 3,
@@ -13825,10 +13850,58 @@ export function sandboxPlanTierUnpaid(
   return tier !== "none" || options.subscriptionPlansEnabled !== false;
 }
 
-/** Plan-limit fields that bound only organizations that have never paid. An
- * unpaid-tier organization that bought credit or had a paid subscription
- * (`paidHistory`) is a paying customer: it keeps its tier's viewer-only and
- * running-box limits but none of these. */
+/** The plan tier whose sandbox limits a paying customer on an unpaid tier
+ * gets (see sandboxPlanLimitTier). */
+export const SANDBOX_PAID_HISTORY_PLAN_TIER = "pro";
+
+/** The unpaid tiers a paying customer can be on. `restricted` is not one:
+ * paid history lifts the restriction itself (resolveSandboxPlanStanding). */
+const SANDBOX_PAID_HISTORY_RAISED_TIERS: readonly string[] = ["free", "new", "none"];
+
+/**
+ * The tier whose plan limits bound an organization with this standing: its
+ * own tier, except that an organization on a bounded unpaid tier (Free, a
+ * young Free or no plan row yet) that bought credit or had a paid
+ * subscription (`paidHistory`) is a paying customer and gets the limits of a
+ * paid plan (SANDBOX_PAID_HISTORY_PLAN_TIER) instead of the unpaid bounds.
+ * A tier the table leaves unbounded (for example `none` without subscription
+ * plans) stays unbounded, and `none` on a deployment without subscription
+ * plans keeps its own limits: there it is every organization's ordinary
+ * tier, not an unpaid one (sandboxPlanTierUnpaid). Its plan tier itself is
+ * unchanged.
+ */
+export function sandboxPlanLimitTier(
+  limits: SandboxPlanLimits,
+  standing: { tier: string; paidHistory?: boolean | undefined },
+  options: { subscriptionPlansEnabled?: boolean | undefined } = {},
+): string {
+  return standing.paidHistory === true &&
+    SANDBOX_PAID_HISTORY_RAISED_TIERS.includes(standing.tier) &&
+    sandboxPlanTierUnpaid(standing.tier, options) &&
+    Object.hasOwn(limits, standing.tier)
+    ? SANDBOX_PAID_HISTORY_PLAN_TIER
+    : standing.tier;
+}
+
+/** The plan limits that bound an organization with this standing (see
+ * sandboxPlanLimitTier). A tier absent from the table is unbounded. An
+ * organization that has paid never gets the unpaid-only fields
+ * (paidSandboxPlanLimit), even from a paid plan an operator gave them: lease
+ * admission does not meter or check those for it, so the reaper must not
+ * enforce them either. */
+export function sandboxPlanLimitForStanding(
+  limits: SandboxPlanLimits,
+  standing: { tier: string; paidHistory?: boolean | undefined },
+  options: { subscriptionPlansEnabled?: boolean | undefined } = {},
+): SandboxPlanLimit {
+  const tier = sandboxPlanLimitTier(limits, standing, options);
+  const limit = Object.hasOwn(limits, tier) ? (limits[tier] ?? {}) : {};
+  return standing.paidHistory === true ? paidSandboxPlanLimit(limit) : limit;
+}
+
+/** Plan-limit fields that bound only an organization that has not paid:
+ * one that has gets none of them, whatever its plan's limits say
+ * (sandboxPlanLimitForStanding). */
 export const UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS = [
   "runningBoxesPerPerson",
   "boxSecondsPerOrganizationPerDay",
@@ -13837,7 +13910,7 @@ export const UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS = [
   "cardTrialBoxSeconds",
 ] as const satisfies readonly (keyof SandboxPlanLimit)[];
 
-/** `limit` for an organization that has paid: without the unpaid-only bounds. */
+/** `limit` without UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS. */
 export function paidSandboxPlanLimit(limit: SandboxPlanLimit): SandboxPlanLimit {
   if (!UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS.some((field) => limit[field] !== undefined)) {
     return limit;

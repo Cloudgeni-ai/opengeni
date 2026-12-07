@@ -11,6 +11,7 @@ import {
   ensureManagedAccessForUserWithOrganizationMemberships,
   updateOrganizationInferenceResidency,
   WorkspaceContentFlowRefusedError,
+  WorkspaceInferenceResidencyUnknownError,
   type Database,
   type DbClient,
   type WorkspaceContentFlowEnd,
@@ -104,13 +105,13 @@ function textOf(result: CallToolResult): string {
 }
 
 /** A database whose every read fails, as when the setting can't be read. */
-function unreadableDb(): Database {
+function unreadableDb(error: Error = new Error("database unavailable")): Database {
   return new Proxy({} as Database, {
     get: (_target, property) =>
       property === "then"
         ? undefined
         : () => {
-            throw new Error("database unavailable");
+            throw error;
           },
   });
 }
@@ -474,17 +475,118 @@ describe("Opengeni's own MCP endpoints called from another workspace", () => {
       expect((await fromOther.request(paths(other)[0]!, eu, method)).status, method).toBe(200);
   });
 
-  test("a request naming no workspace isn't a workspace agent; a bad proof runs nothing", async () => {
+  test("a request naming no workspace, or with a proof this deployment didn't sign, is an outside client", async () => {
     const eu = await workspace(true);
     const { request, ran } = endpoints(client.db, eu.accountId);
     for (const path of paths(eu)) expect((await request(path)).status, path).toBe(200);
     ran.length = 0;
-    for (const proof of ["ogcw_forged-signature", "not-a-proof"]) {
-      for (const path of paths(eu)) expect((await request(path, proof)).status, path).toBe(403);
+    // Another deployment signs under its own secret; a forged proof is no
+    // different. The proof only lets the endpoint refuse, so it counts as none.
+    const otherDeployment = await signCallingWorkspaceProof("another-deployment-secret", {
+      accountId: crypto.randomUUID(),
+      workspaceId: crypto.randomUUID(),
+    });
+    for (const proof of ["ogcw_forged-signature", "not-a-proof", otherDeployment]) {
+      for (const path of paths(eu)) expect((await request(path, proof)).status, path).toBe(200);
     }
-    expect(ran).toEqual([]);
+    expect(ran.length).toBe(15);
     // Not an MCP endpoint: the header means nothing there.
     expect((await request(`/v1/workspaces/${eu.workspaceId}/sessions`, "x")).status).toBe(200);
+  });
+
+  test("another deployment's workspace sharing the secret is an outside client", async () => {
+    // Staging calling production's MCP: the proof opens, but names a workspace
+    // production doesn't have. It answered every request with 503 before.
+    const eu = await workspace(true);
+    const elsewhere = { accountId: crypto.randomUUID(), workspaceId: crypto.randomUUID() };
+    const { request, ran } = endpoints(client.db, eu.accountId);
+    for (const path of paths(eu)) {
+      for (const method of ["initialize", "tools/list", "tools/call"]) {
+        const response = await request(path, elsewhere, method);
+        expect(response.status, `${path} ${method}`).toBe(200);
+        expect(await response.json()).toEqual({ answer: "EU-only content" });
+      }
+    }
+    expect(ran.length).toBe(15);
+    // A workspace gone from an organization that is still here is this
+    // deployment's own (deleted while its agent ran): fails closed as before.
+    const deleted = { accountId: eu.accountId, workspaceId: crypto.randomUUID() };
+    const own = endpoints(client.db, eu.accountId);
+    for (const path of paths(eu)) {
+      const called = await own.request(path, deleted, "tools/call");
+      expect(called.status, path).toBe(503);
+      expect(await called.json()).toEqual({
+        message:
+          "Nothing was run: it couldn't be confirmed that content may move between these workspaces. Retry.",
+      });
+      const listed = await own.request(path, deleted, "tools/list");
+      expect(listed.status, path).toBe(503);
+      expect(JSON.stringify(await listed.json())).not.toContain("EU-only content");
+    }
+    // Only the handshakes ran; their answers were withheld.
+    expect(own.ran.length).toBe(5);
+    // Whether it is this deployment's workspace can't be read: fails closed.
+    const unreadable = endpoints(unreadableDb(), eu.accountId);
+    for (const method of ["tools/list", "tools/call"]) {
+      const response = await unreadable.request("/v1/mcp", elsewhere, method);
+      expect(response.status, method).toBe(503);
+      expect(JSON.stringify(await response.json())).not.toContain("EU-only content");
+    }
+    // Only the handshake ran; its answer was withheld.
+    expect(unreadable.ran).toEqual(["/v1/mcp"]);
+  });
+
+  test("an expired proof this deployment signed is its own agent's: refused, nothing runs", async () => {
+    const eu = await workspace(true);
+    const { request, ran } = endpoints(client.db, eu.accountId);
+    const expired = await signCallingWorkspaceProof(
+      secret,
+      { ...eu, expiresInSeconds: 1 },
+      Math.floor(Date.now() / 1000) - 600,
+    );
+    for (const path of paths(eu)) expect((await request(path, expired)).status, path).toBe(403);
+    // Sealed under this secret with a claim this version doesn't accept (a
+    // newer signer during a rollout): its own, so refused too.
+    const key = await crypto.subtle.importKey(
+      "raw",
+      await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(`opengeni calling-workspace proof v1\u0000${secret}`),
+      ),
+      "AES-GCM",
+      false,
+      ["encrypt"],
+    );
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: new TextEncoder().encode("ogcw_") },
+        key,
+        new TextEncoder().encode(
+          JSON.stringify({ ...eu, exp: Math.floor(Date.now() / 1000) + 300, issuer: "x" }),
+        ),
+      ),
+    );
+    const newer = `ogcw_${Buffer.from([...iv, ...sealed]).toString("base64url")}`;
+    for (const path of paths(eu)) expect((await request(path, newer)).status, path).toBe(403);
+    expect(ran).toEqual([]);
+  });
+
+  test("with no secret to check a proof with, a request naming a workspace is refused", async () => {
+    const eu = await workspace(true);
+    const proof = await signCallingWorkspaceProof(secret, eu);
+    const unsigned = testSettings({ productAccessMode: "managed", delegationSecret: undefined });
+    const app = new Hono();
+    app.use("/v1/*", callingWorkspaceContentFlowGuard({ db: client.db, settings: unsigned }));
+    app.all("/v1/mcp", (c) => c.json({ answer: "EU-only content" }));
+    const call = (headers: Record<string, string>) =>
+      app.request("/v1/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {} }),
+      });
+    expect((await call({ [OPENGENI_CALLING_WORKSPACE_HEADER]: proof })).status).toBe(403);
+    expect((await call({})).status).toBe(200);
   });
 
   test("an endpoint's own refusal is passed on, never replaced by the setting", async () => {
@@ -507,6 +609,17 @@ describe("Opengeni's own MCP endpoints called from another workspace", () => {
       expect(listed.status, path).toBe(503);
       expect(JSON.stringify(await listed.json())).not.toContain("EU-only content");
     }
+    // A lost database connection answers as it does everywhere else.
+    const lost = Object.assign(new Error("terminating connection"), { code: "57P01" });
+    const lostAnswer = await endpoints(unreadableDb(lost), other.accountId).request(
+      paths(other)[0]!,
+      eu,
+      "tools/list",
+    );
+    expect(lostAnswer.status).toBe(503);
+    expect(await lostAnswer.json()).toEqual({
+      message: "The workspace is temporarily unavailable. Retry shortly.",
+    });
     // /v1/mcp that didn't say which organization it served.
     expect((await endpoints(client.db).request("/v1/mcp", eu, "tools/list")).status).toBe(503);
     // An endpoint that never recorded what it reached: its answer is withheld.
@@ -648,6 +761,20 @@ describe("Opengeni's own MCP endpoints called from another workspace", () => {
         { workspaceId: other.workspaceId },
         { redirectUri: callback, state: stateFor(otherElsewhere) },
       );
+      // Another deployment's workspace is an outside client.
+      for (const reached of [{ workspaceId: eu.workspaceId }, { accountId: eu.accountId }]) {
+        await consent(client.db, reached, {
+          redirectUri: callback,
+          state: stateFor({ accountId: crypto.randomUUID(), workspaceId: crypto.randomUUID() }),
+        });
+        // A workspace gone from an organization still here is this deployment's: refused.
+        await expect(
+          consent(client.db, reached, {
+            redirectUri: callback,
+            state: stateFor({ accountId: other.accountId, workspaceId: crypto.randomUUID() }),
+          }),
+        ).rejects.toBeInstanceOf(WorkspaceInferenceResidencyUnknownError);
+      }
       // A setting that can't be read refuses.
       await expect(
         consent(

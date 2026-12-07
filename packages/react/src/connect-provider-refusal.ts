@@ -48,8 +48,13 @@ export function setupRefusalText(t: OpenGeniText, failure: unknown): string | nu
  */
 export function signInRefusalText(
   t: OpenGeniText,
-  attempt: Pick<ConnectAttempt, "error"> | null | undefined,
+  attempt: Pick<ConnectAttempt, "error" | "account"> | null | undefined,
 ): string | null {
+  if (attempt?.error?.code === "account_mismatch") {
+    return attempt.account
+      ? t("connectSetup.signInAsTheConnectedAccount", { account: attempt.account.label })
+      : t("connectSetup.signInToTheSameAccount");
+  }
   const refusal = oauthProviderRefusal(attempt?.error?.code);
   return refusal ? refusalText(t, refusal) : null;
 }

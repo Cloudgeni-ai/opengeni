@@ -29,6 +29,7 @@ import {
 } from "@opengeni/contracts/claude-subscription-model-ids";
 import {
   authorizationHoldsOrganizationPermission,
+  requireAgentOrganizationPermissionsHeld,
   requireExplicitPermissionDelegation,
 } from "../access";
 import { acceptSessionFileAttachments } from "@opengeni/db";
@@ -1103,6 +1104,13 @@ export type SessionCreateRequestOptions = {
    * entry points only; not part of the public create request.
    */
   agentAccessSubjectId?: string;
+  /**
+   * The caller's resolved authorization, for entry points that create without
+   * passing it as the request authorization (the first-party MCP tool). Used
+   * only to prove organization powers the new chat's agent receives; it
+   * changes nothing else about the create. Trusted entry points only.
+   */
+  organizationAuthority?: AccessGrantAuthorization;
 };
 
 const AGENT_CHILD_AUTOMATIC_TITLE_CONTEXT_KEY = "agentChildAutomaticTitle" as const;
@@ -1153,6 +1161,10 @@ export async function createAndStartSessionWithOutcome(input: {
   /** Internal database-only composition seam. The exact session shell and this
    * linkage commit together before its first event/turn can be initialized. */
   beforeCreateCommit?: (tx: Database, sessionId: string) => Promise<void>;
+  /** `beforeCreateCommit` reauthorizes external continuation authority, which
+   * holds the organization membership lock exclusively; the create takes it
+   * exclusively up front instead of shared. */
+  organizationMembershipFence?: "exclusive";
   /** Backend-only accepted-work composition. Recheck live caller authority
    * here before capturing; session-shell authorization may have happened in
    * an earlier transaction. Called only for a newly inserted initial turn. */
@@ -1563,6 +1575,9 @@ export async function createAndStartSessionWithOutcome(input: {
           allowNestedAgentDepthIncrease: input.allowNestedAgentDepthIncrease ?? false,
           subjectId: input.subjectId ?? null,
           ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
+          ...(input.organizationMembershipFence
+            ? { organizationMembershipFence: input.organizationMembershipFence }
+            : {}),
         }),
     ).catch((error: unknown) => {
       throw repositoryRemovedHttpError(error);
@@ -1690,6 +1705,9 @@ export async function createAndStartSessionWithOutcome(input: {
         allowNestedAgentDepthIncrease: input.allowNestedAgentDepthIncrease ?? false,
         subjectId: input.subjectId ?? null,
         ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
+        ...(input.organizationMembershipFence
+          ? { organizationMembershipFence: input.organizationMembershipFence }
+          : {}),
       }),
     );
   } catch (error) {
@@ -4085,6 +4103,15 @@ async function createSessionForRequestInFileScope(
     });
   }
   requireExplicitPermissionDelegation(grant, firstPartyMcpPermissions ?? []);
+  // A child keeps what its parent's agent literally holds (that was checked
+  // when the parent got it); anything else needs the caller's own grant.
+  requireAgentOrganizationPermissionsHeld(
+    authorization ?? requestOptions.organizationAuthority,
+    grant,
+    (firstPartyMcpPermissions ?? []).filter(
+      (permission) => !parentFirstPartyMcpPermissions?.includes(permission),
+    ),
+  );
   for (const permission of firstPartyMcpPermissions ?? []) {
     if (!hasPermission(grant.permissions, permission)) {
       throw new HTTPException(403, {
@@ -4647,6 +4674,8 @@ async function createSessionForRequestInFileScope(
       sandboxGroupId,
       metadata: creationMetadata ?? {},
       ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
+      // External continuation reauthorizes under the exclusive lock.
+      ...(externalCommitAuthorizer ? { organizationMembershipFence: "exclusive" as const } : {}),
 
       ...(payload.startMode !== "realtime"
         ? {
@@ -6160,6 +6189,7 @@ export async function updateSessionToolPolicy(
   grant: AccessGrant,
   sessionId: string,
   request: UpdateSessionToolPolicyRequest,
+  authorization?: AccessGrantAuthorization,
 ): Promise<Session> {
   await requireSessionAuthorization(deps, grant, {
     sessionId,
@@ -6529,6 +6559,16 @@ export async function updateSessionToolPolicy(
       const currentFirstPartyMcpPermissions = [
         ...(session.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS),
       ];
+      // What the chat already holds may stay; an organization power it gains
+      // needs the caller's own organization grant.
+      if (requestedFirstPartyMcpPermissions)
+        requireAgentOrganizationPermissionsHeld(
+          authorization,
+          grant,
+          requestedFirstPartyMcpPermissions.filter(
+            (permission) => !currentFirstPartyMcpPermissions.includes(permission),
+          ),
+        );
       if (requestedFirstPartyMcpPermissions && session.parentSessionId) {
         const parent = await context.getLockedSession(session.parentSessionId);
         if (!parent) {

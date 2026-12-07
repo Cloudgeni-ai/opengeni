@@ -34,6 +34,7 @@ import {
 import { createHash } from "node:crypto";
 import { requesterUnavailableReceiptText } from "./requester-unavailable-receipt";
 import { RetainedAttachmentUnavailableError } from "./retained-image-unavailable";
+import { historyTurnStarts } from "./history-turn-starts";
 import { errorMessage } from "@opengeni/contracts/values";
 
 const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
@@ -1047,33 +1048,20 @@ export function historyImagesToOmitForTurn(
   rows: readonly HistoryImageRow[],
   idleGapMs: number = PROMPT_CACHE_IDLE_GAP_MS,
 ): number {
-  // A turn starts when its earliest row was written: rows stored later in the
-  // turn may sit before its first message.
-  const turnStart = new Map<string, number>();
-  for (const row of rows) {
-    const at = row.createdAt?.getTime();
-    if (!row.turnId || at === undefined || !Number.isFinite(at)) continue;
-    const known = turnStart.get(row.turnId);
-    if (known === undefined || at < known) turnStart.set(row.turnId, at);
-  }
-  const seen = new Set<string>();
+  const starts = historyTurnStarts(rows, idleGapMs);
+  let nextStart = 0;
   let omit = 0;
   let images = 0;
-  let lastAt: number | undefined;
-  for (const row of rows) {
-    if (row.turnId && !seen.has(row.turnId)) {
-      seen.add(row.turnId);
-      const start = turnStart.get(row.turnId);
-      if (start !== undefined && lastAt !== undefined && start - lastAt >= idleGapMs) {
+  for (let index = 0; index < rows.length; index += 1) {
+    const start = starts[nextStart];
+    if (start?.index === index) {
+      nextStart += 1;
+      if (start.cold) {
         omit = Math.max(omit, historyImagesToOmit(images));
       }
       if (images - omit > HISTORY_IMAGES_INLINE_MAX) omit = historyImagesToOmit(images);
     }
-    images += countOmittableHistoryImages(row.item);
-    const at = row.createdAt?.getTime();
-    if (at !== undefined && Number.isFinite(at) && (lastAt === undefined || at > lastAt)) {
-      lastAt = at;
-    }
+    images += countOmittableHistoryImages(rows[index]!.item);
   }
   return Math.min(omit, images);
 }

@@ -189,6 +189,110 @@ describe("computeControl", () => {
     }
   });
 
+  test("reaches Google Cloud with no key through workload identity federation when asked", async () => {
+    const audience =
+      "//iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/compute-control/providers/kubernetes";
+    const federated = {
+      ...enabled,
+      computeControl: {
+        ...enabled.computeControl,
+        gcpFederation: {
+          enabled: true,
+          audience,
+          serviceAccount: "control@example.iam.gserviceaccount.com",
+        },
+      },
+    };
+    const manifests = await render(federated);
+    const config = find(manifests, "ConfigMap", "cc-opengeni-compute-control-gcp-federation");
+    expect(JSON.parse(config.data["credentials.json"])).toEqual({
+      type: "external_account",
+      audience,
+      subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+      token_url: "https://sts.googleapis.com/v1/token",
+      service_account_impersonation_url:
+        "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/control@example.iam.gserviceaccount.com:generateAccessToken",
+      credential_source: { file: "/var/run/compute-gcp/token", format: { type: "text" } },
+    });
+    const env = {
+      name: "GOOGLE_APPLICATION_CREDENTIALS",
+      value: "/var/run/compute-gcp/credentials.json",
+    };
+    const mount = { name: "gcp-federation", mountPath: "/var/run/compute-gcp", readOnly: true };
+    const service = find(manifests, "Deployment", "cc-opengeni-compute-control").spec.template.spec;
+    const sweep = find(manifests, "CronJob", "cc-opengeni-compute-control-sweep").spec.jobTemplate
+      .spec.template.spec;
+    for (const pod of [service, sweep]) {
+      expect(pod.containers[0].env).toContainEqual(env);
+      expect(pod.containers[0].volumeMounts).toContainEqual(mount);
+      const volume = pod.volumes.find((v: { name: string }) => v.name === "gcp-federation");
+      expect(volume.projected.sources).toEqual([
+        {
+          serviceAccountToken: {
+            audience: `https:${audience}`,
+            expirationSeconds: 3600,
+            path: "token",
+          },
+        },
+        {
+          configMap: {
+            name: "cc-opengeni-compute-control-gcp-federation",
+            items: [{ key: "credentials.json", path: "credentials.json" }],
+          },
+        },
+      ]);
+    }
+    // The federated principal's own roles: no account to impersonate.
+    const direct = await render({
+      ...federated,
+      computeControl: {
+        ...federated.computeControl,
+        gcpFederation: { enabled: true, audience },
+      },
+    });
+    const credentials = JSON.parse(
+      find(direct, "ConfigMap", "cc-opengeni-compute-control-gcp-federation").data[
+        "credentials.json"
+      ],
+    );
+    expect(credentials.service_account_impersonation_url).toBeUndefined();
+    // Turning it on rolls the pods; leaving it off changes nothing.
+    const settings = (m: Manifest[]) =>
+      find(m, "Deployment", "cc-opengeni-compute-control").spec.template.metadata.annotations[
+        "opengeni.ai/compute-control-settings"
+      ];
+    const off = await render(enabled);
+    expect(settings(manifests)).not.toBe(settings(off));
+    expect(off.some((m) => m.metadata.name.endsWith("gcp-federation"))).toBe(false);
+    const offPod = find(off, "Deployment", "cc-opengeni-compute-control").spec.template.spec;
+    expect(JSON.stringify(offPod)).not.toContain("GOOGLE_APPLICATION_CREDENTIALS");
+
+    for (const [gcpFederation, message] of [
+      [{ enabled: true }, "computeControl.gcpFederation.audience must be the pool provider"],
+      [
+        { enabled: true, audience: "https://sts.googleapis.com" },
+        "computeControl.gcpFederation.audience must be the pool provider",
+      ],
+    ] as const) {
+      const refused = await helmTemplate({
+        ...enabled,
+        computeControl: { ...enabled.computeControl, gcpFederation },
+      });
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr).toContain(message);
+    }
+    // A key named as well would take its place silently.
+    const both = await helmTemplate({
+      ...federated,
+      computeControl: {
+        ...federated.computeControl,
+        extraEnv: [{ name: "GOOGLE_APPLICATION_CREDENTIALS", value: "/etc/compute/gcp/key.json" }],
+      },
+    });
+    expect(both.exitCode).not.toBe(0);
+    expect(both.stderr).toContain("remove it from computeControl.extraEnv");
+  });
+
   test("provisions on the upgrade that first enables it, under network policy", async () => {
     // An existing release with Postgres and network policy turns compute on:
     // the Job is applied with the release's other resources, among them the
@@ -493,6 +597,7 @@ describe("computeControl", () => {
         hostIdentity: {
           gcpProject: "example",
           gcpAccount: "hosts@example.iam.gserviceaccount.com",
+          gcpZones: ["europe-west1-b", "europe-west1-c"],
         },
       },
     });
@@ -501,6 +606,8 @@ describe("computeControl", () => {
     expect(args).toContain("--host-name=10.0.0.5");
     expect(args).toContain("--gce-project=example");
     expect(args).toContain("--gce-host-account=hosts@example.iam.gserviceaccount.com");
+    expect(args).toContain("--gce-host-zone=europe-west1-b");
+    expect(args).toContain("--gce-host-zone=europe-west1-c");
     for (const hostUrl of ["", "http://compute-control.example.com:8443", "https://x/path"]) {
       const refused = await helmTemplate({
         ...enabled,

@@ -294,7 +294,7 @@ e2e(
   "a browser opens on its first page even when that page fails to load",
   async () => {
     const root = await mkdtemp("/tmp/ogb-open-error-");
-    const supervisor = await BrowserSupervisor.open({ rootDirectory: root, maxSessions: 2 });
+    const supervisor = await BrowserSupervisor.open({ rootDirectory: root, maxSessions: 3 });
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -303,6 +303,18 @@ e2e(
     const freed = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
     const refused = `http://127.0.0.1:${freed.port}/`;
     freed.stop(true);
+    // Accepts connections and never answers, like a sign-in redirect whose
+    // next hop hangs behind a stalled proxy.
+    const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const redirecting = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        new Response(null, {
+          status: 307,
+          headers: { location: `http://127.0.0.1:${silent.port}/login` },
+        }),
+    });
     const open = (initialUrl: string) => ({
       browserSessionId: randomUUID(),
       controllerGeneration: randomUUID(),
@@ -327,11 +339,27 @@ e2e(
       expect(unreachable.notice).toContain(
         "initialUrl did not load (net::ERR_CONNECTION_REFUSED); the tab shows the browser's error page.",
       );
+      // A first page whose server (here the end of a redirect) never answers
+      // still opens the browser, on the browser's timed-out error page, and
+      // the tab answers at once.
+      const initialUrl = `http://127.0.0.1:${redirecting.port}/protected`;
+      const unanswered = await supervisor.createSession(open(initialUrl));
+      expect(unanswered.observation.target.url).toStartWith("chrome-error:");
+      expect(unanswered.notice).toContain(
+        "initialUrl did not load (net::ERR_TIMED_OUT); the tab shows the browser's error page.",
+      );
+      const started = Date.now();
+      const tabs = await supervisor.listTargets(unanswered);
+      expect(tabs).toHaveLength(1);
+      await supervisor.observe(unanswered, tabs[0]!.id);
+      expect(Date.now() - started).toBeLessThan(5_000);
     } finally {
       await supervisor.close();
       server.stop(true);
+      redirecting.stop(true);
+      silent.stop(true);
       await rm(root, { recursive: true, force: true });
     }
   },
-  90_000,
+  120_000,
 );

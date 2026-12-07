@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "0d37d7a224044c06ebf2440ef7667c2e93151e2872ab13d4996c2024e210128e"
+      "sha256": "86a85a21a87f4085c8e7b8697d144cf7442500f5f676e02cd5bb0e20f423e0e5"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -50,7 +50,7 @@
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "7fbdd57d9f02f7133d3b897f5af5334dab981d9c18aade3eea5e29f9482b0130"
+      "sha256": "7ee71bd8b3eb0abfaab0064731495c8a4693348af49ceec4289d56c8cbb98c39"
     },
     {
       "path": ".github/workflows/compute-release.yml",
@@ -1245,7 +1245,7 @@
       "workflow": ".github/workflows/compute-ci.yml",
       "job": "deploy",
       "step": "Terraform (GCP host fleet)",
-      "sha256": "cff12b37177650c612d1bf7fabe8b3fac4c08b8e709521a41c94ba709b93e36a"
+      "sha256": "5d815da262d003b05ea81ba3eee1917194d4556b7a1f86bdb62c056e4fc12e09"
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",

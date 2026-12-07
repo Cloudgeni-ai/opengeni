@@ -199,6 +199,7 @@ jobs:
           terraform -chdir=deploy/terraform/gcp-compute fmt -check
           terraform -chdir=deploy/terraform/gcp-compute init -backend=false -input=false
           terraform -chdir=deploy/terraform/gcp-compute validate
+          terraform -chdir=deploy/terraform/gcp-compute test
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version

@@ -227,6 +227,8 @@ export class RecordingAudioError extends Error {
     message: string,
     /** `interrupted`: ffmpeg was stopped from outside, so the step is retried. */
     readonly code: "invalid_audio" | "missing_chunk" | "ffmpeg_failed" | "interrupted",
+    /** For audio refused for its length: how long it was found to be against what its chunks declared. */
+    readonly length?: { measuredMilliseconds: number; declaredMilliseconds: number },
   ) {
     super(message);
   }
@@ -412,7 +414,10 @@ async function scanRunTimeline(
     decoded += length;
     placed += length;
     if (placed > limit || decoded > limit) {
-      throw new RecordingAudioError("The audio runs past its declared length", "invalid_audio");
+      throw new RecordingAudioError("The audio runs past its declared length", "invalid_audio", {
+        measuredMilliseconds: Math.round(Math.max(placed, decoded)),
+        declaredMilliseconds: Math.round(declaredMilliseconds),
+      });
     }
   };
   await runFfmpeg(
@@ -858,7 +863,10 @@ export async function prepareRecordingTrackAudio(input: {
     // Audio that came out materially longer than its chunks declared is not kept
     // (the second allows for frame rounding).
     if (reported !== null && reported > recordingDurationLimitMilliseconds(declared) + 1_000) {
-      throw new RecordingAudioError("The audio runs past its declared length", "invalid_audio");
+      throw new RecordingAudioError("The audio runs past its declared length", "invalid_audio", {
+        measuredMilliseconds: Math.round(reported),
+        declaredMilliseconds: Math.round(declared),
+      });
     }
     return {
       bytes: new Uint8Array(await readFile(output)),

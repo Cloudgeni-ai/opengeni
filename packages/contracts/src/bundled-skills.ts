@@ -25,6 +25,7 @@ const CURRENT_BUNDLED_SKILL_IDS = [
   "builtin:opengeni-client",
   "builtin:visualize",
   "builtin:document-parsing",
+  "builtin:code-review",
   "builtin:skill-management",
   "builtin:projects",
   "builtin:schedules",

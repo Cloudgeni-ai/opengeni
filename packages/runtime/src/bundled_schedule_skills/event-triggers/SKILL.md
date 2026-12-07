@@ -106,6 +106,15 @@ user asks.
 - A burst of events becomes one run. At most `maxRunsPerHour` event runs start
   in an hour (default 30); further events wait and arrive together. Raise it
   only for a real need.
+- `runPerSubject: true` starts one run per subject (a pull request, an issue,
+  a thread) instead of one for every pending event, and a subject's next run
+  waits while its previous run's chat is still working. Use it when each
+  subject needs its own run, such as reviewing every pull request again after
+  new commits.
+- `quietSeconds` waits until no new event about a run arrived for that many
+  seconds (0 to 900, and at most three times that after the first event), so a
+  series of pushes becomes one run. Leave it out to run a few seconds after
+  the first event.
 
 ## When a run starts
 

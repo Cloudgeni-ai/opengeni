@@ -946,6 +946,38 @@ describe("first-party permissions on a tool-policy update", () => {
     expect([...(narrowed.firstPartyMcpPermissions ?? [])].sort()).toEqual([...NARROW].sort());
   }, 180_000);
 
+  test("organization powers stay when narrowing, but only their holder adds one", async () => {
+    if (!available) return;
+    const owner = await workspace("perm-organization");
+    // The owner gave this chat's agent two organization powers.
+    const given: Permission[] = [...NARROW, "account:read", "billing:read"];
+    const created = await session(firstDb, {
+      ...owner,
+      tools: [OPENGENI],
+      firstPartyMcpPermissions: given,
+    });
+    // A Workspace admin, whose legacy role reads as covering them.
+    const workspaceAdmin = holder(owner.workspaceId, owner.accountId, ["workspace:admin"]);
+    const narrowed = await updateSessionToolPolicy(
+      deps(firstDb, new MemoryEventBus()),
+      workspaceAdmin,
+      created.id,
+      {
+        ...explicitTools([OPENGENI], 1),
+        firstPartyMcpPermissions: given.filter((permission) => permission !== "sessions:read"),
+      },
+    );
+    expect(narrowed.firstPartyMcpPermissions).toContain("billing:read");
+    await expect(
+      updateSessionToolPolicy(deps(firstDb, new MemoryEventBus()), workspaceAdmin, created.id, {
+        ...explicitTools([OPENGENI], narrowed.toolPolicyVersion!),
+        firstPartyMcpPermissions: [...(narrowed.firstPartyMcpPermissions ?? []), "account:admin"],
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    const after = await getSession(firstDb, owner.workspaceId, created.id);
+    expect(after?.firstPartyMcpPermissions).not.toContain("account:admin");
+  }, 180_000);
+
   test("a session with an open goal keeps goals:manage", async () => {
     if (!available) return;
     const owner = await workspace("perm-goal");

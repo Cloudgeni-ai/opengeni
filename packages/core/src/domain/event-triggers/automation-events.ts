@@ -234,6 +234,8 @@ export async function writeScheduledTaskEvents(
     triggers: events.triggers,
     maxRunsPerHour: events.maxRunsPerHour,
     once: events.triggers.length === 0 ? undefined : events.once,
+    runPerSubject: events.runPerSubject,
+    quietSeconds: events.quietSeconds,
   });
 }
 
