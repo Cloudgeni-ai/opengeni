@@ -3687,13 +3687,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         // The card found setup already done when it loaded: finished in another
         // window, on another device, or after the card was closed. Settle it
         // only while this chat still waits on it, and only for the person it
-        // asked; anyone else viewing a shared chat leaves it as it is.
+        // asked; anyone else viewing a shared chat leaves it as it is. A failed
+        // lookup answers as an error, which the card retries on its next view.
         const card = await latestCapabilityAuthNotice(db, {
           workspaceId,
           sessionId,
           capabilityId: target.capabilityId,
           ...(target.endpointUrl ? { endpointUrl: target.endpointUrl } : {}),
-        }).catch(() => null);
+        });
         if (!card || !noticeKeys.some((entry) => card.awaitingConnectionKeys.includes(entry.key)))
           return c.json({
             outcome: "not_needed",

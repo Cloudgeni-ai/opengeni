@@ -266,8 +266,9 @@ export function continueAfterCapabilitySetup(
  * as finishing setup on the card would have. Never fails the card. Sent once
  * per wait (`awaitingSince`, when the chat began waiting): every view and
  * remount of the card shares it, and a later wait in the same chat is settled
- * again. A request that failed in transit or found the capability not yet
- * ready is sent again by the next view.
+ * again. A request that failed in transit or on the server, found the
+ * capability not yet ready, or found the chat waiting on another card is sent
+ * again by the next view.
  */
 export function settleFinishedCapabilityCard(
   client: ChatClient<OpenGeniClient>,
@@ -288,7 +289,12 @@ export function settleFinishedCapabilityCard(
     )
     .then(
       (response) => {
-        if (response?.outcome === "not_needed" && response.reason === "not_ready")
+        // Not ready yet, or the chat waits on another card for now: either
+        // may change within the same wait, so the next view asks again.
+        if (
+          response?.outcome === "not_needed" &&
+          (response.reason === "not_ready" || response.reason === "no_card")
+        )
           settledCards.delete(key);
       },
       // One that failed in transit (status 0) or on the server is sent again;

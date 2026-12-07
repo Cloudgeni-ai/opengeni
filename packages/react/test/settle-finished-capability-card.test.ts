@@ -36,21 +36,24 @@ test("a card's views settle each wait once, and a later wait in the same chat ag
   expect(calls).toHaveLength(2);
 });
 
-test("a failed or not-yet-ready settle is sent again by the next view; a refused one is not", async () => {
+test("a failed, not-yet-ready or not-yet-waited-on settle is sent again by the next view; a refused one is not", async () => {
   const { calls, client: fake } = client([
     // What the SDK raises when the request fails in transit.
     new OpenGeniApiError(0, "", { outcomeUnknown: true }),
     new OpenGeniApiError(503, "", {}),
     { outcome: "not_needed", reason: "not_ready" },
+    // The chat waits on another card for now; this card may be asked later
+    // within the same wait.
+    { outcome: "not_needed", reason: "no_card" },
     { outcome: "queued", updateId: "u1" },
   ]);
   const settle = () =>
     settleFinishedCapabilityCard(fake, "ws-retry", "chat", "api:fiken", "2026-12-07T10:00:00.000Z");
-  for (let view = 0; view < 5; view += 1) {
+  for (let view = 0; view < 6; view += 1) {
     settle();
     await flush();
   }
-  expect(calls).toHaveLength(4);
+  expect(calls).toHaveLength(5);
 
   const refused = client([new OpenGeniApiError(400, "", {})]);
   for (let view = 0; view < 3; view += 1) {
