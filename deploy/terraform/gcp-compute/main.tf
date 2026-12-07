@@ -143,9 +143,10 @@ moved {
 # contents; keep anything whose name is itself sensitive in another bucket.
 locals {
   archive_objects = "projects/_/buckets/${google_storage_bucket.archive.name}/objects/"
-  # The prefix as the archive client uses it, without the slashes a
-  # setting may carry ("archive/" and "archive" name the same objects).
-  archive_path = trim(var.archive_prefix, "/")
+  # The prefix as the archive client uses it: its non-empty segments, so
+  # "archive/", "/archive" and "archive" name the same objects, and
+  # "archive//staging" those under "archive/staging".
+  archive_path = join("/", compact(split("/", var.archive_prefix)))
 }
 
 resource "google_storage_bucket_iam_member" "host_archive_objects" {

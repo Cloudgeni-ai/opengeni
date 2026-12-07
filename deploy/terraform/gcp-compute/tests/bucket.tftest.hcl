@@ -52,6 +52,19 @@ run "the_default_prefix_names_its_objects" {
   }
 }
 
+run "repeated_slashes_inside_a_prefix_name_the_objects_the_client_uses" {
+  command = plan
+
+  variables {
+    archive_prefix = "/archive//staging/"
+  }
+
+  assert {
+    condition     = strcontains(google_storage_bucket_iam_member.host_archive_objects[0].condition[0].expression, "/objects/archive/staging/\")")
+    error_message = "the condition does not name the objects under archive/staging/"
+  }
+}
+
 run "an_empty_prefix_is_refused" {
   command = plan
 
