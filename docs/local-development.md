@@ -221,10 +221,21 @@ backend, and the native prerequisites no longer need the Temporal CLI. A
 loopback `OPENGENI_TEMPORAL_HOST` (the `.env.example` value) is cleared so the
 engine does not try to drain a Temporal that is not running; a remote host is
 kept. Set `OPENGENI_ORCHESTRATOR_DRAIN=true` to start local Temporal as well
-and test a cutover. For manual startup, leave `temporal` out:
+and test a cutover. User scheduled tasks need the grant described in
+[deployment](deployment.md#scheduled-tasks-on-the-postgres-orchestrator);
+run it after `bun run dev` has migrated:
+
+```bash
+docker compose exec postgres psql -U opengeni -d opengeni -c "GRANT EXECUTE ON FUNCTION opengeni_private.claim_due_scheduled_task_fires_v1(integer, integer), opengeni_private.list_scheduled_task_handover_candidates_v1(text, uuid, integer) TO opengeni_app"
+```
+
+For manual startup, leave `temporal` out and clear the loopback Temporal host
+that `.env.example` sets, which `bun run dev` would otherwise clear for you
+(an empty value counts as unset):
 
 ```bash
 docker compose up -d postgres nats garage
+export OPENGENI_TEMPORAL_HOST=
 ```
 
 A Temporal container left running from an earlier default-mode start is not
