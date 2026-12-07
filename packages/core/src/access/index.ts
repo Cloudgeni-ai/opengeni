@@ -930,11 +930,12 @@ const agentWorkspaceOrganizationPowers = new Set<Permission>(
 
 /**
  * What the one who started an agent's turn holds in the organization right
- * now: the person, or without one the authenticated subject the turn records
- * (a key, or the person a scheduled run acts for). A service name a key
- * caller asserted is provenance, never an identity, so such a turn holds
- * nothing; so does a token without a live turn, a stale attempt, or an
- * initiator that isn't an active member or key.
+ * now: the person (including the one a scheduled run acts for), or a key
+ * recorded as a `subject` initiator. Turns a key starts record it as a
+ * `service` initiator, the same shape as a service name a key caller merely
+ * asserts, so neither counts as an identity and such a turn holds nothing; so
+ * does a token without a live turn, a stale attempt, or an initiator that
+ * isn't an active member or key.
  */
 async function agentTurnInitiatorOrganizationPermissions(
   deps: AccessDeps,

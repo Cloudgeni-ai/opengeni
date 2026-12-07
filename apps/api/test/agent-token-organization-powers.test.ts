@@ -337,7 +337,7 @@ describe("agent tokens exercise organization powers only as far as the turn's in
     ).toBe(403);
   });
 
-  test("a service name a key caller asserts never counts as the person or key it names", async () => {
+  test("a key-started or service-named turn never counts as the person or key it names", async () => {
     const server = app();
     const org = await organization();
     for (const spoofed of [org.owner, `api_key:${org.ownerKey.id}`]) {

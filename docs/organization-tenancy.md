@@ -1715,11 +1715,11 @@ An agent's token also never exercises an organization power beyond what the
 one who started its turn holds in the organization right now. When a token
 carries any (`account:read`, `account:admin`, `workspace:create`,
 `billing:read`, `billing:manage`, `api_keys:manage`, `members:manage`,
-`usage_allowances:manage`), the server reads the live turn's initiator (the
-person, or for a run without one the key or person it was authenticated as)
-and keeps each power in the token's organization grant only if that
-initiator holds it literally, or holds `account:admin`; a refused agent is
-told that whoever started its turn doesn't hold it. The organization-only
+`usage_allowances:manage`), the server reads the person who started the live
+turn (for a scheduled run, the person it acts for) and keeps each power in
+the token's organization grant only if that person holds it literally, or
+holds `account:admin`; a refused agent is told that whoever started its turn
+doesn't hold it. The organization-only
 ones are dropped from its workspace grant the same way; `api_keys:manage`
 and `members:manage` stay there, where they mean the workspace's own keys
 and members. So a chat a Workspace admin started, or one carrying powers
@@ -1727,9 +1727,10 @@ given before the creation check, can't list, revoke or mint the
 organization's keys, change billing or manage its members, while the
 owner's agents keep everything. A token whose turn has ended holds no
 organization power, and neither does one whose turn was started by
-something other than a person or a key: an external user, or a service
-name a key caller asserted, which is provenance and never counts as the
-person or key it names. A child chat keeps a power from its
+something other than a person: a key, an external user, or a service name
+a key caller asserted. A key-started turn is recorded the same way as an
+asserted service name, so neither is read as an identity, whatever the name
+says. A child chat keeps a power from its
 parent only while the token creating it still carries it literally, so a
 token narrowed below its chat can't hand a child back what it lacks; a
 child that omits its permissions simply inherits without it. Local and
