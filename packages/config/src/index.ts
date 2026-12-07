@@ -13843,14 +13843,19 @@ const SANDBOX_PAID_HISTORY_RAISED_TIERS: readonly string[] = ["free", "new", "no
  * subscription (`paidHistory`) is a paying customer and gets the limits of a
  * paid plan (SANDBOX_PAID_HISTORY_PLAN_TIER) instead of the unpaid bounds.
  * A tier the table leaves unbounded (for example `none` without subscription
- * plans) stays unbounded. Its plan tier itself is unchanged.
+ * plans) stays unbounded, and `none` on a deployment without subscription
+ * plans keeps its own limits: there it is every organization's ordinary
+ * tier, not an unpaid one (sandboxPlanTierUnpaid). Its plan tier itself is
+ * unchanged.
  */
 export function sandboxPlanLimitTier(
   limits: SandboxPlanLimits,
   standing: { tier: string; paidHistory?: boolean | undefined },
+  options: { subscriptionPlansEnabled?: boolean | undefined } = {},
 ): string {
   return standing.paidHistory === true &&
     SANDBOX_PAID_HISTORY_RAISED_TIERS.includes(standing.tier) &&
+    sandboxPlanTierUnpaid(standing.tier, options) &&
     Object.hasOwn(limits, standing.tier)
     ? SANDBOX_PAID_HISTORY_PLAN_TIER
     : standing.tier;
@@ -13861,8 +13866,9 @@ export function sandboxPlanLimitTier(
 export function sandboxPlanLimitForStanding(
   limits: SandboxPlanLimits,
   standing: { tier: string; paidHistory?: boolean | undefined },
+  options: { subscriptionPlansEnabled?: boolean | undefined } = {},
 ): SandboxPlanLimit {
-  const tier = sandboxPlanLimitTier(limits, standing);
+  const tier = sandboxPlanLimitTier(limits, standing, options);
   return Object.hasOwn(limits, tier) ? (limits[tier] ?? {}) : {};
 }
 

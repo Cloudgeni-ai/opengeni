@@ -3376,6 +3376,27 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
     expect(sandboxPlanLimitForStanding(withoutPlans, { tier: "none", paidHistory: true })).toEqual(
       {},
     );
+    // Without subscription plans `none` is every organization's ordinary
+    // tier: an operator's caps on it hold for one that bought credit too.
+    const noneCaps = parseSandboxPlanLimitsJson(
+      '{"none":{"runningBoxesPerOrganization":1,"viewerOnlyBoxesPerOrganization":1}}',
+      { subscriptionPlansEnabled: false },
+    );
+    const plansOff = { subscriptionPlansEnabled: false };
+    expect(sandboxPlanLimitTier(noneCaps, { tier: "none", paidHistory: true }, plansOff)).toBe(
+      "none",
+    );
+    expect(
+      sandboxPlanLimitForStanding(noneCaps, { tier: "none", paidHistory: true }, plansOff),
+    ).toEqual({ runningBoxesPerOrganization: 1, viewerOnlyBoxesPerOrganization: 1 });
+    // Free stays an unpaid tier there and is still raised.
+    expect(
+      sandboxPlanLimitTier(
+        DEFAULT_SANDBOX_PLAN_LIMITS,
+        { tier: "free", paidHistory: true },
+        plansOff,
+      ),
+    ).toBe("pro");
     // An operator's paid-plan limits apply; a table without one leaves the
     // paying customer unbounded, as it leaves Pro.
     const operator = parseSandboxPlanLimitsJson(

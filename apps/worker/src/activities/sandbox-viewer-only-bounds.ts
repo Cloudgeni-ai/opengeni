@@ -204,7 +204,9 @@ export async function boundViewerOnlyWarmBoxes(
       // as admission does.
       organizationLimits.set(
         accountId,
-        sandboxPlanLimitForStanding(planLimits, standing).viewerOnlyBoxesPerOrganization,
+        sandboxPlanLimitForStanding(planLimits, standing, {
+          subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+        }).viewerOnlyBoxesPerOrganization,
       );
     } catch (error) {
       exempt.add(accountId);

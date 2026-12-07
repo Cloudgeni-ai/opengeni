@@ -51964,7 +51964,7 @@ export async function resolveSandboxComputeStanding(
     // subscription plans a plan-less organization is unbounded, but the
     // promotion decisions of its people still apply.
     const restrictable = UNPAID_SANDBOX_PLAN_TIERS.includes(standing.tier) && !standing.paidHistory;
-    const limit = sandboxPlanLimitForStanding(input.limits, standing);
+    const limit = sandboxPlanLimitForStanding(input.limits, standing, plans);
     const needsSeconds =
       bounded &&
       (limit.boxSecondsPerOrganizationPerDay !== undefined ||
@@ -54103,7 +54103,9 @@ async function acquireLeaseOnce(
         // bounds (sandboxPlanLimitTier).
         const planLimit =
           input.sandboxPlanLimits && planStanding !== null
-            ? sandboxPlanLimitForStanding(input.sandboxPlanLimits, planStanding)
+            ? sandboxPlanLimitForStanding(input.sandboxPlanLimits, planStanding, {
+                subscriptionPlansEnabled: input.subscriptionPlansEnabled,
+              })
             : {};
         // Free-compute bounds shared by every holder kind (docs/deployment.md,
         // "Free compute bounds"). A closed tier (running limit 0) or a spent

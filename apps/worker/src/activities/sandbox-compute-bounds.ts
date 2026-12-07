@@ -187,7 +187,9 @@ export async function boundComputeBoundedWarmBoxes(
       });
       // An unpaid-tier organization that bought credit or paid gets a paid
       // plan's limits: none of the daily box time or all-holder idle drain.
-      const limit = sandboxPlanLimitForStanding(planLimits, standing);
+      const limit = sandboxPlanLimitForStanding(planLimits, standing, {
+        subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+      });
       const turnlessYoung = await youngOrganizationTurnless(db, fleetLimits, {
         accountId,
         unpaid:
@@ -464,7 +466,9 @@ export async function drainClosedComputeOrganizations(
         workspaceId: [...workspaces][0]!,
         limits: planLimits,
       });
-      const limit = sandboxPlanLimitForStanding(planLimits, standing);
+      const limit = sandboxPlanLimitForStanding(planLimits, standing, {
+        subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+      });
       let isClosed = limit.runningBoxesPerOrganization === 0;
       const unpaid = UNPAID_SANDBOX_PLAN_TIERS.includes(standing.tier) && !standing.paidHistory;
       if (!isClosed && !unpaid) return;

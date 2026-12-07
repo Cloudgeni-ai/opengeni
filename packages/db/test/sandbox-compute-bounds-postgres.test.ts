@@ -466,6 +466,25 @@ describe("free compute bounds (real PostgreSQL)", () => {
       }
     }, 120_000);
 
+    test("keeps an operator's caps without subscription plans, after a top-up too", async () => {
+      const plansOff = { subscriptionPlansEnabled: false };
+      const noneCaps: SandboxPlanLimits = {
+        ...limitsWithoutPlans,
+        none: { runningBoxesPerOrganization: 1, viewerOnlyBoxesPerOrganization: 1 },
+      };
+      const org = await selfServe();
+      await admin`insert into credit_ledger_entries (account_id, type, amount_micros, idempotency_key)
+        values (${org.accountId}::uuid, 'credit_topup', 5000000, ${crypto.randomUUID()})`;
+      forgetCaches();
+      expect(await acquire(org, "direct", { ...plansOff, planLimits: noneCaps })).toMatchObject({
+        role: "spawner",
+        sandboxPlanTier: "none",
+        sandboxPaidHistory: true,
+      });
+      const refused = await refusal(acquire(org, "direct", { ...plansOff, planLimits: noneCaps }));
+      expect([refused.reason, refused.limit]).toEqual(["running", 1]);
+    }, 60_000);
+
     test("is still restricted by a held or denied decision without subscription plans", async () => {
       const plansOff = { subscriptionPlansEnabled: false };
       for (const decision of ["held", "denied"] as const) {
