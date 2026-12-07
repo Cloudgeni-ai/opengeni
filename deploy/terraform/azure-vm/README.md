@@ -244,24 +244,14 @@ No Opengeni VM, model or Opengeni image is created then; `host_bundle` and
    identity with Storage Blob Data Contributor on `terraform output
    archive_container_id`, for the subject
    `system:serviceaccount:<namespace>:<release>-opengeni-compute-control`).
-   The chart sets no pod label for the workload identity webhook, so
-   project the token yourself (tested):
 
    ```yaml
    computeControl:
+     podLabels: {azure.workload.identity/use: "true"}
+     serviceAccount:
+       annotations: {azure.workload.identity/client-id: <the identity's client id>}
      extraEnv:
        - {name: AZURE_STORAGE_ACCOUNT_NAME, value: <terraform output archive_storage_account>}
-       - {name: AZURE_CLIENT_ID, value: <the identity's client id>}
-       - {name: AZURE_TENANT_ID, value: <tenant id>}
-       - {name: AZURE_AUTHORITY_HOST, value: "https://login.microsoftonline.com/"}
-       - {name: AZURE_FEDERATED_TOKEN_FILE, value: /var/run/secrets/azure/tokens/azure-identity-token}
-     extraVolumes:
-       - name: azure-identity-token
-         projected:
-           sources:
-             - serviceAccountToken: {path: azure-identity-token, audience: api://AzureADTokenExchange, expirationSeconds: 3600}
-     extraVolumeMounts:
-       - {name: azure-identity-token, mountPath: /var/run/secrets/azure/tokens, readOnly: true}
    ```
 3. Admit the hosts' addresses at Opengeni's ingress: sandboxes and the
    agent link reach Opengeni's public names from them.

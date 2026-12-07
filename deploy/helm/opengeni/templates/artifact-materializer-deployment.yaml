@@ -28,6 +28,9 @@ spec:
       labels:
         {{- include "opengeni.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: artifact-materializer
+        {{- with $materializer.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
         opengeni.ai/worker-role: artifact-materializer
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
