@@ -209,16 +209,25 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
   const [error, setError] = useState<string | null>(null);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+  const chatCatalog = useRef(context.workspaceCapabilityCatalog);
+  chatCatalog.current = context.workspaceCapabilityCatalog;
+  const refreshChatCatalog = context.refreshWorkspaceMcpServers;
   useEffect(() => {
     let active = true;
     // Read-only lookup lets anyone return to the existing connection card after
     // someone adds the server; only a human who may add integrations creates it.
     void context.client
       .listCapabilities(workspaceId)
-      .then((catalog) => {
+      .then(async (catalog) => {
         if (!active) return;
         const existing = addedSetupServer(catalog.items, proposal.endpointUrl);
-        if (existing) onRegistered(existing.id, expandedRef.current);
+        if (!existing) return;
+        // Added since the chat read its catalog (in another tab or on another
+        // device): read it again first, so the card that follows is the
+        // server's own connection card with its real state, not a generic one.
+        if (!chatCatalog.current.some((entry) => entry.id === existing.id))
+          await refreshChatCatalog(workspaceId).catch(() => undefined);
+        if (active) onRegistered(existing.id, expandedRef.current);
       })
       .catch(() => {
         // Submission reads the catalog again and reports any uncertainty.
@@ -229,7 +238,7 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
     return () => {
       active = false;
     };
-  }, [context.client, workspaceId, proposal.endpointUrl, onRegistered]);
+  }, [context.client, workspaceId, proposal.endpointUrl, onRegistered, refreshChatCatalog]);
   const canManage = canAddWorkspaceIntegrations(
     context.accessContext,
     workspaceId,

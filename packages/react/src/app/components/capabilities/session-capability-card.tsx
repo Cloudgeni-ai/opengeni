@@ -103,6 +103,21 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
     () => setRegistered((current) => (current?.open ? { ...current, open: false } : current)),
     [],
   );
+  // The added server last seen in the chat's catalog: a catalog read in
+  // flight (another card refreshing it) never sends the card back to checking.
+  const [knownAdded, setKnownAdded] = useState<string | null>(null);
+  const setupRequest = props.item.setupRequest;
+  // A server the agent asked to add that is in the workspace already is that
+  // server's connection card from the first paint: opening the chat never
+  // shows the add-server step before the card turns Connected.
+  const addedId =
+    setupRequest && !setupRequest.mcpSetup && !registered
+      ? context.workspaceMcpCatalogLoadedSuccessfully
+        ? (addedSetupServer(context.workspaceCapabilityCatalog, setupRequest.endpointUrl)?.id ??
+          null)
+        : knownAdded
+      : null;
+  if (addedId && addedId !== knownAdded) setKnownAdded(addedId);
   if (props.item.capability?.inputs?.length && !registered) {
     return (
       <SessionConnectInputsCard
@@ -113,17 +128,8 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       />
     );
   }
-  const setupRequest = props.item.setupRequest;
-  // A server the agent asked to add that is in the workspace already is that
-  // server's connection card from the first paint: opening the chat never
-  // shows the add-server step before the card turns Connected.
-  const added =
-    setupRequest && !setupRequest.mcpSetup && !registered
-      ? context.workspaceMcpCatalogLoadedSuccessfully
-        ? addedSetupServer(context.workspaceCapabilityCatalog, setupRequest.endpointUrl)
-        : undefined
-      : undefined;
-  const current = registered ?? (added ? { id: added.id, restoreFocus: false, open: false } : null);
+  const current =
+    registered ?? (addedId ? { id: addedId, restoreFocus: false, open: false } : null);
   // Until the catalog has loaded, whether the server is added isn't known.
   if (
     setupRequest &&

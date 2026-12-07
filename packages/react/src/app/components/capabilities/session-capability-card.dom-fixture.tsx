@@ -935,10 +935,45 @@ describe("conversation connection card", () => {
 
   test("when the chat's catalog failed, the card checks on its own before offering Review server", async () => {
     createdCatalogItem = addedServer;
+    const refresh = mock(async () => {});
+    const previousRefresh = context.refreshWorkspaceMcpServers;
+    context.refreshWorkspaceMcpServers = refresh;
     const { h, texts } = await textsWhileRendering({ ready: true, loaded: false }, catalogItem);
     try {
       // Its own read finds the server: straight to the connection card.
       expect(texts.some((text) => text.includes("Review server"))).toBe(false);
+      expect(h.host.textContent).toContain("Connect Internal Tools");
+      // The chat's catalog predates the server: it is read again first, so
+      // the card that follows is the server's own card with its real state.
+      expect(refresh).toHaveBeenCalledWith("workspace");
+    } finally {
+      context.refreshWorkspaceMcpServers = previousRefresh;
+      createdCatalogItem = null;
+      resetCatalogFlags();
+      await h.close();
+    }
+  });
+
+  test("a requested server already added stays its connection card while the catalog reloads", async () => {
+    createdCatalogItem = addedServer;
+    const { h } = await textsWhileRendering({ ready: true, loaded: true }, addedServer);
+    try {
+      expect(h.host.textContent).toContain("Connect Internal Tools");
+      // Another card refreshes the chat's catalog: nothing goes back to checking.
+      const texts: string[] = [];
+      const observer = new MutationObserver(() => texts.push(h.host.textContent ?? ""));
+      observer.observe(h.host, { childList: true, subtree: true, characterData: true });
+      Object.assign(context, { workspaceMcpCatalogLoadedSuccessfully: false });
+      await h.rerender("workspace");
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+      observer.disconnect();
+      expect(
+        texts.some(
+          (text) =>
+            text.includes("Review server") ||
+            text.includes(t("sessionMcpCapabilityCard.checkingConnection")),
+        ),
+      ).toBe(false);
       expect(h.host.textContent).toContain("Connect Internal Tools");
     } finally {
       createdCatalogItem = null;
