@@ -183,9 +183,10 @@ function policiesSelectingEveryPod(policies: unknown[]): boolean {
  * add up across policies, so one permissive rule anywhere reopens them.
  *
  * This reads objects only. It cannot tell whether the cluster enforces
- * NetworkPolicy at all, and it does not judge an IPv6 block, which on an
- * IPv4-only Cilium cluster also allows external IPv4. The live probe in
- * docs/deployment.md is the proof. */
+ * NetworkPolicy at all. It reports every IPv6 block as a gap it cannot judge,
+ * because on an IPv4-only Cilium cluster `::/0` also allows external IPv4,
+ * including the metadata address. The live probe in docs/deployment.md is the
+ * proof. */
 export function metadataEgressPolicyGaps(networkPolicies: unknown): string[] {
   const items = isRecord(networkPolicies) ? arrayAt(networkPolicies, ["items"]) : [];
   const egressPolicies = items.filter((policy) => networkPolicyTypes(policy).includes("Egress"));
@@ -204,6 +205,10 @@ export function metadataEgressPolicyGaps(networkPolicies: unknown): string[] {
       for (const peer of peers) {
         const cidr = stringAt(peer, ["ipBlock", "cidr"]);
         if (cidr === null) continue;
+        if (cidr.includes(":")) {
+          gaps.push(`${name} has an IPv6 ipBlock ${cidr}, which this check cannot judge`);
+          continue;
+        }
         const except = arrayAt(peer, ["ipBlock", "except"]).filter(
           (entry): entry is string => typeof entry === "string",
         );
@@ -284,9 +289,18 @@ export function namespaceLabels(namespace: unknown, name: string): Record<string
   return labels;
 }
 
-async function main(): Promise<void> {
-  const args = parseOpenSandboxClusterVerificationArgs(process.argv.slice(2));
-  const service = kubectlJson([
+/** Reads a kubectl JSON object; given `kubectl` arguments after the binary. */
+export type KubectlJsonReader = (args: string[]) => unknown;
+
+/** Runs every check against the cluster `readJson` reads. The NetworkPolicies
+ * and the cluster-scoped sandbox Namespace are read only when a flag asks for
+ * the checks that need them, so a credential limited to the two OpenSandbox
+ * namespaces still passes the others. */
+export function verifyOpenSandboxCluster(
+  args: OpenSandboxClusterVerificationArgs,
+  readJson: KubectlJsonReader,
+) {
+  const service = readJson([
     "-n",
     args.systemNamespace,
     "get",
@@ -295,7 +309,7 @@ async function main(): Promise<void> {
     "-o",
     "json",
   ]);
-  const deployment = kubectlJson([
+  const deployment = readJson([
     "-n",
     args.systemNamespace,
     "get",
@@ -304,7 +318,7 @@ async function main(): Promise<void> {
     "-o",
     "json",
   ]);
-  const batchSandboxes = kubectlJson([
+  const batchSandboxes = readJson([
     "-n",
     args.namespace,
     "get",
@@ -312,7 +326,7 @@ async function main(): Promise<void> {
     "-o",
     "json",
   ]);
-  const pools = kubectlJson([
+  const pools = readJson([
     "-n",
     args.namespace,
     "get",
@@ -320,17 +334,15 @@ async function main(): Promise<void> {
     "-o",
     "json",
   ]);
-  const pods = kubectlJson(["-n", args.namespace, "get", "pods", "-o", "json"]);
-  const networkPolicies = kubectlJson([
-    "-n",
-    args.namespace,
-    "get",
-    "networkpolicies.networking.k8s.io",
-    "-o",
-    "json",
-  ]);
-  const sandboxNamespace = kubectlJson(["get", "namespace", args.namespace, "-o", "json"]);
-  const ingress = kubectlJson([
+  const pods = readJson(["-n", args.namespace, "get", "pods", "-o", "json"]);
+  const networkPolicies =
+    args.expectMetadataEgressDenied || args.expectSandboxIngressIsolated
+      ? readJson(["-n", args.namespace, "get", "networkpolicies.networking.k8s.io", "-o", "json"])
+      : null;
+  const sandboxNamespace = args.expectSandboxIngressIsolated
+    ? readJson(["get", "namespace", args.namespace, "-o", "json"])
+    : null;
+  const ingress = readJson([
     "-n",
     args.systemNamespace,
     "get",
@@ -356,19 +368,23 @@ async function main(): Promise<void> {
     pods: arrayAt(pods, ["items"]).length,
   };
   const forbiddenEnv = forbiddenEnvironmentNames(pods);
-  const metadataEgressGaps = metadataEgressPolicyGaps(networkPolicies);
-  const sandboxIngressGaps = sandboxIngressPolicyGaps(
-    networkPolicies,
-    namespaceLabels(sandboxNamespace, args.namespace),
-  );
+  // null: not checked, because no flag asked for it.
+  const metadataEgressGaps = args.expectMetadataEgressDenied
+    ? metadataEgressPolicyGaps(networkPolicies)
+    : null;
+  const sandboxIngressGaps = args.expectSandboxIngressIsolated
+    ? sandboxIngressPolicyGaps(networkPolicies, namespaceLabels(sandboxNamespace, args.namespace))
+    : null;
   const checks = {
     clusterIpOnly: serviceType === "ClusterIP",
     ingressGatewayClusterIp: ingressType === "ClusterIP",
     lifecycleApiKeySecretBacked: serverApiKeySecretBacked,
     sandboxCredentialsAbsent: forbiddenEnv.length === 0,
     // What the policy objects say, not whether the cluster enforces them.
-    metadataEgressDeniedByPolicyObjects: metadataEgressGaps.length === 0,
-    sandboxIngressIsolatedByPolicyObjects: sandboxIngressGaps.length === 0,
+    metadataEgressDeniedByPolicyObjects:
+      metadataEgressGaps === null ? null : metadataEgressGaps.length === 0,
+    sandboxIngressIsolatedByPolicyObjects:
+      sandboxIngressGaps === null ? null : sandboxIngressGaps.length === 0,
     zeroOwnedResources: counts.batchSandboxes === 0 && counts.pools === 0 && counts.pods === 0,
   };
   const passed =
@@ -377,12 +393,9 @@ async function main(): Promise<void> {
     checks.lifecycleApiKeySecretBacked &&
     checks.sandboxCredentialsAbsent &&
     (!args.expectZero || checks.zeroOwnedResources) &&
-    (!args.expectMetadataEgressDenied || checks.metadataEgressDeniedByPolicyObjects) &&
-    (!args.expectSandboxIngressIsolated || checks.sandboxIngressIsolatedByPolicyObjects);
-  const artifact = {
-    schemaVersion: 1,
-    checkedAt: new Date().toISOString(),
-    context: kubectlText(["config", "current-context"]).trim(),
+    (!args.expectMetadataEgressDenied || checks.metadataEgressDeniedByPolicyObjects === true) &&
+    (!args.expectSandboxIngressIsolated || checks.sandboxIngressIsolatedByPolicyObjects === true);
+  return {
     namespaces: { system: args.systemNamespace, sandbox: args.namespace },
     serviceType,
     ingressType,
@@ -393,10 +406,21 @@ async function main(): Promise<void> {
     checks,
     passed,
   };
+}
+
+async function main(): Promise<void> {
+  const args = parseOpenSandboxClusterVerificationArgs(process.argv.slice(2));
+  const result = verifyOpenSandboxCluster(args, kubectlJson);
+  const artifact = {
+    schemaVersion: 1,
+    checkedAt: new Date().toISOString(),
+    context: kubectlText(["config", "current-context"]).trim(),
+    ...result,
+  };
   const text = `${JSON.stringify(artifact, null, 2)}\n`;
   if (args.output) await writeFile(args.output, text, { mode: 0o600 });
   console.log(text.trimEnd());
-  if (!passed) process.exitCode = 2;
+  if (!result.passed) process.exitCode = 2;
 }
 
 function kubectlJson(args: string[]): unknown {

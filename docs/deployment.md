@@ -4009,8 +4009,14 @@ again after changing the network plugin, the policy engine or the policy.
 adds a check of the objects themselves: it reads every `NetworkPolicy` in the
 namespace and fails when, taken together, they would let a sandbox Pod reach
 one of the addresses above (no policy, or a second policy whose allows reopen
-them). It cannot see whether the cluster enforces policies, so it complements
-the probe and does not replace it.
+them). It also fails on any IPv6 `ipBlock`, the dual-stack policy above
+included, because it cannot tell from the objects whether the engine applies
+that block to IPv4 too; on such a cluster rely on the probe. It cannot see
+whether the cluster enforces policies, so it complements the probe and does
+not replace it. The verifier reads `NetworkPolicy` objects, and the
+cluster-scoped sandbox `Namespace` for the ingress check, only when one of
+these flags asks for them, so a credential limited to the two OpenSandbox
+namespaces still runs the other checks.
 
 This repository's tests cover the manifest and the plan. The manifest was also
 run on local kind clusters with Calico, Cilium and kind's own CNI against a

@@ -20,6 +20,7 @@ import {
   sandboxIngressPolicyGaps,
   selectorMatchesLabels,
   selectorSelectsEverything,
+  verifyOpenSandboxCluster,
 } from "./verify-opensandbox-cluster";
 
 async function shippedPolicies(file: string): Promise<Record<string, unknown>[]> {
@@ -186,6 +187,23 @@ describe("OpenSandbox operator harnesses", () => {
       },
     };
     expect(metadataEgressPolicyGaps({ items: [strict] })).toEqual([]);
+
+    // An IPv6 block is a gap the check cannot judge: on an IPv4-only Cilium
+    // cluster `::/0` also allows external IPv4, metadata included.
+    const ipv6 = {
+      metadata: { name: "ipv6-egress" },
+      spec: {
+        podSelector: {},
+        policyTypes: ["Egress"],
+        egress: [{ to: [{ ipBlock: { cidr: "::/0" } }] }],
+      },
+    };
+    expect(metadataEgressPolicyGaps({ items: [ipv6] })).toEqual([
+      "ipv6-egress has an IPv6 ipBlock ::/0, which this check cannot judge",
+    ]);
+    expect(metadataEgressPolicyGaps({ items: [...shipped, ipv6] })).toEqual([
+      "ipv6-egress has an IPv6 ipBlock ::/0, which this check cannot judge",
+    ]);
     expect(
       metadataEgressPolicyGaps({
         items: [{ metadata: { name: "in" }, spec: { podSelector: {}, policyTypes: ["Ingress"] } }],
@@ -335,6 +353,77 @@ describe("OpenSandbox operator harnesses", () => {
     expect(parseOpenSandboxClusterVerificationArgs([])).toMatchObject({
       expectSandboxIngressIsolated: false,
     });
+  });
+
+  test("reads NetworkPolicies and the sandbox Namespace only when a flag asks for them", async () => {
+    const egress = await shippedPolicies("opensandbox-sandbox-egress-networkpolicy.yaml");
+    const ingress = await shippedPolicies("opensandbox-sandbox-ingress-networkpolicy.yaml");
+    const reads: string[] = [];
+    // A credential limited to the two OpenSandbox namespaces: it cannot list
+    // NetworkPolicies unless granted, and never reads a cluster-scoped object.
+    const restricted = (allowPolicies: boolean) => (args: string[]) => {
+      const call = args.join(" ");
+      reads.push(call);
+      if (call === "get namespace opensandbox -o json") throw new Error("forbidden: namespaces");
+      if (call.includes("networkpolicies")) {
+        if (!allowPolicies) throw new Error("forbidden: networkpolicies");
+        return { items: [...egress, ...ingress] };
+      }
+      if (call.includes("svc")) return { spec: { type: "ClusterIP" } };
+      if (call.includes("deployment")) {
+        return {
+          spec: {
+            template: {
+              spec: {
+                containers: [
+                  {
+                    env: [
+                      {
+                        name: "OPENSANDBOX_SERVER_API_KEY",
+                        valueFrom: {
+                          secretKeyRef: { name: "opensandbox-api-key", key: "api-key" },
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          },
+        };
+      }
+      return { items: [] };
+    };
+
+    const plain = verifyOpenSandboxCluster(
+      parseOpenSandboxClusterVerificationArgs([]),
+      restricted(false),
+    );
+    expect(plain.passed).toBe(true);
+    expect(plain.checks.metadataEgressDeniedByPolicyObjects).toBeNull();
+    expect(plain.checks.sandboxIngressIsolatedByPolicyObjects).toBeNull();
+    expect(plain.metadataEgressPolicyGaps).toBeNull();
+    expect(
+      reads.some((call) => call.includes("networkpolicies") || call.startsWith("get namespace")),
+    ).toBe(false);
+
+    reads.length = 0;
+    const egressOnly = verifyOpenSandboxCluster(
+      parseOpenSandboxClusterVerificationArgs(["--expect-metadata-egress-denied"]),
+      restricted(true),
+    );
+    expect(egressOnly.passed).toBe(true);
+    expect(egressOnly.checks.metadataEgressDeniedByPolicyObjects).toBe(true);
+    expect(egressOnly.checks.sandboxIngressIsolatedByPolicyObjects).toBeNull();
+    expect(reads.some((call) => call.startsWith("get namespace"))).toBe(false);
+
+    // The ingress check needs the Namespace's labels and fails loudly without them.
+    expect(() =>
+      verifyOpenSandboxCluster(
+        parseOpenSandboxClusterVerificationArgs(["--expect-sandbox-ingress-isolated"]),
+        restricted(true),
+      ),
+    ).toThrow("forbidden: namespaces");
   });
 
   test("chart preparation reserves stdout for the packaged chart path", async () => {
