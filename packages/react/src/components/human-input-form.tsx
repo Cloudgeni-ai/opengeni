@@ -204,7 +204,9 @@ function HumanInputRequestForm({
   const questionDescription = descriptionParts.map(([part, text], index) => (
     <Fragment key={part}>
       {index > 0 ? " " : null}
-      <InlineMarkdown>{text}</InlineMarkdown>
+      <span data-human-input-description-part={part} className="[overflow-wrap:anywhere]">
+        <InlineMarkdown>{text}</InlineMarkdown>
+      </span>
     </Fragment>
   ));
   const resolvedTitle =
@@ -844,6 +846,7 @@ function HumanInputRequestForm({
                     autoFocus={autoFocus && index === 0}
                     firstOption={index === 0}
                     showPromptChrome={!headerCarriesQuestion}
+                    helpInHeader={headerShowsHelp && question === headerQuestion}
                     allowSkip={request.allowSkip}
                     busy={busy}
                     allowedSaveTo={secretSaveTargets}
@@ -964,6 +967,7 @@ function QuestionControls({
   autoFocus,
   firstOption,
   showPromptChrome,
+  helpInHeader,
   allowSkip,
   busy,
   allowedSaveTo,
@@ -981,6 +985,8 @@ function QuestionControls({
   autoFocus: boolean;
   firstOption: boolean;
   showPromptChrome: boolean;
+  /** The card's header paragraph already shows this question's help text. */
+  helpInHeader: boolean;
   allowSkip: boolean;
   busy: boolean;
   allowedSaveTo: readonly HumanInputSecretSaveTo[] | undefined;
@@ -998,6 +1004,10 @@ function QuestionControls({
   const otherTextId = `${fieldId}-other-text`;
   const visibleLabel = question.label ?? question.prompt;
   const controlLabelId = showPromptChrome ? labelId : labelledBy;
+  // Without its own prompt chrome, the help text still shows under the heading
+  // when the header paragraph doesn't carry it (a host-provided description).
+  const helpInBody = Boolean(question.helpText) && !showPromptChrome && !helpInHeader;
+  const helpDescribedBy = question.helpText && (showPromptChrome || helpInBody) ? helpId : null;
   const hint =
     question.kind === "multi_select"
       ? messages.selectionHint(
@@ -1008,7 +1018,7 @@ function QuestionControls({
   const describedBy =
     [
       question.label && showPromptChrome ? promptId : null,
-      question.helpText && showPromptChrome ? helpId : null,
+      helpDescribedBy,
       hint ? `${fieldId}-hint` : null,
       error ? errorId : null,
     ]
@@ -1066,6 +1076,11 @@ function QuestionControls({
           {!question.required && allowSkip === false ? (
             <p className="text-og-xs text-og-fg-subtle">{messages.optional}</p>
           ) : null}
+          {helpInBody && question.helpText ? (
+            <p id={helpId} className="mb-1 text-og-xs text-og-fg-subtle [overflow-wrap:anywhere]">
+              <InlineMarkdown>{question.helpText}</InlineMarkdown>
+            </p>
+          ) : null}
           {hint ? (
             <p id={`${fieldId}-hint`} className="mb-1 text-og-xs text-og-fg-subtle">
               {hint}
@@ -1086,10 +1101,7 @@ function QuestionControls({
             inHeader={!showPromptChrome}
             disabled={busy}
             describedBy={
-              [
-                question.label && showPromptChrome ? promptId : null,
-                question.helpText && showPromptChrome ? helpId : null,
-              ]
+              [question.label && showPromptChrome ? promptId : null, helpDescribedBy]
                 .filter(Boolean)
                 .join(" ") || undefined
             }

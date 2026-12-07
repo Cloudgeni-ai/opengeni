@@ -461,6 +461,10 @@ describe("secret ask card: browser and password-manager attributes", () => {
     }
     expect(humanizeSecretField("ssh-key")).toBe("SSH key");
     expect(humanizeSecretField("pin")).toBe("pin");
+    // Names of Object's prototype members are plain words, not lookups.
+    expect(humanizeSecretField("constructor_id")).toBe("Constructor ID");
+    expect(humanizeSecretField("api_constructor")).toBe("API constructor");
+    expect(humanizeSecretField("toString_key")).toBe("To string key");
     expect(secretLabelRepeatsTitle("Access key ID", "AWS **access key ID**")).toBe(true);
     expect(secretLabelRepeatsTitle("Password", "Your GitHub password")).toBe(true);
     expect(secretLabelRepeatsTitle("One-time code", "The 6-digit code from your app")).toBe(false);
@@ -934,6 +938,10 @@ describe("secret ask card: compact layout", () => {
     const clamped = header.querySelector<HTMLElement>("[data-og-clamped]")!;
     expect(clamped.textContent).toBe(`${LONG_PROMPT} Saved to the workspace vault.`);
     expect(clamped.getAttribute("data-og-clamped")).toBe("2");
+    // Each part keeps its own element, so the prompt can be found on its own.
+    expect(clamped.querySelector('[data-human-input-description-part="prompt"]')?.textContent).toBe(
+      LONG_PROMPT,
+    );
     // The help text is said once, not again in the body.
     expect(container.textContent?.split("Saved to the workspace vault.").length).toBe(2);
     const site = header.querySelector<HTMLElement>("[data-secret-site]")!;
@@ -1032,6 +1040,47 @@ describe("secret ask card: compact layout", () => {
     )!;
     expect(label.textContent).toBe("Password");
     expect(label.className).not.toContain("sr-only");
+  });
+
+  test("a host-provided description keeps the question's help text in the body", async () => {
+    mounted = await renderComponent(
+      <HumanInputForm
+        request={requestWith([questions[0]!])}
+        description="Your admin asked for this key."
+        autoFocus={false}
+        onSubmit={() => {}}
+      />,
+    );
+    const header = mounted.container.querySelector("header")!;
+    expect(header.textContent).toContain("Your admin asked for this key.");
+    expect(header.textContent).not.toContain("Saved to the workspace vault.");
+    const help = [...mounted.container.querySelectorAll("p")].find(
+      (node) => node.textContent === "Saved to the workspace vault.",
+    )!;
+    expect(help).toBeDefined();
+    expect(secretInput(mounted.container).getAttribute("aria-describedby")).toContain(help.id);
+  });
+
+  test("tabbing to a link past the cut opens the prompt instead of scrolling it", async () => {
+    const linked = secretQuestion(
+      { ...AWS, field: "access_key_id" },
+      {
+        id: "access_key_id",
+        label: "AWS access key ID",
+        prompt: `${LONG_PROMPT} Create one at https://console.aws.amazon.com/iam.`,
+      },
+    );
+    const { container } = await renderForm([linked]);
+    const clamped = container.querySelector<HTMLElement>("header [data-og-clamped]")!;
+    const link = clamped.querySelector("a")!;
+    // The link sits below the clamped box.
+    clamped.getBoundingClientRect = () => ({ bottom: 40 }) as DOMRect;
+    link.getBoundingClientRect = () => ({ bottom: 120 }) as DOMRect;
+    await act(async () => {
+      link.focus();
+    });
+    expect(container.querySelector("header [data-og-clamped]")).toBeNull();
+    expect(document.activeElement).toBe(link);
   });
 });
 

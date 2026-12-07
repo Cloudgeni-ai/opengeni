@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ButtonHTMLAttributes,
+  type FocusEvent,
   type ReactNode,
 } from "react";
 import { cn } from "../lib/cn";
@@ -229,6 +230,18 @@ export function ClampedText({
     observer.observe(node);
     return () => observer.disconnect();
   }, [children, open, lines]);
+  // Tab can reach a link past the cut, which scrolls the clipped text to show it:
+  // open the text instead, so the link shows in place and nothing stays scrolled.
+  const revealFocused = (event: FocusEvent<HTMLSpanElement>) => {
+    const node = text.current;
+    if (!node || open || event.target === node) return;
+    const clipped =
+      node.scrollTop > 0 ||
+      event.target.getBoundingClientRect().bottom > node.getBoundingClientRect().bottom + 1;
+    if (!clipped) return;
+    node.scrollTop = 0;
+    setOpen(true);
+  };
   if (inline) {
     const toggle = (
       <button
@@ -250,6 +263,7 @@ export function ClampedText({
         <span
           ref={text}
           className={cn("block min-w-0", className)}
+          onFocus={revealFocused}
           style={
             open
               ? undefined
@@ -279,6 +293,7 @@ export function ClampedText({
       <span
         ref={text}
         className={cn("block min-w-0", className)}
+        onFocus={revealFocused}
         style={
           open
             ? undefined

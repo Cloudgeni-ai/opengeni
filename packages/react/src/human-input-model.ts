@@ -462,12 +462,16 @@ export function humanizeSecretField(field: string): string {
     .replace(/([a-z\d])([A-Z])/gu, "$1 $2")
     .split(/[_\-.\s]+/u)
     .filter(Boolean)
-    .map((word) => FIELD_ACRONYMS[word.toLowerCase()] ?? word.toLowerCase());
+    .map((word) => acronym(word) ?? word.toLowerCase());
   const [first = "", ...rest] = words;
-  const head = FIELD_ACRONYMS[first.toLowerCase()]
-    ? first
-    : first.charAt(0).toUpperCase() + first.slice(1);
+  const head = acronym(first) ? first : first.charAt(0).toUpperCase() + first.slice(1);
   return [head, ...rest].join(" ");
+}
+
+/** Own keys only: a field named like "constructor_id" must not hit Object's prototype. */
+function acronym(word: string): string | undefined {
+  const lower = word.toLowerCase();
+  return Object.hasOwn(FIELD_ACRONYMS, lower) ? FIELD_ACRONYMS[lower] : undefined;
 }
 
 function comparableWords(text: string): string {
