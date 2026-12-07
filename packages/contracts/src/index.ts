@@ -4852,6 +4852,17 @@ const delegatedRestrictedAccessTokenPrefix = "ogd3_";
  */
 export const DELEGATED_ACCESS_TOKEN_MAX_LIFETIME_SECONDS = 24 * 60 * 60;
 
+/**
+ * The secrets a signed value may verify under: one secret, or a ring whose
+ * first entry is the signing secret and whose later entries are being retired.
+ * Verification accepts any of them; signing always uses a single secret.
+ */
+export type VerificationSecrets = string | readonly string[];
+
+export function verificationSecretList(secrets: VerificationSecrets): readonly string[] {
+  return typeof secrets === "string" ? [secrets] : secrets;
+}
+
 export async function signDelegatedAccessToken(
   secret: string,
   payload: DelegatedAccessTokenPayload,
@@ -4874,11 +4885,11 @@ export async function signDelegatedAccessToken(
 }
 
 export async function verifyDelegatedAccessToken(
-  secret: string,
+  secrets: VerificationSecrets,
   token: string,
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<DelegatedAccessTokenPayload | null> {
-  const payload = await signedDelegatedAccessTokenPayload(secret, token);
+  const payload = await signedDelegatedAccessTokenClaims(secrets, token);
   if (
     !payload ||
     payload.exp < nowSeconds ||
@@ -4896,10 +4907,14 @@ export async function verifyDelegatedAccessToken(
  * and is never authority: only `verifyDelegatedAccessToken` admits a token.
  */
 export async function signedDelegatedAccessTokenClaims(
-  secret: string,
+  secrets: VerificationSecrets,
   token: string,
 ): Promise<DelegatedAccessTokenPayload | null> {
-  return await signedDelegatedAccessTokenPayload(secret, token);
+  for (const secret of verificationSecretList(secrets)) {
+    const payload = await signedDelegatedAccessTokenPayload(secret, token);
+    if (payload) return payload;
+  }
+  return null;
 }
 
 async function signedDelegatedAccessTokenPayload(
@@ -5071,19 +5086,31 @@ export async function signCallingWorkspaceProof(
 }
 
 /**
- * What a calling-workspace proof is under `secret`: `valid`; `expired` or
- * `unreadable` when it opens under this secret but is too old or carries a
- * payload this version doesn't accept (so this secret's holder signed it);
- * `foreign` when it doesn't open (malformed, forged or another secret).
+ * What a calling-workspace proof is under `secrets`: `valid`; `expired` or
+ * `unreadable` when it opens under one of them but is too old or carries a
+ * payload this version doesn't accept (so that secret's holder signed it);
+ * `foreign` when it opens under none (malformed, forged or another secret).
  */
 export type CallingWorkspaceProofOutcome =
   | { status: "valid"; proof: CallingWorkspaceProof }
   | { status: "expired" | "unreadable" | "foreign" };
 
 export async function openCallingWorkspaceProof(
-  secret: string,
+  secrets: VerificationSecrets,
   proof: string,
   nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<CallingWorkspaceProofOutcome> {
+  for (const secret of verificationSecretList(secrets)) {
+    const outcome = await openCallingWorkspaceProofUnder(secret, proof, nowSeconds);
+    if (outcome.status !== "foreign") return outcome;
+  }
+  return { status: "foreign" };
+}
+
+async function openCallingWorkspaceProofUnder(
+  secret: string,
+  proof: string,
+  nowSeconds: number,
 ): Promise<CallingWorkspaceProofOutcome> {
   const foreign = { status: "foreign" } as const;
   if (!proof.startsWith(callingWorkspaceProofPrefix) || proof.length > 2_048) return foreign;
@@ -5122,11 +5149,11 @@ export async function openCallingWorkspaceProof(
 
 /** The calling workspace, or null when the proof is malformed, forged or expired. */
 export async function verifyCallingWorkspaceProof(
-  secret: string,
+  secrets: VerificationSecrets,
   proof: string,
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<CallingWorkspaceProof | null> {
-  const outcome = await openCallingWorkspaceProof(secret, proof, nowSeconds);
+  const outcome = await openCallingWorkspaceProof(secrets, proof, nowSeconds);
   return outcome.status === "valid" ? outcome.proof : null;
 }
 

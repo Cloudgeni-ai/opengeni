@@ -764,6 +764,10 @@ const SettingsSchema = z.object({
   staticEntitlementsJson: z.string().default("{}"),
   staticUsageLimitsJson: z.string().default("{}"),
   delegationSecret: z.string().optional(),
+  /** The delegation secret being retired: still accepted wherever a delegated
+   * token, calling-workspace proof, frame grant or cursor is verified, never
+   * used to sign. Unset outside a rotation. */
+  delegationSecretPrevious: z.string().optional(),
   defaultFirstPartyMcpTools: EnvFirstPartyMcpTools,
   allowedFirstPartyMcpTools: EnvFirstPartyMcpTools,
   // Deployment fact: the isolated artifact materializer workload runs and
@@ -2601,6 +2605,9 @@ const SettingsSchema = z.object({
   gitCommitterEmail: z.string().optional(),
   githubAppManifestBaseUrl: z.string().optional(),
   githubAppManifestStateSecret: z.string().optional(),
+  /** The browser-state secret being retired: still accepted when reading a
+   * signed state, never used to sign. Unset outside a rotation. */
+  githubAppManifestStateSecretPrevious: z.string().optional(),
   githubAppId: z.string().optional(),
   githubClientId: z.string().optional(),
   githubClientSecret: z.string().optional(),
@@ -2675,6 +2682,10 @@ const SettingsSchema = z.object({
    */
   signupMailMxLookupTimeoutMs: z.coerce.number().int().nonnegative().max(10_000).default(1_500),
   betterAuthSecret: z.string().optional(),
+  /** The Better Auth secret being retired: still verifies session cookies and
+   * decrypts stored sign-in tokens, never signs or encrypts. Unset outside a
+   * rotation. */
+  betterAuthSecretPrevious: z.string().optional(),
   betterAuthAllowedHosts: z.string().default(""),
   betterAuthCookieDomain: z.string().optional(),
   /** Better Auth cookie name prefix; unset keeps Better Auth's default ("better-auth"). */
@@ -6693,6 +6704,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     staticEntitlementsJson: optional("OPENGENI_STATIC_ENTITLEMENTS_JSON"),
     staticUsageLimitsJson: optional("OPENGENI_STATIC_USAGE_LIMITS_JSON"),
     delegationSecret: optional("OPENGENI_DELEGATION_SECRET"),
+    delegationSecretPrevious: optional("OPENGENI_DELEGATION_SECRET_PREVIOUS"),
     defaultFirstPartyMcpTools: optional("OPENGENI_DEFAULT_FIRST_PARTY_MCP_TOOLS"),
     allowedFirstPartyMcpTools: optional("OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS"),
     artifactMaterializerDeployed: optional("OPENGENI_ARTIFACT_MATERIALIZER_DEPLOYED"),
@@ -7279,6 +7291,9 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     gitCommitterEmail: optional("OPENGENI_GIT_COMMITTER_EMAIL"),
     githubAppManifestBaseUrl: optional("OPENGENI_GITHUB_APP_MANIFEST_BASE_URL"),
     githubAppManifestStateSecret: optional("OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET"),
+    githubAppManifestStateSecretPrevious: optional(
+      "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS",
+    ),
     githubAppId: optional("OPENGENI_GITHUB_APP_ID"),
     githubClientId: optional("OPENGENI_GITHUB_CLIENT_ID"),
     githubClientSecret: optional("OPENGENI_GITHUB_CLIENT_SECRET"),
@@ -7307,6 +7322,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     signupDisposableMailDomains: optional("OPENGENI_SIGNUP_DISPOSABLE_MAIL_DOMAINS"),
     signupMailMxLookupTimeoutMs: optional("OPENGENI_SIGNUP_MAIL_MX_LOOKUP_TIMEOUT_MS"),
     betterAuthSecret: optional("OPENGENI_BETTER_AUTH_SECRET"),
+    betterAuthSecretPrevious: optional("OPENGENI_BETTER_AUTH_SECRET_PREVIOUS"),
     betterAuthAllowedHosts: optional("OPENGENI_BETTER_AUTH_ALLOWED_HOSTS"),
     betterAuthCookieDomain: optional("OPENGENI_BETTER_AUTH_COOKIE_DOMAIN"),
     betterAuthCookiePrefix: optional("OPENGENI_BETTER_AUTH_COOKIE_PREFIX"),
@@ -7587,6 +7603,67 @@ export function resolveFirstPartyDelegationSecret(settings: Settings): string | 
     (settings.environment === "local" || settings.environment === "test")
     ? LOCAL_FIRST_PARTY_DELEGATION_SECRET
     : undefined;
+}
+
+/**
+ * Every secret a delegated token, calling-workspace proof, frame grant or
+ * cursor may verify under: the signing secret first, then the explicit
+ * secret being retired (`OPENGENI_DELEGATION_SECRET_PREVIOUS`). Signers always
+ * use {@link resolveFirstPartyDelegationSecret}. Empty when nothing can verify.
+ */
+export function resolveFirstPartyDelegationVerificationSecrets(settings: Settings): string[] {
+  const current = resolveFirstPartyDelegationSecret(settings);
+  if (!current) return [];
+  const previous = settings.delegationSecret?.trim()
+    ? settings.delegationSecretPrevious?.trim()
+    : undefined;
+  return previous && previous !== current ? [current, previous] : [current];
+}
+
+/**
+ * Every Better Auth secret a session cookie, session-set CSRF token or stored
+ * sign-in token may verify or decrypt under: the current secret first, then
+ * the one being retired (`OPENGENI_BETTER_AUTH_SECRET_PREVIOUS`). Only the
+ * current secret signs or encrypts. Empty without a current secret.
+ */
+export function resolveBetterAuthVerificationSecrets(
+  settings: Pick<Settings, "betterAuthSecret" | "betterAuthSecretPrevious">,
+): string[] {
+  const current = settings.betterAuthSecret;
+  if (!current?.trim()) return [];
+  const previous = settings.betterAuthSecretPrevious;
+  return previous?.trim() && previous.trim() !== current.trim() ? [current, previous] : [current];
+}
+
+/** Rotation settings that can't work as configured, as human-readable problems. */
+export function signingSecretRotationIssues(settings: Settings): string[] {
+  const issues: string[] = [];
+  const pairs: Array<[string, string | undefined, string | undefined]> = [
+    ["OPENGENI_DELEGATION_SECRET", settings.delegationSecret, settings.delegationSecretPrevious],
+    ["OPENGENI_BETTER_AUTH_SECRET", settings.betterAuthSecret, settings.betterAuthSecretPrevious],
+    [
+      "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET",
+      settings.githubAppManifestStateSecret,
+      settings.githubAppManifestStateSecretPrevious,
+    ],
+  ];
+  for (const [name, current, previous] of pairs) {
+    if (!previous?.trim()) continue;
+    if (!current?.trim()) issues.push(`${name}_PREVIOUS requires ${name}`);
+    else if (previous.trim() === current.trim())
+      issues.push(`${name}_PREVIOUS must differ from ${name}`);
+  }
+  // These fall back to the delegation secret when unset, so rotating it would
+  // silently invalidate every enrollment, stream and relay credential too.
+  if (settings.delegationSecretPrevious?.trim()) {
+    if (!settings.enrollmentSigningSecret?.trim())
+      issues.push(
+        "OPENGENI_ENROLLMENT_SIGNING_SECRET must be set while rotating the delegation secret",
+      );
+    if (!settings.streamTokenSecret?.trim())
+      issues.push("OPENGENI_STREAM_TOKEN_SECRET must be set while rotating the delegation secret");
+  }
+  return issues;
 }
 
 export type FirstPartyMcpToolPolicy = {
@@ -14623,6 +14700,8 @@ function validateRecordingTranscriptionSettings(settings: Settings): void {
 
 function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = process.env): void {
   temporalConnectionOptions(settings);
+  const rotationIssues = signingSecretRotationIssues(settings);
+  if (rotationIssues.length > 0) throw new Error(rotationIssues.join("; "));
   localAllowedOriginEntries(settings.localAllowedOrigins);
   interactionViewerOriginEntries(settings.interactionViewerOrigins);
   landingOriginEntries(settings.landingOrigins);

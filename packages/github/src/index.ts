@@ -432,8 +432,15 @@ export function githubOAuthAuthorizeUrl(input: {
   return url.toString();
 }
 
+/** One secret, or a ring: the first signs, any verifies (the rest are being retired). */
+export type SignedStateSecrets = string | readonly string[];
+
+function signedStateSecretList(secrets: SignedStateSecrets): readonly string[] {
+  return typeof secrets === "string" ? [secrets] : secrets;
+}
+
 export function createSignedState(
-  secret: string,
+  secrets: SignedStateSecrets,
   payloadOrNow: Record<string, unknown> | number = {},
   nowArg = Math.floor(Date.now() / 1000),
 ): string {
@@ -445,15 +452,17 @@ export function createSignedState(
     iat: now,
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const secret = signedStateSecretList(secrets)[0];
+  if (!secret) throw new Error("signed state secret is missing");
   return `${encoded}.${signStatePayload(encoded, secret)}`;
 }
 
 export function readSignedState(
   state: string,
-  secret: string,
+  secrets: SignedStateSecrets,
   now = Math.floor(Date.now() / 1000),
 ): GitHubSignedStatePayload | null {
-  const payload = inspectSignedState(state, secret);
+  const payload = inspectSignedState(state, secrets);
   if (!payload) return null;
   const age = now - payload.iat;
   return age >= 0 && age <= stateMaxAgeSeconds ? payload : null;
@@ -466,13 +475,19 @@ export function readSignedState(
  * which workspace page to return to). An aged payload is never authority: every
  * authorizing read uses {@link readSignedState} or its own stricter lifetime.
  */
-export function inspectSignedState(state: string, secret: string): GitHubSignedStatePayload | null {
+export function inspectSignedState(
+  state: string,
+  secrets: SignedStateSecrets,
+): GitHubSignedStatePayload | null {
   const [encoded, signature] = state.split(".", 2);
   if (!encoded || !signature) {
     return null;
   }
-  const expected = signStatePayload(encoded, secret);
-  if (!safeEqual(signature, expected)) {
+  if (
+    !signedStateSecretList(secrets).some((secret) =>
+      safeEqual(signature, signStatePayload(encoded, secret)),
+    )
+  ) {
     return null;
   }
   let payload: unknown;
@@ -494,10 +509,10 @@ export function inspectSignedState(state: string, secret: string): GitHubSignedS
 
 export function verifySignedState(
   state: string,
-  secret: string,
+  secrets: SignedStateSecrets,
   now = Math.floor(Date.now() / 1000),
 ): boolean {
-  return readSignedState(state, secret, now) !== null;
+  return readSignedState(state, secrets, now) !== null;
 }
 
 export function envLinesFromGitHubManifestConversion(payload: Record<string, unknown>): string[] {

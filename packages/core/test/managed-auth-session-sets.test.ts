@@ -42,6 +42,36 @@ describe("managed auth session-set request boundaries", () => {
     ).toThrow(ManagedAuthRequestAdmissionError);
   });
 
+  test("during a rotation a CSRF token minted under the retired secret is still admitted", () => {
+    const authority = "authority";
+    const request = (secret: string) =>
+      new Request("https://app.opengeni.ai/v1/auth/session-set/select", {
+        method: "POST",
+        headers: {
+          origin: "https://app.opengeni.ai",
+          "sec-fetch-site": "same-origin",
+          "content-type": "application/json",
+          "x-opengeni-session-csrf": managedAuthCsrfToken(secret, authority, "4"),
+        },
+      });
+    const admit = (req: Request, signingSecret: string | readonly string[]) =>
+      requireManagedAuthMutationAdmission({
+        request: req,
+        allowedOrigins: ["https://app.opengeni.ai"],
+        authority,
+        signingSecret,
+        expectedGeneration: "4",
+      });
+    const ring = ["new-secret", "old-secret"] as const;
+    expect(() => admit(request("old-secret"), "new-secret")).toThrow(
+      ManagedAuthRequestAdmissionError,
+    );
+    expect(() => admit(request("old-secret"), ring)).not.toThrow();
+    expect(() => admit(request("new-secret"), ring)).not.toThrow();
+    expect(() => admit(request("foreign-secret"), ring)).toThrow(ManagedAuthRequestAdmissionError);
+    expect(() => admit(request("new-secret"), [])).toThrow(ManagedAuthRequestAdmissionError);
+  });
+
   test("canonical request digests ignore object key order", () => {
     expect(managedAuthRequestDigest({ b: 2, a: [1, 3] })).toBe(
       managedAuthRequestDigest({ a: [1, 3], b: 2 }),

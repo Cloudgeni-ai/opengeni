@@ -95,7 +95,8 @@ import {
   environmentsEncryptionKeyBytes,
   landingOriginEntries,
   orgAgentsEnabledForAccount,
-  resolveFirstPartyDelegationSecret,
+  resolveFirstPartyDelegationVerificationSecrets,
+  resolveBetterAuthVerificationSecrets,
   resolveFirstPartyMcpToolPolicy,
   UnsupportedLatencyModeError,
   voiceInputPricingIssues,
@@ -233,6 +234,7 @@ import {
 } from "./http/request-body";
 import { invalidPathIdentifierHttpError } from "./http/path-identifier";
 import { replaceTrustedClientAddressHeader } from "./http/request-source";
+import { resignRetiredManagedAuthCookies } from "./auth/managed-auth-secret-rotation";
 import { HTTP_REQUEST_CHILD_SPAN_LIMIT, requestSpanTraceParent } from "./http/request-trace";
 import { unmatchedRoute } from "./http/unmatched-route";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -633,7 +635,7 @@ export async function resolveWorkspaceMcpRouteDeps(
 function signedStateSecret(
   settings: AppDependencies["settings"],
   observability: Pick<ReturnType<typeof createObservability>, "warn">,
-): string {
+): string | readonly string[] {
   const resolved = resolveSignedStateSecret(settings);
   if (resolved.source === "process_random" && !["local", "test"].includes(settings.environment)) {
     observability.warn(
@@ -641,7 +643,7 @@ function signedStateSecret(
       { source: resolved.source },
     );
   }
-  return resolved.secret;
+  return resolved.previous ? [resolved.secret, resolved.previous] : resolved.secret;
 }
 
 export function createAppComposition(
@@ -1021,6 +1023,22 @@ export function createAppComposition(
     await next();
   });
 
+  // While the Better Auth secret rotates, a sign-in cookie signed under the
+  // retired secret is re-signed under the current one before anything reads
+  // it, so nobody is signed out by the switch. Off outside a rotation.
+  const [currentManagedAuthSecret, ...retiredManagedAuthSecrets] =
+    resolveBetterAuthVerificationSecrets(deps.settings);
+  if (managedAuth && currentManagedAuthSecret && retiredManagedAuthSecrets.length > 0) {
+    app.use("*", async (c, next) => {
+      resignRetiredManagedAuthCookies(
+        c.req.raw.headers,
+        currentManagedAuthSecret,
+        retiredManagedAuthSecrets,
+      );
+      await next();
+    });
+  }
+
   app.use("*", async (c, next) => {
     const oauthToken = mcpOAuthBearerToken(c.req.raw);
     if (
@@ -1271,7 +1289,7 @@ export function createAppComposition(
             ...(rejection
               ? await rejectedCallerLogAttributes(
                   c.req.raw.headers,
-                  resolveFirstPartyDelegationSecret(deps.settings),
+                  resolveFirstPartyDelegationVerificationSecrets(deps.settings),
                 )
               : {}),
           });

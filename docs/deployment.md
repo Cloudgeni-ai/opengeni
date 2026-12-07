@@ -1477,6 +1477,72 @@ where the files are written one at a time, write the previous file before the
 current one: the other order briefly leaves only the new password, and a
 single password fails fast.
 
+### Rotating signing secrets
+
+Three signing secrets can be rotated without signing people out or failing
+running agents. Each has an optional `_PREVIOUS` setting holding the value
+being retired:
+
+| Setting | Accepted under the previous value while set |
+| --- | --- |
+| `OPENGENI_DELEGATION_SECRET_PREVIOUS` | Delegated access tokens (`ogd_`, `ogd2_`, `ogd3_`), calling-workspace proofs (both the valid and the expired check), interaction frame-proxy grants, artifact catalog cursors, and secret-leak ledger lines written into sandboxes. |
+| `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` | Session and remember-me cookies (re-signed under the current value as each request arrives), session-set CSRF tokens, and stored sign-in (OAuth) tokens. |
+| `OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS` | Signed browser state of sign-ins in progress (GitHub App, personal GitHub, Codex, SuperGrok, integration connect returns). Only an explicit `OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET` rotates; a derived one has nothing to accept. |
+
+Unset, nothing changes. New values are always signed, sealed or encrypted
+with the current secret. The API refuses to start when a `_PREVIOUS` value has
+no current value or equals it, and, while the delegation secret rotates, when
+`OPENGENI_ENROLLMENT_SIGNING_SECRET` or `OPENGENI_STREAM_TOKEN_SECRET` is
+unset: both fall back to the delegation secret (the relay secret falls back to
+the stream secret), so rotating it would silently invalidate every Connected
+Machine enrollment, stream and relay credential.
+
+Some values stay current-only on purpose:
+
+- Where the signature alone is the authority, the retired value (which may be
+  exposed) is never accepted: email verification links, Microsoft Entra SSO
+  state and Codex redemption confirmations. Links and sign-ins in progress at
+  the switch fail and are started again.
+- Short-lived values fail once at the switch: image proxy and Office workbook
+  tickets, login transaction secrets and retried managed-auth requests.
+  Sign-up network grouping starts new groups and email throttle buckets reset.
+- Organization invitations waiting for a delivery retry are bound to the
+  Better Auth secret and can't be sent afterwards. List them before rotating
+  and invite those people again. Delivered links keep working.
+- Browser and computer controller credentials are derived from the delegation
+  secret and installed in the controller. When the signer switches, the API
+  re-provisions each controller on its next use, which ends the live browsers
+  there, and a pending deadline checkpoint can't reach them. Checkpoint or end
+  live browser and computer sessions before switching the signer.
+
+Rotate the delegation and manifest-state secrets in three rollouts. Wait for
+every API and worker pod to run each one before starting the next:
+
+1. Accept the new value: keep the old value current and set `_PREVIOUS` to
+   the new one.
+2. Sign with the new value: make the new value current and set `_PREVIOUS`
+   to the old one.
+3. Unset `_PREVIOUS` once everything signed under the old value has expired:
+   one hour for tokens Opengeni mints, and up to 24 hours if an embedding host
+   mints delegated tokens with the shared secret itself.
+
+Rotate the Better Auth secret in one rollout instead: make the new value
+current and set `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` to the old one. Don't
+swap the roles first, as step 1 above does: while a previous value is set,
+Better Auth reads sign-in tokens stored before the switch only with it, so
+tokens stored under the current value would become unreadable. During the
+rollout, pods still on the old value refuse cookies and CSRF tokens that
+updated pods issued, so finish the rollout promptly. Keep the previous value
+set afterwards: tokens stored during the rotation carry a version that the
+single-secret configuration can't read, and dropping it safely needs a
+re-encryption step that doesn't exist yet. Keeping it is low risk, because
+Opengeni accepts it only where a stored session, a session-set cookie or
+database access is also required.
+
+Update every source the runtime secrets are rebuilt from (for example CI
+environment secrets used by bootstrap jobs), or a later bootstrap restores
+the old values.
+
 ### Pre-registration invitation cutover (0314)
 
 `0314_unregistered_organization_invitations.sql` is a drained application

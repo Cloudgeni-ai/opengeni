@@ -196,16 +196,17 @@ const USER_AGENT_PRODUCT =
 
 export async function rejectedCallerLogAttributes(
   headers: Headers,
-  delegationSecret: string | undefined,
+  delegationSecrets: string | readonly string[] | undefined,
 ): Promise<RejectedCallerAttributes> {
   const attributes: RejectedCallerAttributes = {};
   const product = USER_AGENT_PRODUCT.exec(headers.get("user-agent")?.trim() ?? "");
   if (product) attributes.callerAgent = product[2] ? `${product[1]}/${product[2]}` : product[1]!;
   const bearer = BEARER.exec(headers.get("authorization")?.trim() ?? "")?.[1];
   if (!bearer) return attributes;
-  const claims = delegationSecret
-    ? await signedDelegatedAccessTokenClaims(delegationSecret, bearer).catch(() => null)
-    : null;
+  const claims =
+    delegationSecrets && delegationSecrets.length > 0
+      ? await signedDelegatedAccessTokenClaims(delegationSecrets, bearer).catch(() => null)
+      : null;
   if (claims?.principalKind === "agent_attempt" && claims.sessionId && claims.attemptId) {
     attributes.callerCorrelationId = turnExecutionTelemetryKey(
       claims.workspaceId,

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import {
   dbSearchPath,
   getSettings,
-  resolveFirstPartyDelegationSecret,
+  resolveFirstPartyDelegationVerificationSecrets,
   resolveNatsCalloutConfig,
   resolveNatsControlPlaneAuth,
   retryStartupDependency,
@@ -746,7 +746,7 @@ export async function startApi(options: StartApiOptions = {}) {
     editableArtifactSourceSessionAuthorizer(routeDeps),
   );
   const interactionFrameProxies = new InteractionFrameProxyTransport(
-    resolveFirstPartyDelegationSecret(settings),
+    resolveFirstPartyDelegationVerificationSecrets(settings),
   );
   // WebSocket upgrades bypass the Hono app, so the local-mode browser boundary
   // (http/local-browser-boundary.ts) is applied to them in the dispatcher;

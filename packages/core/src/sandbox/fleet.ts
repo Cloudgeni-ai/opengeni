@@ -14,7 +14,7 @@
 import type { VaultProviderRegistry } from "@opengeni/vaults";
 import {
   environmentsEncryptionKeyBytes,
-  resolveFirstPartyDelegationSecret,
+  resolveFirstPartyDelegationVerificationSecrets,
   type Settings,
 } from "@opengeni/config";
 import {
@@ -1716,7 +1716,7 @@ export async function runOnSandbox(
       ...(options.secretResolver
         ? {
             secretLedgerKey: secretLedgerKeyFor(
-              resolveFirstPartyDelegationSecret(services.settings),
+              resolveFirstPartyDelegationVerificationSecrets(services.settings),
             ),
           }
         : {}),

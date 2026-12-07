@@ -296,7 +296,8 @@ export type AppDependencies = {
    */
   userPresence?: UserPresenceRecorder | null;
   readinessChecks?: Partial<Record<"db" | "nats" | "temporal", () => Promise<void> | void>>;
-  githubStateSecret?: string;
+  /** The browser-state signing secret, or a ring whose first entry signs. */
+  githubStateSecret?: string | readonly string[];
   /**
    * Optional host-provided GitHub App API seam. Embedded hosts can authorize
    * users, inspect installations, and list repositories with their own GitHub
@@ -411,7 +412,7 @@ export type ApiRouteDeps = AppDependencies & {
   resolveCatalogSettings: () => Promise<ResolvedCatalogSettings>;
   managedEmailTransport: ManagedEmailTransport;
   objectStorage: ObjectStorageDependency;
-  githubStateSecret: string;
+  githubStateSecret: string | readonly string[];
   documentIndexer: DocumentIndexClient;
   getDocumentServices: () => DocumentServices;
   // Resolved by createApp from settings: routes always get a concrete
