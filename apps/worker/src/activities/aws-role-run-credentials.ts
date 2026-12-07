@@ -25,6 +25,8 @@ type Echo = { accountId: string; workspaceId: string; sessionId: string };
 
 export type WorkspaceAwsRoleResolver = (
   input: RunCredentialsRequest,
+  /** `scheduled`: a timer renewal, which calls STS only when the keys need it. */
+  options?: { scheduled?: boolean },
 ) => Promise<WorkspaceAwsRoleResolution>;
 
 export type WorkspaceAwsRoleResolverDeps = {
@@ -37,6 +39,8 @@ export type WorkspaceAwsRoleResolverDeps = {
   /** Region of the STS endpoint when the role names none. */
   defaultRegion?: string;
   now?: () => number;
+  /** Test seam: the bound on one AssumeRole attempt, identity lookup included. */
+  attemptTimeoutMs?: number;
 };
 
 const DEFAULT_DURATION_SECONDS = 3600;
@@ -44,8 +48,11 @@ const MAX_STS_MESSAGE_CHARS = 800;
 // Without usable keys the next attempt comes no sooner than this, so a turn's
 // setup never retries STS straight away.
 const NO_KEYS_MIN_RETRY_MS = 30_000;
+// One AssumeRole attempt, including the worker's identity lookup, never takes
+// longer than this.
+const ATTEMPT_TIMEOUT_MS = 20_000;
 // Kept keys are withdrawn this long before they expire. The renewal timer's
-// 5-second floor and STS's own timeouts fit within it, so commands never see
+// 5-second floor and one bounded attempt fit within it, so commands never see
 // expired keys.
 const KEEP_MARGIN_MS = 60_000;
 // Run-credential notices carry at most 2,048 bytes per field.
@@ -88,6 +95,27 @@ class AwsRegionError extends Error {
   }
 }
 
+class AwsRoleTimeoutError extends Error {
+  constructor() {
+    super("AssumeRole did not finish in time");
+    this.name = "TimeoutError";
+  }
+}
+
+async function withinDeadline<T>(operation: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new AwsRoleTimeoutError()), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * The AWS SDKs' STS endpoint override (VPC endpoints, FIPS, local emulators).
  * Not the generic AWS_ENDPOINT_URL, which may point at S3-compatible storage.
@@ -110,6 +138,9 @@ export function awsRoleFailureMessage(
   error: unknown,
 ): string {
   const prefix = `Opengeni could not assume the workspace's AWS role ${row.roleArn}`;
+  if (error instanceof AwsRoleTimeoutError) {
+    return `${prefix}: the Opengeni worker's AWS identity or AWS STS in ${region} did not answer in time. It tries again shortly.`;
+  }
   if (error instanceof AwsRegionError) {
     return error.region
       ? `${prefix}: "${error.region.slice(0, 64)}" is not an AWS region name. Set a region such as eu-north-1 on the workspace's AWS role, or AWS_REGION on the Opengeni worker.`
@@ -222,7 +253,7 @@ export async function workspaceAwsRoleResolver(
       ],
     };
   };
-  return async (input) => {
+  return async (input, options) => {
     const echo: Echo = {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
@@ -258,6 +289,7 @@ export async function workspaceAwsRoleResolver(
     if (issued && issued.settings !== roleSettings) issued = null;
     const at = now();
     if (
+      options?.scheduled === true &&
       input.purpose === "renewal" &&
       settled?.settings === roleSettings &&
       settled.dueAt - at > RUN_CREDENTIAL_MIN_REFRESH_MS &&
@@ -273,16 +305,19 @@ export async function workspaceAwsRoleResolver(
     const durationSeconds = row.durationSeconds ?? DEFAULT_DURATION_SECONDS;
     try {
       if (!region || !isAwsRegionName(region)) throw new AwsRegionError(region);
-      const credentials = await assumeAwsRole({
-        region,
-        roleArn: row.roleArn,
-        roleSessionName: awsRoleSessionName(input.workspaceId, input.sessionId),
-        externalId: row.externalId,
-        durationSeconds,
-        credentials: deps.credentials ?? awsDeploymentCredentials(),
-        endpoint: deps.stsEndpoint ?? stsEndpointOverride() ?? awsStsEndpoint(region),
-        ...(deps.fetch ? { fetch: deps.fetch } : {}),
-      });
+      const credentials = await withinDeadline(
+        assumeAwsRole({
+          region,
+          roleArn: row.roleArn,
+          roleSessionName: awsRoleSessionName(input.workspaceId, input.sessionId),
+          externalId: row.externalId,
+          durationSeconds,
+          credentials: deps.credentials ?? awsDeploymentCredentials(),
+          endpoint: deps.stsEndpoint ?? stsEndpointOverride() ?? awsStsEndpoint(region),
+          ...(deps.fetch ? { fetch: deps.fetch } : {}),
+        }),
+        deps.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS,
+      );
       const issuedAt = now();
       const expiresAt = credentials.expiration ?? new Date(at + durationSeconds * 1000);
       if (expiresAt.getTime() - issuedAt <= KEEP_MARGIN_MS) {

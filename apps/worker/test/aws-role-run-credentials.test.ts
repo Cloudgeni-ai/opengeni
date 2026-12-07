@@ -293,7 +293,7 @@ describe("workspace AWS role run credentials", () => {
       const delays: number[] = [];
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const before = stsRequests.length;
-        const renewal = await resolver!(request("renewal"));
+        const renewal = await resolver!(request("renewal"), { scheduled: true });
         expect(stsRequests).toHaveLength(before + 1);
         if (renewal.status !== "ok") throw new Error("expected the kept keys");
         expect(renewal.environment.AWS_SESSION_TOKEN).toBe(keys);
@@ -303,7 +303,7 @@ describe("workspace AWS role run credentials", () => {
         // Well before it is due, a renewal re-reads the role but does not call STS.
         if (renewAt - clock >= 10_000) {
           clock += 1_000;
-          expect((await resolver!(request("renewal"))).status).toBe("ok");
+          expect((await resolver!(request("renewal"), { scheduled: true })).status).toBe("ok");
           expect(stsRequests).toHaveLength(before + 1);
         }
         clock = renewAt;
@@ -313,7 +313,7 @@ describe("workspace AWS role run credentials", () => {
     } finally {
       deny = false;
     }
-    const recovered = await resolver!(request("renewal"));
+    const recovered = await resolver!(request("renewal"), { scheduled: true });
     if (recovered.status !== "ok") throw new Error("expected new keys");
     expect(recovered.environment.AWS_SESSION_TOKEN).toBe(`token-${issued}`);
     expect(recovered.environment.AWS_SESSION_TOKEN).not.toBe(keys);
@@ -328,13 +328,48 @@ describe("workspace AWS role run credentials", () => {
     try {
       // The active turn's renewal loop always passes forceRefresh: true.
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const renewal = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+        const renewal = await resolver!.resolve({
+          purpose: "renewal",
+          forceRefresh: true,
+          scheduled: true,
+        });
         expect(renewal!.environment.CLOUD_TOKEN).toBe("host");
       }
       expect(hostCalls).toBe(callsAfterProvision);
+      // The agent's Refresh credentials tool asks both sources at once.
+      const stsBefore = stsRequests.length;
+      deny = false;
+      const refreshed = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+      expect(hostCalls).toBe(callsAfterProvision + 1);
+      expect(stsRequests).toHaveLength(stsBefore + 1);
+      expect(refreshed!.environment.AWS_SESSION_TOKEN).toBe(`token-${issued}`);
     } finally {
       deny = false;
     }
+  });
+
+  test("the renewal loop tells timer renewals from explicit refreshes", async () => {
+    const seen: boolean[] = [];
+    const timers: (() => void)[] = [];
+    let release: () => void = () => undefined;
+    const loop = startRunCredentialRenewalLoop({
+      initialExpiresAt: null,
+      resolve: async ({ scheduled }) => {
+        seen.push(scheduled);
+        if (seen.length === 1) await new Promise<void>((resolve) => (release = resolve));
+        return null;
+      },
+      write: async () => undefined,
+      schedule: (callback) => timers.push(callback),
+      clearSchedule: () => undefined,
+    });
+    timers[0]!();
+    // An explicit refresh during a timer renewal runs again after it.
+    const explicit = loop.refreshNow();
+    release();
+    await explicit;
+    expect(seen).toEqual([true, false]);
+    await loop.stop();
   });
 
   test("a failing provider never holds back withdrawing the AWS keys", async () => {
@@ -345,7 +380,11 @@ describe("workspace AWS role run credentials", () => {
     hostFails = true;
     try {
       const callsBefore = hostCalls;
-      const renewed = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+      const renewed = await resolver!.resolve({
+        purpose: "renewal",
+        forceRefresh: true,
+        scheduled: true,
+      });
       expect(hostCalls).toBe(callsBefore + 1);
       // The provider's last good material stays next to the AWS keys, and the
       // provider is tried again on its own short backoff.
@@ -372,13 +411,20 @@ describe("workspace AWS role run credentials", () => {
       await Bun.sleep(1_600);
       await configure({ enabled: false });
       const withdrawn = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
-      // An empty generation, not a thrown renewal that keeps the old keys.
+      // An empty generation, not a thrown renewal that keeps the old keys,
+      // and a notice, so the renewal is not reported as complete.
       expect(withdrawn!.environment).toEqual({});
+      expect(withdrawn!.authNeeded).toHaveLength(1);
+      expect(withdrawn!.authNeeded[0]!.message).toContain("from its credential provider (Error)");
       const nextMs = withdrawn!.renewAt!.getTime() - Date.now();
       expect(nextMs).toBeLessThanOrEqual(10_000);
       expect(runCredentialRenewalExpiry(withdrawn)!.getTime() - withdrawn!.renewAt!.getTime()).toBe(
         5 * 60_000,
       );
+      hostFails = false;
+      const recovered = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+      expect(recovered!.environment).toEqual({ CLOUD_TOKEN: "host" });
+      expect(recovered!.authNeeded).toEqual([]);
     } finally {
       hostFails = false;
       await configure();
@@ -406,7 +452,7 @@ describe("workspace AWS role run credentials", () => {
       // 62 s of key lifetime left and a 5 s backoff: the retry comes a minute
       // before the keys expire, not after the backoff.
       clock = keysExpireAt - 62_000;
-      const kept = await resolver!(request("renewal"));
+      const kept = await resolver!(request("renewal"), { scheduled: true });
       if (kept.status !== "ok") throw new Error("expected the kept keys");
       expect(Date.parse(kept.renewAt!)).toBe(keysExpireAt - 60_000);
       // The real timer, with its 5 s floor, wakes well before the expiry.
@@ -429,7 +475,7 @@ describe("workspace AWS role run credentials", () => {
       expect(clock + timers[0]!.delayMs).toBeLessThanOrEqual(keysExpireAt - 55_000);
       await loop.stop();
       clock = keysExpireAt - 60_000;
-      const withdrawn = await resolver!(request("renewal"));
+      const withdrawn = await resolver!(request("renewal"), { scheduled: true });
       expect(withdrawn.status).toBe("auth_needed");
       if (withdrawn.status !== "auth_needed") return;
       expect(withdrawn.authNeeded[0]!.message).toContain("(AccessDenied)");
@@ -462,6 +508,75 @@ describe("workspace AWS role run credentials", () => {
     await configure();
   });
 
+  test("a hanging worker identity never keeps keys past their withdrawal", async () => {
+    await configure();
+    let clock = Date.now();
+    let hang = false;
+    const resolver = await workspaceAwsRoleResolver(client.db, enabled, scope, {
+      now: () => clock,
+      attemptTimeoutMs: 50,
+      credentials: async () => {
+        if (hang) return await new Promise<never>(() => undefined);
+        return { accessKeyId: "AKIDWORKER", secretAccessKey: "worker-secret" };
+      },
+    });
+    const request = {
+      ...scope,
+      sessionId: session.id,
+      purpose: "renewal",
+      forceRefresh: true,
+    } as unknown as Parameters<NonNullable<typeof resolver>>[0];
+    const first = await resolver!({ ...request, purpose: "provision" });
+    if (first.status !== "ok") throw new Error("expected keys");
+    const keysExpireAt = Date.parse(first.expiresAt!);
+    hang = true;
+    clock = keysExpireAt - 61_000;
+    const kept = await resolver!(request, { scheduled: true });
+    if (kept.status !== "ok") throw new Error("expected the kept keys");
+    // The real loop and writer: the timer fires at the withdrawal time, and
+    // the writer gets the withdrawal while the identity lookup still hangs.
+    const timers: (() => void)[] = [];
+    const written: { token: string | undefined; notice: string | undefined }[] = [];
+    let wrote: () => void = () => undefined;
+    const writtenOnce = new Promise<void>((resolve) => (wrote = resolve));
+    const loop = startRunCredentialRenewalLoop({
+      initialExpiresAt: runCredentialRenewalExpiry({
+        environment: kept.environment,
+        files: [],
+        fileEnvironment: {},
+        expiresAt: new Date(kept.expiresAt!),
+        authNeeded: [],
+        renewAt: new Date(kept.renewAt!),
+      }),
+      resolve: async ({ scheduled }) => {
+        const resolution = await resolver!(request, { scheduled });
+        return {
+          environment: resolution.status === "ok" ? resolution.environment : {},
+          files: [],
+          fileEnvironment: {},
+          expiresAt: null,
+          authNeeded: resolution.status === "auth_needed" ? resolution.authNeeded : [],
+        };
+      },
+      write: async (material) => {
+        written.push({
+          token: material?.environment.AWS_SESSION_TOKEN,
+          notice: material?.authNeeded[0]?.message,
+        });
+        wrote();
+      },
+      now: () => clock,
+      schedule: (callback) => timers.push(callback),
+      clearSchedule: () => undefined,
+    });
+    clock = keysExpireAt - 60_000;
+    timers[0]!();
+    await writtenOnce;
+    expect(written[0]!.token).toBeUndefined();
+    expect(written[0]!.notice).toContain("did not answer in time");
+    await loop.stop();
+  });
+
   test("without keys, STS is tried again within a minute, not at the next half hour", async () => {
     await configure();
     deny = true;
@@ -472,7 +587,8 @@ describe("workspace AWS role run credentials", () => {
       const timers: { callback: () => void; delayMs: number }[] = [];
       const loop = startRunCredentialRenewalLoop({
         initialExpiresAt: runCredentialRenewalExpiry(material),
-        resolve: () => resolver!.resolve({ purpose: "renewal", forceRefresh: true }),
+        resolve: ({ scheduled }) =>
+          resolver!.resolve({ purpose: "renewal", forceRefresh: true, scheduled }),
         write: async () => undefined,
         schedule: (callback, delayMs) => timers.push({ callback, delayMs }),
         clearSchedule: () => undefined,
@@ -614,7 +730,8 @@ describe("workspace AWS role run credentials", () => {
       const timers: { callback: () => void; delayMs: number }[] = [];
       const loop = startRunCredentialRenewalLoop({
         initialExpiresAt: runCredentialRenewalExpiry(initial),
-        resolve: () => resolver!.resolve({ purpose: "renewal", forceRefresh: true }),
+        resolve: ({ scheduled }) =>
+          resolver!.resolve({ purpose: "renewal", forceRefresh: true, scheduled }),
         write,
         schedule: (callback, delayMs) => timers.push({ callback, delayMs }),
         clearSchedule: () => undefined,

@@ -16,7 +16,8 @@ type RenewalTimer = unknown;
 
 export type RunCredentialRenewalOptions = {
   initialExpiresAt: Date | null;
-  resolve: () => Promise<NormalizedRunCredentialMaterial | null>;
+  /** `scheduled`: a timer renewal, not an explicit refreshNow(). */
+  resolve: (context: { scheduled: boolean }) => Promise<NormalizedRunCredentialMaterial | null>;
   write: (material: NormalizedRunCredentialMaterial | null) => Promise<void>;
   now?: () => number;
   schedule?: (callback: () => void, delayMs: number) => RenewalTimer;
