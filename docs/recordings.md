@@ -833,7 +833,7 @@ VBx (Landini et al., 2022) clusters them with the PLDA trained for that
 model by BUT Speech@FIT, the recipe pyannote community-1 uses (CC-BY-4.0):
 an average-linkage cut at a cosine distance of 0.7 starts the clusters,
 and a probabilistic model of voices drops the clusters that a neighbouring
-voice explains as well (Fa 0.15, Fb 0.8). Every frame takes the speakers
+voice explains as well (Fa 0.1, Fb 0.8). Every frame takes the speakers
 its window found. Each final speaker then gets its voice vector, the one
 that recognises the person in later recordings, from 3D-Speaker CAM++
 "common advanced" (Apache-2.0, about 200,000 speakers) over up to two
@@ -917,19 +917,21 @@ word and weighted by letters, with the same labelling the worker uses:
 
 | Track | Cut at 0.55 (CAM++) | VBx (ResNet34-LM + PLDA) |
 |---|---|---|
-| Remote call, microphone (1 person) | 1.0 % | 1.1 % |
-| Remote call, computer audio (3 people) | 9.8 % | 8.5 % |
-| In a room, 4 people (a) | 8.8 % | 8.8 % |
-| In a room, 4 people (b) | 19.7 % | 13.5 % |
-| In a room, 4 people (c) | 26.7 % | 26.1 % |
+| Remote call, microphone (1 person) | 1.0 % | 1.0 % |
+| Remote call, computer audio (3 people) | 9.8 % | 8.6 % |
+| In a room, 4 people (a) | 8.8 % | 6.8 % |
+| In a room, 4 people (b) | 19.7 % | 11.8 % |
+| In a room, 4 people (c) | 26.7 % | 21.4 % |
 | In a room, computer audio (1 person) | 0 % | 0 % |
 | Four hours in a room, 2 people (held out) | 23.7 % | 11.3 % |
-| Mean | 12.8 % | 9.9 % |
+| Mean | 12.8 % | 8.7 % |
 
 The settings were chosen on the first six tracks and checked on the
-four-hour meeting, which was not used to choose them. Fa 0.1 to 0.2 with a
-start of 0.7 scores within a point everywhere; Fa 0.25 starts splitting the
-long meeting again. The ResNet34 vectors cost about 1.8 times the CPU of
+four-hour meeting. On the six, a start of 0.6 or 0.7 with Fa 0.1 scores
+best (8.3 percent); 0.8 merges people. With a start of 0.7, Fa 0.07 to 0.1
+keeps the long meeting at two speakers, while 0.12 splits one voice again
+(30 percent), so the margin there is narrow. The in-room meetings with
+four people now find three or four. The ResNet34 vectors cost about 1.8 times the CPU of
 CAM++, about 7 CPU minutes per hour of audio.
 
 It runs on 4 threads unless the worker sets `threads` (fewer on a smaller

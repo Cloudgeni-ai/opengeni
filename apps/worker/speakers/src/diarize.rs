@@ -848,52 +848,8 @@ pub fn voice_vectors(
     audio: &[f32],
     diarization: &mut Diarization,
 ) -> Result<()> {
-    const MOST_MS: u64 = 120_000;
-    const PIECE: usize = 10 * SAMPLE_RATE;
-    let to_sample = |ms: u64| ((ms as usize) * SAMPLE_RATE / 1000).min(audio.len());
     for summary in diarization.speakers.iter_mut() {
-        let own: Vec<(u64, u64)> = diarization
-            .turns
-            .iter()
-            .filter(|turn| turn.speaker == summary.speaker)
-            .map(|turn| (turn.start_ms, turn.end_ms))
-            .collect();
-        let mut pieces: Vec<Range<usize>> = Vec::new();
-        for mut stretches in [
-            solo_stretches(&diarization.turns, summary.speaker),
-            own.clone(),
-        ] {
-            stretches.sort_by_key(|(from, to)| std::cmp::Reverse(to - from));
-            let mut total = 0;
-            for (from, to) in stretches {
-                if total >= MOST_MS {
-                    break;
-                }
-                let (start, end) = (to_sample(from), to_sample(to));
-                let mut at = start;
-                while end.saturating_sub(at) >= MIN_EMBEDDING_SAMPLES {
-                    let stop = (at + PIECE).min(end);
-                    pieces.push(at..stop);
-                    at = stop;
-                }
-                total += to - from;
-            }
-            if !pieces.is_empty() {
-                break;
-            }
-        }
-        if pieces.is_empty() {
-            let (from, to) = own
-                .iter()
-                .copied()
-                .max_by_key(|(from, to)| to - from)
-                .unwrap_or((0, 0));
-            let middle = (to_sample(from) + to_sample(to)) / 2;
-            let start = middle
-                .saturating_sub(MIN_EMBEDDING_SAMPLES / 2)
-                .min(audio.len().saturating_sub(MIN_EMBEDDING_SAMPLES));
-            pieces.push(start..(start + MIN_EMBEDDING_SAMPLES).min(audio.len()));
-        }
+        let pieces = voice_pieces(&diarization.turns, summary.speaker, audio.len());
         let vectors = embed_all(embedders, pieces.len(), |index| {
             &audio[pieces[index].clone()]
         })?;
@@ -907,6 +863,54 @@ pub fn voice_vectors(
         summary.embedding = normalized(sum);
     }
     Ok(())
+}
+
+/// The audio, in samples of a recording `audio_len` long, that makes
+/// `speaker`'s voice vector: at most two minutes of their longest stretches
+/// alone (or of their turns, when they are never alone), in pieces of at
+/// most ten seconds; with too little of either, the audio around their
+/// longest turn.
+fn voice_pieces(turns: &[Turn], speaker: usize, audio_len: usize) -> Vec<Range<usize>> {
+    const MOST_MS: u64 = 120_000;
+    const PIECE: usize = 10 * SAMPLE_RATE;
+    let to_sample = |ms: u64| ((ms as usize) * SAMPLE_RATE / 1000).min(audio_len);
+    let own: Vec<(u64, u64)> = turns
+        .iter()
+        .filter(|turn| turn.speaker == speaker)
+        .map(|turn| (turn.start_ms, turn.end_ms))
+        .collect();
+    let mut pieces: Vec<Range<usize>> = Vec::new();
+    for mut stretches in [solo_stretches(turns, speaker), own.clone()] {
+        stretches.sort_by_key(|(from, to)| std::cmp::Reverse(to - from));
+        let mut total = 0;
+        for (from, to) in stretches {
+            if total >= MOST_MS {
+                break;
+            }
+            let to = to.min(from + (MOST_MS - total));
+            let (start, end) = (to_sample(from), to_sample(to));
+            let mut at = start;
+            while end.saturating_sub(at) >= MIN_EMBEDDING_SAMPLES {
+                let stop = (at + PIECE).min(end);
+                pieces.push(at..stop);
+                at = stop;
+            }
+            total += to - from;
+        }
+        if !pieces.is_empty() {
+            return pieces;
+        }
+    }
+    let (from, to) = own
+        .iter()
+        .copied()
+        .max_by_key(|(from, to)| to - from)
+        .unwrap_or((0, 0));
+    let middle = (to_sample(from) + to_sample(to)) / 2;
+    let start = middle
+        .saturating_sub(MIN_EMBEDDING_SAMPLES / 2)
+        .min(audio_len.saturating_sub(MIN_EMBEDDING_SAMPLES));
+    vec![start..(start + MIN_EMBEDDING_SAMPLES).min(audio_len)]
 }
 
 /// One local speaker of a cached window.
@@ -1056,6 +1060,31 @@ impl WindowCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_solo_turn_gives_at_most_two_minutes_of_voice() {
+        // Ten minutes of one speaker alone, then a short reply.
+        let turns = vec![
+            Turn {
+                start_ms: 0,
+                end_ms: 600_000,
+                speaker: 0,
+            },
+            Turn {
+                start_ms: 600_000,
+                end_ms: 605_000,
+                speaker: 1,
+            },
+        ];
+        let audio_len = 605 * SAMPLE_RATE;
+        let pieces = voice_pieces(&turns, 0, audio_len);
+        let samples: usize = pieces.iter().map(ExactSizeIterator::len).sum();
+        assert_eq!(pieces.len(), 12);
+        assert_eq!(samples, 120 * SAMPLE_RATE);
+        assert!(pieces.iter().all(|piece| piece.len() <= 10 * SAMPLE_RATE));
+        let reply = voice_pieces(&turns, 1, audio_len);
+        assert_eq!(reply, vec![600 * SAMPLE_RATE..605 * SAMPLE_RATE]);
+    }
 
     #[test]
     fn assignment_keeps_local_speakers_apart() {
