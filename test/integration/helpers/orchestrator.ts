@@ -1,4 +1,5 @@
 import { WorkflowNotFoundError } from "@temporalio/client";
+import { sql } from "drizzle-orm";
 import {
   createDb,
   createOrchestratorNotificationSource,
@@ -202,6 +203,47 @@ function signalKind(name: string): OrchestratorSessionSignalKind {
 export async function postgresSessionClosed(db: Database, workflowId: string): Promise<boolean> {
   const row = await readOrchestratorSessionByWorkflowId(db, workflowId);
   return row === null || (row.leaseOwner === null && row.nextWakeAtMs === null);
+}
+
+/**
+ * Wait for every handle's result, and on timeout fail with the orchestrator
+ * rows of the sessions still open, so a hang names its stuck state.
+ */
+export async function orchestratorResultsWithin(
+  db: Database,
+  handles: Array<{ workflowId: string; result: () => Promise<unknown> }>,
+  timeoutMs: number,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+  });
+  try {
+    const outcome = await Promise.race([Promise.all(handles.map((handle) => handle.result())), timedOut]);
+    if (outcome !== "timeout") return;
+  } finally {
+    clearTimeout(timer);
+  }
+  const open: unknown[] = [];
+  for (const handle of handles) {
+    if (await postgresSessionClosed(db, handle.workflowId)) continue;
+    const row = await readOrchestratorSessionByWorkflowId(db, handle.workflowId);
+    const dispatches = row
+      ? await db.execute(
+          sql`select id, state, coordinator_epoch::float8 as epoch, worker_lease_owner, outcome_processed_at is not null as processed,
+            cancel_requested_at is not null as cancel_requested from orchestrator_turn_dispatches
+            where session_id = ${row.sessionId}::uuid order by queued_at`,
+        )
+      : [];
+    open.push({ session: row, dispatches });
+  }
+  const activity = await db.execute(
+    sql`select state, wait_event_type, wait_event, left(query, 120) as query from pg_stat_activity
+      where datname = current_database() and pid <> pg_backend_pid() and state <> 'idle'`,
+  );
+  throw new Error(
+    `${open.length} of ${handles.length} sessions still open after ${timeoutMs} ms: ${JSON.stringify({ open, activity }, null, 2)}`,
+  );
 }
 
 /**

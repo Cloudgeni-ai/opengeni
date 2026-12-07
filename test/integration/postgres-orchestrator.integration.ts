@@ -5,7 +5,6 @@ import {
   claimDueOrchestratorSessions,
   insertOrchestratorTurnDispatch,
   pickupOrchestratorTurnDispatch,
-  rawRows,
   readOrchestratorSession,
   readOrchestratorTurnDispatch,
   releaseOrchestratorSession,
@@ -14,10 +13,12 @@ import {
   sweepOrchestratorTurnDispatches,
 } from "@opengeni/db";
 import { waitFor } from "@opengeni/testing/process";
+import { rawRows } from "../../packages/db/src/database";
 import { currentActivityContext } from "../../apps/worker/src/activities/streaming";
 import type { OrchestratorObservability } from "../../apps/worker/src/orchestrator/metrics";
 import {
   acquireOrchestratorTestDatabase,
+  orchestratorResultsWithin,
   postgresSessionClient,
   postgresSessionClosed,
   postgresTestWorker,
@@ -42,9 +43,9 @@ function recordingObservability() {
   const stages: Array<{ stage: string; seconds: number }> = [];
   const warnings: Array<{ message: string; fields?: Record<string, unknown> }> = [];
   const observability: OrchestratorObservability = {
-    observeHistogram: ((name: string, value: number, attributes?: Record<string, unknown>) => {
-      if (name === "opengeni_orchestrator_stage_seconds") {
-        stages.push({ stage: String(attributes?.stage), seconds: value });
+    observeHistogram: ((sample: { name: string; value: number; labels?: Record<string, unknown> }) => {
+      if (sample.name === "opengeni_orchestrator_stage_seconds") {
+        stages.push({ stage: String(sample.labels?.stage), seconds: sample.value });
       }
     }) as never,
     warn: ((message: string, fields?: Record<string, unknown>) => {
@@ -249,7 +250,10 @@ describe("Postgres orchestrator", () => {
         withoutNotifications: true,
       });
       const b = postgresTestWorker(database, taskQueue, activitiesFor(), { owner: "b" });
-      const runs = [a.run(), b.run()];
+      // a claims first and queues turns no worker runs yet; b (control and
+      // turn) starts only then, so a's sessions and dispatches are in flight
+      // when a crashes.
+      const runs = [a.run()];
       try {
         const client = postgresSessionClient(database.db);
         const handles = await Promise.all(
@@ -257,9 +261,11 @@ describe("Postgres orchestrator", () => {
             client.workflow.start("sessionWorkflow", { taskQueue, workflowId: s.workflowId, args: [s] }),
           ),
         );
-        await waitFor(() => (a.coordinator?.activeLoops ?? 0) > 0);
+        await waitFor(() => (a.coordinator?.activeLoops ?? 0) === 5);
+        runs.push(b.run());
+        await waitFor(() => done.size > 0);
         await aPool.close();
-        await Promise.all(handles.map((handle) => handle.result()));
+        await orchestratorResultsWithin(database.db, handles, 40_000);
         expect(overlap).toBe(0);
         for (const s of sessions) expect(done.get(s.sessionId)).toBe(3);
       } finally {
@@ -402,7 +408,7 @@ describe("Postgres orchestrator", () => {
         // Parked: no lease, a durable timer at the deadline, no loop in memory.
         await waitFor(async () => {
           const row = await readOrchestratorSession(database.db, s.sessionId);
-          return row !== null && row.leaseOwner === null && row.nextWakeAtMs !== null;
+          return row !== null && row.epoch > 0 && row.leaseOwner === null && row.nextWakeAtMs !== null;
         });
         const parked = await readOrchestratorSession(database.db, s.sessionId);
         expect(Math.abs(parked!.nextWakeAtMs! - Date.parse(expiresAt))).toBeLessThan(1_500);

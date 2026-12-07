@@ -278,6 +278,9 @@ export class PostgresSessionCoordinator {
       return;
     }
     this.claiming = (async () => {
+      // Yield first: a body that ends synchronously would run its `finally`
+      // before this promise is stored and leave the single-flight flag set.
+      await Promise.resolve();
       try {
         do {
           this.claimAgain = false;
@@ -455,6 +458,9 @@ export class PostgresSessionCoordinator {
       return state.refreshing;
     }
     state.refreshing = (async () => {
+      // Yield first: a body that ends synchronously would run its `finally`
+      // before this promise is stored and leave the single-flight flag set.
+      await Promise.resolve();
       try {
         do {
           state.refreshAgain = false;
@@ -554,6 +560,9 @@ export class PostgresSessionCoordinator {
       return this.outboxRunning;
     }
     this.outboxRunning = (async () => {
+      // Yield first: a body that ends synchronously would run its `finally`
+      // before this promise is stored and leave the single-flight flag set.
+      await Promise.resolve();
       try {
         do {
           this.outboxAgain = false;

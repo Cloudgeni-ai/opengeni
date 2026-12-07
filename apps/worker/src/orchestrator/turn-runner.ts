@@ -218,6 +218,9 @@ export class PostgresTurnRunner {
       return;
     }
     this.picking = (async () => {
+      // Yield first: a body that ends synchronously would run its `finally`
+      // before this promise is stored and leave the single-flight flag set.
+      await Promise.resolve();
       try {
         do {
           this.pickAgain = false;
