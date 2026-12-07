@@ -26,9 +26,13 @@ Europe). The API is not exposed outside the cluster (no ingress); reach it with
 | `deploy/notify-triggers.sh status\|disable\|enable` | Diagnostic only: switch the hot session-list NOTIFY triggers off for one run and back on |
 | `metrics/collect.sh` | SQL snapshots, Azure Monitor metrics, Prometheus pod CPU/memory, turn accounting, Postgres wait-event samples |
 | `metrics/temporal-stages.py` | Message → turn start stage breakdown from Temporal workflow history |
+| `metrics/pg-stages.py` | The same breakdown in Postgres mode, from `orchestrator_turn_dispatches` (rows are kept 6 h) |
 | `metrics/report.py` | Markdown report per level |
 | `metrics/compare.py <level dirs…>` | Side-by-side table of levels (Temporal vs Postgres) |
+| `chaos/cutover.sh` | Cutover rehearsal under 1x load: drain → flip → drain check → rollback → forward (`RESUME_FROM=<phase>` resumes); `chaos/cutover-report.py` reports per phase |
+| `realmodel/check.sh` | A few real-model turns through a workspace model connection (provider key by secret reference); `realmodel/check.sh revoke` removes the connection |
 | `RESULTS-temporal-baseline.md` | Temporal baseline numbers |
+| `RESULTS-postgres-comparison.md` | Cutover rehearsal, Postgres levels and chaos side by side with Temporal |
 
 Private state (kubeconfig, generated values, passwords, raw results) lives in
 `$HARNESS_STATE_DIR` (default `~/.opengeni-pgorch-harness`, mode 700) and is never
@@ -69,8 +73,14 @@ arm POST "$PG_PATH/start?api-version=2022-12-01" '{}'
 arm POST "$AKS_PATH/start?api-version=2024-09-01" '{}'   # then: refresh_kubeconfig
 # 1. Build and push images for a commit (on the dev VM, see images/build-and-push.sh)
 COMMIT=<sha> images/build-and-push.sh
-# 2. Deploy in Postgres mode (Temporal not installed)
+# 2. Deploy in Postgres mode. From a running Temporal deployment, rehearse the
+#    documented cutover first (keeps Temporal installed, drain true):
+#      IMAGE_TAG=<tag> TENANTS=40 chaos/cutover.sh CUT-2
+#    then go Postgres-only (removes OPENGENI_TEMPORAL_HOST, upgrades the app,
+#    then uninstalls the Temporal chart; its databases stay for a rollback):
 IMAGE_TAG=<tag> OPENGENI_ORCHESTRATOR=postgres TEMPORAL_ENABLED=0 deploy/deploy.sh
+#    Back to Temporal (reinstalls the chart on its kept databases):
+#      IMAGE_TAG=<tag> OPENGENI_ORCHESTRATOR=temporal deploy/deploy.sh
 #    The 40 load-test organizations live in the database and survive redeploys;
 #    (re)create them after a fresh database with: deploy/tenants.sh 40
 # 3. Load levels (1x = 90 sessions) over 40 organizations, same as the baseline;
@@ -83,8 +93,9 @@ export OPENGENI_ORCHESTRATOR=postgres IMAGE_TAG=<tag> TENANTS=40
 TURN_REPLICAS=30 ./run-level.sh P-10x-mt 10 480
 metrics/compare.py $HARNESS_STATE_DIR/results/{T,P}-1x-mt $HARNESS_STATE_DIR/results/{T,P}-3x-mt
 # 4. Chaos (same probe as the baseline)
-chaos/run.sh kill-turn-worker C-P-kill-turn-worker
-chaos/run.sh pg-restart C-P-pg-restart
+for s in kill-turn-worker kill-control-worker pg-restart network-drop rolling-deploy wake-storm timers cancel-cross-node; do
+  chaos/run.sh "$s" "P-C-$s"
+done
 # 5. Stop
 arm POST "$AKS_PATH/stop?api-version=2024-09-01" '{}'
 arm POST "$PG_PATH/stop?api-version=2022-12-01" '{}'
@@ -95,6 +106,8 @@ NDJSON, `summary.json`, SQL snapshots, Azure Monitor and Prometheus summaries,
 accounting). If the shell running a level dies, the load keeps running in the
 cluster: `./level-collect.sh <name>` finishes the collection.
 
-In Postgres mode the Temporal stage breakdown is skipped; stages 2-4 come from
-the orchestrator's own tables (see the design contract) and need a small SQL
-extension of `metrics/temporal-stages.py` once the schema is final.
+`run-level.sh` and `chaos/run.sh` record the deployed backend, drain mode and
+image tag (read from the cluster, not from the caller's environment). In
+Postgres mode stages 4–5 come from `metrics/pg-stages.py` and stages 2–3 from
+the engine's `opengeni_orchestrator_stage_seconds` histogram
+(`orchestrator-stages.tsv`); `compare.py` shows both.
