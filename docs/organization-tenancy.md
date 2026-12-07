@@ -1730,7 +1730,8 @@ organization power, and neither does one whose turn was started by
 something other than a person: a key, an external user, or a service name
 a key caller asserted. A key-started turn is recorded the same way as an
 asserted service name, so neither is read as an identity, whatever the name
-says. A child chat keeps a power from its
+says; so is a run of a schedule created through a key or connected agent.
+A child chat keeps a power from its
 parent only while the token creating it still carries it literally, so a
 token narrowed below its chat can't hand a child back what it lacks; a
 child that omits its permissions simply inherits without it. Local and

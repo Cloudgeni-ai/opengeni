@@ -33,7 +33,6 @@ import {
 import {
   ORGANIZATION_SUSPENDED_MESSAGE,
   accountPermissionsForOrganizationRole,
-  findActiveWorkspaceApiKeyById,
   listSelfOrganizationMemberships,
   resolveOrganizationSuspension,
   bootstrapWorkspace,
@@ -930,12 +929,11 @@ const agentWorkspaceOrganizationPowers = new Set<Permission>(
 
 /**
  * What the one who started an agent's turn holds in the organization right
- * now: the person (including the one a scheduled run acts for), or a key
- * recorded as a `subject` initiator. Turns a key starts record it as a
- * `service` initiator, the same shape as a service name a key caller merely
- * asserts, so neither counts as an identity and such a turn holds nothing; so
- * does a token without a live turn, a stale attempt, or an initiator that
- * isn't an active member or key.
+ * now: only a person (including the one a scheduled run acts for) counts.
+ * Turns a key starts record it as a `service` initiator, the same shape as a
+ * service name a key caller merely asserts, so neither is read as an identity
+ * and such a turn holds nothing; so does a token without a live turn, a stale
+ * attempt, or a person who isn't an active member.
  */
 async function agentTurnInitiatorOrganizationPermissions(
   deps: AccessDeps,
@@ -959,14 +957,6 @@ async function agentTurnInitiatorOrganizationPermissions(
       (candidate) => candidate.organizationId === grant.accountId && candidate.status === "active",
     );
     return membership ? accountPermissionsForOrganizationRole(membership.role) : [];
-  }
-  if (subjectId.startsWith("api_key:")) {
-    const apiKey = await findActiveWorkspaceApiKeyById(deps.db, {
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId,
-      apiKeyId: subjectId.slice("api_key:".length),
-    });
-    return apiKey ? apiKeyAccountPermissions(apiKey) : [];
   }
   return [];
 }
