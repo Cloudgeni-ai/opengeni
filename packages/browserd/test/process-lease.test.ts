@@ -293,6 +293,25 @@ guardTest(
 );
 
 guardTest(
+  "a lease released with its file removed stops what its guard still watches",
+  async () => {
+    const path = await scenario("removed");
+    const lease = join(path, "process-lease");
+    const hold = await holdProcessLease(lease, 60_000);
+    const pid = target();
+    const watcher = guard((await processGuardTools())!, { leasePath: lease, pids: [pid] });
+    await Bun.sleep(500);
+    expect(running(pid)).toBe(true);
+    // Its controller could not stop it.
+    hold.release({ remove: true });
+    expect(await exitsWithin(pid, 3_000)).toBe(true);
+    expect(existsSync(lease)).toBe(false);
+    expect(await watcher.exited).toBe(0);
+  },
+  30_000,
+);
+
+guardTest(
   "the guard exits without signalling once its target is gone",
   async () => {
     const path = await scenario("gone");

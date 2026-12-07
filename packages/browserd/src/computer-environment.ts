@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
 import { access, chmod, mkdir, rm, stat } from "node:fs/promises";
@@ -120,8 +120,10 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
 
     const processes: ChildProcess[] = [];
     // Held from before the first process starts, so no guard sees it unheld.
-    const leasePath = join(context.sessionDirectory, "computer-environment-lease");
-    const leaseHold = await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS, { starting: true });
+    // Each seat has its own lease, so a later seat in the same session
+    // directory never renews the one an earlier, orphaned seat follows.
+    const leasePath = join(context.sessionDirectory, `computer-environment-lease-${randomUUID()}`);
+    const leaseHold = await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS);
     try {
       const baseEnvironment = nativeComputerEnvironment(context.baseEnvironment);
       const xvfb = spawn(
@@ -314,7 +316,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
         async close() {
           closePromise ??= (async () => {
             const failures = await stopProcessGroups([...processes].reverse());
-            leaseHold.release();
+            leaseHold.release({ remove: true });
             if (failures.length === 0) failures.push(...(await removeDirectories(directories)));
             if (failures.length > 0)
               throw new UnsettledCleanupError(failures, "virtual ComputerSession cleanup failed");
@@ -324,7 +326,7 @@ export class LinuxVirtualComputerEnvironmentAllocator implements ComputerEnviron
       };
     } catch (error) {
       const cleanup = await stopProcessGroups([...processes].reverse());
-      leaseHold.release();
+      leaseHold.release({ remove: true });
       if (cleanup.length === 0) cleanup.push(...(await removeDirectories(directories)));
       if (cleanup.length > 0) {
         throw new UnsettledCleanupError(

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Readable } from "node:stream";
@@ -60,7 +61,7 @@ export class LightpandaRunner {
     try {
       await this.stopChild(child);
     } finally {
-      leaseHold?.release();
+      leaseHold?.release({ remove: true });
     }
   }
 
@@ -117,12 +118,13 @@ export class LightpandaRunner {
     }
     const storagePath = join(this.sessionDirectory, "storage.sqlite");
     // Lightpanda serves only this controller: if it dies without stopping the
-    // server, the server's guard stops it once the lease lapses.
-    const leasePath = join(this.sessionDirectory, "process-lease");
+    // server, the server's guard stops it once the lease lapses. Each server
+    // has its own lease, so a later controller never renews an orphan's.
+    const leasePath = join(this.sessionDirectory, `process-lease-${randomUUID()}`);
     const terminations = this.terminations;
-    const leaseHold = await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS, { starting: true });
+    const leaseHold = await holdProcessLease(leasePath, HELPER_LEASE_TTL_MS);
     if (this.terminations !== terminations) {
-      leaseHold.release();
+      leaseHold.release({ remove: true });
       throw new Error("Lightpanda lifecycle changed during startup");
     }
     const child = spawn(
@@ -151,7 +153,7 @@ export class LightpandaRunner {
     this.child = child;
     this.leaseHold = leaseHold;
     child.once("exit", () => {
-      leaseHold.release();
+      leaseHold.release({ remove: true });
       if (this.leaseHold === leaseHold) this.leaseHold = null;
     });
     try {
@@ -168,7 +170,7 @@ export class LightpandaRunner {
     } catch (error) {
       if (this.child === child) this.child = null;
       if (this.leaseHold === leaseHold) this.leaseHold = null;
-      leaseHold.release();
+      leaseHold.release({ remove: true });
       this.endpoint = null;
       child.kill("SIGKILL");
       await waitForExit(child, STOP_TIMEOUT_MS).catch(() => false);

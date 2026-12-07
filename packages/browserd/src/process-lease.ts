@@ -76,12 +76,16 @@ export function browserLeasePath(sessionDirectory: string): string {
   return join(sessionDirectory, BROWSER_LEASE_FILE);
 }
 
-export type ProcessLeaseHold = { release(): void };
+export type ProcessLeaseHold = {
+  /** With `remove`, the lease file goes too: a guard that has read it then
+   * stops whatever it still watches after its grace period. */
+  release(options?: { remove?: boolean }): void;
+};
 
 type Hold = { readonly ttlMs: number; released: boolean };
 
 const holds = new Map<string, Set<Hold>>();
-const writes = new Map<string, Promise<unknown>>();
+const writes = new Map<string, Promise<void>>();
 const failedPaths = new Set<string>();
 let renewal: ReturnType<typeof setInterval> | null = null;
 let renewalEveryMs = 0;
@@ -108,7 +112,7 @@ export async function holdProcessLease(
   ensureRenewal();
   await renewLease(path);
   return {
-    release() {
+    release(releaseOptions = {}) {
       if (hold.released) return;
       hold.released = true;
       const current = holds.get(path);
@@ -117,6 +121,12 @@ export async function holdProcessLease(
       if (holds.size === 0 && renewal) {
         clearInterval(renewal);
         renewal = null;
+      }
+      if (releaseOptions.remove) {
+        // Queued after any write in flight, so none can recreate it.
+        void enqueue(path, async () => {
+          if (!holds.has(path)) await rm(path, { force: true });
+        }).catch(() => undefined);
       }
     },
   };
@@ -162,14 +172,13 @@ async function renewLease(path: string): Promise<void> {
 
 /** Writes to one lease are applied in order, each computing its line when
  * its turn comes, so a renewal queued before a handoff cannot land after it. */
-function enqueueWrite(path: string, line: () => string | null, rethrow = false): Promise<boolean> {
-  const next = (writes.get(path) ?? Promise.resolve()).then(async () => {
+function enqueueWrite(path: string, line: () => string | null, rethrow = false): Promise<void> {
+  return enqueue(path, async () => {
     const text = line();
-    if (text === null) return true;
+    if (text === null) return;
     try {
       await writeLeaseFile(path, text);
       failedPaths.delete(path);
-      return true;
     } catch (error) {
       if (!failedPaths.has(path)) {
         failedPaths.add(path);
@@ -179,9 +188,12 @@ function enqueueWrite(path: string, line: () => string | null, rethrow = false):
         });
       }
       if (rethrow) throw error;
-      return false;
     }
   });
+}
+
+function enqueue(path: string, task: () => Promise<void>): Promise<void> {
+  const next = (writes.get(path) ?? Promise.resolve()).then(task);
   const settled = next.catch(() => undefined);
   writes.set(path, settled);
   void settled.then(() => {
