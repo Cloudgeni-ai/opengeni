@@ -10731,33 +10731,31 @@ export function configuredProviders(
       : undefined;
     builtin.apiKey = usableDeploymentSecret(settings.openaiApiKey);
   }
-  const registry = configuredRegistryProviders(settings).map(
-    (provider): ResolvedModelProvider => ({
-      id: provider.id,
-      label: provider.label ?? provider.id,
-      kind: provider.kind,
-      api: provider.api,
-      anthropic: provider.anthropic,
-      ...(provider.bedrock ? { bedrock: provider.bedrock } : {}),
-      wireProfile: provider.wireProfile,
-      builtin: false,
-      baseUrl: provider.baseUrl,
-      apiKey: resolveProviderApiKey(provider, source),
-      ...(provider.azureEntra ? { azureEntra: provider.azureEntra } : {}),
-      defaultQuery: provider.defaultQuery,
-      defaultHeaders: provider.defaultHeaders,
-      publicDefaultQueryNames: provider.publicDefaultQueryNames,
-      publicDefaultHeaderNames: provider.publicDefaultHeaderNames,
-      ...(provider.streamIdleTimeoutMs !== undefined
-        ? { streamIdleTimeoutMs: provider.streamIdleTimeoutMs }
-        : {}),
-      ...(provider.streamProgressTimeoutMs !== undefined
-        ? { streamProgressTimeoutMs: provider.streamProgressTimeoutMs }
-        : {}),
-      credentialSource: registryCredentialSource(provider),
-      billing: registryBilling(provider),
-    }),
-  );
+  const registry = configuredRegistryProviders(settings).map((provider): ResolvedModelProvider => ({
+    id: provider.id,
+    label: provider.label ?? provider.id,
+    kind: provider.kind,
+    api: provider.api,
+    anthropic: provider.anthropic,
+    ...(provider.bedrock ? { bedrock: provider.bedrock } : {}),
+    wireProfile: provider.wireProfile,
+    builtin: false,
+    baseUrl: provider.baseUrl,
+    apiKey: resolveProviderApiKey(provider, source),
+    ...(provider.azureEntra ? { azureEntra: provider.azureEntra } : {}),
+    defaultQuery: provider.defaultQuery,
+    defaultHeaders: provider.defaultHeaders,
+    publicDefaultQueryNames: provider.publicDefaultQueryNames,
+    publicDefaultHeaderNames: provider.publicDefaultHeaderNames,
+    ...(provider.streamIdleTimeoutMs !== undefined
+      ? { streamIdleTimeoutMs: provider.streamIdleTimeoutMs }
+      : {}),
+    ...(provider.streamProgressTimeoutMs !== undefined
+      ? { streamProgressTimeoutMs: provider.streamProgressTimeoutMs }
+      : {}),
+    credentialSource: registryCredentialSource(provider),
+    billing: registryBilling(provider),
+  }));
   return [builtin, ...registry];
 }
 
@@ -11108,9 +11106,11 @@ export function configuredModels(
   // (apps/worker agent-turn runSettings) — including a `codex/<slug>` id, or a
   // registry id like "accounts/fireworks/models/glm-5p2" — so without this
   // filter the built-in allow-list would emit a `{ id, providerId: <azure> }`
-  // entry that, by the first-wins de-dup below, shadows the real registry /
-  // codex-subscription provider and ships the id to Azure as a deployment name
-  // (opaque DeploymentNotFound 404). A `<provider>/<model>`-namespaced id (it
+  // entry for it. When the registry or codex-subscription provider also
+  // declares the id, that duplicate makes assertUniqueModelIdentities below
+  // fail with "declared by both"; when no other provider declares it, the
+  // built-in entry would ship the id to Azure as a deployment name (opaque
+  // DeploymentNotFound 404). A `<provider>/<model>`-namespaced id (it
   // contains "/") that a registry actually owns is never a valid Azure/OpenAI
   // deployment name, and a `codex/`-prefixed id never is either — exclude both
   // from the built-in list. A BARE id a registry redeclares (e.g. "gpt-5.6-sol")
@@ -12307,12 +12307,10 @@ export function calculateModelListUsageCostSnapshot(
         costs.cacheWrite =
           Math.ceil((fiveMinute * native.publishedRates.fiveMinute) / 1_000_000) +
           Math.ceil((oneHour * native.publishedRates.oneHour) / 1_000_000);
-      } else if (
-        !(
-          (native.declaredTtl === "5m" && oneHour === 0) ||
-          (native.declaredTtl === "1h" && fiveMinute === 0)
-        )
-      ) {
+      } else if (!(
+        (native.declaredTtl === "5m" && oneHour === 0) ||
+        (native.declaredTtl === "1h" && fiveMinute === 0)
+      )) {
         // A single explicit override cannot establish two different TTL prices.
         return unknown;
       }

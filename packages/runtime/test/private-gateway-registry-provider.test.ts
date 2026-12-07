@@ -355,27 +355,58 @@ describe("stream idle bounds on a registry provider", () => {
         new Response(
           new ReadableStream<Uint8Array>({
             start(controller) {
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({
-                    id: "chatcmpl-stalled",
-                    object: "chat.completion.chunk",
-                    created: 0,
-                    model: request.body.model,
-                    choices: [
-                      {
-                        index: 0,
-                        delta: { role: "assistant", content: "Or" },
-                        finish_reason: null,
-                      },
-                    ],
-                  })}\n\n`,
-                ),
-              );
+              controller.enqueue(firstChunk(request.body.model));
             },
           }),
           { headers: { "content-type": "text/event-stream" } },
         ),
+    );
+  }
+
+  /**
+   * A gateway that sends one chunk of a streamed answer and then only SSE
+   * comments, more often than the byte-idle limit, until the client hangs up.
+   */
+  function keepaliveOnlyGateway(intervalMs: number): Gateway {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    return startedGateway(
+      (request) =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(firstChunk(request.body.model));
+              timer = setInterval(() => {
+                try {
+                  controller.enqueue(encoder.encode(": keep-alive\n\n"));
+                } catch {
+                  clearInterval(timer);
+                }
+              }, intervalMs);
+            },
+            cancel() {
+              clearInterval(timer);
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    );
+  }
+
+  function firstChunk(model: unknown): Uint8Array {
+    return encoder.encode(
+      `data: ${JSON.stringify({
+        id: "chatcmpl-stalled",
+        object: "chat.completion.chunk",
+        created: 0,
+        model,
+        choices: [
+          {
+            index: 0,
+            delta: { role: "assistant", content: "Or" },
+            finish_reason: null,
+          },
+        ],
+      })}\n\n`,
     );
   }
 
@@ -414,6 +445,28 @@ describe("stream idle bounds on a registry provider", () => {
     });
     expect(elapsedMs).toBeLessThan(5_000);
     // A stalled stream is not retried by the SDK: one request reached the gateway.
+    expect(stub.requests).toHaveLength(1);
+  });
+
+  test("keepalive-only traffic ends at the provider's own streamProgressTimeoutMs", async () => {
+    // SSE comments every 40 ms keep the 150 ms byte bound satisfied, so only
+    // the progress bound can end this stream.
+    const stub = keepaliveOnlyGateway(40);
+    const settings = productionSettings(stub, FLAGS_OFF, {
+      streamIdleTimeoutMs: 150,
+      streamProgressTimeoutMs: 600,
+    });
+    // The deployment default (ten minutes) is not what ended it.
+    expect(settings.modelStreamProgressTimeoutMs).toBe(600_000);
+    const { received, failure, elapsedMs } = await stalledStreamFailure(settings);
+    expect(received).toBe("Or");
+    expect(classifyModelStreamIdleTimeoutError(failure)).toMatchObject({
+      provider: "private-gateway",
+      kind: "progress",
+      idleTimeoutMs: 600,
+    });
+    expect(elapsedMs).toBeGreaterThanOrEqual(550);
+    expect(elapsedMs).toBeLessThan(5_000);
     expect(stub.requests).toHaveLength(1);
   });
 
