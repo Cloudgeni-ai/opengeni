@@ -154,6 +154,7 @@ fn the_local_network_is_blocked_but_for_the_ports_a_host_lists() {
         let blocked = config.blocked();
         for always in [
             "169.254.0.0/16",
+            "168.63.129.16/32",
             "127.0.0.0/8",
             "198.18.0.0/15",
             "224.0.0.0/4",

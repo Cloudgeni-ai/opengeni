@@ -1,0 +1,157 @@
+# Test manifest: runs the compute host agent on every node of a node pool
+# that exposes /dev/kvm. The pod is an installer: it unpacks the host bundle
+# onto the node and runs install.sh in the node's namespaces (nsenter), so
+# the agent, guard and Firecracker VMs run as the node's own systemd units,
+# outside kubelet's pods (ADR 1: sandboxes are never pods). The node is a
+# shared machine (ADR 26): the guard feeds its service's systemd watchdog,
+# not the node's, so a fence kills the VMs, never the node.
+# Placeholders: ${CONTROL_URL} ${BUNDLE_URL} ${BUNDLE_SHA256} ${BASE_IMAGE}
+# ${ARCHIVE} ${ZONE} ${STATE_DEVICE} ${MEMORY_TOTAL_MIB} ${HUGE_PAGES}
+# ${EXTRA_ENV} (extra host.env lines, base64) ${HOST_ARGS}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: compute-host
+---
+# GKE admits system-node-critical only in kube-system (a ResourceQuota), so
+# a class of our own.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: compute-host
+value: 1000000000
+preemptionPolicy: PreemptLowerPriority
+description: The compute host installer, ahead of ordinary pods on a compute node.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: compute-host
+  namespace: compute-host
+data:
+  install: |
+    #!/bin/bash
+    set -euo pipefail
+    log() { printf '[installer %s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+    host=/host
+    dir=/var/lib/compute-installer
+    mkdir -p "$host$dir"
+    if [ ! -f "$host$dir/$BUNDLE_SHA256.ok" ]; then
+      log "fetching the bundle"
+      curl -fsSL -o "$host$dir/bundle.tgz" "$BUNDLE_URL"
+      echo "$BUNDLE_SHA256  $host$dir/bundle.tgz" | sha256sum -c -
+      rm -rf "$host$dir/bundle" && mkdir -p "$host$dir/bundle"
+      tar -xzf "$host$dir/bundle.tgz" -C "$host$dir/bundle" --strip-components=1
+      touch "$host$dir/$BUNDLE_SHA256.ok"
+    fi
+    cp /etc/compute-host/ca.pem "$host$dir/ca.pem"
+    {
+      echo "COMPUTE_CONTROL=$CONTROL_URL"
+      echo "COMPUTE_NAME=$NODE_NAME"
+      echo "COMPUTE_ADDRESS=$NODE_IP:7443"
+      echo "COMPUTE_ZONE=$ZONE"
+      echo "COMPUTE_STORE=$ARCHIVE"
+      echo "COMPUTE_BASE_IMAGE_REF=$BASE_IMAGE"
+      echo "COMPUTE_HUGE_PAGES=$HUGE_PAGES"
+      echo "COMPUTE_MACHINE=shared"
+      echo "COMPUTE_MEMORY_TOTAL_MIB=$MEMORY_TOTAL_MIB"
+      echo "COMPUTE_HOST_ARGS=\"$HOST_ARGS\""
+      [ -n "$EXTRA_ENV" ] && printf '%s' "$EXTRA_ENV" | base64 -d
+    } >"$host$dir/host.env"
+    # The first certificate, when the control service issued one for this
+    # node out of band (no cloud identity): install.sh left its request at
+    # /etc/compute/request/host.csr; the issued certificate comes back in
+    # the Secret compute-host-certs under the node's name.
+    if [ -s "/etc/compute-certs/$NODE_NAME.pem" ] && [ -d "$host/etc/compute/request" ]; then
+      install -m 0600 "/etc/compute-certs/$NODE_NAME.pem" "$host/etc/compute/request/host.pem"
+    fi
+    # A state device given as "temp-disk": the Azure resource disk, which
+    # the node mounted at /mnt; it holds nothing of ours, so it is reformatted.
+    reformat=
+    if [ "$STATE_DEVICE" = temp-disk ]; then
+      STATE_DEVICE=/dev/disk/azure/resource
+      [ -e "$host$STATE_DEVICE" ] || STATE_DEVICE=$(nsenter -t 1 -m -- findmnt -no SOURCE /mnt | sed 's/[0-9]*$//')
+      if nsenter -t 1 -m -- mountpoint -q /mnt; then
+        nsenter -t 1 -m -- umount /mnt
+        nsenter -t 1 -m -- sed -i '/[[:space:]]\/mnt[[:space:]]/d' /etc/fstab
+      fi
+      nsenter -t 1 -m -- mountpoint -q /var/lib/compute || reformat=1
+    fi
+    log "install.sh in the node's namespaces"
+    if [ -n "$reformat" ]; then
+      nsenter -t 1 -m -u -i -n -p -- "$dir/bundle/install.sh" --config "$dir/host.env" \
+        --authority "$dir/ca.pem" --reformat-state-device "$STATE_DEVICE" || {
+          log "install.sh failed (a first certificate may be needed)"; sleep 30; exit 1; }
+    else
+      [ "$STATE_DEVICE" = /dev/disk/azure/resource ] && STATE_DEVICE=
+      nsenter -t 1 -m -u -i -n -p -- "$dir/bundle/install.sh" --config "$dir/host.env" \
+        --authority "$dir/ca.pem" ${STATE_DEVICE:+--state-device "$STATE_DEVICE"} || {
+          log "install.sh failed (a first certificate may be needed)"; sleep 30; exit 1; }
+    fi
+    # kubelet counts huge pages only when it starts: restart it once after
+    # the host reserved them, so pods are not scheduled into that memory.
+    if [ "${HUGE_PAGES:-0}" != 0 ] && [ ! -f "$host$dir/kubelet-restarted" ]; then
+      touch "$host$dir/kubelet-restarted"
+      log "restarting kubelet to count the huge pages"
+      nsenter -t 1 -m -u -i -n -p -- systemctl restart kubelet
+    fi
+    log "installed; watching the node's units"
+    while sleep 30; do
+      nsenter -t 1 -m -u -i -n -p -- systemctl is-active --quiet compute-host.service compute-guard.service || log "a unit is not active"
+    done
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: compute-host
+  namespace: compute-host
+spec:
+  selector:
+    matchLabels: {app: compute-host}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 1}
+  template:
+    metadata:
+      labels: {app: compute-host}
+    spec:
+      nodeSelector: {compute.opengeni.ai/host: "true"}
+      tolerations:
+        - {key: compute.opengeni.ai/host, operator: Exists, effect: NoSchedule}
+      hostPID: true
+      hostNetwork: true
+      priorityClassName: compute-host
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: installer
+          image: docker.io/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+          command: ["bash", "-c", "apt-get update -qq && apt-get install -y -qq curl ca-certificates util-linux >/dev/null && exec bash /etc/compute-host/install"]
+          securityContext: {privileged: true}
+          env:
+            - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: NODE_IP, valueFrom: {fieldRef: {fieldPath: status.hostIP}}}
+            - {name: CONTROL_URL, value: "${CONTROL_URL}"}
+            - {name: BUNDLE_URL, value: "${BUNDLE_URL}"}
+            - {name: BUNDLE_SHA256, value: "${BUNDLE_SHA256}"}
+            - {name: BASE_IMAGE, value: "${BASE_IMAGE}"}
+            - {name: ARCHIVE, value: "${ARCHIVE}"}
+            - {name: ZONE, value: "${ZONE}"}
+            - {name: STATE_DEVICE, value: "${STATE_DEVICE}"}
+            - {name: MEMORY_TOTAL_MIB, value: "${MEMORY_TOTAL_MIB}"}
+            - {name: HUGE_PAGES, value: "${HUGE_PAGES}"}
+            - {name: HOST_ARGS, value: "${HOST_ARGS}"}
+            - {name: EXTRA_ENV, value: "${EXTRA_ENV}"}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+          volumeMounts:
+            - {name: host, mountPath: /host}
+            - {name: config, mountPath: /etc/compute-host}
+            - {name: certs, mountPath: /etc/compute-certs}
+      volumes:
+        - {name: host, hostPath: {path: /}}
+        - name: config
+          projected:
+            sources:
+              - configMap: {name: compute-host}
+              - secret: {name: compute-host-ca}
+        - {name: certs, secret: {secretName: compute-host-certs, optional: true}}
