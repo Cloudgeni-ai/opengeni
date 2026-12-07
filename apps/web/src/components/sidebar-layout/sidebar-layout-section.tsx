@@ -1,10 +1,12 @@
 // The rail's customizable part (docs/sidebar-layout.md): the workspace's
-// default links and groups, with each person's own changes on top. Phones
-// show groups flattened and live lists shortened; the icon rail leaves it out.
-// It's edited in place: a group's "+" adds an app, each row's menu renames,
-// sets the icon or a list's size, and hides or removes it, and rows drag to
-// another place (an app dragged from the Sessions list is added where it's
-// dropped). A quiet Customize row under it opens the Sidebar page.
+// default links and groups, with each person's own changes on top. Its
+// top-level items share one list with the rail's own entries (primary-nav.tsx
+// places them, in the person's order). Phones show groups flattened and live
+// lists shortened; the icon rail leaves it out. It's edited in place: a
+// group's "+" adds an app, each row's menu renames, sets the icon or a list's
+// size, and removes it, right-click (or a long press) removes it too, and rows
+// drag to another place (an app dragged from the Sessions list is added where
+// it's dropped). A quiet Customize row under it opens the Sidebar page.
 import { Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
 import {
   AppWindowIcon,
@@ -14,13 +16,15 @@ import {
   MoreHorizontalIcon,
   PlusIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import type { ResolvedSidebarChild, ResolvedSidebarItem, SidebarLayoutChange } from "@opengeni/sdk";
 import {
   flattenSidebarItemsForMobile,
   SIDEBAR_LABEL_MAX_CHARS,
   sidebarItemsShown,
+  sidebarNavItemId,
+  sidebarNavItemKey,
 } from "@opengeni/contracts/sidebar-layout";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import {
@@ -45,6 +49,7 @@ import {
 } from "@opengeni/react/ui/dropdown-menu";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { pathHasAppPage } from "@/lib/onboarding-return";
+import { SidebarEntryMenu } from "@/components/rail/sidebar-entry-menu";
 import { appPageLocation, appPagePathname, appRowActive } from "./app-page-location";
 import { MoveToGroupMenu, type SidebarGroupChoice } from "./group-menu";
 import { inAppLinkPath } from "./in-app-link";
@@ -70,19 +75,42 @@ const ROW_BUTTON =
   "absolute top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-fg-subtle opacity-0 transition-opacity hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 group-hover/row:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100";
 
 /** A sidebar item being dragged to another place. */
-const ITEM_DRAG_TYPE = "application/x-opengeni-sidebar-item";
+export const ITEM_DRAG_TYPE = "application/x-opengeni-sidebar-item";
 
-type DraggedItem = { id: string; parentId: string | null; origin: string; type: string };
+export type DraggedItem = { id: string; parentId: string | null; origin: string; type: string };
+
+/** Read a dragged sidebar item, or null. */
+export function readDraggedItem(raw: string): DraggedItem | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<DraggedItem>;
+    return typeof parsed.id === "string" && typeof parsed.type === "string"
+      ? {
+          id: parsed.id,
+          parentId: typeof parsed.parentId === "string" ? parsed.parentId : null,
+          origin: typeof parsed.origin === "string" ? parsed.origin : "workspace",
+          type: parsed.type,
+        }
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 const LIST_SIZES = [3, 5, 10, 20] as const;
 
+/** Move up and Move down for a top-level item: through the rail's one order. */
+type Moves = { up?: (() => void) | undefined; down?: (() => void) | undefined };
+
 type RowActions = {
   change: (changes: SidebarLayoutChange[]) => void;
+  /** Remove an item from this person's sidebar (hides a default one), at once. */
+  remove: (item: ResolvedSidebarItem) => void;
   canChange: boolean;
   /** The item whose name is being edited in place. */
   renaming: string | null;
   setRenaming: (id: string | null) => void;
-  /** The rows just before and after an item at its level, for Move up and Move down. */
+  /** The rows just before and after an item in its group, for Move up and Move down. */
   neighbors?: (id: string) => { previous?: string; next?: string };
   /** The groups shown, for Move to group. */
   groups?: readonly SidebarGroupChoice[];
@@ -100,12 +128,30 @@ function editable(item: ResolvedSidebarItem, actions: RowActions): boolean {
   return actions.canChange && item.origin === "personal";
 }
 
-function RowMenu({ item, actions }: { item: ResolvedSidebarItem; actions: RowActions }) {
+function RowMenu({
+  item,
+  actions,
+  moves,
+}: {
+  item: ResolvedSidebarItem;
+  actions: RowActions;
+  moves?: Moves | undefined;
+}) {
   const navigate = useNavigate();
   const rail = useRail();
   const own = editable(item, actions);
   const hasIcon = item.type === "app" || item.type === "link" || item.type === "group";
   const near = actions.neighbors?.(item.id);
+  const up =
+    moves?.up ??
+    (!moves && near?.previous
+      ? () => actions.change([{ op: "move", itemId: item.id, beforeId: near.previous! }])
+      : undefined);
+  const down =
+    moves?.down ??
+    (!moves && near?.next
+      ? () => actions.change([{ op: "move", itemId: item.id, afterId: near.next! }])
+      : undefined);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -159,25 +205,15 @@ function RowMenu({ item, actions }: { item: ResolvedSidebarItem; actions: RowAct
             onSelect={(groupId) => actions.change([{ op: "move", itemId: item.id, groupId }])}
           />
         ) : null}
-        {actions.canChange && near?.previous ? (
-          <DropdownMenuItem
-            onSelect={() =>
-              actions.change([{ op: "move", itemId: item.id, beforeId: near.previous! }])
-            }
-          >
-            Move up
-          </DropdownMenuItem>
+        {actions.canChange && up ? (
+          <DropdownMenuItem onSelect={up}>Move up</DropdownMenuItem>
         ) : null}
-        {actions.canChange && near?.next ? (
-          <DropdownMenuItem
-            onSelect={() => actions.change([{ op: "move", itemId: item.id, afterId: near.next! }])}
-          >
-            Move down
-          </DropdownMenuItem>
+        {actions.canChange && down ? (
+          <DropdownMenuItem onSelect={down}>Move down</DropdownMenuItem>
         ) : null}
         {actions.canChange ? (
-          <DropdownMenuItem onSelect={() => actions.change([{ op: "remove", itemId: item.id }])}>
-            {item.type === "app" ? "Unpin" : item.origin === "workspace" ? "Hide" : "Remove"}
+          <DropdownMenuItem onSelect={() => actions.remove(item)}>
+            Remove from sidebar
           </DropdownMenuItem>
         ) : null}
         {item.type === "app" && actions.archive ? (
@@ -354,7 +390,7 @@ function AddAppButton({ group, actions }: { group: ResolvedSidebarItem; actions:
  * when dropped on a group's name; an app dragged from the Sessions list is
  * added there.
  */
-function dropChange(
+export function dropChange(
   data: DataTransfer,
   target: ResolvedSidebarItem,
   parentId: string | null,
@@ -647,6 +683,8 @@ function ChildRows({
   pathname,
   actions,
   indent,
+  renderWrap,
+  moves,
 }: {
   item: ResolvedSidebarChild;
   parentId: string | null;
@@ -654,11 +692,14 @@ function ChildRows({
   pathname: string;
   actions: RowActions;
   indent?: boolean;
+  /** Wraps the row in the rail's one list (top-level items), in place of its own drag row. */
+  renderWrap?: ((row: ReactNode) => ReactNode) | undefined;
+  moves?: Moves | undefined;
 }) {
   const router = useRouter();
   if (actions.renaming === item.id)
     return <RenameRow item={item} actions={actions} indent={indent} />;
-  const menu = <RowMenu item={item} actions={actions} />;
+  const menu = <RowMenu item={item} actions={actions} moves={moves} />;
   let row: React.ReactNode;
   if (item.type === "app")
     row = (
@@ -731,9 +772,23 @@ function ChildRows({
         ))}
       </div>
     );
-  return (
-    <DragRow item={item} parentId={parentId} actions={actions}>
+  const entry = (
+    <SidebarEntryMenu
+      entry={sidebarNavItemKey(item.id)}
+      onRemove={actions.canChange ? () => actions.remove(item) : undefined}
+      // A list's apps come and go with the list: it is what leaves.
+      removeLabel={item.type === "live_list" ? `Remove ${item.label} from sidebar` : undefined}
+      onMoveUp={actions.canChange ? moves?.up : undefined}
+      onMoveDown={actions.canChange ? moves?.down : undefined}
+    >
       {row}
+    </SidebarEntryMenu>
+  );
+  return renderWrap ? (
+    renderWrap(entry)
+  ) : (
+    <DragRow item={item} parentId={parentId} actions={actions}>
+      {entry}
     </DragRow>
   );
 }
@@ -863,7 +918,91 @@ export function useSidebarAppArchive(
   return (appId, label) => run(appId, label, true);
 }
 
-export function SidebarLayoutSection() {
+/** How an item's rows sit in the rail's one list (primary-nav.tsx). */
+export type SidebarItemRowOptions = {
+  /** Wraps the row a drag moves: the item's row, or a group's name. */
+  renderWrap: (row: ReactNode) => ReactNode;
+  /** Move up and Move down through the rail's order. */
+  moves?: Moves | undefined;
+  /** Phones: a group's items without its name, a list's first apps. */
+  mobile?: boolean | undefined;
+};
+
+export type SidebarLayoutRows = {
+  /** The top-level items as rail keys (`item:<id>`), in the layout's order, shown or not. */
+  keys: string[];
+  /** The item a key names, as the sidebar shows it; null while it doesn't show. */
+  shown: (key: string) => ResolvedSidebarItem | null;
+  render: (key: string, options: SidebarItemRowOptions) => ReactNode;
+  /** The change a drop onto a group's name makes, or null when it can't go there. */
+  dropInto: (key: string, data: DataTransfer) => SidebarLayoutChange | null;
+  /** Whether this person has a sidebar of their own to change. */
+  canChange: boolean;
+  /** The quiet Customize row, when there is something to customize. */
+  customize: ReactNode;
+};
+
+/** `items` without the ones `ids` names, in groups too. */
+function without(
+  items: readonly ResolvedSidebarItem[],
+  ids: ReadonlySet<string>,
+): ResolvedSidebarItem[] {
+  if (ids.size === 0) return [...items];
+  return items.flatMap((item): ResolvedSidebarItem[] =>
+    ids.has(item.id)
+      ? []
+      : item.type === "group"
+        ? [{ ...item, items: item.items.filter((child) => !ids.has(child.id)) }]
+        : [item],
+  );
+}
+
+/** The add change that puts a removed item of a person's own back where it was, or null. */
+function addBack(
+  item: ResolvedSidebarItem,
+  items: readonly ResolvedSidebarItem[],
+): SidebarLayoutChange | null {
+  const group = items.find(
+    (each) => each.type === "group" && each.items.some((child) => child.id === item.id),
+  );
+  const level: readonly { id: string }[] =
+    group?.type === "group" ? group.items : (items as readonly { id: string }[]);
+  const next = level[level.findIndex((each) => each.id === item.id) + 1];
+  const place = {
+    ...(group ? { groupId: group.id } : {}),
+    ...(next ? { beforeId: next.id } : {}),
+  };
+  const icon = "icon" in item && item.icon ? { icon: item.icon as never } : {};
+  // A group's items aren't known here, and a list's limit is: those come back from Customize.
+  if (item.type === "app")
+    return {
+      op: "add",
+      item: {
+        id: item.id,
+        type: "app",
+        appId: item.appId,
+        ...(item.path ? { path: item.path } : {}),
+        ...icon,
+      },
+      ...place,
+    };
+  if (item.type === "link")
+    return {
+      op: "add",
+      item: { id: item.id, type: "link", url: item.url, label: item.label, ...icon },
+      ...place,
+    };
+  if (item.type === "agent")
+    return { op: "add", item: { id: item.id, type: "agent", agentId: item.agentId }, ...place };
+  return null;
+}
+
+/**
+ * The sidebar's items for the rail's one list: their rows (each with its
+ * menus and drag), and what removing one does. Removing shows at once and
+ * says so, with Undo where the item can come back as it was.
+ */
+export function useSidebarLayoutRows(): SidebarLayoutRows {
   const rail = useRail();
   const router = useRouter();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
@@ -882,13 +1021,38 @@ export function SidebarLayoutSection() {
     );
   }, [pathname]);
   const [renaming, setRenaming] = useState<string | null>(null);
-  const shownItems = layout ? sidebarItemsShown(layout.items) : [];
-  if (rail.collapsed || !layout || shownItems.length === 0) return null;
-  const canChange = layout.personal.available;
+  // Items being removed leave at once; one that can't be removed comes back.
+  const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
+  const items = without(layout?.items ?? [], removing);
+  const shownItems = layout && !rail.collapsed ? sidebarItemsShown(items) : [];
+  const canChange = layout?.personal.available === true;
   const change = (changes: SidebarLayoutChange[]) =>
     void update({ scope: "personal", changes }).catch((error: unknown) =>
       toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
     );
+  const remove = (item: ResolvedSidebarItem) => {
+    const undo =
+      item.origin === "workspace"
+        ? ({ op: "show", itemId: item.id } as const)
+        : addBack(item, layout?.items ?? []);
+    setRemoving((current) => new Set([...current, item.id]));
+    void update({ scope: "personal", changes: [{ op: "remove", itemId: item.id }] })
+      .then(() =>
+        toast(`Removed ${item.label} from your sidebar`, {
+          ...(undo ? { action: { label: "Undo", onClick: () => change([undo]) } } : {}),
+        }),
+      )
+      .catch((error: unknown) =>
+        toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
+      )
+      .finally(() =>
+        setRemoving((current) => {
+          const next = new Set(current);
+          next.delete(item.id);
+          return next;
+        }),
+      );
+  };
   const toggle = (id: string, open: boolean) => {
     const next = { ...openGroups, [id]: open };
     setOpenGroups(next);
@@ -898,38 +1062,12 @@ export function SidebarLayoutSection() {
       // Keep the in-memory choice when storage is unavailable.
     }
   };
-  if (rail.isMobile) {
-    const items = flattenSidebarItemsForMobile(shownItems);
-    const actions: RowActions = {
-      change,
-      canChange: false,
-      renaming: null,
-      setRenaming,
-      archive,
-    };
-    return (
-      <nav aria-label="Workspace links" className="mt-0.5 grid gap-0.5 px-2" data-sidebar-layout>
-        {items.map((item) => (
-          <ChildRows
-            key={item.id}
-            item={item}
-            parentId={null}
-            workspaceId={rail.workspaceId}
-            pathname={pathname}
-            actions={actions}
-          />
-        ))}
-      </nav>
-    );
-  }
   const neighbors = (id: string) => {
-    const levels = [
-      shownItems,
-      ...shownItems.flatMap((each) => (each.type === "group" ? [each.items] : [])),
-    ];
-    for (const level of levels) {
-      const index = level.findIndex((each) => each.id === id);
-      if (index >= 0) return { previous: level[index - 1]?.id, next: level[index + 1]?.id };
+    for (const each of shownItems) {
+      if (each.type !== "group") continue;
+      const index = each.items.findIndex((child) => child.id === id);
+      if (index >= 0)
+        return { previous: each.items[index - 1]?.id, next: each.items[index + 1]?.id };
     }
     return {};
   };
@@ -941,6 +1079,7 @@ export function SidebarLayoutSection() {
       ?.id ?? null;
   const actions: RowActions = {
     change,
+    remove,
     canChange,
     renaming,
     setRenaming,
@@ -949,98 +1088,118 @@ export function SidebarLayoutSection() {
     parentOf,
     archive,
   };
-  return (
-    <nav
-      aria-label="Workspace links"
-      className="group/layout mt-0.5 grid gap-0.5 px-2"
-      data-sidebar-layout
-    >
-      {shownItems.map((item) => {
-        if (item.type !== "group")
-          return (
-            <ChildRows
-              key={item.id}
-              item={item}
-              parentId={null}
-              workspaceId={rail.workspaceId}
-              pathname={pathname}
-              actions={actions}
-            />
-          );
-        const holdsActive = item.items.some(
-          (child) =>
-            (child.type === "app" &&
-              pathname.startsWith(appPagePathname(rail.workspaceId, child.appId))) ||
-            (child.type === "agent" &&
-              pathname.startsWith(agentPagePathname(rail.workspaceId, child.agentId))) ||
-            (child.type === "link" &&
-              inAppLinkPath(child.url, window.location.origin, (path) =>
-                pathHasAppPage(router, path),
-              )?.split(/[?#]/)[0] === pathname),
-        );
-        const open = holdsActive
-          ? !(closedHere.path === pathname && closedHere.ids.has(item.id))
-          : (openGroups[item.id] ?? !item.collapsed);
-        return (
-          <div key={item.id} className="grid gap-0.5">
-            {renaming === item.id ? (
-              <RenameRow item={item} actions={actions} />
-            ) : (
-              <DragRow item={item} parentId={null} actions={actions} group>
-                <div className="group/row relative">
-                  <button
-                    type="button"
-                    aria-expanded={open}
-                    onClick={() => {
-                      if (!holdsActive) return toggle(item.id, !open);
-                      const ids = new Set(closedHere.path === pathname ? closedHere.ids : []);
-                      if (open) ids.add(item.id);
-                      else ids.delete(item.id);
-                      setClosedHere({ path: pathname, ids });
-                    }}
-                    className={cn(ROW, "w-full text-left", canChange ? "pr-14" : "pr-8")}
-                  >
-                    {item.icon ? (
-                      <SidebarIcon name={item.icon} fallback={ChevronRightIcon} />
-                    ) : (
-                      <ChevronRightIcon
-                        aria-hidden="true"
-                        className={cn("size-4 shrink-0 transition-transform", open && "rotate-90")}
-                      />
-                    )}
-                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                    {item.icon ? (
-                      <ChevronRightIcon
-                        aria-hidden="true"
-                        className={cn(
-                          "size-3.5 shrink-0 text-fg-subtle transition-[transform,opacity] group-hover/row:opacity-0",
-                          open && "rotate-90",
-                        )}
-                      />
-                    ) : null}
-                  </button>
-                  {canChange ? <AddAppButton group={item} actions={actions} /> : null}
-                  <RowMenu item={item} actions={actions} />
-                </div>
-              </DragRow>
-            )}
-            {open
-              ? item.items.map((child) => (
-                  <ChildRows
-                    key={child.id}
-                    item={child}
-                    parentId={item.id}
-                    workspaceId={rail.workspaceId}
-                    pathname={pathname}
-                    actions={actions}
-                    indent
-                  />
-                ))
-              : null}
-          </div>
-        );
-      })}
-      {canChange || layout.workspace.canEdit ? <CustomizeRow /> : null}
-    </nav>
-  );
+  const shown = (key: string) => {
+    const id = sidebarNavItemId(key);
+    return shownItems.find((item) => item.id === id) ?? null;
+  };
+  const render = (key: string, { renderWrap, moves, mobile }: SidebarItemRowOptions): ReactNode => {
+    const item = shown(key);
+    if (!item) return null;
+    const rows = (child: ResolvedSidebarChild, parentId: string | null, top: boolean) => (
+      <ChildRows
+        key={child.id}
+        item={child}
+        parentId={parentId}
+        workspaceId={rail.workspaceId}
+        pathname={pathname}
+        actions={actions}
+        indent={!top && !mobile}
+        renderWrap={top ? renderWrap : undefined}
+        moves={top ? moves : undefined}
+      />
+    );
+    if (item.type !== "group") {
+      const [child] = mobile ? flattenSidebarItemsForMobile([item]) : [item];
+      return child ? rows(child, null, true) : null;
+    }
+    // Phones show a group's items in its place, without its name.
+    if (mobile)
+      return (
+        <Fragment key={key}>
+          {flattenSidebarItemsForMobile([item]).map((child) => rows(child, item.id, false))}
+        </Fragment>
+      );
+    const holdsActive = item.items.some(
+      (child) =>
+        (child.type === "app" &&
+          pathname.startsWith(appPagePathname(rail.workspaceId, child.appId))) ||
+        (child.type === "agent" &&
+          pathname.startsWith(agentPagePathname(rail.workspaceId, child.agentId))) ||
+        (child.type === "link" &&
+          inAppLinkPath(child.url, window.location.origin, (path) =>
+            pathHasAppPage(router, path),
+          )?.split(/[?#]/)[0] === pathname),
+    );
+    const open = holdsActive
+      ? !(closedHere.path === pathname && closedHere.ids.has(item.id))
+      : (openGroups[item.id] ?? !item.collapsed);
+    return (
+      <div key={key} className="grid gap-0.5">
+        {renaming === item.id ? (
+          <RenameRow item={item} actions={actions} />
+        ) : (
+          renderWrap(
+            <SidebarEntryMenu
+              entry={key}
+              onRemove={canChange ? () => remove(item) : undefined}
+              onMoveUp={canChange ? moves?.up : undefined}
+              onMoveDown={canChange ? moves?.down : undefined}
+            >
+              <div className="group/row relative">
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  onClick={() => {
+                    if (!holdsActive) return toggle(item.id, !open);
+                    const ids = new Set(closedHere.path === pathname ? closedHere.ids : []);
+                    if (open) ids.add(item.id);
+                    else ids.delete(item.id);
+                    setClosedHere({ path: pathname, ids });
+                  }}
+                  className={cn(ROW, "w-full text-left", canChange ? "pr-14" : "pr-8")}
+                >
+                  {item.icon ? (
+                    <SidebarIcon name={item.icon} fallback={ChevronRightIcon} />
+                  ) : (
+                    <ChevronRightIcon
+                      aria-hidden="true"
+                      className={cn("size-4 shrink-0 transition-transform", open && "rotate-90")}
+                    />
+                  )}
+                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                  {item.icon ? (
+                    <ChevronRightIcon
+                      aria-hidden="true"
+                      className={cn(
+                        "size-3.5 shrink-0 text-fg-subtle transition-[transform,opacity] group-hover/row:opacity-0",
+                        open && "rotate-90",
+                      )}
+                    />
+                  ) : null}
+                </button>
+                {canChange ? <AddAppButton group={item} actions={actions} /> : null}
+                <RowMenu item={item} actions={actions} moves={moves} />
+              </div>
+            </SidebarEntryMenu>,
+          )
+        )}
+        {open ? item.items.map((child) => rows(child, item.id, false)) : null}
+      </div>
+    );
+  };
+  const dropInto = (key: string, data: DataTransfer) => {
+    const item = shown(key);
+    return item?.type === "group" ? dropChange(data, item, null, "into") : null;
+  };
+  return {
+    keys: items.map((item) => sidebarNavItemKey(item.id)),
+    shown,
+    render,
+    dropInto,
+    canChange,
+    customize:
+      shownItems.length > 0 && !rail.isMobile && (canChange || layout?.workspace.canEdit) ? (
+        <CustomizeRow />
+      ) : null,
+  };
 }

@@ -5,6 +5,7 @@ import {
   applyWorkspaceSidebarChanges,
   mergeSidebarOptions,
   SIDEBAR_LAYOUT_VERSION,
+  sidebarNavItemId,
   type SidebarLayoutChange,
   type SidebarLayoutOptions,
   type StoredSidebarItem,
@@ -122,7 +123,12 @@ const SIDEBAR_OPTION_WORDS: Readonly<Record<string, (value: unknown) => unknown>
       : value,
   navOrder: (value) =>
     Array.isArray(value)
-      ? value.map((id) => (typeof id === "string" ? (NAV_ENTRY_WORDS[id] ?? idWords(id)) : id))
+      ? value.map((id) =>
+          typeof id !== "string"
+            ? id
+            : (NAV_ENTRY_WORDS[id] ??
+              (sidebarNavItemId(id) !== null ? `Item ${sidebarNavItemId(id)}` : idWords(id))),
+        )
       : "Default",
   navSetup: (value) =>
     Array.isArray(value)

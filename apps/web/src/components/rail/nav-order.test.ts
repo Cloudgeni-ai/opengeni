@@ -2,10 +2,15 @@ import { describe, expect, test } from "bun:test";
 
 import {
   arrangeNav,
+  itemIdsIn,
+  itemsInOrderOf,
   keepSavedElsewhere,
+  layoutPlacement,
   moveNavEntry,
   NAV_GROUP_KEY,
+  placeSidebarItems,
   stepNavEntry,
+  storedNavOrder,
 } from "./nav-order";
 
 const defaults = {
@@ -140,5 +145,75 @@ describe("rail entry order", () => {
       group: ["get_started", "rigs", "capabilities", "automations"],
     });
     expect(keepSavedElsewhere(moved, null, null)).toEqual(moved);
+  });
+});
+
+describe("sidebar items among the entries", () => {
+  const top = ["new_session", "inbox", "agents", "apps", NAV_GROUP_KEY];
+  const items = ["item:crm", "item:work", "item:abuse"];
+
+  test("a layout saved before items could move shows them after the entries, as before", () => {
+    const saved = ["new_session", "inbox", "agents", "apps", NAV_GROUP_KEY];
+    expect(placeSidebarItems(top, saved, items)).toEqual([...top, ...items]);
+    expect(placeSidebarItems(top, null, items)).toEqual([...top, ...items]);
+    // Saving that unchanged keeps an order of entries only.
+    expect(storedNavOrder(placeSidebarItems(top, saved, items))).toEqual(saved);
+  });
+
+  test("an item moved above Inbox stays there, and the others keep following the entries", () => {
+    const saved = ["new_session", "item:crm", "inbox", "agents", "apps", NAV_GROUP_KEY];
+    expect(placeSidebarItems(top, saved, items)).toEqual([
+      "new_session",
+      "item:crm",
+      "inbox",
+      "agents",
+      "apps",
+      NAV_GROUP_KEY,
+      "item:work",
+      "item:abuse",
+    ]);
+  });
+
+  test("places follow the items' own order, and gone items are skipped", () => {
+    // The layout reordered elsewhere (the Sidebar page): work is first now.
+    const saved = ["item:gone", "new_session", "item:crm", "inbox"];
+    expect(placeSidebarItems(top, saved, ["item:work", "item:crm"])).toEqual([
+      "new_session",
+      "item:work",
+      "inbox",
+      "agents",
+      "apps",
+      NAV_GROUP_KEY,
+      "item:crm",
+    ]);
+  });
+
+  test("items stay at the top: never into the folded group", () => {
+    const arrangement = { top: [...top, ...items], group: ["capabilities"] };
+    expect(moveNavEntry(arrangement, "item:crm", NAV_GROUP_KEY, "into")).toBeNull();
+    const next = moveNavEntry(arrangement, "item:crm", "capabilities", "before")!;
+    expect(next.group).toEqual(["capabilities"]);
+    expect(next.top).toContain("item:crm");
+    expect(arrangeNav({ top, group: [] }, null, ["item:crm"]).group).toEqual([]);
+  });
+
+  test("helpers read the items' order and where a moved item goes", () => {
+    const moved = ["item:work", "new_session", "inbox", "item:crm", "item:abuse"];
+    expect(itemIdsIn(moved)).toEqual(["work", "crm", "abuse"]);
+    expect(itemsInOrderOf(["item:crm", "item:work", "item:new"], moved)).toEqual([
+      "item:work",
+      "item:crm",
+      "item:new",
+    ]);
+    const before = ["crm", "work", "abuse"];
+    expect(layoutPlacement(moved, before, "work")).toEqual({ beforeId: "crm" });
+    // crm's neighbours changed (work left from before it); abuse's didn't.
+    expect(layoutPlacement(moved, before, "crm")).toEqual({ beforeId: "abuse" });
+    expect(layoutPlacement(moved, ["work", "crm", "abuse"], "crm")).toBeNull();
+    expect(layoutPlacement(["item:abuse", "item:crm"], ["crm", "abuse"], "crm")).toEqual({
+      afterId: "abuse",
+    });
+    expect(layoutPlacement(["item:only"], [], "only")).toEqual({});
+    expect(layoutPlacement(moved, before, "missing")).toBeNull();
   });
 });

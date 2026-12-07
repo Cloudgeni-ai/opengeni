@@ -19,6 +19,8 @@ import {
   sidebarLayoutIsOlder,
   sidebarLinkedAgentIds,
   sidebarLinkedAppIds,
+  sidebarNavItemId,
+  sidebarNavItemKey,
   sidebarPersonalChangesCustomized,
   withoutGoneSidebarAgents,
   withoutGoneSidebarApps,
@@ -872,6 +874,17 @@ describe("rail entry order", () => {
     );
     expect(cleared.options).toBeUndefined();
     expect(() => parseChanges([{ op: "options", navOrder: ["Not valid"] }])).toThrow();
+  });
+
+  test("navOrder places the sidebar's own items among the entries as item:<id>", () => {
+    expect(sidebarNavItemKey("my-crm")).toBe("item:my-crm");
+    expect(sidebarNavItemId("item:my-crm")).toBe("my-crm");
+    expect(sidebarNavItemId("inbox")).toBeNull();
+    expect(parseChanges([{ op: "options", navOrder: ["item:my-crm", "inbox"] }])).toEqual([
+      { op: "options", navOrder: ["item:my-crm", "inbox"] },
+    ]);
+    for (const bad of ["item:", "item:has space", `item:${"a".repeat(65)}`, "ITEM:x", "item:a/b"])
+      expect(() => parseChanges([{ op: "options", navOrder: [bad] }])).toThrow();
   });
 });
 

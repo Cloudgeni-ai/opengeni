@@ -125,18 +125,36 @@ export const SIDEBAR_NAV_ENTRIES = [
 export const SidebarNavEntry = /* @__PURE__ */ defineSchema(() => z.enum(SIDEBAR_NAV_ENTRIES));
 export type SidebarNavEntry = (typeof SIDEBAR_NAV_ENTRIES)[number];
 
+/** The prefix of a sidebar item's key in `navOrder`: `item:<its id>`. */
+export const SIDEBAR_NAV_ITEM_PREFIX = "item:";
+
+/** A top-level sidebar item's key in `navOrder`. */
+export function sidebarNavItemKey(itemId: string): string {
+  return `${SIDEBAR_NAV_ITEM_PREFIX}${itemId}`;
+}
+
+/** The item id a `navOrder` key names, or null for a rail entry. */
+export function sidebarNavItemId(key: string): string | null {
+  return key.startsWith(SIDEBAR_NAV_ITEM_PREFIX) ? key.slice(SIDEBAR_NAV_ITEM_PREFIX.length) : null;
+}
+
 /**
  * The rail's built-in entries a person can reorder (`navOrder`, `navSetup`):
  * the hideable ones, "New session", and the folded group itself (`setup`,
- * "More" or "Advanced"). A newer version may add more.
+ * "More" or "Advanced"). `navOrder` may also hold the sidebar's own
+ * top-level items as `item:<id>`, so apps and links sit among the entries
+ * (items it leaves out follow the entries). A newer version may add more.
  */
-export const SIDEBAR_NAV_ORDER_MAX = 40;
+export const SIDEBAR_NAV_ORDER_MAX = 100;
 const NavOrderKey = /* @__PURE__ */ defineSchema(() =>
   z
     .string()
     .min(1)
-    .max(40)
-    .regex(/^[a-z_]+$/, "Use a rail entry id such as inbox or new_session"),
+    .max(SIDEBAR_NAV_ITEM_PREFIX.length + 64)
+    .regex(
+      /^(?:[a-z_]{1,40}|item:[A-Za-z0-9_-]{1,64})$/,
+      "Use a rail entry id such as inbox or new_session, or item:<id> for a sidebar item",
+    ),
 );
 
 /** Settings pages a person moves under More in the settings rail, at most. */
@@ -194,7 +212,11 @@ export const SidebarLayoutOptions = /* @__PURE__ */ defineSchema(() =>
       hiddenNavEntries: z.array(SidebarNavEntry).max(SIDEBAR_NAV_ENTRIES.length).optional(),
       /** Ignored: the settings rail has a fixed Advanced section now. Kept so older clients still save. */
       settingsMore: z.array(SettingsEntryId).max(SIDEBAR_SETTINGS_MORE_MAX).optional(),
-      /** Built-in rail entries in the order shown at the top, `setup` being the folded group (default the rail's own order). */
+      /**
+       * Built-in rail entries in the order shown at the top, `setup` being
+       * the folded group, and top-level sidebar items (`item:<id>`) placed
+       * among them (default the rail's own order, items after it).
+       */
       navOrder: z.array(NavOrderKey).max(SIDEBAR_NAV_ORDER_MAX).optional(),
       /** Built-in rail entries inside the folded group, in order (default the rail's own). */
       navSetup: z.array(NavOrderKey).max(SIDEBAR_NAV_ORDER_MAX).optional(),
