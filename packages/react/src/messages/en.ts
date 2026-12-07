@@ -4266,7 +4266,7 @@ export const englishMessages = {
     "Only this chat and the agents it starts can use it.",
   "native.timeline.secretFieldModel.undo": "Undo",
   "native.timeline.secretFieldModel.value": "Value",
-  "native.timeline.secretFieldModel.workspace": "Whole workspace",
+  "native.timeline.secretFieldModel.workspace": "Workspace",
   "native.timeline.secretFieldModel.workspaceDescription":
     "Everyone in this workspace and their agents can use it.",
   "native.timeline.secretFieldModel.yourLoginForSite": "Your login for {site}",

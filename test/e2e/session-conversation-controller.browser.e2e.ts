@@ -160,18 +160,21 @@ describe("persistent stock conversation controller", () => {
     await open(1440, "controller=1&scenario=secure-question&legacy=1", async (page) => {
       const card = page.locator("[data-human-input-request]");
       await card.waitFor();
-      const destination = card.getByRole("group", { name: "Save to", exact: true });
+      const destination = card.getByRole("radiogroup", { name: "Save to", exact: true });
       expect(
         await destination
-          .locator('input[type="radio"]')
-          .evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value)),
-      ).toEqual(["user", "task", "workspace"]);
+          .getByRole("radio")
+          .evaluateAll((items) => items.map((item) => item.textContent?.trim())),
+      ).toEqual(["Only me", "This chat", "Workspace"]);
       expect(await destination.getByRole("radio", { name: "Only me", exact: true }).count()).toBe(
         1,
       );
       expect(
-        await destination.getByRole("radio", { name: "Whole workspace Suggested" }).isChecked(),
-      ).toBe(true);
+        await destination
+          .getByRole("radio", { name: "Workspace", exact: true })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(await card.locator("[data-secret-save-to-requested]").textContent()).toBe("Suggested");
       expect(await card.locator("select").count()).toBe(0);
       const evidence = process.env.OPENGENI_CONVERSATION_EVIDENCE_DIR;
       if (evidence) {
@@ -186,7 +189,9 @@ describe("persistent stock conversation controller", () => {
       await open(width, "controller=1&scenario=secure-question", async (page) => {
         const card = page.locator("[data-human-input-request]");
         await card.waitFor();
-        expect(await card.getByText("Save to: This chat", { exact: true }).isVisible()).toBe(true);
+        const saveTo = card.locator("[data-secret-save-to-description]");
+        expect(await saveTo.isVisible()).toBe(true);
+        expect(await saveTo.textContent()).toStartWith("Save to: This chat · ");
         expect(await card.locator("select").count()).toBe(0);
         expect(
           await card.getByText("Your login for example.com", { exact: true }).isVisible(),

@@ -976,8 +976,11 @@ describe("secret ask card: compact layout", () => {
       const less = header.querySelector<HTMLButtonElement>("[data-og-clamp-toggle]")!;
       expect(less.textContent).toBe("less");
       expect(less.getAttribute("aria-expanded")).toBe("true");
+      // The toggle moves to the end of the text; focus moves with it.
+      expect(document.activeElement).toBe(less);
       await click(less);
       expect(header.querySelector("[data-og-clamped]")).not.toBeNull();
+      expect(document.activeElement).toBe(header.querySelector("[data-og-clamp-toggle]"));
     } finally {
       delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
       delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;

@@ -208,8 +208,17 @@ export function ClampedText({
   className?: string | undefined;
 }) {
   const text = useRef<HTMLSpanElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  // The inline toggle moves between the overlay and the end of the text, so React
+  // remounts it; give focus back to it after a keyboard or pointer press.
+  const refocusToggle = useRef(false);
   const [open, setOpen] = useState(false);
   const [overflows, setOverflows] = useState(false);
+  useLayoutEffect(() => {
+    if (!refocusToggle.current) return;
+    refocusToggle.current = false;
+    toggleRef.current?.focus();
+  }, [open]);
   useLayoutEffect(() => {
     const node = text.current;
     if (!node || open) return;
@@ -223,9 +232,13 @@ export function ClampedText({
   if (inline) {
     const toggle = (
       <button
+        ref={toggleRef}
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          refocusToggle.current = true;
+          setOpen((value) => !value);
+        }}
         className="relative rounded-og-sm font-medium text-og-fg-muted underline decoration-og-border-strong underline-offset-4 hover:text-og-fg hover:decoration-current focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3"
         data-og-clamp-toggle=""
       >
