@@ -17,6 +17,8 @@ import {
 import { workspaceAwsRoleResolver } from "./aws-role-run-credentials";
 import {
   nextRunCredentialRenewalDelay,
+  RUN_CREDENTIAL_EXPIRY_LEAD_MS,
+  RUN_CREDENTIAL_MAX_RETRY_MS,
   RUN_CREDENTIAL_MIN_REFRESH_MS,
   runCredentialRenewalExpiry,
 } from "./run-credential-renewal";
@@ -177,50 +179,125 @@ export async function bindRunCredentialResolver(
       forceRefresh: false,
     }),
   );
-  // Next to an AWS role, a renewal reuses the provider's material until the
-  // provider itself is due, so STS retries never call the provider each time.
-  // The role is read on every renewal, so its changes apply at once.
+  // Next to an AWS role, the provider and the role renew on their own
+  // schedules. A renewal calls the provider only when the provider is due
+  // (with the caller's forceRefresh when it does), so STS retries never call
+  // it each time. A failure of one source keeps the other's renewal and the
+  // last good material of the one that failed. The role is read on every
+  // renewal, so its changes, including withdrawal, apply at once.
   let provided: { material: NormalizedRunCredentialMaterial | null; dueAt: number } | null = null;
+  let providerRetryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
   const fromProvider = async (
-    reusable: boolean,
+    purpose: "provision" | "renewal",
     fetch: () => Promise<NormalizedRunCredentialMaterial | null>,
   ): Promise<NormalizedRunCredentialMaterial | null> => {
-    if (reusable && provided && provided.dueAt - Date.now() > RUN_CREDENTIAL_MIN_REFRESH_MS) {
-      return provided.material;
+    const at = Date.now();
+    if (purpose === "renewal" && provided && provided.dueAt - at > RUN_CREDENTIAL_MIN_REFRESH_MS) {
+      return withRetryAt(provided.material, provided.dueAt);
     }
-    const material = await fetch();
-    const fetchedAt = Date.now();
-    provided = {
-      material,
-      dueAt:
-        fetchedAt + nextRunCredentialRenewalDelay(runCredentialRenewalExpiry(material), fetchedAt),
-    };
-    return material;
+    try {
+      const material = await fetch();
+      const fetchedAt = Date.now();
+      provided = {
+        material,
+        dueAt:
+          fetchedAt +
+          nextRunCredentialRenewalDelay(runCredentialRenewalExpiry(material), fetchedAt),
+      };
+      providerRetryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
+      return material;
+    } catch (error) {
+      // A failed provision fails as it does without an AWS role.
+      if (purpose === "provision") throw error;
+      const expiry = provided ? runCredentialRenewalExpiry(provided.material) : null;
+      const dueAt = at + providerRetryMs;
+      providerRetryMs = Math.min(providerRetryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
+      if (!provided || (expiry !== null && expiry.getTime() <= at)) {
+        provided = { material: null, dueAt };
+        throw new ProviderRenewalError(dueAt, error);
+      }
+      provided = { material: provided.material, dueAt };
+      return withRetryAt(provided.material, dueAt);
+    }
+  };
+  let awsRoleRetryMs = 30_000;
+  const fromAwsRole = async (
+    request: RunCredentialsRequest,
+  ): Promise<NormalizedRunCredentialMaterial | null> => {
+    try {
+      const resolution = await awsRoleResolver!(request);
+      const material = normalizeRunCredentialsResolution(resolution, scope);
+      awsRoleRetryMs = 30_000;
+      // Without keys, the retry time schedules the next attempt.
+      return material && resolution.status === "auth_needed" && resolution.retryAt
+        ? { ...material, expiresAt: new Date(resolution.retryAt) }
+        : material;
+    } catch (error) {
+      // Unusable AWS material never fails the turn or the provider's renewal.
+      const dueAt = Date.now() + awsRoleRetryMs;
+      awsRoleRetryMs = Math.min(awsRoleRetryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
+      return withRetryAt(
+        {
+          environment: {},
+          files: [],
+          fileEnvironment: {},
+          expiresAt: null,
+          authNeeded: [
+            {
+              reason: "refresh_failed",
+              providerDomain: "aws.amazon.com",
+              message: `Opengeni could not deliver the workspace's AWS role keys (${error instanceof Error ? error.name : "unknown error"}). It tries again shortly.`,
+            },
+          ],
+        },
+        dueAt,
+      );
+    }
   };
   return {
     resolve: async ({ purpose, forceRefresh }) => {
       const request = { ...frozenRequest, purpose, forceRefresh };
-      const reusable = Boolean(awsRoleResolver) && purpose === "renewal" && !forceRefresh;
-      const [base, awsRole] = await Promise.all([
-        resolver
-          ? fromProvider(reusable, () =>
-              resolver(request).then((resolution) =>
-                normalizeRunCredentialsResolution(resolution, scope),
-              ),
-            )
-          : null,
-        awsRoleResolver
-          ? awsRoleResolver(request).then((resolution) => {
-              const material = normalizeRunCredentialsResolution(resolution, scope);
-              // Without keys, the retry time schedules the next attempt.
-              return material && resolution.status === "auth_needed" && resolution.retryAt
-                ? { ...material, expiresAt: new Date(resolution.retryAt) }
-                : material;
-            })
-          : null,
+      const fetchProvided = async () =>
+        normalizeRunCredentialsResolution(await resolver!(request), scope);
+      if (!awsRoleResolver) return await fetchProvided();
+      const [base, awsRole] = await Promise.allSettled([
+        resolver ? fromProvider(purpose, fetchProvided) : Promise.resolve(null),
+        fromAwsRole(request),
       ]);
-      return mergeRunCredentialMaterial(base, awsRole);
+      if (awsRole.status === "rejected") throw awsRole.reason;
+      if (base.status === "fulfilled") return mergeRunCredentialMaterial(base.value, awsRole.value);
+      // The provider has nothing usable: its expired material is withdrawn and
+      // the AWS role's renewal is still written, unless there is none.
+      if (!(base.reason instanceof ProviderRenewalError) || !awsRole.value) throw base.reason;
+      return withRetryAt(awsRole.value, base.reason.dueAt);
     },
+  };
+}
+
+class ProviderRenewalError extends Error {
+  constructor(
+    readonly dueAt: number,
+    cause: unknown,
+  ) {
+    super("the run credential provider could not renew", { cause });
+    this.name = "ProviderRenewalError";
+  }
+}
+
+/**
+ * Material renewed no later than `dueAt` (the renewal loop wakes one expiry
+ * lead before the expiry it is given). Never extends an expiry.
+ */
+function withRetryAt(
+  material: NormalizedRunCredentialMaterial | null,
+  dueAt: number,
+): NormalizedRunCredentialMaterial | null {
+  if (!material) return null;
+  const wakeAt = dueAt + RUN_CREDENTIAL_EXPIRY_LEAD_MS;
+  const expiry = material.expiresAt?.getTime();
+  return {
+    ...material,
+    expiresAt: new Date(expiry === undefined ? wakeAt : Math.min(expiry, wakeAt)),
   };
 }
 

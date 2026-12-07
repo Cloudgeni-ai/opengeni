@@ -234,12 +234,17 @@ export async function workspaceAwsRoleResolver(
       const at = now();
       if (input.purpose === "renewal" && lastIssued && lastIssued.expiresAt.getTime() > at) {
         // Keys of the role still configured (or of the last one read, when
-        // the read failed) stay while valid; the expiry schedules the retry.
+        // the read failed) stay while valid. The retry comes no later than
+        // their real expiry, which withdraws them and tells the person.
+        const retryAt = Math.min(
+          nextRetryAt(at).getTime(),
+          lastIssued.expiresAt.getTime() + RUN_CREDENTIAL_EXPIRY_LEAD_MS,
+        );
         return {
           status: "ok",
           ...echo,
           environment: lastIssued.environment,
-          expiresAt: nextRetryAt(at).toISOString(),
+          expiresAt: new Date(retryAt).toISOString(),
         };
       }
       // No usable keys: never block the turn. The agent and the person see

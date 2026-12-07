@@ -40,6 +40,7 @@ let sts: ReturnType<typeof Bun.serve>;
 let issued = 0;
 let deny = false;
 let hostCalls = 0;
+let hostFails = false;
 const stsRequests: { authorization: string; body: URLSearchParams }[] = [];
 const savedEnvironment: Record<string, string | undefined> = {};
 const enabled = testSettings({ awsRoleCredentialsEnabled: true });
@@ -130,6 +131,7 @@ async function bind(
   options: {
     settings?: ReturnType<typeof testSettings>;
     host?: Record<string, string>;
+    hostExpiresInMs?: number;
     backend?: "local" | "none" | "selfhosted";
   } = {},
 ) {
@@ -142,13 +144,16 @@ async function bind(
       ? {
           runCredentials: async (request) => {
             hostCalls += 1;
+            if (hostFails) throw new Error("credential provider unavailable");
             return {
               status: "ok",
               accountId: request.accountId,
               workspaceId: request.workspaceId,
               sessionId: request.sessionId,
               environment: options.host!,
-              expiresAt: new Date(Date.now() + 7_200_000).toISOString(),
+              expiresAt: new Date(
+                Date.now() + (options.hostExpiresInMs ?? 7_200_000),
+              ).toISOString(),
             };
           },
         }
@@ -282,21 +287,79 @@ describe("workspace AWS role run credentials", () => {
     expect(recovered!.environment.AWS_SESSION_TOKEN).not.toBe(keys);
   });
 
-  test("STS retries keep the provider's material until the provider is due", async () => {
+  test("timer renewals during an STS outage keep the provider's material until it is due", async () => {
     await configure();
     const resolver = await bind({ host: { CLOUD_TOKEN: "host" } });
     await resolver!.resolve({ purpose: "provision", forceRefresh: false });
     const callsAfterProvision = hostCalls;
     deny = true;
     try {
+      // The active turn's renewal loop always passes forceRefresh: true.
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const renewal = await resolver!.resolve({ purpose: "renewal", forceRefresh: false });
+        const renewal = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
         expect(renewal!.environment.CLOUD_TOKEN).toBe("host");
       }
       expect(hostCalls).toBe(callsAfterProvision);
-      // An explicit refresh still asks the provider.
-      await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
-      expect(hostCalls).toBe(callsAfterProvision + 1);
+    } finally {
+      deny = false;
+    }
+  });
+
+  test("a failing provider never holds back withdrawing or renewing the AWS keys", async () => {
+    await configure();
+    // Host material due at once, so every renewal asks the provider.
+    const resolver = await bind({ host: { CLOUD_TOKEN: "host" }, hostExpiresInMs: 5 * 60_000 });
+    const first = await resolver!.resolve({ purpose: "provision", forceRefresh: false });
+    hostFails = true;
+    try {
+      const callsBefore = hostCalls;
+      const renewed = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+      expect(hostCalls).toBe(callsBefore + 1);
+      // The provider's last good material stays; the AWS keys still renew.
+      expect(renewed!.environment.CLOUD_TOKEN).toBe("host");
+      expect(renewed!.environment.AWS_SESSION_TOKEN).toBe(`token-${issued}`);
+      expect(renewed!.environment.AWS_SESSION_TOKEN).not.toBe(first!.environment.AWS_SESSION_TOKEN);
+      // And the provider is tried again on its own short backoff.
+      expect(renewed!.expiresAt!.getTime() - Date.now()).toBeLessThanOrEqual(5 * 60_000 + 10_000);
+      await configure({ enabled: false });
+      const withdrawn = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
+      expect(withdrawn!.environment).toEqual({ CLOUD_TOKEN: "host" });
+    } finally {
+      hostFails = false;
+      await configure();
+    }
+  });
+
+  test("kept keys are withdrawn with a notice when they expire during an STS outage", async () => {
+    await configure();
+    let clock = Date.now();
+    const resolver = await workspaceAwsRoleResolver(client.db, enabled, scope, {
+      now: () => clock,
+    });
+    const request = (purpose: "provision" | "renewal") =>
+      ({
+        ...scope,
+        sessionId: session.id,
+        purpose,
+        forceRefresh: purpose === "renewal",
+      }) as unknown as Parameters<NonNullable<typeof resolver>>[0];
+    const first = await resolver!(request("provision"));
+    if (first.status !== "ok") throw new Error("expected keys");
+    const keysExpireAt = Date.parse(first.expiresAt!);
+    deny = true;
+    try {
+      // Two seconds of key lifetime left, a five-second backoff: the retry
+      // comes at the keys' real expiry, not after the backoff.
+      clock = keysExpireAt - 2_000;
+      const kept = await resolver!(request("renewal"));
+      expect(kept.status).toBe("ok");
+      if (kept.status !== "ok") return;
+      expect(Date.parse(kept.expiresAt!)).toBe(keysExpireAt + 5 * 60_000);
+      clock = keysExpireAt;
+      const expired = await resolver!(request("renewal"));
+      expect(expired.status).toBe("auth_needed");
+      if (expired.status !== "auth_needed") return;
+      expect(expired.authNeeded[0]!.message).toContain("(AccessDenied)");
     } finally {
       deny = false;
     }
@@ -336,7 +399,7 @@ describe("workspace AWS role run credentials", () => {
       const timers: { callback: () => void; delayMs: number }[] = [];
       const loop = startRunCredentialRenewalLoop({
         initialExpiresAt: material!.expiresAt,
-        resolve: () => resolver!.resolve({ purpose: "renewal", forceRefresh: false }),
+        resolve: () => resolver!.resolve({ purpose: "renewal", forceRefresh: true }),
         write: async () => undefined,
         schedule: (callback, delayMs) => timers.push({ callback, delayMs }),
         clearSchedule: () => undefined,
@@ -478,7 +541,7 @@ describe("workspace AWS role run credentials", () => {
       const timers: { callback: () => void; delayMs: number }[] = [];
       const loop = startRunCredentialRenewalLoop({
         initialExpiresAt: initial!.expiresAt,
-        resolve: () => resolver!.resolve({ purpose: "renewal", forceRefresh: false }),
+        resolve: () => resolver!.resolve({ purpose: "renewal", forceRefresh: true }),
         write,
         schedule: (callback, delayMs) => timers.push({ callback, delayMs }),
         clearSchedule: () => undefined,

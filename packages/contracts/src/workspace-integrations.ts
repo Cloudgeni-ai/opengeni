@@ -515,6 +515,7 @@ export const PutWorkspaceAwsRoleRequest = /* @__PURE__ */ defineSchema(() =>
       /** AWS_REGION for agent commands and the regional STS endpoint. */
       region: primitives.string
         .trim()
+        .max(64)
         .regex(/^[a-z]{2}(?:-[a-z]+)+-\d{1,2}$/u, {
           message: "Use an AWS region name, like eu-north-1",
         })

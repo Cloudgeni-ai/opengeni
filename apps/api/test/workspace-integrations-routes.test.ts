@@ -256,6 +256,11 @@ describe("workspace integration routes", () => {
     expect(
       (await call("PUT", "/aws-role", { roleArn, region: "x@attacker.example/" }, target)).status,
     ).toBe(400);
+    // Region-shaped but longer than the database allows: a 400, not a 500.
+    expect(
+      (await call("PUT", "/aws-role", { roleArn, region: `eu-${"north-".repeat(11)}1` }, target))
+        .status,
+    ).toBe(400);
     expect(
       (await call("PUT", "/aws-role", { roleArn: "arn:aws:iam::1:user/me" }, target)).status,
     ).toBe(400);
