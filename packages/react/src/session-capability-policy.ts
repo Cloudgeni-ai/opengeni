@@ -275,18 +275,21 @@ export function settleFinishedCapabilityCard(
   client: ChatClient<OpenGeniClient>,
   workspaceId: string,
   sessionId: string,
-  capabilityId: string,
+  /** The capability the card asked for, or the account a reconnect card names. */
+  subject: { capabilityId: string } | { connectionId: string },
   cardWait: string,
   signal?: AbortSignal,
 ): void {
   if (signal?.aborted) return;
-  const key = `${workspaceId}\u0000${sessionId}\u0000${capabilityId}\u0000${cardWait}`;
+  const named =
+    "connectionId" in subject ? `connection:${subject.connectionId}` : subject.capabilityId;
+  const key = `${workspaceId}\u0000${sessionId}\u0000${named}\u0000${cardWait}`;
   const entry: SettleEntry = settledCards.get(key) ?? {
     askAgainAt: 0,
     tries: 0,
     viewers: new Set(),
     askAgain: (viewer) =>
-      settleFinishedCapabilityCard(client, workspaceId, sessionId, capabilityId, cardWait, viewer),
+      settleFinishedCapabilityCard(client, workspaceId, sessionId, subject, cardWait, viewer),
   };
   settledCards.set(key, entry);
   watch(entry, signal);
@@ -307,7 +310,7 @@ export function settleFinishedCapabilityCard(
   void Promise.resolve()
     .then(() =>
       client.continueAfterCapabilitySetup(workspaceId, sessionId, {
-        capabilityId,
+        ...subject,
         alreadyDone: true,
       }),
     )

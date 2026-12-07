@@ -13,6 +13,7 @@ import {
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import {
   appendSessionEventsForTurnAttempt,
+  appendSessionEventsIfLatestAuthCard,
   applySessionTurnSettlement,
   claimSessionWorkForAttempt,
   createConnection,
@@ -1018,6 +1019,133 @@ describe("capability continuation API", () => {
     expect(((await retried.json()) as { outcome: string }).outcome).toBe("already_queued");
     expect(await waitingIn(session.id)).toBe(false);
     expect(wakes()).toBe(wakesBefore + 1);
+  });
+
+  test("a reconnect card found done settles the wait it opened, by its account", async () => {
+    const f = await fixture();
+    const created = await f.app.request(sessionsPath(f), {
+      method: "POST",
+      headers: f.host,
+      body: JSON.stringify({ initialMessage: "reply to Anna", model: "scripted-model" }),
+    });
+    expect(created.status, await created.clone().text()).toBe(202);
+    const session = (await created.json()) as Session;
+    const subjectId = (session.createdBy as { subjectId: string }).subjectId;
+    const connection = await createConnection(client.db, {
+      accountId: f.accountId,
+      workspaceId: f.workspaceId,
+      subjectId,
+      providerDomain: "gmailmcp.googleapis.com",
+      kind: "oauth2",
+      credentialEncrypted: encryptEnvironmentValue(
+        Buffer.from(ENCRYPTION_KEY, "base64"),
+        JSON.stringify({ accessToken: "gmail-test" }),
+      ),
+      grantedScopes: [],
+      expiresAt: null,
+      metadata: {},
+      createdBySubjectId: subjectId,
+    });
+    // The account lapsed mid-call: its own reconnect card, no capability.
+    const card = {
+      serverId: "gmail",
+      toolName: "create_draft",
+      providerDomain: "gmailmcp.googleapis.com",
+      connectionId: connection.id,
+      reason: "expired",
+    };
+    const first = await claim(f, session.id);
+    await settle(f, session.id, first, true);
+    await appendSessionEventsForTurnAttempt(
+      client.db,
+      f.workspaceId,
+      session.id,
+      first.turn.id,
+      first.turn.executionGeneration,
+      first.attemptId,
+      [
+        { type: "tool.auth_needed", payload: card },
+        { type: "session.notification.posted", payload: connectionCardNotice(card)! },
+      ],
+    );
+    await settle(f, session.id, first, false);
+    const waiting = async () => {
+      const [row] = await shared.admin<Array<{ since: Date | null }>>`
+        select awaiting_connection_since as since from sessions where id = ${session.id}`;
+      return row!.since !== null;
+    };
+    expect(await waiting()).toBe(true);
+    // Reconnected in another window while the chat was closed; opening it:
+    const settled = await f.app.request(
+      sessionsPath(f, `/${session.id}/capability-continuations`),
+      {
+        method: "POST",
+        headers: f.host,
+        body: JSON.stringify({ connectionId: connection.id, alreadyDone: true }),
+      },
+    );
+    expect(settled.status, await settled.clone().text()).toBe(200);
+    expect(((await settled.json()) as { outcome: string }).outcome).toBe("queued");
+    expect(await waiting()).toBe(false);
+  });
+
+  test("a settle that read an older card never clears a newer card's wait", async () => {
+    const f = await fixture();
+    const session = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
+    const older = await latestCapabilityAuthNotice(client.db, {
+      workspaceId: f.workspaceId,
+      sessionId: session.id,
+      capabilityId: "api:fiken",
+    });
+    expect(older).not.toBeNull();
+    // The agent asks for Fiken again before the older read's clear commits.
+    const again = await claim(f, session.id);
+    await settle(f, session.id, again, true);
+    await appendSessionEventsForTurnAttempt(
+      client.db,
+      f.workspaceId,
+      session.id,
+      again.turn.id,
+      again.turn.executionGeneration,
+      again.attemptId,
+      [
+        {
+          type: "tool.auth_needed",
+          payload: {
+            serverId: "opengeni",
+            toolName: "capability_authorization_request",
+            providerDomain: FIKEN_CARD.providerDomain,
+            reason: "missing_connection",
+            capability: FIKEN_CARD.capability,
+          },
+        },
+        {
+          type: "session.notification.posted",
+          payload: connectionCardNotice({
+            providerDomain: FIKEN_CARD.providerDomain,
+            reason: "missing_connection",
+            capability: FIKEN_CARD.capability,
+          })!,
+        },
+      ],
+    );
+    await settle(f, session.id, again, false);
+    const key = connectionCardNotice({
+      providerDomain: FIKEN_CARD.providerDomain,
+      reason: "missing_connection",
+      capability: FIKEN_CARD.capability,
+    })!.key;
+    const stale = await appendSessionEventsIfLatestAuthCard(
+      client.db,
+      f.workspaceId,
+      session.id,
+      { eventId: older!.id, capabilityId: "api:fiken" },
+      [{ type: "session.notification.withdrawn", payload: { key } }],
+    );
+    expect(stale).toEqual([]);
+    const [row] = await shared.admin<Array<{ keys: string[] | null }>>`
+      select awaiting_connection_keys as keys from sessions where id = ${session.id}`;
+    expect(row!.keys).toEqual([key]);
   });
 
   test("a request to add a server counts as the card of the capability it became", async () => {

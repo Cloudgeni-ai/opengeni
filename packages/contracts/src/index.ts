@@ -10074,6 +10074,7 @@ export const ContinueAfterCapabilitySetupRequest = /* @__PURE__ */ defineSchema(
     z
       .object({
         connectionId: z.string().trim().min(1).max(512),
+        alreadyDone: z.boolean().optional(),
       })
       .strict(),
   ]),

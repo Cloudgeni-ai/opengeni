@@ -310,7 +310,7 @@ export function useIntegrationCapabilityConnect({
                 client,
                 workspaceId,
                 sessionId,
-                capabilityId,
+                { capabilityId },
                 `${cardId ?? ""}\u0000${session.awaitingConnectionSince}`,
                 abort.signal,
               );

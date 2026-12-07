@@ -1006,7 +1006,7 @@ export type UpdateSessionToolPolicyRequest =
  */
 export type ContinueAfterCapabilitySetupRequest =
   | { capabilityId: string; alreadyDone?: boolean | undefined }
-  | { connectionId: string };
+  | { connectionId: string; alreadyDone?: boolean | undefined };
 
 /** Why no continuation was sent. Each is a normal outcome, not an error. */
 export type CapabilitySetupContinuationSkipReason =

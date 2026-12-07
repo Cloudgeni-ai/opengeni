@@ -36,7 +36,7 @@ afterEach(() => {
 test("a card's views settle each wait once, and a later wait in the same chat again", async () => {
   const { calls, client: fake } = client([{ outcome: "queued", updateId: "u1" }]);
   const settle = (since: string) =>
-    settleFinishedCapabilityCard(fake, "ws-waits", "chat", "api:fiken", since);
+    settleFinishedCapabilityCard(fake, "ws-waits", "chat", { capabilityId: "api:fiken" }, since);
   settle("2026-12-07T10:00:00.000Z");
   settle("2026-12-07T10:00:00.000Z");
   await flush();
@@ -63,7 +63,13 @@ test("a failed, not-yet-ready or not-yet-waited-on settle is sent again by the n
     { outcome: "queued", updateId: "u1" },
   ]);
   const settle = () =>
-    settleFinishedCapabilityCard(fake, "ws-retry", "chat", "api:fiken", "2026-12-07T10:00:00.000Z");
+    settleFinishedCapabilityCard(
+      fake,
+      "ws-retry",
+      "chat",
+      { capabilityId: "api:fiken" },
+      "2026-12-07T10:00:00.000Z",
+    );
   for (let view = 0; view < 6; view += 1) {
     later();
     settle();
@@ -78,7 +84,7 @@ test("a failed, not-yet-ready or not-yet-waited-on settle is sent again by the n
       refused.client,
       "ws-refused",
       "chat",
-      "api:fiken",
+      { capabilityId: "api:fiken" },
       "2026-12-07T10:00:00.000Z",
     );
     await flush();
@@ -97,7 +103,7 @@ test("a card that may be asked again pauses between views, and a card left on sc
       fake,
       "ws-pause",
       "chat",
-      "api:fiken",
+      { capabilityId: "api:fiken" },
       "2026-12-07T10:00:00.000Z",
       signal,
     );
@@ -138,7 +144,7 @@ test("a card that goes away during the pause doesn't ask again", async () => {
     fake,
     "ws-gone",
     "chat",
-    "api:fiken",
+    { capabilityId: "api:fiken" },
     "2026-12-07T10:00:00.000Z",
     view.signal,
   );
@@ -162,7 +168,7 @@ test("a card on screen stops asking once the chat no longer waits", async () => 
     fake,
     "ws-stops",
     "chat",
-    "api:fiken",
+    { capabilityId: "api:fiken" },
     "2026-12-07T10:00:00.000Z",
     view.signal,
   );
@@ -186,14 +192,46 @@ test("a fresh card for a capability whose old card was cleared settles its own w
     { outcome: "queued", updateId: "u1" },
   ]);
   later();
-  settleFinishedCapabilityCard(fake, "ws-cards", "chat", "api:fiken", `old-card\u0000${since}`);
+  settleFinishedCapabilityCard(
+    fake,
+    "ws-cards",
+    "chat",
+    { capabilityId: "api:fiken" },
+    `old-card\u0000${since}`,
+  );
   await flush();
   later();
-  settleFinishedCapabilityCard(fake, "ws-cards", "chat", "api:fiken", `old-card\u0000${since}`);
+  settleFinishedCapabilityCard(
+    fake,
+    "ws-cards",
+    "chat",
+    { capabilityId: "api:fiken" },
+    `old-card\u0000${since}`,
+  );
   await flush();
   expect(calls).toHaveLength(1);
   // A fresh Fiken card, finished elsewhere: it asks for itself.
-  settleFinishedCapabilityCard(fake, "ws-cards", "chat", "api:fiken", `fresh-card\u0000${since}`);
+  settleFinishedCapabilityCard(
+    fake,
+    "ws-cards",
+    "chat",
+    { capabilityId: "api:fiken" },
+    `fresh-card\u0000${since}`,
+  );
   await flush();
   expect(calls).toHaveLength(2);
+});
+
+test("a reconnect card settles by the account it names", async () => {
+  const { calls, client: fake } = client([{ outcome: "queued", updateId: "u1" }]);
+  later();
+  settleFinishedCapabilityCard(
+    fake,
+    "ws-reconnect",
+    "chat",
+    { connectionId: "conn-1" },
+    "card\u00002026-12-07T10:00:00.000Z",
+  );
+  await flush();
+  expect(calls).toEqual([["ws-reconnect", "chat", { connectionId: "conn-1", alreadyDone: true }]]);
 });

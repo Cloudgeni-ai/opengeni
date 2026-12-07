@@ -562,7 +562,10 @@ export function useMcpCapabilityConnect({
         client,
         workspaceId,
         sessionId,
-        resolved.id,
+        // A reconnect card is the account's: its wait is found by the account.
+        reconnectConnectionId
+          ? { connectionId: reconnectConnectionId }
+          : { capabilityId: resolved.id },
         `${cardId ?? ""}\u0000${session.awaitingConnectionSince}`,
         invocation.signal,
       );

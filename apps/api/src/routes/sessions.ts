@@ -45,6 +45,7 @@ import {
   getProviderConnectionHomeWorkspace,
   latestConnectionAuthNotice,
   latestCapabilityAuthNotice,
+  appendSessionEventsIfLatestAuthCard,
   listAttachedBrowserDevices,
   listInboxItems,
 } from "@opengeni/db";
@@ -3459,15 +3460,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     workspaceId: string,
     sessionId: string,
     keys: readonly ConnectionCardWithdrawalKey[],
-    options: { thisChatOnly?: boolean; throwOnFailure?: boolean } = {},
   ): Promise<void> {
     const sessions = connectionCardWithdrawals(
       { workspaceId, sessionId },
       keys,
-      options.thisChatOnly ? [] : await listInboxItems(db, person),
+      await listInboxItems(db, person),
     );
     for (const [id, entry] of sessions) {
-      const appended = appendAndPublishEvents(
+      await appendAndPublishEvents(
         db,
         bus,
         entry.workspaceId,
@@ -3476,8 +3476,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           type: "session.notification.withdrawn" as const,
           payload: { key },
         })),
-      );
-      await (options.throwOnFailure ? appended : appended.catch(() => undefined));
+      ).catch(() => undefined);
     }
   }
 
@@ -3544,7 +3543,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         });
       }
       const payload = await parseRequestJson(c, ContinueAfterCapabilitySetupRequest);
-      const alreadyDone = "capabilityId" in payload && payload.alreadyDone === true;
+      const alreadyDone = payload.alreadyDone === true;
       const session = await getSessionForSubject(
         db,
         workspaceId,
@@ -3683,8 +3682,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         };
       }
       const noticeKeys = connectionCardNoticeKeys(payload, target, askedScopes);
-      // When the card a found-done view settles was posted.
+      // When the card a found-done view settles was posted, and which it is.
       let cardPostedAt: string | null = null;
+      let matchedCard: Parameters<typeof appendSessionEventsIfLatestAuthCard>[3] | null = null;
       if (alreadyDone) {
         // The card found setup already done when it loaded: finished in another
         // window, on another device, or after the card was closed. Settle it
@@ -3696,7 +3696,22 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           sessionId,
           capabilityId: target.capabilityId,
           ...(target.endpointUrl ? { endpointUrl: target.endpointUrl } : {}),
+          ...("connectionId" in payload ? { connectionId: payload.connectionId } : {}),
         });
+        // The card's own notice, by the key it opened (a reconnect card for
+        // a capability is keyed by the capability, an account's by the account).
+        if (card) {
+          const ownKey = connectionCardNoticeKey({
+            ...(card.payload as Omit<
+              Parameters<typeof connectionCardNoticeKey>[0],
+              "providerDomain"
+            >),
+            providerDomain:
+              typeof card.payload.providerDomain === "string" ? card.payload.providerDomain : "",
+          });
+          if (!noticeKeys.some((entry) => entry.key === ownKey))
+            noticeKeys.push({ key: ownKey, accountWide: false });
+        }
         if (!card || !noticeKeys.some((entry) => card.awaitingConnectionKeys.includes(entry.key)))
           return c.json({
             outcome: "not_needed",
@@ -3708,6 +3723,12 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             reason: "not_requester",
           } satisfies ContinueAfterCapabilitySetupResponse);
         cardPostedAt = card.occurredAt;
+        matchedCard = {
+          eventId: card.id,
+          capabilityId: target.capabilityId,
+          ...(target.endpointUrl ? { endpointUrl: target.endpointUrl } : {}),
+          ...("connectionId" in payload ? { connectionId: payload.connectionId } : {}),
+        };
       }
       // The card is done: it no longer needs the person, here or in another
       // chat that asked for the same account, whatever the agent does next.
@@ -3723,17 +3744,29 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         ).catch(() => undefined);
       // True once this chat no longer waits on the card; false when clearing
       // failed, which the route reports as retryable so the next view retries.
-      const settleThisChat = () =>
-        withdrawConnectionCardNotices(
-          { accountId: grant.accountId, subjectId: grant.subjectId },
-          workspaceId,
-          sessionId,
-          noticeKeys,
-          { thisChatOnly: true, throwOnFailure: true },
-        ).then(
-          () => true,
-          () => false,
-        );
+      // Cleared only while the matched card is still the chat's latest for
+      // it: a newer card asking for the same thing keeps its own wait.
+      const settleThisChat = async () => {
+        if (!matchedCard) return true;
+        try {
+          const events = await appendSessionEventsIfLatestAuthCard(
+            db,
+            workspaceId,
+            sessionId,
+            matchedCard,
+            noticeKeys.map((entry) => ({
+              type: "session.notification.withdrawn" as const,
+              payload: { key: entry.key },
+            })),
+          );
+          await publishDurableSessionEvents(bus, workspaceId, sessionId, events).catch(
+            () => undefined,
+          );
+          return true;
+        } catch {
+          return false;
+        }
+      };
       // A card older than a day is only cleared: opening an old chat never
       // starts its agent on a task the person has likely moved on from. The
       // card's own age counts, not the chat's oldest wait.

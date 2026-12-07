@@ -18563,6 +18563,7 @@
         "$|0.alreadyDone": "boolean?",
         "$|0.capabilityId": "string!",
         "$|1": "object",
+        "$|1.alreadyDone": "boolean?",
         "$|1.connectionId": "string!"
       }
     },

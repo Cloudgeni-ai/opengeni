@@ -98886,7 +98886,14 @@ export async function latestConnectionAuthNotice(
  */
 export async function latestCapabilityAuthNotice(
   db: Database,
-  input: { workspaceId: string; sessionId: string; capabilityId: string; endpointUrl?: string },
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    capabilityId: string;
+    endpointUrl?: string;
+    /** Find the account's own card (a reconnect) instead of the capability's. */
+    connectionId?: string;
+  },
 ): Promise<{
   id: string;
   payload: Record<string, unknown>;
@@ -98918,7 +98925,11 @@ export async function latestCapabilityAuthNotice(
           eq(schema.sessionEvents.workspaceId, input.workspaceId),
           eq(schema.sessionEvents.sessionId, input.sessionId),
           eq(schema.sessionEvents.type, "tool.auth_needed"),
-          setupRequestCard ? sql`(${capabilityCard} or ${setupRequestCard})` : capabilityCard,
+          input.connectionId
+            ? sql`${schema.sessionEvents.payload} ->> 'connectionId' = ${input.connectionId}`
+            : setupRequestCard
+              ? sql`(${capabilityCard} or ${setupRequestCard})`
+              : capabilityCard,
         ),
       )
       .orderBy(desc(schema.sessionEvents.sequence))
@@ -98948,6 +98959,33 @@ export async function latestCapabilityAuthNotice(
       askedBySubjectId: card.initiatingHumanSubjectId ?? session?.createdBySubjectId ?? "",
       awaitingConnectionKeys: session?.awaitingKeys ?? [],
     };
+  });
+}
+
+/**
+ * Append events (a card's notice withdrawal) only while `card` is still the
+ * chat's latest auth card for its capability, server or account, checked
+ * under the chat's event lock: a request that read an older card never
+ * clears the wait a newer card opened for the same thing.
+ */
+export async function appendSessionEventsIfLatestAuthCard(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  card: { eventId: string; capabilityId: string; endpointUrl?: string; connectionId?: string },
+  inputs: AppendEventInput[],
+): Promise<SessionEvent[]> {
+  return await appendSessionEvents(db, workspaceId, sessionId, inputs, {
+    onlyIf: async (tx) => {
+      const [latest] = await latestAuthCardTx(tx, {
+        workspaceId,
+        sessionId,
+        capabilityId: card.capabilityId,
+        ...(card.endpointUrl ? { endpointUrl: card.endpointUrl } : {}),
+        ...(card.connectionId ? { connectionId: card.connectionId } : {}),
+      });
+      return latest?.id === card.eventId;
+    },
   });
 }
 
@@ -100500,6 +100538,10 @@ export async function appendSessionEvents(
   workspaceId: string,
   sessionId: string,
   inputs: AppendEventInput[],
+  options: {
+    /** Checked under the chat's event lock; false appends nothing. */
+    onlyIf?: ((tx: Database) => Promise<boolean>) | undefined;
+  } = {},
 ): Promise<SessionEvent[]> {
   if (inputs.length === 0) {
     return [];
@@ -100534,6 +100576,7 @@ export async function appendSessionEvents(
         if (!row) {
           throw new Error(`Session not found: ${sessionId}`);
         }
+        if (options.onlyIf && !(await options.onlyIf(tx as unknown as Database))) return [];
         let sequence = row.lastSequence;
         const values = inputs.map((input) => ({
           accountId: row.accountId,
