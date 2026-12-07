@@ -3802,7 +3802,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         sessionId,
         ...target,
         requesterSubjectId: grant.subjectId,
+        // Only the card checked above: a newer one is checked on the next view.
+        ...(matchedCard ? { cardEventId: matchedCard.eventId } : {}),
       });
+      // A newer card replaced the matched one: nothing was queued or cleared,
+      // and the card asks again (its readiness is checked then).
+      if (result.outcome === "not_needed" && result.reason === "not_ready")
+        return c.json({
+          outcome: "not_needed",
+          reason: "not_ready",
+        } satisfies ContinueAfterCapabilitySetupResponse);
       // Queued, already queued or not needed: this card's wait is settled
       // either way. The continuation is deduped per card, so a retry after a
       // failed withdrawal queues nothing new; the wake below still runs.

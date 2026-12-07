@@ -98609,6 +98609,11 @@ export type EnqueueCapabilitySetupContinuationInput = {
   toolsVerified: boolean;
   /** The authenticated person who finished setup. */
   requesterSubjectId: string;
+  /**
+   * The card the caller checked readiness against (a card that found its
+   * setup already done). Nothing is queued once a newer card replaced it.
+   */
+  cardEventId?: string;
 };
 
 export type EnqueueCapabilitySetupContinuationResult =
@@ -98624,12 +98629,12 @@ export type EnqueueCapabilitySetupContinuationResult =
       outcome: "not_needed";
       reason: Extract<
         CapabilitySetupContinuationSkipReason,
-        "no_card" | "later_message" | "not_requester" | "session_closed"
+        "no_card" | "later_message" | "not_requester" | "session_closed" | "not_ready"
       >;
     };
 
 class CapabilitySetupContinuationNotNeeded extends Error {
-  constructor(readonly reason: "later_message" | "not_requester") {
+  constructor(readonly reason: "later_message" | "not_requester" | "not_ready") {
     super(`capability setup continuation not needed: ${reason}`);
   }
 }
@@ -98655,6 +98660,10 @@ export async function enqueueCapabilitySetupContinuation(
     const tx = scoped as unknown as Database;
     const [card] = await latestAuthCardTx(tx, input);
     if (!card) return { kind: "skip", reason: "no_card" } as const;
+    // A newer card replaced the one the caller checked: its readiness was
+    // never checked, so the caller checks again before anything is queued.
+    if (input.cardEventId && card.id !== input.cardEventId)
+      return { kind: "skip", reason: "not_ready" } as const;
     const [existing] = await tx
       .select()
       .from(schema.sessionSystemUpdates)
@@ -98790,6 +98799,10 @@ export async function enqueueCapabilitySetupContinuation(
             .limit(1);
           if (await userMessageAfterSequenceTx(tx, input, card.sequence)) {
             throw new CapabilitySetupContinuationNotNeeded("later_message");
+          }
+          if (input.cardEventId) {
+            const [latest] = await latestAuthCardTx(tx, input);
+            if (latest?.id !== card.id) throw new CapabilitySetupContinuationNotNeeded("not_ready");
           }
           if (locked?.executionContextTurnId !== context.id) {
             throw new CapabilitySetupContinuationNotNeeded("not_requester");
