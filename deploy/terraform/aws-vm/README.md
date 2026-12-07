@@ -62,6 +62,8 @@ keeps its data; a host installs a new bundle beside the old one and its
 sandboxes keep running. A failed install is retried the same way. Raising
 `host_count` adds hosts; their certificates are issued on the next run. A
 new `ssh_public_key` applies to machines created after it.
+The zone is chosen at the first apply and kept, so a new
+`host_instance_type` must be offered in that zone; the plan says so if not.
 
 ## How the first host certificate works
 

@@ -74,6 +74,9 @@ resource "aws_subnet" "main" {
       condition     = local.zone != null
       error_message = "No zone of ${var.region} offers ${var.host_instance_type}; pick another region or host type."
     }
+    # The zone is chosen at the first apply and kept: a new zone would
+    # replace the subnet and with it the stack machine and its data.
+    ignore_changes = [availability_zone]
   }
 }
 
@@ -301,6 +304,10 @@ resource "aws_instance" "host" {
   lifecycle {
     # Upgrades reach the host through the bucket, in place.
     ignore_changes = [ami, user_data_base64, key_name]
+    precondition {
+      condition     = contains(data.aws_ec2_instance_type_offerings.host.locations, aws_subnet.main.availability_zone)
+      error_message = "${var.host_instance_type} is not offered in ${aws_subnet.main.availability_zone}, the zone this deployment lives in; pick a host type offered there."
+    }
   }
 
   depends_on = [aws_route_table_association.main, aws_s3_object.bundle, aws_s3_object.host_env, aws_s3_object.host_init]

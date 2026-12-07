@@ -215,6 +215,46 @@ run "refuses_model_and_bedrock_together" {
   expect_failures = [aws_instance.stack]
 }
 
+run "a_deployment_in_one_zone" {
+  command = apply
+
+  assert {
+    condition     = aws_subnet.main.availability_zone == "eu-west-1b"
+    error_message = "the first zone offering the host type is used"
+  }
+}
+
+run "a_new_host_type_keeps_the_zone_and_the_stack" {
+  command = plan
+
+  variables {
+    host_instance_type = "c8i.large"
+  }
+  override_data {
+    target = data.aws_ec2_instance_type_offerings.host
+    values = { locations = ["eu-west-1a", "eu-west-1b"] }
+  }
+
+  assert {
+    condition     = aws_subnet.main.availability_zone == "eu-west-1b"
+    error_message = "a host type whose first zone differs must not move the subnet (that would replace the stack machine)"
+  }
+}
+
+run "refuses_a_host_type_not_offered_in_the_zone" {
+  command = plan
+
+  variables {
+    host_instance_type = "c8i.large"
+  }
+  override_data {
+    target = data.aws_ec2_instance_type_offerings.host
+    values = { locations = ["eu-west-1a"] }
+  }
+
+  expect_failures = [aws_instance.host]
+}
+
 run "hosts_only_join_an_existing_control" {
   command = apply
 
