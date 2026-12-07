@@ -2724,7 +2724,10 @@ export class BrowserSupervisor {
           runtime.lastSnapshot = snapshotWithTargets(runtime.lastSnapshot, runtime.lastTargets);
         } else {
           // The browser opens even when its first page fails to load: the tab
-          // shows the browser's error page, which names the failure.
+          // shows the browser's error page, which names the failure. A first
+          // page whose server never answers (a sign-in redirect behind a
+          // stalled proxy, say) is kept too, on the browser's timed-out error
+          // page, so the caller gets a usable browser instead of none.
           // A session continuing in the person's browser carries on in a
           // tab it left there, and opens none when it has none left. A
           // caller that cannot take a session without an observation (one
@@ -2732,7 +2735,10 @@ export class BrowserSupervisor {
           const observation =
             options.initialUrl === undefined && driver.resume && acceptsNoObservation
               ? await driver.resume()
-              : await driver.start(options.initialUrl, { keepTabOnLoadError: true });
+              : await driver.start(options.initialUrl, {
+                  keepTabOnLoadError: true,
+                  keepTabOnTimeout: true,
+                });
           runtime.creationObservation = observation;
           runtime.startedWithoutTab = observation === null;
           runtime.lastTargets = observation ? [observation.target] : [];
