@@ -35,7 +35,7 @@ import {
   connectionCardNoticeKey,
 } from "@opengeni/contracts";
 import {
-  withdrawConnectionCardNotices as withdrawFinishedCardNotices,
+  connectionCardWithdrawals,
   type ConnectionCardWithdrawalKey,
 } from "../connection-card-withdrawals";
 import type { ContinueAfterCapabilitySetupResponse } from "@opengeni/contracts";
@@ -46,6 +46,7 @@ import {
   latestConnectionAuthNotice,
   latestCapabilityAuthNotice,
   listAttachedBrowserDevices,
+  listInboxItems,
 } from "@opengeni/db";
 import {
   buildCapabilityCatalog,
@@ -3452,13 +3453,23 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     keys: readonly ConnectionCardWithdrawalKey[],
     options: { thisChatOnly?: boolean } = {},
   ): Promise<void> {
-    await withdrawFinishedCardNotices(
-      { db, bus },
-      person,
+    const sessions = connectionCardWithdrawals(
       { workspaceId, sessionId },
       keys,
-      options,
+      options.thisChatOnly ? [] : await listInboxItems(db, person),
     );
+    for (const [id, entry] of sessions) {
+      await appendAndPublishEvents(
+        db,
+        bus,
+        entry.workspaceId,
+        id,
+        [...entry.keys].map((key) => ({
+          type: "session.notification.withdrawn" as const,
+          payload: { key },
+        })),
+      ).catch(() => undefined);
+    }
   }
 
   /** The notices a finished card may have opened, by every name its continuation knows. */

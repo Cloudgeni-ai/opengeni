@@ -106,8 +106,6 @@ type NangoDeps = {
   nangoBackends?: () => Promise<ReadonlyMap<string, EffectiveNangoIntegration>>;
   /** Stores a custom server's logo when the completion turns it on. */
   mcpServerLogoStorage?: Parameters<typeof finishCapabilityAfterConnect>[0]["mcpServerLogoStorage"];
-  /** Tells open chats that cards the completion finished no longer wait. */
-  bus?: Parameters<typeof finishCapabilityAfterConnect>[0]["bus"];
 };
 
 async function backendsFor(deps: NangoDeps) {

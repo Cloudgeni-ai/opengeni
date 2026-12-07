@@ -1601,7 +1601,6 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
               observability,
               oauthCallbackDeadlineMs: deps.oauthCallbackDeadlineMs,
               mcpServerLogoStorage: deps.objectStorage,
-              bus: deps.bus,
             },
             input,
           );

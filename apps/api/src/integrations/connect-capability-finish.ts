@@ -20,11 +20,6 @@ import {
 } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
 import type { Database } from "@opengeni/db";
-import type { EventBus } from "@opengeni/events";
-import {
-  capabilityConnectionCardKeys,
-  withdrawConnectionCardNotices,
-} from "../connection-card-withdrawals";
 
 /**
  * What the callback did with the capability, carried back to the page as
@@ -101,8 +96,6 @@ export async function finishCapabilityAfterConnect(
     db: Database;
     settings: Settings;
     mcpServerLogoStorage?: Parameters<typeof enableCapability>[0]["mcpServerLogoStorage"];
-    /** Publishes the withdrawn connection-card notices to open chats. */
-    bus?: EventBus | undefined;
   },
   input: {
     owner: ConnectOwner;
@@ -126,31 +119,13 @@ export async function finishCapabilityAfterConnect(
       ).items.find((candidate) => candidate.id === capabilityId) ?? null;
     return item ? { ...item, organizationManaged: !!item.metadata.organizationConnector } : null;
   };
-  // Setup is done: the person's chats in this workspace that wait on a card
-  // for this capability (or for the server it was added from) no longer need
-  // them, whether or not a card is open to report it.
-  const settleCards = async (
-    grant: { accountId: string; subjectId: string },
-    item: { id: string; endpointUrl?: string | null | undefined },
-  ) => {
-    if (!deps.bus) return;
-    await withdrawConnectionCardNotices(
-      { db, bus: deps.bus },
-      { accountId: grant.accountId, subjectId: grant.subjectId },
-      { workspaceId: owner.workspaceId, sessionId: null },
-      capabilityConnectionCardKeys(item),
-    ).catch(() => undefined);
-  };
   try {
     const grant = await currentConnectOwnerGrant(db, owner);
     if (!grant) return null;
     const item = await catalogItem(grant.subjectId, grant.accountId);
     if (!item || item.kind !== "mcp") return null;
     const plan = connectCapabilityPlan(item, input.connection, input.ownership);
-    if (plan.kind === "on") {
-      await settleCards(grant, item);
-      return "on";
-    }
+    if (plan.kind === "on") return "on";
     if (plan.kind === "leave") return null;
     // The enable route's own rules: integration admins change anything,
     // members turn on what is not on yet, and the personal setup permission
@@ -178,10 +153,9 @@ export async function finishCapabilityAfterConnect(
     // Report it done only when it now includes this account (a create-only
     // enable can leave an existing setup unchanged).
     const after = await catalogItem(grant.subjectId, grant.accountId);
-    if (!after || connectCapabilityPlan(after, input.connection, input.ownership).kind !== "on")
-      return null;
-    await settleCards(grant, after);
-    return "enabled";
+    return after && connectCapabilityPlan(after, input.connection, input.ownership).kind === "on"
+      ? "enabled"
+      : null;
   } catch (error) {
     console.warn("[api] a finished sign-in could not turn on its capability", {
       workspaceId: owner.workspaceId,

@@ -241,8 +241,6 @@ type OAuthClientDeps = {
   oauthCallbackDeadlineMs?: number | undefined;
   /** Stores a custom server's logo when the callback turns it on. */
   mcpServerLogoStorage?: Parameters<typeof finishCapabilityAfterConnect>[0]["mcpServerLogoStorage"];
-  /** Tells open chats that cards the callback finished no longer wait. */
-  bus?: Parameters<typeof finishCapabilityAfterConnect>[0]["bus"];
 };
 
 export type OAuthStartContext = {

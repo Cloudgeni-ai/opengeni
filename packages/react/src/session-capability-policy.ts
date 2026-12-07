@@ -4,7 +4,7 @@ import type {
   ChatSession as Session,
   UpdateSessionToolPolicyRequest,
 } from "@opengeni/sdk";
-import type { ChatClient } from "@opengeni/sdk";
+import { OpenGeniApiError, type ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient as OpenGeniClient } from "@opengeni/sdk/browser";
 import { ConnectCardMessage } from "./connect-card-message";
 import { type OpenGeniText } from "./messages/runtime";
@@ -283,7 +283,11 @@ export function settleFinishedCapabilityCard(
         alreadyDone: true,
       }),
     )
-    .catch(() => undefined);
+    // A request that failed in transit may be sent again by the next view of
+    // the card; one the server refused (an older server) is not.
+    .catch((error: unknown) => {
+      if (!(error instanceof OpenGeniApiError) || error.status >= 500) settledCards.delete(key);
+    });
 }
 
 const settledCards = new Set<string>();
