@@ -99,7 +99,7 @@ Run these on the VM, as a user that can use `sudo`.
 3. Download the chart. It contains the profiles used below.
 
    ```bash
-   OPENGENI_VERSION=<version>   # for example 0.23.26
+   read -rp "Opengeni release version (for example 0.23.26): " OPENGENI_VERSION
    helm pull oci://ghcr.io/cloudgeni-ai/charts/opengeni/opengeni \
      --version "$OPENGENI_VERSION" --untar --untardir "opengeni-$OPENGENI_VERSION"
    ```
@@ -150,7 +150,8 @@ Run these on the VM, as a user that can use `sudo`.
 ## Install on an existing Kubernetes cluster
 
 The same install runs on any cluster with an ingress controller, cert-manager
-and a default storage class. Follow the VM steps from step 2, with your
+and a default storage class, using Helm 3.19 or later. Follow the VM steps
+from step 2, with your
 cluster's ingress class in place of `traefik` in the ClusterIssuer (skip
 step 2 if cert-manager and an issuer already run), and add this to
 `my-values.yaml`:

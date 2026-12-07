@@ -144,6 +144,26 @@ describe("self-host profile", () => {
     expect(pod.metadata.annotations?.["helm.sh/hook"]).toBe("test");
   });
 
+  test("the smoke test signs in from the console origin and probes publicUrl", async () => {
+    const smokeEnv = async (args: string[]) => {
+      const manifests = await render([...selfHost, ...required, ...args]);
+      const pod = find(manifests, "Pod", "t-opengeni-smoke-test") as unknown as {
+        spec: { containers: { env: { name: string; value?: string }[] }[] };
+      };
+      return Object.fromEntries(pod.spec.containers[0]!.env.map((e) => [e.name, e.value]));
+    };
+    expect(await smokeEnv([])).toMatchObject({
+      OPENGENI_SMOKE_PUBLIC_URL: "https://opengeni.example.com",
+      OPENGENI_SMOKE_ORIGIN: "https://opengeni.example.com",
+    });
+    expect(
+      await smokeEnv(["--set", "config.OPENGENI_PUBLIC_BASE_URL=https://console.example.com"]),
+    ).toMatchObject({
+      OPENGENI_SMOKE_PUBLIC_URL: "https://opengeni.example.com",
+      OPENGENI_SMOKE_ORIGIN: "https://console.example.com",
+    });
+  });
+
   test.each([
     [
       [...selfHost, "--set", "config.OPENGENI_ALLOWED_USER_EMAILS=a@example.com"],

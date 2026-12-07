@@ -48,6 +48,8 @@ spec:
           value: {{ printf "http://%s-api:%d" (include "opengeni.fullname" .) (.Values.api.service.port | int) | quote }}
         - name: OPENGENI_SMOKE_PUBLIC_URL
           value: {{ include "opengeni.publicUrl" . | default (index .Values.config "OPENGENI_PUBLIC_BASE_URL" | default "") | quote }}
+        - name: OPENGENI_SMOKE_ORIGIN
+          value: {{ index .Values.config "OPENGENI_PUBLIC_BASE_URL" | default (include "opengeni.publicUrl" .) | quote }}
         - name: OPENGENI_SANDBOX_BACKEND
           value: {{ index .Values.config "OPENGENI_SANDBOX_BACKEND" | default "" | quote }}
         - name: OPENGENI_SMOKE_SANDBOX

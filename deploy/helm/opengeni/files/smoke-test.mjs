@@ -8,6 +8,9 @@ import { randomBytes } from "node:crypto";
 const env = process.env;
 const apiUrl = (env.OPENGENI_SMOKE_API_URL ?? "").replace(/\/+$/u, "");
 const publicUrl = (env.OPENGENI_SMOKE_PUBLIC_URL ?? "").replace(/\/+$/u, "");
+// The console origin the API trusts for sign-in (OPENGENI_PUBLIC_BASE_URL),
+// which can differ from the address the Ingress serves.
+const consoleOrigin = (env.OPENGENI_SMOKE_ORIGIN || publicUrl).replace(/\/+$/u, "");
 const email = env.OPENGENI_SMOKE_EMAIL ?? "";
 const password = env.OPENGENI_SMOKE_PASSWORD ?? "";
 const sandboxMode = env.OPENGENI_SMOKE_SANDBOX ?? "auto";
@@ -41,7 +44,7 @@ async function check(name, run) {
 function headers(extra = {}) {
   return {
     accept: "application/json",
-    ...(publicUrl ? { origin: publicUrl } : {}),
+    ...(consoleOrigin ? { origin: consoleOrigin } : {}),
     ...(state.cookie ? { cookie: state.cookie } : {}),
     ...(state.contract ? { [CONTRACT_HEADER]: state.contract } : {}),
     ...extra,
