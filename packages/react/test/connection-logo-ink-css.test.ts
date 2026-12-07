@@ -11,15 +11,17 @@ import { parse, type Rule } from "postcss";
 const DARK = ':where(.dark, [data-og-theme="dark"])';
 const LIGHT = ':where([data-og-theme="light"])';
 
-async function rules(): Promise<Map<string, Record<string, string>>> {
-  const css = await readFile(join(import.meta.dir, "..", "styles", "connect.css"), "utf8");
+async function rules(file = "connect.css"): Promise<Map<string, Record<string, string>>> {
+  const css = await readFile(join(import.meta.dir, "..", "styles", file), "utf8");
   const found = new Map<string, Record<string, string>>();
   parse(css).walkRules((rule: Rule) => {
     const declarations: Record<string, string> = {};
     rule.walkDecls((declaration) => {
       declarations[declaration.prop] = declaration.value;
     });
-    found.set(rule.selector.replace(/\s+/g, " ").trim(), declarations);
+    // A selector repeated (say, inside @supports) adds to what it already sets.
+    const selector = rule.selector.replace(/\s+/g, " ").trim();
+    found.set(selector, { ...found.get(selector), ...declarations });
   });
   return found;
 }
@@ -44,5 +46,35 @@ describe("one-colour logos in connect.css alone", () => {
     expect(css.get(`${LIGHT} .og-connection-logo[data-ink="light"] img`)?.filter).toBe(
       "var(--og-logo-light-ink-filter, invert(1))",
     );
+  });
+});
+
+// With the theme tokens, a one-colour mark's plate and ink come from the same
+// theme, including the default dark theme that has no theme marker; otherwise
+// a black mark would turn white on a white plate.
+describe("one-colour logos with the theme tokens", () => {
+  test("each theme sets the plate beside the ink", async () => {
+    const tokens = await rules("tokens.css");
+    expect(tokens.get(":root")).toMatchObject({
+      "--og-logo-dark-ink-filter": "invert(1)",
+      "--og-logo-ink-plate": "var(--og-color-surface-2)",
+    });
+    expect(tokens.get(`[data-og-theme="light"], .og-light`)).toMatchObject({
+      "--og-logo-dark-ink-filter": "none",
+      "--og-logo-ink-plate": "var(--og-color-surface-1)",
+    });
+    // Without the tokens the plate var is unset, so the tile keeps its light plate.
+    const connect = await rules();
+    expect(connect.get(".og-connection-logo[data-ink]")?.["--og-connection-mark-plate"]).toBe(
+      "var(--og-logo-ink-plate)",
+    );
+  });
+
+  test("compiled.css carries the plate's dark default with no theme marker", async () => {
+    const compiled = await readFile(join(import.meta.dir, "..", "styles", "compiled.css"), "utf8");
+    expect(compiled).toContain(
+      "--_og-logo-ink-plate: var(--og-logo-ink-plate, var(--og-color-surface-2));",
+    );
+    expect(compiled).toContain("--og-connection-mark-plate: var(--_og-logo-ink-plate);");
   });
 });

@@ -13448,6 +13448,7 @@
   --og-session-chrome-row-hover: var(--og-color-surface-3);
   --og-logo-dark-ink-filter: none;
   --og-logo-light-ink-filter: invert(1);
+  --og-logo-ink-plate: var(--og-color-surface-1);
   color-scheme: light;
   --_og-color-scheme: light;
 }
@@ -13487,6 +13488,7 @@
   --_og-session-chrome-radius: var(--og-session-chrome-radius, var(--og-radius-lg));
   --_og-session-chrome-ease: var(--og-session-chrome-ease, var(--og-ease-out));
   --_og-session-chrome-row-hover: var(--og-session-chrome-row-hover, var(--og-color-surface-3));
+  --_og-logo-ink-plate: var(--og-logo-ink-plate, var(--og-color-surface-2));
 }
 :where(.og-root).og-session-capability,:where(.og-root) .og-session-capability {
   width: 100%;
@@ -16302,6 +16304,9 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 }
 :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo):where(.og-root),:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo):has(:where(.og-root)),:where(.og-root) :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo) {
   --og-connection-mark-plate: var(--og-color-fg,#fafafa);
+}
+:where(.og-root).og-connection-logo[data-ink],:where(.og-root) .og-connection-logo[data-ink] {
+  --og-connection-mark-plate: var(--_og-logo-ink-plate);
 }
 :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]):where(.og-root),:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]):has(:where(.og-root)),:where(.og-root) :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]) {
   --og-connection-mark-plate: var(--og-connection-icon-background, var(--og-color-surface-2,#232323));

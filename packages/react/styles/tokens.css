@@ -214,9 +214,11 @@
   --og-session-chrome-row-hover: var(--og-color-surface-3);
 
   /* One-colour logos take the theme's ink (session-capability.css): a black
-     mark turns white on dark surfaces, a white one stays. */
+     mark turns white on dark surfaces, a white one stays. Its plate turns with
+     it (connect.css). */
   --og-logo-dark-ink-filter: invert(1);
   --og-logo-light-ink-filter: none;
+  --og-logo-ink-plate: var(--og-color-surface-2);
 
   color-scheme: dark;
 }
@@ -350,6 +352,7 @@
 
   --og-logo-dark-ink-filter: none;
   --og-logo-light-ink-filter: invert(1);
+  --og-logo-ink-plate: var(--og-color-surface-1);
 
   color-scheme: light;
 }
