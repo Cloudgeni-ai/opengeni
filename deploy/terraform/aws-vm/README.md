@@ -42,13 +42,26 @@ cp terraform.tfvars.example terraform.tfvars   # fill it in
 terraform init
 terraform apply
 terraform output url                           # about 10 minutes later
+eval "$(terraform output -raw access_key_command)"   # the access key
 ```
 
-The stack logs to `/var/log/opengeni-stack-init.log`, each host to
+The web app asks for the access key once; API clients send it as
+`x-opengeni-access-key`. The stack logs to
+`/var/log/opengeni-stack-init.log`, each host to
 `/var/log/compute-host-init.log`; `/var/log/opengeni-init.times` has the
-timestamps. Both scripts are idempotent: run the user-data script again to
-finish an interrupted install. `terraform destroy` removes everything,
-including the bucket and the certificate secrets.
+timestamps. `terraform destroy` removes everything, including the bucket and
+the secrets.
+
+## Changing settings
+
+Edit `terraform.tfvars` and apply again. The stack machine is never
+replaced (its disk holds the data): a timer on it fetches its configuration
+from the bucket (`stack/`) every 5 minutes and, when it changed, runs the
+install again in place (`sudo systemctl start opengeni-stack-sync` does it
+at once). A failed install is retried the same way. Raising `host_count`
+adds hosts; their certificates are issued on the next run. A host's own
+script is idempotent: `sudo bash /var/lib/cloud/instance/scripts/part-001`
+finishes an interrupted install.
 
 ## How the first host certificate works
 
@@ -57,8 +70,8 @@ new-host-authority` (its key never leaves the stack), issues each host's
 first certificate with `compute-control issue-host-certificate`, and puts it
 in a Secrets Manager secret that only that host's role can read. The host
 installs it before the agent starts and renews it itself from then on. A
-host that stays off for more than a week needs a new certificate: delete
-the secret's value and rerun the stack script, then the host script.
+first certificate lasts 7 days; the stack issues a new one within 2 days of
+expiry, so a host replaced later still gets a valid one.
 
 ## AWS identity: Bedrock and agent roles
 
@@ -101,10 +114,12 @@ No stack machine, model or Opengeni image is created then; `host_bundle` and
    address, which compute-control dials on 7443 from `dial_cidrs`.
 2. Set `computeControl.archive` to `terraform output archive` and give
    compute-control's IRSA or Pod Identity role `terraform output
-   control_archive_policy`.
+   control_archive_policy`. Set the bucket's region for it, too:
+   `computeControl.extraEnv: [{name: AWS_REGION, value: <region>}]`.
 3. Admit the hosts' addresses (`terraform output host_public_ips`) at
    Opengeni's ingress: sandboxes and the agent link reach Opengeni's public
-   names from them.
+   names from them. Keep Opengeni's own sign-in or access key on: anything
+   in a sandbox comes from these addresses.
 4. Issue each host's first certificate from the hosts' authority
    (`ca.crt` and `ca.key` in compute-control's `hostsTls` secret, in a
    directory `a/`) and put it in that host's secret; the host waits for it:
@@ -113,7 +128,7 @@ No stack machine, model or Opengeni image is created then; `host_bundle` and
    name=opengeni-host-1 secret=<terraform output host_certificate_secrets[name]>
    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
      -keyout host.key -subj "/CN=$name" -out host.csr
-   docker run --rm -v "$PWD:/w" ghcr.io/cloudgeni-ai/opengeni-compute-control:<tag> \
+   docker run --rm --user "$(id -u)" -v "$PWD:/w" ghcr.io/cloudgeni-ai/opengeni-compute-control:<tag> \
      issue-host-certificate --name "$name" --csr /w/host.csr --authority /w/a >host.pem
    jq -n --rawfile ca a/ca.crt --rawfile key host.key --rawfile cert host.pem \
      '{ca: $ca, key: $key, cert: $cert}' >handoff.json
@@ -121,14 +136,18 @@ No stack machine, model or Opengeni image is created then; `host_bundle` and
    rm host.key handoff.json
    ```
 
+   It lasts 7 days: a host launched or replaced later needs a new one (it
+   waits up to 30 minutes for a valid certificate, then rerun its script).
+
 Hosts then reach compute-control over the internet (mutual TLS); placing them
 in the cluster's VPC instead is not supported by this module yet.
 
 ## Limits
 
-- Local access mode: anyone who reaches the URL is the one built-in person.
-  `allowed_cidrs` is the access boundary; managed sign-in needs further
-  configuration (email delivery, sign-in providers).
+- Local access mode behind one access key: whoever has the key is the one
+  built-in person. `allowed_cidrs` limits who reaches the URL at all;
+  per-person sign-in needs further configuration (email delivery, sign-in
+  providers).
 - Hosts are fixed instances; compute-control can grow only a GCP managed
   instance group today, so add hosts by raising `host_count`.
 - The stack is one machine: no failover, and its disk holds Postgres,

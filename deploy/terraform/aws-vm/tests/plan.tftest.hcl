@@ -79,14 +79,38 @@ run "refuses_open_access" {
   expect_failures = [var.allowed_cidrs]
 }
 
-run "refuses_hosts_without_nested_virtualization" {
+run "metal_hosts_get_no_nested_virtualization_option" {
   command = plan
 
   variables {
-    host_instance_type = "m7i.large"
+    host_instance_type = "c8i.metal-48xl"
   }
 
-  expect_failures = [var.host_instance_type]
+  assert {
+    condition     = alltrue([for h in aws_instance.host : length(h.cpu_options) == 0])
+    error_message = "metal types run KVM directly and take no cpu_options"
+  }
+}
+
+run "stack_takes_config_from_the_bucket_and_is_never_replaced" {
+  command = apply
+
+  assert {
+    condition     = aws_instance.stack[0].user_data_replace_on_change != true
+    error_message = "changing settings must not replace the stack machine"
+  }
+  assert {
+    condition     = aws_s3_object.stack_env[0].key == "stack/stack.env" && strcontains(aws_s3_object.stack_env[0].content, "export ACCESS_SECRET=") && aws_s3_object.stack_init[0].key == "stack/stack-init.sh"
+    error_message = "the stack's configuration and install script are delivered through the bucket"
+  }
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if contains(["StackConfig", "AccessKey"], try(s.Sid, ""))]) == 2
+    error_message = "the stack role reads its configuration and keeps the access key"
+  }
+  assert {
+    condition     = output.access_key_command != null
+    error_message = "the operator can read the access key"
+  }
 }
 
 run "stack_pods_reach_the_instance_role_and_nothing_extra_is_granted" {
@@ -197,6 +221,20 @@ run "refuses_an_open_dial_range" {
   }
 
   expect_failures = [var.existing_control]
+}
+
+run "hosts_only_refuses_stack_settings" {
+  command = plan
+
+  variables {
+    allowed_cidrs    = []
+    existing_control = { url = "https://compute.example.com:8443", dial_cidrs = ["198.51.100.0/28"] }
+    model            = { base_url = "https://models.example/v1", name = "m", api_key = "k" }
+    bedrock          = { default_model = "eu.anthropic.claude-opus-5-5" }
+    agent_role_arns  = ["arn:aws:iam::210987654321:role/opengeni-agent"]
+  }
+
+  expect_failures = [var.model, var.bedrock, var.agent_role_arns]
 }
 
 run "refuses_a_stack_without_images" {

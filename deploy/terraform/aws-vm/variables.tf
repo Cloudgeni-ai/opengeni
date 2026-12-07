@@ -88,14 +88,9 @@ variable "host_count" {
 }
 
 variable "host_instance_type" {
-  description = "Compute sandbox host type, launched with nested virtualization: C8i, M8i or R8i (m8i.large is the smallest that holds one awake 4 GiB sandbox)."
+  description = "Compute sandbox host type: one AWS offers nested virtualization on (C8i, M8i, R8i and their d and flex variants, C7i, M7i, R7i, X8i, I7i; m8i.large is the smallest that holds one awake 4 GiB sandbox), or a .metal type."
   type        = string
   default     = "m8i.large"
-
-  validation {
-    condition     = can(regex("^(c8i|m8i|r8i)(-flex)?\\.", var.host_instance_type)) || can(regex("\\.metal", var.host_instance_type))
-    error_message = "host_instance_type must be a C8i, M8i or R8i type (nested virtualization) or a .metal type."
-  }
 }
 
 variable "host_state_disk_gb" {
@@ -149,6 +144,11 @@ variable "model" {
   })
   default   = null
   sensitive = true
+
+  validation {
+    condition     = var.model == null || var.existing_control == null
+    error_message = "model configures the stack machine, which existing_control does not create."
+  }
 }
 
 variable "bedrock" {
@@ -162,8 +162,12 @@ variable "bedrock" {
   default = null
 
   validation {
-    condition     = var.bedrock == null || alltrue([for id in concat([try(var.bedrock.default_model, "")], try(var.bedrock.models, [])) : can(regex("^[A-Za-z0-9][A-Za-z0-9.:/_-]*$", id))])
-    error_message = "bedrock model ids may only contain letters, digits and . : / _ -."
+    condition     = var.bedrock == null || alltrue([for id in concat([try(var.bedrock.default_model, "")], try(var.bedrock.models, [])) : can(regex("^[A-Za-z0-9][A-Za-z0-9.:/_=-]*$", id))])
+    error_message = "bedrock model ids may only contain letters, digits and . : / _ = -."
+  }
+  validation {
+    condition     = var.bedrock == null || var.existing_control == null
+    error_message = "bedrock configures the stack machine, which existing_control does not create."
   }
 }
 
@@ -175,5 +179,9 @@ variable "agent_role_arns" {
   validation {
     condition     = alltrue([for arn in var.agent_role_arns : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$", arn))])
     error_message = "agent_role_arns must be IAM role ARNs (arn:aws:iam::<account>:role/<name>)."
+  }
+  validation {
+    condition     = length(var.agent_role_arns) == 0 || var.existing_control == null
+    error_message = "agent_role_arns grants the stack machine's role, which existing_control does not create."
   }
 }

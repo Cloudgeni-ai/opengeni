@@ -40,7 +40,7 @@ data "aws_ami" "ubuntu" {
 
 locals {
   stack      = var.existing_control == null
-  zone       = sort(tolist(setintersection(data.aws_availability_zones.available.names, data.aws_ec2_instance_type_offerings.host.locations)))[0]
+  zone       = try(sort(tolist(setintersection(data.aws_availability_zones.available.names, data.aws_ec2_instance_type_offerings.host.locations)))[0], null)
   stack_ip   = cidrhost(aws_subnet.main.cidr_block, 10)
   hosts_port = 30843
   host_names = [for i in range(var.host_count) : "${var.name_prefix}-host-${i + 1}"]
@@ -68,6 +68,13 @@ resource "aws_subnet" "main" {
   cidr_block        = cidrsubnet(var.vpc_cidr, 8, 0)
   availability_zone = local.zone
   tags              = { Name = var.name_prefix }
+
+  lifecycle {
+    precondition {
+      condition     = local.zone != null
+      error_message = "No zone of ${var.region} offers ${var.host_instance_type}; pick another region or host type."
+    }
+  }
 }
 
 resource "aws_route_table" "main" {
@@ -219,8 +226,12 @@ resource "aws_instance" "host" {
   iam_instance_profile   = aws_iam_instance_profile.host[count.index].name
   key_name               = local.key_name
 
-  cpu_options {
-    nested_virtualization = "enabled"
+  # Metal types run KVM directly and take no nested-virtualization option.
+  dynamic "cpu_options" {
+    for_each = strcontains(var.host_instance_type, ".metal") ? [] : [1]
+    content {
+      nested_virtualization = "enabled"
+    }
   }
 
   root_block_device {

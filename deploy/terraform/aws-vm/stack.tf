@@ -98,9 +98,57 @@ resource "aws_secretsmanager_secret" "model" {
 }
 
 resource "aws_secretsmanager_secret_version" "model" {
-  count         = length(aws_secretsmanager_secret.model)
-  secret_id     = aws_secretsmanager_secret.model[0].id
-  secret_string = var.model.api_key
+  count     = length(aws_secretsmanager_secret.model)
+  secret_id = aws_secretsmanager_secret.model[0].id
+  # Write-only: the key never lands in Terraform state.
+  secret_string_wo         = var.model.api_key
+  secret_string_wo_version = parseint(substr(sha256(var.model.api_key), 0, 8), 16)
+}
+
+# The deployment access key (OPENGENI_ACCESS_KEY): the stack generates it on
+# first install and keeps it here, so the operator can read it and a re-run
+# keeps it. Without it, code in a sandbox (whose traffic leaves from a host
+# address the stack admits) would reach the API as the local admin.
+resource "aws_secretsmanager_secret" "access_key" {
+  count                   = local.stack_count
+  name_prefix             = "${var.name_prefix}-access-key-"
+  recovery_window_in_days = 0
+}
+
+# The stack's configuration and install script, fetched by the stack's sync
+# timer: changing them re-runs the install in place, never replacing the
+# machine (its disk holds Postgres, Temporal, Garage and the hosts' authority).
+resource "aws_s3_object" "stack_env" {
+  count  = local.stack_count
+  bucket = aws_s3_bucket.main.id
+  key    = "stack/stack.env"
+  content = templatefile("${path.module}/stack-env.tftpl", {
+    region         = var.region
+    bucket         = aws_s3_bucket.main.id
+    domain         = local.domain
+    stack_ip       = local.stack_ip
+    hosts_port     = local.hosts_port
+    admin_cidrs    = join(" ", local.admin_cidrs)
+    opengeni_ref   = var.opengeni_ref
+    images         = var.images
+    host_secrets   = join(" ", [for i, name in local.host_names : "${name}=${aws_secretsmanager_secret.host[i].arn}"])
+    access_secret  = aws_secretsmanager_secret.access_key[0].arn
+    model_secret   = var.model == null ? "" : aws_secretsmanager_secret.model[0].arn
+    model_url      = nonsensitive(var.model == null ? "" : var.model.base_url)
+    model_name     = nonsensitive(var.model == null ? "" : var.model.name)
+    bedrock_region = local.bedrock_region
+    bedrock_model  = var.bedrock == null ? "" : var.bedrock.default_model
+    bedrock_models = var.bedrock == null ? "" : join(",", var.bedrock.models)
+    agent_roles    = length(var.agent_role_arns) > 0 ? "true" : ""
+  })
+}
+
+resource "aws_s3_object" "stack_init" {
+  count  = local.stack_count
+  bucket = aws_s3_bucket.main.id
+  key    = "stack/stack-init.sh"
+  source = "${path.module}/stack-init.sh"
+  etag   = filemd5("${path.module}/stack-init.sh")
 }
 
 resource "aws_iam_role" "stack" {
@@ -116,7 +164,9 @@ resource "aws_iam_role_policy" "stack" {
     Version = "2012-10-17"
     Statement = concat(
       local.archive_statements,
+      [{ Sid = "StackConfig", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/stack/*"] }],
       [{ Sid = "HostCertificates", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = aws_secretsmanager_secret.host[*].arn }],
+      [{ Sid = "AccessKey", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = aws_secretsmanager_secret.access_key[*].arn }],
       [for s in aws_secretsmanager_secret.model : { Sid = "Model", Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [s.arn] }],
       # Claude on Bedrock with this role (the app's pods reach it through
       # IMDSv2, hop limit 2). Converse and ConverseStream use these two actions.
@@ -161,34 +211,20 @@ resource "aws_instance" "stack" {
     http_put_response_hop_limit = 2
   }
 
+  # A small, stable bootstrap: it installs the sync timer, which fetches
+  # stack/stack.env and stack/stack-init.sh from the bucket and applies them.
   user_data_base64 = base64gzip(join("\n", [
     "#!/bin/bash",
-    templatefile("${path.module}/stack-env.tftpl", {
-      region         = var.region
-      bucket         = aws_s3_bucket.main.id
-      domain         = local.domain
-      stack_ip       = local.stack_ip
-      hosts_port     = local.hosts_port
-      admin_cidrs    = join(" ", local.admin_cidrs)
-      opengeni_ref   = var.opengeni_ref
-      images         = var.images
-      host_secrets   = join(" ", [for i, name in local.host_names : "${name}=${aws_secretsmanager_secret.host[i].arn}"])
-      model_secret   = var.model == null ? "" : aws_secretsmanager_secret.model[0].arn
-      model_url      = nonsensitive(var.model == null ? "" : var.model.base_url)
-      model_name     = nonsensitive(var.model == null ? "" : var.model.name)
-      bedrock_region = local.bedrock_region
-      bedrock_model  = var.bedrock == null ? "" : var.bedrock.default_model
-      bedrock_models = var.bedrock == null ? "" : join(",", var.bedrock.models)
-      agent_roles    = length(var.agent_role_arns) > 0 ? "true" : ""
-    }),
-    file("${path.module}/stack-init.sh"),
+    "export REGION='${var.region}' BUCKET='${aws_s3_bucket.main.id}'",
+    file("${path.module}/stack-sync.sh"),
   ]))
-  user_data_replace_on_change = true
 
   tags = { Name = "${var.name_prefix}-stack" }
 
   lifecycle {
-    ignore_changes = [ami]
+    # Never replace the stack for a new image or bootstrap: configuration
+    # reaches it through the bucket.
+    ignore_changes = [ami, user_data_base64]
 
     precondition {
       condition     = var.opengeni_ref != "" && var.images.opengeni_tag != "" && var.images.compute_control_tag != "" && var.images.sandbox != "" && var.images.desktop != ""
@@ -200,7 +236,7 @@ resource "aws_instance" "stack" {
     }
   }
 
-  depends_on = [aws_route_table_association.main]
+  depends_on = [aws_route_table_association.main, aws_s3_object.stack_env, aws_s3_object.stack_init]
 }
 
 resource "aws_eip_association" "stack" {

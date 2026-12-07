@@ -56,12 +56,20 @@ etc=/etc/compute
 install -d -m 700 "$etc"
 if [ ! -L "$etc/certificate" ]; then
   log "waiting for the first certificate"
+  # A valid one (at least an hour left): the stack re-issues an expired one
+  # within 5 minutes; with existing_control the operator does (README).
+  valid() { jq -er .cert <<<"$1" 2>/dev/null | openssl x509 -noout -checkend 3600 >/dev/null 2>&1; }
+  said=""
   for _ in $(seq 360); do
     handoff=$(secret_get "$CERT_SECRET" 2>/dev/null || true)
-    jq -e .cert >/dev/null 2>&1 <<<"$handoff" && break
+    valid "$handoff" && break
+    if [ -z "$said" ] && jq -e .cert >/dev/null 2>&1 <<<"$handoff"; then
+      log "the certificate in $CERT_SECRET has expired or expires within an hour; waiting for a new one"
+      said=1
+    fi
     sleep 5
   done
-  jq -e .cert >/dev/null <<<"$handoff" || { log "no certificate in $CERT_SECRET after 30 minutes"; exit 1; }
+  valid "$handoff" || { log "no valid certificate in $CERT_SECRET after 30 minutes"; exit 1; }
   (umask 077 && install -d -m 700 "$etc/request" &&
     jq -r .key <<<"$handoff" >"$etc/request/host.key" &&
     jq -r .cert <<<"$handoff" >"$etc/request/host.pem" &&

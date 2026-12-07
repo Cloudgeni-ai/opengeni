@@ -1,7 +1,8 @@
-# The Opengeni machine, as root from cloud-init (after the variables above).
-# Idempotent: run it again to finish an interrupted install.
+# The Opengeni machine, as root from the sync timer (after the variables
+# above). Idempotent: run it again to finish an interrupted install.
 # Steps: tools, the hosts' authority and each host's first certificate,
 # k3s, Secrets, the chart (single-node profile + compute-control), Caddy.
+# STACK_STEP=certificates only refreshes the hosts' first certificates.
 set -euo pipefail
 # One run at a time: a second run waits for the first.
 exec 9>/run/opengeni-stack-init.lock
@@ -11,7 +12,6 @@ install -d -m 700 /root/stack
 exec >>/var/log/opengeni-stack-init.log 2>&1
 log() { printf '[stack %s] %s\n' "$(date -u +%T)" "$*"; }
 mark() { echo "$1 $(date +%s)" >>/var/log/opengeni-init.times; }
-mark start
 
 # Cloud hooks (AWS). A file /etc/opengeni/hooks.sh may replace them.
 secret_get() { aws secretsmanager get-secret-value --region "$REGION" --secret-id "$1" --query SecretString --output text; }
@@ -29,6 +29,43 @@ ns=opengeni release=og full=og-opengeni
 app=opengeni.$DOMAIN relay=relay.$DOMAIN files=files.$DOMAIN nats=nats.$DOMAIN
 ha=/root/stack/ha sec=/root/stack/secrets
 
+# The hosts' authority, made here so its key never leaves this machine, and
+# each host's first certificate, handed over in the host's own secret. A
+# first certificate lasts 7 days, so it is issued again when it is missing,
+# from another authority, or within 2 days of expiry: a host replaced later
+# still gets a valid one.
+issue_certificates() {
+  docker image inspect "$CC_IMAGE" >/dev/null 2>&1 || docker pull -q "$CC_IMAGE" >/dev/null
+  install -d -m 700 "$ha"
+  [ -s "$ha/a/ca.key" ] || docker run --rm --user 0 -v "$ha:/w" "$CC_IMAGE" new-host-authority --out /w/a >/dev/null
+  local pair name secret w
+  for pair in $HOST_SECRETS; do
+    name=${pair%%=*} secret=${pair#*=}
+    w=$(mktemp -d -p "$ha")
+    if secret_get "$secret" 2>/dev/null | jq -er .cert >"$w/current.pem" 2>/dev/null &&
+      openssl verify -CAfile "$ha/a/ca.crt" "$w/current.pem" >/dev/null 2>&1 &&
+      openssl x509 -noout -checkend 172800 -in "$w/current.pem" >/dev/null; then
+      rm -rf "$w"
+      continue
+    fi
+    log "first certificate for $name"
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$w/host.key" \
+      -subj "/CN=$name" -out "$w/host.csr" 2>/dev/null
+    docker run --rm --user 0 -v "$ha:/w" "$CC_IMAGE" issue-host-certificate --name "$name" \
+      --csr "/w/$(basename "$w")/host.csr" --authority /w/a >"$w/host.pem"
+    jq -n --rawfile ca "$ha/a/ca.crt" --rawfile key "$w/host.key" --rawfile cert "$w/host.pem" \
+      '{ca: $ca, key: $key, cert: $cert}' >"$w/handoff.json"
+    secret_put "$secret" "$w/handoff.json"
+    rm -rf "$w"
+  done
+}
+
+if [ "${STACK_STEP:-}" = certificates ]; then
+  issue_certificates
+  exit 0
+fi
+
+mark start
 log tools
 # The public address is attached just after launch; until then there is no
 # way out.
@@ -52,26 +89,9 @@ if ! helm version --short 2>/dev/null | grep -q "^$HELM_VERSION"; then
 fi
 mark tools
 
-# The hosts' authority, made here so its key never leaves this machine, and
-# each host's first certificate, handed over in the host's own secret.
 log "hosts' authority"
 docker pull -q "$CC_IMAGE" >/dev/null
-install -d -m 700 "$ha"
-[ -s "$ha/a/ca.key" ] || docker run --rm --user 0 -v "$ha:/w" "$CC_IMAGE" new-host-authority --out /w/a >/dev/null
-for pair in $HOST_SECRETS; do
-  name=${pair%%=*} secret=${pair#*=}
-  if secret_get "$secret" 2>/dev/null | jq -e .cert >/dev/null 2>&1; then continue; fi
-  log "first certificate for $name"
-  w=$(mktemp -d -p "$ha")
-  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$w/host.key" \
-    -subj "/CN=$name" -out "$w/host.csr" 2>/dev/null
-  docker run --rm --user 0 -v "$ha:/w" "$CC_IMAGE" issue-host-certificate --name "$name" \
-    --csr "/w/$(basename "$w")/host.csr" --authority /w/a >"$w/host.pem"
-  jq -n --rawfile ca "$ha/a/ca.crt" --rawfile key "$w/host.key" --rawfile cert "$w/host.pem" \
-    '{ca: $ca, key: $key, cert: $cert}' >"$w/handoff.json"
-  secret_put "$secret" "$w/handoff.json"
-  rm -rf "$w"
-done
+issue_certificates
 mark certificates
 
 log k3s
@@ -98,6 +118,12 @@ for n in postgres app-db compute-db delegation stream relay enrollment nats-cont
 [ -s "$sec/garage-key-id" ] || echo "GK$(openssl rand -hex 16)" >"$sec/garage-key-id"
 for n in garage-secret garage-rpc; do gen "$n"; done
 [ -s "$sec/link.pem" ] || openssl genpkey -algorithm ed25519 -out "$sec/link.pem" 2>/dev/null
+# The deployment access key: kept in its secret so the operator can read it.
+if [ ! -s "$sec/access-key" ]; then
+  secret_get "$ACCESS_SECRET" 2>/dev/null | tr -d '\n' >"$sec/access-key" || true
+  [ -s "$sec/access-key" ] || openssl rand -hex 32 | tr -d '\n' >"$sec/access-key"
+fi
+[ "$(secret_get "$ACCESS_SECRET" 2>/dev/null)" = "$(cat "$sec/access-key")" ] || secret_put "$ACCESS_SECRET" "$sec/access-key"
 if [ ! -s "$sec/nats-seed" ]; then
   docker run --rm natsio/nats-box:0.20.0 nk -gen account -pubout >"$sec/nats-keys"
   sed -n 1p "$sec/nats-keys" >"$sec/nats-seed"
@@ -121,6 +147,7 @@ pg=$full-postgres
 rm -rf "$sec/k8s"
 put() { mkdir -p "$sec/k8s/$1" && printf '%s' "$3" >"$sec/k8s/$1/$2"; }
 put opengeni-runtime OPENGENI_DELEGATION_SECRET "$(cat "$sec/delegation")"
+put opengeni-runtime OPENGENI_ACCESS_KEY "$(cat "$sec/access-key")"
 put opengeni-runtime OPENGENI_STREAM_TOKEN_SECRET "$(cat "$sec/stream")"
 put opengeni-runtime OPENGENI_SELFHOSTED_RELAY_TOKEN_SECRET "$(cat "$sec/relay")"
 put opengeni-runtime OPENGENI_ENROLLMENT_SIGNING_SECRET "$(cat "$sec/enrollment")"
@@ -200,6 +227,7 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
     garage: {enabled: true, publicEndpoint: "https://\($files)", sandboxEndpoint: "https://\($files)"},
     selfhosted: {enabled: true, relayUrl: "wss://\($relay)", natsUrl: "wss://\($nats)"},
     config: ({
+      OPENGENI_AUTH_REQUIRED: "true",
       OPENGENI_SANDBOX_BACKEND: "compute",
       OPENGENI_SANDBOX_OWNERSHIP_ENABLED: "true",
       OPENGENI_SANDBOX_LAZY_PROVISION: "true",
@@ -269,12 +297,14 @@ $nats {
 EOF
 systemctl enable caddy >/dev/null 2>&1 || true
 systemctl reload caddy || systemctl restart caddy
-for _ in $(seq 60); do curl -fsS "https://$app/healthz" >/dev/null 2>&1 && break; sleep 5; done
+# Through the private address: the stack's own public address is not admitted.
+health() { curl -fsS --resolve "$app:443:$STACK_IP" "https://$app/healthz" >/dev/null; }
+for _ in $(seq 60); do health 2>/dev/null && break; sleep 5; done
 cat >/root/stack/endpoints.env <<EOF
 APP=https://$app
 API=http://$(ip "$full-api"):$(port "$full-api" http)
 EOF
-if curl -fsS "https://$app/healthz" >/dev/null; then
+if health; then
   mark ready
   log "Opengeni is at https://$app"
 else

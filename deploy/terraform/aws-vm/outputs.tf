@@ -12,6 +12,11 @@ output "stack_role_arn" {
   value       = local.stack ? aws_iam_role.stack[0].arn : null
 }
 
+output "access_key_command" {
+  description = "Prints the access key the web app and API ask for (x-opengeni-access-key)."
+  value       = local.stack ? "aws secretsmanager get-secret-value --region ${var.region} --secret-id ${aws_secretsmanager_secret.access_key[0].arn} --query SecretString --output text" : null
+}
+
 output "host_names" {
   value = local.host_names
 }
