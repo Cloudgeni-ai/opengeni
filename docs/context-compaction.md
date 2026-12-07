@@ -347,6 +347,35 @@ classified or rewritten, and deleting or reordering an earlier
 `view_image` call/result pair is not. Only the fenced durable replacement below
 may remove active history.
 
+### Earlier turns' tool output (opt-in)
+
+A chat that keeps getting new turns, such as an API integration that sends
+every pull-request push to the same session, re-reads its earlier turns' tool
+output on every request: file reads, diffs and API listings that a later turn
+usually fetches again. With the workspace setting `earlierTurnToolOutput:
+"clear"` (PATCH `/v1/workspaces/:workspaceId/settings`; `null` follows the
+deployment default, `OPENGENI_EARLIER_TURN_TOOL_OUTPUT`, which is `keep`), the
+model's copy replaces each text-only output of 2,048 bytes or more from an
+earlier turn with a note:
+
+```text
+[Opengeni: the output of this earlier tool call (N bytes) is left out to save context. If you need it, read it with tool_result_read {"resultId":"<history row id>"}; for the current state, run the tool again.]
+```
+
+The tool call and its arguments stay; results with an image or a file, small
+results and the current turn's results are never cleared. Stored history is
+never changed, and `tool_result_read` returns the cleared output from the
+session's own history row exactly as the model first saw it.
+
+The cleared set is decided from the stored rows (like older history images,
+see "Prompt-cache stability"): it only grows at the start of a turn that
+follows an idle gap of `PROMPT_CACHE_IDLE_GAP_MS` (when the cached prefix has
+likely expired), or once more than 120,000 bytes of earlier turns' output would
+stay inline (a bounded catch-up that rewrites the suffix once). Every request of
+a turn, the turn's compaction request and every later turn reproduce the same
+set, so turns that follow closely keep reading the cache. The summarizer sees
+the same cleared copy, and the smaller history also delays compaction.
+
 ## What the summarizer sees
 
 The compaction model receives:

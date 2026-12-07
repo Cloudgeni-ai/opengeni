@@ -68,6 +68,7 @@ import { assertTurnModelInferenceResidency } from "./inference-residency-gate";
 import {
   evaluateWorkspaceModelPolicy,
   resolveWorkspaceAgentHumanInputEnabled,
+  resolveWorkspaceEarlierTurnToolOutput,
   type MediaGenerationResult,
 } from "@opengeni/contracts";
 import { codeSearchEnabledForTurn } from "@opengeni/contracts/code-search";
@@ -548,7 +549,7 @@ export async function prepareGovernanceAndModel(
   // raw window, effective ceiling, and auto-compact limit are distinct live
   // catalog values and must reach pre-turn compaction, history guards, and
   // every model call together.
-  eventing.modelRunSettings = resolvedModel
+  const modelRunSettings = resolvedModel
     ? settingsWithResolvedModelContext(
         runSettings,
         resolvedModel.configured,
@@ -556,6 +557,13 @@ export async function prepareGovernanceAndModel(
         organizationModelDefaults,
       )
     : runSettings;
+  eventing.modelRunSettings = {
+    ...modelRunSettings,
+    earlierTurnToolOutput: resolveWorkspaceEarlierTurnToolOutput(
+      workspace.settings,
+      runSettings.earlierTurnToolOutput,
+    ),
+  };
   // EU-ONLY INFERENCE — the attempt's settings were narrowed right after the
   // claim (settingsWithTurnInferenceResidency), so resolution above already
   // refused a non-EU route; refuse an unresolved one too, before any model call.

@@ -226,14 +226,23 @@ export function prefixBreaks(
 
 async function runTransition(wire: Wire, transition: Transition) {
   const chat = prefixChat(wire);
-  const before: SessionState = { ...INITIAL_STATE, ...transition.before };
+  // Earlier turns' tool output is cleared where the workspace opts in, so
+  // every transition runs with that on and must keep the outputs in place.
+  const before: SessionState = {
+    ...INITIAL_STATE,
+    earlierTurnToolOutput: "clear",
+    ...transition.before,
+  };
   // Two turns before the transition, so the compared request carries a
   // conversation of earlier turns, not only the first message. Each takes
-  // screenshots: every transition must also keep history images in place.
+  // screenshots and reads a large output: every transition must also keep
+  // history images and earlier turns' tool output in place.
   await chat.turn(before, { kind: "message", text: "Hello." });
   for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-1-${index}`);
+  chat.addToolResult("call-read-1", "exec_command", "line 1\n".repeat(2_000));
   await chat.turn(before, MESSAGE);
   for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-2-${index}`);
+  chat.addToolResult("call-read-2", "exec_command", "line 2\n".repeat(2_000));
   chat.transition(transition.name);
   transition.act?.(chat);
   await chat.turn({ ...before, ...transition.after }, transition.trigger ?? MESSAGE);
@@ -328,6 +337,79 @@ for (const wire of WIRES) {
       expect(chat.requests.at(-1)!.prefix.items.join("\n")).toContain(
         "An earlier image was omitted",
       );
+    }, 60_000);
+    test("earlier turns' tool output is cleared only where the cache is already lost", async () => {
+      // A long review chat: every turn reads a large diff and listing. With
+      // the workspace setting on, earlier turns' outputs give way to a note
+      // only at a turn after an idle gap, or once too much of them piles up.
+      const chat = prefixChat(wire);
+      const state: SessionState = { ...INITIAL_STATE, earlierTurnToolOutput: "clear" };
+      const reads = (turn: number, size = 8_000) => {
+        chat.addToolResult(`call-diff-${turn}`, "exec_command", `diff ${turn} `.repeat(size / 8));
+        chat.addToolResult(`call-list-${turn}`, "exec_command", `list ${turn} `.repeat(size / 8));
+      };
+      const sent = (request: CapturedRequest) => request.prefix.items.join("\n");
+      await chat.turn(state, { kind: "message", text: "Review the PR." });
+      reads(1);
+      chat.wait(60_000);
+      await chat.turn(state, MESSAGE);
+      reads(2);
+      chat.wait(60_000);
+      await chat.turn(state, MESSAGE);
+      {
+        const [previous, next] = chat.requests.slice(-2);
+        // Turns follow closely: nothing is cleared and the prefix holds.
+        expect(prefixBreaks(previous!, next!)).toEqual([]);
+        expect(sent(next!)).toContain("diff 1 diff 1");
+        expect(sent(next!)).not.toContain("is left out to save context");
+      }
+      // After an idle gap the cache may be gone, so earlier outputs clear.
+      reads(3);
+      chat.wait(10 * 60_000);
+      await chat.turn(state, MESSAGE);
+      const cleared = chat.requests.at(-1)!;
+      expect(sent(cleared)).not.toContain("diff 1 diff 1");
+      expect(sent(cleared)).not.toContain("list 3 list 3");
+      expect(sent(cleared)).toContain("is left out to save context");
+      expect(sent(cleared)).toContain("tool_result_read");
+      // The tools and system prompt never follow the clearing.
+      expect(prefixBreaks(chat.requests.at(-2)!, cleared, { conversationResets: true })).toEqual(
+        [],
+      );
+      // The next close turn repeats the cleared prefix byte for byte.
+      reads(4);
+      chat.wait(60_000);
+      await chat.turn(state, MESSAGE);
+      expect(prefixBreaks(cleared, chat.requests.at(-1)!)).toEqual([]);
+      // Quick turns that pile up more than the inline budget catch up once,
+      // and the turn after the catch-up holds its prefix again.
+      for (let turn = 5; turn < 14; turn++) {
+        reads(turn, 16_000);
+        chat.wait(60_000);
+        await chat.turn(state, MESSAGE);
+      }
+      const notes = (request: CapturedRequest) =>
+        sent(request).split("is left out to save context").length - 1;
+      const counts = chat.requests.slice(-9).map(notes);
+      expect(Math.max(...counts)).toBeGreaterThan(notes(cleared));
+      let rewrites = 0;
+      const recent = chat.requests.slice(-10);
+      for (let index = 1; index < recent.length; index++) {
+        if (prefixBreaks(recent[index - 1]!, recent[index]!).length > 0) rewrites += 1;
+      }
+      expect(rewrites).toBeGreaterThan(0);
+      expect(rewrites).toBeLessThanOrEqual(2);
+    }, 120_000);
+    test("earlier turns' tool output stays whole by default", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Review the PR." });
+      chat.addToolResult("call-diff-1", "exec_command", "diff 1 ".repeat(1_000));
+      chat.wait(10 * 60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [previous, next] = chat.requests.slice(-2);
+      expect(prefixBreaks(previous!, next!)).toEqual([]);
+      expect(next!.prefix.items.join("\n")).toContain("diff 1 diff 1");
+      expect(next!.prefix.items.join("\n")).not.toContain("is left out to save context");
     }, 60_000);
     // A compaction checkpoint is withheld in place of the next ordinary
     // request and sent on that request's prefix: it must extend the previous
