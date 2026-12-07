@@ -53910,38 +53910,30 @@ async function recomputeAndStampLease(
   leaseTtlMs: number,
   setLiveness: SandboxLeaseLiveness | null,
 ): Promise<LeaseRow> {
-  const counts = await tx.execute<{
-    total: number;
-    turns: number;
-    viewers: number;
-    untracked_writers: number;
-  }>(sql`
-    select count(*)::int as total,
-           count(*) filter (where kind = 'turn')::int   as turns,
-           count(*) filter (where kind = 'viewer')::int as viewers,
-           count(*) filter (where kind in ('viewer', 'interaction'))::int as untracked_writers
-    from sandbox_lease_holders where lease_id = ${leaseId}
-  `);
-  const c = counts[0]!;
   const updated = await tx.execute<LeaseRow>(sql`
+    with counts as (
+      select count(*)::int as total,
+             count(*) filter (where kind = 'turn')::int as turns,
+             count(*) filter (where kind = 'viewer')::int as viewers,
+             count(*) filter (where kind in ('viewer', 'interaction'))::int as untracked_writers
+      from sandbox_lease_holders where lease_id = ${leaseId}
+    )
     update sandbox_leases set
-      refcount       = ${c.total},
-      turn_holders   = ${c.turns},
-      viewer_holders = ${c.viewers},
+      refcount       = counts.total,
+      turn_holders   = counts.turns,
+      viewer_holders = counts.viewers,
       -- A viewer or interaction can write /workspace without a generation
       -- admission. Remember the earliest such attach until a capture taken
       -- with none attached covers it, so a writer that detached before the
       -- next capture still leaves the box dirty.
-      ${
-        c.untracked_writers > 0
-          ? sql`untracked_writer_since = coalesce(untracked_writer_since, now()),`
-          : sql``
-      }
+      untracked_writer_since = case when counts.untracked_writers > 0
+        then coalesce(untracked_writer_since, now()) else untracked_writer_since end,
       expires_at     = now() + (${String(leaseTtlMs)} || ' milliseconds')::interval,
       ${setLiveness ? sql`liveness = ${setLiveness},` : sql``}
       updated_at     = now()
-    where id = ${leaseId}
-    returning *
+    from counts
+    where sandbox_leases.id = ${leaseId}
+    returning sandbox_leases.*
   `);
   return updated[0]!;
 }
@@ -54023,7 +54015,7 @@ async function lockSandboxLeaseAdmission(
 }
 
 // §4.1 — the get-or-create critical section. ONE transaction:
-// insert-or-nothing -> SELECT … FOR UPDATE (block, not skip) -> branch -> bump.
+// lock the existing lease (or materialize it under the absent-row fence) -> branch -> bump.
 // The single most load-bearing function: the sole double-spawn guard.
 async function acquireLeaseOnce(
   db: Database,
@@ -54058,26 +54050,11 @@ async function acquireLeaseOnce(
         const tx = txRaw as unknown as Database;
         const image = input.image ?? null;
         const rigVersionId = input.rigVersionId ?? null;
-        await lockSandboxLeaseAdmission(tx, workspaceId, sandboxGroupId);
-        // (1) Materialize the singleton row if absent. ON CONFLICT DO NOTHING + the
-        // unique index = idempotent under a race; concurrent inserts collapse to
-        // one row. expires_at seeded so a never-warmed cold row has a valid TTL. The
-        // image (B3) + rig version (M3) are stamped on the cold-create so a fresh box
-        // records what it will be built on; a conflict on an EXISTING live box is
-        // handled below.
-        await tx.execute(sql`
-        insert into sandbox_leases
-          (account_id, workspace_id, sandbox_group_id, liveness, backend, os, image, rig_version_id, expires_at)
-        values
-          (${accountId}, ${workspaceId}, ${sandboxGroupId}, 'cold', ${backend}, ${os}, ${image}, ${rigVersionId},
-           now() + (${String(input.leaseTtlMs)} || ' milliseconds')::interval)
-        on conflict (workspace_id, sandbox_group_id) do nothing
-      `);
-
-        // (2) Serialize ALL concurrent arrivals on this group's row. Plain FOR
-        // UPDATE (block, do NOT skip) — unlike concurrent enrollment scans,
-        // because we WANT the loser to block then attach, not skip and lose.
-        const rows = await tx.execute<LeaseRow>(sql`
+        // The existing lease is the serialization point for all lifecycle and
+        // holder changes. Do not take the admission advisory lock while waiting
+        // for this tuple: recovery acquires the advisory lock before the tuple.
+        const lockExistingLease = () =>
+          tx.execute<LeaseRow>(sql`
         select lease.*,
           case
             when lease.archive_capture_deadline_at is null then null
@@ -54093,8 +54070,26 @@ async function acquireLeaseOnce(
           and lease.sandbox_group_id = ${sandboxGroupId}
         for update
       `);
-        const row = rows[0];
-        if (!row) throw new Error(`Lease row vanished post-insert: ${sandboxGroupId}`);
+        let [row] = await lockExistingLease();
+        if (!row) {
+          // No tuple was locked. The advisory fence covers the absent-row race
+          // with other materializers and recovery decisions. Re-read under
+          // that fence: every materializer, including older binaries, takes
+          // it before inserting. The row lock also fences archival deletion.
+          await lockSandboxLeaseAdmission(tx, workspaceId, sandboxGroupId);
+          [row] = await lockExistingLease();
+          if (!row) {
+            [row] = await tx.execute<LeaseRow>(sql`
+            insert into sandbox_leases
+              (account_id, workspace_id, sandbox_group_id, liveness, backend, os, image, rig_version_id, expires_at)
+            values
+              (${accountId}, ${workspaceId}, ${sandboxGroupId}, 'cold', ${backend}, ${os}, ${image}, ${rigVersionId},
+               now() + (${String(input.leaseTtlMs)} || ' milliseconds')::interval)
+            returning *
+          `);
+          }
+          if (!row) throw new Error(`Lease row vanished during admission: ${sandboxGroupId}`);
+        }
 
         const liveness = row.liveness;
         // Existing browser control and suspension must remain possible after a
@@ -54128,7 +54123,11 @@ async function acquireLeaseOnce(
         if (row.resume_state?.opengeniWarmBilling && !existingSnapshot) {
           throw new Error("sandbox warm billing snapshot is invalid");
         }
-        const admittedAttribution = await sandboxWarmAdmissionAttribution(tx, input);
+        // Only paid cold admission or persisting a new tariff needs to resolve
+        // the arriving turn's attribution. Warm attaches use the frozen one.
+        let admittedAttribution: Promise<CreditDebitAttribution> | undefined;
+        const resolveAdmittedAttribution = () =>
+          (admittedAttribution ??= sandboxWarmAdmissionAttribution(tx, input));
 
         // Every new paid holder, including direct operations and interaction
         // controllers, passes the same account funding boundary before it can
@@ -54156,7 +54155,7 @@ async function acquireLeaseOnce(
           if (!alreadyHeld[0]?.held) {
             const attribution =
               liveness === "cold"
-                ? admittedAttribution
+                ? await resolveAdmittedAttribution()
                 : (existingSnapshot?.attribution ?? { kind: "unknown" as const });
             if (attribution.kind === "unknown") {
               throw new SandboxDebitAttributionUnavailableError(workspaceId, sandboxGroupId);
@@ -54824,7 +54823,7 @@ async function acquireLeaseOnce(
                 rateMicrosPerSecond: warmPolicy.rateMicrosPerSecond,
                 accountId,
                 workspaceId,
-                attribution: admittedAttribution,
+                attribution: await resolveAdmittedAttribution(),
               })}::jsonb),`
                 : sql``
             }
