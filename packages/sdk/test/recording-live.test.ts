@@ -763,14 +763,14 @@ describe("live transcriber on OpenAI Realtime", () => {
 
   test("a grant that arrives while the input is opened again waits for it", async () => {
     FakePeer.created = [];
-    let grant: (session: RecordingLiveSession) => void = () => undefined;
+    let answer: (session: RecordingLiveSession) => void = () => undefined;
     const api = client({ grant: openAiGrant });
     let asked = 0;
     api.createRecordingLiveSession = async () => {
       asked += 1;
       if (asked > 1) return openAiGrant;
       return new Promise<RecordingLiveSession>((done) => {
-        grant = done;
+        answer = done;
       });
     };
     const live = createLiveTranscriber({
@@ -786,7 +786,7 @@ describe("live transcriber on OpenAI Realtime", () => {
     await settle();
     // The recorder opens the input again while the grant is on its way.
     live.replaceTrack(null);
-    grant(openAiGrant);
+    answer(openAiGrant);
     await settle();
     expect(live.snapshot.state).not.toBe("unavailable");
     expect(FakePeer.created).toHaveLength(0);
