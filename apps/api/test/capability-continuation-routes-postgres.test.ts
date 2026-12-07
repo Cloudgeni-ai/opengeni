@@ -12,6 +12,7 @@ import {
 } from "@opengeni/contracts";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import {
+  appendSessionEvents,
   appendSessionEventsForTurnAttempt,
   appendSessionEventsIfLatestAuthCard,
   applySessionTurnSettlement,
@@ -1098,38 +1099,33 @@ describe("capability continuation API", () => {
       capabilityId: "api:fiken",
     });
     expect(older).not.toBeNull();
-    // The agent asks for Fiken again before the older read's clear commits.
-    const again = await claim(f, session.id);
-    await settle(f, session.id, again, true);
-    await appendSessionEventsForTurnAttempt(
-      client.db,
-      f.workspaceId,
-      session.id,
-      again.turn.id,
-      again.turn.executionGeneration,
-      again.attemptId,
-      [
-        {
-          type: "tool.auth_needed",
-          payload: {
-            serverId: "opengeni",
-            toolName: "capability_authorization_request",
-            providerDomain: FIKEN_CARD.providerDomain,
-            reason: "missing_connection",
-            capability: FIKEN_CARD.capability,
-          },
+    // A newer Fiken card lands before the older read's clear commits.
+    await appendSessionEvents(client.db, f.workspaceId, session.id, [
+      {
+        type: "tool.auth_needed",
+        payload: {
+          serverId: "opengeni",
+          toolName: "capability_authorization_request",
+          providerDomain: FIKEN_CARD.providerDomain,
+          reason: "missing_connection",
+          capability: FIKEN_CARD.capability,
         },
-        {
-          type: "session.notification.posted",
-          payload: connectionCardNotice({
-            providerDomain: FIKEN_CARD.providerDomain,
-            reason: "missing_connection",
-            capability: FIKEN_CARD.capability,
-          })!,
-        },
-      ],
-    );
-    await settle(f, session.id, again, false);
+      },
+      {
+        type: "session.notification.posted",
+        payload: connectionCardNotice({
+          providerDomain: FIKEN_CARD.providerDomain,
+          reason: "missing_connection",
+          capability: FIKEN_CARD.capability,
+        })!,
+      },
+    ]);
+    const newer = await latestCapabilityAuthNotice(client.db, {
+      workspaceId: f.workspaceId,
+      sessionId: session.id,
+      capabilityId: "api:fiken",
+    });
+    expect(newer!.id).not.toBe(older!.id);
     const key = connectionCardNotice({
       providerDomain: FIKEN_CARD.providerDomain,
       reason: "missing_connection",

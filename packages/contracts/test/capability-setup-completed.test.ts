@@ -102,10 +102,13 @@ describe("capability_setup_completed", () => {
         alreadyDone: "yes",
       }).success,
     ).toBe(false);
+    // A reconnect card found done settles by its account.
     expect(
-      ContinueAfterCapabilitySetupRequest.safeParse({ connectionId: "c", alreadyDone: true })
-        .success,
-    ).toBe(false);
+      ContinueAfterCapabilitySetupRequest.parse({ connectionId: "c", alreadyDone: true }),
+    ).toEqual({ connectionId: "c", alreadyDone: true });
+    expect(ContinueAfterCapabilitySetupRequest.safeParse({ alreadyDone: true }).success).toBe(
+      false,
+    );
     expect(ContinueAfterCapabilitySetupResponse.parse({ outcome: "queued", updateId })).toEqual({
       outcome: "queued",
       updateId,
