@@ -263,6 +263,17 @@ describe("default model precedence", () => {
     ).toBe("max");
     // A model the catalog cannot resolve keeps the effort; admission refuses it.
     expect(fitInheritedReasoningEffort(settings, "not-configured", "xhigh")).toBe("xhigh");
+    // Efforts below what the model offers are kept: raising them would switch thinking on.
+    for (const low of ["none", "minimal"] as const) {
+      expect(
+        fitInheritedReasoningEffort(settings, "bedrock/eu.anthropic.claude-sonnet-4-6", low),
+      ).toBe(low);
+      expect(decide({ ...settings, openaiReasoningEffort: low })).toEqual({
+        model: "bedrock/eu.anthropic.claude-sonnet-4-6",
+        reasoningEffort: low,
+        source: "deployment",
+      });
+    }
   });
 
   test("a connected SuperGrok subscription is used when it is the only one", () => {
