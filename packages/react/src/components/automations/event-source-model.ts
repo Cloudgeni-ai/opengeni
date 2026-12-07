@@ -422,6 +422,26 @@ export interface PastedWebhookSetup {
   ownSecret?: true | undefined;
 }
 
+/**
+ * The shortest secret the server keeps for a URL secret the person makes up
+ * (core's REDACTABLE_SECRET_MIN_LENGTH): long enough to redact from logged URLs.
+ */
+export const OWN_URL_SECRET_MIN_LENGTH = 24;
+
+/** Why a pasted webhook secret can't be saved, or undefined when it can. */
+export function pastedWebhookSecretIssue(
+  value: string,
+  setup: Pick<PastedWebhookSetup, "app" | "secretName" | "ownSecret">,
+): string | undefined {
+  const length = value.trim().length;
+  if (setup.ownSecret) {
+    return length >= OWN_URL_SECRET_MIN_LENGTH
+      ? undefined
+      : `Paste the ${setup.secretName} you added to the URL, at least ${OWN_URL_SECRET_MIN_LENGTH} letters and digits.`;
+  }
+  return length >= 8 ? undefined : `Paste the ${setup.secretName} ${setup.app} shows.`;
+}
+
 export function pastedWebhookSetup(
   t: OpenGeniText,
   source: EventSourceChoiceSubject,

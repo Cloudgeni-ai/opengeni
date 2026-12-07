@@ -26,6 +26,7 @@ import {
   eventSourceKindLabel,
   eventSourceStatusBadge,
   eventTriggerWords,
+  pastedWebhookSecretIssue,
   pastedWebhookSetup,
 } from "@opengeni/react/automations";
 import { useAppContext } from "@opengeni/react/app/app-context";
@@ -963,12 +964,9 @@ function PasteSecretDialog({
       pendingLabel="Saving…"
       onSubmit={async () => {
         const trimmed = secret.trim();
-        if (trimmed.length < 8) {
-          setError(
-            setup.ownSecret
-              ? `Paste the ${setup.secretName} you added to the URL.`
-              : `Paste the ${setup.secretName} ${setup.app} shows.`,
-          );
+        const issue = pastedWebhookSecretIssue(trimmed, setup);
+        if (issue) {
+          setError(issue);
           return false;
         }
         await onSave(trimmed);

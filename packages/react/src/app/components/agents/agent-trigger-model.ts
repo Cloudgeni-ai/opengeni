@@ -44,6 +44,7 @@ import {
   eventSourceStatusBadge,
   isAppWebhookChoice,
   eventSourceSubjectOfChoice,
+  pastedWebhookSecretIssue,
   type EventSourceChoice,
   type EventSourceChoiceMeta,
 } from "../../../components/automations/event-source-model";
@@ -531,10 +532,7 @@ export function agentTriggerSecretIssue(
   value: string,
   setup: { app: string; secretName: string; ownSecret?: true | undefined },
 ): string | undefined {
-  if (value.trim().length >= 8) return undefined;
-  return setup.ownSecret
-    ? `Paste the ${setup.secretName} you added to the URL.`
-    : `Paste the ${setup.secretName} ${setup.app} shows.`;
+  return pastedWebhookSecretIssue(value, setup);
 }
 
 /**

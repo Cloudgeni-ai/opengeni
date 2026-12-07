@@ -19,6 +19,7 @@ import {
   eventSourceChoices,
   eventSourceSubjectOfChoice,
   isEventSourceChoice,
+  pastedWebhookSecretIssue,
   pastedWebhookSetup,
   type EventSourceChoice,
 } from "@opengeni/react/automations";
@@ -397,12 +398,9 @@ function PastedWebhookConnect({
       onCancel={onDone}
       onSubmit={async () => {
         const trimmed = secret.trim();
-        if (trimmed.length < 8) {
-          setError(
-            setup.ownSecret
-              ? `Paste the ${setup.secretName} you added to the URL.`
-              : `Paste the ${setup.secretName} ${setup.app} shows.`,
-          );
+        const issue = pastedWebhookSecretIssue(trimmed, setup);
+        if (issue) {
+          setError(issue);
           return false;
         }
         await client.updateEventSource(workspaceId, source.id, { signingSecret: trimmed });

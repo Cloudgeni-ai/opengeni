@@ -955,6 +955,17 @@ later contract migration.
   privilege, so turn the flag on only in a deployment whose release includes
   0947 and whose previous release included 0937. The retention pass runs
   regardless of the flag and skips quietly until then.
+- **Azure Monitor test alert ids during a rolling deploy.** A replica from
+  before the `azure-monitor` preset cuts every event id at 200 characters,
+  while a newer one keeps a longer `azure-monitor` id as its start and a hash
+  of the whole id. While both serve webhooks they can disagree on which
+  deliveries are the same event, for ids longer than 200 characters only: an
+  old replica can merge two action group **Test** alerts whose ids differ
+  past the cut, and the same test alert gets a different id on each kind of
+  replica. Real alert ids
+  (`/subscriptions/<id>/providers/Microsoft.AlertsManagement/alerts/<guid>`
+  with the state and fired time) stay under 200 characters, so both read them
+  the same.
 
 ## Delivery
 

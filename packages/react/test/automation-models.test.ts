@@ -37,6 +37,7 @@ import {
   isEventSourceChoice,
   newEventConditionDraft,
   newEventTriggerDraft,
+  pastedWebhookSecretIssue,
   pastedWebhookSetup,
   sameEventTriggers,
   validateEventTriggers,
@@ -486,6 +487,12 @@ describe("event sources", () => {
       visibility: "workspace",
       format: WEBHOOK_FORMAT_PRESETS["azure-monitor"],
     });
+    // The console forms ask for as many characters as the server keeps.
+    const azureSetup = pastedWebhookSetup(t, azureMonitor)!;
+    expect(pastedWebhookSecretIssue("a".repeat(23), azureSetup)).toBe(
+      "Paste the secret you added to the URL, at least 24 letters and digits.",
+    );
+    expect(pastedWebhookSecretIssue("a".repeat(24), azureSetup)).toBeUndefined();
     // Another app's hand-written format that can't sign says the same.
     expect(
       pastedWebhookSetup(t, {
