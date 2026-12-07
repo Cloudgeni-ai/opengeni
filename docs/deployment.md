@@ -1,5 +1,9 @@
 # Deployment
 
+To install Opengeni for your team on one VM or your own Kubernetes cluster,
+start with the short [self-hosting guide](self-hosting.md). This document is
+the full reference.
+
 ## Database backup and recovery
 
 The optional standalone [database backup runner](backups.md) provides verified
@@ -895,6 +899,15 @@ kubectl -n opengeni create secret generic opengeni-runtime \
 ```
 
 ### Single-machine Kubernetes
+
+For a new server people sign in to over https, layer `values.self-host.yaml`
+on this profile as in the [self-hosting guide](self-hosting.md): the chart
+then creates the Secrets itself (`generatedSecrets`), serves everything at
+`publicUrl` through the Ingress, and installs in one step without a checkout
+or Bun. It is for new installs only: it switches sign-in to email and password
+accounts (`OPENGENI_PRODUCT_ACCESS_MODE=managed`), so don't layer it on an
+existing install that uses local access. The steps below remain for
+private-network installs.
 
 `deploy/helm/opengeni/values.single-node.example.yaml` is the supported
 persistent, non-HA profile for running the complete control plane on one
@@ -1813,7 +1826,15 @@ with its errorClass, the provider's status and error name, and the sender
 domain. `OPENGENI_MANAGED_EMAIL_DELIVERY=disabled` is for
 deployments that provision accounts another way: the provider key must then be
 unset, nothing is ever sent, and sign-up verification, organization user setup
-and sign-in method notices settle as failed with `delivery_disabled`. Embedded hosts may bind an
+and sign-in method notices settle as failed with `delivery_disabled`.
+`OPENGENI_MANAGED_EMAIL_DELIVERY=ses` sends through Amazon SES (SESv2
+SendEmail) with the AWS SDK default credential chain instead, so no email key
+is stored: set `OPENGENI_SES_REGION` and `OPENGENI_EMAIL_FROM` (an identity
+verified in SES), leave `OPENGENI_RESEND_API_KEY` unset, and allow
+`ses:SendEmail` on that identity. SES has no idempotency keys, so a send whose
+outcome was lost is retried for five minutes and may arrive twice. Optional:
+`OPENGENI_SES_CONFIGURATION_SET` and `OPENGENI_SES_ENDPOINT_URL`. See
+[Email](self-hosting.md#email). Embedded hosts may bind an
 equivalent host-owned `ManagedEmailTransport` at API composition, but that seam
 does not relax the deployment preflight today. Keep
 `OPENGENI_PUBLIC_BASE_URL` and `OPENGENI_BETTER_AUTH_SECRET` stable: invitation

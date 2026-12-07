@@ -2575,6 +2575,27 @@ describe("managed email delivery", () => {
       "OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=disabled",
     );
   });
+
+  test("Amazon SES delivery needs a region and a sender, and no Resend key", () => {
+    const sesEnv = {
+      ...managedEnv,
+      OPENGENI_MANAGED_EMAIL_DELIVERY: "ses",
+      OPENGENI_SES_REGION: "eu-west-1",
+      OPENGENI_EMAIL_FROM: "Opengeni <opengeni@example.com>",
+    };
+    const settings = withEnv(sesEnv, () => getSettings());
+    expect(settings.managedEmailDelivery).toBe("ses");
+    expect(settings.sesRegion).toBe("eu-west-1");
+    expect(() =>
+      withEnv({ ...sesEnv, OPENGENI_SES_REGION: undefined }, () => getSettings()),
+    ).toThrow("OPENGENI_SES_REGION is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
+    expect(() =>
+      withEnv({ ...sesEnv, OPENGENI_EMAIL_FROM: undefined }, () => getSettings()),
+    ).toThrow("OPENGENI_EMAIL_FROM is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
+    expect(() =>
+      withEnv({ ...sesEnv, OPENGENI_RESEND_API_KEY: "re_test" }, () => getSettings()),
+    ).toThrow("OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
+  });
 });
 
 describe("provider item id policy", () => {

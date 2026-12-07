@@ -6,6 +6,17 @@ metadata:
     {{- include "opengeni.labels" . | nindent 4 }}
 data:
   {{- include "opengeni.assertDesktopModalImagePin" . }}
+  {{- /* Self-host profile checks: name the setting to fix before anything starts. */}}
+  {{- $selfHost := .Values.selfHost | default dict }}
+  {{- if and $selfHost.enabled (not .Values.publicUrl) (not (index .Values.config "OPENGENI_PUBLIC_BASE_URL")) }}
+  {{- fail "publicUrl is not set. Set it to the https address people open, for example https://opengeni.example.com" }}
+  {{- end }}
+  {{- if and $selfHost.enabled .Values.publicUrl (not (hasPrefix "https://" (toString .Values.publicUrl))) }}
+  {{- fail "publicUrl must start with https:// so passwords are not sent in plain text, for example https://opengeni.example.com" }}
+  {{- end }}
+  {{- if and $selfHost.enabled (not $selfHost.openSignup) (eq (toString .Values.config.OPENGENI_PRODUCT_ACCESS_MODE) "managed") (not (trim (toString (index .Values.config "OPENGENI_ALLOWED_USER_EMAILS" | default "")))) }}
+  {{- fail "config.OPENGENI_ALLOWED_USER_EMAILS is empty. List the email addresses that may sign up, separated by commas, for example \"you@example.com,colleague@example.com\" (or set selfHost.openSignup: true to let anyone with the address sign up)" }}
+  {{- end }}
   {{- $desktopImageRef := include "opengeni.desktopImageRef" . -}}
   {{- range $key, $value := .Values.config }}
   {{- if or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef) }}
@@ -17,6 +28,11 @@ data:
   {{- end }}
   {{- if not (hasKey .Values.config "OPENGENI_MCP_INTERNAL_URL") }}
   OPENGENI_MCP_INTERNAL_URL: {{ printf "http://%s-api:%d/v1/workspaces/{workspaceId}/mcp" (include "opengeni.fullname" .) (.Values.api.service.port | int) | quote }}
+  {{- end }}
+  {{- $publicUrl := include "opengeni.publicUrl" . }}
+  {{- if and $publicUrl (not (hasKey .Values.config "OPENGENI_PUBLIC_BASE_URL")) }}
+  # From publicUrl.
+  OPENGENI_PUBLIC_BASE_URL: {{ $publicUrl | quote }}
   {{- end }}
   {{- if not (hasKey .Values.config "OPENGENI_ARTIFACT_MATERIALIZER_DEPLOYED") }}
   # API/worker offer Office-file export only when the materializer workload runs.
@@ -82,9 +98,15 @@ data:
   OPENGENI_SANDBOX_SELFHOSTED_ENABLED: {{ .Values.selfhosted.enabled | quote }}
   {{- if .Values.selfhosted.natsUrl }}
   OPENGENI_SELFHOSTED_NATS_URL: {{ .Values.selfhosted.natsUrl | quote }}
+  {{- else if and $publicUrl .Values.ingress.enabled .Values.nats.enabled .Values.nats.authCallout.enabled (not (hasKey .Values.config "OPENGENI_SELFHOSTED_NATS_URL")) }}
+  # From publicUrl: the NATS websocket route on the public address.
+  OPENGENI_SELFHOSTED_NATS_URL: {{ printf "%s/nats" (regexReplaceAll "^http" $publicUrl "ws") | quote }}
   {{- end }}
   {{- if .Values.selfhosted.relayUrl }}
   OPENGENI_SELFHOSTED_RELAY_URL: {{ .Values.selfhosted.relayUrl | quote }}
+  {{- else if and $publicUrl .Values.ingress.enabled .Values.relay.enabled (not (hasKey .Values.config "OPENGENI_SELFHOSTED_RELAY_URL")) }}
+  # From publicUrl: the relay's /stream route on the public address.
+  OPENGENI_SELFHOSTED_RELAY_URL: {{ regexReplaceAll "^http" $publicUrl "ws" | quote }}
   {{- end }}
   {{- if .Values.selfhosted.natsCalloutAccountName }}
   OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_NAME: {{ .Values.selfhosted.natsCalloutAccountName | quote }}

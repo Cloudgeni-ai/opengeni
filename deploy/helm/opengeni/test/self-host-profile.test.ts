@@ -1,0 +1,363 @@
+import { describe, expect, test } from "bun:test";
+import { resolve } from "node:path";
+
+import {
+  natsAccountKeyPair,
+  natsAccountPublicKey,
+  planSecretWrites,
+} from "../files/generate-secrets.mjs";
+
+type Manifest = {
+  kind: string;
+  metadata: { name: string; annotations?: Record<string, string> };
+  data?: Record<string, string>;
+  spec?: {
+    tls?: { hosts: string[]; secretName: string }[];
+    rules?: {
+      host?: string;
+      http: { paths: { path: string; backend: { service: { name: string } } }[] };
+    }[];
+    template?: {
+      spec?: { containers?: { name: string; env?: { name: string; value?: string }[] }[] };
+    };
+  };
+  rules?: { resources?: string[]; verbs?: string[]; resourceNames?: string[] }[];
+};
+
+const chart = resolve(import.meta.dir, "..");
+const selfHost = [
+  "-f",
+  resolve(chart, "values.single-node.example.yaml"),
+  "-f",
+  resolve(chart, "values.self-host.yaml"),
+];
+const required = [
+  "--set",
+  "publicUrl=https://opengeni.example.com/",
+  "--set",
+  "config.OPENGENI_ALLOWED_USER_EMAILS=admin@example.com",
+];
+
+async function helmTemplate(args: string[]) {
+  const helm = Bun.which("helm");
+  if (!helm) throw new Error("helm is required for chart render tests");
+  const process = Bun.spawn([helm, "template", "t", chart, ...args], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(process.stdout).text(),
+    new Response(process.stderr).text(),
+    process.exited,
+  ]);
+  return { stdout, stderr, exitCode };
+}
+
+async function render(args: string[]): Promise<Manifest[]> {
+  const { stdout, stderr, exitCode } = await helmTemplate(args);
+  if (exitCode !== 0) throw new Error(`helm template failed: ${stderr}`);
+  return stdout
+    .split(/^---\s*$/mu)
+    .map((document) => document.trim())
+    .filter(Boolean)
+    .map((document) => Bun.YAML.parse(document) as Manifest)
+    .filter((manifest) => manifest && typeof manifest.kind === "string");
+}
+
+function find(manifests: Manifest[], kind: string, name: string): Manifest {
+  const manifest = manifests.find((m) => m.kind === kind && m.metadata.name === name);
+  if (!manifest) throw new Error(`${kind}/${name} not rendered`);
+  return manifest;
+}
+
+describe("self-host profile", () => {
+  test("publicUrl serves everything from one host with a certificate", async () => {
+    const manifests = await render([...selfHost, ...required]);
+    const ingress = find(manifests, "Ingress", "t-opengeni");
+    expect(ingress.spec?.tls).toEqual([
+      { hosts: ["opengeni.example.com"], secretName: "t-opengeni-tls" },
+    ]);
+    expect(ingress.spec?.rules?.map((rule) => rule.host)).toEqual(["opengeni.example.com"]);
+    const routes = Object.fromEntries(
+      ingress.spec!.rules![0]!.http.paths.map((path) => [path.path, path.backend.service.name]),
+    );
+    expect(routes).toMatchObject({
+      "/": "t-opengeni-web",
+      "/v1": "t-opengeni-api",
+      "/install.sh": "t-opengeni-api",
+      "/opengeni-files": "t-opengeni-garage",
+      "/stream": "t-opengeni-relay",
+      "/nats": "t-opengeni-nats",
+    });
+    expect(ingress.metadata.annotations?.["cert-manager.io/cluster-issuer"]).toBe("letsencrypt");
+
+    const config = find(manifests, "ConfigMap", "t-opengeni-config").data!;
+    expect(config.OPENGENI_PUBLIC_BASE_URL).toBe("https://opengeni.example.com");
+    expect(config.OPENGENI_SELFHOSTED_NATS_URL).toBe("wss://opengeni.example.com/nats");
+    expect(config.OPENGENI_SELFHOSTED_RELAY_URL).toBe("wss://opengeni.example.com");
+    expect(config.OPENGENI_MANAGED_EMAIL_DELIVERY).toBe("disabled");
+    expect(config.OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS).toBe("false");
+
+    const api = find(manifests, "Deployment", "t-opengeni-api");
+    const env = api.spec!.template!.spec!.containers!.flatMap((container) => container.env ?? []);
+    expect(env.find((entry) => entry.name === "OPENGENI_OBJECT_STORAGE_ENDPOINT")?.value).toBe(
+      "https://opengeni.example.com",
+    );
+  });
+
+  test("explicit URLs win over the derived ones", async () => {
+    const manifests = await render([
+      ...selfHost,
+      ...required,
+      "--set",
+      "config.OPENGENI_PUBLIC_BASE_URL=https://console.example.com",
+      "--set",
+      "config.OPENGENI_SELFHOSTED_NATS_URL=wss://nats.example.com",
+    ]);
+    const config = find(manifests, "ConfigMap", "t-opengeni-config").data!;
+    expect(config.OPENGENI_PUBLIC_BASE_URL).toBe("https://console.example.com");
+    expect(config.OPENGENI_SELFHOSTED_NATS_URL).toBe("wss://nats.example.com");
+  });
+
+  test("the generated-secrets hook may only touch the profile's Secrets", async () => {
+    const manifests = await render([...selfHost, ...required]);
+    const job = find(manifests, "Job", "t-opengeni-generated-secrets");
+    expect(job.metadata.annotations?.["helm.sh/hook"]).toBe("pre-install,pre-upgrade");
+    const role = find(manifests, "Role", "t-opengeni-generated-secrets");
+    const named = role.rules!.filter((rule) => rule.resourceNames);
+    expect(named.flatMap((rule) => rule.resourceNames!).sort()).toEqual([
+      "opengeni-garage",
+      "opengeni-migrations",
+      "opengeni-postgres",
+      "opengeni-runtime",
+    ]);
+    for (const rule of role.rules!) {
+      expect(rule.resources).toEqual(["secrets"]);
+      expect(rule.verbs).not.toContain("delete");
+      expect(rule.verbs).not.toContain("list");
+    }
+  });
+
+  test("the smoke test is a Helm test", async () => {
+    const manifests = await render([...selfHost, ...required]);
+    const pod = find(manifests, "Pod", "t-opengeni-smoke-test");
+    expect(pod.metadata.annotations?.["helm.sh/hook"]).toBe("test");
+  });
+
+  test.each([
+    [
+      [...selfHost, "--set", "config.OPENGENI_ALLOWED_USER_EMAILS=a@example.com"],
+      "publicUrl is not set",
+    ],
+    [
+      [...selfHost, "--set", "publicUrl=https://opengeni.example.com"],
+      "OPENGENI_ALLOWED_USER_EMAILS",
+    ],
+    [[...selfHost, ...required, "--set", "publicUrl=https://example.com/opengeni"], "publicUrl"],
+    [[...selfHost, ...required, "--set", "publicUrl=opengeni.example.com"], "publicUrl"],
+    [
+      [...selfHost, ...required, "--set", "publicUrl=http://opengeni.example.com"],
+      "publicUrl must start with https://",
+    ],
+    [
+      [
+        ...selfHost,
+        "--set",
+        "publicUrl=https://opengeni.example.com",
+        "--set",
+        "config.OPENGENI_ALLOWED_USER_EMAILS=null",
+      ],
+      "OPENGENI_ALLOWED_USER_EMAILS",
+    ],
+    [
+      [
+        ...selfHost,
+        ...required,
+        "--set",
+        "ingress.hosts[0].host=a.example.com",
+        "--set",
+        "ingress.hosts[0].paths[0].path=/",
+        "--set",
+        "ingress.hosts[1].host=b.example.com",
+        "--set",
+        "ingress.hosts[1].paths[0].path=/",
+      ],
+      "ingress.hosts names 2 hosts",
+    ],
+  ])("a missing or wrong required setting names it", async (args, setting) => {
+    const { stderr, exitCode } = await helmTemplate(args);
+    expect(exitCode).not.toBe(0);
+    expect(stderr).toContain(setting);
+  });
+
+  test("selfHost.openSignup allows sign-up without an allowlist", async () => {
+    const manifests = await render([
+      ...selfHost,
+      "--set",
+      "publicUrl=https://opengeni.example.com",
+      "--set",
+      "selfHost.openSignup=true",
+    ]);
+    expect(find(manifests, "ConfigMap", "t-opengeni-config").data!.OPENGENI_PUBLIC_BASE_URL).toBe(
+      "https://opengeni.example.com",
+    );
+  });
+
+  test("publicUrl without the Ingress derives no routed service URLs", async () => {
+    const manifests = await render([
+      "-f",
+      resolve(chart, "values.single-node.example.yaml"),
+      "--set",
+      "publicUrl=https://opengeni.example.com",
+    ]);
+    const config = find(manifests, "ConfigMap", "t-opengeni-config").data!;
+    expect(config.OPENGENI_PUBLIC_BASE_URL).toBe("https://opengeni.example.com");
+    expect(config.OPENGENI_SELFHOSTED_NATS_URL ?? "").not.toContain("opengeni.example.com");
+    expect(config.OPENGENI_SELFHOSTED_RELAY_URL ?? "").not.toContain("opengeni.example.com");
+    const api = find(manifests, "Deployment", "t-opengeni-api");
+    const env = api.spec!.template!.spec!.containers!.flatMap((container) => container.env ?? []);
+    expect(
+      env.find((entry) => entry.name === "OPENGENI_OBJECT_STORAGE_ENDPOINT")?.value ?? "",
+    ).not.toContain("opengeni.example.com");
+  });
+
+  test("the generated-secrets hook never renders an unrestricted Role", async () => {
+    const manifests = await render([
+      "--set",
+      "generatedSecrets.enabled=true",
+      "--set",
+      "secret.create=true",
+      "--set",
+      "postgres.enabled=false",
+      "--set",
+      "garage.enabled=false",
+      "--set",
+      "migrations.secret.existingSecret=",
+    ]);
+    expect(manifests.filter((m) => m.metadata.name === "t-opengeni-generated-secrets")).toEqual([]);
+  });
+
+  test("the hook's access is removed when it fails", async () => {
+    const manifests = await render([...selfHost, ...required]);
+    for (const kind of ["ServiceAccount", "Role", "RoleBinding"]) {
+      expect(
+        find(manifests, kind, "t-opengeni-generated-secrets").metadata.annotations?.[
+          "helm.sh/hook-delete-policy"
+        ],
+      ).toContain("hook-failed");
+    }
+  });
+
+  test("other profiles render no self-host additions", async () => {
+    for (const args of [
+      [],
+      ["-f", resolve(chart, "values.single-node.example.yaml")],
+      ["-f", resolve(chart, "values.small.yaml")],
+    ]) {
+      const manifests = await render(args);
+      const names = manifests.map((m) => `${m.kind}/${m.metadata.name}`);
+      expect(names.filter((name) => /generated-secrets|smoke-test/u.test(name))).toEqual([]);
+      const ingress = manifests.find(
+        (m) => m.kind === "Ingress" && m.metadata.name === "t-opengeni",
+      );
+      expect(ingress?.spec?.tls ?? []).not.toContainEqual(
+        expect.objectContaining({ secretName: "t-opengeni-tls" }),
+      );
+    }
+  });
+});
+
+describe("generated secrets", () => {
+  const plan = {
+    postgres: {
+      secret: "pg",
+      passwordKey: "postgres-password",
+      runtimeSecret: "runtime",
+      runtimeUrlKey: "OPENGENI_DATABASE_URL",
+      host: "db",
+      port: 5432,
+      database: "opengeni",
+      owner: "opengeni",
+      appUser: "opengeni_app",
+    },
+    garage: {
+      secret: "garage",
+      accessKeyKey: "access-key-id",
+      secretKeyKey: "secret-access-key",
+      rpcSecretKey: "rpc-secret",
+      apiPort: 3900,
+    },
+    runtime: { secret: "runtime", managedAuth: true, integrations: true, connectedMachines: true },
+    migrations: { secret: "migrations" },
+  };
+
+  test("a fresh install gets every key, consistent across Secrets", () => {
+    const writes = planSecretWrites(plan, {});
+    const ownerPassword = writes.pg!["postgres-password"]!;
+    const appPassword = writes.migrations!.OPENGENI_APP_DATABASE_PASSWORD!;
+    expect(writes.migrations!.OPENGENI_MIGRATIONS_DATABASE_URL).toBe(
+      `postgres://opengeni:${encodeURIComponent(ownerPassword)}@db:5432/opengeni`,
+    );
+    expect(writes.runtime!.OPENGENI_DATABASE_URL).toBe(
+      `postgres://opengeni_app:${encodeURIComponent(appPassword)}@db:5432/opengeni`,
+    );
+    expect(writes.garage!["garage.toml"]).toContain(
+      `rpc_secret = "${writes.garage!["rpc-secret"]}"`,
+    );
+    expect(writes.runtime!.OPENGENI_SELFHOSTED_RELAY_TOKEN_SECRET).toBe(
+      writes.runtime!.OPENGENI_STREAM_TOKEN_SECRET,
+    );
+    expect(
+      natsAccountPublicKey(writes.runtime!.OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED!),
+    ).toBe(writes.runtime!.OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY);
+    for (const key of [
+      "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
+      "OPENGENI_BETTER_AUTH_SECRET",
+      "OPENGENI_ENROLLMENT_SIGNING_SECRET",
+    ]) {
+      expect(writes.runtime![key]?.length).toBeGreaterThanOrEqual(32);
+    }
+  });
+
+  test("existing values are never replaced, and missing keys reuse them", () => {
+    const first = planSecretWrites(plan, {});
+    expect(planSecretWrites(plan, first)).toEqual({});
+
+    const partial = {
+      pg: { "postgres-password": "kept owner" },
+      runtime: { OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY: "kept key" },
+    };
+    const writes = planSecretWrites(plan, partial);
+    expect(writes.pg).toBeUndefined();
+    expect(writes.runtime!.OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY).toBeUndefined();
+    expect(writes.migrations!.OPENGENI_MIGRATIONS_DATABASE_URL).toBe(
+      "postgres://opengeni:kept%20owner@db:5432/opengeni",
+    );
+  });
+
+  test("a NATS seed without its public key gets the matching key", () => {
+    const { seed, publicKey } = natsAccountKeyPair();
+    const writes = planSecretWrites(plan, {
+      runtime: { OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED: seed },
+    });
+    expect(writes.runtime!.OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED).toBeUndefined();
+    expect(writes.runtime!.OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY).toBe(publicKey);
+  });
+
+  test("a NATS public key without its seed is an error, not a silent new pair", () => {
+    expect(() =>
+      planSecretWrites(plan, {
+        runtime: { OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY: natsAccountKeyPair().publicKey },
+      }),
+    ).toThrow("OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED");
+  });
+
+  test("NATS account keys match the nkeys encoding", () => {
+    // Reference values from nkeys.js 1.1.0 for a seed of 32 bytes of 7.
+    expect(natsAccountKeyPair(Buffer.alloc(32, 7))).toEqual({
+      seed: "SAAAOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOB6O4U",
+      publicKey: "ADVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZW22",
+    });
+    expect(() => natsAccountPublicKey("SUAAOBYHA4DQOBYHA4DQ")).toThrow("not a NATS account seed");
+  });
+});

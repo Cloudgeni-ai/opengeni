@@ -1,0 +1,356 @@
+// End-to-end check of a running Opengeni deployment, run by `helm test`
+// (templates/tests/smoke-test.yaml). Prints one PASS, FAIL or SKIP line per
+// check, with what to fix on failure, and exits 1 when any check failed.
+// Runs in the Opengeni API image with Bun and no other dependencies.
+
+import { randomBytes } from "node:crypto";
+
+const env = process.env;
+const apiUrl = (env.OPENGENI_SMOKE_API_URL ?? "").replace(/\/+$/u, "");
+const publicUrl = (env.OPENGENI_SMOKE_PUBLIC_URL ?? "").replace(/\/+$/u, "");
+const email = env.OPENGENI_SMOKE_EMAIL ?? "";
+const password = env.OPENGENI_SMOKE_PASSWORD ?? "";
+const sandboxMode = env.OPENGENI_SMOKE_SANDBOX ?? "auto";
+const sandboxBackend = env.OPENGENI_SANDBOX_BACKEND ?? "";
+const timeoutMs = Number(env.OPENGENI_SMOKE_TIMEOUT_SECONDS ?? "300") * 1000;
+const release = env.OPENGENI_SMOKE_RELEASE ?? "opengeni";
+const namespace = env.OPENGENI_SMOKE_NAMESPACE ?? "opengeni";
+
+const results = [];
+const state = { baseUrl: apiUrl, cookie: "", workspaceId: "", authMode: "", contract: "" };
+// The API rejects state changes from a client built for another API version;
+// this script is built for the server it runs against, so it echoes the
+// revision the server announces.
+const CONTRACT_HEADER = "x-opengeni-api-contract";
+
+class Skip extends Error {}
+
+async function check(name, run) {
+  try {
+    const detail = await run();
+    results.push({ name, status: "PASS", detail });
+  } catch (error) {
+    const status = error instanceof Skip ? "SKIP" : "FAIL";
+    results.push({ name, status, detail: error instanceof Error ? error.message : String(error) });
+  }
+  const last = results[results.length - 1];
+  console.log(`${last.status.padEnd(5)} ${name.padEnd(9)} ${last.detail}`);
+  return last.status === "PASS";
+}
+
+function headers(extra = {}) {
+  return {
+    accept: "application/json",
+    ...(publicUrl ? { origin: publicUrl } : {}),
+    ...(state.cookie ? { cookie: state.cookie } : {}),
+    ...(state.contract ? { [CONTRACT_HEADER]: state.contract } : {}),
+    ...extra,
+  };
+}
+
+async function request(method, path, body, base = state.baseUrl) {
+  const response = await fetch(`${base}${path}`, {
+    method,
+    headers: headers(body === undefined ? {} : { "content-type": "application/json" }),
+    body: body === undefined ? undefined : JSON.stringify(body),
+    redirect: "manual",
+    signal: AbortSignal.timeout(30_000),
+  });
+  state.contract = response.headers.get(CONTRACT_HEADER) ?? state.contract;
+  const text = await response.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  return { status: response.status, json, text, response };
+}
+
+function describeFetchError(error, url) {
+  const cause = error?.cause ?? error;
+  const message = `${cause?.code ?? ""} ${cause?.message ?? String(error)}`.trim();
+  if (/certificate|CERT|SSL|TLS/iu.test(message)) {
+    return `${url} has no valid TLS certificate yet (${message}). Check the certificate: kubectl -n ${namespace} describe certificate; it needs DNS for the host to point at this machine and port 80 to be reachable for Let's Encrypt.`;
+  }
+  if (/ENOTFOUND|EAI_AGAIN|getaddrinfo|DNS/iu.test(message)) {
+    return `${url} does not resolve (${message}). Point a DNS record for the host at the machine's public IP address.`;
+  }
+  return `${url} could not be reached (${message}). Check that ports 80 and 443 are open to the machine and that the ingress controller runs.`;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function runTurn(message, payloadExtra) {
+  const created = await request("POST", `/v1/workspaces/${state.workspaceId}/sessions`, {
+    initialMessage: message,
+    profile: { title: "Smoke check" },
+    visibility: "private",
+    metadata: { smokeTest: true },
+    ...payloadExtra,
+  });
+  if (created.status < 200 || created.status > 299) {
+    throw new Error(
+      `creating a chat returned HTTP ${created.status}: ${created.text.slice(0, 300)}`,
+    );
+  }
+  const sessionId = created.json?.id;
+  const deadline = Date.now() + timeoutMs;
+  let status = created.json?.status;
+  let list = [];
+  let after = 0;
+  // Read only the events the check needs, page by page, until the turn ends.
+  const readEvents = async () => {
+    for (let page = 0; page < 50; page += 1) {
+      const events = await request(
+        "GET",
+        `/v1/workspaces/${state.workspaceId}/sessions/${sessionId}/events?mode=forensic&after=${after}&limit=200&includeTypes=agent.message.completed,agent.toolCall.output,turn.completed,turn.failed,turn.cancelled`,
+      );
+      const batch = Array.isArray(events.json) ? events.json : [];
+      list = list.concat(batch);
+      const last = batch.at(-1)?.sequence;
+      if (batch.length < 200 || typeof last !== "number") return;
+      after = last;
+    }
+  };
+  const ended = () =>
+    list.some((event) => /^turn\.(completed|failed|cancelled)$/u.test(event?.type));
+  while (Date.now() < deadline) {
+    await readEvents();
+    const current = await request(
+      "GET",
+      `/v1/workspaces/${state.workspaceId}/sessions/${sessionId}`,
+    );
+    status = current.json?.status;
+    // A turn waiting for a person never finishes by itself.
+    if (status === "requires_action") break;
+    if (ended() && ["idle", "failed", "cancelled"].includes(status)) break;
+    await sleep(2_000);
+  }
+  await readEvents();
+  const failure = list.find((event) => /failed|cancelled/u.test(String(event?.type ?? "")));
+  if (status === "requires_action") {
+    throw new Error(
+      `chat ${sessionId} is waiting for an approval or an answer. Open it in Opengeni to see what it asks; the check needs the agent to run without approvals.`,
+    );
+  }
+  if (status !== "idle" || failure) {
+    const detail =
+      failure?.payload?.error ?? (failure ? JSON.stringify(failure.payload ?? failure) : "");
+    const reason = detail ? ` Error: ${String(detail).slice(0, 400)}.` : "";
+    const outcome =
+      failure || ["failed", "cancelled"].includes(status)
+        ? `ended as "${failure ? failure.type.replace("turn.", "") : status}".`
+        : `was still "${status}" after ${Math.round(timeoutMs / 1000)}s.`;
+    throw new Error(
+      `chat ${sessionId} ${outcome}${reason} Logs: kubectl -n ${namespace} logs deploy/${release}-worker-turns`,
+    );
+  }
+  // The check's chat is not kept in people's chat list.
+  await request("PUT", `/v1/workspaces/${state.workspaceId}/sessions/${sessionId}/archive`, {
+    archived: true,
+  }).catch(() => {});
+  return { sessionId, events: list };
+}
+
+function agentText(events) {
+  return events
+    .filter((event) => event?.type === "agent.message.completed")
+    .map((event) => JSON.stringify(event.payload ?? {}))
+    .join("\n");
+}
+
+console.log(`Opengeni smoke check (${publicUrl || apiUrl})`);
+
+const apiReady = await check("api", async () => {
+  // Right after an install or upgrade the pods are still starting, so wait
+  // up to three minutes for the API to report ready.
+  let ready;
+  let lastError;
+  for (let attempt = 0; attempt < 36; attempt += 1) {
+    if (attempt > 0) await sleep(5_000);
+    try {
+      ready = await request("GET", "/readyz", undefined, apiUrl);
+      lastError = undefined;
+      if (ready.status === 200) break;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (lastError) {
+    throw new Error(
+      `${describeFetchError(lastError, apiUrl)} Check: kubectl -n ${namespace} get pods`,
+    );
+  }
+  if (ready.status !== 200) {
+    const failing = Object.entries(ready.json?.checks ?? {})
+      .filter(([, value]) => value?.ok === false)
+      .map(([key]) => key);
+    throw new Error(
+      `the API is not ready (HTTP ${ready.status}${failing.length ? `; failing: ${failing.join(", ")}` : ""}). Logs: kubectl -n ${namespace} logs deploy/${release}-api`,
+    );
+  }
+  const health = await request("GET", "/healthz", undefined, apiUrl);
+  return `ready (environment ${health.json?.environment ?? "unknown"}, revision ${String(health.json?.deploymentRevision ?? "unknown").slice(0, 12)})`;
+});
+
+await check("public", async () => {
+  if (!publicUrl) throw new Skip("publicUrl is not set");
+  let health;
+  try {
+    health = await request("GET", "/healthz", undefined, publicUrl);
+  } catch (error) {
+    throw new Error(describeFetchError(error, publicUrl), { cause: error });
+  }
+  if (health.status !== 200 || health.json?.ok !== true) {
+    throw new Error(
+      `${publicUrl}/healthz returned HTTP ${health.status}, not the Opengeni API. Check the Ingress: kubectl -n ${namespace} get ingress`,
+    );
+  }
+  const page = await request("GET", "/", undefined, publicUrl);
+  if (page.status !== 200 || !/<html/iu.test(page.text)) {
+    throw new Error(`${publicUrl}/ returned HTTP ${page.status}, not the web app`);
+  }
+  state.baseUrl = publicUrl;
+  return `${publicUrl} serves the web app and API over ${publicUrl.startsWith("https://") ? "valid TLS" : "http"}`;
+});
+
+const signedIn = await check("sign-in", async () => {
+  if (!apiReady) throw new Skip("the API is not ready");
+  const config = await request("GET", "/v1/config/client");
+  state.authMode = config.json?.auth?.mode ?? "unknown";
+  if (state.authMode !== "managedSession") {
+    const me = await request("GET", "/v1/access/me");
+    if (me.status !== 200) {
+      throw new Error(
+        `auth mode is ${state.authMode} and /v1/access/me returned HTTP ${me.status}`,
+      );
+    }
+    state.workspaceId = me.json?.defaultWorkspaceId ?? "";
+    return `auth mode is ${state.authMode}; no sign-in needed`;
+  }
+  const wrong = await request("POST", "/v1/auth/sign-in/email", {
+    email: `smoke-${randomBytes(4).toString("hex")}@invalid.example`,
+    password: randomBytes(12).toString("hex"),
+  });
+  if (![401, 403].includes(wrong.status)) {
+    throw new Error(
+      `signing in with a wrong password returned HTTP ${wrong.status}, expected 401 or 403: ${wrong.text.slice(0, 200)}`,
+    );
+  }
+  if (!email || !password) {
+    throw new Skip(
+      "sign-in refuses a wrong password. To also sign in and test a model and sandbox, set smokeTest.existingSecret to a Secret with the keys email and password",
+    );
+  }
+  const signIn = await request("POST", "/v1/auth/sign-in/email", { email, password });
+  if (signIn.status !== 200) {
+    const code = signIn.json?.code ?? "";
+    const hint =
+      code === "SIGN_IN_EMAIL_NOT_ALLOWED"
+        ? " Add the address to OPENGENI_ALLOWED_USER_EMAILS."
+        : signIn.status === 401
+          ? " Check the email and password in the smoke test Secret, and that you signed up with them."
+          : "";
+    throw new Error(`signing in as ${email} returned HTTP ${signIn.status} ${code}.${hint}`);
+  }
+  state.cookie = (signIn.response.headers.getSetCookie?.() ?? [])
+    .map((cookie) => cookie.split(";")[0])
+    .join("; ");
+  const me = await request("GET", "/v1/access/me");
+  if (me.status !== 200) {
+    throw new Error(
+      `signed in, but /v1/access/me returned HTTP ${me.status}: ${me.text.slice(0, 200)}`,
+    );
+  }
+  state.workspaceId = me.json?.defaultWorkspaceId ?? "";
+  return `signed in as ${email}`;
+});
+
+const haveWorkspace = async () => {
+  if (!signedIn) throw new Skip("not signed in");
+  if (!state.workspaceId) {
+    const workspaces = await request("GET", "/v1/workspaces");
+    const list = Array.isArray(workspaces.json)
+      ? workspaces.json
+      : (workspaces.json?.workspaces ?? []);
+    state.workspaceId = list.find((workspace) => typeof workspace?.id === "string")?.id ?? "";
+  }
+  if (!state.workspaceId) {
+    throw new Error(
+      "the account has no workspace yet; open the web app once to finish setting it up",
+    );
+  }
+};
+
+await check("model", async () => {
+  await haveWorkspace();
+  const nonce = randomBytes(4).toString("hex");
+  const { sessionId, events } = await runTurn(
+    `This is an automated check. Reply with exactly this text and nothing else: smoke-${nonce}`,
+    { sandboxBackend: "none" },
+  );
+  if (!agentText(events).includes(`smoke-${nonce}`)) {
+    throw new Error(`the reply in chat ${sessionId} did not contain smoke-${nonce}`);
+  }
+  return `the default model replied (chat ${sessionId})`;
+});
+
+await check("sandbox", async () => {
+  if (sandboxMode === "skip") throw new Skip("smokeTest.sandbox is skip");
+  if (!sandboxBackend || sandboxBackend === "none") {
+    throw new Skip("OPENGENI_SANDBOX_BACKEND is none");
+  }
+  await haveWorkspace();
+  const target = {};
+  if (sandboxBackend === "selfhosted") {
+    // A machine reconnects for a few seconds after an upgrade restarts NATS.
+    // A server without a screen reports display_unavailable and still runs
+    // commands.
+    const usable = (machine) => ["online", "display_unavailable"].includes(machine?.state);
+    let machines = [];
+    let online;
+    for (let attempt = 0; attempt < 12 && !online; attempt += 1) {
+      if (attempt > 0) await sleep(5_000);
+      const listed = await request("GET", `/v1/workspaces/${state.workspaceId}/machines`);
+      machines = (listed.json?.machines ?? []).filter(
+        (machine) => machine?.isSessionGroup !== true,
+      );
+      online = machines.find(usable);
+    }
+    if (!online) {
+      const seen = machines.map((machine) => `${machine.name}: ${machine.state}`).join(", ");
+      throw new Skip(
+        `no Connected Machine is online in this workspace${seen ? ` (${seen})` : ""}. Connect one under Settings, Machines in the web app, then run the check again`,
+      );
+    }
+    target.targetSandboxId = online.sandboxId;
+    target.label = online.name;
+  }
+  const nonce = randomBytes(4).toString("hex");
+  const { sessionId, events } = await runTurn(
+    `This is an automated check. Run this shell command in your sandbox: printf 'sandbox-%s\\n' ${nonce} | rev\nThen reply with its output only.`,
+    target.targetSandboxId ? { targetSandboxId: target.targetSandboxId } : {},
+  );
+  const expected = `sandbox-${nonce}`.split("").reverse().join("");
+  // Only tool output counts: the reply and turn summary could contain a
+  // string the model reversed itself.
+  const commandOutput = events
+    .filter((event) => event?.type === "agent.toolCall.output")
+    .map((event) => JSON.stringify(event.payload ?? {}))
+    .join("\n");
+  if (!commandOutput.includes(expected)) {
+    throw new Error(
+      `no command in chat ${sessionId} printed ${expected}; the agent did not run it in a ${sandboxBackend} sandbox`,
+    );
+  }
+  return `a ${sandboxBackend} sandbox${target.label ? ` (${target.label})` : ""} ran a command (chat ${sessionId})`;
+});
+
+const failed = results.filter((result) => result.status === "FAIL").length;
+const passed = results.filter((result) => result.status === "PASS").length;
+const skipped = results.length - failed - passed;
+console.log(
+  `\n${failed ? "FAILED" : "PASSED"}: ${passed} passed, ${failed} failed, ${skipped} skipped`,
+);
+process.exit(failed ? 1 : 0);

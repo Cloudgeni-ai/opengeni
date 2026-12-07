@@ -6,8 +6,10 @@ import {
   createManagedEmailTransport,
   InMemoryManagedEmailTransport,
   managedEmailSenderDomain,
+  SesManagedEmailTransport,
   type ManagedEmailObservability,
 } from "../src/auth/managed-email";
+import type { SesSendResult } from "@opengeni/runtime/aws-ses";
 import {
   assertManagedEmailTransportMetadata,
   organizationUserSetupPayloadDigest,
@@ -292,6 +294,120 @@ describe("managed email sender configuration", () => {
 });
 
 describe("managed email transport", () => {
+  test("Amazon SES delivery is selected by OPENGENI_MANAGED_EMAIL_DELIVERY=ses", () => {
+    const transport = createManagedEmailTransport(
+      {
+        ...testSettings(),
+        environment: "production",
+        managedEmailDelivery: "ses",
+        sesRegion: "eu-west-1",
+        emailFrom: "Opengeni <opengeni@example.test>",
+      },
+      recordingObservability(),
+    );
+    expect(transport).toBeInstanceOf(SesManagedEmailTransport);
+    expect(transport.sender).toBe("Opengeni <opengeni@example.test>");
+    expect(transport.idempotency).toEqual({ scope: "ses-v2:eu-west-1", retentionSeconds: 300 });
+    expect(() => assertManagedEmailTransportMetadata(transport)).not.toThrow();
+  });
+
+  const sesWith = (answer: SesSendResult) => {
+    const observability = recordingObservability();
+    const sent: unknown[] = [];
+    const transport = new SesManagedEmailTransport(
+      {
+        send: async (email) => {
+          sent.push(email);
+          return answer;
+        },
+      },
+      "Opengeni <opengeni@example.test>",
+      "eu-west-1",
+      "opengeni-set",
+      observability,
+    );
+    return { transport, observability, sent };
+  };
+
+  test("Amazon SES maps its answers to delivery results", async () => {
+    const from = "Opengeni <opengeni@example.test>";
+    const cases: [SesSendResult, unknown][] = [
+      [
+        { kind: "sent", messageId: "m-1" },
+        { status: "sent", providerMessageId: "m-1" },
+      ],
+      [
+        { kind: "answered", statusCode: 400, errorName: "MessageRejected" },
+        { status: "failed", errorClass: "messagerejected" },
+      ],
+      [
+        { kind: "answered", statusCode: 429, errorName: "TooManyRequestsException" },
+        { status: "outcome_unknown", errorClass: "toomanyrequestsexception" },
+      ],
+      [
+        { kind: "answered", statusCode: 500, errorName: null },
+        { status: "outcome_unknown", errorClass: "provider_ambiguous" },
+      ],
+      [
+        { kind: "no_answer", errorName: "TimeoutError" },
+        { status: "outcome_unknown", errorClass: "timeouterror" },
+      ],
+      [
+        { kind: "no_credentials", errorName: "CredentialsProviderError" },
+        { status: "failed", errorClass: "aws_credentials_unavailable" },
+      ],
+    ];
+    for (const [answer, expected] of cases) {
+      const { transport, sent } = sesWith(answer);
+      expect(await transport.send(resetMessage(from))).toEqual(expected as never);
+      expect(sent).toEqual([
+        {
+          from,
+          to: "person@recipient.test",
+          subject: "Reset your password",
+          text: `Reset: ${BEARER_LINK}`,
+          html: `<a href="${BEARER_LINK}">Reset</a>`,
+          configurationSet: "opengeni-set",
+        },
+      ]);
+    }
+  });
+
+  test("an Amazon SES refusal logs what to fix and nothing private", async () => {
+    const { transport, observability } = sesWith({
+      kind: "answered",
+      statusCode: 400,
+      errorName: "MessageRejected",
+    });
+    await transport.send(resetMessage(transport.sender));
+    expect(observability.lines).toHaveLength(1);
+    const [line] = observability.lines;
+    expect(line!.attributes).toMatchObject({
+      errorClass: "ManagedEmailDeliveryError",
+      emailProvider: "ses",
+      deliveryErrorClass: "messagerejected",
+      status: 400,
+      providerErrorName: "MessageRejected",
+      senderDomain: "example.test",
+    });
+    expect(line!.message).toContain("Amazon SES answered 400 MessageRejected");
+    expect(line!.message).toContain("verify the OPENGENI_EMAIL_FROM address or domain");
+    expectNoSecrets(JSON.stringify(line));
+
+    const denied = sesWith({ kind: "no_credentials", errorName: "CredentialsProviderError" });
+    await denied.transport.send(resetMessage(denied.transport.sender));
+    expect(denied.observability.lines[0]!.message).toContain("could not get AWS credentials");
+  });
+
+  test("Amazon SES refuses a changed sender without sending", async () => {
+    const { transport, sent } = sesWith({ kind: "sent", messageId: "m" });
+    expect(await transport.send(resetMessage("Other <other@example.test>"))).toEqual({
+      status: "failed",
+      errorClass: "sender_changed",
+    });
+    expect(sent).toEqual([]);
+  });
+
   test("disabled delivery never sends, even where a provider would be selected", async () => {
     const transport = createManagedEmailTransport(
       {
