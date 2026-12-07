@@ -61,18 +61,39 @@ export function DecisionMark({
  * at every width, equal and 44 px tall, the primary (last child) on the
  * trailing side; its `lead` sits on its own line above them while the card
  * is narrow.
+ *
+ * `inline` (a question's Skip, Back and Next) keeps one row at every width:
+ * the lead at the start, the buttons at their own width at the end. It
+ * wraps only when the labels can't share the row.
  */
 export function DecisionActions({
   lead,
   children,
   className,
   pair = false,
+  inline = false,
 }: {
   lead?: ReactNode;
   children: ReactNode;
   className?: string | undefined;
   pair?: boolean | undefined;
+  inline?: boolean | undefined;
 }) {
+  if (inline)
+    return (
+      <div
+        className={cn(
+          "flex min-w-0 flex-wrap items-center justify-end gap-2 [&_button]:w-auto",
+          className,
+        )}
+        data-og-decision-inline=""
+      >
+        {lead ? (
+          <div className="mr-auto flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">{lead}</div>
+        ) : null}
+        {children}
+      </div>
+    );
   if (pair)
     return (
       <div
@@ -165,18 +186,25 @@ export const DecisionButton = forwardRef<HTMLButtonElement, DecisionButtonProps>
  * Text cut to `lines` lines with a "Show all" toggle, shown only when the
  * text is longer than that. Measured from the rendered text, so it follows
  * the card's width and the host's font.
+ *
+ * `inline` keeps the toggle inside the text instead of on a line of its own:
+ * a quiet "more" over the end of the last visible line (on the card's
+ * surface), and "less" after the text once it is open. For running prose
+ * (a question's prompt), not for preformatted values.
  */
 export function ClampedText({
   children,
   lines,
   showAll,
   showLess,
+  inline = false,
   className,
 }: {
   children: ReactNode;
   lines: number;
   showAll: string;
   showLess: string;
+  inline?: boolean | undefined;
   className?: string | undefined;
 }) {
   const text = useRef<HTMLSpanElement>(null);
@@ -192,6 +220,47 @@ export function ClampedText({
     observer.observe(node);
     return () => observer.disconnect();
   }, [children, open, lines]);
+  if (inline) {
+    const toggle = (
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="relative rounded-og-sm font-medium text-og-fg-muted underline decoration-og-border-strong underline-offset-4 hover:text-og-fg hover:decoration-current focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3"
+        data-og-clamp-toggle=""
+      >
+        {open ? showLess : showAll}
+      </button>
+    );
+    return (
+      <span className="relative block min-w-0">
+        <span
+          ref={text}
+          className={cn("block min-w-0", className)}
+          style={
+            open
+              ? undefined
+              : {
+                  display: "-webkit-box",
+                  WebkitBoxOrient: "vertical",
+                  WebkitLineClamp: lines,
+                  overflow: "hidden",
+                }
+          }
+          data-og-clamped={open ? undefined : String(lines)}
+        >
+          {children}
+          {open ? <> {toggle}</> : null}
+        </span>
+        {overflows && !open ? (
+          // Over the end of the last line, fading the text it covers.
+          <span className="absolute right-0 bottom-0 bg-[linear-gradient(to_right,transparent,var(--color-og-surface-1)_1.5rem)] pl-8">
+            {toggle}
+          </span>
+        ) : null}
+      </span>
+    );
+  }
   return (
     <>
       <span
@@ -207,7 +276,7 @@ export function ClampedText({
                 overflow: "hidden",
               }
         }
-        data-og-clamped={open ? undefined : ""}
+        data-og-clamped={open ? undefined : String(lines)}
       >
         {children}
       </span>
