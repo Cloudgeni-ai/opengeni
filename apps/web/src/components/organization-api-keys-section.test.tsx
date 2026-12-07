@@ -490,7 +490,7 @@ describe("organization API keys section", () => {
     await act(async () => accessPicker!.click());
     expect(option("Developer setup")?.getAttribute("aria-disabled")).toBe("true");
     expect(option("Developer setup")?.textContent).toContain(
-      "Couldn't load this service account's role.",
+      "Couldn't load this service account's role. Reload the page to use Developer setup.",
     );
     await act(async () => accessPicker!.click());
     await act(async () => container.querySelector("form")!.requestSubmit());

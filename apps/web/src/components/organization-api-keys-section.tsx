@@ -113,7 +113,7 @@ const KEY_ACCESS_CHOICES: SelectOption<KeyAccessChoice>[] = [
 
 /**
  * The most a key can be given: everything (`admin`), or what a member service
- * account's keys may hold, `because` the person creating it isn't the owner,
+ * account's keys may hold, because the person creating it isn't the owner,
  * its holder is a member, or its holder's role couldn't be loaded. `null`
  * while the chosen holder's role is still loading.
  */
@@ -159,7 +159,7 @@ function keyAccessChoices(ceiling: KeyCeiling): SelectOption<KeyAccessChoice>[] 
         ceiling.because === "not_owner"
           ? "Sets budgets, which only the organization owner can give."
           : ceiling.because === "unknown_holder"
-            ? "Couldn't load this service account's role."
+            ? "Couldn't load this service account's role. Reload the page to use Developer setup."
             : "Sets budgets, which needs an admin service account.",
     };
   });
@@ -694,7 +694,9 @@ function CreateApiKeyPage({
                       withheldHint:
                         ceiling.because === "not_owner"
                           ? "only the organization owner"
-                          : "needs an admin service account",
+                          : ceiling.because === "unknown_holder"
+                            ? "role couldn't be loaded"
+                            : "needs an admin service account",
                     }
                   : {})}
                 onChange={(next) => {
