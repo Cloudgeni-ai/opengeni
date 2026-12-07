@@ -52,8 +52,24 @@ export function explicitBunTestPath(path: string): string {
   return path.startsWith("./") ? path : `./${path}`;
 }
 
-function environment(): Record<string, string> {
-  const env = { ...process.env } as Record<string, string>;
+export const ORCHESTRATOR_BACKENDS = ["temporal", "postgres"] as const;
+export type OrchestratorBackend = (typeof ORCHESTRATOR_BACKENDS)[number];
+
+export function parseOrchestratorBackend(
+  value: string | undefined,
+): OrchestratorBackend | undefined {
+  if (value === undefined) return undefined;
+  if ((ORCHESTRATOR_BACKENDS as readonly string[]).includes(value)) {
+    return value as OrchestratorBackend;
+  }
+  throw new Error(`--orchestrator must be ${ORCHESTRATOR_BACKENDS.join(" or ")}`);
+}
+
+export function environment(
+  orchestrator?: OrchestratorBackend,
+  source: Record<string, string | undefined> = process.env,
+): Record<string, string> {
+  const env = { ...source } as Record<string, string>;
   for (const name of Object.keys(env)) {
     if (name.startsWith("OPENGENI_")) delete env[name];
   }
@@ -63,6 +79,9 @@ function environment(): Record<string, string> {
   // Real-service tiers must never silently skip their PostgreSQL/FORCE-RLS
   // assertions when a runner is missing its database boundary.
   env.OPENGENI_REQUIRE_REAL_DB = "1";
+  // The Postgres-orchestrator CI variant runs the same suites on that engine,
+  // without a Temporal server. Without the flag the suites use the default.
+  if (orchestrator) env.OPENGENI_ORCHESTRATOR = orchestrator;
   return env;
 }
 
@@ -82,6 +101,9 @@ async function main(): Promise<void> {
   const tier = value("--tier");
   const index = Number(value("--shard"));
   const count = Number(value("--shards"));
+  const orchestrator = args.includes("--orchestrator")
+    ? parseOrchestratorBackend(value("--orchestrator"))
+    : undefined;
   if (plan.schemaVersion !== 1 || !["integration", "e2e"].includes(tier)) {
     throw new Error("unsupported impact plan or test tier");
   }
@@ -141,6 +163,7 @@ async function main(): Promise<void> {
   const budget = testConcurrencyBudget();
   process.stdout.write(`[${tier}-shard] ${describeTestConcurrencyBudget(budget)}\n`);
   process.stdout.write(`[${tier}-shard] planning=${planning.mode}: ${planning.reason}\n`);
+  if (orchestrator) process.stdout.write(`[${tier}-shard] orchestrator=${orchestrator}\n`);
   for (const [fileIndex, path] of selected.entries()) {
     process.stdout.write(`[${tier}-shard] ${path}\n`);
     const execution = fileProfile.files[fileIndex];
@@ -164,7 +187,7 @@ async function main(): Promise<void> {
         ];
     const child = Bun.spawn(command, {
       cwd: process.cwd(),
-      env: environment(),
+      env: environment(orchestrator),
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",

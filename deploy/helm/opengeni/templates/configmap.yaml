@@ -8,12 +8,16 @@ data:
   {{- include "opengeni.assertDesktopModalImagePin" . }}
   {{- $desktopImageRef := include "opengeni.desktopImageRef" . -}}
   {{- range $key, $value := .Values.config }}
-  {{- if or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef) }}
+  {{- /* null removes an entry set by an earlier values file */}}
+  {{- if and (not (kindIs "invalid" $value)) (or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef)) }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
   {{- end }}
   {{- if $desktopImageRef }}
   OPENGENI_MODAL_IMAGE_REF: {{ $desktopImageRef | quote }}
+  {{- end }}
+  {{- with include "opengeni.orchestratorConfig" . }}
+  {{- . | nindent 2 }}
   {{- end }}
   {{- if not (hasKey .Values.config "OPENGENI_MCP_INTERNAL_URL") }}
   OPENGENI_MCP_INTERNAL_URL: {{ printf "http://%s-api:%d/v1/workspaces/{workspaceId}/mcp" (include "opengeni.fullname" .) (.Values.api.service.port | int) | quote }}

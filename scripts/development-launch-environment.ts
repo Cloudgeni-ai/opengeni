@@ -23,6 +23,8 @@ const preflightKeys = [
   "OPENGENI_SELFHOSTED_RELAY_URL",
   "OPENGENI_RELAY_BIND",
   "OPENGENI_COMPOSE_PROJECT",
+  "OPENGENI_ORCHESTRATOR",
+  "OPENGENI_ORCHESTRATOR_DRAIN",
 ] as const;
 
 /** Read the launcher's exact dotenv precedence without creating config or state. */

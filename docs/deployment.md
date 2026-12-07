@@ -1162,6 +1162,111 @@ when the node has spare capacity, and above its request it is among the first
 evicted under memory pressure. The defaults remain the recommendation for
 production clusters.
 
+### Postgres orchestrator (without Temporal)
+
+Opengeni can coordinate sessions, turns, background jobs and user schedules
+in PostgreSQL instead of Temporal ([design](postgres-orchestrator.md)).
+Temporal remains the default everywhere; nothing changes until you set:
+
+| Setting | Helm value | Values | Default |
+| --- | --- | --- | --- |
+| `OPENGENI_ORCHESTRATOR` | `orchestrator.backend` | `temporal`, `postgres` | `temporal` |
+| `OPENGENI_ORCHESTRATOR_DRAIN` | `orchestrator.drain` | `auto`, `true`, `false` | `auto` |
+
+`OPENGENI_ORCHESTRATOR` chooses the engine for new work. Work that is already
+running stays with the engine that owns it, and `OPENGENI_ORCHESTRATOR_DRAIN`
+decides whether a process also runs the other engine to finish it. With `auto`,
+the Postgres engine drains Temporal while `OPENGENI_TEMPORAL_HOST` is set, and
+the Temporal engine drains Postgres once Postgres has been used on that
+database. Use `true` or `false` only to override that. The chart writes the two
+settings into the shared ConfigMap only when they differ from the defaults, so
+default releases render exactly as before; every role and the hook Jobs read
+them from there.
+
+#### Postgres-only install
+
+A new install needs no Temporal at all:
+
+- Single machine: add
+  `deploy/helm/opengeni/values.postgres-orchestrator.single-node.example.yaml`
+  after `values.single-node.example.yaml`. The release has no Temporal
+  Deployment, Service, ServiceMonitor or schema setup, and no
+  `OPENGENI_TEMPORAL_*` setting.
+- Cluster: add
+  `deploy/helm/opengeni/values.postgres-orchestrator.multi-node.example.yaml`
+  after your managed or existing-services profile, and leave
+  `OPENGENI_TEMPORAL_HOST` and `OPENGENI_TEMPORAL_API_KEY` out of the runtime
+  Secret. Skip the official Temporal chart.
+- Terraform (Azure, AWS, GCP): set `orchestrator = { backend = "postgres" }`
+  and `temporal = { mode = "none" }`. `helm_set_values` then carries
+  `orchestrator.backend=postgres` and no Temporal settings.
+- Stack plans and runtime artifacts: run `bun run deployment:stack`,
+  `deployment:preflight` and `deployment:runtime-artifacts` with
+  `OPENGENI_ORCHESTRATOR=postgres`. The plan then has no Temporal platform
+  release, Temporal checks or Temporal runtime settings, and its Helm commands
+  add the matching Postgres-only values file. Runtime artifacts follow the
+  orchestrator chosen in Terraform unless the environment overrides it. While
+  Temporal still drains (`OPENGENI_ORCHESTRATOR_DRAIN=true`, or
+  `OPENGENI_TEMPORAL_HOST` set, including Terraform's `temporal_host`), the
+  plan keeps Temporal; for the chart's embedded Temporal, which has no host
+  setting of its own, use `OPENGENI_ORCHESTRATOR_DRAIN=true` during the
+  cutover.
+- Local: set `OPENGENI_ORCHESTRATOR=postgres` in `.env`
+  ([local development](local-development.md#without-temporal)).
+
+Turn-worker autoscaling is unchanged: the backlog metric keeps its names and
+labels (`temporal_namespace` and `task_queue` keep the built-in values) and is
+counted in PostgreSQL, so the HPA, the queue-demand rules and dashboards keep
+working. Liveness and readiness probes do not depend on Temporal when no
+Temporal host is configured.
+
+#### Moving an existing release off Temporal
+
+Each session, schedule and job records which engine owns it, so the switch is
+gradual and reversible:
+
+1. Deploy a release that contains the Postgres engine with the defaults
+   unchanged. Its migrations create the orchestrator tables; nothing else
+   changes.
+2. Set `orchestrator.backend=postgres` (`OPENGENI_ORCHESTRATOR=postgres`) and
+   keep the Temporal connection: `temporal.enabled`, `OPENGENI_TEMPORAL_HOST`
+   and the queue-name settings stay as they are. New work starts on Postgres.
+   With drain `auto`, every process keeps running the Temporal engine for the
+   work Temporal still owns: idle sessions move over as their Temporal loops
+   close, and schedules are handed over one at a time.
+3. Wait until Temporal owns nothing. _Drain check: to be filled in with the
+   query or metric that reports Temporal-owned sessions, schedules and jobs._
+4. Remove Temporal: drop `OPENGENI_TEMPORAL_HOST` (with drain `auto` the
+   processes stop connecting), then remove the Temporal server. For the
+   chart's embedded Temporal, apply the Postgres-only values file with
+   `--set upgradeGuard.allowRemoval={temporal}`; the upgrade guard otherwise
+   refuses to delete it. For the official chart, uninstall `opengeni-temporal`;
+   with Terraform, set `temporal = { mode = "none" }`. Keep a backup of the
+   `temporal` and `temporal_visibility` databases until you no longer need to
+   roll back.
+
+Rollback: set `orchestrator.backend=temporal` again, with Temporal reachable
+(reinstall it first if it was removed). New work returns to Temporal, and the
+durable cutover marker keeps the Postgres engine draining what it owns. Leave
+drain at `auto` (or `true`) until Postgres owns nothing; `false` would strand
+that work.
+
+#### Postgres sizing and autovacuum
+
+The orchestrator adds lease renewals, wake counters, turn-dispatch rows and job
+queues to the application database, which replaces Temporal's own `temporal`
+and `temporal_visibility` databases. _Measured values to be filled in:_
+
+| Setting | Recommendation |
+| --- | --- |
+| Extra connections per API, control-worker and turn-worker pod | _to be measured_ |
+| `max_connections` for the reference single-node profile | _to be measured_ |
+| Autovacuum for the orchestrator tables (scale factor, cost limit, naptime) | _to be measured_ |
+| CPU and IOPS headroom per 1,000 active sessions | _to be measured_ |
+
+Set server parameters through `postgres.parameters` for the chart's Postgres
+or your provider's server parameters for managed Postgres.
+
 ### Database identities and runtime posture
 
 On managed PostgreSQL where only a provider administrator can install pgvector,

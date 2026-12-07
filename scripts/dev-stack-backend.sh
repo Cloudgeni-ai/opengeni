@@ -82,6 +82,14 @@ opengeni_resolve_dev_bind_host() {
     ;;
   esac
 }
+opengeni_dev_temporal_enabled() {
+  # The local Temporal fixture serves the default engine. With the Postgres
+  # orchestrator (OPENGENI_ORCHESTRATOR=postgres) it runs only while it is
+  # explicitly drained (OPENGENI_ORCHESTRATOR_DRAIN=true); see
+  # docs/postgres-orchestrator.md.
+  [ "${OPENGENI_ORCHESTRATOR:-temporal}" != "postgres" ] ||
+    [ "${OPENGENI_ORCHESTRATOR_DRAIN:-auto}" = "true" ]
+}
 opengeni_dev_bind_host_notice() {
   # $1 = resolved bind host.
   if [ "$1" = "0.0.0.0" ]; then

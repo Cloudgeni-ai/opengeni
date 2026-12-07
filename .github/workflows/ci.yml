@@ -952,6 +952,65 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The same real-service shards on the Postgres orchestrator
+  # (docs/postgres-orchestrator.md): OPENGENI_ORCHESTRATOR=postgres and no
+  # Temporal server. Informational while the engine is rolled out: no gate
+  # (test, release-image-validation, required-results) depends on it, and a
+  # failure does not fail the run.
+  integration-shards-postgres-orchestrator:
+    name: Real-service shard ${{ matrix.number }}/${{ matrix.total }} (Postgres orchestrator)
+    needs: [automation-admission, plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.integration_count != '0' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && needs.plan.outputs.attested != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.integration_matrix) }}
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Download exact impact plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-impact-plan
+
+      - name: Run real-service tests on the Postgres orchestrator without Temporal
+        timeout-minutes: 31
+        run: >-
+          bun scripts/ci/profile-command.ts
+          --name integration-postgres-orchestrator-${{ matrix.number }}
+          --output ci-profile/integration-postgres-orchestrator-${{ matrix.number }}.json
+          --timeout-seconds 1800
+          -- bun scripts/ci/run-test-shard.ts --plan impact-plan.json --tier integration
+          --shard ${{ matrix.index }} --shards ${{ matrix.total }}
+          --orchestrator postgres
+          --file-profile ci-profile/integration-postgres-orchestrator-${{ matrix.number }}-files.json
+
+      - name: Upload integration resource profile
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-profile-integration-postgres-orchestrator-${{ matrix.number }}
+          path: |
+            ci-profile/integration-postgres-orchestrator-${{ matrix.number }}.json
+            ci-profile/integration-postgres-orchestrator-${{ matrix.number }}-files.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   # The E2E and browser lanes live in reusable workflows so PR CI (pr-ci.yml)
   # runs exactly the same jobs for a PR's impacted subset.
   e2e-shards:

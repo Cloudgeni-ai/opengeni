@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "0d37d7a224044c06ebf2440ef7667c2e93151e2872ab13d4996c2024e210128e"
+      "sha256": "65dde5e1f16f6797b43bc00569b5a9d9ae66bde8c713c52cf3ad506ed7439630"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -970,6 +970,12 @@
       "job": "images",
       "step": "Write exact-main-SHA canary receipt",
       "sha256": "633524a56a53f8265aeda08f2f97ff967523cb489ede3640cf822016c23ba3f6"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "integration-shards-postgres-orchestrator",
+      "step": "Install dependencies",
+      "sha256": "d8ff310fe21e608c52590a5bf3bfef24f7849801f63d05b6056edce7e423c33e"
     },
     {
       "workflow": ".github/workflows/ci.yml",

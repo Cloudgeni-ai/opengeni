@@ -1,0 +1,31 @@
+# Postgres-only multi-node install: the Postgres orchestrator runs sessions,
+# turns, background jobs and schedules (docs/postgres-orchestrator.md), so no
+# Temporal Cloud, official Temporal chart or embedded Temporal is needed.
+# Layer it on a managed or existing-services profile, for example:
+#
+#   helm upgrade --install opengeni deploy/helm/opengeni --namespace opengeni \
+#     -f deploy/helm/opengeni/values.azure-managed.example.yaml \
+#     -f deploy/helm/opengeni/values.postgres-orchestrator.multi-node.example.yaml
+#
+# Also leave OPENGENI_TEMPORAL_HOST and OPENGENI_TEMPORAL_API_KEY out of the
+# runtime Secret: with drain auto, a configured Temporal host keeps the
+# Temporal engine running to drain it. Moving an existing release off
+# Temporal follows "Postgres orchestrator" in docs/deployment.md.
+#
+# Turn-worker autoscaling is unchanged: the backlog metric keeps its names and
+# labels and is counted in PostgreSQL.
+
+orchestrator:
+  backend: postgres
+  drain: auto
+
+temporal:
+  enabled: false
+
+config:
+  OPENGENI_TEMPORAL_HOST: null
+  # Temporal names. The orchestrator and the turn-worker scaler fall back to the
+  # same built-in names (default / opengeni-runs-ts), so backlog metrics keep
+  # their labels.
+  OPENGENI_TEMPORAL_NAMESPACE: null
+  OPENGENI_TEMPORAL_TASK_QUEUE: null
