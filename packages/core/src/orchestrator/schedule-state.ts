@@ -1,7 +1,11 @@
-import type { ScheduledTask, ScheduledTaskScheduleSpec } from "@opengeni/contracts";
+import type {
+  ScheduledTask,
+  ScheduledTaskOverlapPolicy,
+  ScheduledTaskScheduleSpec,
+} from "@opengeni/contracts";
 import {
   compileScheduledTaskSpec,
-  nextScheduleTimeMs,
+  nextScheduleTimeAfterMs,
   type CompiledScheduleSpec,
 } from "./schedule-calculator";
 
@@ -21,13 +25,22 @@ import {
  *    starts; while one runs, SKIP drops entries, BUFFER_ONE keeps the first
  *    overlapping entry and drops the rest, ALLOW_ALL starts every entry;
  * 4. drops a start while paused, and while remaining actions are exhausted
- *    (counting one down per start otherwise).
+ *    (counting one down per start otherwise). A paused schedule's next pass
+ *    drops its buffered start too; this module drops it in the same pass, so
+ *    a paused schedule needs no further passes.
  *
  * This module is that state machine over plain values; the caller stores the
  * state and starts the returned nominal times.
  */
 
-export type ScheduledTaskOverlap = ScheduledTask["overlapPolicy"];
+/** The Temporal overlap policy a task's schedule runs with (temporalOverlapPolicy in apps/api). */
+export type ScheduleOverlap = "skip" | "buffer_one" | "allow_all";
+
+/** skip and buffer_one map to themselves; allow_concurrent and steer start every fire. */
+export function scheduleOverlapOf(policy: ScheduledTaskOverlapPolicy): ScheduleOverlap {
+  if (policy === "skip" || policy === "buffer_one") return policy;
+  return "allow_all";
+}
 
 /** Temporal's `catchupWindow: "24h"` (temporalScheduleOptions). */
 export const SCHEDULED_TASK_CATCHUP_WINDOW_MS = 24 * 60 * 60 * 1_000;
@@ -37,7 +50,7 @@ export const SCHEDULE_MAX_BUFFER_SIZE = 1_000;
 /** The copy of the schedule the orchestrator applied, like a Temporal Schedule's spec, policy and state. */
 export type AppliedSchedule = {
   schedule: ScheduledTaskScheduleSpec;
-  overlapPolicy: ScheduledTaskOverlap;
+  overlapPolicy: ScheduleOverlap;
   paused: boolean;
 };
 
@@ -63,10 +76,18 @@ export type ScheduleProcessResult = {
   bufferOverruns: number;
   /** The next nominal time strictly after `now`, or null when there is none. */
   nextNominalMs: number | null;
+  /**
+   * The pass stopped at `maxEntries` due times: `state.processedThroughMs`
+   * is the last time visited, and the rest is due at once.
+   */
+  truncated: boolean;
 };
 
 /** The state of a schedule created (or recreated) at `nowMs`. */
-export function initialScheduleFireState(applied: AppliedSchedule, nowMs: number): ScheduleFireState {
+export function initialScheduleFireState(
+  applied: AppliedSchedule,
+  nowMs: number,
+): ScheduleFireState {
   return {
     processedThroughMs: nowMs,
     specUpdatedAtMs: nowMs,
@@ -105,19 +126,29 @@ export function processScheduleDue(input: {
   running: boolean;
   catchupWindowMs?: number;
   compiled?: CompiledScheduleSpec | null;
+  /** Visit at most this many due times in one pass (the rest stays due). */
+  maxEntries?: number;
 }): ScheduleProcessResult {
   const { applied, state, nowMs } = input;
   const catchupWindowMs = input.catchupWindowMs ?? SCHEDULED_TASK_CATCHUP_WINDOW_MS;
-  const spec = input.compiled === undefined ? compileScheduledTaskSpec(applied.schedule) : input.compiled;
+  const spec =
+    input.compiled === undefined ? compileScheduledTaskSpec(applied.schedule) : input.compiled;
   const buffer: number[] = state.bufferedFireAtMs === null ? [] : [state.bufferedFireAtMs];
   let missedCatchupWindow = 0;
   let bufferOverruns = 0;
   let processedThroughMs = state.processedThroughMs;
+  let truncated = false;
   if (spec && nowMs > processedThroughMs) {
     let cursor = processedThroughMs;
+    let visited = 0;
     for (;;) {
-      const next = nextScheduleTimeMs(spec, cursor);
+      const next = nextScheduleTimeAfterMs(spec, cursor);
       if (next === null || next > nowMs) break;
+      if (input.maxEntries !== undefined && visited >= input.maxEntries) {
+        truncated = true;
+        break;
+      }
+      visited += 1;
       cursor = next;
       if (state.specUpdatedAtMs > next) continue;
       if (nowMs - next > catchupWindowMs) {
@@ -130,7 +161,7 @@ export function processScheduleDue(input: {
       }
       buffer.push(next);
     }
-    processedThroughMs = nowMs;
+    processedThroughMs = truncated ? cursor : nowMs;
   }
 
   const drained = drainScheduleBuffer(buffer, input.running, applied.overlapPolicy);
@@ -151,11 +182,16 @@ export function processScheduleDue(input: {
     }
     starts.push(nominal);
   }
+  let bufferedFireAtMs = drained.buffered;
+  if (applied.paused && bufferedFireAtMs !== null) {
+    dropped += 1;
+    bufferedFireAtMs = null;
+  }
   return {
     state: {
       processedThroughMs,
       specUpdatedAtMs: state.specUpdatedAtMs,
-      bufferedFireAtMs: drained.buffered,
+      bufferedFireAtMs,
       remainingActions,
     },
     starts,
@@ -163,8 +199,31 @@ export function processScheduleDue(input: {
     missedCatchupWindow,
     dropped,
     bufferOverruns,
-    nextNominalMs: spec ? nextScheduleTimeMs(spec, Math.max(nowMs, processedThroughMs)) : null,
+    nextNominalMs: spec ? nextScheduleTimeAfterMs(spec, Math.max(nowMs, processedThroughMs)) : null,
+    truncated,
   };
+}
+
+/**
+ * When the schedule next needs a pass: its next nominal time, or soon while a
+ * start waits in the buffer for the running fire (the fire's end also nudges
+ * it), or at once after a truncated pass. Null when nothing can start until
+ * the schedule is updated: paused, out of remaining actions, or no more
+ * nominal times.
+ */
+export function nextScheduleCheckMs(
+  applied: AppliedSchedule,
+  result: Pick<ScheduleProcessResult, "state" | "nextNominalMs"> & { truncated?: boolean },
+  nowMs: number,
+  bufferRecheckMs: number,
+): number | null {
+  if (applied.paused) return null;
+  if (result.state.remainingActions !== null && result.state.remainingActions <= 0) return null;
+  if (result.truncated) return nowMs;
+  const candidates: number[] = [];
+  if (result.nextNominalMs !== null) candidates.push(result.nextNominalMs);
+  if (result.state.bufferedFireAtMs !== null) candidates.push(nowMs + bufferRecheckMs);
+  return candidates.length === 0 ? null : Math.min(...candidates);
 }
 
 /**
@@ -175,7 +234,7 @@ export function processScheduleDue(input: {
 export function drainScheduleBuffer(
   buffer: readonly number[],
   running: boolean,
-  overlap: ScheduledTaskOverlap,
+  overlap: ScheduleOverlap,
 ): { starts: number[]; buffered: number | null; skipped: number } {
   const starts: number[] = [];
   let buffered: number | null = null;
@@ -199,13 +258,16 @@ export function drainScheduleBuffer(
   return { starts, buffered, skipped };
 }
 
-/** Temporal pauses a schedule exactly when the task is paused (temporalScheduleOptions). */
+/**
+ * The schedule Temporal would hold for a task (temporalScheduleOptions): its
+ * spec, the mapped overlap policy, and paused exactly when the task is paused.
+ */
 export function appliedScheduleOf(
   task: Pick<ScheduledTask, "schedule" | "overlapPolicy" | "status">,
 ): AppliedSchedule {
   return {
     schedule: task.schedule,
-    overlapPolicy: task.overlapPolicy,
+    overlapPolicy: scheduleOverlapOf(task.overlapPolicy),
     paused: task.status === "paused",
   };
 }

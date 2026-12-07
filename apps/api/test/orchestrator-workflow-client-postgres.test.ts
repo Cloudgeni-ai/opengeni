@@ -46,6 +46,13 @@ function fakeTemporal(calls: string[]): ApiWorkflowClient {
     documentIndexer: { start: record("temporal:documentIndexer") } as never,
     startScheduledTaskEventRun: record("temporal:startScheduledTaskEventRun"),
     startOrgAgentPublishMove: record("temporal:startOrgAgentPublishMove"),
+    temporalSchedules: {
+      synchronizer: { sync: record("temporal:sync"), remove: record("temporal:remove") },
+      schedule: { getHandle: () => ({}) } as never,
+      withDeadline: async (_deadline, work) => await work(),
+      upsert: record("temporal:upsert"),
+      remove: record("temporal:remove"),
+    },
     close: record("temporal:close"),
   };
 }
@@ -59,6 +66,12 @@ const engines = {
   },
   postgresPrimary: {
     primary: "postgres",
+    temporal: true,
+    postgres: true,
+    postgresDrainNeedsMarker: false,
+  },
+  temporalPrimaryPostgresDraining: {
+    primary: "temporal",
     temporal: true,
     postgres: true,
     postgresDrainNeedsMarker: false,
@@ -91,6 +104,7 @@ describe("API workflow client composition", () => {
       db: client!.db,
       createTemporal: async () => fakeTemporal(calls),
       engines: engines.postgresPrimary,
+      handoverSweepIntervalMs: 0,
     });
     try {
       await composed.client.signalUserMessage({} as never);
@@ -128,6 +142,36 @@ describe("API workflow client composition", () => {
     expect(calls).toContain("temporal:close");
   });
 
+  test("a Temporal primary with Postgres draining keeps every start on Temporal", async () => {
+    if (!shared) return;
+    const calls: string[] = [];
+    const composed = await createOrchestratorWorkflowClient({
+      settings: testSettings({ dbSchema: shared.schema }),
+      db: client!.db,
+      createTemporal: async () => fakeTemporal(calls),
+      engines: engines.temporalPrimaryPostgresDraining,
+      handoverSweepIntervalMs: 0,
+    });
+    try {
+      await shared.admin.unsafe(`delete from ${orchestratorJobsSchema(shared.schema)}.job`);
+      await composed.client.scheduleTransientObjectDeletion({
+        workspaceId: "11111111-1111-4111-8111-111111111111",
+        objectKeys: ["c"],
+        deleteAfter: new Date(Date.now() + 60_000),
+      });
+      expect(calls).toEqual(["temporal:scheduleTransientObjectDeletion"]);
+      const [jobs] = await shared.admin.unsafe<{ count: number }[]>(
+        `select count(*)::int as count from ${orchestratorJobsSchema(shared.schema)}.job`,
+      );
+      expect(jobs).toEqual({ count: 0 });
+      // Schedules go through the orchestrated synchronizer, which hands
+      // Postgres-owned tasks back to Temporal.
+      expect(composed.client.syncScheduledTask).toBeFunction();
+    } finally {
+      await composed.close();
+    }
+  });
+
   test("a Postgres-only API refuses to start without the session coordinator's client", async () => {
     if (!shared) return;
     const created: string[] = [];
@@ -140,6 +184,7 @@ describe("API workflow client composition", () => {
           return fakeTemporal([]);
         },
         engines: engines.postgresOnly,
+        handoverSweepIntervalMs: 0,
       }),
     ).rejects.toThrow("session coordinator");
     expect(created).toEqual([]);

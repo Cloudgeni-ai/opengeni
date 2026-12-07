@@ -139,6 +139,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "slack_interaction_delivery_open_v1()",
   "queue_earliest_due_v1(text)",
   "summarize_automation_inventory_v1()",
+  "claim_due_scheduled_task_fires_v1(integer, integer)",
+  "list_scheduled_task_handover_candidates_v1(text, uuid, integer)",
 ] as const;
 
 /**
@@ -198,6 +200,10 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1715 granted both.
  * 1746 withholds the automation inventory summary; until it is granted, the
  * control worker does not export the opengeni_automations gauge.
+ * 1875 withholds the Postgres orchestrator's due scheduled-task claim and the
+ * handover candidate list; until they are granted, the scheduled-task tick
+ * and handover sweep report themselves unavailable (only with
+ * OPENGENI_ORCHESTRATOR=postgres or its drain do they run at all).
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -211,6 +217,8 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "summarize_automation_inventory_v1()",
+  "claim_due_scheduled_task_fires_v1(integer, integer)",
+  "list_scheduled_task_handover_candidates_v1(text, uuid, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -417,6 +425,15 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "event_sources",
     "connections",
     "opengeni_private.organization_tenancy_inventory_capabilities",
+  ],
+  "claim_due_scheduled_task_fires_v1(integer, integer)": [
+    "scheduled_task_orchestration",
+    "opengeni_private.maintenance_claim_capabilities",
+  ],
+  "list_scheduled_task_handover_candidates_v1(text, uuid, integer)": [
+    "scheduled_tasks",
+    "scheduled_task_orchestration",
+    "opengeni_private.maintenance_claim_capabilities",
   ],
 };
 
@@ -2505,6 +2522,7 @@ export const FORCE_RLS_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
+  "scheduled_task_orchestration",
   "scheduled_task_personal_resource_authorities",
   "scheduled_task_personal_resource_snapshots",
   "scheduled_task_reusable_connection_materializations",
@@ -2968,6 +2986,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
+  // 1875_scheduled_task_orchestration: the Postgres orchestrator's schedule state per task.
+  "scheduled_task_orchestration",
   "scheduled_task_schedule_outbox",
   "scheduled_task_start_pacing",
   "secret_approval_rules",

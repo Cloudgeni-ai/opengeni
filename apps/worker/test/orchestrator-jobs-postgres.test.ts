@@ -601,4 +601,53 @@ describe("job engine on PostgreSQL", () => {
     await unregisterPostgresInternalSchedules(engine.boss);
     expect(await shared!.admin.unsafe(`select 1 from ${schema}.schedule`)).toHaveLength(0);
   }, 60_000);
+
+  test("the worker entry opens nothing by default and runs lanes plus the schedule tick otherwise", async () => {
+    if (skip()) return;
+    const { openPostgresWorkerJobs } = await import("../src/orchestrator/jobs/worker-jobs");
+    const { testSettings } = await import("@opengeni/testing/settings");
+    const settings = testSettings({ dbSchema: shared!.schema });
+    const lines: string[] = [];
+    const observability = {
+      info: (message: string) => void lines.push(`info ${message}`),
+      warn: (message: string) => void lines.push(`warn ${message}`),
+      error: (message: string) => void lines.push(`error ${message}`),
+    } as never;
+    expect(
+      await openPostgresWorkerJobs({
+        settings,
+        engines: {
+          primary: "temporal",
+          temporal: true,
+          postgres: false,
+          postgresDrainNeedsMarker: false,
+        },
+        db: client!.db,
+        role: "control",
+        observability,
+      }),
+    ).toBeUndefined();
+    const opened = await openPostgresWorkerJobs({
+      settings,
+      engines: {
+        primary: "temporal",
+        temporal: true,
+        postgres: true,
+        postgresDrainNeedsMarker: false,
+      },
+      db: client!.db,
+      role: "control",
+      observability,
+      runtime: { idlePollMs: 100, shutdownGraceMs: 1_000 },
+    });
+    expect(opened?.primary).toBe(false);
+    await opened!.run({});
+    // Migration 1875 withholds the tick's claim routine until a later grant
+    // migration; the tick says so once and idles.
+    await until(
+      async () => lines.some((line) => line.includes("Postgres scheduled tasks are not firing")),
+      (found) => found,
+    );
+    await opened!.close();
+  }, 60_000);
 });

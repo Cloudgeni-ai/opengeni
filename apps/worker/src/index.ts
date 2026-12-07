@@ -937,7 +937,7 @@ export async function createOpenGeniWorkerService(
       activityDependencies: workerActivityDependencies,
     });
     // Postgres orchestrator jobs run the same activities.
-    postgresJobs?.run(
+    await postgresJobs?.run(
       (options.activities as Record<string, unknown> | undefined) ??
         (await createDefaultWorkerActivities(options.role, workerActivityDependencies)),
     );

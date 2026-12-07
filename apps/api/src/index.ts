@@ -60,7 +60,10 @@ import {
   type DocumentIndexClient,
   type SessionWorkflowClient,
 } from "./app";
-import { createOrchestratorWorkflowClient } from "./orchestrator/workflow-client";
+import {
+  createOrchestratorWorkflowClient,
+  type TemporalScheduleWriters,
+} from "./orchestrator/workflow-client";
 import { createApiNonSessionWorkflowStarts } from "./orchestrator/workflow-starts";
 import { startBrowserHoldRenewalPump } from "./browser-hold-renewal";
 import { startBillingCreditNotificationDelivery } from "./billing-credit-notifications";
@@ -146,6 +149,7 @@ export async function createTemporalWorkflowClient(
     agentId: string;
     operationId: string;
   }) => Promise<void>;
+  temporalSchedules?: TemporalScheduleWriters;
   close: () => Promise<void>;
 }> {
   const connection = await Connection.connect(temporalConnectionOptions(settings));
@@ -154,10 +158,10 @@ export async function createTemporalWorkflowClient(
     namespace: settings.temporalNamespace,
   });
   const starts = createApiNonSessionWorkflowStarts({ settings, db, workflow: temporal.workflow });
-  const scheduledTasks = createTemporalScheduleSynchronizer({
-    db,
-    withDeadline: (deadline, work) => temporal.withDeadline(deadline, work),
-    upsert: async (task) => {
+  const scheduleWriters = {
+    withDeadline: <T>(deadline: number, work: () => Promise<T>) =>
+      temporal.withDeadline(deadline, work),
+    upsert: async (task: ScheduledTask) => {
       const options = temporalScheduleOptions(task, settings.temporalTaskQueue);
       try {
         await temporal.schedule
@@ -168,14 +172,15 @@ export async function createTemporalWorkflowClient(
         await temporal.schedule.create(options);
       }
     },
-    remove: async (temporalScheduleId) => {
+    remove: async (temporalScheduleId: string) => {
       try {
         await temporal.schedule.getHandle(temporalScheduleId).delete();
       } catch (error) {
         if (!(error instanceof ScheduleNotFoundError)) throw error;
       }
     },
-  });
+  };
+  const scheduledTasks = createTemporalScheduleSynchronizer({ db, ...scheduleWriters });
   const client: SessionWorkflowClient = {
     signalUserMessage: async ({ eventId, workflowId }) => {
       await temporal.workflow.getHandle(workflowId).signal("userMessage", eventId);
@@ -267,6 +272,12 @@ export async function createTemporalWorkflowClient(
     documentIndexer: starts.documentIndexer,
     startScheduledTaskEventRun: starts.startScheduledTaskEventRun,
     startOrgAgentPublishMove: starts.startOrgAgentPublishMove,
+    // The Postgres orchestrator's schedule handover writes through these.
+    temporalSchedules: {
+      synchronizer: scheduledTasks,
+      schedule: temporal.schedule,
+      ...scheduleWriters,
+    },
     close: async () => {
       await connection.close();
     },
@@ -397,6 +408,7 @@ export async function startApi(options: StartApiOptions = {}) {
           settings,
           db: dbClient.db,
           createTemporal: () => createTemporalWorkflowClient(settings, dbClient.db),
+          logger: observability,
         }),
       {
         ...retryOptions,

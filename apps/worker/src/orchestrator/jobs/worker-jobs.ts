@@ -2,7 +2,6 @@ import type { OrchestratorEngines, Settings } from "@opengeni/config";
 import type { Database } from "@opengeni/db";
 import {
   ORCHESTRATOR_JOB_QUEUES,
-  ORCHESTRATOR_STEP_POLICIES,
   orchestratorStepJobOptions,
   orchestratorWorkflowEntry,
   type OrchestratorJobData,
@@ -10,8 +9,10 @@ import {
 } from "@opengeni/db/orchestrator-jobs";
 import type { Observability } from "@opengeni/observability";
 import type { DocumentServices } from "@opengeni/documents";
+import { nudgeScheduledTaskFire } from "@opengeni/db/orchestrator-schedules";
 import { startInternalMaintenanceCadences, type WorkflowStarter } from "../../internal-maintenance";
 import { createWorkerWorkflowStarts } from "../../workflow-starts";
+import type { ScheduledTaskTickHandle } from "../schedules";
 import type { JobActivities } from "./definitions";
 import {
   openPostgresJobsRuntime,
@@ -76,8 +77,12 @@ export type PostgresWorkerJobs = {
   primary: boolean;
   /** The worker's non-session starts on pg-boss; use them when `primary`. */
   starts: ReturnType<typeof createWorkerWorkflowStarts>;
-  /** Start taking jobs. */
-  run(activities: JobActivities): void;
+  /**
+   * Start taking jobs; control workers also start the user schedule tick
+   * (docs/postgres-orchestrator.md §2.4), which fires Postgres-owned tasks
+   * whether the engine is the primary or draining.
+   */
+  run(activities: JobActivities): Promise<void>;
   /**
    * Control worker that owns the internal schedules: crons and the
    * work-checked cadences on the Postgres engine when it is the primary,
@@ -109,19 +114,45 @@ export async function openPostgresWorkerJobs(input: {
   >;
 }): Promise<PostgresWorkerJobs | undefined> {
   if (!input.engines.postgres && input.engines.primary !== "postgres") return undefined;
+  const log = input.observability;
+  const onWorkflowDone = input.runtime?.onWorkflowDone;
   const runtime = await openPostgresJobsRuntime({
     settings: input.settings,
     db: input.db,
     role: input.role,
-    log: input.observability,
+    log,
     ...input.runtime,
+    onWorkflowDone: async (data, outcome) => {
+      // A buffered (BUFFER_ONE) user schedule fire starts once this one ends.
+      if (data.workflowType === "scheduledTaskFireWorkflow") {
+        const fire = data.input as { accountId?: string; workspaceId?: string; taskId?: string };
+        if (fire?.accountId && fire.workspaceId && fire.taskId) {
+          await nudgeScheduledTaskFire(input.db, {
+            accountId: fire.accountId,
+            workspaceId: fire.workspaceId,
+            taskId: fire.taskId,
+          });
+        }
+      }
+      await onWorkflowDone?.(data, outcome);
+    },
   });
   const primary = input.engines.primary === "postgres";
+  let tick: ScheduledTaskTickHandle | undefined;
   return {
     runtime,
     primary,
     starts: createWorkerWorkflowStarts(input.settings, runtime.workflow as never),
-    run: (activities) => runtime.runLanes(activities),
+    run: async (activities) => {
+      runtime.runLanes(activities);
+      if (input.role !== "control" || tick) return;
+      const { startScheduledTaskTick } = await import("../schedules");
+      tick = startScheduledTaskTick({
+        db: input.db,
+        jobs: runtime.jobs,
+        logger: scheduleLogger(log),
+      });
+    },
     startInternalSchedules: async ({ observability, documentServices }) => {
       if (!primary) {
         await unregisterPostgresInternalSchedules(runtime.boss);
@@ -136,12 +167,25 @@ export async function openPostgresWorkerJobs(input: {
         workflow: runtime.workflow as unknown as WorkflowStarter,
       });
     },
-    close: async () => await runtime.close(),
+    close: async () => {
+      await tick?.close();
+      await runtime.close();
+    },
   };
 }
 
-/** Policies are part of the cron rows; exported for tests. */
-export const POSTGRES_INTERNAL_SCHEDULE_POLICIES = {
-  fileUploadReaperWorkflow: ORCHESTRATOR_STEP_POLICIES.fileUploadSweep,
-  sessionStorageMaintenanceWorkflow: ORCHESTRATOR_STEP_POLICIES.maintainSessionStorage,
-};
+function scheduleLogger(log: Observability) {
+  const line =
+    (level: "info" | "warn" | "error") =>
+    (message?: unknown, ...rest: unknown[]) => {
+      const [only] = rest;
+      const attributes =
+        rest.length === 1 && only !== null && typeof only === "object" && !Array.isArray(only)
+          ? (only as Record<string, unknown>)
+          : rest.length > 0
+            ? { detail: rest.map(String).join(" ") }
+            : {};
+      log[level](String(message), attributes);
+    };
+  return { info: line("info"), warn: line("warn"), error: line("error") };
+}

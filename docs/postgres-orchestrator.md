@@ -162,14 +162,42 @@ As built:
 
 ### 2.4 User schedules
 
-`scheduled_tasks` gains the owning backend and `next_fire_at`. A tick claims
-due tasks with `SKIP LOCKED`, fires each nominal time once (producer key per
-task and nominal time, in the same format Temporal Schedules use so a
-boundary fire is deduplicated across backends) and computes the next time.
-Semantics match the Temporal Schedule spec used today: calendar with time
-zone (DST included), interval with phase from `startAt` and `startAt`/`endAt`,
-run once, 24 h catch-up window, overlap SKIP / BUFFER_ONE / ALLOW_ALL, pause.
-This replaces `temporal-schedule-sync.ts` and its outboxes on the Postgres path.
+The owning backend, `next_fire_at` and the scheduler bookkeeping live in a
+side table, `scheduled_task_orchestration` (migration 1875), one row per task
+the orchestrator has taken over; a task without a row is Temporal's. It is
+not columns on `scheduled_tasks`: that table has many BEFORE UPDATE triggers
+and change notifications, and the tick writes its row on every fire. The row
+holds the schedule as last applied (spec, overlap policy, paused, like a
+Temporal Schedule's copy; the tick never reads the live task row), Temporal's
+scheduler state (LastProcessedTime as `processed_through`, UpdateTime as
+`spec_updated_at`, the BUFFER_ONE entry, remaining actions), the last
+started fire, a short tick claim and an unfinished handover's state.
+
+- **Calculator and state machine** (`packages/core/src/orchestrator`): a port
+  of the Temporal server's spec and scheduler code, checked against a real
+  Temporal server's answers (calendar with time zone and DST, interval with
+  phase from `startAt`, `startAt`/`endAt`, run once, 24 h catch-up window,
+  buffer of 1000, overlap SKIP / BUFFER_ONE / ALLOW_ALL, pause, update).
+- **Tick** (`apps/worker/src/orchestrator/schedules`, control workers): claims
+  due Postgres-owned rows across workspaces (`claim_due_scheduled_task_fires_v1`,
+  `SKIP LOCKED` plus a lease), then per task, in its workspace scope, locks
+  the row, re-checks it, runs one scheduler pass and enqueues each start as
+  `scheduledTaskFireWorkflow` with Temporal's action workflow id
+  (`<schedule id>-workflow-<UTC second>Z`, REJECT_DUPLICATE) in the same
+  transaction. A fire's end calls `nudgeScheduledTaskFire` so a buffered
+  start runs at the next tick.
+- **Sync** (`apps/api/src/orchestrator/scheduled-task-sync.ts`): same shape as
+  the Temporal synchronizer, under the same per-schedule advisory lock. It
+  processes what is due under the old applied schedule, then applies the
+  update (or create) and drains the buffer, as a Temporal Schedule update
+  does; delete and manual remove the row. With only the Temporal engine the
+  factory returns the Temporal synchronizer itself. This replaces
+  `temporal-schedule-sync.ts` and its outboxes on the Postgres path (the
+  lifecycle and cleanup pumps keep calling the same client methods).
+- The claim and the handover listing are SECURITY DEFINER routines created
+  without runtime EXECUTE (the previous release's readiness refuses unknown
+  definers it can execute); a later migration grants them, and until then
+  the tick and the sweep log that they are unavailable.
 
 ## 3. Cutover and rollback
 
@@ -191,10 +219,23 @@ chooses the primary for new work.
   workflow never splits across engines. On shutdown the lanes stop fetching
   and in-flight steps finish within the grace period
   (`PostgresJobsRuntime.close`).
-- **Schedules.** Each task is handed over individually: pause the Temporal
-  schedule, read its last and next action times, move `next_fire_at` there,
-  flip the owner, delete the Temporal schedule. The shared producer key makes a
-  boundary fire idempotent.
+- **Schedules.** Each task is handed over individually by the API (which owns
+  every Temporal Schedule write), from its sync and from a handover sweep.
+  Every step is its own transaction under the task's schedule writer lock,
+  records its progress in the row and is safe to repeat.
+  Temporal to Postgres: describe the schedule; while a SKIP or BUFFER_ONE
+  action runs, defer; record the pause intent with N0, the first upcoming
+  action time, then pause; describe again and, once paused with nothing
+  running, set `processed_through` = W = max(N0 − 1 s, the latest action's
+  nominal time), restore a BUFFER_ONE start the pause dropped, flip the owner
+  and delete the schedule. Times up to W were Temporal's to take, times after
+  W are the Postgres side's.
+  Postgres to Temporal: process due fires up to T1 = now; while a fire runs
+  (not ALLOW_ALL), defer; flip the owner with T1 recorded, create the
+  schedule (it processes times after its creation C) and backfill (T1, C].
+  Both backends start a nominal time under the same workflow id, which the
+  fire uses as its run's producer key, so a time that still reaches both
+  (for example through a replica that does not route yet) yields one run.
 - **Rollback** flips `OPENGENI_ORCHESTRATOR` back; the cutover marker keeps the
   Postgres engine draining what it owns.
 

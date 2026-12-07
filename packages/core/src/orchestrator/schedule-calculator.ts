@@ -29,6 +29,8 @@ import type { ScheduledTaskScheduleSpec } from "@opengeni/contracts";
 
 const MAX_CALENDAR_YEAR = 2100;
 const HOUR_SECONDS = 3_600;
+/** ListScheduleMatchingTimes answers at most this many times. */
+export const SCHEDULE_MATCHING_TIMES_LIMIT = 1_000;
 
 const DAY_OF_WEEK: Record<string, number> = {
   SUNDAY: 0,
@@ -149,13 +151,14 @@ export function nextScheduleTimeMs(spec: CompiledScheduleSpec, afterMs: number):
 
 /**
  * Every nominal time t with start < t <= end, in order, as the Temporal
- * scheduler visits them (`ListScheduleMatchingTimes` and processTimeRange).
+ * scheduler visits them (`ListScheduleMatchingTimes` and processTimeRange),
+ * at most `limit` of them (the server's cap is 1000).
  */
 export function scheduleMatchingTimes(
   schedule: ScheduledTaskScheduleSpec,
   startMs: number,
   endMs: number,
-  limit = 100_000,
+  limit = SCHEDULE_MATCHING_TIMES_LIMIT,
 ): number[] {
   const spec = compileScheduledTaskSpec(schedule);
   if (!spec) return [];
@@ -168,6 +171,29 @@ export function scheduleMatchingTimes(
     cursor = next;
   }
   return times;
+}
+
+/**
+ * Like `nextScheduleTimeMs`, but always strictly after `afterMs`. Temporal's
+ * GetNextTime can answer its own input forever where a calendar day does not
+ * exist (Pacific/Apia on 2011-12-30); a scheduler must still make progress,
+ * so such an answer is skipped by searching again from a later second: one
+ * second later at first, then twice as far each time, at most 15 minutes
+ * (Opengeni calendars match at most daily, so no later match is jumped).
+ */
+export function nextScheduleTimeAfterMs(
+  spec: CompiledScheduleSpec,
+  afterMs: number,
+): number | null {
+  let cursor = afterMs;
+  let stepMs = 1_000;
+  for (let attempt = 0; attempt < 512; attempt += 1) {
+    const next = nextScheduleTimeMs(spec, cursor);
+    if (next === null || next > afterMs) return next;
+    cursor = Math.max(cursor, next) + stepMs;
+    stepMs = Math.min(stepMs * 2, 15 * 60_000);
+  }
+  return null;
 }
 
 /**
@@ -237,8 +263,14 @@ export function zoneOffsetSeconds(timeZone: string, unixSeconds: number): number
   let year = field("year");
   if (parts.find((part) => part.type === "era")?.value === "BC") year = 1 - year;
   const wall =
-    Date.UTC(year, field("month") - 1, field("day"), field("hour"), field("minute"), field("second")) /
-    1_000;
+    Date.UTC(
+      year,
+      field("month") - 1,
+      field("day"),
+      field("hour"),
+      field("minute"),
+      field("second"),
+    ) / 1_000;
   return wall - unixSeconds;
 }
 
@@ -394,4 +426,3 @@ function calendarNext(cc: CompiledCalendar, afterMs: number): number | null {
   }
   return null;
 }
-

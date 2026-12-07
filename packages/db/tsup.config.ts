@@ -49,6 +49,8 @@ export default defineConfig({
     "mcp-operations": "src/mcp-operations.ts",
     "provider-recovery-clock": "src/provider-recovery-clock.ts",
     "app-action-targets": "src/app-action-targets.ts",
+    "orchestrator-jobs": "src/orchestrator-jobs.ts",
+    "orchestrator-schedules": "src/orchestrator-schedules.ts",
   },
   format: ["esm"],
   target: "es2022",
