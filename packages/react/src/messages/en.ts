@@ -2051,10 +2051,12 @@ export const englishMessages = {
   "humanInputDelegation.message": "Let the agent decide: {question}",
   "humanInputDelegation.messageWithMore": "Let the agent decide: {question} (+{more} more)",
   "humanInputForm.back": "Back",
+  "humanInputForm.less": "less",
   "humanInputForm.loadingTheExactSkillFiles": "Loading the exact Skill files…",
   "humanInputForm.loadTheExactSkillFiles": "Load the exact Skill files before saving.",
   "humanInputForm.loadTheExactSkillProposal":
     "Load the exact Skill proposal before approving permanent deletion.",
+  "humanInputForm.more": "more",
   "humanInputForm.next": "Next",
   "humanInputForm.otherAnswerForVisiblelabel": "{other} answer for {visibleLabel}",
   "humanInputForm.permanentlyDeletesThisSkillAnd":
@@ -2133,7 +2135,7 @@ export const englishMessages = {
   "humanInputModel.thisTask2": "This chat",
   "humanInputModel.thisTaskDescription": "Only this chat and the agents it starts can use it.",
   "humanInputModel.thisWorkspace": "this workspace",
-  "humanInputModel.thisWorkspace2": "Whole workspace",
+  "humanInputModel.thisWorkspace2": "Workspace",
   "humanInputModel.thisWorkspaceDescription":
     "Everyone in this workspace and their agents can use it.",
   "humanInputModel.token": "Token",
@@ -4272,7 +4274,7 @@ export const englishMessages = {
     "Only this chat and the agents it starts can use it.",
   "native.timeline.secretFieldModel.undo": "Undo",
   "native.timeline.secretFieldModel.value": "Value",
-  "native.timeline.secretFieldModel.workspace": "Whole workspace",
+  "native.timeline.secretFieldModel.workspace": "Workspace",
   "native.timeline.secretFieldModel.workspaceDescription":
     "Everyone in this workspace and their agents can use it.",
   "native.timeline.secretFieldModel.yourLoginForSite": "Your login for {site}",

@@ -928,6 +928,29 @@ describe("HumanInputForm yes/no decisions", () => {
     expect(mounted.container.textContent).toContain("Other");
   });
 
+  test("a labelled decision shows its help text once, in the header paragraph", async () => {
+    const request = decision(["Cancel", "Approve"]);
+    const withHelp = {
+      ...request,
+      questions: [{ ...request.questions[0]!, helpText: "Only your profile changes." }],
+    };
+    mounted = await renderComponent(
+      createElement(HumanInputForm, {
+        request: withHelp,
+        decisionButtons: true,
+        onSubmit: () => undefined,
+        autoFocus: false,
+      }),
+    );
+    const text = mounted.container.textContent ?? "";
+    expect(text.split("Only your profile changes.")).toHaveLength(2);
+    expect(mounted.container.querySelector("header")?.textContent).toContain(
+      "Only your profile changes.",
+    );
+    // Option descriptions still show in the body.
+    expect(text).toContain("first");
+  });
+
   test("the console keeps the full form unless decision buttons are requested", async () => {
     mounted = await renderComponent(
       createElement(HumanInputForm, {
