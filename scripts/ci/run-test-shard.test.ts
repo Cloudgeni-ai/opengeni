@@ -1,32 +1,23 @@
 import { describe, expect, test } from "bun:test";
+import { environment, orchestratorOption } from "./run-test-shard";
 
-import { environment, parseOrchestratorBackend } from "./run-test-shard";
-
-describe("real-service shard environment", () => {
-  const source = {
-    PATH: "/usr/bin",
-    OPENGENI_ORCHESTRATOR: "postgres",
-    OPENGENI_TEMPORAL_HOST: "temporal:7233",
-  };
-
-  test("strips inherited Opengeni settings and keeps the default orchestrator", () => {
-    const env = environment(undefined, source);
-    expect(env.PATH).toBe("/usr/bin");
+describe("run-test-shard orchestrator option", () => {
+  test("omitted flag keeps the default engine and strips inherited settings", () => {
+    expect(orchestratorOption(["--tier", "integration"])).toBeUndefined();
+    const env = environment({ OPENGENI_ORCHESTRATOR: "postgres", PATH: "/bin" });
     expect(env.OPENGENI_ORCHESTRATOR).toBeUndefined();
-    expect(env.OPENGENI_TEMPORAL_HOST).toBeUndefined();
+    expect(env.PATH).toBe("/bin");
     expect(env.OPENGENI_REQUIRE_REAL_DB).toBe("1");
   });
 
-  test("the Postgres-orchestrator variant sets only OPENGENI_ORCHESTRATOR", () => {
-    const env = environment("postgres", source);
-    const baseline = environment(undefined, source);
-    expect(env).toEqual({ ...baseline, OPENGENI_ORCHESTRATOR: "postgres" });
+  test("--orchestrator postgres selects the Postgres session engine", () => {
+    const orchestrator = orchestratorOption(["--orchestrator", "postgres"]);
+    expect(orchestrator).toBe("postgres");
+    expect(environment({}, { orchestrator }).OPENGENI_ORCHESTRATOR).toBe("postgres");
   });
 
-  test("rejects unknown orchestrators", () => {
-    expect(parseOrchestratorBackend(undefined)).toBeUndefined();
-    expect(parseOrchestratorBackend("postgres")).toBe("postgres");
-    expect(parseOrchestratorBackend("temporal")).toBe("temporal");
-    expect(() => parseOrchestratorBackend("postgress")).toThrow("--orchestrator must be");
+  test("rejects unknown engines", () => {
+    expect(() => orchestratorOption(["--orchestrator", "pgboss"])).toThrow();
+    expect(() => orchestratorOption(["--orchestrator"])).toThrow();
   });
 });

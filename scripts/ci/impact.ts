@@ -204,6 +204,16 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/db",
     "@opengeni/events",
   ],
+  "test/integration/postgres-orchestrator.integration.ts": [
+    "@opengeni/worker-bundle",
+    "@opengeni/db",
+    "@opengeni/testing",
+  ],
+  "test/integration/postgres-orchestrator-cutover.integration.ts": [
+    "@opengeni/worker-bundle",
+    "@opengeni/db",
+    "@opengeni/testing",
+  ],
   "test/integration/session-usage-limit-restart.integration.ts": [
     "@opengeni/api-router",
     "@opengeni/worker-bundle",

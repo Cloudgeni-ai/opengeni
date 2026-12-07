@@ -1,0 +1,367 @@
+import { WorkflowNotFoundError } from "@temporalio/client";
+import { sql } from "drizzle-orm";
+import {
+  createDb,
+  createOrchestratorNotificationSource,
+  readOrchestratorSessionByWorkflowId,
+  signalOrchestratorSession,
+  type Database,
+  type OrchestratorNotificationSource,
+  type OrchestratorQuiescenceProof,
+  type OrchestratorSessionSignalKind,
+} from "@opengeni/db";
+import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { PostgresSessionCoordinator } from "../../../apps/worker/src/orchestrator/coordinator";
+import {
+  fixedTurnAdmission,
+  PostgresTurnRunner,
+  type TurnAdmissionPort,
+} from "../../../apps/worker/src/orchestrator/turn-runner";
+import { turnTaskQueue } from "../../../apps/worker/src/workflows/activities";
+
+/**
+ * Runs the session-workflow integration scenarios against the Postgres
+ * orchestrator (OPENGENI_ORCHESTRATOR=postgres) with the same in-memory
+ * activities the Temporal runs use: the coordinator and the turn runner run
+ * in this process on a real PostgreSQL database, and a Temporal-shaped
+ * client shim starts, signals and awaits session loops through the
+ * orchestrator tables.
+ */
+
+export type OrchestratorTestBackend = "temporal" | "postgres";
+
+export function orchestratorTestBackend(): OrchestratorTestBackend {
+  return process.env.OPENGENI_ORCHESTRATOR?.trim() === "postgres" ? "postgres" : "temporal";
+}
+
+export type OrchestratorTestDatabase = {
+  db: Database;
+  appUrl: string;
+  /** A separate pool (a separate process's connections). */
+  pool: () => { db: Database; close: () => Promise<void> };
+  notifications: () => OrchestratorNotificationSource;
+  close: () => Promise<void>;
+};
+
+export async function acquireOrchestratorTestDatabase(label: string): Promise<OrchestratorTestDatabase> {
+  const shared = await acquireSharedTestDatabase(label);
+  if (!shared) throw new Error("the Postgres orchestrator tests need a real PostgreSQL database");
+  const client = createDb(shared.appUrl, { max: 20 });
+  const sources: OrchestratorNotificationSource[] = [];
+  return {
+    db: client.db,
+    appUrl: shared.appUrl,
+    pool: () => createDb(shared.appUrl, { max: 10 }),
+    notifications: () => {
+      const source = createOrchestratorNotificationSource(shared.appUrl, { reconnectDelayMs: 100 });
+      sources.push(source);
+      return source;
+    },
+    close: async () => {
+      await Promise.allSettled(sources.map((source) => source.close()));
+      await client.close();
+      await shared.release();
+    },
+  };
+}
+
+/** Runs that ended with a workflow-level failure, newest last (any test worker). */
+const failedRuns: Array<{ workflowId: string; error: unknown }> = [];
+
+/**
+ * The orchestrator view of a database a suite already owns (its own migrated
+ * test database): the suite's pool plus LISTEN connections opened on demand.
+ */
+export function orchestratorTestDatabaseAt(databaseUrl: string, db: Database): OrchestratorTestDatabase {
+  const sources: OrchestratorNotificationSource[] = [];
+  return {
+    db,
+    appUrl: databaseUrl,
+    pool: () => createDb(databaseUrl, { max: 10 }),
+    notifications: () => {
+      const source = createOrchestratorNotificationSource(databaseUrl, { reconnectDelayMs: 100 });
+      sources.push(source);
+      return source;
+    },
+    close: async () => {
+      await Promise.allSettled(sources.map((source) => source.close()));
+    },
+  };
+}
+
+export type PostgresTestWorkerOptions = {
+  capacityWakeJitterMaxMs?: number;
+  admission?: TurnAdmissionPort;
+  /** Skip LISTEN (polls only), to prove a lost NOTIFY delays but never loses a wake. */
+  withoutNotifications?: boolean;
+  leaseMs?: number;
+  renewEveryMs?: number;
+  parkAfterMs?: number;
+  claimPollMs?: number;
+  dispatchPollMs?: number;
+  sweepEveryMs?: number;
+  heartbeatTimeoutMs?: number;
+  turnShutdownGraceMs?: number;
+  turnShutdownForceMs?: number;
+  owner?: string;
+  maxConcurrentLoops?: number;
+  /** Another process's pool, so a test can cut it off like a crashed process. */
+  db?: Database;
+  /** Run only one half (a control-only or turn-only process). */
+  roles?: Array<"control" | "turn">;
+  observability?: ConstructorParameters<typeof PostgresSessionCoordinator>[0]["observability"];
+};
+
+export type PostgresTestWorker = {
+  run: () => Promise<void>;
+  shutdown: () => void;
+  coordinator?: PostgresSessionCoordinator;
+  runner?: PostgresTurnRunner;
+};
+
+/** The Postgres counterpart of the suites' `testWorker`: same defaults, same activities. */
+export function postgresTestWorker(
+  database: OrchestratorTestDatabase,
+  taskQueue: string,
+  activities: Record<string, (...args: any[]) => Promise<unknown>>,
+  options: PostgresTestWorkerOptions = {},
+): PostgresTestWorker {
+  const defaults = {
+    enqueueGoalRetryWake: async () => undefined,
+    maybeContinueGoal: async () => ({ action: "none" }),
+    getCodexCapacityWait: async () => null,
+    reconcileCodexCapacityWait: async () => ({ action: "stale" }),
+    reconcileSessionAttemptQuiescence: async () => ({ action: "stale" }),
+    reserveScheduledTaskStartSlot: async () => ({ delayMs: 0 }),
+    ...activities,
+  };
+  const { runAgentTurn, ...controlActivities } = defaults;
+  const roles = options.roles ?? ["control", "turn"];
+  const notifications = options.withoutNotifications ? undefined : database.notifications();
+  const coordinator = roles.includes("control")
+    ? new PostgresSessionCoordinator({
+        db: options.db ?? database.db,
+        ...(options.maxConcurrentLoops ? { maxConcurrentLoops: options.maxConcurrentLoops } : {}),
+        taskQueue,
+        activities: controlActivities,
+        ...(notifications ? { notifications } : {}),
+        ...(options.observability ? { observability: options.observability } : {}),
+        ...(options.owner ? { owner: `${options.owner}:control` } : {}),
+        capacityWakeJitterMaxMs: options.capacityWakeJitterMaxMs ?? 0,
+        leaseMs: options.leaseMs ?? 6_000,
+        renewEveryMs: options.renewEveryMs ?? 1_000,
+        claimPollMs: options.claimPollMs ?? 250,
+        dispatchPollMs: options.dispatchPollMs ?? 250,
+        parkAfterMs: options.parkAfterMs ?? 60_000,
+        sweepEveryMs: options.sweepEveryMs ?? 500,
+        wakeOutboxPump: false,
+        onRunFailed: ({ workflowId, error }) => failedRuns.push({ workflowId, error }),
+      })
+    : undefined;
+  const runner =
+    roles.includes("turn") && runAgentTurn
+      ? new PostgresTurnRunner({
+          db: options.db ?? database.db,
+          taskQueue: turnTaskQueue(taskQueue),
+          activities: { runAgentTurn },
+          admission: options.admission ?? fixedTurnAdmission(8),
+          ...(notifications ? { notifications } : {}),
+          ...(options.observability ? { observability: options.observability } : {}),
+          ...(options.owner ? { owner: `${options.owner}:turn` } : {}),
+          leaseMs: options.leaseMs ?? 6_000,
+          renewEveryMs: options.renewEveryMs ?? 1_000,
+          pollMs: 250,
+          heartbeatTimeoutMs: options.heartbeatTimeoutMs ?? 120_000,
+          shutdownGraceMs: options.turnShutdownGraceMs ?? 2_000,
+          shutdownForceMs: options.turnShutdownForceMs ?? 2_000,
+        })
+      : undefined;
+  let release: () => void = () => undefined;
+  const stopped = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let running: Promise<void> | undefined;
+  return {
+    coordinator,
+    runner,
+    run: () => {
+      running ??= (async () => {
+        coordinator?.start();
+        runner?.start();
+        await stopped;
+        await Promise.all([coordinator?.shutdown(), runner?.shutdown()]);
+        await notifications?.close();
+      })();
+      return running;
+    },
+    shutdown: () => release(),
+  };
+}
+
+type StartOptions = {
+  taskQueue: string;
+  workflowId: string;
+  args?: unknown[];
+  signal?: string;
+  signalArgs?: unknown[];
+  [key: string]: unknown;
+};
+
+function signalKind(name: string): OrchestratorSessionSignalKind {
+  switch (name) {
+    case "userMessage":
+    case "queueChanged":
+    case "approvalDecision":
+    case "sessionControl":
+    case "codexCapacityChanged":
+    case "sessionAttemptQuiesced":
+      return name;
+    default:
+      throw new Error(`the Postgres orchestrator has no session signal ${name}`);
+  }
+}
+
+/**
+ * Closed: no live lease and no durable timer (or the row was removed). A loop
+ * parked until its next signal keeps `next_wake_at = 'infinity'`, so it is
+ * still open, as its Temporal workflow would be.
+ */
+export async function postgresSessionClosed(db: Database, workflowId: string): Promise<boolean> {
+  const row = await readOrchestratorSessionByWorkflowId(db, workflowId);
+  return row === null || (row.leaseOwner === null && row.nextWakeAtMs === null);
+}
+
+/**
+ * Wait for every handle's result, and on timeout fail with the orchestrator
+ * rows of the sessions still open, so a hang names its stuck state.
+ */
+export async function orchestratorResultsWithin(
+  db: Database,
+  handles: Array<{ workflowId: string; result: () => Promise<unknown> }>,
+  timeoutMs: number,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+  });
+  try {
+    const outcome = await Promise.race([Promise.all(handles.map((handle) => handle.result())), timedOut]);
+    if (outcome !== "timeout") return;
+  } finally {
+    clearTimeout(timer);
+  }
+  const open: unknown[] = [];
+  for (const handle of handles) {
+    if (await postgresSessionClosed(db, handle.workflowId)) continue;
+    const row = await readOrchestratorSessionByWorkflowId(db, handle.workflowId);
+    const dispatches = row
+      ? await db.execute(
+          sql`select id, state, coordinator_epoch::float8 as epoch, worker_lease_owner, outcome_processed_at is not null as processed,
+            cancel_requested_at is not null as cancel_requested from orchestrator_turn_dispatches
+            where session_id = ${row.sessionId}::uuid order by queued_at`,
+        )
+      : [];
+    open.push({ session: row, dispatches });
+  }
+  const activity = await db.execute(
+    sql`select state, wait_event_type, wait_event, left(query, 120) as query from pg_stat_activity
+      where datname = current_database() and pid <> pg_backend_pid() and state <> 'idle'`,
+  );
+  throw new Error(
+    `${open.length} of ${handles.length} sessions still open after ${timeoutMs} ms: ${JSON.stringify({ open, activity }, null, 2)}`,
+  );
+}
+
+/**
+ * The slice of `@temporalio/client`'s `Client` the session scenarios use,
+ * backed by the orchestrator tables. `result()` resolves when the session's
+ * loop closed (Temporal: the workflow completed); a loop failure rejects it.
+ */
+export function postgresSessionClient(db: Database, options: { resultPollMs?: number } = {}) {
+  const identities = new Map<string, { accountId: string; workspaceId: string; sessionId: string; taskQueue: string }>();
+  const send = async (
+    workflowId: string,
+    name: string,
+    args: unknown[],
+    start: boolean,
+  ): Promise<boolean> => {
+    const identity = identities.get(workflowId);
+    if (!identity) throw new WorkflowNotFoundError("workflow not found", workflowId, undefined);
+    const kind = signalKind(name);
+    const delivered = await signalOrchestratorSession(db, {
+      ...identity,
+      workflowId,
+      kind,
+      ...(kind === "sessionAttemptQuiesced" ? { proof: args[0] as OrchestratorQuiescenceProof } : {}),
+      start,
+    });
+    return delivered.delivered;
+  };
+  // Temporal's run id of a started handle: the live run, or the run the
+  // signal makes due (the next claim bumps the epoch).
+  const runIdAfter = async (workflowId: string): Promise<string> => {
+    const row = await readOrchestratorSessionByWorkflowId(db, workflowId);
+    if (!row) return "pg:none";
+    return `pg-epoch:${row.leaseLive ? row.epoch : row.epoch + 1}`;
+  };
+  const failuresOf = (workflowId: string) => failedRuns.filter((run) => run.workflowId === workflowId);
+  const handle = (
+    workflowId: string,
+    firstExecutionRunId?: string,
+    failuresBefore = failuresOf(workflowId).length,
+  ) => {
+    return {
+    workflowId,
+    firstExecutionRunId,
+    signal: async (name: string, ...args: unknown[]) => {
+      if (!(await send(workflowId, name, args, false))) {
+        throw new WorkflowNotFoundError("workflow not found", workflowId, undefined);
+      }
+    },
+    result: async () => {
+      for (;;) {
+        const failures = failuresOf(workflowId);
+        if (failures.length > failuresBefore) {
+          throw new Error("Workflow execution failed", { cause: failures.at(-1)?.error });
+        }
+        if (await postgresSessionClosed(db, workflowId)) return undefined;
+        await new Promise((resolve) => setTimeout(resolve, options.resultPollMs ?? 100));
+      }
+    },
+    };
+  };
+  const register = (start: StartOptions) => {
+    const input = (start.args?.[0] ?? {}) as { accountId?: string; workspaceId?: string; sessionId?: string };
+    if (!input.accountId || !input.workspaceId || !input.sessionId) {
+      throw new Error("sessionWorkflow input needs accountId, workspaceId and sessionId");
+    }
+    identities.set(start.workflowId, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      taskQueue: start.taskQueue,
+    });
+  };
+  return {
+    workflow: {
+      start: async (type: string, start: StartOptions) => {
+        if (type !== "sessionWorkflow") throw new Error(`${type} is not a session workflow`);
+        register(start);
+        const before = failuresOf(start.workflowId).length;
+        await send(start.workflowId, "queueChanged", [], true);
+        return handle(start.workflowId, await runIdAfter(start.workflowId), before);
+      },
+      signalWithStart: async (type: string, start: StartOptions) => {
+        if (type !== "sessionWorkflow") throw new Error(`${type} is not a session workflow`);
+        register(start);
+        const before = failuresOf(start.workflowId).length;
+        await send(start.workflowId, start.signal ?? "queueChanged", start.signalArgs ?? [], true);
+        return handle(start.workflowId, await runIdAfter(start.workflowId), before);
+      },
+      getHandle: (workflowId: string, runId?: string) => {
+        if (runId !== undefined) throw new Error("the Postgres orchestrator keeps no per-run handles");
+        return handle(workflowId);
+      },
+    },
+  };
+}

@@ -1,5 +1,8 @@
 export * from "./billing-credit-notifications";
 export * from "./account-denial";
+export * from "./orchestrator";
+export * from "./orchestrator-notifications";
+export * from "./orchestrator-routing";
 import {
   recoverProviderClockAfterDependencyWait,
   PROVIDER_RECOVERY_SUSPENDED_AT,
@@ -1679,6 +1682,8 @@ import {
 export {
   createDb,
   sessionListChangesFor,
+  databaseListenConnectionFor,
+  type DatabaseListenConnection,
   databasePoolOptions,
   databaseReconnectBackoffSeconds,
   DEFAULT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS,

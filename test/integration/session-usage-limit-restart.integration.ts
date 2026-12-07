@@ -43,6 +43,11 @@ type UsageLimitRead = {
   unpricedCalls: number;
 };
 
+// OPENGENI_ORCHESTRATOR=postgres (inherited by the API and worker processes)
+// runs the same crash and wakes on the Postgres orchestrator with no Temporal:
+// the expired turn lease, not a heartbeat timeout, hands the turn over.
+const backend = process.env.OPENGENI_ORCHESTRATOR?.trim() === "postgres" ? "postgres" : "temporal";
+
 const root = new URL("../..", import.meta.url).pathname;
 const LIMIT_MICROS = 150;
 
@@ -59,29 +64,29 @@ type Stack = {
 async function services(): Promise<Stack> {
   const natsUrl = process.env.OPENGENI_TEST_NATS_URL?.trim();
   const temporalHost = process.env.OPENGENI_TEST_TEMPORAL_HOST?.trim();
-  if (Boolean(natsUrl) !== Boolean(temporalHost)) {
+  if (backend === "temporal" && Boolean(natsUrl) !== Boolean(temporalHost)) {
     throw new Error("Set OPENGENI_TEST_NATS_URL and OPENGENI_TEST_TEMPORAL_HOST together");
   }
-  if (natsUrl && temporalHost) {
+  if (natsUrl && (temporalHost || backend === "postgres")) {
     const db = await acquireRestrictedRuntimeTestDatabase("usage-limit-restart");
     if (!db) throw new Error("Native services need OPENGENI_TEST_PG_URL as well");
     return {
       databaseUrl: db.appUrl,
       schema: db.schema,
       natsUrl,
-      temporalHost,
+      temporalHost: backend === "postgres" ? "" : (temporalHost ?? ""),
       admin: db.admin,
       down: db.release,
     };
   }
-  const started = await startTestServices({ temporal: true });
+  const started = await startTestServices({ temporal: backend === "temporal" });
   await started.migrate();
   const admin = postgres(started.databaseUrl, { max: 2 });
   return {
     databaseUrl: started.runtimeDatabaseUrl,
     schema: "",
     natsUrl: started.natsUrl,
-    temporalHost: started.temporalHost,
+    temporalHost: backend === "postgres" ? "" : started.temporalHost,
     admin,
     down: async () => {
       await admin.end().catch(() => undefined);
@@ -114,7 +119,7 @@ test("a worker crash and repeated wakes at the task usage limit never replay or 
     OPENGENI_DATABASE_URL: stack.databaseUrl,
     ...(stack.schema ? { OPENGENI_DB_SCHEMA: stack.schema } : {}),
     OPENGENI_NATS_URL: stack.natsUrl,
-    OPENGENI_TEMPORAL_HOST: stack.temporalHost,
+    ...(stack.temporalHost ? { OPENGENI_TEMPORAL_HOST: stack.temporalHost } : {}),
     OPENGENI_TEMPORAL_NAMESPACE: "default",
     OPENGENI_TEMPORAL_TASK_QUEUE: `usage-limit-restart-${crypto.randomUUID()}`,
     OPENGENI_API_HOST: "127.0.0.1",
@@ -253,14 +258,28 @@ test("a worker crash and repeated wakes at the task usage limit never replay or 
     // activity until its two-minute start-to-close retry, which is the
     // platform's crash-recovery bound but longer than this quiet-phase check,
     // so crash only once the run has closed.
-    temporal = await Connection.connect({ address: stack.temporalHost });
-    const workflow = new Client({ connection: temporal }).workflow.getHandle(
-      `session-${sessionId}`,
-    );
-    await waitFor(async () => (await workflow.describe()).status.name !== "RUNNING", {
-      timeoutMs: 60_000,
-      describe,
-    });
+    if (backend === "postgres") {
+      const table = stack.schema ? `"${stack.schema}".orchestrator_sessions` : "orchestrator_sessions";
+      await waitFor(
+        async () => {
+          const rows = await stack.admin.unsafe<Array<{ closed: boolean }>>(
+            `select (lease_owner is null and next_wake_at is null) as closed from ${table} where workflow_id = $1`,
+            [`session-${sessionId}`],
+          );
+          return rows.length === 0 || rows[0]!.closed;
+        },
+        { timeoutMs: 60_000, describe },
+      );
+    } else {
+      temporal = await Connection.connect({ address: stack.temporalHost });
+      const workflow = new Client({ connection: temporal }).workflow.getHandle(
+        `session-${sessionId}`,
+      );
+      await waitFor(async () => (await workflow.describe()).status.name !== "RUNNING", {
+        timeoutMs: 60_000,
+        describe,
+      });
+    }
     await crash(generations.at(-1)!);
     await startWorkers("answer");
     await Bun.sleep(15_000);

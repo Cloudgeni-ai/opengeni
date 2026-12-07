@@ -1,0 +1,1135 @@
+import { sql } from "drizzle-orm";
+import { rawRows, type Database } from "./database";
+
+/**
+ * SQL for the Postgres-native orchestrator (docs/postgres-orchestrator.md
+ * §2.1, §2.2, §3; migration 1873). Only processes that run the Postgres
+ * engine call these; with the default OPENGENI_ORCHESTRATOR=temporal nothing
+ * here runs.
+ *
+ * Every statement is a single autocommit statement so its NOTIFY is sent when
+ * it commits. Timestamps come back as epoch milliseconds read from the
+ * database clock, and counters as numbers, so callers never compare against
+ * their own clock or parse bigint strings.
+ */
+
+export const ORCHESTRATOR_WAKE_CHANNEL = "opengeni_orchestrator_wake";
+export const ORCHESTRATOR_DISPATCH_CHANNEL = "opengeni_orchestrator_dispatch";
+export const ORCHESTRATOR_CANCEL_CHANNEL = "opengeni_orchestrator_cancel";
+/** The workflow-wake outbox has committed revisions to deliver. */
+export const ORCHESTRATOR_WAKE_OUTBOX_CHANNEL = "opengeni_orchestrator_wake_outbox";
+export const ORCHESTRATOR_CHANNELS = [
+  ORCHESTRATOR_WAKE_CHANNEL,
+  ORCHESTRATOR_DISPATCH_CHANNEL,
+  ORCHESTRATOR_CANCEL_CHANNEL,
+  ORCHESTRATOR_WAKE_OUTBOX_CHANNEL,
+] as const;
+export type OrchestratorChannel = (typeof ORCHESTRATOR_CHANNELS)[number];
+
+export type OrchestratorBackend = "temporal" | "postgres";
+
+/** The signals a session loop receives, as the Temporal workflow names them. */
+export type OrchestratorSessionSignalKind =
+  | "userMessage"
+  | "queueChanged"
+  | "approvalDecision"
+  | "sessionControl"
+  | "codexCapacityChanged"
+  | "sessionAttemptQuiesced";
+
+export type OrchestratorSessionCounters = {
+  wake: number;
+  interruption: number;
+  approval: number;
+  capacity: number;
+  proof: number;
+};
+
+export type OrchestratorQuiescenceProof = {
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  attemptId: string;
+  workflowId: string;
+  workflowRunId: string;
+  activityId: string;
+};
+
+export type OrchestratorSessionRow = {
+  sessionId: string;
+  /** Null only on a Temporal-owned row recorded by its peek fence. */
+  accountId: string | null;
+  workspaceId: string;
+  workflowId: string;
+  taskQueue: string;
+  backend: OrchestratorBackend;
+  epoch: number;
+  runId: string | null;
+  leaseOwner: string | null;
+  leaseLive: boolean;
+  counters: OrchestratorSessionCounters;
+  pendingQuiescenceProofs: OrchestratorQuiescenceProof[];
+  nextWakeAtMs: number | null;
+  holdUntilMs: number | null;
+  handoverRequested: boolean;
+  temporalSeenAtMs: number | null;
+  lastSignalAtMs: number | null;
+  /** Database clock when the statement ran. */
+  nowMs: number;
+};
+
+type SessionSqlRow = {
+  session_id: string;
+  account_id: string | null;
+  workspace_id: string;
+  workflow_id: string;
+  task_queue: string;
+  backend: OrchestratorBackend;
+  epoch: number;
+  run_id: string | null;
+  lease_owner: string | null;
+  lease_live: boolean;
+  wake_seq: number;
+  interruption_seq: number;
+  approval_seq: number;
+  capacity_seq: number;
+  proof_seq: number;
+  pending_quiescence_proofs: unknown;
+  next_wake_at_ms: number | null;
+  hold_until_ms: number | null;
+  handover_requested: boolean;
+  temporal_seen_at_ms: number | null;
+  last_signal_at_ms: number | null;
+  now_ms: number;
+};
+
+const ms = (column: string) =>
+  sql.raw(`(extract(epoch from ${column}) * 1000)::float8 as ${column.split(".").pop()}_ms`);
+
+/** Column list shared by every statement that returns a session row. */
+const SESSION_COLUMNS = sql.join(
+  [
+    sql.raw(`s.session_id, s.account_id, s.workspace_id, s.workflow_id, s.task_queue, s.backend,
+      s.epoch::float8 as epoch, s.run_id, s.lease_owner,
+      (s.lease_owner is not null and s.lease_expires_at > now()) as lease_live,
+      s.wake_seq::float8 as wake_seq, s.interruption_seq::float8 as interruption_seq,
+      s.approval_seq::float8 as approval_seq, s.capacity_seq::float8 as capacity_seq,
+      s.proof_seq::float8 as proof_seq, s.pending_quiescence_proofs,
+      (s.handover_requested_at is not null) as handover_requested,
+      (extract(epoch from now()) * 1000)::float8 as now_ms`),
+    ms("s.next_wake_at"),
+    ms("s.hold_until"),
+    ms("s.temporal_seen_at"),
+    ms("s.last_signal_at"),
+  ],
+  sql`, `,
+);
+
+function sessionRow(row: SessionSqlRow): OrchestratorSessionRow {
+  const proofs = Array.isArray(row.pending_quiescence_proofs)
+    ? (row.pending_quiescence_proofs as Array<OrchestratorQuiescenceProof & { key?: string }>)
+    : [];
+  return {
+    sessionId: row.session_id,
+    accountId: row.account_id,
+    workspaceId: row.workspace_id,
+    workflowId: row.workflow_id,
+    taskQueue: row.task_queue,
+    backend: row.backend,
+    epoch: Number(row.epoch),
+    runId: row.run_id,
+    leaseOwner: row.lease_owner,
+    leaseLive: row.lease_live === true,
+    counters: {
+      wake: Number(row.wake_seq),
+      interruption: Number(row.interruption_seq),
+      approval: Number(row.approval_seq),
+      capacity: Number(row.capacity_seq),
+      proof: Number(row.proof_seq),
+    },
+    pendingQuiescenceProofs: proofs.map(({ key: _key, ...proof }) => proof),
+    nextWakeAtMs: row.next_wake_at_ms === null ? null : Number(row.next_wake_at_ms),
+    holdUntilMs: row.hold_until_ms === null ? null : Number(row.hold_until_ms),
+    handoverRequested: row.handover_requested === true,
+    temporalSeenAtMs: row.temporal_seen_at_ms === null ? null : Number(row.temporal_seen_at_ms),
+    lastSignalAtMs: row.last_signal_at_ms === null ? null : Number(row.last_signal_at_ms),
+    nowMs: Number(row.now_ms),
+  };
+}
+
+export function orchestratorQuiescenceProofKey(proof: OrchestratorQuiescenceProof): string {
+  return `${proof.attemptId}:${proof.workflowRunId}:${proof.activityId}`;
+}
+
+export type OrchestratorSessionIdentity = {
+  sessionId: string;
+  accountId: string;
+  workspaceId: string;
+  workflowId: string;
+  /** Control queue (the Temporal base task queue name). */
+  taskQueue: string;
+};
+
+/** Total of every counter: changes whenever any signal lands. */
+export function orchestratorSignalVersion(counters: OrchestratorSessionCounters): number {
+  return (
+    counters.wake + counters.interruption + counters.approval + counters.capacity + counters.proof
+  );
+}
+
+export function sameOrchestratorCounters(
+  a: OrchestratorSessionCounters,
+  b: OrchestratorSessionCounters,
+): boolean {
+  return (
+    a.wake === b.wake &&
+    a.interruption === b.interruption &&
+    a.approval === b.approval &&
+    a.capacity === b.capacity &&
+    a.proof === b.proof
+  );
+}
+
+export async function readOrchestratorSession(
+  db: Database,
+  sessionId: string,
+): Promise<OrchestratorSessionRow | null> {
+  const [row] = await rawRows<SessionSqlRow>(
+    db,
+    sql`select ${SESSION_COLUMNS} from orchestrator_sessions s where s.session_id = ${sessionId}::uuid`,
+  );
+  return row ? sessionRow(row) : null;
+}
+
+export async function readOrchestratorSessionByWorkflowId(
+  db: Database,
+  workflowId: string,
+): Promise<OrchestratorSessionRow | null> {
+  const [row] = await rawRows<SessionSqlRow>(
+    db,
+    sql`select ${SESSION_COLUMNS} from orchestrator_sessions s where s.workflow_id = ${workflowId}
+      order by s.updated_at desc limit 1`,
+  );
+  return row ? sessionRow(row) : null;
+}
+
+/**
+ * Whether a turn this session dispatched still awaits its loop, or still runs
+ * after its loop stopped observing it (TRY_CANCEL). Either keeps the session
+ * on the Postgres engine.
+ */
+export async function orchestratorSessionHasUnprocessedDispatch(
+  db: Database,
+  sessionId: string,
+): Promise<boolean> {
+  const rows = await rawRows<{ id: string }>(
+    db,
+    sql`select id from orchestrator_turn_dispatches
+      where session_id = ${sessionId}::uuid
+        and (outcome_processed_at is null or state in ('queued', 'running')) limit 1`,
+  );
+  return rows.length > 0;
+}
+
+/**
+ * Deliver a signal to a Postgres-owned session loop: bump its counter (or
+ * append the quiescence proof), make the row due and NOTIFY. With `start`
+ * a missing row is created owned by Postgres (signal-with-start). A row owned
+ * by Temporal is left unchanged and the result says so, so the caller routes
+ * the signal there instead. Without `start` only an open loop (leased, or
+ * waiting on a timer) receives it, as a Temporal signal fails on a closed
+ * workflow.
+ */
+export async function signalOrchestratorSession(
+  db: Database,
+  input: OrchestratorSessionIdentity & {
+    kind: OrchestratorSessionSignalKind;
+    proof?: OrchestratorQuiescenceProof;
+    start: boolean;
+  },
+): Promise<{ delivered: true; epoch: number } | { delivered: false; backend: OrchestratorBackend | null }> {
+  const column = {
+    userMessage: "wake_seq",
+    queueChanged: "wake_seq",
+    approvalDecision: "approval_seq",
+    sessionControl: "interruption_seq",
+    codexCapacityChanged: "capacity_seq",
+    sessionAttemptQuiesced: "proof_seq",
+  }[input.kind];
+  if (input.kind === "sessionAttemptQuiesced" && !input.proof) {
+    throw new Error("sessionAttemptQuiesced requires a proof");
+  }
+  const proofEntry = input.proof
+    ? JSON.stringify([{ ...input.proof, key: orchestratorQuiescenceProofKey(input.proof) }])
+    : "[]";
+  const proofKey = input.proof ? orchestratorQuiescenceProofKey(input.proof) : "";
+  // A new message or Pause/Steer ends a recorded post-turn hold, as it ends
+  // the in-memory hold of a live loop.
+  const clearsHold = column === "wake_seq" || column === "interruption_seq";
+  const counter = sql.raw(column);
+  const assignments = sql.join(
+    [
+      input.kind === "sessionAttemptQuiesced"
+        ? sql`pending_quiescence_proofs = case
+            when orchestrator_sessions.pending_quiescence_proofs @> ${JSON.stringify([{ key: proofKey }])}::jsonb
+              then orchestrator_sessions.pending_quiescence_proofs
+            else orchestrator_sessions.pending_quiescence_proofs || ${proofEntry}::jsonb end,
+          proof_seq = orchestrator_sessions.proof_seq + case
+            when orchestrator_sessions.pending_quiescence_proofs @> ${JSON.stringify([{ key: proofKey }])}::jsonb
+              then 0 else 1 end`
+        : sql`${counter} = orchestrator_sessions.${counter} + 1`,
+      sql`next_wake_at = now()`,
+      sql`last_signal_at = now()`,
+      clearsHold ? sql`hold_until = null` : sql`hold_until = orchestrator_sessions.hold_until`,
+      sql`updated_at = now()`,
+    ],
+    sql`, `,
+  );
+  const rows = input.start
+    ? await rawRows<{ epoch: number; backend: OrchestratorBackend }>(
+        db,
+        sql`with up as (
+          insert into orchestrator_sessions as orchestrator_sessions (
+            session_id, account_id, workspace_id, workflow_id, task_queue, backend,
+            ${counter}, pending_quiescence_proofs, next_wake_at, last_signal_at)
+          values (${input.sessionId}::uuid, ${input.accountId}::uuid, ${input.workspaceId}::uuid,
+            ${input.workflowId}, ${input.taskQueue}, 'postgres', 1, ${proofEntry}::jsonb, now(), now())
+          on conflict (session_id) do update set ${assignments}
+            where orchestrator_sessions.backend = 'postgres'
+          returning session_id, epoch, backend, task_queue)
+        select up.epoch::float8 as epoch, up.backend,
+          pg_notify(${ORCHESTRATOR_WAKE_CHANNEL}, json_build_object(
+            'schema', current_schema(), 'sessionId', up.session_id, 'taskQueue', up.task_queue)::text)
+        from up`,
+      )
+    : await rawRows<{ epoch: number; backend: OrchestratorBackend }>(
+        db,
+        sql`with up as (
+          update orchestrator_sessions set ${assignments}
+          where session_id = ${input.sessionId}::uuid and backend = 'postgres'
+            and (lease_owner is not null or next_wake_at is not null)
+          returning session_id, epoch, backend, task_queue)
+        select up.epoch::float8 as epoch, up.backend,
+          pg_notify(${ORCHESTRATOR_WAKE_CHANNEL}, json_build_object(
+            'schema', current_schema(), 'sessionId', up.session_id, 'taskQueue', up.task_queue)::text)
+        from up`,
+      );
+  const [row] = rows;
+  if (row) return { delivered: true, epoch: Number(row.epoch) };
+  const existing = await readOrchestratorSession(db, input.sessionId);
+  return { delivered: false, backend: existing?.backend ?? null };
+}
+
+/**
+ * Claim due Postgres-owned sessions of one control queue: lease free or
+ * expired and `next_wake_at` reached. Each claim bumps the fencing epoch and
+ * starts a new `pg:` run id. `next_wake_at` stays set, so a loop whose
+ * process dies is claimable again once its lease expires.
+ */
+export async function claimDueOrchestratorSessions(
+  db: Database,
+  input: { taskQueue: string; owner: string; leaseMs: number; limit: number },
+): Promise<OrchestratorSessionRow[]> {
+  if (input.limit <= 0) return [];
+  const rows = await rawRows<SessionSqlRow>(
+    db,
+    sql`with due as (
+      select session_id from orchestrator_sessions
+      where backend = 'postgres' and task_queue = ${input.taskQueue}
+        and next_wake_at is not null and next_wake_at <= now()
+        and (lease_owner is null or lease_expires_at < now())
+      order by next_wake_at
+      limit ${input.limit}
+      for update skip locked)
+    update orchestrator_sessions s set
+      epoch = s.epoch + 1,
+      lease_owner = ${input.owner},
+      lease_expires_at = now() + ${input.leaseMs} * interval '1 millisecond',
+      run_id = 'pg:' || gen_random_uuid()::text,
+      updated_at = now()
+    from due where s.session_id = due.session_id
+    returning ${SESSION_COLUMNS}`,
+  );
+  return rows.map(sessionRow);
+}
+
+/**
+ * Renew the leases one control process holds, in one statement. Returns the
+ * rows still held (with their current counters, the safety net for a lost
+ * NOTIFY); a loop whose row is missing lost its lease and must stop.
+ */
+export async function renewOrchestratorSessionLeases(
+  db: Database,
+  input: { owner: string; leaseMs: number; sessions: Array<{ sessionId: string; epoch: number }> },
+): Promise<OrchestratorSessionRow[]> {
+  if (input.sessions.length === 0) return [];
+  const held = JSON.stringify(
+    input.sessions.map((s) => ({ session_id: s.sessionId, epoch: s.epoch })),
+  );
+  const rows = await rawRows<SessionSqlRow>(
+    db,
+    sql`update orchestrator_sessions s set
+      lease_expires_at = now() + ${input.leaseMs} * interval '1 millisecond'
+    from jsonb_to_recordset(${held}::jsonb) as held(session_id uuid, epoch bigint)
+    where s.session_id = held.session_id and s.epoch = held.epoch
+      and s.lease_owner = ${input.owner} and s.backend = 'postgres'
+    returning ${SESSION_COLUMNS}`,
+  );
+  return rows.map(sessionRow);
+}
+
+/**
+ * Release a held lease if nothing changed since the loop last read its
+ * counters: park until `nextWakeAtMs` (a durable timer) or close with no
+ * timer (`null`). A signal that landed meanwhile makes this return false and
+ * the loop keeps running, as a Temporal workflow would see the signal before
+ * it completes.
+ */
+export async function releaseOrchestratorSession(
+  db: Database,
+  input: {
+    sessionId: string;
+    epoch: number;
+    owner: string;
+    counters: OrchestratorSessionCounters;
+    /**
+     * The durable timer: a deadline, `Infinity` for a loop parked until its
+     * next signal ('infinity', never due by time), or null once the loop closed.
+     */
+    nextWakeAtMs: number | null;
+    holdUntilMs?: number | null;
+    /** Remove the row (the session was deleted). */
+    remove?: boolean;
+  },
+): Promise<boolean> {
+  const match = sql`session_id = ${input.sessionId}::uuid and epoch = ${input.epoch}
+    and lease_owner = ${input.owner} and backend = 'postgres'
+    and wake_seq = ${input.counters.wake} and interruption_seq = ${input.counters.interruption}
+    and approval_seq = ${input.counters.approval} and capacity_seq = ${input.counters.capacity}
+    and proof_seq = ${input.counters.proof}`;
+  const nextWake =
+    input.nextWakeAtMs === null
+      ? sql`null`
+      : input.nextWakeAtMs === Number.POSITIVE_INFINITY
+        ? sql`'infinity'::timestamptz`
+        : sql`to_timestamp(${input.nextWakeAtMs}::float8 / 1000)`;
+  const holdUntil =
+    input.holdUntilMs === undefined || input.holdUntilMs === null
+      ? sql`null`
+      : sql`to_timestamp(${input.holdUntilMs}::float8 / 1000)`;
+  const rows = input.remove
+    ? await rawRows<{ session_id: string }>(
+        db,
+        sql`delete from orchestrator_sessions where ${match}
+          and jsonb_array_length(pending_quiescence_proofs) = 0
+          and not exists (select 1 from orchestrator_turn_dispatches d
+            where d.session_id = ${input.sessionId}::uuid and d.outcome_processed_at is null)
+          returning session_id`,
+      )
+    : await rawRows<{ session_id: string }>(
+        db,
+        sql`update orchestrator_sessions set lease_owner = null, lease_expires_at = null,
+          next_wake_at = ${nextWake}, hold_until = ${holdUntil}, updated_at = now()
+          where ${match} returning session_id`,
+      );
+  return rows.length > 0;
+}
+
+/**
+ * Give a held lease back without deciding anything (graceful shutdown or a
+ * loop that failed): the row stays due so another control worker claims it
+ * at once.
+ */
+export async function abandonOrchestratorSessionLease(
+  db: Database,
+  input: { sessionId: string; epoch: number; owner: string; delayMs?: number },
+): Promise<boolean> {
+  const due =
+    input.delayMs && input.delayMs > 0
+      ? sql`now() + ${input.delayMs} * interval '1 millisecond'`
+      : sql`least(coalesce(next_wake_at, now()), now())`;
+  const rows = await rawRows<{ session_id: string; task_queue: string }>(
+    db,
+    sql`with up as (
+      update orchestrator_sessions set lease_owner = null, lease_expires_at = null,
+        next_wake_at = ${due}, updated_at = now()
+      where session_id = ${input.sessionId}::uuid and epoch = ${input.epoch}
+        and lease_owner = ${input.owner}
+      returning session_id, task_queue)
+    select up.session_id, up.task_queue,
+      pg_notify(${ORCHESTRATOR_WAKE_CHANNEL}, json_build_object(
+        'schema', current_schema(), 'sessionId', up.session_id, 'taskQueue', up.task_queue)::text)
+    from up`,
+  );
+  return rows.length > 0;
+}
+
+/** Drop a persisted quiescence proof from the row once its receipt committed. */
+export async function removeOrchestratorQuiescenceProof(
+  db: Database,
+  input: { sessionId: string; key: string },
+): Promise<void> {
+  await rawRows(
+    db,
+    sql`update orchestrator_sessions set pending_quiescence_proofs = coalesce((
+        select jsonb_agg(e) from jsonb_array_elements(pending_quiescence_proofs) e
+        where e->>'key' is distinct from ${input.key}), '[]'::jsonb),
+      updated_at = now()
+    where session_id = ${input.sessionId}::uuid
+    returning session_id`,
+  );
+}
+
+/** The loop's own ownership fence: still the claimed epoch, owner and engine. */
+export async function orchestratorSessionFenceHolds(
+  db: Database,
+  input: { sessionId: string; epoch: number; owner: string },
+): Promise<{ holds: boolean; handoverRequested: boolean }> {
+  const [row] = await rawRows<{ holds: boolean; handover_requested: boolean }>(
+    db,
+    sql`select (epoch = ${input.epoch} and lease_owner = ${input.owner} and backend = 'postgres') as holds,
+      (handover_requested_at is not null) as handover_requested
+    from orchestrator_sessions where session_id = ${input.sessionId}::uuid`,
+  );
+  return { holds: row?.holds === true, handoverRequested: row?.handover_requested === true };
+}
+
+// ---------------------------------------------------------------------------
+// Turn dispatch (§2.2)
+
+export type OrchestratorDispatchState =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "lost";
+
+export type OrchestratorTurnDispatchRow = {
+  id: string;
+  attemptId: string;
+  sessionId: string;
+  accountId: string;
+  workspaceId: string;
+  workflowId: string;
+  workflowRunId: string;
+  coordinatorEpoch: number;
+  taskQueue: string;
+  state: OrchestratorDispatchState;
+  input: unknown;
+  result: unknown;
+  failure: unknown;
+  workerLeaseOwner: string | null;
+  heartbeatDetails: unknown;
+  cancelRequested: boolean;
+  outcomeProcessed: boolean;
+  queuedAtMs: number;
+  startedAtMs: number | null;
+  finishedAtMs: number | null;
+  cancelRequestedAtMs: number | null;
+  nowMs: number;
+};
+
+type DispatchSqlRow = {
+  id: string;
+  attempt_id: string;
+  session_id: string;
+  account_id: string;
+  workspace_id: string;
+  workflow_id: string;
+  workflow_run_id: string;
+  coordinator_epoch: number;
+  task_queue: string;
+  state: OrchestratorDispatchState;
+  input: unknown;
+  result: unknown;
+  failure: unknown;
+  worker_lease_owner: string | null;
+  heartbeat_details: unknown;
+  cancel_requested: boolean;
+  outcome_processed: boolean;
+  queued_at_ms: number;
+  started_at_ms: number | null;
+  finished_at_ms: number | null;
+  cancel_requested_at_ms: number | null;
+  now_ms: number;
+};
+
+const DISPATCH_COLUMNS = sql.join(
+  [
+    sql.raw(`d.id, d.attempt_id, d.session_id, d.account_id, d.workspace_id, d.workflow_id,
+      d.workflow_run_id, d.coordinator_epoch::float8 as coordinator_epoch, d.task_queue, d.state,
+      d.input, d.result, d.failure, d.worker_lease_owner, d.heartbeat_details,
+      (d.cancel_requested_at is not null) as cancel_requested,
+      (d.outcome_processed_at is not null) as outcome_processed,
+      (extract(epoch from now()) * 1000)::float8 as now_ms`),
+    ms("d.queued_at"),
+    ms("d.started_at"),
+    ms("d.finished_at"),
+    ms("d.cancel_requested_at"),
+  ],
+  sql`, `,
+);
+
+function dispatchRow(row: DispatchSqlRow): OrchestratorTurnDispatchRow {
+  return {
+    id: row.id,
+    attemptId: row.attempt_id,
+    sessionId: row.session_id,
+    accountId: row.account_id,
+    workspaceId: row.workspace_id,
+    workflowId: row.workflow_id,
+    workflowRunId: row.workflow_run_id,
+    coordinatorEpoch: Number(row.coordinator_epoch),
+    taskQueue: row.task_queue,
+    state: row.state,
+    input: row.input,
+    result: row.result,
+    failure: row.failure,
+    workerLeaseOwner: row.worker_lease_owner,
+    heartbeatDetails: row.heartbeat_details,
+    cancelRequested: row.cancel_requested === true,
+    outcomeProcessed: row.outcome_processed === true,
+    queuedAtMs: Number(row.queued_at_ms),
+    startedAtMs: row.started_at_ms === null ? null : Number(row.started_at_ms),
+    finishedAtMs: row.finished_at_ms === null ? null : Number(row.finished_at_ms),
+    cancelRequestedAtMs:
+      row.cancel_requested_at_ms === null ? null : Number(row.cancel_requested_at_ms),
+    nowMs: Number(row.now_ms),
+  };
+}
+
+const notifyDispatch = (alias: string) =>
+  sql.raw(`pg_notify('${ORCHESTRATOR_DISPATCH_CHANNEL}', json_build_object(
+    'schema', current_schema(), 'id', ${alias}.id, 'sessionId', ${alias}.session_id,
+    'taskQueue', ${alias}.task_queue, 'state', ${alias}.state)::text)`);
+
+/**
+ * Queue one turn for the turn workers. Fenced by the session lease: a loop
+ * whose epoch or lease is stale inserts nothing and gets false.
+ */
+export async function insertOrchestratorTurnDispatch(
+  db: Database,
+  input: {
+    id: string;
+    attemptId: string;
+    sessionId: string;
+    workflowRunId: string;
+    epoch: number;
+    owner: string;
+    /** The coordinator's lease length; dispatching renews the lease. */
+    leaseMs: number;
+    /** Turn queue (`<base>-turns`). */
+    taskQueue: string;
+    input: unknown;
+  },
+): Promise<boolean> {
+  // The insert writes the session row (renewing its lease) in the same
+  // statement. A concurrent rollback flip, which needs an expired lease and
+  // no open dispatch, then either commits first (the epoch moved, nothing is
+  // inserted) or re-reads the renewed lease after this commits and fails, so
+  // the two can never both succeed.
+  const rows = await rawRows<{ id: string }>(
+    db,
+    sql`with s as (
+      update orchestrator_sessions set
+        lease_expires_at = greatest(lease_expires_at, now() + ${input.leaseMs} * interval '1 millisecond')
+      where session_id = ${input.sessionId}::uuid and epoch = ${input.epoch}
+        and lease_owner = ${input.owner} and backend = 'postgres'
+      returning session_id, account_id, workspace_id, workflow_id, epoch),
+    ins as (
+      insert into orchestrator_turn_dispatches (id, attempt_id, session_id, account_id, workspace_id,
+        workflow_id, workflow_run_id, coordinator_epoch, task_queue, input)
+      select ${input.id}::uuid, ${input.attemptId}::uuid, s.session_id, s.account_id, s.workspace_id,
+        s.workflow_id, ${input.workflowRunId}, s.epoch, ${input.taskQueue}, ${JSON.stringify(input.input)}::jsonb
+      from s
+      returning id, session_id, task_queue, state)
+    select ins.id, ${notifyDispatch("ins")} from ins`,
+  );
+  return rows.length > 0;
+}
+
+export async function readOrchestratorTurnDispatch(
+  db: Database,
+  id: string,
+): Promise<OrchestratorTurnDispatchRow | null> {
+  const [row] = await rawRows<DispatchSqlRow>(
+    db,
+    sql`select ${DISPATCH_COLUMNS} from orchestrator_turn_dispatches d where d.id = ${id}::uuid`,
+  );
+  return row ? dispatchRow(row) : null;
+}
+
+/** Several dispatches at once (the session loops' outcome poll). */
+export async function readOrchestratorTurnDispatches(
+  db: Database,
+  ids: readonly string[],
+): Promise<OrchestratorTurnDispatchRow[]> {
+  if (ids.length === 0) return [];
+  const rows = await rawRows<DispatchSqlRow>(
+    db,
+    sql`select ${DISPATCH_COLUMNS} from orchestrator_turn_dispatches d
+      where d.id in (select value::uuid from jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))`,
+  );
+  return rows.map(dispatchRow);
+}
+
+/** A session's dispatch whose outcome no loop has processed (at most one). */
+export async function findUnprocessedOrchestratorTurnDispatch(
+  db: Database,
+  sessionId: string,
+): Promise<OrchestratorTurnDispatchRow | null> {
+  const [row] = await rawRows<DispatchSqlRow>(
+    db,
+    sql`select ${DISPATCH_COLUMNS} from orchestrator_turn_dispatches d
+      where d.session_id = ${sessionId}::uuid and d.outcome_processed_at is null
+      order by d.queued_at desc limit 1`,
+  );
+  return row ? dispatchRow(row) : null;
+}
+
+export async function markOrchestratorTurnDispatchProcessed(
+  db: Database,
+  id: string,
+): Promise<void> {
+  await rawRows(
+    db,
+    sql`update orchestrator_turn_dispatches set outcome_processed_at = now(), updated_at = now()
+      where id = ${id}::uuid and outcome_processed_at is null returning id`,
+  );
+}
+
+/**
+ * Take the oldest queued turn of a turn queue and start it under this
+ * worker's lease.
+ */
+export async function pickupOrchestratorTurnDispatch(
+  db: Database,
+  input: { taskQueue: string; owner: string; leaseMs: number },
+): Promise<OrchestratorTurnDispatchRow | null> {
+  const [row] = await rawRows<DispatchSqlRow>(
+    db,
+    sql`with next as (
+      select id from orchestrator_turn_dispatches
+      where state = 'queued' and task_queue = ${input.taskQueue}
+      order by queued_at limit 1
+      for update skip locked)
+    update orchestrator_turn_dispatches d set state = 'running', worker_lease_owner = ${input.owner},
+      worker_lease_expires_at = now() + ${input.leaseMs} * interval '1 millisecond',
+      started_at = now(), heartbeat_at = now(), updated_at = now()
+    from next where d.id = next.id
+    returning ${DISPATCH_COLUMNS}`,
+  );
+  return row ? dispatchRow(row) : null;
+}
+
+/**
+ * Renew the leases of the turns one worker runs and persist their latest
+ * heartbeat details. Returns the rows still held, each with whether
+ * cancellation was requested; a missing row was declared lost.
+ */
+export async function renewOrchestratorTurnDispatchLeases(
+  db: Database,
+  input: {
+    owner: string;
+    leaseMs: number;
+    dispatches: Array<{ id: string; heartbeatDetails?: unknown; heartbeat: boolean }>;
+  },
+): Promise<Array<{ id: string; cancelRequested: boolean }>> {
+  if (input.dispatches.length === 0) return [];
+  const held = JSON.stringify(
+    input.dispatches.map((d) => ({
+      id: d.id,
+      details: d.heartbeatDetails === undefined ? null : d.heartbeatDetails,
+      has_details: d.heartbeatDetails !== undefined,
+      heartbeat: d.heartbeat,
+    })),
+  );
+  const rows = await rawRows<{ id: string; cancel_requested: boolean }>(
+    db,
+    sql`update orchestrator_turn_dispatches d set
+      worker_lease_expires_at = now() + ${input.leaseMs} * interval '1 millisecond',
+      heartbeat_details = case when held.has_details then held.details else d.heartbeat_details end,
+      heartbeat_at = case when held.heartbeat then now() else d.heartbeat_at end
+    from jsonb_to_recordset(${held}::jsonb) as held(id uuid, details jsonb, has_details boolean, heartbeat boolean)
+    where d.id = held.id and d.state = 'running' and d.worker_lease_owner = ${input.owner}
+    returning d.id, (d.cancel_requested_at is not null) as cancel_requested`,
+  );
+  return rows.map((row) => ({ id: row.id, cancelRequested: row.cancel_requested === true }));
+}
+
+/**
+ * Record a running turn's outcome. Only the lease owner of a running row can
+ * settle it; anything else (the sweeper declared it lost) returns null.
+ */
+export async function completeOrchestratorTurnDispatch(
+  db: Database,
+  input: {
+    id: string;
+    owner: string;
+    state: "completed" | "failed" | "cancelled" | "lost";
+    result?: unknown;
+    failure?: unknown;
+  },
+): Promise<{ cancelRequestedAtMs: number | null; finishedAtMs: number } | null> {
+  const [row] = await rawRows<{ cancel_requested_at_ms: number | null; finished_at_ms: number }>(
+    db,
+    sql`with up as (
+      update orchestrator_turn_dispatches set state = ${input.state},
+        result = ${input.result === undefined ? null : JSON.stringify(input.result)}::jsonb,
+        failure = ${input.failure === undefined ? null : JSON.stringify(input.failure)}::jsonb,
+        worker_lease_owner = null, worker_lease_expires_at = null,
+        finished_at = now(), updated_at = now()
+      where id = ${input.id}::uuid and state = 'running' and worker_lease_owner = ${input.owner}
+      returning id, session_id, task_queue, state, cancel_requested_at, finished_at)
+    select (extract(epoch from up.cancel_requested_at) * 1000)::float8 as cancel_requested_at_ms,
+      (extract(epoch from up.finished_at) * 1000)::float8 as finished_at_ms, ${notifyDispatch("up")}
+    from up`,
+  );
+  return row
+    ? {
+        cancelRequestedAtMs:
+          row.cancel_requested_at_ms === null ? null : Number(row.cancel_requested_at_ms),
+        finishedAtMs: Number(row.finished_at_ms),
+      }
+    : null;
+}
+
+/**
+ * TRY_CANCEL: the session loop stops observing the turn. A queued turn is
+ * cancelled outright; a running one is asked to stop (NOTIFY plus the flag
+ * its next lease renewal reads). The loop has abandoned the outcome, so it is
+ * marked processed.
+ */
+export async function requestOrchestratorTurnCancel(db: Database, id: string): Promise<void> {
+  await rawRows(
+    db,
+    sql`with up as (
+      update orchestrator_turn_dispatches set
+        cancel_requested_at = coalesce(cancel_requested_at, now()),
+        outcome_processed_at = coalesce(outcome_processed_at, now()),
+        state = case when state = 'queued' then 'cancelled' else state end,
+        finished_at = case when state = 'queued' then now() else finished_at end,
+        failure = case when state = 'queued'
+          then '{"kind":"cancelled","message":"Activity cancelled"}'::jsonb else failure end,
+        updated_at = now()
+      where id = ${id}::uuid
+      returning id)
+    select pg_notify(${ORCHESTRATOR_CANCEL_CHANNEL}, json_build_object(
+      'schema', current_schema(), 'id', up.id)::text) from up`,
+  );
+}
+
+/**
+ * Housekeeping: running turns whose worker lease expired become `lost` (the
+ * session loop turns that into the heartbeat-timeout failure), and processed
+ * turns past the retention window are removed.
+ */
+export async function sweepOrchestratorTurnDispatches(
+  db: Database,
+  input: { retentionMs: number; purgeLimit: number },
+): Promise<{ lost: string[]; purged: number }> {
+  const lost = await rawRows<{ id: string }>(
+    db,
+    sql`with up as (
+      update orchestrator_turn_dispatches d set state = 'lost', finished_at = now(),
+        worker_lease_owner = null, worker_lease_expires_at = null, updated_at = now()
+      where d.state = 'running' and d.worker_lease_expires_at < now()
+      returning d.id, d.session_id, d.task_queue, d.state),
+    woke as (
+      update orchestrator_sessions s set next_wake_at = least(coalesce(s.next_wake_at, now()), now())
+      where s.session_id in (select session_id from up) and s.backend = 'postgres'
+      returning s.session_id)
+    select up.id, ${notifyDispatch("up")}, (select count(*) from woke) as woke from up`,
+  );
+  const purged = await rawRows<{ id: string }>(
+    db,
+    sql`delete from orchestrator_turn_dispatches where id in (
+      select id from orchestrator_turn_dispatches
+      where outcome_processed_at is not null
+        and outcome_processed_at < now() - ${input.retentionMs} * interval '1 millisecond'
+        and state not in ('queued', 'running')
+      limit ${input.purgeLimit})
+    returning id`,
+  );
+  return { lost: lost.map((row) => row.id), purged: purged.length };
+}
+
+/** Queued turns of one turn queue (the backlog metric's SQL source). */
+export async function orchestratorTurnBacklog(
+  db: Database,
+  taskQueue: string,
+): Promise<{ queued: number; oldestQueuedAgeMs: number | null }> {
+  const [row] = await rawRows<{ queued: number; oldest_ms: number | null }>(
+    db,
+    sql`select count(*)::float8 as queued,
+      (extract(epoch from (now() - min(queued_at))) * 1000)::float8 as oldest_ms
+    from orchestrator_turn_dispatches where state = 'queued' and task_queue = ${taskQueue}`,
+  );
+  return {
+    queued: Number(row?.queued ?? 0),
+    oldestQueuedAgeMs: row?.oldest_ms === null || row?.oldest_ms === undefined ? null : Number(row.oldest_ms),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Cutover (§3)
+
+/** Record that the Postgres engine ran on this database (idempotent). */
+export async function recordOrchestratorCutoverMarker(db: Database): Promise<void> {
+  await rawRows(
+    db,
+    sql`insert into orchestrator_cutover_marker (singleton) values (true)
+      on conflict (singleton) do update set last_postgres_start_at = now()
+      returning singleton`,
+  );
+}
+
+export async function orchestratorCutoverMarkerExists(db: Database): Promise<boolean> {
+  const rows = await rawRows<{ singleton: boolean }>(
+    db,
+    sql`select singleton from orchestrator_cutover_marker limit 1`,
+  );
+  return rows.length > 0;
+}
+
+/**
+ * A Temporal session workflow's peek fence (both engines running). Records
+ * that a Temporal run is live for the session and whether it may continue:
+ * false once the session is owned by Postgres or asked to hand over.
+ *
+ * A denied run ends without running another turn, so in the same statement a
+ * session asked to hand over moves to Postgres, and a Postgres-owned session
+ * is woken: whatever woke this Temporal run (a router delivering to the run
+ * before it saw the request, or an older release that still signals
+ * Temporal) is passed on, and ending the Temporal run never drops it.
+ */
+export async function orchestratorTemporalPeekFence(
+  db: Database,
+  input: Omit<OrchestratorSessionIdentity, "accountId"> & { accountId?: string },
+): Promise<boolean> {
+  // The Postgres loop needs the account, so a Temporal row that never learned
+  // it waits for the migration sweep instead.
+  const handover = sql`(o.backend = 'temporal' and o.handover_requested_at is not null
+    and coalesce(o.account_id, excluded.account_id) is not null)`;
+  const [row] = await rawRows<{ allowed: boolean }>(
+    db,
+    sql`with up as (
+      insert into orchestrator_sessions as o (session_id, account_id, workspace_id, workflow_id,
+        task_queue, backend, temporal_seen_at)
+      values (${input.sessionId}::uuid, ${input.accountId ?? null}::uuid, ${input.workspaceId}::uuid,
+        ${input.workflowId}, ${input.taskQueue}, 'temporal', now())
+      on conflict (session_id) do update set
+        account_id = coalesce(o.account_id, excluded.account_id),
+        temporal_seen_at = case when o.backend = 'temporal' and o.handover_requested_at is null
+          then now() else o.temporal_seen_at end,
+        backend = case when ${handover} then 'postgres' else o.backend end,
+        epoch = case when ${handover} then o.epoch + 1 else o.epoch end,
+        handover_requested_at = case when ${handover} then null else o.handover_requested_at end,
+        lease_owner = case when ${handover} then null else o.lease_owner end,
+        lease_expires_at = case when ${handover} then null else o.lease_expires_at end,
+        wake_seq = case when o.backend = 'postgres' then o.wake_seq + 1 else o.wake_seq end,
+        next_wake_at = case when ${handover} or o.backend = 'postgres' then now() else o.next_wake_at end,
+        hold_until = case when ${handover} or o.backend = 'postgres' then null else o.hold_until end,
+        last_signal_at = case when ${handover} or o.backend = 'postgres' then now() else o.last_signal_at end,
+        updated_at = now()
+      returning session_id, task_queue, backend, handover_requested_at),
+    woke as (
+      select pg_notify(${ORCHESTRATOR_WAKE_CHANNEL}, json_build_object(
+        'schema', current_schema(), 'sessionId', up.session_id, 'taskQueue', up.task_queue)::text)
+      from up where up.backend = 'postgres')
+    select coalesce((select backend = 'temporal' and handover_requested_at is null from up), false)
+      and (select count(*) from woke) >= 0 as allowed`,
+  );
+  return row?.allowed === true;
+}
+
+/** Database clock, for the Temporal not-found check that precedes a flip. */
+export async function orchestratorDatabaseNowMs(db: Database): Promise<number> {
+  const [row] = await rawRows<{ now_ms: number }>(
+    db,
+    sql`select (extract(epoch from clock_timestamp()) * 1000)::float8 as now_ms`,
+  );
+  return Number(row?.now_ms);
+}
+
+/**
+ * Flip a session from Temporal to Postgres once its Temporal run is known to
+ * be closed (signal without start found none at `temporalCheckedAtMs`). Fails
+ * if a Temporal run peeked after that check. The row becomes due, so the
+ * Postgres loop starts and re-derives every wait from the database.
+ */
+export async function flipOrchestratorSessionToPostgres(
+  db: Database,
+  input: OrchestratorSessionIdentity & { temporalCheckedAtMs: number },
+): Promise<boolean> {
+  const rows = await rawRows<{ session_id: string }>(
+    db,
+    sql`with up as (
+      insert into orchestrator_sessions as o (session_id, account_id, workspace_id, workflow_id,
+        task_queue, backend, epoch, next_wake_at, last_signal_at)
+      values (${input.sessionId}::uuid, ${input.accountId}::uuid, ${input.workspaceId}::uuid,
+        ${input.workflowId}, ${input.taskQueue}, 'postgres', 1, now(), now())
+      on conflict (session_id) do update set backend = 'postgres', epoch = o.epoch + 1,
+        account_id = excluded.account_id, workspace_id = excluded.workspace_id,
+        workflow_id = excluded.workflow_id,
+        lease_owner = null, lease_expires_at = null, next_wake_at = now(), last_signal_at = now(),
+        handover_requested_at = null, hold_until = null, task_queue = excluded.task_queue,
+        updated_at = now()
+        where o.backend = 'temporal' and (o.temporal_seen_at is null
+          or o.temporal_seen_at < to_timestamp(${input.temporalCheckedAtMs}::float8 / 1000))
+      returning session_id, task_queue)
+    select up.session_id, pg_notify(${ORCHESTRATOR_WAKE_CHANNEL}, json_build_object(
+      'schema', current_schema(), 'sessionId', up.session_id, 'taskQueue', up.task_queue)::text)
+    from up`,
+  );
+  return rows.length > 0;
+}
+
+/**
+ * Flip a Postgres-owned session to Temporal (rollback) once its loop closed:
+ * no live lease, no unprocessed or still-running turn dispatch (a turn the
+ * loop cancelled keeps running until it stops) and no unpersisted proof. The
+ * flipped row keeps `next_wake_at` set as "a Temporal start is owed" until
+ * `settleOrchestratorTemporalStart`, so a crash between the flip and the
+ * signal-with-start is repaired by the migration sweep.
+ */
+export async function flipOrchestratorSessionToTemporal(
+  db: Database,
+  input: { sessionId: string },
+): Promise<boolean> {
+  const rows = await rawRows<{ session_id: string }>(
+    db,
+    sql`update orchestrator_sessions o set backend = 'temporal', epoch = o.epoch + 1,
+      lease_owner = null, lease_expires_at = null, next_wake_at = now(), hold_until = null,
+      handover_requested_at = null, temporal_seen_at = null, updated_at = now()
+    where o.session_id = ${input.sessionId}::uuid and o.backend = 'postgres'
+      and (o.lease_owner is null or o.lease_expires_at < now())
+      and jsonb_array_length(o.pending_quiescence_proofs) = 0
+      and not exists (select 1 from orchestrator_turn_dispatches d
+        where d.session_id = o.session_id
+          and (d.outcome_processed_at is null or d.state in ('queued', 'running')))
+    returning o.session_id`,
+  );
+  return rows.length > 0;
+}
+
+/** The Temporal run owed after a flip to Temporal was started. */
+export async function settleOrchestratorTemporalStart(
+  db: Database,
+  input: { sessionId: string },
+): Promise<void> {
+  await rawRows(
+    db,
+    sql`update orchestrator_sessions set next_wake_at = null, updated_at = now()
+      where session_id = ${input.sessionId}::uuid and backend = 'temporal'
+        and next_wake_at is not null
+      returning session_id`,
+  );
+}
+
+/** Temporal-owned sessions whose Temporal start is still owed (rollback sweep). */
+export async function listOwedOrchestratorTemporalStarts(
+  db: Database,
+  input: { taskQueue: string; limit: number; olderThanMs: number },
+): Promise<OrchestratorSessionRow[]> {
+  const rows = await rawRows<SessionSqlRow>(
+    db,
+    sql`select ${SESSION_COLUMNS} from orchestrator_sessions s
+      where s.backend = 'temporal' and s.task_queue = ${input.taskQueue} and s.next_wake_at is not null
+        and s.next_wake_at < now() - make_interval(secs => ${input.olderThanMs}::float8 / 1000)
+      order by s.next_wake_at limit ${input.limit}`,
+  );
+  return rows.map(sessionRow);
+}
+
+/**
+ * Ask a session's current owner to hand over (migration sweep). For a
+ * Postgres owner this also makes a live loop re-peek at once (its fence then
+ * ends it); the caller interrupts a Temporal owner itself.
+ */
+export async function requestOrchestratorSessionHandover(
+  db: Database,
+  input: OrchestratorSessionIdentity & { backend: OrchestratorBackend },
+): Promise<boolean> {
+  const rows = await rawRows<{ session_id: string }>(
+    db,
+    sql`with up as (
+      insert into orchestrator_sessions as o (session_id, account_id, workspace_id, workflow_id,
+        task_queue, backend, handover_requested_at)
+      values (${input.sessionId}::uuid, ${input.accountId}::uuid, ${input.workspaceId}::uuid,
+        ${input.workflowId}, ${input.taskQueue}, ${input.backend}, now())
+      on conflict (session_id) do update set
+        handover_requested_at = coalesce(o.handover_requested_at, now()),
+        account_id = coalesce(o.account_id, excluded.account_id),
+        interruption_seq = o.interruption_seq + case when o.backend = 'postgres' then 1 else 0 end,
+        next_wake_at = case when o.backend = 'postgres' and o.lease_owner is not null
+          then now() else o.next_wake_at end,
+        updated_at = now()
+        where o.backend = ${input.backend}
+      returning session_id, task_queue, backend)
+    select up.session_id, pg_notify(${ORCHESTRATOR_WAKE_CHANNEL},
+      json_build_object('schema', current_schema(), 'sessionId', up.session_id,
+        'taskQueue', up.task_queue)::text)
+    from up`,
+  );
+  return rows.length > 0;
+}
+
+/**
+ * Withdraw a handover request on a session the given engine owns. During a
+ * rolling deploy a sweep of the other primary may have asked for it; the
+ * primary that now delivers a wake keeps the session instead of closing its
+ * loop on every wake.
+ */
+export async function withdrawOrchestratorSessionHandover(
+  db: Database,
+  input: { sessionId: string; backend: OrchestratorBackend },
+): Promise<void> {
+  await rawRows(
+    db,
+    sql`update orchestrator_sessions set handover_requested_at = null, updated_at = now()
+      where session_id = ${input.sessionId}::uuid and backend = ${input.backend}
+        and handover_requested_at is not null
+      returning session_id`,
+  );
+}
+
+/** Sessions owned by one engine that were asked to hand over. */
+export async function listOrchestratorHandovers(
+  db: Database,
+  input: { backend: OrchestratorBackend; taskQueue: string; limit: number },
+): Promise<OrchestratorSessionRow[]> {
+  const rows = await rawRows<SessionSqlRow>(
+    db,
+    sql`select ${SESSION_COLUMNS} from orchestrator_sessions s
+      where s.handover_requested_at is not null and s.backend = ${input.backend}
+        and s.task_queue = ${input.taskQueue}
+      order by s.handover_requested_at limit ${input.limit}`,
+  );
+  return rows.map(sessionRow);
+}
+
+/** Postgres-owned sessions, oldest first (the rollback migration sweep). */
+export async function listPostgresOwnedOrchestratorSessions(
+  db: Database,
+  input: { taskQueue: string; limit: number; afterSessionId?: string },
+): Promise<OrchestratorSessionRow[]> {
+  const rows = await rawRows<SessionSqlRow>(
+    db,
+    sql`select ${SESSION_COLUMNS} from orchestrator_sessions s
+      where s.backend = 'postgres' and s.task_queue = ${input.taskQueue}
+        and s.session_id > ${input.afterSessionId ?? "00000000-0000-0000-0000-000000000000"}::uuid
+      order by s.session_id limit ${input.limit}`,
+  );
+  return rows.map(sessionRow);
+}
+
+/** Ask the outbox pump to deliver committed workflow-wake revisions. */
+export async function notifyOrchestratorWakeOutbox(db: Database): Promise<void> {
+  await rawRows(
+    db,
+    sql`select pg_notify(${ORCHESTRATOR_WAKE_OUTBOX_CHANNEL}, json_build_object(
+      'schema', current_schema())::text)`,
+  );
+}

@@ -52,24 +52,28 @@ export function explicitBunTestPath(path: string): string {
   return path.startsWith("./") ? path : `./${path}`;
 }
 
-export const ORCHESTRATOR_BACKENDS = ["temporal", "postgres"] as const;
-export type OrchestratorBackend = (typeof ORCHESTRATOR_BACKENDS)[number];
+export type ShardOrchestrator = "temporal" | "postgres";
 
-export function parseOrchestratorBackend(
-  value: string | undefined,
-): OrchestratorBackend | undefined {
-  if (value === undefined) return undefined;
-  if ((ORCHESTRATOR_BACKENDS as readonly string[]).includes(value)) {
-    return value as OrchestratorBackend;
-  }
-  throw new Error(`--orchestrator must be ${ORCHESTRATOR_BACKENDS.join(" or ")}`);
+/**
+ * `--orchestrator temporal|postgres` runs the selected suites against that
+ * session engine (OPENGENI_ORCHESTRATOR). Omitted means the default engine.
+ */
+export function orchestratorOption(args: readonly string[]): ShardOrchestrator | undefined {
+  const index = args.indexOf("--orchestrator");
+  if (index < 0) return undefined;
+  const value = args[index + 1];
+  if (value === "temporal" || value === "postgres") return value;
+  throw new Error("--orchestrator must be temporal or postgres");
 }
 
 export function environment(
-  orchestrator?: OrchestratorBackend,
   source: Record<string, string | undefined> = process.env,
+  options: { orchestrator?: ShardOrchestrator } = {},
 ): Record<string, string> {
-  const env = { ...source } as Record<string, string>;
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (value !== undefined) env[name] = value;
+  }
   for (const name of Object.keys(env)) {
     if (name.startsWith("OPENGENI_")) delete env[name];
   }
@@ -79,9 +83,7 @@ export function environment(
   // Real-service tiers must never silently skip their PostgreSQL/FORCE-RLS
   // assertions when a runner is missing its database boundary.
   env.OPENGENI_REQUIRE_REAL_DB = "1";
-  // The Postgres-orchestrator CI variant runs the same suites on that engine,
-  // without a Temporal server. Without the flag the suites use the default.
-  if (orchestrator) env.OPENGENI_ORCHESTRATOR = orchestrator;
+  if (options.orchestrator) env.OPENGENI_ORCHESTRATOR = options.orchestrator;
   return env;
 }
 
@@ -99,11 +101,9 @@ async function main(): Promise<void> {
   };
   const plan = JSON.parse(readFileSync(value("--plan"), "utf8")) as ImpactPlan;
   const tier = value("--tier");
+  const orchestrator = orchestratorOption(args);
   const index = Number(value("--shard"));
   const count = Number(value("--shards"));
-  const orchestrator = args.includes("--orchestrator")
-    ? parseOrchestratorBackend(value("--orchestrator"))
-    : undefined;
   if (plan.schemaVersion !== 1 || !["integration", "e2e"].includes(tier)) {
     throw new Error("unsupported impact plan or test tier");
   }
@@ -163,7 +163,6 @@ async function main(): Promise<void> {
   const budget = testConcurrencyBudget();
   process.stdout.write(`[${tier}-shard] ${describeTestConcurrencyBudget(budget)}\n`);
   process.stdout.write(`[${tier}-shard] planning=${planning.mode}: ${planning.reason}\n`);
-  if (orchestrator) process.stdout.write(`[${tier}-shard] orchestrator=${orchestrator}\n`);
   for (const [fileIndex, path] of selected.entries()) {
     process.stdout.write(`[${tier}-shard] ${path}\n`);
     const execution = fileProfile.files[fileIndex];
@@ -187,7 +186,7 @@ async function main(): Promise<void> {
         ];
     const child = Bun.spawn(command, {
       cwd: process.cwd(),
-      env: environment(orchestrator),
+      env: environment(process.env, { orchestrator }),
       stdin: "inherit",
       stdout: "inherit",
       stderr: "inherit",

@@ -1,0 +1,804 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
+import {
+  abandonOrchestratorSessionLease,
+  claimDueOrchestratorSessions,
+  completeOrchestratorTurnDispatch,
+  flipOrchestratorSessionToTemporal,
+  insertOrchestratorTurnDispatch,
+  orchestratorSessionHasUnprocessedDispatch,
+  orchestratorTemporalPeekFence,
+  pickupOrchestratorTurnDispatch,
+  readOrchestratorSession,
+  readOrchestratorTurnDispatch,
+  releaseOrchestratorSession,
+  renewOrchestratorSessionLeases,
+  requestOrchestratorSessionHandover,
+  requestOrchestratorTurnCancel,
+  signalOrchestratorSession,
+  sweepOrchestratorTurnDispatches,
+} from "@opengeni/db";
+import { waitFor } from "@opengeni/testing/process";
+import { rawRows } from "../../packages/db/src/database";
+import { currentActivityContext } from "../../apps/worker/src/activities/streaming";
+import type { OrchestratorObservability } from "../../apps/worker/src/orchestrator/metrics";
+import {
+  acquireOrchestratorTestDatabase,
+  orchestratorResultsWithin,
+  postgresSessionClient,
+  postgresSessionClosed,
+  postgresTestWorker,
+  type OrchestratorTestDatabase,
+} from "./helpers/orchestrator";
+
+// Regression tests for the Postgres-native session orchestrator
+// (docs/postgres-orchestrator.md §2.1, §2.2) on a real PostgreSQL database.
+// Activities are in-memory fakes; the coordinator, the turn runner and every
+// lease, timer and wake go through the orchestrator tables.
+
+const testTimeoutMs = 60_000;
+
+type Scope = { accountId: string; workspaceId: string; sessionId: string };
+const scope = (): Scope => ({
+  accountId: crypto.randomUUID(),
+  workspaceId: crypto.randomUUID(),
+  sessionId: crypto.randomUUID(),
+});
+
+function recordingObservability() {
+  const stages: Array<{ stage: string; seconds: number }> = [];
+  const warnings: Array<{ message: string; fields?: Record<string, unknown> }> = [];
+  const observability: OrchestratorObservability = {
+    observeHistogram: ((sample: { name: string; value: number; labels?: Record<string, unknown> }) => {
+      if (sample.name === "opengeni_orchestrator_stage_seconds") {
+        stages.push({ stage: String(sample.labels?.stage), seconds: sample.value });
+      }
+    }) as never,
+    warn: ((message: string, fields?: Record<string, unknown>) => {
+      warnings.push({ message, ...(fields ? { fields } : {}) });
+    }) as never,
+  };
+  return { observability, stages, warnings };
+}
+
+/** A durable-queue stand-in: each queued item is one turn; idle once empty. */
+function queueActivities(queue: string[], run: (item: string, input: { attemptId: string }) => Promise<void>) {
+  let current: string | null = null;
+  return {
+    peekSessionWork: async () => (current || queue.length > 0 ? { kind: "runnable" } : { kind: "idle" }),
+    markSessionIdle: async () => undefined,
+    failSessionAttempt: async () => undefined,
+    settleSessionInterruptions: async () => ({ action: "continue" }),
+    runAgentTurn: async (input: { attemptId: string }) => {
+      current ??= queue.shift() ?? null;
+      if (!current) return { status: "unclaimed", reason: "no-work" };
+      const item = current;
+      await run(item, input);
+      current = null;
+      return { status: "idle", turnId: item, attemptId: input.attemptId };
+    },
+  };
+}
+
+describe("Postgres orchestrator", () => {
+  let database: OrchestratorTestDatabase;
+
+  beforeAll(async () => {
+    database = await acquireOrchestratorTestDatabase("orchestrator");
+  }, 120_000);
+
+  afterAll(async () => {
+    await database?.close();
+  }, 60_000);
+
+  test(
+    "runs queued turns, closes, and a later wake restarts the loop",
+    async () => {
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const queue = ["one"];
+      const ran: string[] = [];
+      const { observability, stages } = recordingObservability();
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        queueActivities(queue, async (item) => {
+          ran.push(item);
+        }),
+        { observability },
+      );
+      const run = worker.run();
+      try {
+        const client = postgresSessionClient(database.db);
+        const workflowId = `session-${crypto.randomUUID()}`;
+        const handle = await client.workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId,
+          args: [scope()],
+        });
+        await handle.result();
+        expect(ran).toEqual(["one"]);
+        queue.push("two");
+        await client.workflow.signalWithStart("sessionWorkflow", {
+          taskQueue,
+          workflowId,
+          args: [scope()],
+          signal: "userMessage",
+          signalArgs: ["event-2"],
+        });
+        await waitFor(() => ran.length === 2);
+        await handle.result();
+        expect(ran).toEqual(["one", "two"]);
+        // Every stage of message → turn start is recorded on the Postgres path.
+        const seen = new Set(stages.map((entry) => entry.stage));
+        expect(seen.has("wake_to_loop")).toBe(true);
+        expect(seen.has("loop_to_dispatch")).toBe(true);
+        expect(seen.has("dispatch_to_start")).toBe(true);
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "lease exclusivity and epoch fencing: a stale owner can neither renew, dispatch nor release",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const target = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      await signalOrchestratorSession(db, { ...target, kind: "queueChanged", start: true });
+      const [first] = await claimDueOrchestratorSessions(db, { taskQueue, owner: "a", leaseMs: 30_000, limit: 10 });
+      expect(first?.sessionId).toBe(target.sessionId);
+      // A live lease is never claimed twice.
+      expect(await claimDueOrchestratorSessions(db, { taskQueue, owner: "b", leaseMs: 30_000, limit: 10 })).toEqual([]);
+      // The lease expires (its owner stopped renewing); the next claim takes over with a new epoch.
+      await rawRows(db, sql`update orchestrator_sessions set lease_expires_at = now() - interval '1 second'
+        where session_id = ${target.sessionId}::uuid returning session_id`);
+      const [second] = await claimDueOrchestratorSessions(db, { taskQueue, owner: "b", leaseMs: 30_000, limit: 10 });
+      expect(second?.epoch).toBe(first!.epoch + 1);
+      expect(second?.runId).not.toBe(first!.runId);
+      // The stale owner is fenced everywhere.
+      expect(
+        await renewOrchestratorSessionLeases(db, {
+          owner: "a",
+          leaseMs: 30_000,
+          sessions: [{ sessionId: target.sessionId, epoch: first!.epoch }],
+        }),
+      ).toEqual([]);
+      expect(
+        await insertOrchestratorTurnDispatch(db, {
+          id: crypto.randomUUID(),
+          attemptId: crypto.randomUUID(),
+          sessionId: target.sessionId,
+          workflowRunId: first!.runId!,
+          epoch: first!.epoch,
+          owner: "a",
+          leaseMs: 30_000,
+          taskQueue: `${taskQueue}-turns`,
+          input: {},
+        }),
+      ).toBe(false);
+      expect(
+        await releaseOrchestratorSession(db, {
+          sessionId: target.sessionId,
+          epoch: first!.epoch,
+          owner: "a",
+          counters: first!.counters,
+          nextWakeAtMs: null,
+        }),
+      ).toBe(false);
+      // The current owner holds it; a release whose counters are stale (a
+      // signal landed) fails, so the wake keeps the loop running.
+      await signalOrchestratorSession(db, { ...target, kind: "queueChanged", start: false });
+      expect(
+        await releaseOrchestratorSession(db, {
+          sessionId: target.sessionId,
+          epoch: second!.epoch,
+          owner: "b",
+          counters: second!.counters,
+          nextWakeAtMs: null,
+        }),
+      ).toBe(false);
+      const fresh = await readOrchestratorSession(db, target.sessionId);
+      expect(
+        await releaseOrchestratorSession(db, {
+          sessionId: target.sessionId,
+          epoch: second!.epoch,
+          owner: "b",
+          counters: fresh!.counters,
+          nextWakeAtMs: null,
+        }),
+      ).toBe(true);
+      expect(await postgresSessionClosed(db, target.workflowId)).toBe(true);
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "two coordinators never run one session at once, and a crashed coordinator's session is taken over",
+    async () => {
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const sessions = Array.from({ length: 20 }, () => ({ ...scope(), workflowId: `session-${crypto.randomUUID()}` }));
+      const queues = new Map(sessions.map((s) => [s.sessionId, ["a", "b", "c"]]));
+      const active = new Map<string, number>();
+      let overlap = 0;
+      const done = new Map<string, number>();
+      const activitiesFor = () => ({
+        peekSessionWork: async (input: { sessionId: string }) =>
+          (queues.get(input.sessionId)?.length ?? 0) > 0 ? { kind: "runnable" } : { kind: "idle" },
+        markSessionIdle: async () => undefined,
+        failSessionAttempt: async () => undefined,
+        settleSessionInterruptions: async () => ({ action: "continue" }),
+        runAgentTurn: async (input: { sessionId: string; attemptId: string }) => {
+          const count = (active.get(input.sessionId) ?? 0) + 1;
+          active.set(input.sessionId, count);
+          if (count > 1) overlap += 1;
+          try {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            const item = queues.get(input.sessionId)?.shift();
+            if (!item) return { status: "unclaimed", reason: "no-work" };
+            done.set(input.sessionId, (done.get(input.sessionId) ?? 0) + 1);
+            return { status: "idle", turnId: item, attemptId: input.attemptId };
+          } finally {
+            active.set(input.sessionId, (active.get(input.sessionId) ?? 1) - 1);
+          }
+        },
+      });
+      // Coordinator a runs on its own pool: closing that pool is a crash
+      // (no release, no renewal), and its leases run out.
+      const aPool = database.pool();
+      const a = postgresTestWorker(database, taskQueue, activitiesFor(), {
+        owner: "a",
+        roles: ["control"],
+        maxConcurrentLoops: 5,
+        db: aPool.db,
+        leaseMs: 3_000,
+        withoutNotifications: true,
+      });
+      const b = postgresTestWorker(database, taskQueue, activitiesFor(), { owner: "b" });
+      // a claims first and queues turns no worker runs yet; b (control and
+      // turn) starts only then, so a's sessions and dispatches are in flight
+      // when a crashes.
+      const runs = [a.run()];
+      try {
+        const client = postgresSessionClient(database.db);
+        const handles = await Promise.all(
+          sessions.map((s) =>
+            client.workflow.start("sessionWorkflow", { taskQueue, workflowId: s.workflowId, args: [s] }),
+          ),
+        );
+        await waitFor(() => (a.coordinator?.activeLoops ?? 0) === 5);
+        runs.push(b.run());
+        await waitFor(() => done.size > 0);
+        await aPool.close();
+        await orchestratorResultsWithin(database.db, handles, 40_000);
+        expect(overlap).toBe(0);
+        for (const s of sessions) expect(done.get(s.sessionId)).toBe(3);
+      } finally {
+        a.shutdown();
+        b.shutdown();
+        await Promise.all(runs);
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a lost NOTIFY delays but never loses a wake",
+    async () => {
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const queue: string[] = [];
+      const ran: string[] = [];
+      // No LISTEN at all: every wake must arrive through the polls.
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          ...queueActivities(queue, async (item) => {
+            ran.push(item);
+          }),
+          // Hold the loop open in a short post-turn wait so the wake lands on a live loop.
+        },
+        { withoutNotifications: true },
+      );
+      const run = worker.run();
+      try {
+        const client = postgresSessionClient(database.db);
+        const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+        queue.push("first");
+        const handle = await client.workflow.start("sessionWorkflow", { taskQueue, workflowId: s.workflowId, args: [s] });
+        await handle.result();
+        queue.push("second");
+        await client.workflow.signalWithStart("sessionWorkflow", {
+          taskQueue,
+          workflowId: s.workflowId,
+          args: [s],
+          signal: "queueChanged",
+        });
+        await waitFor(() => ran.length === 2, { timeoutMs: 20_000 });
+        expect(ran).toEqual(["first", "second"]);
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "many sessions waking at once are each run exactly once under a per-process loop cap",
+    async () => {
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const sessions = Array.from({ length: 150 }, () => ({ ...scope(), workflowId: `session-${crypto.randomUUID()}` }));
+      const remaining = new Set(sessions.map((s) => s.sessionId));
+      const turns = new Map<string, number>();
+      const worker = postgresTestWorker(database, taskQueue, {
+        peekSessionWork: async (input: { sessionId: string }) =>
+          remaining.has(input.sessionId) ? { kind: "runnable" } : { kind: "idle" },
+        markSessionIdle: async () => undefined,
+        failSessionAttempt: async () => undefined,
+        settleSessionInterruptions: async () => ({ action: "continue" }),
+        runAgentTurn: async (input: { sessionId: string; attemptId: string }) => {
+          if (!remaining.delete(input.sessionId)) return { status: "unclaimed", reason: "no-work" };
+          turns.set(input.sessionId, (turns.get(input.sessionId) ?? 0) + 1);
+          return { status: "idle", turnId: input.sessionId, attemptId: input.attemptId };
+        },
+      }, { maxConcurrentLoops: 25 });
+      const run = worker.run();
+      try {
+        const client = postgresSessionClient(database.db);
+        const handles = await Promise.all(
+          sessions.map((s) =>
+            client.workflow.signalWithStart("sessionWorkflow", {
+              taskQueue,
+              workflowId: s.workflowId,
+              args: [s],
+              signal: "userMessage",
+              signalArgs: ["event"],
+            }),
+          ),
+        );
+        let peakLoops = 0;
+        const sampler = setInterval(() => {
+          peakLoops = Math.max(peakLoops, worker.coordinator!.activeLoops);
+        }, 5);
+        try {
+          await Promise.all(handles.map((handle) => handle.result()));
+        } finally {
+          clearInterval(sampler);
+        }
+        expect(remaining.size).toBe(0);
+        expect([...turns.values()].every((count) => count === 1)).toBe(true);
+        expect(turns.size).toBe(sessions.length);
+        expect(peakLoops).toBeLessThanOrEqual(25);
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a long human-input wait parks the lease on a durable timer and expires the request on time",
+    async () => {
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const expiresAt = new Date(Date.now() + 4_000).toISOString();
+      let expired = false;
+      const expiries: number[] = [];
+      const { observability, stages } = recordingObservability();
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async () =>
+            expired
+              ? { kind: "idle" }
+              : { kind: "approval-wait", humanInputRequestId: "request-1", expiresAt },
+          markSessionIdle: async () => undefined,
+          failSessionAttempt: async () => undefined,
+          expireSessionHumanInput: async () => {
+            expired = true;
+            expiries.push(Date.now());
+            return { action: "expired" };
+          },
+          runAgentTurn: async () => ({ status: "unclaimed", reason: "no-work" }),
+        },
+        { parkAfterMs: 500, observability },
+      );
+      const run = worker.run();
+      try {
+        const client = postgresSessionClient(database.db);
+        const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+        const handle = await client.workflow.start("sessionWorkflow", { taskQueue, workflowId: s.workflowId, args: [s] });
+        // Parked: no lease, a durable timer at the deadline, no loop in memory.
+        await waitFor(async () => {
+          const row = await readOrchestratorSession(database.db, s.sessionId);
+          return row !== null && row.epoch > 0 && row.leaseOwner === null && row.nextWakeAtMs !== null;
+        });
+        const parked = await readOrchestratorSession(database.db, s.sessionId);
+        expect(Math.abs(parked!.nextWakeAtMs! - Date.parse(expiresAt))).toBeLessThan(1_500);
+        expect(worker.coordinator!.activeLoops).toBe(0);
+        await handle.result();
+        expect(expiries).toHaveLength(1);
+        expect(expiries[0]!).toBeGreaterThanOrEqual(Date.parse(expiresAt) - 50);
+        // Timer lateness is measured for the durable timer.
+        expect(stages.some((entry) => entry.stage === "timer_lateness")).toBe(true);
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "an approval wait with no deadline parks until the signal, then resumes",
+    async () => {
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      let approved: string | null = null;
+      let resumed = false;
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async () =>
+            resumed ? { kind: "idle" } : approved ? { kind: "approval-pending", triggerEventId: approved } : { kind: "approval-wait" },
+          markSessionIdle: async () => undefined,
+          failSessionAttempt: async () => undefined,
+          settleSessionInterruptions: async () => ({ action: "continue" }),
+          runAgentTurn: async (input: { attemptId: string; trigger: { kind: string } }) => {
+            if (input.trigger.kind !== "approval") return { status: "unclaimed", reason: "no-work" };
+            resumed = true;
+            return { status: "idle", turnId: "t", attemptId: input.attemptId };
+          },
+        },
+        { parkAfterMs: 500 },
+      );
+      const run = worker.run();
+      try {
+        const client = postgresSessionClient(database.db);
+        const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+        const handle = await client.workflow.start("sessionWorkflow", { taskQueue, workflowId: s.workflowId, args: [s] });
+        await waitFor(async () => {
+          const row = await readOrchestratorSession(database.db, s.sessionId);
+          return row !== null && row.leaseOwner === null && row.nextWakeAtMs === Number.POSITIVE_INFINITY;
+        });
+        // Parked on a signal is still open (as its Temporal workflow would be).
+        expect(await postgresSessionClosed(database.db, s.workflowId)).toBe(false);
+        approved = "approval-event";
+        await handle.signal("approvalDecision", "approval-event");
+        await handle.result();
+        expect(resumed).toBe(true);
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a Pause cancels a turn running in another process at once (TRY_CANCEL)",
+    async () => {
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      let paused = false;
+      let reason: unknown;
+      let started = false;
+      const { observability, stages } = recordingObservability();
+      const activities = {
+        peekSessionWork: async () => (paused ? { kind: "idle" } : { kind: "runnable" }),
+        markSessionIdle: async () => undefined,
+        failSessionAttempt: async () => undefined,
+        settleSessionInterruptions: async () => ({ action: paused ? "paused" : "stale" }),
+        recoverDispatch: async () => ({ action: "recovering" }),
+        runAgentTurn: async (input: { attemptId: string }) => {
+          started = true;
+          const signal = currentActivityContext()?.cancellationSignal;
+          await new Promise<void>((resolve) => signal?.addEventListener("abort", () => resolve(), { once: true }));
+          reason = signal?.reason;
+          return { status: "cancelled", turnId: "t", attemptId: input.attemptId };
+        },
+      };
+      // Two processes: the coordinator and the turn runner never share memory.
+      const control = postgresTestWorker(database, taskQueue, activities, {
+        roles: ["control"],
+        owner: "control-process",
+        observability,
+      });
+      const turns = postgresTestWorker(database, taskQueue, activities, {
+        roles: ["turn"],
+        owner: "turn-process",
+        observability,
+        // Renewal alone would take a while; the NOTIFY must stop it first.
+        renewEveryMs: 2_500,
+        leaseMs: 10_000,
+      });
+      const runs = [control.run(), turns.run()];
+      try {
+        const client = postgresSessionClient(database.db);
+        const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+        const handle = await client.workflow.start("sessionWorkflow", { taskQueue, workflowId: s.workflowId, args: [s] });
+        await waitFor(() => started);
+        paused = true;
+        const pausedAt = Date.now();
+        await handle.signal("sessionControl");
+        await waitFor(() => reason !== undefined, { timeoutMs: 10_000 });
+        expect(Date.now() - pausedAt).toBeLessThan(2_000);
+        expect(String((reason as { message?: string })?.message ?? reason)).toContain("CANCELLED");
+        await handle.result();
+        const cancelStops = stages.filter((entry) => entry.stage === "cancel_to_stop");
+        expect(cancelStops.length).toBeGreaterThan(0);
+      } finally {
+        control.shutdown();
+        turns.shutdown();
+        await Promise.all(runs);
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a turn worker that dies mid-turn is declared lost and recoverDispatch runs once",
+    async () => {
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const recoveries: Array<{ attemptId: string; timeoutType: string }> = [];
+      let attempts = 0;
+      const activities = {
+        peekSessionWork: async () => (recoveries.length > 0 && attempts > 1 ? { kind: "idle" } : { kind: "runnable" }),
+        markSessionIdle: async () => undefined,
+        failSessionAttempt: async () => ({ action: "failed" }),
+        settleSessionInterruptions: async () => ({ action: "continue" }),
+        recoverDispatch: async (input: { attemptId: string; timeoutType: string }) => {
+          recoveries.push(input);
+          return { action: "recovering" };
+        },
+        runAgentTurn: async (input: { attemptId: string }) => {
+          attempts += 1;
+          return { status: "idle", turnId: "t", attemptId: input.attemptId };
+        },
+      };
+      // Control only: the dead turn worker below is a pickup that is never renewed.
+      const control = postgresTestWorker(database, taskQueue, activities, { roles: ["control"], sweepEveryMs: 250 });
+      const run = control.run();
+      let turns: ReturnType<typeof postgresTestWorker> | undefined;
+      try {
+        const client = postgresSessionClient(database.db);
+        const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+        const handle = await client.workflow.start("sessionWorkflow", { taskQueue, workflowId: s.workflowId, args: [s] });
+        const holder: { dead?: Awaited<ReturnType<typeof pickupOrchestratorTurnDispatch>> } = {};
+        await waitFor(async () => {
+          holder.dead = await pickupOrchestratorTurnDispatch(database.db, {
+            taskQueue: `${taskQueue}-turns`,
+            owner: "dead-turn-worker",
+            leaseMs: 1_000,
+          });
+          return holder.dead !== null;
+        });
+        const dead = holder.dead;
+        attempts += 1;
+        // The sweeper marks it lost; the loop gets ActivityFailure(TimeoutFailure HEARTBEAT).
+        await waitFor(() => recoveries.length === 1, { timeoutMs: 15_000 });
+        expect(recoveries[0]).toMatchObject({ attemptId: dead!.attemptId, timeoutType: "HEARTBEAT" });
+        expect((await readOrchestratorTurnDispatch(database.db, dead!.id))?.state).toBe("lost");
+        // The recovered turn is dispatched again and runs on a live worker.
+        turns = postgresTestWorker(database, taskQueue, activities, { roles: ["turn"] });
+        void turns.run();
+        await handle.result();
+        expect(recoveries).toHaveLength(1);
+        expect(attempts).toBe(2);
+      } finally {
+        control.shutdown();
+        turns?.shutdown();
+        await run;
+        await turns?.run();
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a coordinator restarted mid-dispatch re-attaches to the running turn and never dispatches it twice",
+    async () => {
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const queue = ["only"];
+      let runs = 0;
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const activities = queueActivities(queue, async () => {
+        runs += 1;
+        await gate;
+      });
+      const turns = postgresTestWorker(database, taskQueue, activities, { roles: ["turn"] });
+      const firstPool = database.pool();
+      const first = postgresTestWorker(database, taskQueue, activities, {
+        roles: ["control"],
+        db: firstPool.db,
+        leaseMs: 3_000,
+        withoutNotifications: true,
+      });
+      const turnRun = turns.run();
+      const firstRun = first.run();
+      let second: ReturnType<typeof postgresTestWorker> | undefined;
+      try {
+        const client = postgresSessionClient(database.db);
+        const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+        const handle = await client.workflow.start("sessionWorkflow", { taskQueue, workflowId: s.workflowId, args: [s] });
+        await waitFor(() => runs === 1);
+        // The first coordinator dies while its turn runs.
+        await firstPool.close();
+        second = postgresTestWorker(database, taskQueue, activities, { roles: ["control"] });
+        void second.run();
+        // The second claims the session after the lease ran out and waits on the same dispatch.
+        await waitFor(async () => {
+          const row = await readOrchestratorSession(database.db, s.sessionId);
+          return row?.leaseOwner === second!.coordinator!.owner;
+        }, { timeoutMs: 15_000 });
+        release();
+        await handle.result();
+        expect(runs).toBe(1);
+        const dispatches = await rawRows<{ n: number }>(
+          database.db,
+          sql`select count(*)::int as n from orchestrator_turn_dispatches where session_id = ${s.sessionId}::uuid`,
+        );
+        expect(dispatches[0]?.n).toBe(1);
+      } finally {
+        release();
+        first.shutdown();
+        turns.shutdown();
+        second?.shutdown();
+        await Promise.allSettled([firstRun, turnRun, second?.run()]);
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "the sweeper declares an expired dispatch lost and makes its session due",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const target = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      await signalOrchestratorSession(db, { ...target, kind: "queueChanged", start: true });
+      const [claim] = await claimDueOrchestratorSessions(db, { taskQueue, owner: "c", leaseMs: 30_000, limit: 1 });
+      const id = crypto.randomUUID();
+      expect(
+        await insertOrchestratorTurnDispatch(db, {
+          id,
+          attemptId: crypto.randomUUID(),
+          sessionId: target.sessionId,
+          workflowRunId: claim!.runId!,
+          epoch: claim!.epoch,
+          owner: "c",
+          leaseMs: 30_000,
+          taskQueue: `${taskQueue}-turns`,
+          input: {},
+        }),
+      ).toBe(true);
+      const picked = await pickupOrchestratorTurnDispatch(db, { taskQueue: `${taskQueue}-turns`, owner: "w", leaseMs: 200 });
+      expect(picked?.id).toBe(id);
+      await abandonOrchestratorSessionLease(db, { sessionId: target.sessionId, epoch: claim!.epoch, owner: "c" });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      await sweepOrchestratorTurnDispatches(db, { retentionMs: 60_000, purgeLimit: 10 });
+      expect((await readOrchestratorTurnDispatch(db, id))?.state).toBe("lost");
+      const row = await readOrchestratorSession(db, target.sessionId);
+      expect(row?.nextWakeAtMs).not.toBeNull();
+      expect(row!.nextWakeAtMs!).toBeLessThanOrEqual(row!.nowMs);
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a rollback flip waits for a cancelled turn that still runs",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const target = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      await signalOrchestratorSession(db, { ...target, kind: "queueChanged", start: true });
+      const [claim] = await claimDueOrchestratorSessions(db, { taskQueue, owner: "c", leaseMs: 30_000, limit: 1 });
+      const id = crypto.randomUUID();
+      expect(
+        await insertOrchestratorTurnDispatch(db, {
+          id,
+          attemptId: crypto.randomUUID(),
+          sessionId: target.sessionId,
+          workflowRunId: claim!.runId!,
+          epoch: claim!.epoch,
+          owner: "c",
+          leaseMs: 30_000,
+          taskQueue: `${taskQueue}-turns`,
+          input: {},
+        }),
+      ).toBe(true);
+      await pickupOrchestratorTurnDispatch(db, { taskQueue: `${taskQueue}-turns`, owner: "w", leaseMs: 30_000 });
+      // TRY_CANCEL: the loop stops observing the turn and closes.
+      await requestOrchestratorTurnCancel(db, id);
+      expect(
+        await releaseOrchestratorSession(db, {
+          sessionId: target.sessionId,
+          epoch: claim!.epoch,
+          owner: "c",
+          counters: claim!.counters,
+          nextWakeAtMs: null,
+        }),
+      ).toBe(true);
+      // The turn has not stopped yet, so Temporal must not start the session.
+      expect(await orchestratorSessionHasUnprocessedDispatch(db, target.sessionId)).toBe(true);
+      expect(await flipOrchestratorSessionToTemporal(db, { sessionId: target.sessionId })).toBe(false);
+      await completeOrchestratorTurnDispatch(db, { id, owner: "w", state: "cancelled", failure: { kind: "cancelled" } });
+      expect(await orchestratorSessionHasUnprocessedDispatch(db, target.sessionId)).toBe(false);
+      expect(await flipOrchestratorSessionToTemporal(db, { sessionId: target.sessionId })).toBe(true);
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a dispatch racing a rollback flip on an expired lease never lets both succeed",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const target = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      await signalOrchestratorSession(db, { ...target, kind: "queueChanged", start: true });
+      const [claim] = await claimDueOrchestratorSessions(db, { taskQueue, owner: "c", leaseMs: 100, limit: 1 });
+      // The lease expired but nobody took it over: the loop may still dispatch.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      let flip: Promise<boolean> | undefined;
+      const inserted = await db.transaction(async (tx) => {
+        const ok = await insertOrchestratorTurnDispatch(tx, {
+          id: crypto.randomUUID(),
+          attemptId: crypto.randomUUID(),
+          sessionId: target.sessionId,
+          workflowRunId: claim!.runId!,
+          epoch: claim!.epoch,
+          owner: "c",
+          leaseMs: 30_000,
+          taskQueue: `${taskQueue}-turns`,
+          input: {},
+        });
+        // The flip starts while the dispatch is uncommitted.
+        flip = flipOrchestratorSessionToTemporal(db, { sessionId: target.sessionId });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return ok;
+      });
+      expect(inserted).toBe(true);
+      expect(await flip!).toBe(false);
+      expect((await readOrchestratorSession(db, target.sessionId))?.backend).toBe("postgres");
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a Temporal run denied by a handover request moves the session to Postgres and passes its wake on",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const target = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      // A live Temporal run peeks: allowed, recorded as Temporal-owned.
+      expect(await orchestratorTemporalPeekFence(db, target)).toBe(true);
+      const owned = await readOrchestratorSession(db, target.sessionId);
+      expect(owned?.backend).toBe("temporal");
+      expect(owned?.nextWakeAtMs).toBeNull();
+      // The migration sweep asks it to hand over; its next peek is denied.
+      expect(await requestOrchestratorSessionHandover(db, { ...target, backend: "temporal" })).toBe(true);
+      expect(await orchestratorTemporalPeekFence(db, target)).toBe(false);
+      const moved = await readOrchestratorSession(db, target.sessionId);
+      expect(moved?.backend).toBe("postgres");
+      expect(moved?.handoverRequested).toBe(false);
+      expect(moved?.epoch).toBe(owned!.epoch + 1);
+      expect(moved?.nextWakeAtMs).not.toBeNull();
+      expect(moved!.nextWakeAtMs!).toBeLessThanOrEqual(moved!.nowMs);
+      // A later stale Temporal run is denied too and only wakes the Postgres loop.
+      expect(await orchestratorTemporalPeekFence(db, target)).toBe(false);
+      const woken = await readOrchestratorSession(db, target.sessionId);
+      expect(woken?.backend).toBe("postgres");
+      expect(woken?.epoch).toBe(moved!.epoch);
+      expect(woken?.counters.wake).toBe(moved!.counters.wake + 1);
+      const [claim] = await claimDueOrchestratorSessions(db, { taskQueue, owner: "c", leaseMs: 30_000, limit: 1 });
+      expect(claim?.sessionId).toBe(target.sessionId);
+    },
+    testTimeoutMs,
+  );
+});

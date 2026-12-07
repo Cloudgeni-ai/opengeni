@@ -58,7 +58,7 @@ const TURNS_PER_RUN_BACKSTOP = 2_000;
  * checks. Patched runs never reach it (each sleep starts in a fresh run).
  */
 const CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP = 512;
-const HUMAN_INPUT_EXPIRY_STALE_RETRY_MS = 1_000;
+export const HUMAN_INPUT_EXPIRY_STALE_RETRY_MS = 1_000;
 
 /**
  * The minimum hold for a rotation all-capped idle (`idleUntilReset`). A MANDATORY
@@ -67,7 +67,7 @@ const HUMAN_INPUT_EXPIRY_STALE_RETRY_MS = 1_000;
  * the model (invariant 4: NO THRASH). Retains the historical cooldown; kept
  * local so the deterministic workflow bundle does not import the activities module.
  */
-const ROTATION_IDLE_FLOOR_MS = 60_000; // 60s
+export const ROTATION_IDLE_FLOOR_MS = 60_000; // 60s
 
 /**
  * Provider capacity waits are shared: every waiter of one exhausted pool learns
@@ -266,7 +266,7 @@ export function humanInputDeadlineWaitMs(expiresAt: string, nowMs = Date.now()):
  * SCHEDULE_TO_CLOSE timeouts are deliberately excluded: with the 30-day
  * startToClose they mean the turn truly overran, which stays a real failure.
  */
-function workerDeathFailure(
+export function workerDeathFailure(
   error: unknown,
 ): { timeoutType: "HEARTBEAT" | "SCHEDULE_TO_START" } | null {
   if (!(error instanceof ActivityFailure)) {
@@ -1490,7 +1490,7 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
   }
 }
 
-function isSessionAttemptQuiescenceProof(
+export function isSessionAttemptQuiescenceProof(
   value: unknown,
 ): value is activities.SessionAttemptQuiescenceProof {
   if (!value || typeof value !== "object") return false;

@@ -1,5 +1,8 @@
 import { accountDeletionWork } from "@opengeni/db";
 import { z } from "zod";
+// ---- Postgres orchestrator (docs/postgres-orchestrator.md) ----
+import { createOrchestratorApiWorkflowClient } from "./orchestrator/workflow-client";
+// ---- end Postgres orchestrator ----
 import { startAccountDeletionDispatch } from "./account-deletion";
 import { createHash } from "node:crypto";
 import {
@@ -675,7 +678,14 @@ export async function startApi(options: StartApiOptions = {}) {
     );
     workflowClient = await retryStartupDependency(
       "Temporal",
-      () => createTemporalWorkflowClient(settings, dbClient.db),
+      // ---- Postgres orchestrator: exactly createTemporalWorkflowClient with default settings ----
+      () =>
+        createOrchestratorApiWorkflowClient({
+          settings,
+          db: dbClient.db,
+          temporal: () => createTemporalWorkflowClient(settings, dbClient.db),
+          logger: observability,
+        }),
       {
         ...retryOptions,
         onRetry,
