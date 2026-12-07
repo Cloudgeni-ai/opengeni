@@ -4061,7 +4061,12 @@ matching rule decides the endpoint and the credential:
    `OPENGENI_AZURE_OPENAI_BASE_URL`, else OpenAI's public API.
 3. `OPENGENI_OPENAI_PROVIDER=azure`: the Azure OpenAI resource configured for
    chat (`OPENGENI_AZURE_OPENAI_BASE_URL`, or the endpoint and chat deployment),
-   with its API key or static token.
+   with its API key or static token. A keyless chat sign-in
+   (`OPENGENI_AZURE_OPENAI_AUTH_MODE` set to `managed_identity`,
+   `workload_identity` or `deployment_identity`) does not sign embedding
+   requests, so with neither a key nor a static token embeddings are
+   unavailable and nothing is sent; use rule 1 to embed as the deployment's
+   identity.
 4. Otherwise the OpenAI key and base URL; OpenAI's public API when there is no
    base URL.
 
@@ -4077,7 +4082,7 @@ What three common self-hosted setups do:
 | Setup | Where text goes | What you see |
 | --- | --- | --- |
 | No embedding key, no OpenAI key, and Azure OpenAI is not the built-in provider (models come from console connections, subscriptions or another provider) | Nowhere. The request is refused before a client exists. | The control worker logs once after start: `Knowledge indexing is idle: no document embedding credential is configured`, with the settings to set. Index jobs stay queued. Knowledge search answers with `searchMode: "keyword"` and `fallbackReason: "provider_unavailable"`; tool search ranks by keywords. |
-| Azure OpenAI is the built-in chat provider (`OPENGENI_OPENAI_PROVIDER=azure`) and there are no embedding settings | Your Azure OpenAI resource, at the chat address. It can work only when that address is the `/openai/v1` URL, the chat sign-in is a key or static token, and the resource has a deployment named like `OPENGENI_DOCUMENT_EMBEDDING_MODEL`. Otherwise Azure refuses the request: the chat deployment does not embed, or a keyless chat sign-in (`OPENGENI_AZURE_OPENAI_AUTH_MODE`) does not cover embeddings. | The control worker logs the endpoint once (`Knowledge text is embedded by a remote provider`). A refusal shows as repeated `knowledge_index_embedding_failed` warnings with the HTTP status, and search falls back to keywords. |
+| Azure OpenAI is the built-in chat provider (`OPENGENI_OPENAI_PROVIDER=azure`), signed in with a key or static token, and there are no embedding settings | Your Azure OpenAI resource, at the chat address. It can work only when that address is the `/openai/v1` URL and the resource has a deployment named like `OPENGENI_DOCUMENT_EMBEDDING_MODEL`. Otherwise Azure refuses the request, because the chat deployment does not embed. With a keyless chat sign-in (`OPENGENI_AZURE_OPENAI_AUTH_MODE`) nothing is sent, as in the first row. | The control worker logs the endpoint once (`Knowledge text is embedded by a remote provider`). A refusal shows as repeated `knowledge_index_embedding_failed` warnings with the HTTP status, and search falls back to keywords. |
 | A private OpenAI-compatible gateway | The gateway, when it is `OPENGENI_DOCUMENT_EMBEDDING_BASE_URL` (with `OPENGENI_DOCUMENT_EMBEDDING_API_KEY`), or when it is the deployment's OpenAI base URL and key. It must serve `POST /embeddings` for the configured model and accept the `dimensions` parameter. | The same endpoint log line. |
 
 The endpoint log line carries the address without credentials or a query

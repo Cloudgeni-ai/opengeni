@@ -781,8 +781,12 @@ export function documentOpenAIEmbeddingConfig(settings?: Settings): {
   }
   if (settings.openaiProvider === "azure") {
     const baseURL = settings.azureOpenaiBaseUrl ?? azureDeploymentBaseUrl(settings);
+    // Only the chat key or static token signs an embedding request here. A
+    // keyless chat sign-in (managed, workload or deployment identity) swaps in
+    // an Entra token on the chat client alone, so it leaves embeddings without
+    // a credential: nothing is sent until embeddings are configured.
     return {
-      apiKey: settings.azureOpenaiApiKey ?? settings.azureOpenaiAdToken ?? "azure-ad-token",
+      apiKey: settings.azureOpenaiApiKey ?? settings.azureOpenaiAdToken ?? null,
       baseURL,
       defaultQuery: azureOpenAIDefaultQuery(settings, baseURL),
       defaultHeaders:

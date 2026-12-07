@@ -492,6 +492,47 @@ describe("documents", () => {
     });
   });
 
+  test("a keyless Azure chat sign-in leaves embeddings without a credential", async () => {
+    const seen: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        seen.push(request.url);
+        return Response.json({ error: { message: "unauthorized" } }, { status: 401 });
+      },
+    });
+    const previous = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = "environment-key";
+    try {
+      for (const azureOpenaiAuthMode of [
+        "managed_identity",
+        "workload_identity",
+        "deployment_identity",
+      ]) {
+        const config = documentOpenAIEmbeddingConfig({
+          openaiProvider: "azure",
+          azureOpenaiAuthMode,
+          azureOpenaiBaseUrl: `http://127.0.0.1:${server.port}/openai/v1`,
+          azureOpenaiApiKey: undefined,
+          azureOpenaiAdToken: undefined,
+          openaiApiKey: undefined,
+          openaiBaseUrl: undefined,
+        } as unknown as Parameters<typeof documentOpenAIEmbeddingConfig>[0]);
+        expect(config.apiKey).toBeNull();
+        const embedder = new OpenAIEmbeddingProvider(config);
+        expect(embedder.available).toBe(false);
+        await expect(embedder.embedMany(["private text"])).rejects.toThrow(
+          "OpenAI document embeddings require an API key",
+        );
+      }
+      expect(seen).toEqual([]);
+    } finally {
+      server.stop(true);
+      if (previous === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = previous;
+    }
+  });
+
   test("an OpenAI embedder without any credential reports itself unavailable", () => {
     const previous = process.env.OPENAI_API_KEY;
     delete process.env.OPENAI_API_KEY;
