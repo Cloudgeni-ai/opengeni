@@ -19,9 +19,12 @@ export function useLogoInk(src: string | null | undefined): {
   // An image already decoded before hydration never fires onLoad again.
   const measure = useCallback(
     (image: HTMLImageElement | null) => {
-      if (!src || !image || !image.complete || image.naturalWidth === 0) return;
+      if (!src || !image || !image.complete) return;
+      // Loaded without a size (some SVGs): nothing to read, so no ink.
       setMeasured((current) =>
-        current?.src === src ? current : { src, ink: measureLogo(src, image).ink },
+        current?.src === src
+          ? current
+          : { src, ink: image.naturalWidth === 0 ? null : measureLogo(src, image).ink },
       );
     },
     [src],

@@ -52,7 +52,7 @@ const CATALOG = [
     name: "Opengeni Production",
     description: "Work in the Opengeni Production organization.",
     providerDomain: "app.opengeni.ai",
-    mcpUrl: "https://app.opengeni.ai/v1/mcp",
+    mcpUrl: "https://app.opengeni.ai/v1/workspaces/00000000-0000-4000-8000-000000000001/mcp",
     authKind: "oauth2",
     metadata: {
       // The kit has no image proxy, so it serves the same icon itself.

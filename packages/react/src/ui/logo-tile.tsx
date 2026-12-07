@@ -195,13 +195,20 @@ function LogoImage({
     },
   );
   const resolved = fit === "auto" ? measured?.fit : fit;
-  // A one-colour mark takes the theme's ink on the tile instead of a light plate.
-  const ink = resolved === "contain" ? (measured?.ink ?? undefined) : undefined;
+  // A one-colour mark takes the theme's ink on the tile instead of a light
+  // plate; until measured it stays hidden, so it never shows in the wrong ink.
+  const ink =
+    resolved === "contain" ? (measured ? (measured.ink ?? undefined) : "pending") : undefined;
   // An image already decoded before hydration never fires onLoad again.
   const measureIfLoaded = useCallback(
     (image: HTMLImageElement | null) => {
-      if (fit === "cover" || !image || !image.complete || image.naturalWidth === 0) return;
-      setMeasured((current) => current ?? measureLogo(src, image));
+      if (fit === "cover" || !image || !image.complete) return;
+      // Loaded without a size (some SVGs): nothing to read, so show it as a mark.
+      setMeasured(
+        (current) =>
+          current ??
+          (image.naturalWidth === 0 ? { fit: "contain", ink: null } : measureLogo(src, image)),
+      );
     },
     [fit, src],
   );
@@ -213,7 +220,7 @@ function LogoImage({
       data-fit={resolved ?? "pending"}
       className={cn(
         "grid size-full place-items-center",
-        resolved === "contain" && (ink ? INK_PLATE : LIGHT_PLATE),
+        resolved === "contain" && (ink && ink !== "pending" ? INK_PLATE : LIGHT_PLATE),
       )}
     >
       <img
