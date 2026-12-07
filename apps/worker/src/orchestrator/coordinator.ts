@@ -64,8 +64,17 @@ export type PostgresSessionCoordinatorOptions = {
   owner?: string;
   /** Concurrent session loops this process runs. */
   maxConcurrentLoops?: number;
+  /** Session lease TTL. */
   leaseMs?: number;
   renewEveryMs?: number;
+  /** After a failed renewal, retry this often until one succeeds. */
+  renewRetryMs?: number;
+  /**
+   * The turn lease TTL the turn runners use. The sweeper declares a turn lost
+   * only after this process had healthy database access for this long, so
+   * after an outage runners get a full lease to renew first.
+   */
+  turnLeaseMs?: number;
   claimPollMs?: number;
   dispatchPollMs?: number;
   /** Waits longer than this release the lease with a durable timer. */
@@ -94,6 +103,8 @@ export const ORCHESTRATOR_DEFAULTS = {
   maxConcurrentLoops: 512,
   leaseMs: 30_000,
   renewEveryMs: 10_000,
+  renewRetryMs: 1_000,
+  turnLeaseMs: 60_000,
   claimPollMs: 1_000,
   dispatchPollMs: 2_000,
   parkAfterMs: 60_000,
@@ -130,6 +141,12 @@ type LoopState = {
   refreshAgain: boolean;
   /** When this loop last saw a wake (for the loop-to-dispatch stage). */
   lastWakeObservedAtMs: number | null;
+  /**
+   * Local clock bound of the lease: when the last successful claim or renewal
+   * was requested, plus the lease. Past it another process may own the
+   * session, so the loop stops before acting again.
+   */
+  leaseValidUntilMs: number;
   done: Promise<void>;
 };
 
@@ -154,6 +171,8 @@ export class PostgresSessionCoordinator {
       | "maxConcurrentLoops"
       | "leaseMs"
       | "renewEveryMs"
+      | "renewRetryMs"
+      | "turnLeaseMs"
       | "claimPollMs"
       | "dispatchPollMs"
       | "parkAfterMs"
@@ -174,6 +193,16 @@ export class PostgresSessionCoordinator {
   private started = false;
   private stopping = false;
   private lastError: { atMs: number; message: string } | null = null;
+  private renewing: Promise<void> | null = null;
+  private renewRetry: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * Since when every database call of this process succeeded (null after a
+   * failure until the next success). Declaring other processes' work dead
+   * (lost turns, expired session leases) waits for a full lease of healthy
+   * access, so an outage that hit everyone does not sweep the fleet at once.
+   */
+  private healthySinceMs: number | null = null;
+  private lastExpiredScanAtMs = 0;
 
   constructor(private readonly config: PostgresSessionCoordinatorOptions) {
     this.db = config.db;
@@ -185,6 +214,8 @@ export class PostgresSessionCoordinator {
       maxConcurrentLoops: config.maxConcurrentLoops ?? ORCHESTRATOR_DEFAULTS.maxConcurrentLoops,
       leaseMs: config.leaseMs ?? ORCHESTRATOR_DEFAULTS.leaseMs,
       renewEveryMs: config.renewEveryMs ?? ORCHESTRATOR_DEFAULTS.renewEveryMs,
+      renewRetryMs: config.renewRetryMs ?? ORCHESTRATOR_DEFAULTS.renewRetryMs,
+      turnLeaseMs: config.turnLeaseMs ?? ORCHESTRATOR_DEFAULTS.turnLeaseMs,
       claimPollMs: config.claimPollMs ?? ORCHESTRATOR_DEFAULTS.claimPollMs,
       dispatchPollMs: config.dispatchPollMs ?? ORCHESTRATOR_DEFAULTS.dispatchPollMs,
       parkAfterMs: config.parkAfterMs ?? ORCHESTRATOR_DEFAULTS.parkAfterMs,
@@ -239,13 +270,30 @@ export class PostgresSessionCoordinator {
     if (this.stopping) return;
     this.stopping = true;
     for (const timer of this.timers) clearInterval(timer);
-    this.unsubscribe?.();
+    clearTimeout(this.renewRetry);
+    // A claim in flight may still start loops: let it finish (it abandons
+    // what it claims once stopping) before the loops are collected.
+    await this.claiming?.catch(() => undefined);
     const loops = [...this.loops.values()];
     for (const loop of loops) this.stopLoop(loop, "shutdown");
     await Promise.allSettled(loops.map((loop) => loop.done));
-    await this.claiming?.catch(() => undefined);
     await this.outboxRunning?.catch(() => undefined);
+    this.unsubscribe?.();
     this.lifetime.abort("shutdown");
+  }
+
+  private dbHealthy(): void {
+    this.healthySinceMs ??= Date.now();
+  }
+
+  private dbFailed(message: string, error: unknown): void {
+    this.healthySinceMs = null;
+    this.recordError(message, error);
+  }
+
+  /** Healthy database access for at least `ms` without a failure. */
+  private healthyFor(ms: number): boolean {
+    return this.healthySinceMs !== null && Date.now() - this.healthySinceMs >= ms;
   }
 
   private recordError(message: string, error: unknown): void {
@@ -262,6 +310,7 @@ export class PostgresSessionCoordinator {
       // Anything sent while not listening is picked up by the polls; claim
       // and re-read at once instead of waiting for them.
       this.kickClaim();
+      void this.renewLeases();
       for (const loop of this.loops.values()) this.scheduleRefresh(loop);
       return;
     }
@@ -298,34 +347,58 @@ export class PostgresSessionCoordinator {
           const free = this.options.maxConcurrentLoops - this.loops.size;
           if (free <= 0) break;
           const limit = Math.min(free, 64);
+          // Expired leases are taken over on the sweep cadence, and only once
+          // this process had healthy database access for a full lease.
+          const takeoverExpired =
+            this.healthyFor(this.options.leaseMs) &&
+            Date.now() - this.lastExpiredScanAtMs >= this.options.sweepEveryMs;
+          if (takeoverExpired) this.lastExpiredScanAtMs = Date.now();
+          const requestedAtMs = Date.now();
           const rows = await claimDueOrchestratorSessions(this.db, {
             taskQueue: this.taskQueue,
             owner: this.owner,
             leaseMs: this.options.leaseMs,
             limit,
+            takeoverExpired,
           });
-          for (const row of rows) await this.startLoop(row);
+          this.dbHealthy();
+          for (const row of rows) await this.startLoop(row, requestedAtMs + this.options.leaseMs);
           if (rows.length === limit) this.claimAgain = true;
         } while (this.claimAgain && !this.stopping);
       } catch (error) {
-        this.recordError("Postgres orchestrator claim failed", error);
+        this.dbFailed("Postgres orchestrator claim failed", error);
       } finally {
         this.claiming = null;
       }
     })();
   }
 
-  private async startLoop(row: OrchestratorSessionRow): Promise<void> {
-    if (this.stopping) {
-      await abandonOrchestratorSessionLease(this.db, {
+  private async startLoop(row: OrchestratorSessionRow, leaseValidUntilMs: number): Promise<void> {
+    const abandon = (delayMs?: number) =>
+      abandonOrchestratorSessionLease(this.db, {
         sessionId: row.sessionId,
         epoch: row.epoch,
         owner: this.owner,
+        ...(delayMs ? { delayMs } : {}),
       }).catch(() => undefined);
+    if (this.stopping) {
+      await abandon();
       return;
     }
+    const previous = this.loops.get(row.sessionId);
+    if (previous) {
+      // This process's own earlier loop for the session lost its lease (this
+      // claim took it over) but has not ended yet: never run two loops of a
+      // session. The stale one stops at its next step; claim again after.
+      this.stopLoop(previous, "lease lost");
+      await abandon(1_000);
+      return;
+    }
+    let resumedByTimerAtMs: number | undefined;
     if (row.nextWakeAtMs !== null) {
       const signalMadeDue = row.lastSignalAtMs !== null && row.lastSignalAtMs >= row.nextWakeAtMs;
+      if (!signalMadeDue && Number.isFinite(row.nextWakeAtMs))
+        resumedByTimerAtMs = row.nextWakeAtMs;
       if (signalMadeDue) {
         observeOrchestratorStage(
           this.config.observability,
@@ -344,12 +417,7 @@ export class PostgresSessionCoordinator {
       // Unreachable: a Postgres-owned row always records its account (check
       // constraint). Leave it for an operator rather than guess.
       this.recordError("Postgres orchestrator claimed a session without an account", row.sessionId);
-      await abandonOrchestratorSessionLease(this.db, {
-        sessionId: row.sessionId,
-        epoch: row.epoch,
-        owner: this.owner,
-        delayMs: 60_000,
-      }).catch(() => undefined);
+      await abandon(60_000);
       return;
     }
     let attached: AttachedTurn | undefined;
@@ -357,13 +425,12 @@ export class PostgresSessionCoordinator {
       const pending = await findUnprocessedOrchestratorTurnDispatch(this.db, row.sessionId);
       if (pending) attached = attachedTurn(pending);
     } catch (error) {
-      this.recordError("Postgres orchestrator re-attach read failed", error);
-      await abandonOrchestratorSessionLease(this.db, {
-        sessionId: row.sessionId,
-        epoch: row.epoch,
-        owner: this.owner,
-        delayMs: 5_000,
-      }).catch(() => undefined);
+      this.dbFailed("Postgres orchestrator re-attach read failed", error);
+      await abandon(5_000);
+      return;
+    }
+    if (this.stopping) {
+      await abandon();
       return;
     }
     const state: LoopState = {
@@ -377,10 +444,11 @@ export class PostgresSessionCoordinator {
       refreshing: null,
       refreshAgain: false,
       lastWakeObservedAtMs: Date.now(),
+      leaseValidUntilMs,
       done: Promise.resolve(),
     };
     this.loops.set(row.sessionId, state);
-    const host = this.createHost(state, attached);
+    const host = this.createHost(state, attached, resumedByTimerAtMs);
     state.done = runSessionLoop(host).then(
       () => this.finishLoop(state, "closed"),
       (error: unknown) => this.finishLoop(state, error),
@@ -393,7 +461,11 @@ export class PostgresSessionCoordinator {
     try {
       if (outcome === "closed" || outcome instanceof SessionLoopParked) return;
       if (outcome instanceof SessionLoopStopped) {
-        if (outcome.reason === "shutdown") {
+        // Shutdown hands the lease back. A loop whose local lease ran out
+        // (renewals failed) tries too: if nobody took the session over, the
+        // compare-and-set frees it for an immediate claim instead of waiting
+        // for the expired-lease takeover.
+        if (outcome.reason === "shutdown" || outcome.reason === "lease expired") {
           await abandonOrchestratorSessionLease(this.db, {
             sessionId: state.sessionId,
             epoch: state.epoch,
@@ -517,6 +589,7 @@ export class PostgresSessionCoordinator {
           state.refreshAgain = false;
           if (state.stop.signal.aborted) return;
           const row = await readOrchestratorSession(this.db, state.sessionId);
+          this.dbHealthy();
           if (!row) {
             this.stopLoop(state, "lease lost");
             return;
@@ -524,7 +597,7 @@ export class PostgresSessionCoordinator {
           this.applyRow(state, row);
         } while (state.refreshAgain);
       } catch (error) {
-        this.recordError("Postgres orchestrator session read failed", error);
+        this.dbFailed("Postgres orchestrator session read failed", error);
       } finally {
         state.refreshing = null;
       }
@@ -532,23 +605,53 @@ export class PostgresSessionCoordinator {
     return state.refreshing;
   }
 
-  private async renewLeases(): Promise<void> {
-    const loops = [...this.loops.values()].filter((loop) => !loop.stop.signal.aborted);
+  /** Stop a loop whose lease may have expired: another process may own the session now. */
+  private leaseExpired(state: LoopState): boolean {
+    if (Date.now() < state.leaseValidUntilMs) return false;
+    this.stopLoop(state, "lease expired");
+    return true;
+  }
+
+  /** Single-flight renewal; a failure retries every `renewRetryMs` until one succeeds. */
+  private renewLeases(): Promise<void> {
+    if (this.renewing) return this.renewing;
+    const run = this.renewOnce().finally(() => {
+      this.renewing = null;
+    });
+    this.renewing = run;
+    return run;
+  }
+
+  private async renewOnce(): Promise<void> {
+    const loops = [...this.loops.values()].filter(
+      (loop) => !loop.stop.signal.aborted && !this.leaseExpired(loop),
+    );
     if (loops.length === 0) return;
+    const requestedAtMs = Date.now();
     try {
       const rows = await renewOrchestratorSessionLeases(this.db, {
         owner: this.owner,
         leaseMs: this.options.leaseMs,
         sessions: loops.map((loop) => ({ sessionId: loop.sessionId, epoch: loop.epoch })),
       });
+      this.dbHealthy();
       const held = new Map(rows.map((row) => [row.sessionId, row]));
       for (const loop of loops) {
         const row = held.get(loop.sessionId);
-        if (row) this.applyRow(loop, row);
-        else if (this.loops.get(loop.sessionId) === loop) this.stopLoop(loop, "lease lost");
+        if (row) {
+          loop.leaseValidUntilMs = requestedAtMs + this.options.leaseMs;
+          this.applyRow(loop, row);
+        } else if (this.loops.get(loop.sessionId) === loop) this.stopLoop(loop, "lease lost");
       }
     } catch (error) {
-      this.recordError("Postgres orchestrator lease renewal failed", error);
+      this.dbFailed("Postgres orchestrator lease renewal failed", error);
+      if (!this.renewRetry && !this.stopping) {
+        this.renewRetry = setTimeout(() => {
+          this.renewRetry = undefined;
+          void this.renewLeases();
+        }, this.options.renewRetryMs);
+        this.renewRetry.unref?.();
+      }
     }
   }
 
@@ -568,6 +671,7 @@ export class PostgresSessionCoordinator {
     if (ids.length === 0) return;
     try {
       const rows = await readOrchestratorTurnDispatches(this.db, ids);
+      this.dbHealthy();
       for (const row of rows) {
         if (row.state === "queued" || row.state === "running") continue;
         const resolvers = this.watched.get(row.id);
@@ -576,18 +680,23 @@ export class PostgresSessionCoordinator {
         for (const resolve of resolvers) resolve(row);
       }
     } catch (error) {
-      this.recordError("Postgres orchestrator dispatch read failed", error);
+      this.dbFailed("Postgres orchestrator dispatch read failed", error);
     }
   }
 
   private async sweep(): Promise<void> {
     try {
+      // Declare turns lost only after a full turn lease of healthy access:
+      // after an outage every runner gets that long to renew first.
+      const markLost = this.healthyFor(this.options.turnLeaseMs);
       await sweepOrchestratorTurnDispatches(this.db, {
         retentionMs: this.options.dispatchRetentionMs,
         purgeLimit: 500,
+        markLost,
       });
+      this.dbHealthy();
     } catch (error) {
-      this.recordError("Postgres orchestrator sweep failed", error);
+      this.dbFailed("Postgres orchestrator sweep failed", error);
     }
   }
 
@@ -646,7 +755,11 @@ export class PostgresSessionCoordinator {
   // -------------------------------------------------------------------------
   // The loop host
 
-  private createHost(state: LoopState, attached: AttachedTurn | undefined): SessionLoopHost {
+  private createHost(
+    state: LoopState,
+    attached: AttachedTurn | undefined,
+    resumedByTimerAtMs: number | undefined,
+  ): SessionLoopHost {
     const row = state.row;
     const stop = state.stop.signal;
     const identity = (activityType: string) => ({
@@ -657,9 +770,17 @@ export class PostgresSessionCoordinator {
       workflowRunId: state.runId,
       workflowType: "sessionWorkflow",
     });
+    /** Before acting for the session: the lease may have run out while renewals failed. */
+    const ensureLease = () => {
+      if (stop.aborted || this.leaseExpired(state)) {
+        throw new SessionLoopStopped(String(stop.reason));
+      }
+    };
+    const claim = { epoch: state.epoch, owner: this.owner };
     const call = <T>(name: string, options: ControlActivityOptions, args: unknown[]) => {
       const fn = this.activities[name];
       if (!fn) throw new Error(`activity ${name} is not registered`);
+      ensureLease();
       return runControlActivity<T>(fn, args, options, identity(name), stop);
     };
     const wait = (predicate: () => boolean, timeoutMs: number | undefined, options?: WaitOptions) =>
@@ -700,6 +821,7 @@ export class PostgresSessionCoordinator {
       maybeContinueGoal: (value) => call("maybeContinueGoal", GOAL_ACTIVITY_OPTIONS, [value]),
       turn: {
         dispatch: async (start: TurnDispatchStart) => {
+          ensureLease();
           const dispatchId = randomUUID();
           const inserted = await insertOrchestratorTurnDispatch(this.db, {
             id: dispatchId,
@@ -729,11 +851,21 @@ export class PostgresSessionCoordinator {
         outcome: async (dispatchId): Promise<TurnOutcome> =>
           turnOutcome(await this.watchDispatch(dispatchId)),
         cancel: async (dispatchId) => {
+          ensureLease();
           this.watched.delete(dispatchId);
-          await requestOrchestratorTurnCancel(this.db, dispatchId);
+          if (!(await requestOrchestratorTurnCancel(this.db, dispatchId, claim))) {
+            // Another claim owns the session (or the turn was settled by a
+            // claim that is no longer this one): that loop decides.
+            this.stopLoop(state, "lease lost");
+            throw new SessionLoopStopped("lease lost");
+          }
         },
         processed: async (dispatchId) => {
-          await markOrchestratorTurnDispatchProcessed(this.db, dispatchId);
+          ensureLease();
+          if (!(await markOrchestratorTurnDispatchProcessed(this.db, dispatchId, claim))) {
+            this.stopLoop(state, "lease lost");
+            throw new SessionLoopStopped("lease lost");
+          }
         },
       },
       close: async (options) => {
@@ -767,6 +899,7 @@ export class PostgresSessionCoordinator {
       },
       ...(attached ? { attached } : {}),
       holdUntilMs: row.holdUntilMs,
+      ...(resumedByTimerAtMs !== undefined ? { resumedByTimerAtMs } : {}),
       now: () => Date.now(),
       random: this.config.random ?? Math.random,
       warn: (message, fields) =>

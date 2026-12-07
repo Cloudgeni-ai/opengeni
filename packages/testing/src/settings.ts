@@ -57,6 +57,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     temporalTlsClientPrivateKeyBase64: undefined,
     orchestrator: "temporal",
     orchestratorDrain: "auto",
+    orchestratorTurnLeaseMs: 60_000,
     temporalHostConfigured: false,
     startupDependencyRetryAttempts: 1,
     startupDependencyRetryInitialDelayMs: 1,

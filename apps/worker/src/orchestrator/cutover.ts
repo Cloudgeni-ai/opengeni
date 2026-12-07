@@ -240,8 +240,11 @@ export async function runOrchestratorMigrationSweep(input: {
   for (const row of rows) {
     const target = identityOf(row);
     if (!target) continue;
+    // A recorded post-turn hold still running is busy too: the Temporal run
+    // would not know it, so the flip waits until the hold ended.
     const busy =
       row.leaseLive ||
+      (row.holdUntilMs !== null && row.holdUntilMs > row.nowMs) ||
       row.pendingQuiescenceProofs.length > 0 ||
       (await orchestratorSessionHasUnprocessedDispatch(db, row.sessionId));
     if (busy) {

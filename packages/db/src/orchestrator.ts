@@ -330,19 +330,45 @@ export async function signalOrchestratorSession(
  */
 export async function claimDueOrchestratorSessions(
   db: Database,
-  input: { taskQueue: string; owner: string; leaseMs: number; limit: number },
+  input: {
+    taskQueue: string;
+    owner: string;
+    leaseMs: number;
+    limit: number;
+    /**
+     * Also take over rows whose lease expired. The caller asks only after its
+     * own database connectivity was healthy for a full lease, so an owner that
+     * merely lost the database for a while gets a full lease to renew first.
+     */
+    takeoverExpired?: boolean;
+  },
 ): Promise<OrchestratorSessionRow[]> {
   if (input.limit <= 0) return [];
+  // Unleased due rows come from the due index, which holds no leased row, so
+  // a poll never walks the sessions other loops are running. Expired leases
+  // come from the leased index (keyed on the queue only, so renewals stay HOT)
+  // on the slower takeover cadence.
+  const expired = input.takeoverExpired
+    ? sql`select session_id, lease_expires_at as due_at from orchestrator_sessions
+        where backend = 'postgres' and task_queue = ${input.taskQueue}
+          and lease_owner is not null and lease_expires_at < now()
+        order by lease_expires_at
+        limit ${input.limit}
+        for update skip locked`
+    : sql`select session_id, now() as due_at from orchestrator_sessions where false`;
+  // FOR UPDATE is not allowed in a UNION branch, so each path locks in its own CTE.
   const rows = await rawRows<SessionSqlRow>(
     db,
-    sql`with due as (
-      select session_id from orchestrator_sessions
-      where backend = 'postgres' and task_queue = ${input.taskQueue}
-        and next_wake_at is not null and next_wake_at <= now()
-        and (lease_owner is null or lease_expires_at < now())
-      order by next_wake_at
-      limit ${input.limit}
-      for update skip locked)
+    sql`with unleased as (
+      select session_id, next_wake_at as due_at from orchestrator_sessions
+        where backend = 'postgres' and task_queue = ${input.taskQueue}
+          and lease_owner is null and next_wake_at is not null and next_wake_at <= now()
+        order by next_wake_at
+        limit ${input.limit}
+        for update skip locked),
+    expired as (${expired}),
+    candidates as (select * from unleased union all select * from expired),
+    due as (select session_id from candidates order by due_at limit ${input.limit})
     update orchestrator_sessions s set
       epoch = s.epoch + 1,
       lease_owner = ${input.owner},
@@ -693,12 +719,28 @@ export async function findUnprocessedOrchestratorTurnDispatch(
 export async function markOrchestratorTurnDispatchProcessed(
   db: Database,
   id: string,
-): Promise<void> {
-  await rawRows(
+  /** The loop's claim: refused (false) once another claim or a flip moved the epoch. */
+  fence?: { epoch: number; owner: string },
+): Promise<boolean> {
+  const fenced = fence
+    ? sql`and exists (select 1 from orchestrator_sessions s
+        where s.session_id = d.session_id and s.epoch = ${fence.epoch}
+          and s.lease_owner = ${fence.owner} and s.backend = 'postgres')`
+    : sql``;
+  // The outer select sees the snapshot before the update, so `already` means
+  // a loop processed the outcome earlier (a retry of this same call).
+  const [row] = await rawRows<{ updated: boolean; already: boolean }>(
     db,
-    sql`update orchestrator_turn_dispatches set outcome_processed_at = now(), updated_at = now()
-      where id = ${id}::uuid and outcome_processed_at is null returning id`,
+    sql`with up as (
+      update orchestrator_turn_dispatches d set outcome_processed_at = now(), updated_at = now()
+      where d.id = ${id}::uuid and d.outcome_processed_at is null ${fenced}
+      returning d.id)
+    select exists (select 1 from up) as updated,
+      exists (select 1 from orchestrator_turn_dispatches d
+        where d.id = ${id}::uuid and d.outcome_processed_at is not null ${fenced}) as already`,
   );
+  if (!fence) return true;
+  return row?.updated === true || row?.already === true;
 }
 
 /**
@@ -803,8 +845,18 @@ export async function completeOrchestratorTurnDispatch(
  * its next lease renewal reads). The loop has abandoned the outcome, so it is
  * marked processed.
  */
-export async function requestOrchestratorTurnCancel(db: Database, id: string): Promise<void> {
-  await rawRows(
+export async function requestOrchestratorTurnCancel(
+  db: Database,
+  id: string,
+  /** The loop's claim: refused (false) once another claim or a flip moved the epoch. */
+  fence?: { epoch: number; owner: string },
+): Promise<boolean> {
+  const fenced = fence
+    ? sql`and exists (select 1 from orchestrator_sessions s
+        where s.session_id = orchestrator_turn_dispatches.session_id and s.epoch = ${fence.epoch}
+          and s.lease_owner = ${fence.owner} and s.backend = 'postgres')`
+    : sql``;
+  const rows = await rawRows<{ id: string }>(
     db,
     sql`with up as (
       update orchestrator_turn_dispatches set
@@ -815,11 +867,12 @@ export async function requestOrchestratorTurnCancel(db: Database, id: string): P
         failure = case when state = 'queued'
           then '{"kind":"cancelled","message":"Activity cancelled"}'::jsonb else failure end,
         updated_at = now()
-      where id = ${id}::uuid
+      where id = ${id}::uuid ${fenced}
       returning id)
-    select pg_notify(${ORCHESTRATOR_CANCEL_CHANNEL}, json_build_object(
+    select up.id, pg_notify(${ORCHESTRATOR_CANCEL_CHANNEL}, json_build_object(
       'schema', current_schema(), 'id', up.id)::text) from up`,
   );
+  return rows.length > 0;
 }
 
 /**
@@ -829,11 +882,23 @@ export async function requestOrchestratorTurnCancel(db: Database, id: string): P
  */
 export async function sweepOrchestratorTurnDispatches(
   db: Database,
-  input: { retentionMs: number; purgeLimit: number },
+  input: {
+    retentionMs: number;
+    purgeLimit: number;
+    /**
+     * Declare expired running turns lost (default true). The caller passes
+     * false until its own database connectivity was healthy for a full turn
+     * lease, so runners that lost the database for a while renew first.
+     */
+    markLost?: boolean;
+  },
 ): Promise<{ lost: string[]; purged: number }> {
-  const lost = await rawRows<{ id: string }>(
-    db,
-    sql`with up as (
+  const lost =
+    input.markLost === false
+      ? []
+      : await rawRows<{ id: string }>(
+          db,
+          sql`with up as (
       update orchestrator_turn_dispatches d set state = 'lost', finished_at = now(),
         worker_lease_owner = null, worker_lease_expires_at = null, updated_at = now()
       where d.state = 'running' and d.worker_lease_expires_at < now()
@@ -843,7 +908,7 @@ export async function sweepOrchestratorTurnDispatches(
       where s.session_id in (select session_id from up) and s.backend = 'postgres'
       returning s.session_id)
     select up.id, ${notifyDispatch("up")}, (select count(*) from woke) as woke from up`,
-  );
+        );
   const purged = await rawRows<{ id: string }>(
     db,
     sql`delete from orchestrator_turn_dispatches where id in (
@@ -878,14 +943,87 @@ export async function orchestratorTurnBacklog(
 // ---------------------------------------------------------------------------
 // Cutover (§3)
 
-/** Record that the Postgres engine ran on this database (idempotent). */
-export async function recordOrchestratorCutoverMarker(db: Database): Promise<void> {
+/**
+ * Record that the Postgres engine ran on this database (idempotent). Returns
+ * what the marker said before: whether it existed and whether a process that
+ * ran the Temporal engine alongside Postgres (the drain phase) was ever seen.
+ */
+export async function recordOrchestratorCutoverMarker(
+  db: Database,
+): Promise<{ existed: boolean; temporalEngineSeen: boolean }> {
+  const [row] = await rawRows<{ existed: boolean; temporal_engine_seen: boolean }>(
+    db,
+    sql`with before as (select temporal_engine_seen_at from orchestrator_cutover_marker),
+    up as (
+      insert into orchestrator_cutover_marker (singleton) values (true)
+      on conflict (singleton) do update set last_postgres_start_at = now()
+      returning singleton)
+    select exists (select 1 from before) as existed,
+      exists (select 1 from before where temporal_engine_seen_at is not null) as temporal_engine_seen,
+      (select count(*) from up) as n`,
+  );
+  return { existed: row?.existed === true, temporalEngineSeen: row?.temporal_engine_seen === true };
+}
+
+/**
+ * A process running the Temporal engine alongside Postgres is alive
+ * (transitional processes refresh this on a cadence). Postgres-only processes
+ * use it to tell whether a Temporal turn could still be running anywhere.
+ */
+export async function recordOrchestratorTemporalEngineSeen(db: Database): Promise<void> {
   await rawRows(
     db,
-    sql`insert into orchestrator_cutover_marker (singleton) values (true)
-      on conflict (singleton) do update set last_postgres_start_at = now()
+    sql`insert into orchestrator_cutover_marker as m (singleton, temporal_engine_seen_at)
+      values (true, now())
+      on conflict (singleton) do update set temporal_engine_seen_at = now()
       returning singleton`,
   );
+}
+
+/**
+ * Whether no Temporal turn can still be running: the last process that ran
+ * the Temporal engine was seen more than `quietMs` ago. When none was ever
+ * seen (the drain phase was skipped), the Postgres engine must have started
+ * more than `unrecordedMs` ago.
+ */
+export async function orchestratorTemporalEngineQuiet(
+  db: Database,
+  input: { quietMs: number; unrecordedMs: number },
+): Promise<boolean> {
+  const [row] = await rawRows<{ quiet: boolean }>(
+    db,
+    sql`select case
+        when temporal_engine_seen_at is not null
+          then temporal_engine_seen_at < now() - ${input.quietMs} * interval '1 millisecond'
+        else first_postgres_start_at < now() - ${input.unrecordedMs} * interval '1 millisecond'
+      end as quiet
+    from orchestrator_cutover_marker limit 1`,
+  );
+  return row?.quiet === true;
+}
+
+/**
+ * The SQL half of the Temporal drain check (docs/postgres-orchestrator.md §3):
+ * Temporal-owned sessions still owed a Temporal start or asked to hand over.
+ * The other half, running Temporal session workflows, comes from Temporal.
+ */
+export async function orchestratorTemporalDrainCounts(
+  db: Database,
+  input: { taskQueue: string },
+): Promise<{ startOwed: number; handoverPending: number }> {
+  const [row] = await rawRows<{ start_owed: number; handover_pending: number }>(
+    db,
+    sql`select
+      count(*) filter (where next_wake_at is not null)::float8 as start_owed,
+      count(*) filter (where handover_requested_at is not null)::float8 as handover_pending
+    from orchestrator_sessions
+    where backend = 'temporal' and task_queue = ${input.taskQueue}
+      and (next_wake_at is not null or handover_requested_at is not null)`,
+  );
+  return {
+    startOwed: Number(row?.start_owed ?? 0),
+    handoverPending: Number(row?.handover_pending ?? 0),
+  };
 }
 
 export async function orchestratorCutoverMarkerExists(db: Database): Promise<boolean> {
@@ -915,6 +1053,11 @@ export async function orchestratorTemporalPeekFence(
   // it waits for the migration sweep instead.
   const handover = sql`(o.backend = 'temporal' and o.handover_requested_at is not null
     and coalesce(o.account_id, excluded.account_id) is not null)`;
+  // The pass-on wake is a hint of unknown origin, so a recorded post-turn
+  // hold is kept: the loop resumes when the hold ends and its peek finds any
+  // durable work (a direct signal of a new message still ends the hold).
+  const held = sql`(o.backend = 'postgres' and o.hold_until is not null and o.hold_until > now())`;
+  const wakes = sql`(o.backend = 'postgres' and not ${held})`;
   const [row] = await rawRows<{ allowed: boolean }>(
     db,
     sql`with up as (
@@ -931,10 +1074,11 @@ export async function orchestratorTemporalPeekFence(
         handover_requested_at = case when ${handover} then null else o.handover_requested_at end,
         lease_owner = case when ${handover} then null else o.lease_owner end,
         lease_expires_at = case when ${handover} then null else o.lease_expires_at end,
-        wake_seq = case when o.backend = 'postgres' then o.wake_seq + 1 else o.wake_seq end,
-        next_wake_at = case when ${handover} or o.backend = 'postgres' then now() else o.next_wake_at end,
-        hold_until = case when ${handover} or o.backend = 'postgres' then null else o.hold_until end,
-        last_signal_at = case when ${handover} or o.backend = 'postgres' then now() else o.last_signal_at end,
+        wake_seq = case when ${wakes} then o.wake_seq + 1 else o.wake_seq end,
+        next_wake_at = case when ${handover} or ${wakes} then now()
+          when ${held} then coalesce(o.next_wake_at, o.hold_until) else o.next_wake_at end,
+        hold_until = case when ${handover} or ${wakes} then null else o.hold_until end,
+        last_signal_at = case when ${handover} or ${wakes} then now() else o.last_signal_at end,
         updated_at = now()
       returning session_id, task_queue, backend, handover_requested_at),
     woke as (
@@ -992,7 +1136,8 @@ export async function flipOrchestratorSessionToPostgres(
 /**
  * Flip a Postgres-owned session to Temporal (rollback) once its loop closed:
  * no live lease, no unprocessed or still-running turn dispatch (a turn the
- * loop cancelled keeps running until it stops) and no unpersisted proof. The
+ * loop cancelled keeps running until it stops), no unpersisted proof and no
+ * recorded post-turn hold still running (the Temporal run would not know it). The
  * flipped row keeps `next_wake_at` set as "a Temporal start is owed" until
  * `settleOrchestratorTemporalStart`, so a crash between the flip and the
  * signal-with-start is repaired by the migration sweep.
@@ -1008,6 +1153,7 @@ export async function flipOrchestratorSessionToTemporal(
       handover_requested_at = null, temporal_seen_at = null, updated_at = now()
     where o.session_id = ${input.sessionId}::uuid and o.backend = 'postgres'
       and (o.lease_owner is null or o.lease_expires_at < now())
+      and (o.hold_until is null or o.hold_until <= now())
       and jsonb_array_length(o.pending_quiescence_proofs) = 0
       and not exists (select 1 from orchestrator_turn_dispatches d
         where d.session_id = o.session_id

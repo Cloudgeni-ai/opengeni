@@ -598,6 +598,12 @@ const SettingsSchema = z.object({
   // OPENGENI_TEMPORAL_HOST is set; with `temporal`, drain Postgres only once the
   // Postgres engine has been used on this database (a durable marker row).
   orchestratorDrain: z.enum(["auto", "true", "false"]).default("auto"),
+  // Postgres engine: a running turn whose worker did not renew its lease for
+  // this long is declared lost and recovered (Temporal's heartbeatTimeout
+  // analogue). Runners renew every 10 s; the sweeper also waits until it has
+  // had healthy database access this long, so a database outage does not
+  // declare live turns lost.
+  orchestratorTurnLeaseMs: z.coerce.number().int().min(15_000).max(600_000).default(60_000),
   // True when OPENGENI_TEMPORAL_HOST was set explicitly (not the built-in default).
   temporalHostConfigured: EnvBoolean.default(false),
   startupDependencyRetryAttempts: z.coerce.number().int().positive().default(30),
@@ -6642,6 +6648,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     temporalTlsClientPrivateKeyBase64: optional("OPENGENI_TEMPORAL_TLS_CLIENT_PRIVATE_KEY_BASE64"),
     orchestrator: optional("OPENGENI_ORCHESTRATOR"),
     orchestratorDrain: optional("OPENGENI_ORCHESTRATOR_DRAIN"),
+    orchestratorTurnLeaseMs: optional("OPENGENI_ORCHESTRATOR_TURN_LEASE_MS"),
     temporalHostConfigured: optional("OPENGENI_TEMPORAL_HOST") ? "true" : undefined,
     startupDependencyRetryAttempts: optional("OPENGENI_STARTUP_DEPENDENCY_RETRY_ATTEMPTS"),
     startupDependencyRetryInitialDelayMs: optional(

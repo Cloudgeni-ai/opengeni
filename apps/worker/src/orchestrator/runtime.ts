@@ -11,7 +11,9 @@ import {
   createOrchestratorNotificationSource,
   databaseListenConnectionFor,
   orchestratorCutoverMarkerExists,
+  orchestratorTemporalDrainCounts,
   recordOrchestratorCutoverMarker,
+  recordOrchestratorTemporalEngineSeen,
   type Database,
   type OrchestratorNotificationSource,
 } from "@opengeni/db";
@@ -34,7 +36,7 @@ import type {
 } from "../observability-metrics";
 import { createPostgresTurnTaskQueueStatsReader } from "../turn-task-queue-reader";
 import { combineWorkerRunTargets, type WorkerRunTarget } from "../worker-service-lifecycle";
-import type { WorkerShutdownTiming } from "../worker-shutdown";
+import { resolveWorkerShutdownTiming, type WorkerShutdownTiming } from "../worker-shutdown";
 import { turnTaskQueue } from "../workflows/activities";
 import { PostgresSessionCoordinator } from "./coordinator";
 import {
@@ -44,6 +46,13 @@ import {
 } from "./cutover";
 import type { OrchestratorObservability } from "./metrics";
 import { createOrchestratorSessionSignals } from "./signaler";
+
+/** Cadence of the transitional processes' liveness record and drain gauge. */
+const TEMPORAL_ENGINE_SEEN_EVERY_MS = 30_000;
+/** Temporal's heartbeat timeout for session turns (workflows/session.ts). */
+const TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS = 2 * 60_000;
+export const ORCHESTRATOR_TEMPORAL_OWNED_SESSIONS_METRIC =
+  "opengeni_orchestrator_temporal_owned_sessions";
 import { fixedTurnAdmission, PostgresTurnRunner, type TurnAdmissionPort } from "./turn-runner";
 
 /** createWorkerWorkflowSignaler's result (apps/worker/src/index.ts). */
@@ -160,8 +169,41 @@ export async function createOrchestratorWorkerRuntime(input: {
   const { role, settings, db, observability } = input;
   const engines = await resolveOrchestratorEnginesForProcess(settings, db, observability);
   if (!engines.postgres) return undefined;
-  if (role === "control") await recordOrchestratorCutoverMarker(db);
   const transitional = engines.temporal;
+  if (role === "control") {
+    const marker = await recordOrchestratorCutoverMarker(db);
+    if (engines.primary === "postgres" && (!marker.existed || !marker.temporalEngineSeen)) {
+      // The drain phase (OPENGENI_ORCHESTRATOR_DRAIN=true with Temporal still
+      // primary) did not run on this database first. Temporal-primary
+      // processes started before the marker existed do not fence, so while
+      // any of them still runs it can keep Temporal session runs going next
+      // to this engine. That cannot be detected from here.
+      observability?.warn?.(
+        "Postgres orchestrator became primary without the drain phase: roll out OPENGENI_ORCHESTRATOR_DRAIN=true with Temporal primary everywhere before OPENGENI_ORCHESTRATOR=postgres (docs/postgres-orchestrator.md §3). Until every older Temporal-primary process is gone, a session can run on both engines.",
+        {
+          surface: "postgres_orchestrator",
+          markerExisted: marker.existed,
+          temporalEngineSeen: marker.temporalEngineSeen,
+        },
+      );
+    }
+  }
+  // Transitional processes record that the Temporal engine still runs, so
+  // Postgres-only processes know when no Temporal turn can be running.
+  const background: Array<ReturnType<typeof setInterval>> = [];
+  if (transitional) {
+    const seen = () =>
+      void recordOrchestratorTemporalEngineSeen(db).catch((error: unknown) => {
+        observability?.warn?.("Postgres orchestrator could not record the Temporal engine", {
+          surface: "postgres_orchestrator",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    await recordOrchestratorTemporalEngineSeen(db).catch(() => undefined);
+    const timer = setInterval(seen, TEMPORAL_ENGINE_SEEN_EVERY_MS);
+    timer.unref?.();
+    background.push(timer);
+  }
   const baseQueue = settings.temporalTaskQueue;
   const turnQueue = turnTaskQueue(baseQueue);
 
@@ -196,11 +238,46 @@ export async function createOrchestratorWorkerRuntime(input: {
         namespace: settings.temporalNamespace,
       });
     } catch (error) {
+      for (const timer of background) clearInterval(timer);
       await notifications?.close();
       throw error;
     }
   }
   const port = temporalClient ? createTemporalSessionSignalPort(temporalClient) : undefined;
+
+  // The drain check's gauge (docs/postgres-orchestrator.md §3): Temporal is
+  // removable once every state reads 0.
+  if (role === "control" && temporalClient && observability?.setGauge) {
+    const client = temporalClient;
+    const setGauge = observability.setGauge.bind(observability);
+    const emit = (state: string, value: number) =>
+      setGauge({
+        name: ORCHESTRATOR_TEMPORAL_OWNED_SESSIONS_METRIC,
+        help: "Sessions the Temporal engine still owns or runs (the drain check: remove Temporal only when every state is 0).",
+        labels: { state },
+        value,
+      });
+    const drainGauge = async () => {
+      try {
+        const counts = await orchestratorTemporalDrainCounts(db, { taskQueue: baseQueue });
+        emit("start_owed", counts.startOwed);
+        emit("handover_pending", counts.handoverPending);
+        const running = await client.workflow.count(
+          `WorkflowType='sessionWorkflow' AND ExecutionStatus='Running' AND TaskQueue='${baseQueue.replaceAll("'", "''")}'`,
+        );
+        emit("running", running.count);
+      } catch (error) {
+        observability.warn?.("Postgres orchestrator drain check failed", {
+          surface: "postgres_orchestrator",
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+    void drainGauge();
+    const timer = setInterval(() => void drainGauge(), TEMPORAL_ENGINE_SEEN_EVERY_MS);
+    timer.unref?.();
+    background.push(timer);
+  }
 
   let health: () => { ok: boolean; lastError?: string } = () => ({
     ok: false,
@@ -229,6 +306,7 @@ export async function createOrchestratorWorkerRuntime(input: {
           activities,
           ...(notifications ? { notifications } : {}),
           ...(observability ? { observability } : {}),
+          turnLeaseMs: settings.orchestratorTurnLeaseMs,
           // The Temporal dispatcher workflow delivers the outbox while
           // Temporal is primary.
           wakeOutboxPump: engines.primary === "postgres",
@@ -262,6 +340,7 @@ export async function createOrchestratorWorkerRuntime(input: {
         taskQueue: turnQueue,
         activities,
         admission: admission ?? fixedTurnAdmission(settings.turnWorkerMaxConcurrentTurns),
+        leaseMs: settings.orchestratorTurnLeaseMs,
         ...(notifications ? { notifications } : {}),
         ...(observability ? { observability } : {}),
         ...(timing
@@ -294,6 +373,12 @@ export async function createOrchestratorWorkerRuntime(input: {
         db,
         taskQueue: baseQueue,
         engines,
+        temporalQuietMs:
+          Math.max(
+            TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS,
+            resolveWorkerShutdownTiming("turn", settings).processExitDeadlineMs,
+          ) + 60_000,
+        ...(observability ? { observability } : {}),
         ...(temporal && port
           ? {
               temporal: {
@@ -353,6 +438,7 @@ export async function createOrchestratorWorkerRuntime(input: {
       if (!state.ok) throw new Error(state.lastError ?? "the Postgres orchestrator is not running");
     },
     close: async () => {
+      for (const timer of background) clearInterval(timer);
       await Promise.allSettled([notifications?.close(), temporalConnection?.close()]);
     },
   };

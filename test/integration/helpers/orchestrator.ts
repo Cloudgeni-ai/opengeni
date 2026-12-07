@@ -94,13 +94,38 @@ export function orchestratorTestDatabaseAt(
   };
 }
 
+/**
+ * A process's view of the database that a test can cut off and restore: while
+ * `outage` is set every statement fails, as during a failover or network
+ * partition, and nothing is closed (unlike closing a pool, which is a crash).
+ */
+export function outageDatabase(db: Database): { db: Database; outage: boolean } {
+  const state = { outage: false, db: undefined as unknown as Database };
+  state.db = new Proxy(db, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver) as unknown;
+      if ((property === "execute" || property === "transaction") && typeof value === "function") {
+        return (...args: unknown[]) => {
+          if (state.outage) return Promise.reject(new Error("simulated database outage"));
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      }
+      return typeof value === "function" ? (value as Function).bind(target) : value;
+    },
+  });
+  return state;
+}
+
 export type PostgresTestWorkerOptions = {
   capacityWakeJitterMaxMs?: number;
   admission?: TurnAdmissionPort;
   /** Skip LISTEN (polls only), to prove a lost NOTIFY delays but never loses a wake. */
   withoutNotifications?: boolean;
   leaseMs?: number;
+  /** Turn lease TTL (runner lease and the sweeper's healthy-for gate); defaults to leaseMs. */
+  turnLeaseMs?: number;
   renewEveryMs?: number;
+  renewRetryMs?: number;
   parkAfterMs?: number;
   claimPollMs?: number;
   dispatchPollMs?: number;
@@ -154,7 +179,9 @@ export function postgresTestWorker(
         ...(options.owner ? { owner: `${options.owner}:control` } : {}),
         capacityWakeJitterMaxMs: options.capacityWakeJitterMaxMs ?? 0,
         leaseMs: options.leaseMs ?? 6_000,
+        turnLeaseMs: options.turnLeaseMs ?? options.leaseMs ?? 6_000,
         renewEveryMs: options.renewEveryMs ?? 1_000,
+        ...(options.renewRetryMs ? { renewRetryMs: options.renewRetryMs } : {}),
         claimPollMs: options.claimPollMs ?? 250,
         dispatchPollMs: options.dispatchPollMs ?? 250,
         parkAfterMs: options.parkAfterMs ?? 60_000,
@@ -173,8 +200,9 @@ export function postgresTestWorker(
           ...(notifications ? { notifications } : {}),
           ...(options.observability ? { observability: options.observability } : {}),
           ...(options.owner ? { owner: `${options.owner}:turn` } : {}),
-          leaseMs: options.leaseMs ?? 6_000,
+          leaseMs: options.turnLeaseMs ?? options.leaseMs ?? 6_000,
           renewEveryMs: options.renewEveryMs ?? 1_000,
+          ...(options.renewRetryMs ? { renewRetryMs: options.renewRetryMs } : {}),
           pollMs: 250,
           heartbeatTimeoutMs: options.heartbeatTimeoutMs ?? 120_000,
           shutdownGraceMs: options.turnShutdownGraceMs ?? 2_000,

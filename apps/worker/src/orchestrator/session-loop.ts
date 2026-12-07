@@ -119,6 +119,12 @@ export type SessionLoopHost = {
   attached?: AttachedTurn;
   /** A recorded post-turn hold still running at claim time. */
   holdUntilMs?: number | null;
+  /**
+   * This claim was made due by the row's durable timer (no signal since it
+   * was set): the deadline it fired at. A parked capacity wait resumed by it
+   * spreads the wake as a timer, as the Temporal timer branch does.
+   */
+  resumedByTimerAtMs?: number;
   now(): number;
   random(): number;
   warn(message: string, fields?: Record<string, unknown>): void;
@@ -173,6 +179,8 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
     });
   const pendingProofCount = () => validProofs().length;
   let unclaimedAttemptFailures = 0;
+  // Set when this claim resumed a parked loop at its durable deadline.
+  let timerResumeAtMs = host.resumedByTimerAtMs;
   let preClaimContractSkewSince: number | undefined;
 
   async function persistPendingQuiescenceProofs(): Promise<void> {
@@ -213,6 +221,21 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
       firstEntryBaseline = undefined;
       if (interruptionWakeups() !== seenInterruptionWakeups) return;
       const parsedDeadline = Date.parse(current.nextCheckAt);
+      // Only the first entry after the claim can be the park's own timer.
+      const resumedByTimerAtMs = Number.isFinite(parsedDeadline) ? timerResumeAtMs : undefined;
+      timerResumeAtMs = undefined;
+      const timerJitter = async (): Promise<boolean> => {
+        const timerJitterMs = capacityWakeJitterMs(
+          "timer",
+          host.random(),
+          input.capacityWakeJitterMaxMs,
+        );
+        if (timerJitterMs > 0) {
+          await host.wait(() => interruptionWakeups() !== seenInterruptionWakeups, timerJitterMs);
+          if (interruptionWakeups() !== seenInterruptionWakeups) return false;
+        }
+        return true;
+      };
       const timerMs = Number.isFinite(parsedDeadline)
         ? Math.max(0, parsedDeadline - host.now())
         : 0;
@@ -244,17 +267,16 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
         cause = observedCause();
         if (cause === "timer") {
           spread = true;
-          const timerJitterMs = capacityWakeJitterMs(
-            "timer",
-            host.random(),
-            input.capacityWakeJitterMaxMs,
-          );
-          if (timerJitterMs > 0) {
-            await host.wait(() => interruptionWakeups() !== seenInterruptionWakeups, timerJitterMs);
-            if (interruptionWakeups() !== seenInterruptionWakeups) return;
-          }
+          if (!(await timerJitter())) return;
           cause = observedCause();
         }
+      } else if (resumedByTimerAtMs !== undefined && resumedByTimerAtMs >= parsedDeadline - 1) {
+        // This claim is the parked wait's own timer firing at the deadline
+        // (the Temporal timer branch above, split across the park): spread it
+        // as a timer wake, not as a signal.
+        spread = true;
+        if (!(await timerJitter())) return;
+        cause = observedCause();
       }
       if (!spread) {
         const wakeJitterMs = capacityWakeJitterMs(

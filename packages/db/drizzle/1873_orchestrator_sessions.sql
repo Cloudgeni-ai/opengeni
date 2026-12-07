@@ -17,7 +17,10 @@
 -- cancellation request and whether the session loop processed the outcome.
 --
 -- orchestrator_cutover_marker records that the Postgres engine ran on this
--- database, so a Temporal-primary process keeps draining what it owns.
+-- database, so a Temporal-primary process keeps draining what it owns, and
+-- when a process running the Temporal engine next to it was last seen (the
+-- drain phase), so Postgres-only processes know when no Temporal turn can
+-- still be running.
 --
 -- Rows are content-free coordination state: identifiers, counters, leases,
 -- the turn input (ids and the trigger) and its result or failure, the same
@@ -72,9 +75,16 @@ CREATE TABLE orchestrator_sessions (
   autovacuum_analyze_scale_factor = 0.05
 );
 COMMENT ON TABLE orchestrator_sessions IS 'Postgres orchestrator: session owner engine, loop lease and epoch, wake counters and durable timer (docs/postgres-orchestrator.md).';
--- Claim path: due rows of one control queue owned by the Postgres engine.
+-- Claim path: due unleased rows of one control queue owned by the Postgres
+-- engine. Leased rows are not in it, so a claim poll never walks the
+-- sessions other loops are running.
 CREATE INDEX orchestrator_sessions_due_idx ON orchestrator_sessions (task_queue, next_wake_at)
-  WHERE backend = 'postgres' AND next_wake_at IS NOT NULL;
+  WHERE backend = 'postgres' AND next_wake_at IS NOT NULL AND lease_owner IS NULL;
+-- Expired-lease takeover (on the slower sweep cadence): leased rows of one
+-- queue. Keyed on the queue only, so lease renewals (lease_expires_at) stay
+-- HOT updates.
+CREATE INDEX orchestrator_sessions_leased_idx ON orchestrator_sessions (task_queue)
+  WHERE backend = 'postgres' AND lease_owner IS NOT NULL;
 -- Cutover: sessions whose owner was asked to hand over.
 CREATE INDEX orchestrator_sessions_handover_idx ON orchestrator_sessions (handover_requested_at)
   WHERE handover_requested_at IS NOT NULL;
@@ -133,7 +143,9 @@ CREATE INDEX orchestrator_turn_dispatches_processed_idx ON orchestrator_turn_dis
 CREATE TABLE orchestrator_cutover_marker (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
   first_postgres_start_at timestamptz NOT NULL DEFAULT now(),
-  last_postgres_start_at timestamptz NOT NULL DEFAULT now()
+  last_postgres_start_at timestamptz NOT NULL DEFAULT now(),
+  -- Refreshed by processes that run both engines; null until one ran.
+  temporal_engine_seen_at timestamptz
 );
 COMMENT ON TABLE orchestrator_cutover_marker IS 'Set once the Postgres orchestrator ran on this database, so Temporal-primary processes keep draining it (OPENGENI_ORCHESTRATOR_DRAIN=auto).';
 

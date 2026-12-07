@@ -3,6 +3,7 @@ import {
   ORCHESTRATOR_CANCEL_CHANNEL,
   ORCHESTRATOR_DISPATCH_CHANNEL,
   pickupOrchestratorTurnDispatch,
+  readOrchestratorTurnDispatch,
   renewOrchestratorTurnDispatchLeases,
   type Database,
   type OrchestratorNotification,
@@ -58,8 +59,11 @@ export type PostgresTurnRunnerOptions = {
   notifications?: OrchestratorNotificationSource;
   observability?: OrchestratorObservability;
   owner?: string;
+  /** Turn lease TTL: a turn not renewed for this long is reported lost by the sweeper. */
   leaseMs?: number;
   renewEveryMs?: number;
+  /** After a failed renewal, retry this often until one succeeds. */
+  renewRetryMs?: number;
   pollMs?: number;
   /** No heartbeat for this long and the turn is lost (Temporal heartbeatTimeout). */
   heartbeatTimeoutMs?: number;
@@ -80,8 +84,9 @@ type RunningTurn = {
 };
 
 export const TURN_RUNNER_DEFAULTS = {
-  leaseMs: 30_000,
+  leaseMs: 60_000,
   renewEveryMs: 10_000,
+  renewRetryMs: 1_000,
   pollMs: 1_000,
   heartbeatTimeoutMs: 120_000,
   shutdownGraceMs: 90_000,
@@ -101,6 +106,7 @@ export class PostgresTurnRunner {
       PostgresTurnRunnerOptions,
       | "leaseMs"
       | "renewEveryMs"
+      | "renewRetryMs"
       | "pollMs"
       | "heartbeatTimeoutMs"
       | "shutdownGraceMs"
@@ -110,6 +116,8 @@ export class PostgresTurnRunner {
   private readonly timers: Array<ReturnType<typeof setInterval>> = [];
   private unsubscribe: (() => void) | undefined;
   private picking: Promise<void> | null = null;
+  private renewing: Promise<void> | null = null;
+  private renewRetry: ReturnType<typeof setTimeout> | undefined;
   private pickAgain = false;
   private started = false;
   private stopping = false;
@@ -120,6 +128,7 @@ export class PostgresTurnRunner {
     this.options = {
       leaseMs: config.leaseMs ?? TURN_RUNNER_DEFAULTS.leaseMs,
       renewEveryMs: config.renewEveryMs ?? TURN_RUNNER_DEFAULTS.renewEveryMs,
+      renewRetryMs: config.renewRetryMs ?? TURN_RUNNER_DEFAULTS.renewRetryMs,
       pollMs: config.pollMs ?? TURN_RUNNER_DEFAULTS.pollMs,
       heartbeatTimeoutMs: config.heartbeatTimeoutMs ?? TURN_RUNNER_DEFAULTS.heartbeatTimeoutMs,
       shutdownGraceMs: config.shutdownGraceMs ?? TURN_RUNNER_DEFAULTS.shutdownGraceMs,
@@ -169,7 +178,6 @@ export class PostgresTurnRunner {
   async shutdown(): Promise<void> {
     if (this.stopping) return;
     this.stopping = true;
-    this.unsubscribe?.();
     await this.picking?.catch(() => undefined);
     const settled = () => Promise.allSettled([...this.running.values()].map((turn) => turn.done));
     const within = (ms: number) =>
@@ -178,6 +186,9 @@ export class PostgresTurnRunner {
     for (const turn of this.running.values()) turn.execution.cancel("WORKER_SHUTDOWN");
     await within(this.options.shutdownForceMs);
     for (const timer of this.timers) clearInterval(timer);
+    clearTimeout(this.renewRetry);
+    // Last: cancel notifications must reach turns until they settle.
+    this.unsubscribe?.();
   }
 
   /** Ask the runner to stop taking turns (activity-requested drain). */
@@ -199,7 +210,8 @@ export class PostgresTurnRunner {
     }
     if (event.type !== "notification") return;
     if (event.channel === ORCHESTRATOR_CANCEL_CHANNEL && event.id) {
-      this.running.get(event.id)?.execution.cancel("CANCELLED");
+      const turn = this.running.get(event.id);
+      if (turn) void this.confirmCancel(turn);
       return;
     }
     if (
@@ -208,6 +220,20 @@ export class PostgresTurnRunner {
       event.taskQueue === this.config.taskQueue
     ) {
       this.kick();
+    }
+  }
+
+  /**
+   * A NOTIFY is only a hint: any role that can connect to the database can
+   * send one. Cancel only a turn whose dispatch row asks for it, as the lease
+   * renewal does.
+   */
+  private async confirmCancel(turn: RunningTurn): Promise<void> {
+    try {
+      const row = await readOrchestratorTurnDispatch(this.config.db, turn.row.id);
+      if (row?.cancelRequested) turn.execution.cancel("CANCELLED");
+    } catch (error) {
+      this.recordError("Postgres turn cancel check failed", error);
     }
   }
 
@@ -338,7 +364,26 @@ export class PostgresTurnRunner {
     })();
   }
 
-  private async renew(): Promise<void> {
+  /** Single-flight lease renewal; a failure retries every `renewRetryMs` until one succeeds. */
+  private renew(): Promise<void> {
+    if (this.renewing) return this.renewing;
+    const run = this.renewOnce().finally(() => {
+      this.renewing = null;
+    });
+    this.renewing = run;
+    return run;
+  }
+
+  private scheduleRenewRetry(): void {
+    if (this.renewRetry || this.running.size === 0) return;
+    this.renewRetry = setTimeout(() => {
+      this.renewRetry = undefined;
+      void this.renew();
+    }, this.options.renewRetryMs);
+    this.renewRetry.unref?.();
+  }
+
+  private async renewOnce(): Promise<void> {
     const turns = [...this.running.values()].filter((turn) => !turn.lost);
     if (turns.length === 0) return;
     const now = Date.now();
@@ -361,6 +406,7 @@ export class PostgresTurnRunner {
     }
     const live = turns.filter((turn) => !turn.lost);
     if (live.length === 0) return;
+    const heartbeated = new Set(live.filter((turn) => turn.heartbeatSinceRenewal));
     try {
       const held = await renewOrchestratorTurnDispatchLeases(this.config.db, {
         owner: this.owner,
@@ -389,7 +435,11 @@ export class PostgresTurnRunner {
         }
       }
     } catch (error) {
+      // Keep the heartbeats for the retry, and retry soon: after an outage
+      // the sweeper gives runners a full lease to renew (see the coordinator).
+      for (const turn of heartbeated) turn.heartbeatSinceRenewal = true;
       this.recordError("Postgres turn lease renewal failed", error);
+      this.scheduleRenewRetry();
     }
   }
 }

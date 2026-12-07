@@ -4,8 +4,9 @@ import {
   isDatabaseAuthenticationFailure,
   type RotatingDatabasePassword,
 } from "./database-credentials";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "./lossless-json";
 import { ORCHESTRATOR_CHANNELS, type OrchestratorChannel } from "./orchestrator";
+
+export const ORCHESTRATOR_LISTEN_APPLICATION_NAME = "opengeni-orchestrator-listen";
 
 export type OrchestratorNotification =
   | { type: "connected" }
@@ -73,7 +74,10 @@ export function createOrchestratorNotificationSource(
       max_lifetime: 0,
       ...(credential ? { pass: (login: object) => credential.password(login) } : {}),
       connection: {
-        application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME,
+        // Its own name, so the LISTEN connection is visible as such in
+        // pg_stat_activity. It reads and writes no tables, so it needs no
+        // lossless-codec writer receipt.
+        application_name: ORCHESTRATOR_LISTEN_APPLICATION_NAME,
         ...(options.searchPath ? { search_path: options.searchPath } : {}),
       },
       onclose: disconnect,

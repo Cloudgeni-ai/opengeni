@@ -1172,6 +1172,13 @@ Temporal remains the default everywhere; nothing changes until you set:
 | --- | --- | --- | --- |
 | `OPENGENI_ORCHESTRATOR` | `orchestrator.backend` | `temporal`, `postgres` | `temporal` |
 | `OPENGENI_ORCHESTRATOR_DRAIN` | `orchestrator.drain` | `auto`, `true`, `false` | `auto` |
+| `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` | (environment) | 15000–600000 | 60000 |
+
+With the defaults, the only new work a worker does is one read of the
+`orchestrator_cutover_marker` table at startup; when it is empty everything
+runs exactly as before. `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` is how long a
+turn on the Postgres engine may go without a lease renewal (every 10 s) before
+it is declared lost and recovered.
 
 `OPENGENI_ORCHESTRATOR` chooses the engine for new work. Work that is already
 running stays with the engine that owns it, and `OPENGENI_ORCHESTRATOR_DRAIN`
@@ -1228,15 +1235,30 @@ gradual and reversible:
 1. Deploy a release that contains the Postgres engine with the defaults
    unchanged. Its migrations create the orchestrator tables; nothing else
    changes.
-2. Set `orchestrator.backend=postgres` (`OPENGENI_ORCHESTRATOR=postgres`) and
+2. Drain phase: set `orchestrator.drain=true` (`OPENGENI_ORCHESTRATOR_DRAIN=true`)
+   and keep `orchestrator.backend=temporal`. Every process now also runs the
+   Postgres engine and fences Temporal session runs, while Temporal still takes
+   all new work. Let the rollout finish so that no process of the previous
+   release runs. Do not skip this phase: processes of the previous release do
+   not fence, and during step 3 they could keep a session's Temporal loop
+   running next to its Postgres loop. A Postgres-primary control process logs
+   a warning at startup when this phase never ran on the database.
+3. Set `orchestrator.backend=postgres` (`OPENGENI_ORCHESTRATOR=postgres`) and
    keep the Temporal connection: `temporal.enabled`, `OPENGENI_TEMPORAL_HOST`
-   and the queue-name settings stay as they are. New work starts on Postgres.
-   With drain `auto`, every process keeps running the Temporal engine for the
-   work Temporal still owns: idle sessions move over as their Temporal loops
-   close, and schedules are handed over one at a time.
-3. Wait until Temporal owns nothing. _Drain check: to be filled in with the
-   query or metric that reports Temporal-owned sessions, schedules and jobs._
-4. Remove Temporal: drop `OPENGENI_TEMPORAL_HOST` (with drain `auto` the
+   and the queue-name settings stay as they are, and drain stays `true` (or
+   `auto` with the host set). New work starts on Postgres; idle sessions move
+   over as their Temporal loops close, and schedules are handed over one at a
+   time.
+4. Wait until Temporal owns nothing. Drain check, all must read 0:
+   - `opengeni_orchestrator_temporal_owned_sessions` for every `state`
+     (`running`, `start_owed`, `handover_pending`), emitted every 30 s by
+     control workers while they run both engines;
+   - live Temporal turn attempts, queried with the migration or an admin role
+     (the table is under row level security):
+     `select count(*) from session_turn_attempts where state in ('claimed', 'running') and temporal_workflow_run_id not like 'pg:%';`
+   - Temporal schedules and background workflows: none running in the
+     Temporal UI or `temporal workflow count`.
+5. Remove Temporal: drop `OPENGENI_TEMPORAL_HOST` (with drain `auto` the
    processes stop connecting), then remove the Temporal server. For the
    chart's embedded Temporal, apply the Postgres-only values file with
    `--set upgradeGuard.allowRemoval={temporal}`; the upgrade guard otherwise

@@ -1,6 +1,7 @@
 import {
   createOrchestratorSessionRouter,
   markSessionWorkflowWakeDelivered,
+  orchestratorTemporalEngineQuiet,
   readOrchestratorTurnDispatch,
   type Database,
   type OrchestratorEnginesForRouting,
@@ -15,6 +16,20 @@ import type {
   WakeSessionWorkflowSignal,
 } from "../activities/types";
 import { isPostgresOrchestratorRunId } from "./activity-context";
+import type { OrchestratorObservability } from "./metrics";
+
+/**
+ * Default quiet period after the last Temporal-engine process: Temporal's
+ * 2-minute turn heartbeat timeout plus a turn worker's longest shutdown, plus
+ * margin. The runtime passes the value derived from its settings.
+ */
+export const TEMPORAL_ENGINE_QUIET_DEFAULT_MS = 10 * 60_000;
+/**
+ * The drain phase was skipped (no Temporal-engine process was ever recorded):
+ * treat Temporal attempts as pending for this long after the Postgres engine
+ * first started on the database.
+ */
+export const TEMPORAL_ENGINE_UNRECORDED_MS = 60 * 60_000;
 
 /** The session half of the worker's workflow signaler, routed by ownership. */
 export type OrchestratorSessionSignals = {
@@ -41,8 +56,16 @@ export function createOrchestratorSessionSignals(input: {
     port: TemporalSessionSignalPort;
     inspectSessionAttemptActivity: InspectSessionAttemptActivity;
   };
+  /**
+   * Postgres only: how long after the last process running the Temporal
+   * engine was seen a Temporal turn can no longer be running anywhere.
+   */
+  temporalQuietMs?: number;
+  observability?: OrchestratorObservability;
 }): OrchestratorSessionSignals {
   const { db, taskQueue } = input;
+  const temporalQuietMs = input.temporalQuietMs ?? TEMPORAL_ENGINE_QUIET_DEFAULT_MS;
+  let lastPendingWarnAtMs = 0;
   const router = createOrchestratorSessionRouter({
     db,
     engines: input.engines,
@@ -94,9 +117,28 @@ export function createOrchestratorSessionSignals(input: {
         return row && (row.state === "queued" || row.state === "running") ? "pending" : "settled";
       }
       if (input.temporal) return await input.temporal.inspectSessionAttemptActivity(activity);
-      // Postgres only: no Temporal run can still hold an activity once the
-      // Temporal engine is retired (docs/postgres-orchestrator.md §3).
-      return "settled";
+      // Postgres only, a Temporal attempt: this process cannot ask Temporal.
+      // It is settled only once no process ran the Temporal engine for longer
+      // than a Temporal turn can outlive its worker (heartbeat timeout plus
+      // shutdown); until then it stays pending, so a turn still running in a
+      // not-yet-retired Temporal worker is never redispatched
+      // (docs/postgres-orchestrator.md §3).
+      if (
+        await orchestratorTemporalEngineQuiet(db, {
+          quietMs: temporalQuietMs,
+          unrecordedMs: TEMPORAL_ENGINE_UNRECORDED_MS,
+        })
+      ) {
+        return "settled";
+      }
+      if (Date.now() - lastPendingWarnAtMs > 60_000) {
+        lastPendingWarnAtMs = Date.now();
+        input.observability?.warn?.(
+          "A Temporal turn attempt stays pending: a process running the Temporal engine was seen recently. Finish the drain (docs/postgres-orchestrator.md §3) before removing Temporal.",
+          { surface: "postgres_orchestrator", workflowId: activity.workflowId },
+        );
+      }
+      return "pending";
     },
   };
 }
