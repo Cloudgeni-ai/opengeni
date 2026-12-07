@@ -126,7 +126,7 @@ run "hosts_upgrade_in_place_from_the_bucket" {
     error_message = "a new bundle or setting must not replace a host (its sandboxes keep running)"
   }
   assert {
-    condition     = [for o in aws_s3_object.host_env : o.key] == ["hosts/opengeni-host-1.env", "hosts/opengeni-host-2.env"] && strcontains(aws_s3_object.host_env[0].content, "export HOST_NAME='opengeni-host-1'") && aws_s3_object.sandbox_host_script.key == "bootstrap/sandbox-host.sh"
+    condition     = [for o in aws_s3_object.host_env : o.key] == ["hosts/opengeni-host-1.env", "hosts/opengeni-host-2.env"] && strcontains(aws_s3_object.host_env[0].content, "export HOST_NAME='opengeni-host-1'") && strcontains(aws_s3_object.host_env[0].content, "export SHARED=''") && aws_s3_object.sandbox_host_script.key == "bootstrap/sandbox-host.sh"
     error_message = "each host's settings and the install script are delivered through the bucket"
   }
   assert {
@@ -432,7 +432,7 @@ run "one_machine_runs_opengeni_and_its_sandboxes" {
     error_message = "the machine that runs sandboxes has no IPv6 metadata endpoint"
   }
   assert {
-    condition     = aws_s3_object.vm_host_env[0].key == "hosts/opengeni-vm.env" && strcontains(aws_s3_object.vm_host_env[0].content, "export PUBLIC_IP=''") && strcontains(aws_s3_object.vm_host_env[0].content, "export HUGE_PCT='45'") && strcontains(aws_s3_object.vm_host_env[0].content, "export CONTROL_URL='https://10.80.0.10:30843'")
+    condition     = aws_s3_object.vm_host_env[0].key == "hosts/opengeni-vm.env" && strcontains(aws_s3_object.vm_host_env[0].content, "export PUBLIC_IP=''") && strcontains(aws_s3_object.vm_host_env[0].content, "export HUGE_PCT='45'") && strcontains(aws_s3_object.vm_host_env[0].content, "export SHARED='1'") && strcontains(aws_s3_object.vm_host_env[0].content, "export CONTROL_URL='https://10.80.0.10:30843'")
     error_message = "its own host joins the local compute-control, keeps Opengeni's public address reachable and leaves memory to Opengeni"
   }
   assert {

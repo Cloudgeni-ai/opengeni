@@ -290,10 +290,12 @@ port() { k get svc "$1" -o jsonpath="{.spec.ports[?(@.name==\"$2\")].port}"; }
 cat >/etc/caddy/Caddyfile <<EOF
 $app {
 	@link path /v1/compute/agent-link /v1/compute/agent-link/*
+	@identity path /v1/organizations/*/identity/.well-known/openid-configuration /v1/organizations/*/identity/jwks.json
 	@outside not remote_ip $ADMIN_CIDRS
 	@api path /v1/* /healthz /install.sh /agent/* /.well-known/*
 	route {
 		reverse_proxy @link $(ip "$full-api"):$(port "$full-api" http)
+		reverse_proxy @identity $(ip "$full-api"):$(port "$full-api" http)
 		respond @outside 403
 		reverse_proxy @api $(ip "$full-api"):$(port "$full-api" http)
 		reverse_proxy $(ip "$full-web"):$(port "$full-web" http)

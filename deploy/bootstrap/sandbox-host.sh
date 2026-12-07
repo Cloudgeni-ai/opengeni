@@ -86,6 +86,10 @@ address=$(private_ip)
 huge=$(($(awk '/MemTotal/ {print $2}' /proc/meminfo) * HUGE_PCT / 100 / 2048))
 args="--memory-profile nested"
 [ -n "$PUBLIC_IP" ] && args="$args --block $PUBLIC_IP/32"
+# Sharing the machine with Opengeni: the sandboxes' share is the huge pages.
+machine=dedicated
+share=""
+if [ -n "${SHARED:-}" ]; then machine=shared share=$((huge * 2)); fi
 umask 077
 cat >"$etc/host.env.new" <<EOF
 COMPUTE_CONTROL=$CONTROL_URL
@@ -95,9 +99,43 @@ COMPUTE_ZONE=$(zone)
 COMPUTE_STORE=$ARCHIVE
 COMPUTE_BASE_IMAGE_REF=$BASE_IMAGE
 COMPUTE_HUGE_PAGES=$huge
+COMPUTE_MACHINE=$machine
+COMPUTE_MEMORY_TOTAL_MIB=$share
 COMPUTE_HOST_ARGS="$args"
 $(cloud_env | jq -r 'to_entries[] | "\(.key)=\(.value)"')
 EOF
+
+# Docker's FORWARD chain drops by default, and a packet passes only if
+# every chain accepts it: on a machine that runs Docker, let the sandboxes'
+# links through, at every boot (compute/docs/operations.md).
+if systemctl cat docker.service >/dev/null 2>&1; then
+  umask 022
+  cat >/usr/local/sbin/opengeni-docker-user <<'EOF'
+#!/bin/sh
+iptables -nL DOCKER-USER >/dev/null 2>&1 || exit 0
+for rule in "-i ogc+" "-o ogc+ -m conntrack --ctstate RELATED,ESTABLISHED"; do
+  iptables -C DOCKER-USER $rule -j ACCEPT 2>/dev/null || iptables -I DOCKER-USER $rule -j ACCEPT
+done
+EOF
+  chmod 755 /usr/local/sbin/opengeni-docker-user
+  cat >/etc/systemd/system/opengeni-docker-user.service <<'EOF'
+[Unit]
+Description=Let compute sandboxes through Docker's forward chain
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/opengeni-docker-user
+
+[Install]
+WantedBy=multi-user.target docker.service
+EOF
+  systemctl daemon-reload
+  systemctl enable --now opengeni-docker-user.service
+  umask 077
+fi
+
 log "installing $(cat "$bundle/VERSION" 2>/dev/null) as $HOST_NAME"
 authority=()
 [ -s "$etc/authority.pem.new" ] && authority=(--authority "$etc/authority.pem.new")

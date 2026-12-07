@@ -53,20 +53,22 @@ node pool that runs compute hosts inside the cluster is not packaged yet.
    `postgres.mode = "managed"` and the cloud's object storage. Sandbox
    archives always go to the cloud's own bucket.
 5. **How do people sign in?** An access key behind `allowed_cidrs` (the
-   `vm` roots' default: one shared identity, fine for a pilot), or personal
-   accounts with an email allowlist, Microsoft Entra ID or Google (the
-   chart's self-host profile, `docs/self-hosting.md`).
-6. **Which model provider?** Claude on Amazon Bedrock through the machine's
-   role (`bedrock`, AWS), an OpenAI-compatible endpoint and key (`model`),
-   or none at install and connect one in Settings.
+   `vm` roots' default, fine for a pilot), or personal accounts: see
+   `docs/self-hosting.md` (sign-in, email, Microsoft Entra ID).
+6. **Which model provider?** See `docs/self-hosting.md` (models). On AWS
+   the `vm` root can grant the machine's role Bedrock (`bedrock`).
 7. **Must agents reach private systems** (a database, internal APIs)? Give
    the hosts exact destinations with the host agent's `--reach` (every
    sandbox on that host may then reach them). Per-workspace choice is not
-   available yet. Agents acting in their AWS accounts: `agent_role_arns`.
+   available yet. Agents acting in the customer's cloud accounts or secret
+   stores: `docs/credentials.md` (Cloud identities) and
+   `docs/external-vaults.md` (Cloud secret stores); on AWS the `vm` root
+   grants the roles in `agent_role_arns`. Keep 443 reachable for the
+   clouds that fetch Opengeni's identity documents.
 8. **Which address?** Their own DNS name (`domain`, records pointing at the
    Opengeni VM) or `<ip>.sslip.io`; and who may reach it (`allowed_cidrs`).
 
-## Steps per layout
+## Cloud setup
 
 **`vm`, one or more machines** (`terraform/<cloud>-vm`):
 
@@ -82,10 +84,28 @@ node pool that runs compute hosts inside the cluster is not packaged yet.
 
 **`kubernetes`, a new cluster** (`terraform/<cloud>`): apply the root, install
 the chart as `docs/self-hosting.md` and `docs/deployment.md` say with
-`computeControl.enabled`, then add sandbox hosts as below.
+`computeControl.enabled`, then add sandbox hosts ([Compute hosts](#compute-hosts)).
 
 **`kubernetes`, the customer's cluster:** the chart only, with
-`computeControl.enabled`; then sandbox hosts:
+`computeControl.enabled`; then sandbox hosts ([Compute hosts](#compute-hosts)).
+
+## Compute hosts
+
+Sandboxes run as Firecracker microVMs on compute hosts: Linux machines
+with KVM, so a nested-virtualization type (on AWS C8i, M8i or R8i, on GCP
+N2 or similar with nested virtualization on, on Azure Dv5 or Ev5) or bare
+metal. Each host keeps its sandboxes on its own data disk (never a
+temporary disk) and archives them to the cloud's bucket.
+
+- **On the Opengeni VM** (`opengeni_vm_runs_sandboxes = true`): the host
+  shares the machine. Its huge pages
+  (`opengeni_vm_huge_pages_percent`) are the sandboxes' memory, which
+  Kubernetes cannot use, and the host runs in shared mode, so its watchdog
+  never resets the whole machine.
+- **Separate host VMs** (`host_count`): behind the Opengeni VM they reach
+  it privately.
+- **For a control plane elsewhere** (EKS, GKE, AKS or the customer's
+  cluster):
 
 1. Expose compute-control's hosts port over TCP pass-through
    (`computeControl.hostsService`, for example a network load balancer).
@@ -95,6 +115,10 @@ the chart as `docs/self-hosting.md` and `docs/deployment.md` say with
    archive policy for compute-control's workload identity.
 3. Issue each host's first certificate into its secret (the root's README
    has the commands).
+
+On a machine that also runs Docker, `sandbox-host.sh` lets the sandboxes
+through Docker's forward chain at every boot. Without a Terraform root,
+install a host by hand as [bootstrap/README.md](bootstrap/README.md) says.
 
 ## Verify
 

@@ -95,6 +95,10 @@ locals {
     app_host   = local.stack ? "opengeni.${local.domain}" : ""
     base_image = var.images.host_base
     huge_pct   = name == local.vm_host ? var.opengeni_vm_huge_pages_percent : var.huge_pages_percent
+    # On the Opengeni VM the host shares the machine (ADR 26): a stalled
+    # guard must not reset the whole machine, and the sandboxes get only
+    # the huge pages.
+    shared = name == local.vm_host ? "1" : ""
   } }
 }
 
