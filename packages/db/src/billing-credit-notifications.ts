@@ -1,7 +1,5 @@
 import {
   BillingAlertSettings,
-  BillingCreditDailySpend,
-  BillingCreditDailySpendQuery,
   BillingCreditNotificationDetails,
   BillingCreditNotificationKind,
   DEFAULT_LOW_BALANCE_THRESHOLD_MICROS,
@@ -9,6 +7,10 @@ import {
   isBillingCreditUsageKind,
   type BillingCreditNotification,
 } from "@opengeni/contracts/billing-credit-notifications";
+import {
+  BillingCreditDailySpend,
+  BillingCreditDailySpendQuery,
+} from "@opengeni/contracts/billing-credit-spend";
 import { sql } from "drizzle-orm";
 import { rawRows, withAccountRls, type Database } from "./database";
 import { getBillingBalance, generalAvailableCreditMicros } from "./credit-balances";

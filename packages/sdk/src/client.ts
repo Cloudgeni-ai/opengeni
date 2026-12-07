@@ -28,10 +28,10 @@ import type {
 } from "@opengeni/contracts";
 import type {
   BillingAlertSettings,
-  BillingCreditDailySpend,
   UpdateBillingAlertSettingsRequest,
   ListBillingCreditNotificationsResponse,
 } from "@opengeni/contracts/billing-credit-notifications";
+import type { BillingCreditDailySpend } from "@opengeni/contracts/billing-credit-spend";
 import {
   copyObservedSessionSequence,
   recordObservedSessionSequence,

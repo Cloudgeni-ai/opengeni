@@ -2,7 +2,7 @@ import type { AccessContext, BillingCreditNotification, Workspace } from "@openg
 import {
   billingCreditUsagePath,
   isBillingCreditUsageKind,
-} from "@opengeni/contracts/billing-credit-notifications";
+} from "@opengeni/contracts/billing-credit-usage-path";
 
 /** Account grants, never workspace administration, authorize billing presentation. */
 export function inboxBillingAccountIds(context: AccessContext): string[] {

@@ -39,13 +39,13 @@ export type {
 } from "@opengeni/contracts";
 export type {
   BillingAlertSettings,
-  BillingCreditDailySpend,
   UpdateBillingAlertSettingsRequest,
   BillingCreditNotification,
   BillingCreditNotificationKind,
   BillingCreditNotificationDetails,
   ListBillingCreditNotificationsResponse,
 } from "@opengeni/contracts/billing-credit-notifications";
+export type { BillingCreditDailySpend } from "@opengeni/contracts/billing-credit-spend";
 export { isConnectedMachineOutcomeUnknownOutput } from "./connected-machine-output";
 export { parseCustomMcpSetupRequest } from "./prepared-mcp-setup";
 export type {

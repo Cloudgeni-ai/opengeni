@@ -1,6 +1,5 @@
 import {
   BillingCheckoutStatus,
-  BillingCreditDailySpendQuery,
   BillingCreditNotification,
   UpdateBillingAlertSettingsRequest,
   ListBillingCreditNotificationsResponse,
@@ -21,6 +20,7 @@ import {
   type Permission,
   type PromotionalCreditScope,
 } from "@opengeni/contracts";
+import { BillingCreditDailySpendQuery } from "@opengeni/contracts/billing-credit-spend";
 import { OrganizationModelUsageQuery } from "@opengeni/contracts/organization-model-usage";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { configuredEntitlements, promotionalCreditScope } from "@opengeni/config";

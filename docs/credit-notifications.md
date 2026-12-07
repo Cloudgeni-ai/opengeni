@@ -125,7 +125,9 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   `listBillingCreditNotifications`, `markBillingCreditNotificationRead`,
   `getBillingCreditDailySpend`.
 - Contracts are root-exported and available at
-  `@opengeni/contracts/billing-credit-notifications`; the SDK exports the types.
+  `@opengeni/contracts/billing-credit-notifications`; the credit spend read's
+  schemas are at `@opengeni/contracts/billing-credit-spend`, so pages that only
+  show notices don't load them. The SDK exports the types.
 
 `enqueueBillingCreditNotification(dbOrTx, { accountId, operationKey, kind, details })`
 is exported from `@opengeni/db` and `@opengeni/core` and returns the durable UUID.
