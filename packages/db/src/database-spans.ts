@@ -161,7 +161,9 @@ function noteStatement(
 ): void {
   const durationMs = performance.now() - startedMs;
   for (let scope = ledger; scope; scope = scope.parent) {
-    scope.firstStatementMs ??= startedMs;
+    // Earliest dispatch, not the first statement to settle: concurrent
+    // statements may finish out of order.
+    scope.firstStatementMs = Math.min(scope.firstStatementMs ?? startedMs, startedMs);
     scope.statements++;
     scope.durationMs += durationMs;
     if (scope.slowest === undefined || durationMs > scope.slowestMs) {

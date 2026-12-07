@@ -7,6 +7,7 @@ import {
   ensureManagedAccessForUser,
   evaluateBillingCreditAlerts,
   getOrganizationPrivateSessionSettings,
+  lockExternalWorkspaceMembershipLifecycle,
   updateOrganizationPrivateSessionSettings,
 } from "../src";
 
@@ -63,7 +64,10 @@ async function person() {
   return { accountId: grant.accountId, workspaceId: grant.workspaceId, subjectId };
 }
 
-function createPrivate(owner: Awaited<ReturnType<typeof person>>) {
+function createPrivate(
+  owner: Awaited<ReturnType<typeof person>>,
+  reauthorize?: { organizationMembershipFence?: "exclusive" },
+) {
   return createSession(client.db, {
     accountId: owner.accountId,
     workspaceId: owner.workspaceId,
@@ -77,6 +81,16 @@ function createPrivate(owner: Awaited<ReturnType<typeof person>>) {
     reasoningEffort: "medium",
     latencyMode: "standard",
     sandboxBackend: "none",
+    ...(reauthorize
+      ? {
+          ...reauthorize,
+          // External continuation authority reauthorizes here, under the
+          // membership lifecycle lock held exclusively.
+          beforeCreateCommit: async (tx) => {
+            await lockExternalWorkspaceMembershipLifecycle(tx, owner.accountId);
+          },
+        }
+      : {}),
   });
 }
 
@@ -114,6 +128,19 @@ async function storedVisibility(sessionId: string) {
   const [row] = await admin<{ visibility: string }[]>`
     select visibility from sessions where id = ${sessionId}`;
   return row?.visibility;
+}
+
+/** Backends of this database waiting for the organization's membership key. */
+async function membershipKeyWaiters(accountId: string) {
+  const [row] = await admin<{ waiting: number }[]>`
+    select count(*)::int as waiting
+    from pg_locks l,
+      (select hashtextextended(${`organization-membership:${accountId}`}, 0) as key) k
+    where not l.granted and l.locktype = 'advisory' and l.objsubid = 1
+      and l.database = (select oid from pg_database where datname = current_database())
+      and l.classid::bigint = ((k.key >> 32) & 4294967295)
+      and l.objid::bigint = (k.key & 4294967295)`;
+  return row?.waiting ?? 0;
 }
 
 describe("organization membership fence readers", () => {
@@ -185,4 +212,42 @@ describe("organization membership fence readers", () => {
       expect(row.source).not.toMatch(/pg_(?:try_)?advisory_xact_lock\(/);
     }
   });
+
+  test("concurrent creates that reauthorize under the exclusive lock take it exclusively up front", async () => {
+    const owner = await person();
+    // Line both creates up behind a reader, then let them go together. Two
+    // creates holding the key shared and then upgrading in their callback
+    // would deadlock, and Postgres would abort one of them (40P01).
+    const release = await holdShared(owner.accountId);
+    let released = false;
+    try {
+      const creates = Promise.allSettled([
+        createPrivate(owner, { organizationMembershipFence: "exclusive" }),
+        createPrivate(owner, { organizationMembershipFence: "exclusive" }),
+      ]);
+      // Upgrading creates deadlock on each other without waiting for this
+      // release; correct ones both queue for the key until it.
+      for (
+        let attempt = 0;
+        attempt < 120 && (await membershipKeyWaiters(owner.accountId)) < 2;
+        attempt++
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      released = true;
+      await release();
+      const results = await creates;
+      expect(
+        results.map((result) =>
+          result.status === "fulfilled"
+            ? "created"
+            : String(
+                (result.reason as { cause?: { code?: string } })?.cause?.code ?? result.reason,
+              ),
+        ),
+      ).toEqual(["created", "created"]);
+    } finally {
+      if (!released) await release();
+    }
+  }, 60_000);
 });
