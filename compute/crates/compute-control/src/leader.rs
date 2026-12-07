@@ -912,8 +912,8 @@ impl<S: Store> Sizing<S> {
 
     /// The members of the group whose instance is older than
     /// [`Shrinking::rotate_after`] or made from another template than
-    /// `template`, the group's own, oldest first, with whether the group,
-    /// as `seen`, keeps what its policy asks for without each, and the
+    /// `template`, the group's own, oldest first, with whether the hosts
+    /// the group lists keep what its policy asks for without each, and the
     /// members whose age is not read yet: none without rotation.
     async fn aged(
         &mut self,
@@ -922,7 +922,6 @@ impl<S: Store> Sizing<S> {
         template: Option<&str>,
         members: &[Member],
         hosts: &HashMap<String, GroupHost>,
-        seen: &GroupView,
     ) -> (Vec<Aged>, Vec<String>) {
         let Some(after) = rules.rotate_after else {
             return (Vec::new(), Vec::new());
@@ -940,7 +939,6 @@ impl<S: Store> Sizing<S> {
             template,
             members,
             hosts,
-            seen,
             &scaling.policy,
         );
         (aged, unread)
@@ -1096,12 +1094,13 @@ fn same(member: &Member, made: &Made) -> bool {
 /// template than `template` (the group's, when it names one, as after a
 /// new bundle or boot image), oldest first (then by name), each with
 /// whether the group keeps what `policy` asks for without it: what
-/// [`without`] it leaves would not grow the group, were the group free to
-/// grow past its maximum (a group at its maximum that would be short
-/// without the host cannot spare it). A draining host is listed too, so
-/// that a drain a leader before began goes on as a rotation. Those of an
-/// older template come first.
-#[allow(clippy::too_many_arguments)]
+/// [`without`] it leaves of the hosts the group lists would not grow the
+/// group, were the group free to grow past its maximum (a group at its
+/// maximum that would be short without the host cannot spare it). Only
+/// listed hosts count: a registration the listing does not name may be a
+/// host the group has let go, so it never makes a host look spare. A
+/// draining host is listed too, so that a drain a leader before began goes
+/// on as a rotation. Those of an older template come first.
 fn aged(
     ages: &Ages,
     now_ms: u64,
@@ -1109,9 +1108,9 @@ fn aged(
     template: Option<&str>,
     members: &[Member],
     hosts: &HashMap<String, GroupHost>,
-    seen: &GroupView,
     policy: &ScalePolicy,
 ) -> Vec<Aged> {
+    let seen = listed(members, hosts, policy);
     // Whether the group would be short, however far past its maximum.
     let uncapped = ScalePolicy {
         max_hosts: u32::MAX,
@@ -1133,7 +1132,7 @@ fn aged(
                 stale,
                 spare_without: host.draining
                     || !matches!(
-                        uncapped.decide(&without(seen, host, policy)),
+                        uncapped.decide(&without(&seen, host, policy)),
                         ScaleDecision::Grow { .. }
                     ),
             })
@@ -1146,6 +1145,24 @@ fn aged(
             .then_with(|| a.name.cmp(&b.name))
     });
     listed
+}
+
+/// What the hosts the group lists, `members` not leaving, bring of
+/// `hosts`: live or draining; one not registered yet brings nothing.
+fn listed(
+    members: &[Member],
+    hosts: &HashMap<String, GroupHost>,
+    policy: &ScalePolicy,
+) -> GroupView {
+    let mut seen = GroupView::default();
+    for host in members
+        .iter()
+        .filter(|member| !member.leaving)
+        .filter_map(|member| hosts.get(&member.name))
+    {
+        bring(&mut seen, host, policy);
+    }
+    seen
 }
 
 /// What the group `seen` has without live host `host`, as if it drained:
@@ -1202,7 +1219,6 @@ async fn scale<S: Store>(
                 described.instance_template.as_deref(),
                 &members,
                 &hosts,
-                &seen,
             )
             .await;
         let step = sizing.shrinker.plan(
