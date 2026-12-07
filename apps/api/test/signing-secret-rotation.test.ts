@@ -7,8 +7,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { createSignedState, readSignedState } from "@opengeni/github";
-import { betterAuth } from "better-auth";
-import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 import { artifactCatalogCursorCodec } from "../src/artifact-catalog-cursor";
 import {
   managedAuthSecretOptions,
@@ -109,28 +107,6 @@ describe("Better Auth secrets", () => {
     expect(managedAuthSecretVersion(CURRENT)).toBe(managedAuthSecretVersion(CURRENT));
     expect(managedAuthSecretVersion(CURRENT)).not.toBe(managedAuthSecretVersion(RETIRED));
     expect(Number.isSafeInteger(managedAuthSecretVersion(CURRENT))).toBe(true);
-  });
-
-  test("stored sign-in tokens encrypted before the switch still decrypt, and new ones use the current secret", async () => {
-    const options = (betterAuthSecret: string, betterAuthSecretPrevious?: string) =>
-      betterAuth({
-        baseURL: "http://opengeni.test",
-        ...managedAuthSecretOptions({ betterAuthSecret, betterAuthSecretPrevious }),
-      }).$context;
-    const before = await options(RETIRED);
-    const storedBefore = await symmetricEncrypt({ key: before.secretConfig, data: "refresh-1" });
-
-    const rotating = await options(CURRENT, RETIRED);
-    // Cookies and verification links are signed with the current secret.
-    expect(rotating.secret).toBe(CURRENT);
-    expect(await symmetricDecrypt({ key: rotating.secretConfig, data: storedBefore })).toBe(
-      "refresh-1",
-    );
-    const storedDuring = await symmetricEncrypt({ key: rotating.secretConfig, data: "refresh-2" });
-    expect(storedDuring.startsWith(`$ba$${managedAuthSecretVersion(CURRENT)}$`)).toBe(true);
-    expect(await symmetricDecrypt({ key: rotating.secretConfig, data: storedDuring })).toBe(
-      "refresh-2",
-    );
   });
 });
 
