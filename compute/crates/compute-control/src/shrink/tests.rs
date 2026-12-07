@@ -39,6 +39,7 @@ use Is::{Live, Ours, TakenBack, Theirs};
 fn member(name: &str) -> Member {
     Member {
         name: name.to_owned(),
+        id: None,
         stopped: false,
         idle: true,
         leaving: false,

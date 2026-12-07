@@ -65,6 +65,8 @@ struct Compute {
     /// The template each instance was made from (`instance-template`
     /// metadata), by name; none noted for one not named.
     made_from: Mutex<HashMap<String, String>>,
+    /// Each instance's unique id, by name; none said for one not named.
+    ids: Mutex<HashMap<String, String>>,
 }
 
 impl Compute {
@@ -117,14 +119,19 @@ async fn group_action(
         "listManagedInstances" => {
             let instances = compute.instances.lock().unwrap().clone();
             let actions = compute.actions.lock().unwrap().clone();
+            let ids = compute.ids.lock().unwrap().clone();
             let managed: Vec<Value> = instances
                 .iter()
                 .map(|(name, status)| {
-                    json!({
+                    let mut managed = json!({
                         "instance": format!("https://compute.example/compute/v1/projects/p/zones/z/instances/{name}"),
                         "instanceStatus": status,
                         "currentAction": actions.get(name).map_or("NONE", String::as_str),
-                    })
+                    });
+                    if let Some(id) = ids.get(name) {
+                        managed["id"] = id.clone().into();
+                    }
+                    managed
                 })
                 .collect();
             Json(json!({ "managedInstances": managed })).into_response()
@@ -170,6 +177,9 @@ async fn instance(State(compute): State<Arc<Compute>>, Path(name): Path<String>)
             let mut instance = json!({ "name": name, "status": status });
             if let Some(made) = made {
                 instance["creationTimestamp"] = made.into();
+            }
+            if let Some(id) = compute.ids.lock().unwrap().get(&name) {
+                instance["id"] = id.clone().into();
             }
             if let Some(from) = compute.made_from.lock().unwrap().get(&name) {
                 instance["metadata"] =
@@ -1565,6 +1575,99 @@ async fn a_host_of_an_older_template_is_replaced_however_young() {
         1,
         "the hosts of the group's template stay: {asked:?}"
     );
+}
+
+/// Reading when the group's instances were made, for rotation, holds up
+/// nothing the leader watches: a host that lapses while one of those reads
+/// hangs, holding no sandbox, is reset and given up on as soon as its
+/// lease allows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_read_of_an_instances_age_holds_up_no_recovery() {
+    let (fleet, compute) = fleet_full(
+        &[("hosts-a1b2", "RUNNING"), ("hosts-c3d4", "RUNNING")],
+        |compute| {
+            *compute.made.lock().unwrap() = [
+                ("hosts-a1b2".to_owned(), NEW.to_owned()),
+                ("hosts-c3d4".to_owned(), NEW.to_owned()),
+            ]
+            .into();
+            // The leader's first read of hosts-a1b2's age hangs.
+            compute
+                .slow_reads
+                .lock()
+                .unwrap()
+                .insert("hosts-a1b2".into(), Duration::from_secs(25));
+        },
+        Duration::from_secs(60),
+        Some(ROTATING),
+    )
+    .await;
+    let _hanging = fleet.host("hosts-a1b2").await;
+    let empty = fleet.host("hosts-c3d4").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    empty.renewing(false);
+    until(
+        past_lapse(&fleet) + Duration::from_secs(2),
+        "the empty host is reset and given up on",
+        async || reset(&compute, "hosts-c3d4") && !counted(&fleet, &empty).await,
+    )
+    .await;
+}
+
+/// What the leader read of an instance holds for that instance only: once
+/// the group lists one under the same name with another id (it made it
+/// again), the leader reads its age at once rather than going by the one
+/// before's for up to an hour; here the cloud says the new one is old.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_instance_listed_under_another_id_is_read_again_at_once() {
+    let (fleet, compute) = fleet_full(
+        &[("hosts-a1b2", "RUNNING"), ("hosts-c3d4", "RUNNING")],
+        |compute| {
+            *compute.made.lock().unwrap() = [
+                ("hosts-a1b2".to_owned(), NEW.to_owned()),
+                ("hosts-c3d4".to_owned(), NEW.to_owned()),
+            ]
+            .into();
+            *compute.ids.lock().unwrap() = [
+                ("hosts-a1b2".to_owned(), "1".to_owned()),
+                ("hosts-c3d4".to_owned(), "2".to_owned()),
+            ]
+            .into();
+        },
+        Duration::ZERO,
+        Some(ROTATING),
+    )
+    .await;
+    let _hosts = [
+        fleet.host("hosts-a1b2").await,
+        fleet.host("hosts-c3d4").await,
+    ];
+    // Read as young; then listed under another id, and old.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !compute
+            .asked()
+            .iter()
+            .any(|asked| asked.starts_with("remove")),
+        "{:?}",
+        compute.asked()
+    );
+    compute
+        .made
+        .lock()
+        .unwrap()
+        .insert("hosts-a1b2".to_owned(), OLD.to_owned());
+    compute
+        .ids
+        .lock()
+        .unwrap()
+        .insert("hosts-a1b2".to_owned(), "3".to_owned());
+    until(
+        Duration::from_secs(20),
+        "the instance made again, and old, is removed",
+        async || compute.asked().contains(&"remove hosts-a1b2".to_owned()),
+    )
+    .await;
 }
 
 /// A group with more spare than it needs, for long enough, loses its

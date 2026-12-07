@@ -608,7 +608,14 @@ to hosts that offer them; other pools' teams reach none.
   and the leader leaves that host be for as long; the next oldest goes
   meanwhile. The store keeps the leader's drain, and a new leader takes a
   drain of a host past its age as a rotation. The leader reads each
-  instance's creation time from the cloud at most hourly. The leader logs
+  instance's creation time and template from the cloud at most hourly,
+  beside its loop (four reads at once, a failed one again after a
+  minute), so a slow cloud API never holds up watching leases or giving
+  up lost hosts; what it read holds for that instance only, so one the
+  group recreates under the same name is read afresh, never rotated on
+  the age of the one before. A host counts as one the group can spare
+  only if the others cover what it holds without the group growing,
+  whatever the group's maximum. The leader logs
   `a host has run longer than the group's hosts may; draining it to
   replace it` and `grew the host group by one to replace a host past its
   age`, and reports `compute_fleet_rotation_aged_hosts` (hosts past their
@@ -652,8 +659,13 @@ to hosts that offer them; other pools' teams reach none.
   (`serialconsole.googleapis.com/serial_port_1_output`, by instance id),
   so a host's logs outlive it. It writes at the port's pace (about
   11 KB/s) and falls behind when logs come faster, rather than holding up
-  the programs that log; it keeps its place in the journal across
-  restarts and boots, and leaves out kernel messages of priority err and
+  the programs that log. It copies the journal in batches of up to 200
+  lines and moves its place in the journal
+  (`/var/lib/private/compute-console-log/cursor`) past a batch only once
+  the batch is written, so a restart, a boot, or the port hanging up
+  under it (serial-getty does that as a login on `ttyS0` ends; systemd
+  then starts it again on the port opened afresh) repeats at most one
+  batch and skips nothing. It leaves out kernel messages of priority err and
   above, which the kernel prints to the console itself. It runs as a user
   of its own in the `systemd-journal` group, and copies every facility,
   `auth` included, so whoever can read the project's serial-port logs can
@@ -662,7 +674,12 @@ to hosts that offer them; other pools' teams reach none.
   `/etc/rsyslog.d/89-compute-console.conf` so lines are not repeated; it
   stopped for good on any rsyslog restart (such as an
   unattended-upgrades upgrade of rsyslog), as rsyslog then runs as
-  `syslog` and the console had become `root:tty`.
+  `syslog` and the console had become `root:tty`. A host moved back to
+  an older bundle in place keeps that drop-in, while the forwarder is gone
+  after its next boot: remove the drop-in by hand
+  (`rm /etc/rsyslog.d/89-compute-console.conf && systemctl restart
+  rsyslog`), or set `COMPUTE_CONSOLE_LOG=off` before rolling back, which
+  removes it. A host made afresh from an older template has neither.
 
 - **Draining a host.** `POST /v1/hosts/<name>/drain` stops new sandboxes
   going there and hands off every sandbox on it that nothing holds awake;

@@ -15,8 +15,11 @@
 #   it, restarting rsyslog only when that changes; `off` undoes both, and a
 #   shared machine does neither by default;
 # - settings that are not numbers or priorities are refused;
-# - console-log follows the journal from its cursor, or from this boot
-#   without one, leaving out kernel messages the kernel prints itself.
+# - console-log copies the journal from its place, or from this boot
+#   without one, leaving out kernel messages the kernel prints itself; a
+#   port that fails under it (as one hung up does) ends it without moving
+#   its place past what it could not write, so that started again it
+#   repeats and skips nothing.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -155,28 +158,77 @@ setup
 expect "no rsyslog: console log all the same" 1 "$(calls '^systemd-run')"
 expect "no rsyslog: nothing restarted" 0 "$(calls 'try-restart rsyslog')"
 
-# console-log: its journalctl arguments.
-cat >"$work/bin/journalctl" <<EOF
+# console-log, against a stand-in journal: $JOURNAL, one entry a line,
+# each entry's place its line number. Like journalctl, the stand-in shows
+# the entries after --cursor-file's place (all of them with --boot), at
+# most --lines=+N, and writes the place of the last one shown; with
+# --lines=1 it moves the place to the journal's end; a place that is not
+# one fails.
+cat >"$work/bin/journalctl" <<'EOF'
 #!/bin/sh
-echo "\$*"
+echo "$*" >>"$JOURNAL.args"
+file= after=0 most=
+for arg in "$@"; do
+  case "$arg" in
+    --cursor-file=*) file=${arg#--cursor-file=} ;;
+    --lines=+*) most=${arg#--lines=+} ;;
+    --lines=1) most=end ;;
+  esac
+done
+total=$(wc -l <"$JOURNAL")
+if [ "$most" = end ]; then
+  echo "$total" >"$file"
+  exit 0
+fi
+[ ! -s "$file" ] || after=$(cat "$file")
+case "$after" in *[!0-9]*) echo "Failed to seek to cursor" >&2; exit 1 ;; esac
+last=$((after + ${most:-$total}))
+[ "$last" -le "$total" ] || last=$total
+[ "$last" -gt "$after" ] || exit 0
+sed -n "$((after + 1)),${last}p" "$JOURNAL"
+echo "$last" >"$file"
 EOF
 chmod 755 "$work/bin/journalctl"
+export JOURNAL=$work/journal
 state=$work/state
 mkdir -p "$state"
-args=$(STATE_DIRECTORY=$state "$here/console-log")
-case "$args" in
-  *"--follow"*"--priority=info"*"--cursor-file=$state/cursor --boot --lines=all"*) ok "console-log: without a cursor, from this boot at info" ;;
-  *) bad "console-log: without a cursor: [$args]" ;;
+for n in 1 2 3 4 5; do echo "entry $n" >>"$JOURNAL"; done
+# Runs console-log at priority $2 (default info) for a moment, writing to
+# $1; answers its exit status, 124 if it was still running.
+console_log() {
+  local status=0
+  STATE_DIRECTORY=$state CONSOLE_LOG_BATCH=2 CONSOLE_LOG_IDLE=0.1 \
+    timeout 2 "$here/console-log" ${2:+"$2"} >"$1" 2>/dev/null || status=$?
+  echo "$status"
+}
+written() { tr '\n' ' ' <"$work/out" | sed 's/ $//'; }
+expect "console-log: runs until stopped" 124 "$(console_log "$work/out")"
+expect "console-log: without a place, the whole boot, once" "entry 1 entry 2 entry 3 entry 4 entry 5" "$(written)"
+expect "console-log: from this boot at info, leaving out kernel messages the kernel prints itself" \
+  "--no-pager --quiet --output=short-iso-precise --priority=info --cursor-file=$state/cursor.next --boot --lines=+2 _TRANSPORT=journal _TRANSPORT=stdout _TRANSPORT=syslog _TRANSPORT=driver + _TRANSPORT=kernel PRIORITY=4 PRIORITY=5 PRIORITY=6 PRIORITY=7" \
+  "$(head -n 1 "$JOURNAL.args")"
+expect "console-log: its place, the last entry written" 5 "$(cat "$state/cursor")"
+for n in 6 7 8; do echo "entry $n" >>"$JOURNAL"; done
+# The port fails under it, as a hung-up one does: it ends, its place
+# still before the batch it could not write.
+expect "console-log: ends when the port fails" 1 "$(console_log /dev/full)"
+expect "console-log: does not pass what it could not write" 5 "$(cat "$state/cursor")"
+# Started again, as systemd does, opening the port again: on from there,
+# nothing repeated or skipped.
+: >"$JOURNAL.args"
+console_log "$work/out" notice >/dev/null
+expect "console-log: started again, goes on from the last entry written" "entry 6 entry 7 entry 8" "$(written)"
+case "$(head -n 1 "$JOURNAL.args")" in
+  *"--priority=notice --cursor-file=$state/cursor.next --lines=+2 _TRANSPORT"*) ok "console-log: with a place, from there, at the priority asked" ;;
+  *) bad "console-log: with a place, asked [$(head -n 1 "$JOURNAL.args")]" ;;
 esac
-expect "console-log: kernel messages the kernel prints itself are left out" \
-  "_TRANSPORT=journal _TRANSPORT=stdout _TRANSPORT=syslog _TRANSPORT=driver + _TRANSPORT=kernel PRIORITY=4 PRIORITY=5 PRIORITY=6 PRIORITY=7" \
-  "${args#*--cursor-file="$state"/cursor --boot --lines=all }"
-echo 's=1;i=2' >"$state/cursor"
-args=$(STATE_DIRECTORY=$state "$here/console-log" notice)
-case "$args" in
-  *"--priority=notice --cursor-file=$state/cursor _TRANSPORT"*) ok "console-log: with a cursor, from there" ;;
-  *) bad "console-log: with a cursor: [$args]" ;;
-esac
+# A place the journal cannot read from: on from the journal's end, not
+# the whole boot again.
+echo 'not-a-place' >"$state/cursor"
+echo "entry 9" >>"$JOURNAL"
+console_log "$work/out" >/dev/null
+expect "console-log: a place it cannot read from, on from the journal's end" "" "$(written)"
+expect "console-log: that end is its place" 9 "$(cat "$state/cursor")"
 if (unset STATE_DIRECTORY; "$here/console-log") >/dev/null 2>&1; then
   bad "console-log ran without a state directory"
 else

@@ -66,6 +66,11 @@ const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// How often the leader reads again when each instance of its group was
 /// made, for rotation: an instance the group recreates keeps its name.
 const AGE_AGAIN: Duration = Duration::from_secs(3600);
+/// How long after a failed read of when an instance was made the leader
+/// reads it again.
+const AGE_RETRY: Duration = Duration::from_secs(60);
+/// How many of those reads go at once.
+const AGE_READS: usize = 4;
 
 /// How the leader sizes a host group.
 #[derive(Debug)]
@@ -925,7 +930,7 @@ impl<S: Store> Sizing<S> {
         let Some(after) = rules.rotate_after else {
             return Vec::new();
         };
-        self.ages.read(&scaling.group, members).await;
+        self.ages.refresh(&scaling.group, members).await;
         aged(
             &self.ages,
             crate::service::now_ms(),
@@ -939,46 +944,148 @@ impl<S: Store> Sizing<S> {
     }
 }
 
+/// What reading when each of some instances was made came to, by name.
+type AgesRead = Vec<(String, anyhow::Result<Option<Made>>)>;
+
 /// When each member of the group was made, and from which template, as
-/// the cloud last said, and when that was read.
+/// the cloud last said, and when that was read; the reads go beside the
+/// leader's loop, which never waits for them.
 #[derive(Debug, Default)]
-struct Ages(HashMap<String, (Made, Instant)>);
+struct Ages {
+    /// What the cloud said of each member's instance, by name, and when.
+    known: HashMap<String, (Made, Instant)>,
+    /// The members whose last read failed, by name, and when: not read
+    /// again before [`AGE_RETRY`].
+    failed: HashMap<String, Instant>,
+    /// The reads under way, if any.
+    reading: Option<tokio::task::JoinHandle<AgesRead>>,
+}
+
+impl Drop for Ages {
+    fn drop(&mut self) {
+        if let Some(task) = self.reading.take() {
+            task.abort();
+        }
+    }
+}
 
 impl Ages {
-    /// Reads when each of `members` was made, unless that was read within
-    /// [`AGE_AGAIN`]; forgets the others. One that cannot be read keeps
-    /// what was read before, if anything, and is read again next time.
-    async fn read(&mut self, group: &GcpGroup, members: &[Member]) {
-        self.0.retain(|name, _| {
-            members
-                .iter()
-                .any(|member| member.name == *name && !member.leaving)
-        });
-        for member in members.iter().filter(|member| !member.leaving) {
-            if self
-                .0
-                .get(&member.name)
-                .is_some_and(|(_, read)| read.elapsed() < AGE_AGAIN)
-            {
-                continue;
-            }
-            match group.made(&member.name).await {
-                Ok(Some(made)) => {
-                    self.0.insert(member.name.clone(), (made, Instant::now()));
+    /// Takes in the reads that finished, forgets what no longer holds for
+    /// `members` ([`Ages::forget`]), and starts reading those
+    /// [`Ages::due`], unless reads are under way: at most [`AGE_READS`] at
+    /// once, in a task of their own, so that a slow cloud holds up nothing
+    /// the leader watches.
+    async fn refresh(&mut self, group: &Arc<GcpGroup>, members: &[Member]) {
+        if self
+            .reading
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+            && let Some(task) = self.reading.take()
+        {
+            match task.await {
+                Ok(read) => self.take_in(read, Instant::now()),
+                Err(error) => {
+                    tracing::warn!(%error, "reading when hosts' instances were made stopped");
                 }
-                Ok(None) => {}
-                Err(error) => tracing::warn!(
-                    %error,
-                    name = %member.name,
-                    "reading when a host's instance was made failed"
-                ),
+            }
+        }
+        self.forget(members);
+        if self.reading.is_some() {
+            return;
+        }
+        let due = self.due(members, Instant::now());
+        if due.is_empty() {
+            return;
+        }
+        let group = Arc::clone(group);
+        self.reading = Some(tokio::spawn(async move {
+            use futures::StreamExt as _;
+            futures::stream::iter(due)
+                .map(|name| {
+                    let group = Arc::clone(&group);
+                    async move {
+                        let made = group.made(&name).await;
+                        (name, made)
+                    }
+                })
+                .buffer_unordered(AGE_READS)
+                .collect()
+                .await
+        }));
+    }
+
+    /// Takes in what reads came to at `now`: one that failed, or found no
+    /// instance, is read again only after [`AGE_RETRY`], keeping what was
+    /// read before, if anything.
+    fn take_in(&mut self, read: AgesRead, now: Instant) {
+        for (name, made) in read {
+            match made {
+                Ok(Some(made)) => {
+                    self.failed.remove(&name);
+                    self.known.insert(name, (made, now));
+                }
+                Ok(None) => {
+                    self.failed.insert(name, now);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, %name, "reading when a host's instance was made failed");
+                    self.failed.insert(name, now);
+                }
             }
         }
     }
 
-    fn made(&self, name: &str) -> Option<&Made> {
-        self.0.get(name).map(|(made, _)| made)
+    /// Forgets what was read of each instance that is no longer one of
+    /// `members`, that the group is removing or doing something to (such
+    /// as recreating it), or that the group lists under another id: an
+    /// instance the group makes again keeps its name, not its age.
+    fn forget(&mut self, members: &[Member]) {
+        self.known.retain(|name, (made, _)| {
+            members
+                .iter()
+                .any(|member| member.name == *name && member.idle && same(member, made))
+        });
+        self.failed.retain(|name, _| {
+            members
+                .iter()
+                .any(|member| member.name == *name && !member.leaving)
+        });
     }
+
+    /// The members due to be read at `now`: those the group is doing
+    /// nothing to, not read within [`AGE_AGAIN`], nor failed within
+    /// [`AGE_RETRY`].
+    fn due(&self, members: &[Member], now: Instant) -> Vec<String> {
+        members
+            .iter()
+            .filter(|member| member.idle && !member.leaving)
+            .filter(|member| {
+                self.known
+                    .get(&member.name)
+                    .is_none_or(|(_, read)| now.duration_since(*read) >= AGE_AGAIN)
+            })
+            .filter(|member| {
+                self.failed
+                    .get(&member.name)
+                    .is_none_or(|failed| now.duration_since(*failed) >= AGE_RETRY)
+            })
+            .map(|member| member.name.clone())
+            .collect()
+    }
+
+    /// What was read of `member`'s instance, if it is the instance listed.
+    fn made(&self, member: &Member) -> Option<&Made> {
+        self.known
+            .get(&member.name)
+            .map(|(made, _)| made)
+            .filter(|made| same(member, made))
+    }
+}
+
+/// Whether `made` was read of the instance `member` lists, as far as
+/// their ids tell.
+fn same(member: &Member, made: &Made) -> bool {
+    member.id.is_none() || made.id.is_none() || member.id == made.id
 }
 
 /// The members of the group with a registered host whose instance, by
@@ -986,9 +1093,11 @@ impl Ages {
 /// template than `template` (the group's, when it names one, as after a
 /// new bundle or boot image), oldest first (then by name), each with
 /// whether the group keeps what `policy` asks for without it: what
-/// [`without`] it leaves would not grow the group. A draining host is
-/// listed too, so that a drain a leader before began goes on as a
-/// rotation. Those of an older template come first.
+/// [`without`] it leaves would not grow the group, were the group free to
+/// grow past its maximum (a group at its maximum that would be short
+/// without the host cannot spare it). A draining host is listed too, so
+/// that a drain a leader before began goes on as a rotation. Those of an
+/// older template come first.
 #[allow(clippy::too_many_arguments)]
 fn aged(
     ages: &Ages,
@@ -1000,12 +1109,17 @@ fn aged(
     seen: &GroupView,
     policy: &ScalePolicy,
 ) -> Vec<Aged> {
+    // Whether the group would be short, however far past its maximum.
+    let uncapped = ScalePolicy {
+        max_hosts: u32::MAX,
+        ..*policy
+    };
     let mut listed: Vec<Aged> = members
         .iter()
         .filter(|member| !member.leaving)
         .filter_map(|member| {
             let host = hosts.get(&member.name)?;
-            let made = ages.made(&member.name)?;
+            let made = ages.made(member)?;
             let age = Duration::from_millis(now_ms.saturating_sub(made.at_ms));
             let stale = template
                 .zip(made.template.as_deref())
@@ -1016,7 +1130,7 @@ fn aged(
                 stale,
                 spare_without: host.draining
                     || !matches!(
-                        policy.decide(&without(seen, host, policy)),
+                        uncapped.decide(&without(seen, host, policy)),
                         ScaleDecision::Grow { .. }
                     ),
             })

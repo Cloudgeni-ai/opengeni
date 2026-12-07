@@ -197,6 +197,9 @@ struct Instance {
 #[serde(rename_all = "camelCase")]
 struct MadeRead {
     creation_timestamp: String,
+    /// The instance's unique id.
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     metadata: MetadataRead,
 }
@@ -219,6 +222,9 @@ struct MetadataItem {
 pub struct Made {
     /// Milliseconds since the Unix epoch.
     pub at_ms: u64,
+    /// The instance's unique id, if the cloud said: one made again under
+    /// the same name has another.
+    pub id: Option<String>,
     /// The template's name (the last part of its path), as the group noted
     /// it on the instance (`instance-template` metadata); none if not noted.
     pub template: Option<String>,
@@ -262,6 +268,10 @@ struct Managed {
 #[serde(rename_all = "camelCase")]
 struct ManagedInstance {
     instance: String,
+    /// The instance's unique id (a number, written as a string); none
+    /// while the group has not made it yet.
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     instance_status: Option<String>,
     /// What the group itself is doing to the instance, `NONE` when nothing
@@ -286,6 +296,9 @@ pub enum Started {
 pub struct Member {
     /// Its instance name.
     pub name: String,
+    /// Its instance's unique id, if the group said: an instance the group
+    /// makes again under the same name (recreating it) has a new one.
+    pub id: Option<String>,
     /// Whether it is stopped.
     pub stopped: bool,
     /// Whether the group itself is doing nothing to it. One it is
@@ -488,6 +501,7 @@ impl GcpGroup {
             .map(|item| template_name(&item.value).to_owned());
         Ok(Some(Made {
             at_ms: u64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(0),
+            id: made.id,
             template,
         }))
     }
@@ -697,6 +711,7 @@ impl GcpGroup {
                 let action = managed.current_action.as_deref();
                 Some(Member {
                     name,
+                    id: managed.id,
                     stopped: managed.instance_status.as_deref() == Some("TERMINATED"),
                     // A refresh changes nothing the host runs, and one that
                     // needs a restart to apply (a new template's metadata,
