@@ -397,25 +397,24 @@ guardTest("a wait extends a held lease, and once more one a killed controller le
 });
 
 guardTest(
-  "a group whose leader exits before its lease lapses is still stopped",
+  "a group whose leader exits is stopped after the grace while its lease is still renewed",
   async () => {
     for (const tools of await shells()) {
       const path = await scenario("leaderless");
       const lease = join(path, "process-lease");
-      await writeFile(lease, `${Date.now() + 60_000}\n`);
+      // A relaunched browser renews the same lease.
+      const hold = await holdProcessLease(lease, 60_000);
       const pid = target("sleep 1000 & wait");
       await Bun.sleep(200);
       const watcher = guard(tools, { leasePath: lease, pids: [pid] });
       await Bun.sleep(300);
+      expect(running(pid)).toBe(true);
       // The leader crashes; a child it started stays in its group.
       process.kill(pid, "SIGKILL");
       expect(await exitsWithin(pid, 2_000)).toBe(true);
-      await Bun.sleep(1_000);
-      expect(groupRunning(pid)).toBe(true);
-      expect(watcher.exitCode).toBeNull();
-      await writeFile(lease, `${Date.now() - 1}\n`);
       expect(await groupEndsWithin(pid, 5_000)).toBe(true);
       expect(await watcher.exited).toBe(0);
+      hold.release();
     }
   },
   30_000,
@@ -428,7 +427,7 @@ guardTest(
     for (const tools of await shells()) {
       const path = await scenario("wrapper");
       const lease = join(path, "browser-lease");
-      await writeFile(lease, `${Date.now() + 60_000}\n`);
+      const hold = await holdProcessLease(lease, 60_000);
       const command = processGuardCommand(tools, { leasePath: lease, pids: [] })
         .map(quote)
         .join(" ");
@@ -446,10 +445,8 @@ guardTest(
       await Bun.sleep(300);
       process.kill(pid, "SIGKILL");
       expect(await exitsWithin(pid, 2_000)).toBe(true);
-      await Bun.sleep(1_000);
-      expect(groupRunning(pid)).toBe(true);
-      await writeFile(lease, `${Date.now() - 1}\n`);
       expect(await groupEndsWithin(pid, 5_000)).toBe(true);
+      hold.release();
     }
   },
   30_000,

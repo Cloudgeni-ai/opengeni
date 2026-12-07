@@ -264,6 +264,9 @@ async function writeLeaseFile(path: string, text: string): Promise<void> {
  * macOS) and whether it led its own process group when the guard started.
  * A group a target leads is watched too, while it has members, even after
  * its leader exits (a group's ID cannot be reused while it has members).
+ * Once only such groups are left, nothing can take them over: they are
+ * stopped after the grace, whatever the lease says (a relaunched browser
+ * renews the same lease).
  * Stopping sends SIGTERM to each target, so a browser shuts its own children
  * down in order, and to each such group whose leader is gone; waits up to ten
  * seconds; then sends SIGKILL to a target still running and to each group
@@ -401,7 +404,7 @@ while [ -n "$targets$groups" ]; do
   alive
   occupied
   [ -n "$targets$groups" ] || exit 0
-  if expired; then misses=$((misses + 1)); else misses=0; fi
+  if [ -z "$targets" ] || expired; then misses=$((misses + 1)); else misses=0; fi
   [ "$misses" -ge "$grace" ] || continue
   all=$targets
   for p in $all; do kill -s TERM "$p" 2>/dev/null; done
