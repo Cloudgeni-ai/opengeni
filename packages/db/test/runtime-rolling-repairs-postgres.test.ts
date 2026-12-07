@@ -18,7 +18,7 @@ import { provisionRoles } from "../src/provision-roles";
 
 const SCHEMA = "review_data";
 const MIXED_SCHEMA = "ReviewData";
-const runtimeRole = `review_runtime_${crypto.randomUUID().replaceAll("-", "")}`;
+const runtimeRole = `migration_1875_${crypto.randomUUID().replaceAll("-", "")}`;
 const migrationOptions = { applicationDatabaseRoles: [runtimeRole] };
 const source = join(import.meta.dir, "../drizzle");
 let owned: OwnerMigratedTestDatabase | null;
@@ -70,6 +70,16 @@ afterAll(async () => {
   await owned?.release();
   await mixedOwner?.end();
   await mixed?.release();
+  if (owned) {
+    const url = new URL(owned.adminUrl);
+    url.pathname = "/postgres";
+    const cluster = postgres(url.toString(), { max: 1 });
+    try {
+      await cluster`drop role if exists ${cluster(runtimeRole)}`;
+    } finally {
+      await cluster.end();
+    }
+  }
   if (prefix) await rm(prefix, { recursive: true, force: true });
 }, 180_000);
 
