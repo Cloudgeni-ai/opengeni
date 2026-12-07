@@ -250,7 +250,7 @@ restarted journald.
 ### L3. Leftover SSH exposure (low)
 
 - **Evidence.** The default network allows SSH, RDP and ICMP from
-  anywhere; a project-wide `ssh-keys` entry for user "jorge";
+  anywhere; a project-wide `ssh-keys` entry for one user;
   `block-project-ssh-keys=false` (OS Login makes those keys inert).
 - **Fixed in Terraform in this change.** The template always sets
   `block-project-ssh-keys=true`.

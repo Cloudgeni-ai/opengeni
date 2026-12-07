@@ -94,7 +94,8 @@ mode = "advisory"
 
 # Unsafe code lives in the modules written to hold it, next to the invariant
 # its safety argument rests on, where each block is reviewed: the pager's
-# userfaultfd and mmap handling, the engine's pidfd registration, the
+# userfaultfd and mmap handling and its Landlock system calls
+# (linux/confine.rs), the engine's pidfd registration, the
 # host's mappings of sealed memory images (image.rs) and of memory files
 # filling from object storage (lazy.rs), its map of which blocks a guest
 # disk shares with others (disk_growth.rs, one `FS_IOC_FIEMAP` call), the
@@ -113,6 +114,7 @@ allow = [
   "crates/compute-host/src/image.rs",
   "crates/compute-host/src/lazy.rs",
   "crates/compute-pager/src/linux.rs",
+  "crates/compute-pager/src/linux/confine.rs",
   "crates/compute-pager/src/source.rs",
 ]
 
