@@ -20,6 +20,7 @@ use compute_control::store::{Admission, Counted, MemoryStore, Store as _};
 use compute_control::view::View;
 use compute_fleet::{HostId, ScalePolicy};
 use compute_protocol::fleet::{Boot, Capacity, HostInfo, Register, Registered};
+use compute_protocol::host::{ErrorCode, Reply, Request};
 use serde_json::{Value, json};
 
 use compute_control::shrink::Shrinking;
@@ -57,6 +58,9 @@ struct Compute {
     /// The boot each instance's host last wrote to its guest attribute,
     /// by name; none written for one not named.
     boots: Mutex<HashMap<String, String>>,
+    /// The group cannot be described while set, so the leader does not
+    /// size it.
+    hold_describe: AtomicBool,
 }
 
 impl Compute {
@@ -83,11 +87,15 @@ async fn token() -> Json<Value> {
     Json(json!({ "access_token": "token", "expires_in": 3600 }))
 }
 
-async fn describe(State(compute): State<Arc<Compute>>) -> Json<Value> {
+async fn describe(State(compute): State<Arc<Compute>>) -> Response {
+    if compute.hold_describe.load(Ordering::SeqCst) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     Json(json!({
         "targetSize": compute.target_size.load(Ordering::SeqCst),
         "baseInstanceName": "hosts",
     }))
+    .into_response()
 }
 
 async fn group_action(
@@ -1072,6 +1080,163 @@ async fn a_silent_host_holding_sandboxes_is_reset_and_given_up_on_once_the_wait_
         async || reset(&compute, "hosts-a1b2") && !counted(&fleet, &host).await,
     )
     .await;
+}
+
+/// Memory for sandboxes on one of staging's n2-standard-8 hosts
+/// (`--scale-host-memory-mib`), and its processor time.
+const STAGING_HOST_MIB: u64 = 29_184;
+const STAGING_HOST_CPU_MILLIS: u64 = 8_000;
+
+/// A host of staging's group, registered as one, reporting `free_mib` of
+/// memory free; answering creates as `full` says.
+async fn staging_host(fleet: &Fleet, name: &str, free_mib: u64, full: bool) -> FakeHost {
+    let host = FakeHost::start(
+        fleet,
+        name,
+        Capacity {
+            memory_free_mib: free_mib,
+            cpu_millis: STAGING_HOST_CPU_MILLIS,
+            cpu_free_millis: STAGING_HOST_CPU_MILLIS,
+            ..roomy()
+        },
+    )
+    .await;
+    host.restarts_in_place_as(|info| {
+        info.memory_mib = STAGING_HOST_MIB;
+        info.cpu_millis = STAGING_HOST_CPU_MILLIS;
+    });
+    if full {
+        // What staging's hosts answered: less memory to reserve than they
+        // last reported free.
+        host.behave(|envelope| match &envelope.request {
+            Request::Create { .. } => Act::Reply(Reply::Error {
+                code: ErrorCode::HostFull,
+                message: "host full: needs 4294967296 bytes of memory reservation".into(),
+            }),
+            _ => Act::Ordinary,
+        });
+    }
+    let named = name.to_owned();
+    until(
+        Duration::from_secs(10),
+        "the host is known as it is",
+        async || {
+            fleet
+                .running
+                .service
+                .view()
+                .named(&named)
+                .is_some_and(|known| known.info.memory_mib == STAGING_HOST_MIB)
+        },
+    )
+    .await;
+    host
+}
+
+/// Staging on 7 December 2026: four n2-standard-8 hosts nearly full, with
+/// 22022 MiB free in slivers of 1.4 to 9.3 GiB that take no more 4 GiB
+/// sandboxes, at most seven hosts, and 22 creates of 4 GiB in a minute.
+/// The leader grew the group by one host for its spare, and held while
+/// that host booted (about 150 s there, 3 s here): every create was
+/// refused at once, and the group grew a host per boot. Counting what it
+/// refuses, the leader asks for room for the whole burst while that first
+/// host boots, and the creates wait for the hosts coming instead of
+/// failing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_burst_of_creates_grows_the_group_at_once_and_waits_for_its_hosts() {
+    const BURST: usize = 22;
+    const BOOT: Duration = Duration::from_secs(3);
+    let old = [
+        ("hosts-0001", 1434),
+        ("hosts-0002", 5530),
+        ("hosts-0003", 5530),
+        ("hosts-0004", 9528),
+    ];
+    let compute = Arc::new(Compute::default());
+    compute.target_size.store(4, Ordering::SeqCst);
+    *compute.instances.lock().unwrap() = old
+        .iter()
+        .map(|(name, _)| ((*name).to_owned(), "RUNNING".to_owned()))
+        .collect();
+    // Not sized until its hosts are known as staging's.
+    compute.hold_describe.store(true, Ordering::SeqCst);
+    let api = serve(Arc::clone(&compute)).await;
+    let scaling = Scaling {
+        group: Arc::new(GcpGroup::new(GROUP, &api, Credentials::Metadata(api.clone())).unwrap()),
+        policy: ScalePolicy {
+            spare_per_mille: 200,
+            spare_largest: 2,
+            largest_mib: 4096,
+            largest_cpu_millis: 2000,
+            host_memory_mib: STAGING_HOST_MIB,
+            min_hosts: 4,
+            max_hosts: 7,
+        },
+        every: Duration::from_millis(200),
+        boot_within: Duration::from_secs(60),
+        shrinking: None,
+    };
+    let fleet = Fleet::start_with(Some(scaling), |_| {}).await;
+    let mut hosts = Vec::new();
+    for (name, free) in old {
+        hosts.push(staging_host(&fleet, name, free, true).await);
+    }
+    compute.hold_describe.store(false, Ordering::SeqCst);
+    // Short of spare, it grows by a host before the burst, as it did at
+    // 07:20:53.
+    until(
+        Duration::from_secs(10),
+        "the group grows for its spare",
+        async || compute.target_size.load(Ordering::SeqCst) > 4,
+    )
+    .await;
+
+    let creates = futures::future::join_all((0..BURST).map(|n| {
+        fleet.post(
+            "/v1/sandboxes",
+            json!({
+                "request_id": format!("burst-{n}"),
+                "vcpus": 2,
+                "memory_mib": 4096,
+            }),
+        )
+    }));
+    let boots = async {
+        // While its first new host boots, the group is asked to grow.
+        tokio::time::sleep(BOOT).await;
+        let size = compute.target_size.load(Ordering::SeqCst);
+        let mut booted = Vec::new();
+        for n in 5..=size {
+            let name = format!("hosts-{n:04}");
+            compute
+                .instances
+                .lock()
+                .unwrap()
+                .insert(name.clone(), "RUNNING".into());
+            booted.push(staging_host(&fleet, &name, STAGING_HOST_MIB, false).await);
+        }
+        (size, booted)
+    };
+    let (answers, (size, booted)) = tokio::join!(creates, boots);
+    let resizes: Vec<String> = compute
+        .asked()
+        .into_iter()
+        .filter(|asked| asked.starts_with("resize"))
+        .collect();
+    assert_eq!(
+        size, 7,
+        "while its first new host booted, the group was asked for room for the whole burst: {resizes:?}"
+    );
+    let failed: Vec<&(u16, Value)> = answers
+        .iter()
+        .filter(|(status, _)| *status != 201)
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "{} of {BURST} creates failed rather than waiting for the hosts coming: {failed:?}",
+        failed.len()
+    );
+    assert_eq!(booted.len(), 3);
 }
 
 /// A silent host whose instance its group finds stopped holds nothing to
