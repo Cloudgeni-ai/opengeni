@@ -1,0 +1,404 @@
+//! A regional host group, spread over zones, against a fake Compute Engine
+//! API that holds each instance in one zone only: the group finds each
+//! instance's zone and acts on it there, waits for an instance's operation
+//! in its zone and the group's in its region, and finds an instance gone
+//! only when no zone of the group has it. Before, a regional group was
+//! refused, so the fleet could live in one zone only.
+
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use compute_control::group::{Credentials, Fenced, GcpGroup, Started};
+use compute_control::leader::Scaling;
+use compute_control::store::Store as _;
+use compute_fleet::{HostId, ScalePolicy};
+use serde_json::{Value, json};
+
+use super::support::{Fleet, until};
+
+const GROUP: &str = "projects/p/regions/r/instanceGroupManagers/hosts";
+const ZONES: [&str; 2] = ["r-a", "r-b"];
+
+/// What the fake API holds and was asked.
+#[derive(Default)]
+struct Compute {
+    target_size: AtomicU32,
+    /// Instances by name, with their zone and status.
+    instances: Mutex<HashMap<String, (String, String)>>,
+    /// A zone whose reads fail while named.
+    failing_zone: Mutex<Option<String>>,
+    /// What it was asked, in order: `get ZONE NAME`, `ACTION ZONE NAME`,
+    /// `remove PATH`, `operation SCOPE NAME`.
+    asked: Mutex<Vec<String>>,
+}
+
+impl Compute {
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn note(&self, what: String) {
+        self.asked.lock().unwrap().push(what);
+    }
+
+    fn put(&self, name: &str, zone: &str, status: &str) {
+        self.instances
+            .lock()
+            .unwrap()
+            .insert(name.to_owned(), (zone.to_owned(), status.to_owned()));
+    }
+}
+
+async fn token() -> Json<Value> {
+    Json(json!({ "access_token": "token", "expires_in": 3600 }))
+}
+
+async fn describe(State(compute): State<Arc<Compute>>) -> Json<Value> {
+    Json(json!({
+        "targetSize": compute.target_size.load(Ordering::SeqCst),
+        "baseInstanceName": "hosts",
+        "distributionPolicy": {"zones": ZONES.map(|zone| json!({
+            "zone": format!("https://www.googleapis.com/compute/v1/projects/p/zones/{zone}"),
+        }))},
+    }))
+}
+
+async fn group_action(
+    State(compute): State<Arc<Compute>>,
+    Path(action): Path<String>,
+    body: String,
+) -> Response {
+    match action.as_str() {
+        "listManagedInstances" => {
+            let managed: Vec<Value> = compute
+                .instances
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(name, (zone, status))| {
+                    json!({
+                        "instance": format!("https://www.googleapis.com/compute/v1/projects/p/zones/{zone}/instances/{name}"),
+                        "instanceStatus": status,
+                        "currentAction": "NONE",
+                    })
+                })
+                .collect();
+            Json(json!({ "managedInstances": managed })).into_response()
+        }
+        "deleteInstances" => {
+            let body: Value = serde_json::from_str(&body).unwrap();
+            for path in body["instances"].as_array().unwrap() {
+                let path = path.as_str().unwrap().to_owned();
+                let (zone, name) = path
+                    .strip_prefix("projects/p/zones/")
+                    .and_then(|rest| rest.split_once("/instances/"))
+                    .unwrap();
+                // A regional group's instance is named with its zone.
+                if compute
+                    .instances
+                    .lock()
+                    .unwrap()
+                    .get(name)
+                    .map(|i| i.0.as_str())
+                    != Some(zone)
+                {
+                    return StatusCode::BAD_REQUEST.into_response();
+                }
+                compute.target_size.fetch_sub(1, Ordering::SeqCst);
+                compute.note(format!("remove {path}"));
+            }
+            // Not done yet: the caller waits on the region's operation.
+            Json(json!({ "name": "delete-1", "status": "RUNNING" })).into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// An instance in `zone`, as the API reads it: not found in any other.
+async fn instance(
+    State(compute): State<Arc<Compute>>,
+    Path((zone, name)): Path<(String, String)>,
+) -> Response {
+    compute.note(format!("get {zone} {name}"));
+    if compute.failing_zone.lock().unwrap().as_deref() == Some(zone.as_str()) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    match compute.instances.lock().unwrap().get(&name) {
+        Some((at, status)) if *at == zone => {
+            Json(json!({ "name": name, "status": status })).into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn instance_action(
+    State(compute): State<Arc<Compute>>,
+    Path((zone, name, action)): Path<(String, String, String)>,
+) -> Response {
+    let mut instances = compute.instances.lock().unwrap();
+    let Some((at, status)) = instances.get_mut(&name).filter(|(at, _)| *at == zone) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if action == "getGuestAttributes" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let next = match action.as_str() {
+        "reset" | "start" => "RUNNING",
+        "stop" => "TERMINATED",
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    next.clone_into(status);
+    let at = at.clone();
+    drop(instances);
+    compute.note(format!("{action} {at} {name}"));
+    Json(json!({ "name": format!("{action}-{name}"), "status": "RUNNING" })).into_response()
+}
+
+async fn operation(
+    State(compute): State<Arc<Compute>>,
+    Path((scope, place, name)): Path<(String, String, String)>,
+) -> Json<Value> {
+    compute.note(format!("operation {scope}/{place} {name}"));
+    Json(json!({ "name": name, "status": "DONE" }))
+}
+
+async fn serve(compute: Arc<Compute>) -> String {
+    let router = axum::Router::new()
+        .route(
+            "/computeMetadata/v1/instance/service-accounts/default/token",
+            get(token),
+        )
+        .route(&format!("/compute/v1/{GROUP}"), get(describe))
+        .route(
+            &format!("/compute/v1/{GROUP}/{{action}}"),
+            post(group_action),
+        )
+        .route(
+            "/compute/v1/projects/p/zones/{zone}/instances/{name}",
+            get(instance),
+        )
+        .route(
+            "/compute/v1/projects/p/zones/{zone}/instances/{name}/{action}",
+            post(instance_action).get(instance_action),
+        )
+        .route(
+            "/compute/v1/projects/p/{scope}/{place}/operations/{name}",
+            get(operation),
+        )
+        .with_state(compute);
+    let listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{address}")
+}
+
+/// The fake API with hosts-a1 in r-a and hosts-b1 in r-b, both running, and
+/// a group over it.
+async fn regional() -> (Arc<Compute>, String, GcpGroup) {
+    let compute = Arc::new(Compute::default());
+    compute.target_size.store(2, Ordering::SeqCst);
+    compute.put("hosts-a1", "r-a", "RUNNING");
+    compute.put("hosts-b1", "r-b", "RUNNING");
+    let api = serve(Arc::clone(&compute)).await;
+    let group = GcpGroup::new(GROUP, &api, Credentials::Metadata(api.clone())).unwrap();
+    (compute, api, group)
+}
+
+#[test]
+fn a_group_is_zonal_or_regional() {
+    let metadata = || Credentials::Metadata("http://metadata.example".into());
+    for path in [
+        "projects/p/zones/z/instanceGroupManagers/hosts",
+        "projects/p/regions/r/instanceGroupManagers/hosts",
+        "/projects/p/regions/r/instanceGroupManagers/hosts/",
+    ] {
+        assert!(
+            GcpGroup::new(path, "http://api", metadata()).is_ok(),
+            "{path}"
+        );
+    }
+    for path in [
+        "projects/p/locations/r/instanceGroupManagers/hosts",
+        "projects/p/regions/r/instanceGroupManagers/",
+        "projects/p/regions//instanceGroupManagers/hosts",
+        "projects/p/zones/z/instanceGroups/hosts",
+        "https://compute.googleapis.com/compute/v1/projects/p/zones/z/instanceGroupManagers/h",
+    ] {
+        assert!(
+            GcpGroup::new(path, "http://api", metadata()).is_err(),
+            "{path}"
+        );
+    }
+}
+
+/// Listed instances are acted on in their own zones: a fence resets the
+/// one in r-b there and waits on r-b's operation, a start starts the one in
+/// r-a there, and removing one names it with its zone and waits on the
+/// region's operation.
+#[tokio::test]
+async fn each_instance_is_acted_on_in_its_own_zone() {
+    let (compute, _, group) = regional().await;
+    compute.put("hosts-a1", "r-a", "TERMINATED");
+    let mut members = group.members().await.unwrap();
+    members.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(
+        members
+            .iter()
+            .map(|member| (member.name.as_str(), member.stopped))
+            .collect::<Vec<_>>(),
+        [("hosts-a1", true), ("hosts-b1", false)]
+    );
+
+    let fenced = group
+        .fence("hosts-b1", None, Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert_eq!(fenced, Fenced::Reset);
+    assert_eq!(group.start("hosts-a1").await.unwrap(), Started::Asked);
+    group.remove("hosts-b1").await.unwrap();
+    let asked = compute.asked();
+    for expected in [
+        "get r-b hosts-b1",
+        "reset r-b hosts-b1",
+        "operation zones/r-b reset-hosts-b1",
+        "start r-a hosts-a1",
+        "remove projects/p/zones/r-b/instances/hosts-b1",
+        "operation regions/r delete-1",
+    ] {
+        assert!(
+            asked.contains(&expected.to_owned()),
+            "{expected}: {asked:?}"
+        );
+    }
+    // The listing named each zone: nothing was looked for elsewhere.
+    assert!(
+        !asked.iter().any(|asked| asked == "get r-a hosts-b1"),
+        "{asked:?}"
+    );
+    assert_eq!(compute.target_size.load(Ordering::SeqCst), 1);
+}
+
+/// An instance the group has not listed yet is looked for in each of its
+/// zones, and then read where it was found; one in no zone is gone, and a
+/// zone that cannot be read proves nothing.
+#[tokio::test]
+async fn an_instance_is_found_in_its_zone_and_gone_only_from_every_zone() {
+    let (compute, _, group) = regional().await;
+    assert!(group.may_hold_memory("hosts-b1", None).await.unwrap());
+    assert!(group.may_hold_memory("hosts-b1", None).await.unwrap());
+    let gets = |name: &str| {
+        compute
+            .asked()
+            .into_iter()
+            .filter(|asked| asked.starts_with("get ") && asked.ends_with(name))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        gets("hosts-b1"),
+        ["get r-a hosts-b1", "get r-b hosts-b1", "get r-b hosts-b1"],
+        "found once, then read in its zone"
+    );
+
+    assert!(!group.may_hold_memory("hosts-gone", None).await.unwrap());
+    assert_eq!(
+        group
+            .fence("hosts-gone", None, Duration::from_secs(5))
+            .await
+            .unwrap(),
+        Fenced::Gone
+    );
+    assert_eq!(group.start("hosts-gone").await.unwrap(), Started::Gone);
+    group.remove("hosts-gone").await.unwrap();
+    assert!(
+        !compute
+            .asked()
+            .iter()
+            .any(|asked| asked.starts_with("remove")),
+        "nothing to remove"
+    );
+
+    *compute.failing_zone.lock().unwrap() = Some("r-a".into());
+    assert!(
+        group
+            .fence("hosts-elsewhere", None, Duration::from_secs(5))
+            .await
+            .is_err(),
+        "an unreadable zone may hold it"
+    );
+}
+
+/// An instance no longer in the zone it was found in is looked for again,
+/// and fenced where it is now.
+#[tokio::test]
+async fn an_instance_not_where_it_was_is_found_again() {
+    let (compute, _, group) = regional().await;
+    group.members().await.unwrap();
+    compute.put("hosts-b1", "r-a", "RUNNING");
+    assert_eq!(
+        group
+            .fence("hosts-b1", None, Duration::from_secs(10))
+            .await
+            .unwrap(),
+        Fenced::Reset
+    );
+    assert!(
+        compute.asked().contains(&"reset r-a hosts-b1".to_owned()),
+        "{:?}",
+        compute.asked()
+    );
+}
+
+/// The leader fences a lapsed host of a regional group in the instance's
+/// own zone before it gives up on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_leader_fences_a_lapsed_host_of_a_regional_group_in_its_zone() {
+    let (compute, api, _) = regional().await;
+    let scaling = Scaling {
+        group: Arc::new(GcpGroup::new(GROUP, &api, Credentials::Metadata(api.clone())).unwrap()),
+        policy: ScalePolicy {
+            spare_per_mille: 0,
+            spare_largest: 0,
+            largest_mib: 4096,
+            largest_cpu_millis: 2000,
+            host_memory_mib: 65_536,
+            min_hosts: 1,
+            max_hosts: 10,
+        },
+        every: Duration::from_millis(200),
+        boot_within: Duration::from_secs(3),
+        shrinking: None,
+    };
+    let fleet = Fleet::start_with(Some(scaling), |_| {}).await;
+    let _other = fleet.host("hosts-a1").await;
+    let host = fleet.host("hosts-b1").await;
+    host.renewing(false);
+    let lapse = fleet.terms.term + fleet.terms.margin + Duration::from_secs(5);
+    until(lapse, "the host is reset in its zone", async || {
+        compute.asked().contains(&"reset r-b hosts-b1".to_owned())
+    })
+    .await;
+    until(
+        Duration::from_secs(10),
+        "the host is given up on",
+        async || {
+            !fleet
+                .store
+                .renewals()
+                .await
+                .unwrap()
+                .iter()
+                .any(|counted| counted.host == HostId(host.id()))
+        },
+    )
+    .await;
+}

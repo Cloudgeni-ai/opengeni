@@ -4,139 +4,45 @@
 //!
 //! The service reads the group's target size and base instance name, sets
 //! its size, removes an instance from it, and resets, reads and starts its
-//! instances, through the Compute Engine API. Its tokens come from the
-//! metadata server (the
-//! instance's own service account, or a GKE workload's), or, for a service
-//! that runs off Google Cloud, from a service account key file, with
-//! which it signs its own token requests ([`Credentials`]). Hosts belong to
-//! the group by name: the group names its instances after its base name.
-//! Only zonal groups are supported: their instances live in the group's
-//! zone.
+//! instances, through the Compute Engine API, with tokens from
+//! [`Tokens`](crate::gcp_auth::Tokens). Hosts belong to the group by name:
+//! the group names its instances after its base name.
+//!
+//! A group is zonal (`projects/P/zones/Z/instanceGroupManagers/N`), its
+//! instances all in its zone, or regional
+//! (`projects/P/regions/R/instanceGroupManagers/N`), its instances spread
+//! over the zones its distribution policy names. An instance's name is
+//! unique only within its zone, so a regional group finds each instance's
+//! zone: from the group's listing, or by looking in each of its zones, and
+//! acts on the instance there. An operation on the group itself is the
+//! region's, one on an instance its zone's.
 
-use std::fmt;
-use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use compute_protocol::fleet::Boot;
-use ring::rand::SystemRandom;
-use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
-use rustls::pki_types::PrivatePkcs8KeyDer;
-use rustls::pki_types::pem::PemObject as _;
 use serde::Deserialize;
+
+pub use crate::gcp_auth::{Credentials, METADATA, ServiceAccountKey, Tokens};
 
 /// Where the Compute Engine API is.
 pub const COMPUTE_API: &str = "https://compute.googleapis.com";
-/// Where the metadata server is.
-pub const METADATA: &str = "http://169.254.169.254";
-/// What a key's token is for: the Compute Engine API.
-const SCOPE: &str = "https://www.googleapis.com/auth/compute";
-/// How long a signed token request is good for, at most an hour.
-const ASSERTION_LIFETIME: u64 = 3600;
 
-/// How long before its expiry a token is fetched again.
-const TOKEN_SLACK: Duration = Duration::from_secs(60);
-
-/// Where the group's API tokens come from.
+/// Where a group is, and so its instances.
 #[derive(Debug)]
-pub enum Credentials {
-    /// The metadata server at this URL ([`METADATA`] outside tests).
-    Metadata(String),
-    /// A service account's key.
-    Key(Box<ServiceAccountKey>),
-}
-
-/// A service account's key, as Google Cloud writes it to a key file
-/// (`gcloud iam service-accounts keys create`). Its account signs its own
-/// token requests (OAuth 2.0's JWT bearer grant).
-pub struct ServiceAccountKey {
-    email: String,
-    key_id: Option<String>,
-    token_uri: String,
-    key: RsaKeyPair,
-}
-
-impl fmt::Debug for ServiceAccountKey {
-    /// Never shows the key.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ServiceAccountKey")
-            .field("email", &self.email)
-            .field("key_id", &self.key_id)
-            .field("token_uri", &self.token_uri)
-            .finish_non_exhaustive()
-    }
-}
-
-#[derive(Deserialize)]
-struct KeyFile {
-    #[serde(rename = "type")]
-    kind: String,
-    client_email: String,
-    #[serde(default)]
-    private_key_id: Option<String>,
-    private_key: String,
-    token_uri: String,
-}
-
-impl ServiceAccountKey {
-    /// Reads a key file's contents.
-    ///
-    /// # Errors
-    ///
-    /// It is not a service account key file (other credential files, such
-    /// as workload identity federation's, are not supported), or its key
-    /// is not an RSA key in PKCS #8.
-    pub fn from_json(json: &[u8]) -> anyhow::Result<Self> {
-        let file: KeyFile = serde_json::from_slice(json).context("a service account key file")?;
-        anyhow::ensure!(
-            file.kind == "service_account",
-            "a credentials file of type {:?}, not a service account key",
-            file.kind
-        );
-        let der = PrivatePkcs8KeyDer::from_pem_slice(file.private_key.as_bytes())
-            .map_err(|error| anyhow::anyhow!("the key file's private key: {error}"))?;
-        let key = RsaKeyPair::from_pkcs8(der.secret_pkcs8_der())
-            .map_err(|error| anyhow::anyhow!("the key file's private key: {error}"))?;
-        Ok(Self {
-            email: file.client_email,
-            key_id: file.private_key_id,
-            token_uri: file.token_uri,
-            key,
-        })
-    }
-
-    /// The signed token request for the Compute Engine API at Unix time
-    /// `now`.
-    fn assertion(&self, now: u64) -> anyhow::Result<String> {
-        let mut header = serde_json::json!({"alg": "RS256", "typ": "JWT"});
-        if let Some(kid) = &self.key_id {
-            header["kid"] = kid.as_str().into();
-        }
-        let claims = serde_json::json!({
-            "iss": self.email,
-            "scope": SCOPE,
-            "aud": self.token_uri,
-            "iat": now,
-            "exp": now + ASSERTION_LIFETIME,
-        });
-        let signed = format!(
-            "{}.{}",
-            URL_SAFE_NO_PAD.encode(header.to_string()),
-            URL_SAFE_NO_PAD.encode(claims.to_string())
-        );
-        let mut signature = vec![0; self.key.public().modulus_len()];
-        self.key
-            .sign(
-                &RSA_PKCS1_SHA256,
-                &SystemRandom::new(),
-                signed.as_bytes(),
-                &mut signature,
-            )
-            .map_err(|_| anyhow::anyhow!("signing a token request failed"))?;
-        Ok(format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature)))
-    }
+enum Location {
+    /// A zonal group's zone, as `projects/p/zones/z`.
+    Zone(String),
+    /// A regional group's region, as `projects/p/regions/r`, and the zones
+    /// it spreads over and its instances are in, once found.
+    Region {
+        region: String,
+        zones: Mutex<Option<Vec<String>>>,
+        /// Each instance's zone, as `projects/p/zones/z`, by name.
+        found: Mutex<HashMap<String, String>>,
+    },
 }
 
 /// A managed instance group.
@@ -144,11 +50,11 @@ impl ServiceAccountKey {
 pub struct GcpGroup {
     http: reqwest::Client,
     api: String,
-    credentials: Credentials,
+    tokens: Arc<Tokens>,
     /// Its resource path, such as
     /// `projects/p/zones/z/instanceGroupManagers/hosts`.
     path: String,
-    token: Mutex<Option<(String, Instant)>>,
+    location: Location,
 }
 
 /// What the leader reads of the group.
@@ -161,10 +67,29 @@ pub struct Described {
     pub base_instance_name: String,
 }
 
+/// What a regional group's resource says of the zones it spreads over.
 #[derive(Deserialize)]
-struct Token {
-    access_token: String,
-    expires_in: u64,
+#[serde(rename_all = "camelCase")]
+struct Distributed {
+    #[serde(default)]
+    distribution_policy: Option<DistributionPolicy>,
+}
+
+#[derive(Deserialize)]
+struct DistributionPolicy {
+    #[serde(default)]
+    zones: Vec<DistributionZone>,
+}
+
+#[derive(Deserialize)]
+struct DistributionZone {
+    zone: String,
+}
+
+/// The resource path, `projects/…`, of a resource's URL or path.
+fn resource_path(url: &str) -> Option<&str> {
+    let at = url.find("projects/")?;
+    Some(url[at..].trim_end_matches('/'))
 }
 
 /// What a fence found or did to a host's instance. In every case nothing
@@ -265,12 +190,42 @@ impl GcpGroup {
     /// The group at resource `path`, reached through `api` ([`COMPUTE_API`]
     /// outside tests) with tokens from `credentials`.
     pub fn new(path: &str, api: &str, credentials: Credentials) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            path.starts_with("projects/")
-                && path.contains("/zones/")
-                && path.contains("/instanceGroupManagers/"),
-            "a group is named projects/…/zones/…/instanceGroupManagers/…, not {path}"
-        );
+        Self::with_tokens(path, api, Arc::new(Tokens::new(credentials)?))
+    }
+
+    /// The group at resource `path`, reached through `api` with `tokens`,
+    /// which other clients, such as the archive's, may share.
+    pub fn with_tokens(path: &str, api: &str, tokens: Arc<Tokens>) -> anyhow::Result<Self> {
+        let path = path.trim_matches('/');
+        let parts: Vec<&str> = path.split('/').collect();
+        let location = match parts.as_slice() {
+            [
+                "projects",
+                project,
+                "zones",
+                zone,
+                "instanceGroupManagers",
+                name,
+            ] if [project, zone, name].iter().all(|part| !part.is_empty()) => {
+                Location::Zone(format!("projects/{project}/zones/{zone}"))
+            }
+            [
+                "projects",
+                project,
+                "regions",
+                region,
+                "instanceGroupManagers",
+                name,
+            ] if [project, region, name].iter().all(|part| !part.is_empty()) => Location::Region {
+                region: format!("projects/{project}/regions/{region}"),
+                zones: Mutex::new(None),
+                found: Mutex::new(HashMap::new()),
+            },
+            _ => anyhow::bail!(
+                "a group is named projects/…/zones/…/instanceGroupManagers/… or \
+                 projects/…/regions/…/instanceGroupManagers/…, not {path}"
+            ),
+        };
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
@@ -278,59 +233,113 @@ impl GcpGroup {
         Ok(Self {
             http,
             api: api.trim_end_matches('/').to_owned(),
-            credentials,
-            path: path.trim_matches('/').to_owned(),
-            token: Mutex::new(None),
+            tokens,
+            path: path.to_owned(),
+            location,
         })
     }
 
     async fn token(&self) -> anyhow::Result<String> {
-        {
-            let token = self
-                .token
+        self.tokens.token().await
+    }
+
+    /// Where the group's own operations are: its zone's or its region's
+    /// resource path.
+    fn home(&self) -> &str {
+        match &self.location {
+            Location::Zone(zone) => zone,
+            Location::Region { region, .. } => region,
+        }
+    }
+
+    /// Notes that instance `name` is in zone `zone` (`projects/p/zones/z`),
+    /// for a regional group; or forgets where it was, without a zone.
+    fn note_zone(&self, name: &str, zone: Option<&str>) {
+        if let Location::Region { found, .. } = &self.location {
+            let mut found = found
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some((token, until)) = &*token
-                && Instant::now() < *until
-            {
-                return Ok(token.clone());
+            match zone {
+                Some(zone) => {
+                    found.insert(name.to_owned(), zone.to_owned());
+                }
+                None => {
+                    found.remove(name);
+                }
             }
         }
-        let request = match &self.credentials {
-            Credentials::Metadata(metadata) => self
-                .http
-                .get(format!(
-                    "{}/computeMetadata/v1/instance/service-accounts/default/token",
-                    metadata.trim_end_matches('/')
-                ))
-                .header("Metadata-Flavor", "Google"),
-            Credentials::Key(key) => {
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .context("the clock is before 1970")?
-                    .as_secs();
-                let body = form_urlencoded::Serializer::new(String::new())
-                    .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
-                    .append_pair("assertion", &key.assertion(now)?)
-                    .finish();
-                self.http
-                    .post(&key.token_uri)
-                    .header(
-                        reqwest::header::CONTENT_TYPE,
-                        "application/x-www-form-urlencoded",
-                    )
-                    .body(body)
-            }
+    }
+
+    /// The zones a regional group spreads over, as its distribution policy
+    /// names them, read once: they never change.
+    async fn zones(&self) -> anyhow::Result<Vec<String>> {
+        let Location::Region { zones, .. } = &self.location else {
+            return Ok(vec![self.home().to_owned()]);
         };
-        let token: Token = request.send().await?.error_for_status()?.json().await?;
-        let until =
-            Instant::now() + Duration::from_secs(token.expires_in).saturating_sub(TOKEN_SLACK);
-        *self
-            .token
+        if let Some(zones) = &*zones
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((token.access_token.clone(), until));
-        Ok(token.access_token)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return Ok(zones.clone());
+        }
+        let token = self.token().await?;
+        let distributed: Distributed = self
+            .http
+            .get(format!("{}/compute/v1/{}", self.api, self.path))
+            .bearer_auth(token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let read: Vec<String> = distributed
+            .distribution_policy
+            .map(|policy| policy.zones)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|zone| resource_path(&zone.zone).map(str::to_owned))
+            .collect();
+        anyhow::ensure!(
+            !read.is_empty(),
+            "the regional group {} names no zones",
+            self.path
+        );
+        *zones
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(read.clone());
+        Ok(read)
+    }
+
+    /// The zone (`projects/p/zones/z`) instance `name` is in, or `None` if
+    /// it is in none of the group's: a zonal group's zone; for a regional
+    /// group, where it was last found, or where looking in each of its
+    /// zones finds it now.
+    async fn zone_of(&self, name: &str) -> anyhow::Result<Option<String>> {
+        let Location::Region { found, .. } = &self.location else {
+            return Ok(Some(self.home().to_owned()));
+        };
+        if let Some(zone) = found
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(name)
+        {
+            return Ok(Some(zone.clone()));
+        }
+        Ok(self.find(name).await?.map(|(zone, _)| zone))
+    }
+
+    /// Looks for instance `name` in each of a regional group's zones: its
+    /// zone and status where it is, `None` if none has it. An instance in
+    /// none is gone only if every zone said so: an error proves nothing.
+    async fn find(&self, name: &str) -> anyhow::Result<Option<(String, String)>> {
+        for zone in self.zones().await? {
+            if let Some(status) = self.status_in(&zone, name).await? {
+                self.note_zone(name, Some(&zone));
+                return Ok(Some((zone, status)));
+            }
+        }
+        self.note_zone(name, None);
+        Ok(None)
     }
 
     /// The group's target size and base name.
@@ -366,14 +375,18 @@ impl GcpGroup {
     /// Deletes instance `name` from the group, which leaves the group one
     /// smaller: the group does not replace it. Returns once the group has
     /// accepted it, within [`REMOVE_WITHIN`]; the machine itself goes
-    /// after that. An instance the group no longer lists is skipped, so
-    /// asking again is safe. Needs only what resizing the group needs
+    /// after that. An instance the group no longer lists is skipped, and
+    /// one in none of its zones is gone already, so asking again is safe.
+    /// Needs only what resizing the group needs
     /// (`compute.instanceGroupManagers.update`).
     pub async fn remove(&self, name: &str) -> anyhow::Result<()> {
+        let Some(zone) = self.zone_of(name).await? else {
+            return Ok(());
+        };
         let token = self.token().await?;
         let url = format!("{}/compute/v1/{}/deleteInstances", self.api, self.path);
         let body = serde_json::json!({
-            "instances": [format!("{}/instances/{name}", self.zone())],
+            "instances": [format!("{zone}/instances/{name}")],
             "skipInstancesOnValidationError": true,
         });
         let operation: Operation = self
@@ -386,27 +399,46 @@ impl GcpGroup {
             .error_for_status()?
             .json()
             .await?;
-        self.finish(operation, Instant::now() + REMOVE_WITHIN).await
+        self.finish(operation, self.home(), Instant::now() + REMOVE_WITHIN)
+            .await
     }
 
-    /// The zone's resource path, such as `projects/p/zones/z`.
-    fn zone(&self) -> &str {
-        self.path
-            .split("/instanceGroupManagers/")
-            .next()
-            .unwrap_or(&self.path)
+    /// Instance `name`'s URL in zone `zone` (`projects/p/zones/z`).
+    fn instance_url(&self, zone: &str, name: &str) -> String {
+        format!("{}/compute/v1/{zone}/instances/{name}", self.api)
     }
 
-    fn instance_url(&self, name: &str) -> String {
-        format!("{}/compute/v1/{}/instances/{name}", self.api, self.zone())
-    }
-
-    /// The status of instance `name`, or `None` if it does not exist.
+    /// The status of instance `name`, or `None` if it does not exist in any
+    /// of the group's zones. A regional group's instance not where it was
+    /// last found is looked for in each zone again.
     async fn status(&self, name: &str) -> anyhow::Result<Option<String>> {
+        let known = match &self.location {
+            Location::Zone(zone) => Some(zone.clone()),
+            Location::Region { found, .. } => found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(name)
+                .cloned(),
+        };
+        if let Some(zone) = known {
+            if let Some(status) = self.status_in(&zone, name).await? {
+                return Ok(Some(status));
+            }
+            if matches!(self.location, Location::Zone(_)) {
+                return Ok(None);
+            }
+            self.note_zone(name, None);
+        }
+        Ok(self.find(name).await?.map(|(_, status)| status))
+    }
+
+    /// The status of instance `name` in zone `zone`, or `None` if it does
+    /// not exist there.
+    async fn status_in(&self, zone: &str, name: &str) -> anyhow::Result<Option<String>> {
         let token = self.token().await?;
         let response = self
             .http
-            .get(self.instance_url(name))
+            .get(self.instance_url(zone, name))
             .bearer_auth(token)
             .send()
             .await?;
@@ -458,10 +490,16 @@ impl GcpGroup {
     /// or `None` if there is none to read (guest attributes off, or not
     /// written yet).
     async fn boot(&self, name: &str) -> anyhow::Result<Option<Boot>> {
+        let Some(zone) = self.zone_of(name).await? else {
+            return Ok(None);
+        };
         let token = self.token().await?;
         let response = self
             .http
-            .get(format!("{}/getGuestAttributes", self.instance_url(name)))
+            .get(format!(
+                "{}/getGuestAttributes",
+                self.instance_url(&zone, name)
+            ))
             .query(&[("variableKey", BOOT_ATTRIBUTE)])
             .bearer_auth(token)
             .send()
@@ -479,24 +517,36 @@ impl GcpGroup {
         Ok(Some(boot))
     }
 
-    /// Asks for `action` (`reset`, `stop` or `start`) on instance `name`.
-    async fn act(&self, name: &str, action: &str) -> anyhow::Result<Operation> {
+    /// Asks for `action` (`reset`, `stop` or `start`) on instance `name`,
+    /// returning the operation and the zone it is in.
+    async fn act(&self, name: &str, action: &str) -> anyhow::Result<(Operation, String)> {
+        let zone = self
+            .zone_of(name)
+            .await?
+            .with_context(|| format!("{name} is in none of the group's zones"))?;
         let token = self.token().await?;
-        Ok(self
+        let operation = self
             .http
-            .post(format!("{}/{action}", self.instance_url(name)))
+            .post(format!("{}/{action}", self.instance_url(&zone, name)))
             .bearer_auth(token)
             .header(reqwest::header::CONTENT_LENGTH, 0)
             .send()
             .await?
             .error_for_status()?
             .json()
-            .await?)
+            .await?;
+        Ok((operation, zone))
     }
 
-    /// Waits for `operation` to be done, until `deadline`; an error if it
-    /// failed or did not finish in time.
-    async fn finish(&self, mut operation: Operation, deadline: Instant) -> anyhow::Result<()> {
+    /// Waits for `operation`, of zone or region `home`
+    /// (`projects/p/zones/z` or `projects/p/regions/r`), to be done, until
+    /// `deadline`; an error if it failed or did not finish in time.
+    async fn finish(
+        &self,
+        mut operation: Operation,
+        home: &str,
+        deadline: Instant,
+    ) -> anyhow::Result<()> {
         loop {
             if operation.status == "DONE" {
                 return match operation.error {
@@ -515,10 +565,8 @@ impl GcpGroup {
             tokio::time::sleep(POLL_EVERY).await;
             let token = self.token().await?;
             let url = format!(
-                "{}/compute/v1/{}/operations/{}",
-                self.api,
-                self.zone(),
-                operation.name
+                "{}/compute/v1/{home}/operations/{}",
+                self.api, operation.name
             );
             operation = self
                 .http
@@ -561,13 +609,13 @@ impl GcpGroup {
             match status.as_str() {
                 "TERMINATED" => return Ok(Fenced::Stopped),
                 "RUNNING" => {
-                    let operation = self.act(name, "reset").await?;
-                    self.finish(operation, deadline).await?;
+                    let (operation, zone) = self.act(name, "reset").await?;
+                    self.finish(operation, &zone, deadline).await?;
                     return Ok(Fenced::Reset);
                 }
                 "SUSPENDED" => {
-                    let operation = self.act(name, "stop").await?;
-                    self.finish(operation, deadline).await?;
+                    let (operation, zone) = self.act(name, "stop").await?;
+                    self.finish(operation, &zone, deadline).await?;
                 }
                 // Starting or resuming (`PROVISIONING`, `STAGING`),
                 // stopping, suspending or being repaired: look again.
@@ -584,10 +632,13 @@ impl GcpGroup {
     /// Starts stopped instance `name`, without waiting for it to run. An
     /// instance that no longer exists is [`Started::Gone`], not an error.
     pub async fn start(&self, name: &str) -> anyhow::Result<Started> {
+        let Some(zone) = self.zone_of(name).await? else {
+            return Ok(Started::Gone);
+        };
         let token = self.token().await?;
         let response = self
             .http
-            .post(format!("{}/start", self.instance_url(name)))
+            .post(format!("{}/start", self.instance_url(&zone, name)))
             .bearer_auth(token)
             .header(reqwest::header::CONTENT_LENGTH, 0)
             .send()
@@ -599,9 +650,12 @@ impl GcpGroup {
         Ok(Started::Asked)
     }
 
-    /// The group's instances, as its manager lists them.
+    /// The group's instances, as its manager lists them. A regional group
+    /// notes each one's zone, and forgets those of instances it no longer
+    /// lists.
     pub async fn members(&self) -> anyhow::Result<Vec<Member>> {
         let mut members = Vec::new();
+        let mut zones = HashMap::new();
         let mut page: Option<String> = None;
         loop {
             let token = self.token().await?;
@@ -619,6 +673,11 @@ impl GcpGroup {
             let managed: Managed = request.send().await?.error_for_status()?.json().await?;
             members.extend(managed.managed_instances.into_iter().filter_map(|managed| {
                 let name = managed.instance.rsplit('/').next()?.to_owned();
+                if let Some((zone, _)) =
+                    resource_path(&managed.instance).and_then(|path| path.split_once("/instances/"))
+                {
+                    zones.insert(name.clone(), zone.to_owned());
+                }
                 let action = managed.current_action.as_deref();
                 Some(Member {
                     name,
@@ -629,8 +688,14 @@ impl GcpGroup {
             }));
             match managed.next_page_token {
                 Some(next) if !next.is_empty() => page = Some(next),
-                _ => return Ok(members),
+                _ => break,
             }
         }
+        if let Location::Region { found, .. } = &self.location {
+            *found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = zones;
+        }
+        Ok(members)
     }
 }

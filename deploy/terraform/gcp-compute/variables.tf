@@ -21,9 +21,20 @@ variable "region" {
 }
 
 variable "zone" {
-  description = "Zone of the hosts' managed instance group (the control service sizes and fences one zonal group)."
+  description = "Zone of the hosts' managed instance group when distribution_policy_zones is empty (one zonal group); otherwise only where the machine type is looked up, so one of those zones."
   type        = string
   default     = "europe-west4-a"
+}
+
+variable "distribution_policy_zones" {
+  description = "Zones of var.region a regional host group spreads its hosts over, such as [\"europe-west4-a\", \"europe-west4-b\", \"europe-west4-c\"], so losing a zone loses only its hosts. Empty (the default): one zonal group in var.zone. Switching between the two replaces the group and so every host: drain a running fleet first (compute/docs/operations.md)."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for zone in var.distribution_policy_zones : startswith(zone, "${var.region}-")])
+    error_message = "distribution_policy_zones must be zones of var.region."
+  }
 }
 
 variable "labels" {
@@ -227,6 +238,19 @@ variable "control_workload_identity" {
   type = object({
     namespace       = string
     service_account = string
+  })
+  default = null
+}
+
+variable "control_federated_identity" {
+  description = "Kubernetes service account the control service runs as in a cluster outside Google Cloud (such as AKS, with its OIDC issuer on), given the control service account's access through Workload Identity Federation, with no key: a pool and an OIDC provider trusting issuer_uri, taking tokens of that service account only. impersonate (the default) lets it act as the control service account; false grants the control service account's roles to the federated principal itself. Null (the default): no federation. The control_federation output configures the Helm chart's computeControl.gcpFederation."
+  type = object({
+    issuer_uri      = string
+    namespace       = string
+    service_account = string
+    pool_id         = optional(string)
+    provider_id     = optional(string, "kubernetes")
+    impersonate     = optional(bool, true)
   })
   default = null
 }

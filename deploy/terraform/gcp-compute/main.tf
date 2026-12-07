@@ -14,7 +14,14 @@ locals {
   })
   hosts_tag = "${var.name_prefix}-host"
   store     = "gs://${google_storage_bucket.archive.name}/${var.archive_prefix}"
-  group     = "projects/${var.project_id}/zones/${var.zone}/instanceGroupManagers/${var.name_prefix}-hosts"
+  # One zonal group, or a regional one over distribution_policy_zones.
+  regional = length(var.distribution_policy_zones) > 0
+  zones    = local.regional ? var.distribution_policy_zones : [var.zone]
+  group    = local.regional ? "projects/${var.project_id}/regions/${var.region}/instanceGroupManagers/${var.name_prefix}-hosts" : "projects/${var.project_id}/zones/${var.zone}/instanceGroupManagers/${var.name_prefix}-hosts"
+  # The control service reached from another cluster by federation.
+  federation        = var.control_federated_identity
+  federated         = local.federation != null
+  federated_subject = local.federated ? "system:serviceaccount:${local.federation.namespace}:${local.federation.service_account}" : ""
   # The hosts' memory profile (ADR 5): nested on nested hosts and
   # bare-metal otherwise, unless chosen.
   memory_profile = var.memory_profile != "" ? var.memory_profile : (var.nested ? "nested" : "bare-metal")
@@ -62,21 +69,25 @@ resource "google_service_account" "control" {
 # with its identity's token from the metadata server: read and resize the
 # group, list its instances, and read, reset, stop or start one to fence it.
 # It also reads the boot a host wrote to its instance's guest attributes, to
-# find a machine that restarted already fenced.
+# find a machine that restarted already fenced. A regional group's own
+# operations (resizing, removing an instance) are the region's.
 resource "google_project_iam_custom_role" "control" {
   role_id     = replace("${var.name_prefix}_control", "-", "_")
   title       = "Opengeni compute control service"
   description = "Size and fence the compute host group."
-  permissions = [
-    "compute.instanceGroupManagers.get",
-    "compute.instanceGroupManagers.update",
-    "compute.instances.get",
-    "compute.instances.getGuestAttributes",
-    "compute.instances.reset",
-    "compute.instances.start",
-    "compute.instances.stop",
-    "compute.zoneOperations.get",
-  ]
+  permissions = concat(
+    [
+      "compute.instanceGroupManagers.get",
+      "compute.instanceGroupManagers.update",
+      "compute.instances.get",
+      "compute.instances.getGuestAttributes",
+      "compute.instances.reset",
+      "compute.instances.start",
+      "compute.instances.stop",
+      "compute.zoneOperations.get",
+    ],
+    local.regional ? ["compute.regionOperations.get"] : [],
+  )
 }
 
 # Granted on the project: a dedicated project for the fleet keeps it to the
@@ -99,6 +110,73 @@ resource "google_service_account_iam_member" "control_workload_identity" {
   service_account_id = google_service_account.control.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "serviceAccount:${var.project_id}.svc.id.goog[${var.control_workload_identity.namespace}/${var.control_workload_identity.service_account}]"
+}
+
+# --- Federation (control service outside Google Cloud, no key) --------------
+#
+# A cluster outside Google Cloud, such as AKS, signs its pods' service
+# account tokens with its OIDC issuer. The provider trusts that issuer, and
+# only the control service's Kubernetes service account: Google's STS
+# exchanges such a token for a federated one, which acts as the control
+# service account (impersonate) or holds its roles itself. Nothing here is a
+# key, and the tokens live an hour.
+
+resource "google_iam_workload_identity_pool" "control" {
+  count                     = local.federated ? 1 : 0
+  project                   = var.project_id
+  workload_identity_pool_id = coalesce(local.federation.pool_id, "${var.name_prefix}-control")
+  display_name              = "Opengeni compute control"
+  description               = "The compute control service's Kubernetes service account, outside Google Cloud."
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_iam_workload_identity_pool_provider" "control" {
+  count                              = local.federated ? 1 : 0
+  project                            = var.project_id
+  workload_identity_pool_id          = google_iam_workload_identity_pool.control[0].workload_identity_pool_id
+  workload_identity_pool_provider_id = local.federation.provider_id
+  display_name                       = "Kubernetes service account"
+  description                        = "Tokens of ${local.federated_subject} from ${local.federation.issuer_uri}."
+  attribute_mapping = {
+    "google.subject" = "assertion.sub"
+  }
+  attribute_condition = "assertion.sub == '${local.federated_subject}'"
+  oidc {
+    issuer_uri = local.federation.issuer_uri
+  }
+}
+
+locals {
+  federated_principal = local.federated ? "principal://iam.googleapis.com/${google_iam_workload_identity_pool.control[0].name}/subject/${local.federated_subject}" : ""
+  # The principals that hold the control service's roles: its account, and
+  # the federated principal itself when it does not impersonate it.
+  control_members = concat(
+    ["serviceAccount:${google_service_account.control.email}"],
+    local.federated && !try(local.federation.impersonate, true) ? [local.federated_principal] : [],
+  )
+}
+
+resource "google_service_account_iam_member" "control_federated" {
+  count              = local.federated && try(local.federation.impersonate, true) ? 1 : 0
+  service_account_id = google_service_account.control.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = local.federated_principal
+}
+
+# The control service's roles, held by the federated principal itself.
+resource "google_project_iam_member" "control_group_federated" {
+  count   = local.federated && !try(local.federation.impersonate, true) ? 1 : 0
+  project = var.project_id
+  role    = google_project_iam_custom_role.control.id
+  member  = local.federated_principal
+}
+
+resource "google_service_account_iam_member" "control_federated_acts_as_host" {
+  count              = local.federated && !try(local.federation.impersonate, true) ? 1 : 0
+  service_account_id = google_service_account.host.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = local.federated_principal
 }
 
 # --- Archive ----------------------------------------------------------------
@@ -131,6 +209,13 @@ resource "google_storage_bucket_iam_member" "control_objects" {
   bucket = google_storage_bucket.archive.name
   role   = "roles/storage.objectUser"
   member = "serviceAccount:${google_service_account.control.email}"
+}
+
+resource "google_storage_bucket_iam_member" "control_objects_federated" {
+  count  = local.federated && !try(local.federation.impersonate, true) ? 1 : 0
+  bucket = google_storage_bucket.archive.name
+  role   = "roles/storage.objectUser"
+  member = local.federated_principal
 }
 
 # --- Certificates -----------------------------------------------------------
@@ -318,7 +403,10 @@ resource "google_compute_instance_template" "host" {
   }
 }
 
+# One zonal group (the default), or a regional one spread over
+# distribution_policy_zones: the control service sizes and fences either.
 resource "google_compute_instance_group_manager" "hosts" {
+  count              = local.regional ? 0 : 1
   name               = "${var.name_prefix}-hosts"
   zone               = var.zone
   base_instance_name = "${var.name_prefix}-host"
@@ -341,6 +429,45 @@ resource "google_compute_instance_group_manager" "hosts" {
 
   # No auto-healing: the control service decides when a host is lost and
   # fences it; a group that recreated instances on its own would race it.
+
+  lifecycle {
+    # The control service sizes the group.
+    ignore_changes = [target_size]
+  }
+}
+
+# The zonal group was a single resource before regional groups existed.
+moved {
+  from = google_compute_instance_group_manager.hosts
+  to   = google_compute_instance_group_manager.hosts[0]
+}
+
+resource "google_compute_region_instance_group_manager" "hosts" {
+  count                     = local.regional ? 1 : 0
+  name                      = "${var.name_prefix}-hosts"
+  region                    = var.region
+  distribution_policy_zones = var.distribution_policy_zones
+  # As even as the zones allow, but a zone short of machines does not stop
+  # the group growing in the others.
+  distribution_policy_target_shape = "BALANCED"
+  base_instance_name               = "${var.name_prefix}-host"
+  target_size                      = var.initial_hosts
+
+  version {
+    instance_template = google_compute_instance_template.host.self_link
+  }
+
+  # As the zonal group's. A regional group surges or takes down a whole
+  # number of instances per zone, so its surge is one per zone. It never
+  # moves instances between zones by itself (redistribution NONE): that
+  # would delete hosts holding sandboxes behind the control service's back.
+  update_policy {
+    type                         = "OPPORTUNISTIC"
+    minimal_action               = "REPLACE"
+    instance_redistribution_type = "NONE"
+    max_surge_fixed              = length(var.distribution_policy_zones)
+    max_unavailable_fixed        = 0
+  }
 
   lifecycle {
     # The control service sizes the group.

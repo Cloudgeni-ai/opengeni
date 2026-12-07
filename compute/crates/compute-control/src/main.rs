@@ -13,7 +13,8 @@ use clap::{Args, Parser, Subcommand};
 use compute_control::api::key_digest;
 use compute_control::authority::{self, Authority};
 use compute_control::e2b;
-use compute_control::group::{COMPUTE_API, Credentials, GcpGroup, METADATA, ServiceAccountKey};
+use compute_control::gcp_auth::{self, Credentials, METADATA, Tokens};
+use compute_control::group::{COMPUTE_API, GcpGroup};
 use compute_control::hostapi::Certificates;
 use compute_control::identity::{Expected, GOOGLE_KEYS, GceIdentity, GoogleKeys};
 use compute_control::images::Images;
@@ -190,6 +191,10 @@ struct Serve {
     /// The service account those instances run as.
     #[arg(long, requires = "gce_project")]
     gce_host_account: Option<String>,
+    /// A zone those instances must be in, such as a regional group's zones;
+    /// repeat for more. None: any zone of the project.
+    #[arg(long = "gce-host-zone", requires = "gce_project")]
+    gce_host_zones: Vec<String>,
     #[arg(long, default_value = GOOGLE_KEYS, hide = true)]
     gce_keys: String,
     /// The object store hosts archive to, as they are given it.
@@ -254,16 +259,20 @@ struct Serve {
     #[arg(long = "team-reach", value_parser = parse_team_reach)]
     team_reach: Vec<(String, String)>,
     /// A Google Cloud managed instance group of hosts to grow, as
-    /// `projects/P/zones/Z/instanceGroupManagers/N`.
+    /// `projects/P/zones/Z/instanceGroupManagers/N`, or a regional one
+    /// spread over several zones, `projects/P/regions/R/instanceGroupManagers/N`.
     #[arg(long)]
     gcp_group: Option<String>,
     #[arg(long, default_value = COMPUTE_API, hide = true)]
     gcp_api: String,
     #[arg(long, default_value = METADATA, hide = true)]
     gcp_metadata: String,
-    /// A service account key file whose account manages the group, for a
-    /// service that runs off Google Cloud. Without one, its tokens come from
-    /// the metadata server (the instance's or the GKE workload's account).
+    /// A credentials file whose account manages the group, for a service
+    /// that runs off Google Cloud: a service account key, or workload
+    /// identity federation's `external_account` file, with no key, whose
+    /// tokens the archive in Cloud Storage uses too. Without one, the
+    /// group's tokens come from the metadata server (the instance's or the
+    /// GKE workload's account).
     #[arg(long, env = "GOOGLE_APPLICATION_CREDENTIALS")]
     gcp_credentials: Option<PathBuf>,
     /// Fewest hosts the group keeps.
@@ -476,6 +485,7 @@ impl Serve {
                     audience: self.host_url.clone(),
                     project: project.clone(),
                     account: account.clone(),
+                    zones: self.gce_host_zones.clone(),
                 },
                 Arc::new(GoogleKeys::new(&self.gce_keys)?),
             )),
@@ -545,20 +555,22 @@ impl Serve {
         settings
     }
 
-    fn scaling(&self) -> anyhow::Result<Option<Scaling>> {
+    /// The group's scaling, with `federated` tokens when the credentials
+    /// file is federation's, shared with the archive.
+    fn scaling(&self, federated: Option<&Arc<Tokens>>) -> anyhow::Result<Option<Scaling>> {
         let Some(path) = &self.gcp_group else {
             return Ok(None);
+        };
+        let tokens = match federated {
+            Some(tokens) => tokens.clone(),
+            None => Arc::new(Tokens::new(self.gcp_credentials()?)?),
         };
         anyhow::ensure!(
             self.scale_host_memory_mib > 0,
             "--scale-host-memory-mib is needed to grow a group"
         );
         Ok(Some(Scaling {
-            group: std::sync::Arc::new(GcpGroup::new(
-                path,
-                &self.gcp_api,
-                self.gcp_credentials()?,
-            )?),
+            group: Arc::new(GcpGroup::with_tokens(path, &self.gcp_api, tokens)?),
             policy: ScalePolicy {
                 spare_per_mille: self.scale_spare_per_mille,
                 spare_largest: self.scale_spare_largest,
@@ -585,10 +597,7 @@ impl Serve {
         let Some(file) = &self.gcp_credentials else {
             return Ok(Credentials::Metadata(self.gcp_metadata.clone()));
         };
-        let json = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
-        let key = ServiceAccountKey::from_json(&json)
-            .with_context(|| format!("the key file {}", file.display()))?;
-        Ok(Credentials::Key(Box::new(key)))
+        Credentials::from_file(file)
     }
 }
 
@@ -619,14 +628,15 @@ async fn serve<S: Store>(store: Arc<S>, args: Serve) -> anyhow::Result<()> {
         add_keys(&*store, file).await?;
     }
     let (tls, identity) = args.tls()?;
-    let archive = match &args.archive {
-        Some(url) => Some(
-            ChunkStore::from_url(url)
-                .with_context(|| format!("the archive store {url}"))?
-                .with_context(|| format!("{url} names no object store"))?,
-        ),
+    let federated = match &args.gcp_credentials {
+        Some(file) => gcp_auth::federated(file)?,
         None => None,
     };
+    let archive = args
+        .archive
+        .as_deref()
+        .map(|url| gcp_auth::chunk_store(url, federated.as_ref()))
+        .transpose()?;
     let api_tls = match (&args.api_tls_cert, &args.api_tls_key) {
         (Some(cert), Some(key)) => Some(compute_control::tls::public_server(cert, key)?),
         _ => None,
@@ -668,7 +678,7 @@ async fn serve<S: Store>(store: Arc<S>, args: Serve) -> anyhow::Result<()> {
             ..Settings::default()
         },
         operator: args.operator_team.clone(),
-        scaling: args.scaling()?,
+        scaling: args.scaling(federated.as_ref())?,
         seed: seed()?,
         e2b: args.e2b_listen()?,
         metrics: args.metrics_listen,
@@ -831,9 +841,7 @@ async fn sweep(database: &StoreArgs, url: &str, delete: bool) -> anyhow::Result<
         "the fleet's pointers are not in the service yet: it moves them in once no host \
          of an earlier release is live, and nothing is swept before",
     )?;
-    let chunks = ChunkStore::from_url(url)
-        .with_context(|| format!("the archive store {url}"))?
-        .with_context(|| format!("{url} names no object store"))?;
+    let chunks = gcp_auth::chunk_store(url, gcp_auth::federated_from_env()?.as_ref())?;
     let from = chunks.object_pointers();
     if delete {
         let adopted = compute_control::pointers::adopt(&*store, &from).await?;
@@ -909,16 +917,14 @@ async fn copy_archive(
         "the fleet's pointers are not in the service yet: hosts of an earlier release keep \
          them in the object store, and a copy of what they name would leave them behind",
     )?;
-    let open = |url: &str, settings: Option<&[(String, String)]>| -> anyhow::Result<ChunkStore> {
-        match settings {
-            None => ChunkStore::from_url(url),
-            Some(settings) => ChunkStore::from_url_with(url, settings),
-        }
-        .with_context(|| format!("the archive store {url}"))?
-        .with_context(|| format!("{url} names no object store"))
+    let federated = gcp_auth::federated_from_env()?;
+    let source = gcp_auth::chunk_store(from, federated.as_ref())?;
+    let destination = match settings.as_deref() {
+        None => gcp_auth::chunk_store(to, federated.as_ref())?,
+        Some(settings) => ChunkStore::from_url_with(to, settings)
+            .with_context(|| format!("the archive store {to}"))?
+            .with_context(|| format!("{to} names no object store"))?,
     };
-    let source = open(from, None)?;
-    let destination = open(to, settings.as_deref())?;
     let adopted = compute_control::pointers::adopt(&*store, &source.object_pointers()).await?;
     if !adopted.is_empty() {
         eprintln!(
