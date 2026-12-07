@@ -143,3 +143,26 @@ run "the_default_read_only_prefix_names_its_objects" {
     error_message = "the condition does not name the objects under bundles/"
   }
 }
+
+run "a_blank_read_only_prefix_is_refused" {
+  command = plan
+
+  variables {
+    host_read_only_prefixes = ["bundles/", " "]
+  }
+
+  expect_failures = [google_storage_bucket_iam_member.host_read_only_objects]
+}
+
+run "no_read_only_prefixes_grants_no_read_only_access" {
+  command = plan
+
+  variables {
+    host_read_only_prefixes = []
+  }
+
+  assert {
+    condition     = length(google_storage_bucket_iam_member.host_read_only_objects) == 0
+    error_message = "an empty host_read_only_prefixes still granted read-only access"
+  }
+}

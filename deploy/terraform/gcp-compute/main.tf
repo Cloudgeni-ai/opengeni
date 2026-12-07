@@ -271,6 +271,13 @@ resource "google_storage_bucket_iam_member" "host_read_only_objects" {
     description = "Read only objects under ${each.value}."
     expression  = "resource.type == \"storage.googleapis.com/Object\" && resource.name.startsWith(${jsonencode("${local.archive_objects}${each.value}")})"
   }
+
+  lifecycle {
+    precondition {
+      condition     = trimspace(each.value) != ""
+      error_message = "host_read_only_prefixes may not hold a blank prefix: it would let hosts read every object in the bucket. Leave the list empty to grant no read-only prefixes."
+    }
+  }
 }
 
 resource "google_storage_bucket_iam_member" "control_objects" {
