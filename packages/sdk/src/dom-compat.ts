@@ -9,18 +9,26 @@
 
 type ListenerRegistration = {
   listener: EventListenerOrEventListenerObject;
+  capture: boolean;
   once: boolean;
   removed: boolean;
+  /** Detaches this registration's `signal` abort handler. */
+  release?: () => void;
 };
 
 /**
  * An event target for the SDK's realtime data channels. It follows the DOM
- * `EventTarget` contract the channels' users rely on (`addEventListener`
- * with `once` and `signal`, `removeEventListener`, listener objects with
- * `handleEvent`, a listener added twice runs once, a listener removed during
- * dispatch does not run, and an error thrown by one listener is reported
- * without stopping the others) without depending on the `Event`,
- * `MessageEvent` or `EventTarget` globals.
+ * `EventTarget` contract without depending on the `Event`, `MessageEvent` or
+ * `EventTarget` globals:
+ * - a listener is identified by its callback and `capture`, so adding it twice
+ *   runs it once, and removing it removes only that registration;
+ * - `once` and `signal` remove exactly the registration they came with;
+ * - capture listeners run before the others, each group in registration order;
+ * - a listener removed during dispatch does not run;
+ * - `stopImmediatePropagation` skips the remaining listeners;
+ * - an error thrown by one listener is reported without stopping the others;
+ * - `dispatchEvent` delivers the event it is given, and returns `false` when
+ *   a listener cancelled a cancelable event.
  */
 export class ChannelEventTarget {
   readonly #listeners = new Map<string, ListenerRegistration[]>();
@@ -32,57 +40,73 @@ export class ChannelEventTarget {
   ): void {
     if (!listener) return;
     const settings = typeof options === "object" && options ? options : {};
+    const capture = captureOption(options);
     const signal = settings.signal;
     if (signal?.aborted) return;
     const registrations = this.#listeners.get(type) ?? [];
-    if (registrations.some((entry) => entry.listener === listener)) return;
+    if (registrations.some((entry) => entry.listener === listener && entry.capture === capture))
+      return;
     const registration: ListenerRegistration = {
       listener,
+      capture,
       once: settings.once === true,
       removed: false,
     };
     this.#listeners.set(type, [...registrations, registration]);
-    signal?.addEventListener("abort", () => this.removeEventListener(type, listener), {
-      once: true,
-    });
+    if (signal) {
+      const onAbort = () => this.#remove(type, registration);
+      signal.addEventListener("abort", onAbort, { once: true });
+      registration.release = () => signal.removeEventListener("abort", onAbort);
+    }
   }
 
   removeEventListener(
     type: string,
     listener: EventListenerOrEventListenerObject | null,
-    _options?: boolean | EventListenerOptions,
+    options?: boolean | EventListenerOptions,
   ): void {
-    const registrations = this.#listeners.get(type);
-    if (!registrations || !listener) return;
-    const kept = registrations.filter((entry) => {
-      if (entry.listener !== listener) return true;
-      entry.removed = true;
-      return false;
-    });
-    if (kept.length > 0) this.#listeners.set(type, kept);
-    else this.#listeners.delete(type);
+    if (!listener) return;
+    const capture = captureOption(options);
+    const registration = this.#listeners
+      .get(type)
+      ?.find((entry) => entry.listener === listener && entry.capture === capture);
+    if (registration) this.#remove(type, registration);
   }
 
-  /** Delivers an event to this target's listeners, as `EventTarget.dispatchEvent` does. */
+  /**
+   * Delivers `event` itself to this target's listeners, as
+   * `EventTarget.dispatchEvent` does, and returns `false` when a listener
+   * cancelled it.
+   */
   dispatchEvent(event: Event): boolean {
-    this.#deliver(event.type, "data" in event ? { data: event.data } : {});
-    return true;
+    let stopped = false;
+    const stopImmediatePropagation = event.stopImmediatePropagation;
+    const tracked = Object.isExtensible(event) && typeof stopImmediatePropagation === "function";
+    if (tracked) {
+      Object.defineProperty(event, "stopImmediatePropagation", {
+        configurable: true,
+        value() {
+          stopped = true;
+          stopImmediatePropagation.call(event);
+        },
+      });
+    }
+    try {
+      this.#deliver(event, () => stopped);
+    } finally {
+      if (tracked) Reflect.deleteProperty(event, "stopImmediatePropagation");
+    }
+    return !(event.cancelable && event.defaultPrevented);
   }
 
   /** Delivers a new event of `type`; a message carries its JSON text as `data`. */
   protected emit(type: string, data?: string): void {
-    this.#deliver(type, data === undefined ? {} : { data });
-  }
-
-  #deliver(type: string, fields: { data?: unknown }): void {
-    const registrations = this.#listeners.get(type);
-    if (!registrations) return;
     let stopped = false;
     // A plain object shaped like the DOM event, since `Event` and
     // `MessageEvent` may not exist; listeners read `type` and `data`.
     const event = {
       type,
-      ...fields,
+      ...(data === undefined ? {} : { data }),
       target: this,
       currentTarget: this,
       timeStamp: Date.now(),
@@ -95,10 +119,29 @@ export class ChannelEventTarget {
         stopped = true;
       },
     } as unknown as Event;
-    for (const registration of [...registrations]) {
-      if (stopped) break;
+    this.#deliver(event, () => stopped);
+  }
+
+  #remove(type: string, registration: ListenerRegistration): void {
+    if (registration.removed) return;
+    registration.removed = true;
+    registration.release?.();
+    const kept = (this.#listeners.get(type) ?? []).filter((entry) => entry !== registration);
+    if (kept.length > 0) this.#listeners.set(type, kept);
+    else this.#listeners.delete(type);
+  }
+
+  #deliver(event: Event, stopped: () => boolean): void {
+    const registrations = this.#listeners.get(event.type);
+    if (!registrations) return;
+    const ordered = [
+      ...registrations.filter((entry) => entry.capture),
+      ...registrations.filter((entry) => !entry.capture),
+    ];
+    for (const registration of ordered) {
+      if (stopped()) break;
       if (registration.removed) continue;
-      if (registration.once) this.removeEventListener(type, registration.listener);
+      if (registration.once) this.#remove(event.type, registration);
       try {
         const listener = registration.listener;
         if (typeof listener === "function") listener.call(this, event);
@@ -108,6 +151,10 @@ export class ChannelEventTarget {
       }
     }
   }
+}
+
+function captureOption(options: boolean | EventListenerOptions | undefined): boolean {
+  return typeof options === "boolean" ? options : options?.capture === true;
 }
 
 /**

@@ -250,6 +250,61 @@ describe("ChannelEventTarget keeps the EventTarget contract", () => {
     expect(calls).toEqual([]);
   });
 
+  test("a signal only removes the registration it came with", () => {
+    const channel = new Channel();
+    const old = new AbortController();
+    const calls: string[] = [];
+    const listener = () => calls.push("message");
+    channel.addEventListener("message", listener, { signal: old.signal });
+    channel.removeEventListener("message", listener);
+    channel.addEventListener("message", listener);
+    old.abort();
+    channel.fire("message", "{}");
+    expect(calls).toEqual(["message"]);
+  });
+
+  test("capture is part of a listener's identity", () => {
+    const channel = new Channel();
+    const calls: string[] = [];
+    const listener = () => calls.push("message");
+    channel.addEventListener("message", listener, true);
+    channel.removeEventListener("message", listener);
+    channel.fire("message", "{}");
+    expect(calls).toEqual(["message"]);
+
+    channel.addEventListener("message", listener, { capture: false });
+    channel.fire("message", "{}");
+    expect(calls).toHaveLength(3);
+
+    channel.removeEventListener("message", listener, { capture: true });
+    channel.removeEventListener("message", listener);
+    channel.fire("message", "{}");
+    expect(calls).toHaveLength(3);
+  });
+
+  test("dispatchEvent delivers the event it is given and reports cancellation", () => {
+    const channel = new Channel();
+    const event = new CustomEvent("ping", { detail: 42, cancelable: true });
+    const seen: unknown[] = [];
+    channel.addEventListener("ping", (received) => {
+      seen.push(received === event, (received as CustomEvent).detail);
+      received.preventDefault();
+      received.stopImmediatePropagation();
+    });
+    channel.addEventListener("ping", () => seen.push("skipped listener ran"));
+
+    expect(channel.dispatchEvent(event)).toBe(false);
+    expect(seen).toEqual([true, 42]);
+    expect(event.defaultPrevented).toBe(true);
+    expect(Object.hasOwn(event, "stopImmediatePropagation")).toBe(false);
+
+    const plain = { type: "message", data: "{}" } as unknown as Event;
+    let delivered: unknown = null;
+    channel.addEventListener("message", (received) => (delivered = received));
+    expect(channel.dispatchEvent(plain)).toBe(true);
+    expect(delivered).toBe(plain);
+  });
+
   test("a throwing listener is reported and the others still run", () => {
     const channel = new Channel();
     const reported: unknown[] = [];
