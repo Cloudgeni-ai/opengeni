@@ -194,7 +194,7 @@ config:
   # control worker whose image has no baked copy fetches it in the
   # background and checks every file against its pinned sha256; turn workers
   # never fetch. Point it at a mirror for air-gapped clusters, or set `none`.
-  OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT: ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:9d8f699f5f2183c524ee612be496d7645551a241d468c9abfef489953b61556e
+  OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT: ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:d189f43ead668a08e7ad4121ed4ef55194a0436430247030f6349140bce798c7
 
 # Digest-pinned Modal Computer/Browser box. Defaults to Opengeni's public image
 # and overwrites config.OPENGENI_MODAL_IMAGE_REF. Override it with another image
