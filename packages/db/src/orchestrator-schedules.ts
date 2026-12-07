@@ -282,35 +282,46 @@ export async function compareAndSetScheduledTaskOwner(
  * claim only keeps other ticks away, and the tick still locks and re-checks
  * the task's row inside its workspace scope.
  */
-export async function claimDueScheduledTaskFires(
-  db: Database,
-  input: { limit: number; leaseSeconds: number },
-): Promise<ScheduledTaskRef[]> {
+/**
+ * The tick's claim statement. Its time bound is statement_timestamp() (stable
+ * within the statement), not clock_timestamp() (volatile), so the planner can
+ * use it as a bound on the due index and a tick reads only due rows instead of
+ * every Postgres-owned task. Exported for the plan regression test.
+ */
+export function scheduledTaskFireClaimQuery(input: { limit: number; leaseSeconds: number }) {
   if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 500) {
     throw new Error("A scheduled task fire claim takes 1 to 500 tasks");
   }
   if (!Number.isInteger(input.leaseSeconds) || input.leaseSeconds < 5 || input.leaseSeconds > 600) {
     throw new Error("A scheduled task fire claim lasts 5 to 600 seconds");
   }
-  const claimed = rows<{ account_id: string; workspace_id: string; task_id: string }>(
-    await db.execute(sql`
+  return sql`
       with candidates as (
         select task_id
         from scheduled_task_orchestration_claims
         where backend = 'postgres'
-          and next_fire_at <= clock_timestamp()
-          and (claim_until is null or claim_until <= clock_timestamp())
+          and next_fire_at <= statement_timestamp()
+          and (claim_until is null or claim_until <= statement_timestamp())
         order by next_fire_at, task_id
         for update skip locked
         limit ${input.limit}
       )
       update scheduled_task_orchestration_claims claims
-      set claim_until = clock_timestamp() + make_interval(secs => ${input.leaseSeconds})
+      set claim_until = statement_timestamp() + make_interval(secs => ${input.leaseSeconds})
       from candidates
       where claims.task_id = candidates.task_id
       returning claims.account_id::text as account_id,
         claims.workspace_id::text as workspace_id, claims.task_id::text as task_id
-    `),
+    `;
+}
+
+export async function claimDueScheduledTaskFires(
+  db: Database,
+  input: { limit: number; leaseSeconds: number },
+): Promise<ScheduledTaskRef[]> {
+  const query = scheduledTaskFireClaimQuery(input);
+  const claimed = rows<{ account_id: string; workspace_id: string; task_id: string }>(
+    await db.execute(query),
   );
   return claimed.map((row) => ({
     accountId: row.account_id,

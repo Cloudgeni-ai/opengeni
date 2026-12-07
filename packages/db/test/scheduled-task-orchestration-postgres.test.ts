@@ -15,6 +15,7 @@ import {
   nudgeScheduledTaskFire,
   readScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
+  scheduledTaskFireClaimQuery,
   withScheduledTaskScope,
   type ScheduledTaskOrchestration,
 } from "../src/orchestrator-schedules";
@@ -233,6 +234,51 @@ describe("migration 1875", () => {
     await expect(
       claimDueScheduledTaskFires(client.db, { limit: 1, leaseSeconds: 3_600 }),
     ).rejects.toThrow("5 to 600");
+  });
+
+  test("the due claim reads only due rows among 50k tasks", async () => {
+    if (!shared || !client) return;
+    // The 50k rows exist only inside this rolled-back transaction; replica
+    // mode skips the foreign keys so they need no tasks behind them.
+    const admin = createDb(shared.adminUrl, { max: 1, searchPath: shared.schema });
+    const rollback = new Error("rollback");
+    let plan: { blocks: number; claimed: number } | null = null;
+    try {
+      await admin.db.transaction(async (tx) => {
+        await tx.execute(sql`set local session_replication_role = replica`);
+        await tx.execute(sql`
+          insert into scheduled_task_orchestration_claims
+            (task_id, account_id, workspace_id, backend, next_fire_at)
+          select gen_random_uuid(), gen_random_uuid(), gen_random_uuid(),
+            case when g % 10 = 0 then 'temporal' else 'postgres' end,
+            case when g <= 5 then now() - interval '1 minute'
+              else now() + make_interval(secs => g) end
+          from generate_series(1, 50000) g`);
+        await tx.execute(sql`analyze scheduled_task_orchestration_claims`);
+        await tx.execute(sql.raw(`set local role ${new URL(shared!.appUrl).username}`));
+        const result = (await tx.execute(
+          sql`explain (analyze, buffers, format json) ${scheduledTaskFireClaimQuery({ limit: 100, leaseSeconds: 60 })}`,
+        )) as unknown as Array<Record<string, unknown>>;
+        const raw = (result as unknown as { rows?: unknown[] }).rows ?? result;
+        const cell = Object.values(raw[0] as Record<string, unknown>)[0];
+        const explained = (typeof cell === "string" ? JSON.parse(cell) : cell) as Array<{
+          Plan: Record<string, number>;
+        }>;
+        const top = explained[0]!.Plan;
+        plan = {
+          blocks: (top["Shared Hit Blocks"] ?? 0) + (top["Shared Read Blocks"] ?? 0),
+          claimed: top["Actual Rows"] ?? 0,
+        };
+        throw rollback;
+      });
+    } catch (error) {
+      if (error !== rollback) throw error;
+    } finally {
+      await admin.close();
+    }
+    // Measured: 38 blocks; clock_timestamp() instead read 1,151 here.
+    expect(plan!.claimed).toBeGreaterThanOrEqual(5);
+    expect(plan!.blocks).toBeLessThan(200);
   });
 
   test("the owner flips only from the expected backend", async () => {
