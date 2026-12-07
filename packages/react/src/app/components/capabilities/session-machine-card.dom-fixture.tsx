@@ -150,6 +150,7 @@ const context = {
   },
   workspaces: [{ id: "workspace", kind: "shared" }],
   workspaceCapabilityCatalog: [],
+  clientConfig: {},
 };
 mock.module("../../app-context", () => ({ useAppContext: () => context }));
 mock.module("sonner", () => ({ toast: { success: () => {}, error: () => {}, info: () => {} } }));

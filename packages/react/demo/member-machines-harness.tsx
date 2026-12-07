@@ -74,6 +74,7 @@ function Preview() {
         },
         workspaces: [{ id: WORKSPACE_ID, kind: "shared" }],
         workspaceCapabilityCatalog: [],
+        clientConfig: {},
       }) as never,
     [client],
   );
