@@ -527,7 +527,12 @@ test("concurrent joins on two API replicas produce one membership and one join",
       `${modulePath}?replica=2`
     )) as typeof import("../src/auth/organization-auto-join"),
   ];
-  for (let round = 0; round < 3; round += 1) {
+  // The default organization accepts a pending member invitation, so a replica
+  // that sees the other's invitation before its accept commits accepts it too
+  // and finds the membership. Without that (Entra) it reports the invitation
+  // pending; the person is a member at their next request either way.
+  for (let round = 0; round < 8; round += 1) {
+    const acceptPendingMemberInvitation = round % 2 === 0;
     const subject = round === 0 ? person : await user(`replicas-${label()}@${org.domain}`);
     const outcomes = await Promise.all(
       replicas.flatMap((replica) =>
@@ -539,14 +544,19 @@ test("concurrent joins on two API replicas produce one membership and one join",
             emailVerified: false,
             name: null,
             operationLabel: "opengeni:default-organization",
+            acceptPendingMemberInvitation,
           }),
         ),
       ),
     );
     expect(outcomes.filter((outcome) => outcome === "joined")).toHaveLength(1);
-    expect(outcomes.filter((outcome) => outcome !== "joined")).toEqual(
-      Array(3).fill("already_member"),
-    );
+    for (const outcome of outcomes.filter((outcome) => outcome !== "joined")) {
+      expect(
+        acceptPendingMemberInvitation
+          ? ["already_member"]
+          : ["already_member", "invitation_pending"],
+      ).toContain(outcome);
+    }
     expect(await memberships(subject, org.organizationId)).toMatchObject([
       { role: "member", status: "active" },
     ]);
