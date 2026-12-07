@@ -373,17 +373,18 @@ sessions keep every output. Stored history is never changed, and
 `tool_result_read` returns the cleared output from the session's own history
 row exactly as the model first saw it.
 
-The cleared set is decided from the stored rows (like older history images,
-see "Prompt-cache stability"; both use the same turn starts): it only grows at
-the start of a turn that follows an idle gap of `PROMPT_CACHE_IDLE_GAP_MS`
-(when the cached prefix has likely expired), or once more than 120,000 bytes
-of output older than the previous turn would stay inline (a bounded catch-up
-that rewrites the suffix once). Every request of a turn, the turn's compaction
-request and every later turn reproduce the same set, so turns that follow
-closely keep reading the cache. The summarizer sees the same cleared copy, so
-compaction reads the turn's cache; a summary rarely keeps the result ids, so
-after compaction a cleared output is in practice only recovered by running the
-tool again. The smaller history also delays compaction.
+The cleared set is decided from the stored rows (with the same turn starts as
+older history images, see "Prompt-cache stability"): it only grows at the
+start of a turn that follows an idle gap of 30 minutes
+(`EARLIER_TURN_TOOL_OUTPUT_IDLE_GAP_MS`), longer than the providers keep the
+prompt cache, so a clearing never throws away a warm cache. Turns that follow
+more closely clear nothing; compaction bounds them as before. Every request of
+a turn, the turn's compaction request and every later turn reproduce the same
+set, so later turns read the cleared prefix from the cache. The summarizer sees
+the same cleared copy, so compaction reads the turn's cache; a summary rarely
+keeps the result ids, so after compaction a cleared output is in practice only
+recovered by running the tool again. The smaller history also delays
+compaction.
 
 ## What the summarizer sees
 

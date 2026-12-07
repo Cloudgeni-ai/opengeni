@@ -341,8 +341,7 @@ for (const wire of WIRES) {
     test("earlier turns' tool output is cleared only where the cache is already lost", async () => {
       // A long review chat: every turn reads a large diff and listing. With
       // the workspace setting on, outputs older than the previous turn give
-      // way to a note only at a turn after an idle gap, or once too much of
-      // them piles up.
+      // way to a note only at a turn after a long idle gap.
       const chat = prefixChat(wire);
       const state: SessionState = { ...INITIAL_STATE, earlierTurnToolOutput: "clear" };
       const reads = (turn: number, size = 8_000) => {
@@ -355,19 +354,20 @@ for (const wire of WIRES) {
       chat.wait(60_000);
       await chat.turn(state, MESSAGE);
       reads(2);
-      chat.wait(60_000);
+      // Turns that follow closely, or within the time a provider may keep the
+      // cache, clear nothing however much piles up, and the prefix holds.
+      chat.wait(20 * 60_000);
       await chat.turn(state, MESSAGE);
       {
         const [previous, next] = chat.requests.slice(-2);
-        // Turns follow closely: nothing is cleared and the prefix holds.
         expect(prefixBreaks(previous!, next!)).toEqual([]);
         expect(sent(next!)).toContain("diff 1 diff 1");
         expect(sent(next!)).not.toContain("is left out to save context");
       }
-      // After an idle gap the cache may be gone, so older outputs clear; the
+      // After a long idle gap the cache is gone, so older outputs clear; the
       // turn that just ended keeps what it read.
       reads(3);
-      chat.wait(10 * 60_000);
+      chat.wait(31 * 60_000);
       await chat.turn(state, MESSAGE);
       const cleared = chat.requests.at(-1)!;
       expect(sent(cleared)).not.toContain("diff 1 diff 1");
@@ -379,29 +379,14 @@ for (const wire of WIRES) {
       expect(prefixBreaks(chat.requests.at(-2)!, cleared, { conversationResets: true })).toEqual(
         [],
       );
-      // The next close turn repeats the cleared prefix byte for byte.
-      reads(4);
-      chat.wait(60_000);
-      await chat.turn(state, MESSAGE);
-      expect(prefixBreaks(cleared, chat.requests.at(-1)!)).toEqual([]);
-      // Quick turns that pile up more than the inline budget catch up once,
-      // and the turn after the catch-up holds its prefix again.
-      for (let turn = 5; turn < 14; turn++) {
+      // Every later close turn repeats the cleared prefix byte for byte.
+      for (let turn = 4; turn < 10; turn++) {
         reads(turn, 16_000);
         chat.wait(60_000);
         await chat.turn(state, MESSAGE);
+        const [previous, next] = chat.requests.slice(-2);
+        expect(prefixBreaks(previous!, next!)).toEqual([]);
       }
-      const notes = (request: CapturedRequest) =>
-        sent(request).split("is left out to save context").length - 1;
-      const counts = chat.requests.slice(-9).map(notes);
-      expect(Math.max(...counts)).toBeGreaterThan(notes(cleared));
-      let rewrites = 0;
-      const recent = chat.requests.slice(-10);
-      for (let index = 1; index < recent.length; index++) {
-        if (prefixBreaks(recent[index - 1]!, recent[index]!).length > 0) rewrites += 1;
-      }
-      expect(rewrites).toBeGreaterThan(0);
-      expect(rewrites).toBeLessThanOrEqual(2);
     }, 120_000);
     test("earlier turns' tool output stays whole by default", async () => {
       const chat = prefixChat(wire);

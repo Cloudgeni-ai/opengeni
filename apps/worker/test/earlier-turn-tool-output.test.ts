@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
-  PROMPT_CACHE_IDLE_GAP_MS,
   resolveWorkspaceAgentHumanInputEnabled,
   resolveWorkspaceEarlierTurnToolOutput,
   UpdateWorkspaceSettingsRequest,
@@ -11,7 +10,7 @@ import { prepareRunInput, type OpenGeniRuntime } from "@opengeni/runtime";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import {
-  EARLIER_TURN_TOOL_OUTPUT_INLINE_MAX_BYTES,
+  EARLIER_TURN_TOOL_OUTPUT_IDLE_GAP_MS,
   clearEarlierTurnToolOutputs,
   clearedToolOutputNote,
   effectiveEarlierTurnToolOutput,
@@ -55,17 +54,16 @@ function chat(turns: Array<{ at: number; outputs: Array<number | unknown>; tool?
 }
 
 const MINUTE = 60_000;
-const COLD = PROMPT_CACHE_IDLE_GAP_MS + 10_000;
+const COLD = EARLIER_TURN_TOOL_OUTPUT_IDLE_GAP_MS + 10_000;
 const upTo = (rows: EarlierTurnToolOutputRow[], turn: number) =>
   rows.filter((row) => Number(row.turnId!.slice(-2)) <= turn);
 
 describe("which earlier turns' outputs a turn clears", () => {
-  test("nothing while turns follow closely", () => {
-    const rows = chat([
-      { at: 0, outputs: [20 * KB, 30 * KB] },
-      { at: 2 * MINUTE, outputs: [20 * KB] },
-      { at: 4 * MINUTE, outputs: [10 * KB] },
-    ]);
+  test("nothing while turns follow closely, however much piles up", () => {
+    // Gaps the provider's cache may still span: a rewrite would cost more than it saves.
+    const quick = (index: number) => ({ at: index * 20 * MINUTE, outputs: [60 * KB, 60 * KB] });
+    const rows = chat([quick(0), quick(1), quick(2), quick(3), quick(4), quick(5)]);
+    expect(EARLIER_TURN_TOOL_OUTPUT_IDLE_GAP_MS).toBe(30 * MINUTE);
     expect(earlierTurnToolOutputsToClear(rows).size).toBe(0);
   });
 
@@ -82,34 +80,20 @@ describe("which earlier turns' outputs a turn clears", () => {
     expect(plan.get("call-1-0")).toEqual({ resultId: result.id, bytes: 20 * KB });
   });
 
-  test("the turn that just ended stays whole, even past the budget", () => {
+  test("the turn that just ended stays whole", () => {
     // A Steer or goal continuation right after a heavy turn is a new turn.
     const rows = chat([
       { at: 0, outputs: [60 * KB, 70 * KB] },
       { at: 30_000, outputs: [] },
     ]);
     expect(earlierTurnToolOutputsToClear(rows).size).toBe(0);
+    // So is the turn before a long pause.
     const after = chat([
       { at: 0, outputs: [10 * KB] },
       { at: MINUTE, outputs: [200 * KB] },
       { at: MINUTE + COLD, outputs: [] },
     ]);
     expect([...earlierTurnToolOutputsToClear(after).keys()]).toEqual(["call-1-0"]);
-  });
-
-  test("catches up once older output piles past the inline budget", () => {
-    const quick = (index: number) => ({ at: index * MINUTE, outputs: [40_000] });
-    const rows = chat([quick(0), quick(1), quick(2), quick(3), quick(4), quick(5)]);
-    // Turn five starts with 120,000 bytes older than turn four: at the budget, not over it.
-    expect(EARLIER_TURN_TOOL_OUTPUT_INLINE_MAX_BYTES).toBe(120_000);
-    expect(earlierTurnToolOutputsToClear(upTo(rows, 5)).size).toBe(0);
-    // Turn six would keep 160,000: everything before turn five clears.
-    expect([...earlierTurnToolOutputsToClear(upTo(rows, 6)).keys()]).toEqual([
-      "call-1-0",
-      "call-2-0",
-      "call-3-0",
-      "call-4-0",
-    ]);
   });
 
   test("a later turn reproduces an earlier turn's cleared set, so its prefix holds", () => {
@@ -190,7 +174,7 @@ describe("which earlier turns' outputs a turn clears", () => {
         ],
       },
       { at: MINUTE, outputs: [] },
-      { at: 30 * MINUTE, outputs: [] },
+      { at: MINUTE + COLD, outputs: [] },
     ]);
     expect([...earlierTurnToolOutputsToClear(rows).keys()]).toEqual(["call-1-2"]);
   });
@@ -221,7 +205,9 @@ describe("the model's copy of a cleared output", () => {
           structuredContent: { rows: "long" },
         }),
       ],
-      new Map(["call", "call-a", "call-b", "call-c", "call-d", "call-e"].map((id) => [id, cleared])),
+      new Map(
+        ["call", "call-a", "call-b", "call-c", "call-d", "call-e"].map((id) => [id, cleared]),
+      ),
     );
     expect(text!.output).toEqual({ type: "text", text: note });
     expect(string!.output).toBe(note);
@@ -297,7 +283,7 @@ describe("a turn's model input", () => {
   const rows = chat([
     { at: 0, outputs: [20 * KB] },
     { at: MINUTE, outputs: [] },
-    { at: 40 * MINUTE, outputs: [] },
+    { at: MINUTE + COLD, outputs: [] },
   ]).map((row, position) => ({ ...row, position, providerArtifactInvalidatedAt: null }));
   const currentTurn = rows.at(-1)!.turnId!;
 
@@ -318,7 +304,7 @@ describe("a turn's model input", () => {
           sequence: 2,
           type: "user.message",
           payload: { text: "Turn 3" },
-          occurredAt: "2026-12-01T10:40:00.000Z",
+          occurredAt: new Date(START + MINUTE + COLD).toISOString(),
         },
         {
           turnId: currentTurn,

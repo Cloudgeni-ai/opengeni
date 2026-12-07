@@ -1,8 +1,4 @@
-import {
-  PROMPT_CACHE_IDLE_GAP_MS,
-  toolResultReaderInEveryRequest,
-  type EarlierTurnToolOutputMode,
-} from "@opengeni/contracts";
+import { toolResultReaderInEveryRequest, type EarlierTurnToolOutputMode } from "@opengeni/contracts";
 import { getSessionHistoryItemById, type Database } from "@opengeni/db";
 import { historyTurnStarts } from "./history-turn-starts";
 
@@ -23,17 +19,22 @@ import { historyTurnStarts } from "./history-turn-starts";
  * state, so they always stay.
  *
  * Clearing rewrites the history from the first newly cleared output, so the
- * provider re-reads everything after it. To keep a warm prompt cache, the
- * cleared set only grows at the start of a turn that follows an idle gap
- * (PROMPT_CACHE_IDLE_GAP_MS, when the cache has likely expired anyway), or
- * when more than EARLIER_TURN_TOOL_OUTPUT_INLINE_MAX_BYTES of output older
- * than the previous turn would stay in context. Both are decided from the
- * stored rows, so every request of a turn, its compaction and every later
- * turn reproduce the same cleared set, and it only grows.
+ * provider re-reads everything after it. To never throw away a warm prompt
+ * cache, the cleared set only grows at the start of a turn that follows an
+ * idle gap of EARLIER_TURN_TOOL_OUTPUT_IDLE_GAP_MS, when the cache has expired
+ * anyway. That is decided from the stored rows, so every request of a turn,
+ * its compaction and every later turn reproduce the same cleared set, and it
+ * only grows. Turns that follow closely clear nothing; compaction bounds them.
  */
 
-/** Output older than the previous turn kept in context while turns follow closely. */
-export const EARLIER_TURN_TOOL_OUTPUT_INLINE_MAX_BYTES = 120_000;
+/**
+ * The idle gap after which a turn clears older output. Longer than the
+ * prompt cache lives with the providers Opengeni uses: the 5-minute default
+ * and OpenAI's in-memory retention; on Azure OpenAI, production turns that
+ * started 30 minutes or more after the previous call found the cache cold in
+ * 175 of 176 cases, while shorter gaps often still read it.
+ */
+export const EARLIER_TURN_TOOL_OUTPUT_IDLE_GAP_MS = 30 * 60_000;
 /** Outputs below this size stay: the note would save little. */
 export const EARLIER_TURN_TOOL_OUTPUT_MIN_BYTES = 2_048;
 /** Tools whose results are instructions the model keeps using, never cleared. */
@@ -125,17 +126,21 @@ export function toolResultOutputText(item: Record<string, unknown>): string | nu
 /**
  * Which earlier turns' tool outputs a turn's model history clears, decided
  * from the stored rows (see the module comment). Only outputs written before
- * the start of the turn preceding the latest clearing turn are cleared: the
- * current turn's and the previous turn's outputs never are.
+ * the start of the turn preceding the latest turn after an idle gap are
+ * cleared: the current turn's and the previous turn's outputs never are.
  */
 export function earlierTurnToolOutputsToClear(
   rows: readonly EarlierTurnToolOutputRow[],
-  options: { idleGapMs?: number; inlineMaxBytes?: number } = {},
+  options: { idleGapMs?: number } = {},
 ): EarlierTurnToolOutputPlan {
-  const idleGapMs = options.idleGapMs ?? PROMPT_CACHE_IDLE_GAP_MS;
-  const inlineMaxBytes = options.inlineMaxBytes ?? EARLIER_TURN_TOOL_OUTPUT_INLINE_MAX_BYTES;
-  const starts = historyTurnStarts(rows, idleGapMs);
-  if (starts.length < 3) return NO_EARLIER_TURN_TOOL_OUTPUT_CLEARED;
+  const starts = historyTurnStarts(rows, options.idleGapMs ?? EARLIER_TURN_TOOL_OUTPUT_IDLE_GAP_MS);
+  // The latest turn after an idle gap clears everything before the turn that
+  // preceded it.
+  let clearedBefore = 0;
+  for (let turn = 2; turn < starts.length; turn += 1) {
+    if (starts[turn]!.cold) clearedBefore = starts[turn - 1]!.index;
+  }
+  if (clearedBefore === 0) return NO_EARLIER_TURN_TOOL_OUTPUT_CLEARED;
   const toolNames = new Map<string, string>();
   for (const { item } of rows) {
     const callId = toolCallId(item);
@@ -157,22 +162,6 @@ export function earlierTurnToolOutputsToClear(
     const bytes = Buffer.byteLength(text, "utf8");
     return bytes >= EARLIER_TURN_TOOL_OUTPUT_MIN_BYTES ? bytes : 0;
   };
-  // At each turn start, the candidates are the outputs before the start of
-  // the turn that just ended and not cleared yet.
-  let clearedBefore = 0;
-  let candidateBytes = 0;
-  let counted = 0;
-  for (let turn = 2; turn < starts.length; turn += 1) {
-    const previousStart = starts[turn - 1]!.index;
-    for (; counted < previousStart; counted += 1) {
-      candidateBytes += clearableBytes(rows[counted]!.item);
-    }
-    if (candidateBytes > 0 && (starts[turn]!.cold || candidateBytes > inlineMaxBytes)) {
-      clearedBefore = previousStart;
-      candidateBytes = 0;
-    }
-  }
-  if (clearedBefore === 0) return NO_EARLIER_TURN_TOOL_OUTPUT_CLEARED;
   const plan = new Map<string, ClearedToolOutput>();
   const seen = new Set<string>();
   for (let index = 0; index < clearedBefore; index += 1) {
@@ -264,6 +253,5 @@ export function readStoredOrEarlierTurnToolOutput(
   session: { workspaceId: string; sessionId: string },
 ): (resultId: string) => Promise<Buffer | null> {
   return async (resultId) =>
-    (await readStored(resultId)) ??
-    (await readEarlierTurnToolOutput(db, { ...session, resultId }));
+    (await readStored(resultId)) ?? (await readEarlierTurnToolOutput(db, { ...session, resultId }));
 }
