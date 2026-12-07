@@ -63,7 +63,8 @@ is purged, so its name can be reused).
 
 After the Opengeni VM answers, the first sandbox can take a few more
 minutes: the host builds the sandbox image once (a turn before that fails
-with "no such image" and can simply be sent again).
+with "The sandbox service refused to provide a sandbox" and can simply be
+sent again).
 
 ## Measured
 
@@ -71,13 +72,15 @@ norwayeast, December 2026, one region, no zone:
 
 | | One VM (`Standard_D8s_v6`) | Opengeni VM + host (`Standard_D4s_v6` each) |
 | --- | --- | --- |
-| `terraform apply` | 78 s | 369 s (Key Vault and role assignments) |
-| Apply to HTTPS | about 6 min | about 10 min |
+| `terraform apply` | about 6 min (Key Vault and role assignments) | about 6 min |
+| Apply start to HTTPS | about 10 min | about 10 min |
 | Host joined | 20 s after HTTPS | before HTTPS |
 | Sandbox image built | about 4.5 min after the host joined | about 4.5 min after the host joined |
 | First sandbox created | 4.8 s | 3.2 s |
 | Agent turn, small model | 11 to 17 s | 11 to 17 s |
-| Deallocate / start | 62 s / 44 s | 33 s drained (see below) / 43 s |
+| Deallocate / start | 63 s / 43 s | 33 s drained (see below) / 43 s |
+| After a start: HTTPS / awake sandbox back | 6 s / 147 s | |
+| `az vm restart`: HTTPS / awake sandbox back | 79 s / 220 s | |
 
 Sizing: the Opengeni processes use about 3 GB of memory and little
 processor at rest, so `Standard_D4s_v6` (16 GB) is enough for the
@@ -130,9 +133,21 @@ stop (deallocation). Deallocating stops compute billing; the disks,
 addresses and storage are still billed.
 
 - **Drain a separate host before you stop or reboot it**, through
-  compute-control (`POST /v1/hosts/<name>/drain` with `{"awake": true}`
+  compute-control: `POST /v1/hosts/<name>/drain` with `{"awake": true}`
   moves its sandboxes to other hosts, or saves them, in seconds; `POST
-  /v1/hosts/<name>/undrain` after it is back). A host with sandboxes
+  /v1/hosts/<name>/undrain` after it is back. On the Opengeni VM (SSH, or
+  `az vm run-command invoke --command-id RunShellScript`), as in
+  [Verify](../../README.md#verify):
+
+  ```sh
+  svc=og-opengeni-compute-control.opengeni.svc
+  ip=$(sudo kubectl -n opengeni get svc og-opengeni-compute-control -o jsonpath='{.spec.clusterIP}')
+  sudo curl -fsS --cacert /root/stack/secrets/api-ca.pem --resolve "$svc:8080:$ip" \
+    -H "X-API-Key: $(sudo cat /root/stack/secrets/compute-operator-key)" -H 'content-type: application/json' \
+    -X POST -d '{"awake":true}' "https://$svc:8080/v1/hosts/<prefix>-host-1/drain"
+  ```
+
+  A host with sandboxes
   running guards them with a watchdog that resets the machine when its
   guard stops, so a plain `az vm deallocate` turns into a reboot and
   Azure forces the stop after about 12 minutes, and writes the guests
