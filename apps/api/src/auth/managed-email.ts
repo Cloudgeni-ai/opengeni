@@ -282,6 +282,15 @@ export function createManagedEmailTransport(
  */
 export class SesManagedEmailTransport implements ManagedEmailTransport {
   readonly idempotency: ManagedEmailTransport["idempotency"];
+  /**
+   * Idempotency keys whose email SES may have accepted (sent, in flight or
+   * outcome unknown). SES has no idempotency keys, so a second send with the
+   * same key from this process is answered from here instead of SES.
+   */
+  private readonly started = new Map<
+    string,
+    { at: number; result: ManagedEmailDeliveryResult | null }
+  >();
 
   constructor(
     private readonly client: Pick<SesClient, "send">,
@@ -289,12 +298,14 @@ export class SesManagedEmailTransport implements ManagedEmailTransport {
     region: string,
     private readonly configurationSet: string | undefined,
     private readonly observability: ManagedEmailObservability,
+    private readonly options: { retryDelaysMs?: readonly number[]; now?: () => number } = {},
   ) {
     this.idempotency = {
-      // SES has no idempotency keys, so no send is ever repeated: one second
-      // is the shortest window the outboxes accept, and each of them waits a
-      // minute or more before a retry. A send whose outcome was lost stays
-      // unknown rather than risk a second copy.
+      // SES has no idempotency keys, so a send SES may have accepted is never
+      // repeated: one second is the shortest window the outboxes accept, each
+      // of them waits a minute or more before a retry, and this process
+      // remembers the keys it sent. A send SES refused or throttled was not
+      // accepted, so `send` retries it right away.
       scope: `ses-v2:${region}`,
       retentionSeconds: SES_RETRY_WINDOW_SECONDS,
     };
@@ -304,15 +315,40 @@ export class SesManagedEmailTransport implements ManagedEmailTransport {
     if (message.from !== this.sender) {
       return { status: "failed", errorClass: "sender_changed" };
     }
-    const answer = await this.client.send({
+    const now = this.options.now ?? Date.now;
+    const key = message.idempotencyKey;
+    if (key) {
+      this.forgetOldKeys(now());
+      const earlier = this.started.get(key);
+      if (earlier) {
+        return earlier.result?.status === "sent"
+          ? earlier.result
+          : { status: "outcome_unknown", errorClass: "ses_not_resent" };
+      }
+      this.started.set(key, { at: now(), result: null });
+    }
+    const email = {
       from: message.from,
       to: message.to,
       subject: message.subject,
       text: message.text,
       html: message.html,
       ...(this.configurationSet ? { configurationSet: this.configurationSet } : {}),
-    });
+    };
+    const startedAt = now();
+    let answer = await this.client.send(email);
+    // Throttled or without credentials, SES accepted nothing, so retrying is
+    // safe; the retries fit in a caller's few-second budget.
+    for (const delayMs of this.options.retryDelaysMs ?? SES_RETRY_DELAYS_MS) {
+      if (!sesNotAccepted(answer) || now() - startedAt > SES_RETRY_BUDGET_MS) break;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      answer = await this.client.send(email);
+    }
     const result = sesDeliveryResult(answer);
+    if (key) {
+      if (result.status === "failed") this.started.delete(key);
+      else this.started.set(key, { at: now(), result });
+    }
     if (result.status !== "sent") {
       reportUndeliveredManagedEmail(this.observability, {
         provider: "ses",
@@ -327,9 +363,27 @@ export class SesManagedEmailTransport implements ManagedEmailTransport {
     }
     return result;
   }
+
+  private forgetOldKeys(at: number): void {
+    for (const [key, entry] of this.started) {
+      if (this.started.size <= SES_REMEMBERED_KEYS && at - entry.at < SES_REMEMBER_MS) break;
+      this.started.delete(key);
+    }
+  }
 }
 
 const SES_RETRY_WINDOW_SECONDS = 1;
+const SES_RETRY_DELAYS_MS = [250, 750];
+const SES_RETRY_BUDGET_MS = 2_000;
+const SES_REMEMBERED_KEYS = 10_000;
+const SES_REMEMBER_MS = 24 * 60 * 60 * 1000;
+
+/** SES throttled the send, or no request was made: nothing was accepted. */
+function sesNotAccepted(answer: SesSendResult): boolean {
+  return (
+    answer.kind === "no_credentials" || (answer.kind === "answered" && answer.statusCode === 429)
+  );
+}
 
 function sesDeliveryResult(answer: SesSendResult): ManagedEmailDeliveryResult {
   switch (answer.kind) {
@@ -344,7 +398,8 @@ function sesDeliveryResult(answer: SesSendResult): ManagedEmailDeliveryResult {
         errorClass: boundedErrorClass(answer.errorName, "transport_error"),
       };
     case "answered":
-      return clearProviderRefusal(answer.statusCode)
+      // SES rejects a throttled send without accepting it.
+      return clearProviderRefusal(answer.statusCode) || answer.statusCode === 429
         ? {
             status: "failed",
             errorClass: boundedErrorClass(answer.errorName ?? "", "provider_refused"),

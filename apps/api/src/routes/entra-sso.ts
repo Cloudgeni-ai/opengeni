@@ -94,7 +94,8 @@ type ConnectError =
   | "domains_unavailable"
   | "tenant_in_use"
   | "require_sso_on"
-  | "not_organization_admin";
+  | "not_organization_admin"
+  | "other_tenant";
 
 function hmac(secret: string, label: string, value: string): Buffer {
   return createHmac("sha256", secret).update(`${label}:${value}`).digest();
@@ -319,13 +320,24 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
     const turningOn = request.requireSso === true && !current?.requireSso;
     if (turningOn || current?.requireSso) requireOwner(context, accountId, subjectId);
     if (turningOn) emergencyOwnerSubjectId = subjectId;
-    // Turning SSO on needs the Enterprise plan; turning it off never does.
+    // Turning SSO on needs the Enterprise plan, and a tenant the Microsoft
+    // sign-in app still accepts (OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID may
+    // have changed since it was connected); turning it off never does.
     if (
       (request.enabled === true && !current?.enabled) ||
       turningOn ||
       (request.domains && current?.enabled)
     ) {
       requireOffered(await offeredTo(accountId));
+      const signInApp = microsoftCredentials(deps.settings);
+      if (current && signInApp && !microsoftTenantAllowed(signInApp, current.tenantId)) {
+        throw new ApiHttpError(422, {
+          code: "validation_failed",
+          message:
+            "Microsoft sign-in here accepts only its own tenant, and this organization is connected to a different one. Disconnect single sign-on and connect again.",
+          details: { code: "other_tenant" },
+        });
+      }
     }
     try {
       const result = await updateEntraSsoConnection(deps.db, accountId, {
@@ -395,7 +407,7 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
       if (c.req.query("admin_consent")?.toLowerCase() !== "true" || !uuid.safeParse(tenant).success)
         return back(state, "consent_failed");
       if (tenant === MICROSOFT_CONSUMER_TENANT_ID) return back(state, "personal_account");
-      if (!microsoftTenantAllowed(signInApp, tenant!)) return back(state, "consent_failed");
+      if (!microsoftTenantAllowed(signInApp, tenant!)) return back(state, "other_tenant");
       const next = mintState(secret!, {
         step: "verify",
         organizationId: state.organizationId,

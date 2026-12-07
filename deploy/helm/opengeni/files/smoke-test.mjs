@@ -141,9 +141,14 @@ async function runTurn(message, payloadExtra) {
       );
       const batch = Array.isArray(events.json) ? events.json : [];
       list = list.concat(batch);
+      // A page can end early at its byte limit; the API then says there is
+      // more and where to continue.
+      const next = Number(events.response.headers.get("x-opengeni-next-after"));
       const last = batch.at(-1)?.sequence;
-      if (batch.length < 200 || typeof last !== "number") return;
-      after = last;
+      if (typeof last === "number") after = Math.max(after, last);
+      if (events.response.headers.get("x-opengeni-has-more") !== "true") return;
+      if (Number.isFinite(next) && next > after) after = next;
+      else if (typeof last !== "number") return;
     }
   };
   const ended = () =>

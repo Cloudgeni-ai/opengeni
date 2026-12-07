@@ -205,10 +205,36 @@ describe("self-host profile", () => {
       ],
       "ingress.hosts names 2 hosts",
     ],
+    [
+      [
+        ...selfHost,
+        "--set",
+        "publicUrl=https://opengeni.example.com",
+        "--set",
+        "config.OPENGENI_ALLOWED_USER_EMAILS=a@example.com\\, b@example.com",
+      ],
+      "lists 2 addresses, but email is off",
+    ],
   ])("a missing or wrong required setting names it", async (args, setting) => {
     const { stderr, exitCode } = await helmTemplate(args);
     expect(exitCode).not.toBe(0);
     expect(stderr).toContain(setting);
+  });
+
+  test.each([
+    ["--set-string", "config.OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION=true"],
+    ["--set", "selfHost.unverifiedSignUps=true"],
+  ])("several addresses need email verification or an explicit opt-in (%p %p)", async (...flag) => {
+    const manifests = await render([
+      ...selfHost,
+      "--set",
+      "publicUrl=https://opengeni.example.com",
+      "--set",
+      "config.OPENGENI_ALLOWED_USER_EMAILS=a@example.com\\,b@example.com",
+      ...flag,
+    ]);
+    const config = find(manifests, "ConfigMap", "t-opengeni-config").data!;
+    expect(config.OPENGENI_ALLOWED_USER_EMAILS).toBe("a@example.com,b@example.com");
   });
 
   test("selfHost.openSignup allows sign-up without an allowlist", async () => {

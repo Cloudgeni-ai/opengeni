@@ -66,7 +66,8 @@ config:
   OPENGENI_API_TRUSTED_PROXY_HOPS: "1"
   # Email and password sign-up and sign-in, limited to the addresses in
   # OPENGENI_ALLOWED_USER_EMAILS (set it in your values file). No email is
-  # sent, so addresses are not verified by email: only list people you trust.
+  # sent, so nothing proves who owns an address: only one address is accepted
+  # until email verification is on (or selfHost.unverifiedSignUps: true).
   OPENGENI_PRODUCT_ACCESS_MODE: managed
   # Required: the addresses that may sign up, comma-separated.
   OPENGENI_ALLOWED_USER_EMAILS: ""

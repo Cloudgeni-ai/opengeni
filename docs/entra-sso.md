@@ -11,7 +11,10 @@ Better Auth's built-in `microsoft` provider, through one multi-tenant Entra app
 
 - With `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` the app is single-tenant:
   sign-in and admin consent use that tenant's endpoints, and ID tokens from
-  any other tenant are refused.
+  any other tenant are refused. Before setting or changing it, turn off
+  Require SSO in organizations connected to another tenant: their members
+  could no longer sign in, and turning SSO on again is refused until they
+  reconnect.
 - The app authenticates with a certificate (RS256 client assertion with an
   `x5t#S256` header); a client secret is accepted as a fallback.
 - `getUserInfo` replaces Better Auth's decode-only default: the ID token is

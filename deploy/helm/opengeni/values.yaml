@@ -54,6 +54,9 @@ publicUrl: ""
 selfHost:
   enabled: false
   openSignup: false
+  # With email verification off, more than one allowlisted address needs this
+  # explicit opt-in: nothing proves the person signing up owns the address.
+  unverifiedSignUps: false
 
 # Creates the Secrets this release reads, with random values, before install
 # and upgrade: the in-cluster Postgres passwords and connection strings, Garage

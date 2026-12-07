@@ -111,8 +111,9 @@ Run these on the VM, as a user that can use `sudo`.
    # The address people open.
    publicUrl: https://opengeni.example.com
    config:
-     # Who may create an account, comma-separated.
-     OPENGENI_ALLOWED_USER_EMAILS: you@example.com,colleague@example.com
+     # Who may create an account: your own address for now. Add colleagues
+     # once email is on (see Email).
+     OPENGENI_ALLOWED_USER_EMAILS: you@example.com
    ```
 
    The [settings table](#settings) lists the optional ones, such as models.
@@ -182,7 +183,7 @@ below the table.
 | Setting | Where | What it does |
 | --- | --- | --- |
 | `publicUrl` | values | The https address people open. Required. |
-| `OPENGENI_ALLOWED_USER_EMAILS` | `config` | Addresses that may sign up and sign in, comma-separated. Required. |
+| `OPENGENI_ALLOWED_USER_EMAILS` | `config` | Addresses that may sign up and sign in, comma-separated. Required. While email is off, only one address is accepted (see [Email](#email)). |
 | `OPENGENI_MANAGED_AUTH_NEW_SIGNUPS_ENABLED` | `config` | `"false"` stops new sign-ups; existing accounts keep working. |
 | Email (verification, invitations, password reset) | `config` | Off by default. To send email, see [Email](#email). |
 | Google or GitHub sign-in | Secret | `OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_ID` and `_CLIENT_SECRET`, likewise `GITHUB`. Register the redirect URL `<publicUrl>/v1/auth/callback/google` (or `github`) with the provider. |
@@ -252,6 +253,14 @@ With email off, nobody gets a verification email, an invitation or a
 password reset link. To send them, use Amazon SES with the machine's AWS
 identity (no stored key), or Resend with an API key.
 
+Email also proves that whoever signs up owns the address. Without it, anyone
+who knows a listed address and your URL could sign up as that person first,
+so the install accepts only one address in `OPENGENI_ALLOWED_USER_EMAILS`.
+Turn email on, with `OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION: "true"`
+as below, before you add colleagues. To list several addresses without email
+anyway, set `selfHost.unverifiedSignUps: true` in `my-values.yaml` and have
+each person sign up right away.
+
 **Amazon SES.** Verify your sender domain (or address) in SES, then add to
 `my-values.yaml`:
 
@@ -286,8 +295,9 @@ ARN to the policy's resources), and `OPENGENI_SES_ENDPOINT_URL` for a VPC
 endpoint.
 
 **Resend.** Set `OPENGENI_MANAGED_EMAIL_DELIVERY: resend` and
-`OPENGENI_EMAIL_FROM` (a sender on a domain verified in Resend) in `config`,
-and add `OPENGENI_RESEND_API_KEY` to the Secret.
+`OPENGENI_EMAIL_FROM` (a sender on a domain verified in Resend) and
+`OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION: "true"` in `config`, and
+add `OPENGENI_RESEND_API_KEY` to the Secret.
 
 A failed email is logged by the API with the provider's error and what to
 change: `kubectl -n opengeni logs deploy/opengeni-api | grep ManagedEmail`.
@@ -322,9 +332,16 @@ can connect its Entra ID tenant for single sign-on.
      OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: <Directory (tenant) ID>
    ```
 
-   Run the install command (step 5) again. The sign-in page then offers
-   **Sign in with Microsoft**. New accounts still need an address in
-   `OPENGENI_ALLOWED_USER_EMAILS`.
+   Run the install command (step 5) again, then restart Opengeni so it reads
+   the new Secret values:
+
+   ```bash
+   kubectl -n opengeni rollout restart deploy/opengeni-api deploy/opengeni-web \
+     deploy/opengeni-worker-turns deploy/opengeni-worker-control
+   ```
+
+   The sign-in page then offers **Sign in with Microsoft**. New accounts still
+   need an address in `OPENGENI_ALLOWED_USER_EMAILS`.
 
 3. Optional, single sign-on: an organization admin opens **Settings →
    Organization → Security & data → Single sign-on**, chooses **Connect** next
