@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
 
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 
@@ -12,6 +14,32 @@ import { VISUALIZATION_HELPERS } from "../src/components/artifacts/visualization
 import { VISUALIZATION_ICONS_SCRIPT } from "../src/components/artifacts/visualization-icons.gen";
 
 const repository = resolve(import.meta.dir, "../../..");
+const skillAssets = resolve(
+  repository,
+  "packages/runtime/src/bundled_default_skills/visualize/assets",
+);
+const requireFromReact = createRequire(resolve(import.meta.dir, "../package.json"));
+
+/** The pinned package's own LICENSE file, as installed. */
+function installedLicense(name: string): string {
+  const manifest = requireFromReact.resolve(`${name}/package.json`);
+  return readFileSync(resolve(dirname(manifest), "LICENSE"), "utf8").trim();
+}
+
+/** A standalone export joined exactly as the visualize Skill tells the agent to. */
+function skillExport(fragment: string, icons: boolean): string {
+  const asset = (name: string) => readFileSync(resolve(skillAssets, name), "utf8");
+  return (
+    `<style>${asset("base.css")}</style>\n${fragment}\n` +
+    (icons ? asset("lucide.html") : "") +
+    asset("helpers.html")
+  );
+}
+
+/** The text of each complete HTML comment in a document. */
+function htmlComments(html: string): string[] {
+  return [...html.matchAll(/<!--([\s\S]*?)-->/gu)].map(([, text]) => text!);
+}
 
 test("inline visuals supply documented styles, controls and the optional SDK through the shared frame", () => {
   const html = inlineHtmlDocument(
@@ -46,6 +74,48 @@ test("only documents that use Lucide icons carry the icon library", () => {
   const html = inlineHtmlDocument('<i data-lucide="search"></i>');
   expect(html).toContain("/*! lucide 1.17.0 | ISC License");
   expect(html.indexOf("@license lucide")).toBeLessThan(html.indexOf("globalThis.lucide?.create"));
+});
+
+test("a standalone export carries the license notice of every library it ships, and only those", () => {
+  const floatingUi = installedLicense("@floating-ui/core");
+  expect(installedLicense("@floating-ui/dom")).toBe(floatingUi);
+  const lucide = installedLicense("lucide");
+  expect(floatingUi).toContain("Copyright (c) 2021-present Floating UI contributors");
+  expect(lucide).toContain("ISC License");
+  expect(lucide).toContain("derived from the Feather project");
+  expect(lucide).toContain("Copyright (c) 2013-present Cole Bemis");
+
+  const withIcons = skillExport('<i data-lucide="search" aria-hidden="true"></i>', true);
+  const comments = htmlComments(withIcons);
+  const floatingUiNotice = comments.find((text) => text.includes(floatingUi));
+  const lucideNotice = comments.find((text) => text.includes(lucide));
+  expect(floatingUiNotice).toContain("@floating-ui/core 1.7.3, @floating-ui/dom 1.7.4");
+  expect(lucideNotice).toContain("lucide 1.17.0");
+  // Each notice sits right before the library it covers.
+  const lucideNoticeAt = withIcons.indexOf(lucideNotice!);
+  expect(lucideNoticeAt).toBeLessThan(withIcons.indexOf("@license lucide"));
+  expect(withIcons.indexOf(floatingUiNotice!)).toBeGreaterThan(
+    withIcons.indexOf("@license lucide"),
+  );
+  expect(withIcons.indexOf(floatingUiNotice!)).toBeLessThan(
+    withIcons.indexOf("/*! @floating-ui/core 1.7.3"),
+  );
+
+  const withoutIcons = skillExport('<div id="chart">bars</div>', false);
+  expect(htmlComments(withoutIcons).some((text) => text.includes(floatingUi))).toBe(true);
+  expect(withoutIcons).not.toContain("Lucide Icons and Contributors");
+  expect(withoutIcons).not.toContain("Cole Bemis");
+  expect(withoutIcons).not.toContain("@license lucide");
+});
+
+test("the chat document carries the same notices as the libraries it inlines", () => {
+  const lucide = installedLicense("lucide");
+  const floatingUi = installedLicense("@floating-ui/core");
+  const plain = inlineHtmlDocument('<div id="chart">bars</div>');
+  expect(htmlComments(plain).some((text) => text.includes(floatingUi))).toBe(true);
+  expect(plain).not.toContain("Cole Bemis");
+  const icons = inlineHtmlDocument('<i data-lucide="search"></i>');
+  expect(htmlComments(icons).some((text) => text.includes(lucide))).toBe(true);
 });
 
 test("inline visuals report their height before the helpers' scripts, so the helpers never hold the preview", () => {

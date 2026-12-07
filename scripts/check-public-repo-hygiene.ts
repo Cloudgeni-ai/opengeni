@@ -90,15 +90,15 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
     sha256: "59a94eb77fd96ef62a6624e8eb2dfddf812c43ad4eaae12dcdac65f8cd9ecc43",
     offsets: "all",
   },
-  // The pinned Lucide 1.17.0 build inlined into visualizations (its SVG path data, as above).
+  // The pinned Lucide 1.17.0 build inlined into visualizations, after its license notice (its SVG path data, as above).
   "packages/react/src/components/artifacts/visualization-icons.gen.ts": {
-    bytes: 436_329,
-    sha256: "cf06e72c833dfb8827655fc1b467d200aa2f52595daab7cf994af6cab63ffdf9",
+    bytes: 439_652,
+    sha256: "3674ab9448865362fd575a18eded54a83ef337c521b57ef5819995b6481f8808",
     offsets: "all",
   },
   "packages/runtime/src/bundled_default_skills/visualize/assets/lucide.html": {
-    bytes: 402_375,
-    sha256: "81235640966b2643e6176afff070058c7032313655eb83aa02f3a34cee6a8736",
+    bytes: 405_645,
+    sha256: "02cfb0f6f344cf2d37c049ba504644ed7e351d8e9adb62c0c78c4e17d89aaa7f",
     offsets: "all",
   },
   "agent/vendor/async-nats/tests/configs/digests/digester_test_bytes_010000.txt": {
