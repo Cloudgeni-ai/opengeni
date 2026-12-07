@@ -37,9 +37,10 @@ impl<S: Store> Service<S> {
     /// Notes that sandbox `id`, under owner epoch `epoch` (`None` for a
     /// create), found no room for `demand`, reaching `reach`, unless it
     /// was noted so of late. A store that fails only costs the leader the
-    /// note. Notes nothing, and answers false, when no live host could
-    /// hold it at all, so neither could a host the group grows by: it is
-    /// refused, not waiting.
+    /// note. Notes nothing, and answers false, when the live hosts could
+    /// not hold it at all, so neither could a host the group grows by: it
+    /// is refused, not waiting. With no host live, as while the group's
+    /// first host boots, it is noted and may wait.
     pub(super) async fn no_room(
         &self,
         id: Id,

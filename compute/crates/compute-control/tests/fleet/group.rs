@@ -1239,13 +1239,16 @@ async fn a_burst_of_creates_grows_the_group_at_once_and_waits_for_its_hosts() {
     assert_eq!(booted.len(), 3);
 }
 
-/// A create larger than any host of the group could ever hold is refused
-/// at once, as before: it neither waits nor grows the group, whose new
-/// hosts could not hold it either.
+/// A create larger than any host of the group could ever hold, in memory
+/// or in guaranteed processor time, is refused at once, as before: it
+/// neither waits nor grows the group, whose new hosts could not hold it
+/// either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_create_no_host_could_ever_hold_neither_waits_nor_grows_the_group() {
     let (fleet, compute) = fleet(&[("hosts-0001", "RUNNING")]).await;
-    let _host = staging_host(&fleet, "hosts-0001", STAGING_HOST_MIB, false).await;
+    // Placement may still try a host short of processor time for it, which
+    // refuses it, as a real host does.
+    let _host = staging_host(&fleet, "hosts-0001", STAGING_HOST_MIB, true).await;
     // The leader sized the group, and holds: it has spare.
     until(
         Duration::from_secs(10),
@@ -1253,16 +1256,27 @@ async fn a_create_no_host_could_ever_hold_neither_waits_nor_grows_the_group() {
         async || value(&fleet.scrape().await, "compute_fleet_group_size") == Some(1.0),
     )
     .await;
-    let started = std::time::Instant::now();
-    let (status, body) = fleet
-        .post(
-            "/v1/sandboxes",
-            json!({ "request_id": "too-large", "vcpus": 2, "memory_mib": 32_768 }),
-        )
-        .await;
-    assert_eq!(status, 503, "{body}");
-    assert_eq!(body["code"], "no_capacity", "{body}");
-    assert!(started.elapsed() < Duration::from_secs(5), "it waited");
+    for (request, body) in [
+        (
+            "too-much-memory",
+            json!({ "vcpus": 2, "memory_mib": 32_768 }),
+        ),
+        (
+            "too-many-processors",
+            json!({ "vcpus": 16, "cpu_request_millis": 16_000, "memory_mib": 4096 }),
+        ),
+    ] {
+        let mut body = body;
+        body["request_id"] = json!(request);
+        let started = std::time::Instant::now();
+        let (status, body) = fleet.post("/v1/sandboxes", body).await;
+        assert_eq!(status, 503, "{request}: {body}");
+        assert_eq!(body["code"], "no_capacity", "{request}: {body}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{request} waited"
+        );
+    }
     tokio::time::sleep(Duration::from_secs(1)).await;
     let text = fleet.scrape().await;
     assert_eq!(
@@ -1312,6 +1326,24 @@ async fn a_wake_its_full_owner_answers_stops_counting_at_once() {
     let ((status, body), ()) = tokio::join!(woken, room);
     assert_eq!(status, 200, "{body}");
     assert_eq!(fleet.store.unmet(0).await.unwrap().sandboxes, 0);
+}
+
+/// While the group's first host boots, with none registered yet, a create
+/// with a request id waits for it and lands on it, rather than being
+/// refused because no host is known to hold it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_waits_for_the_groups_first_host() {
+    let (fleet, _compute) = fleet(&[("hosts-0001", "RUNNING")]).await;
+    let create = fleet.post(
+        "/v1/sandboxes",
+        json!({ "request_id": "first", "vcpus": 1, "memory_mib": 1024 }),
+    );
+    let boot = async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        fleet.host("hosts-0001").await
+    };
+    let ((status, body), _host) = tokio::join!(create, boot);
+    assert_eq!(status, 201, "{body}");
 }
 
 /// A silent host whose instance its group finds stopped holds nothing to

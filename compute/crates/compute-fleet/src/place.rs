@@ -406,15 +406,19 @@ impl Fleet {
     }
 
     /// Whether a live host could hold `demand` at all, however full it is
-    /// now: none can a sandbox larger than every host, or reaching what
-    /// none offers.
+    /// now: none can a sandbox larger than every host, in memory or in the
+    /// processor time it guarantees, or reaching what none offers. True
+    /// while no host is live, as nothing tells that one could not.
     #[must_use]
     pub fn could_hold(&self, demand: &Demand) -> bool {
         let none = HashSet::new();
-        self.live
-            .items
-            .iter()
-            .any(|&slot| self.fits(slot, demand, &none, false))
+        self.live.items.is_empty()
+            || self.live.items.iter().any(|&slot| {
+                self.fits(slot, demand, &none, false)
+                    && self.slots[slot as usize]
+                        .as_ref()
+                        .is_some_and(|entry| entry.capacity.cpu_millis >= demand.cpu_millis)
+            })
     }
 
     /// Whether the host in `slot` is live, outside `exclude`, offers all

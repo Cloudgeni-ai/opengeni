@@ -281,9 +281,12 @@ struct Serve {
     #[arg(long, default_value_t = 2)]
     scale_spare_largest: u32,
     /// The largest sandbox's guaranteed memory, in MiB.
+    /// Rooms for sandboxes that found no room are counted in it too, so it
+    /// should cover the largest real request.
     #[arg(long, default_value_t = 4096)]
     scale_largest_mib: u64,
     /// The largest sandbox's guaranteed processor time, in millicores.
+    /// As --scale-largest-mib, it should cover the largest real request.
     #[arg(long, default_value_t = 2000)]
     scale_largest_cpu_millis: u64,
     /// Memory in MiB a new host brings for sandboxes.

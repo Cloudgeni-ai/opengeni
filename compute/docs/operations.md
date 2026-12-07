@@ -548,10 +548,17 @@ to hosts that offer them; other pools' teams reach none.
   burst far larger than the spare so asks in one resize for the hosts it
   needs, up to `--scale-max`, instead of a host per boot, and the group
   does not shrink while anything waits. A wake that reaches its sandbox
-  stops counting at once. A sandbox no live host could hold at all (larger
-  than every host) is refused at once as before, and neither counts nor
-  waits. With nothing refused or waiting the group is sized as before; 0
-  turns it off. A create with a `request_id` that
+  stops counting at once, unless its caller gave up and woke it through
+  the other replica; then it counts until its note is older than the
+  window. Rooms are counted in `--scale-largest-mib` and
+  `--scale-largest-cpu-millis`, so set them to cover the largest real
+  request, or a burst of larger sandboxes grows by fewer hosts than it
+  needs. A sandbox no live host could hold at all (more memory or
+  guaranteed processor time than every host) is refused at once as
+  before, and neither counts nor waits; while no host is live yet, as when
+  the group's first host boots, it counts and waits. With nothing refused
+  or waiting the group is sized as before; 0 turns it off. A create with a
+  `request_id` that
   finds no room, while the group has hosts booting or fewer than
   `--scale-max` (stalled members count), waits for room for up to
   `--scale-create-wait-s` (60 s by default; 0 never waits) and is placed
