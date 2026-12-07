@@ -6,7 +6,12 @@ import {
 } from "@opengeni/contracts";
 
 import { lastUsedOrganizationId } from "@/routes/connect-agent";
-import { ORGANIZATION_PERMISSION_GROUPS, connectedAgentDefaultPolicy } from "./organization-access";
+import {
+  ORGANIZATION_PERMISSION_GROUPS,
+  apiKeyPolicySummary,
+  connectedAgentDefaultPolicy,
+  serviceAccountFullAccessPermissions,
+} from "./organization-access";
 
 describe("connected agent sign-in defaults", () => {
   test("starts with Read only plus exactly the everyday-work set", () => {
@@ -85,5 +90,67 @@ describe("connected agent sign-in defaults", () => {
     expect(lastUsedOrganizationId(request, "w-team")).toBe("team");
     expect(lastUsedOrganizationId(request, "gone")).toBeNull();
     expect(lastUsedOrganizationId(request, null)).toBeNull();
+  });
+});
+
+describe("service account Full access", () => {
+  test("is everything the role allows; a member's leaves out people, keys and billing", () => {
+    expect(serviceAccountFullAccessPermissions("admin")).toEqual(
+      organizationAccessPresetPermissions("full"),
+    );
+    const member = serviceAccountFullAccessPermissions("member");
+    for (const permission of [
+      "account:admin",
+      "members:manage",
+      "billing:manage",
+      "api_keys:manage",
+      "usage_allowances:manage",
+    ])
+      expect(member).not.toContain(permission as Permission);
+    expect(member).toContain("workspace:admin");
+    expect(member).toContain("workspace:create");
+  });
+
+  test("a key holding a member's Full access reads as Full member access, as the server stores it", () => {
+    const stored = normalizeOrganizationAccessPolicy({
+      preset: "custom",
+      permissions: [...serviceAccountFullAccessPermissions("member")].reverse(),
+      workspaceScope: { kind: "all" },
+    });
+    expect(stored.preset).toBe("custom");
+    expect(apiKeyPolicySummary(stored)).toBe("Full member access");
+    expect(apiKeyPolicySummary({ ...stored, permissions: stored.permissions.slice(1) })).toBe(
+      `Custom · ${stored.permissions.length - 1} permissions`,
+    );
+    const full = normalizeOrganizationAccessPolicy({
+      preset: "full",
+      permissions: organizationAccessPresetPermissions("full"),
+      workspaceScope: { kind: "all" },
+    });
+    expect(apiKeyPolicySummary(full)).toBe("Full access");
+  });
+
+  test("reads legacy aliases and connections:write as the member set, as the server does", () => {
+    const member = serviceAccountFullAccessPermissions("member");
+    expect(member).toContain("secrets:list");
+    expect(member).toContain("secrets:use");
+    expect(member).toContain("connections:personal");
+    const legacy = member
+      .filter((permission) => permission !== "connections:personal")
+      .map(
+        (permission): Permission =>
+          permission === "secrets:list"
+            ? "variable-sets:list"
+            : permission === "secrets:use"
+              ? "environments:use"
+              : permission,
+      );
+    const policy = { preset: "custom" as const, workspaceScope: { kind: "all" as const } };
+    expect(apiKeyPolicySummary({ ...policy, permissions: legacy })).toBe("Full member access");
+    // Without connections:write, connections:personal is really missing.
+    const fewer = legacy.filter((permission) => permission !== "connections:write");
+    expect(apiKeyPolicySummary({ ...policy, permissions: fewer })).toBe(
+      `Custom · ${fewer.length} permissions`,
+    );
   });
 });

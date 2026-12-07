@@ -69,6 +69,7 @@ export type BundledSkillId =
   | "builtin:opengeni-client"
   | "builtin:visualize"
   | "builtin:document-parsing"
+  | "builtin:code-review"
   | "builtin:skill-management"
   | "builtin:projects"
   | "builtin:schedules"
@@ -7504,6 +7505,12 @@ export type WorkspaceSettings = {
   maxNestedAgentDepth?: number | null | undefined;
   /** Default for new Codex sessions; absent ⇒ remote_v2. */
   codexCompactionDefault?: "remote_v2" | "portable" | undefined;
+  /**
+   * Earlier turns' tool output in the model's copy of a chat: `clear` replaces
+   * larger outputs of earlier turns with a note on how to read them again;
+   * absent or null follows the deployment default (`keep`).
+   */
+  earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   /** Whether agents may invoke the built-in structured human-input tool. */
   agentHumanInputEnabled?: boolean | undefined;
   /**
@@ -7627,6 +7634,8 @@ export type UpdateWorkspaceSettingsRequest = {
   transcription?: WorkspaceTranscriptionPolicy | undefined;
   maxNestedAgentDepth?: number | null | undefined;
   codexCompactionDefault?: "remote_v2" | "portable" | undefined;
+  /** null returns the workspace to the deployment default. */
+  earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   agentHumanInputEnabled?: boolean | undefined;
   busySend?: "queue" | "steer" | undefined;
   codeSearchEnabled?: boolean | null | undefined;

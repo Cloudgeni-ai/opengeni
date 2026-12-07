@@ -5,7 +5,7 @@ import { nestedPostgresSqlState } from "./persistence-errors";
 
 /**
  * SQL for the Postgres-native orchestrator (docs/postgres-orchestrator.md
- * §2.1, §2.2, §3; migration 1873). Only processes that run the Postgres
+ * §2.1, §2.2, §3; migration 1874). Only processes that run the Postgres
  * engine call these; with the default OPENGENI_ORCHESTRATOR=temporal nothing
  * here runs.
  *
@@ -1321,7 +1321,7 @@ export async function orchestratorTemporalDrainCounts(
 
 /**
  * The schedule half of the drain check: scheduled tasks recorded as owned by
- * Temporal, or with a handover in progress (migration 1875's content-free
+ * Temporal, or with a handover in progress (migration 1876's content-free
  * claims table). Tasks with no orchestration row at all are Temporal's too;
  * those only Temporal's schedule list shows, so the gauge also counts
  * `scheduled-task-*` Temporal Schedules.
@@ -1337,7 +1337,7 @@ export async function orchestratorTemporalScheduleDrainCount(db: Database): Prom
 
 /**
  * Whether the Postgres engine ran on this database. Only a missing table
- * (SQLSTATE 42P01: migration 1873 not applied yet) means "no marker"; any
+ * (SQLSTATE 42P01: migration 1874 not applied yet) means "no marker"; any
  * other error is thrown, so a process never settles on Temporal only (unfenced
  * and not draining) because of a transient failure.
  */

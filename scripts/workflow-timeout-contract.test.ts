@@ -236,7 +236,7 @@ const EXPECTED_CAPS = [
     "ci.yml",
     "browserd-real-e2e",
     "Verify managed recovery in an owned process namespace",
-    2,
+    4,
     "run",
   ],
   ["ci.yml", "browserd-real-e2e", "Run headless browserd end-to-end suite", 13, "run"],
@@ -271,7 +271,7 @@ const EXPECTED_JOB_BUDGETS = {
   "ci.yml:test-suite": { stepCaps: 25, needed: 26, jobCap: 30 },
   "ci-browser-acceptance.yml:browser-acceptance": { stepCaps: 72, needed: 73, jobCap: 73 },
   "ci.yml:package-contracts": { stepCaps: 45, needed: 46, jobCap: 55 },
-  "ci.yml:browserd-real-e2e": { stepCaps: 37, needed: 38, jobCap: 40 },
+  "ci.yml:browserd-real-e2e": { stepCaps: 39, needed: 40, jobCap: 42 },
   "desktop-e2e.yml:desktop-image": { stepCaps: 36, needed: 37, jobCap: 45 },
 } as const;
 

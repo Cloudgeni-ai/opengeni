@@ -2,8 +2,7 @@ import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import type { ChatClient } from "@opengeni/sdk";
 import {
   DEVELOPER_SETUP_API_KEY_PRESET,
-  OWNER_LEVEL_API_KEY_CREATOR_SENTENCE,
-  serviceAccountAllowsPermission,
+  type OrganizationServiceAccountRole,
   type Permission,
 } from "@opengeni/contracts";
 import { CheckIcon, CopyIcon, KeyRoundIcon, PlusIcon } from "lucide-react";
@@ -39,11 +38,12 @@ import {
 } from "@opengeni/react/ui/api-error";
 import { apiKeyStatus } from "@/lib/api-key-status";
 import {
+  apiKeyPolicySummary,
   isMemberLevelApiKey,
   memberLevelPermission,
-  policySummary,
   presetPermissions,
   scopeSummary,
+  serviceAccountFullAccessPermissions,
   type OrganizationWorkspaceScope,
 } from "@/lib/organization-access";
 import type { ApiKey } from "@opengeni/react/app/types";
@@ -111,27 +111,58 @@ const KEY_ACCESS_CHOICES: SelectOption<KeyAccessChoice>[] = [
   },
 ];
 
-/** What a choice's key would hold, as the server judges it. */
-function choiceKey(choice: KeyAccessChoice): Parameters<typeof isMemberLevelApiKey>[0] {
+/**
+ * The most a key can be given: everything (`admin`), or what a member service
+ * account's keys may hold, because the person creating it isn't the owner,
+ * its holder is a member, or its holder's role couldn't be loaded. `null`
+ * while the chosen holder's role is still loading.
+ */
+type KeyCeiling =
+  | { role: "admin" }
+  | { role: "member"; because: "not_owner" | "member_holder" | "unknown_holder" }
+  | null;
+
+/** What a choice's key would hold under a role, as the server judges it. */
+function choiceKey(
+  choice: KeyAccessChoice,
+  role: OrganizationServiceAccountRole,
+): Parameters<typeof isMemberLevelApiKey>[0] {
   if (choice === "developer_setup")
     return { permissions: DEVELOPER_SETUP_API_KEY_PRESET.permissions, permissionMode: "legacy" };
   if (choice === "full")
-    return { permissions: presetPermissions("full"), permissionMode: "explicit" };
+    return { permissions: serviceAccountFullAccessPermissions(role), permissionMode: "explicit" };
   if (choice === "read")
     return { permissions: presetPermissions("read_only"), permissionMode: "explicit" };
   return { permissions: [], permissionMode: "explicit" };
 }
 
 /**
- * For an organization admin who isn't the owner: choices whose key would hold
- * people, key or billing administration stay visible, off, saying who can.
+ * The access choices under a ceiling. Full access is everything the ceiling
+ * allows (for a member, "Full member access"); a choice it can't hold stays
+ * visible, off, saying why.
  */
-function memberLevelAccessChoices(): SelectOption<KeyAccessChoice>[] {
-  return KEY_ACCESS_CHOICES.map((choice) =>
-    isMemberLevelApiKey(choiceKey(choice.value))
-      ? choice
-      : { ...choice, disabled: true, disabledReason: OWNER_LEVEL_API_KEY_CREATOR_SENTENCE },
-  );
+function keyAccessChoices(ceiling: KeyCeiling): SelectOption<KeyAccessChoice>[] {
+  if (ceiling?.role !== "member") return KEY_ACCESS_CHOICES;
+  return KEY_ACCESS_CHOICES.map((choice) => {
+    if (choice.value === "full")
+      return {
+        ...choice,
+        label: "Full member access",
+        description:
+          "Everything except managing people, keys, billing and budgets. Includes secret values.",
+      };
+    if (isMemberLevelApiKey(choiceKey(choice.value, "member"))) return choice;
+    return {
+      ...choice,
+      disabled: true,
+      disabledReason:
+        ceiling.because === "not_owner"
+          ? "Sets budgets, which only the organization owner can give."
+          : ceiling.because === "unknown_holder"
+            ? "Couldn't load this service account's role. Reload the page to use Developer setup."
+            : "Sets budgets, which needs an admin service account.",
+    };
+  });
 }
 
 const COLUMNS: RowListColumn[] = [
@@ -340,7 +371,7 @@ export function OrganizationApiKeysSection(props: OrganizationApiKeysSectionProp
                       {apiKey.prefix}…
                     </span>
                     {apiKey.permissionMode === "explicit" && apiKey.policy
-                      ? ` · ${policySummary(apiKey.policy)} · ${scopeSummary(apiKey.policy.workspaceScope, props.workspaces ?? null)}`
+                      ? ` · ${apiKeyPolicySummary(apiKey.policy)} · ${scopeSummary(apiKey.policy.workspaceScope, props.workspaces ?? null)}`
                       : null}
                     {apiKey.description ? ` · ${apiKey.description}` : null}
                   </>
@@ -434,7 +465,6 @@ function CreateApiKeyPage({
   // Who holds the key: a new service account named after it, or an existing one.
   const [holders, setHolders] = useState<KeyHolder[] | null>(null);
   const [holder, setHolder] = useState<string>(initialServiceAccountId ?? NEW_HOLDER);
-  const [holderError, setHolderError] = useState<string | null>(null);
   useEffect(() => {
     if (!listServiceAccounts) return;
     let live = true;
@@ -448,9 +478,6 @@ function CreateApiKeyPage({
           accounts.find((each) => each.id === initialServiceAccountId)?.role === "admin"
         )
           setHolder(NEW_HOLDER);
-        // A member can't hold Full access; start it at Read only instead.
-        if (accounts.find((each) => each.id === initialServiceAccountId)?.role === "member")
-          setAccess((current) => (current === "full" ? "read" : current));
       })
       .catch(() => {
         if (live) setHolders([]);
@@ -461,9 +488,29 @@ function CreateApiKeyPage({
   }, [initialServiceAccountId, listServiceAccounts, memberLevelOnly]);
   const [name, setName] = useState(defaultKeyName);
   const [description, setDescription] = useState("");
-  // Full access and Developer setup manage keys or budgets: the owner's to give.
-  const accessChoices = memberLevelOnly ? memberLevelAccessChoices() : KEY_ACCESS_CHOICES;
   const [access, setAccess] = useState<KeyAccessChoice>(memberLevelOnly ? "read" : "full");
+  // The key's ceiling is its service account's role. A new service account
+  // becomes an admin only when the key needs it, which only the owner can give.
+  const chosenHolder =
+    holder === NEW_HOLDER ? undefined : holders?.find((each) => each.id === holder);
+  // An existing holder missing from the list: still loading, or its role is
+  // unknown (the list failed). Member level works for either role.
+  const holderRoleUnknown = holder !== NEW_HOLDER && !chosenHolder;
+  const ceiling: KeyCeiling = memberLevelOnly
+    ? { role: "member", because: "not_owner" }
+    : chosenHolder?.role === "member"
+      ? { role: "member", because: "member_holder" }
+      : holderRoleUnknown && holders === null && listServiceAccounts
+        ? null
+        : holderRoleUnknown
+          ? { role: "member", because: "unknown_holder" }
+          : { role: "admin" };
+  const ceilingRole: OrganizationServiceAccountRole = ceiling?.role ?? "admin";
+  const accessChoices = keyAccessChoices(ceiling);
+  const chosenAccess = accessChoices.find((choice) => choice.value === access);
+  // Only after switching holder: a choice the new holder can't hold says why at once.
+  const unavailableReason = chosenAccess?.disabled ? chosenAccess.disabledReason : undefined;
+  const canGrant = ceilingRole === "member" ? memberLevelPermission : () => true;
   const [custom, setCustom] = useState<string[]>(() => presetPermissions("read_only"));
   const [scope, setScope] = useState<OrganizationWorkspaceScope>({ kind: "all" });
   const [accessError, setAccessError] = useState<{ permissions?: string; workspaces?: string }>({});
@@ -521,34 +568,22 @@ function CreateApiKeyPage({
             setNameError("Name the key.");
             return false;
           }
+          // Shown in place already; nothing is sent.
+          if (unavailableReason) return false;
+          if (ceiling === null)
+            throw new Error("Service accounts are still loading. Try again in a moment.");
           const permissions =
             access === "custom"
-              ? custom
+              ? (custom.filter(canGrant) as Permission[])
               : access === "read"
                 ? presetPermissions("read_only")
-                : presetPermissions("full");
+                : serviceAccountFullAccessPermissions(ceilingRole);
           if (access === "custom" && permissions.length === 0) {
             setAccessError({ permissions: "Pick at least one permission." });
             return false;
           }
           if (scope.kind === "selected" && scope.workspaceIds.length === 0) {
             setAccessError({ workspaces: "Choose at least one workspace." });
-            return false;
-          }
-          const chosen = holders?.find((each) => each.id === holder);
-          const keyPermissions =
-            access === "developer_setup"
-              ? [...DEVELOPER_SETUP_API_KEY_PRESET.permissions]
-              : (permissions as Permission[]);
-          if (
-            chosen?.role === "member" &&
-            keyPermissions.some(
-              (permission) => !serviceAccountAllowsPermission("member", permission),
-            )
-          ) {
-            setHolderError(
-              `${chosen.name} is a member, so its keys can't manage people, keys or billing. Choose less access or make it an admin.`,
-            );
             return false;
           }
           try {
@@ -561,9 +596,14 @@ function CreateApiKeyPage({
                 ? { access }
                 : {
                     policy: {
+                      // A member's Full access is an explicit list; the server stores it as Custom.
                       preset:
-                        access === "custom" ? "custom" : access === "read" ? "read_only" : "full",
-                      permissions: permissions as Permission[],
+                        access === "read"
+                          ? "read_only"
+                          : access === "full" && ceilingRole === "admin"
+                            ? "full"
+                            : "custom",
+                      permissions,
                       workspaceScope: scope,
                     },
                   }),
@@ -602,7 +642,7 @@ function CreateApiKeyPage({
             />
           </Field>
           {listServiceAccounts ? (
-            <Field label="Service account" error={holderError ?? undefined}>
+            <Field label="Service account">
               <SelectMenu
                 options={[
                   {
@@ -619,9 +659,7 @@ function CreateApiKeyPage({
                 value={holder}
                 onValueChange={(next) => {
                   setHolder(next);
-                  setHolderError(null);
-                  if (holders?.find((each) => each.id === next)?.role === "member")
-                    setAccess((current) => (current === "full" ? "read" : current));
+                  setAccessError({});
                 }}
                 loading={holders === null}
                 className="w-full"
@@ -630,7 +668,9 @@ function CreateApiKeyPage({
           ) : null}
           <Field
             label="Access"
-            hint={accessChoices.find((choice) => choice.value === access)?.description}
+            // Unknown until the chosen service account's role loads.
+            hint={ceiling === null ? undefined : chosenAccess?.description}
+            error={unavailableReason}
           >
             <SelectMenu
               options={accessChoices}
@@ -639,6 +679,7 @@ function CreateApiKeyPage({
                 setAccess(next);
                 setAccessError({});
               }}
+              loading={ceiling === null}
               showMetaInTrigger={false}
               className="w-full"
             />
@@ -647,8 +688,17 @@ function CreateApiKeyPage({
             <Field label="Permissions" group error={accessError.permissions}>
               <PermissionChecklist
                 selected={custom}
-                canGrant={memberLevelOnly ? memberLevelPermission : () => true}
-                {...(memberLevelOnly ? { withheldHint: "only the organization owner" } : {})}
+                canGrant={canGrant}
+                {...(ceiling?.role === "member"
+                  ? {
+                      withheldHint:
+                        ceiling.because === "not_owner"
+                          ? "only the organization owner"
+                          : ceiling.because === "unknown_holder"
+                            ? "role couldn't be loaded"
+                            : "needs an admin service account",
+                    }
+                  : {})}
                 onChange={(next) => {
                   setCustom(next);
                   setAccessError({});

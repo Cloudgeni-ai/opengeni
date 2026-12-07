@@ -91,6 +91,76 @@ test.skipIf(process.platform !== "linux")(
   },
 );
 
+test.skipIf(process.platform !== "linux")(
+  "a seat whose controller stops renewing its lease is stopped by its guards",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "og-orphaned-seat-"));
+    const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+    const names = ["Xvfb", "dbus-daemon", "window-manager", "xterm", "x11vnc"];
+    const previousTiming = process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING;
+    // A five-second lease (longer than setting up the seat) the controller
+    // does not renew in time, as if it died.
+    process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING = "5000,600000,100,3";
+    const pids = async () =>
+      await Promise.all(
+        names.map(async (name) => Number(await readFile(join(root, `${name}.pid`), "utf8"))),
+      );
+    try {
+      for (const [name, ready] of [
+        ["Xvfb", "printf '123\\n' >&3"],
+        ["dbus-daemon", "printf 'unix:path=/tmp/fixture-bus\\n'"],
+        ["window-manager", ""],
+        ["xterm", ""],
+      ]) {
+        const path = join(root, name!);
+        await writeFile(
+          path,
+          `#!/bin/sh\nprintf '%s' "$$" > ${quote(join(root, `${name}.pid`))}\n${ready}\nexec sleep 60\n`,
+        );
+        await chmod(path, 0o700);
+      }
+      await writeFile(
+        join(root, "x11vnc"),
+        `#!${process.execPath}\nimport { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(join(root, "x11vnc.pid"))}, String(process.pid));\nconst port = Number(process.argv[process.argv.indexOf("-rfbport") + 1]);\nBun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } });\nawait Bun.sleep(60_000);\n`,
+      );
+      await chmod(join(root, "x11vnc"), 0o700);
+      const seat = await new LinuxVirtualComputerEnvironmentAllocator({
+        windowManagerBinary: join(root, "window-manager"),
+      }).allocate({
+        computerSessionId: crypto.randomUUID(),
+        controllerGeneration: crypto.randomUUID(),
+        sessionDirectory: root,
+        baseEnvironment: { ...process.env, PATH: `${root}:${process.env.PATH}` },
+      });
+      const started = await pids();
+      for (const pid of started) expect(() => process.kill(pid, 0)).not.toThrow();
+      const deadline = Date.now() + 20_000;
+      const alive = () =>
+        started.filter((pid) => {
+          try {
+            process.kill(pid, 0);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+      while (alive().length > 0 && Date.now() < deadline) await Bun.sleep(100);
+      expect(alive()).toEqual([]);
+      await seat.close();
+    } finally {
+      if (previousTiming === undefined) delete process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING;
+      else process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING = previousTiming;
+      for (const pid of await pids().catch(() => [])) {
+        try {
+          if (pid > 1) process.kill(-pid, "SIGKILL");
+        } catch {}
+      }
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  40_000,
+);
+
 test("native Computer helpers receive GUI state without cloud credentials", () => {
   expect(
     nativeComputerEnvironment({

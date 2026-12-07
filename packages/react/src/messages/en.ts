@@ -445,6 +445,8 @@ export const englishMessages = {
   "automations.issue.eventTypesTooMany": "Pick at most {max} events.",
   "automations.issue.instructions": "Describe what the agent should do on each run.",
   "automations.issue.maxRunsPerHour": "Enter a whole number from 1 to {max}.",
+  "automations.issue.quietSeconds":
+    "Enter a whole number of seconds from 0 to {max}, or leave it empty.",
   "automations.issue.mcpOneEvent":
     "An MCP server trigger listens to one event. Add another trigger for more.",
   "automations.issue.nameTooLong": "Keep the name under {max} characters.",
@@ -1327,6 +1329,10 @@ export const englishMessages = {
   "composerTranscriptionControl.insertSavedTranscript": "Insert saved transcript",
   "composerTranscriptionControl.microphoneAccessIsBlockedAllow":
     "Microphone access is blocked. Allow it in site settings, then try again.",
+  "composerTranscriptionControl.microphoneSendsNoSound": "No sound from the microphone.",
+  "composerTranscriptionControl.noSoundFromMicrophone":
+    "No sound came from the microphone. Try again.",
+  "composerTranscriptionControl.noSpeechHeard": "No speech was heard. Try again.",
   "composerTranscriptionControl.pauseAutomaticRetry": "Pause automatic retry",
   "composerTranscriptionControl.recordingIsTooLargeTry":
     "Recording is too large. Try a shorter message.",
@@ -1692,6 +1698,10 @@ export const englishMessages = {
   "desktopDictation.host.modelUnavailableInBrief":
     "{workspace} doesn't offer this shortcut's model.",
   "desktopDictation.host.needsCredits": "Voice input needs credits. Your speech is saved.",
+  "desktopDictation.host.noSound": "No sound came from the microphone. Try again.",
+  "desktopDictation.host.noSoundFrom": "No sound came from {microphone}. Try again.",
+  "desktopDictation.host.noSoundYet": "No sound from the microphone",
+  "desktopDictation.host.noSoundYetFrom": "No sound from {microphone}",
   "desktopDictation.host.notAllowed": "Voice input isn't allowed in this workspace.",
   "desktopDictation.host.notInRegion":
     "This model isn't available in your workspace's region. Your speech is saved.",

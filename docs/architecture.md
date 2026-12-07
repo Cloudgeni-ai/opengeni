@@ -2767,6 +2767,10 @@ Managed download tools use the existing explicit workspace-save API; bytes stay 
 
 Linux managed-browser cleanup and recovery share exact profile/executable and
 process-birth checks in [`linux-process-identity.ts`](../packages/browserd/src/linux-process-identity.ts).
+Every process browserd leaves running beyond a single call (a managed browser,
+desktop helpers, Lightpanda) carries a controller-renewed lease and a guard in
+its own process scope that stops it once no controller holds or adopts it
+([`process-lease.ts`](../packages/browserd/src/process-lease.ts)).
 
 On a person's Linux machine, managed Chromium runs in its own network namespace
 bridged to the host by pasta ([`browser-network-isolation.ts`](../packages/browserd/src/browser-network-isolation.ts)),
@@ -3689,8 +3693,9 @@ auto-installs, and reuses source preview/pinned installation. Popular/trending
 feeds are excluded.
 
 Existing library installations remain manageable; uninstalled legacy entries
-are unadvertised. `bundled_default_skills` includes document parsing independently
-of editable-artifact tools.
+are unadvertised. `bundled_default_skills` includes document parsing and the
+`code-review` guide (adapted from OpenAI Codex's Apache-2.0 review rubric, see its
+`SOURCES.md`) independently of editable-artifact tools.
 
 Plugin marketplace discovery uses `scripts/refresh-plugin-catalog.ts` →
 `data/catalog/plugins-snapshot.json` → the workspace-authorized capabilities

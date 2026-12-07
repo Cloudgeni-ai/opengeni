@@ -254,7 +254,7 @@ ran on the turn task queue run on turn workers.
 
 As built:
 
-- **Engine.** pg-boss 12.41.0 (schema version 48), in-process. Migration 1874
+- **Engine.** pg-boss 12.41.0 (schema version 48), in-process. Migration 1875
   creates its schema `opengeni_jobs` (`<data schema>_jobs` for a dedicated
   data schema) from `getConstructionPlans`, owned by the migration owner; the
   runtime role gets USAGE, table DML and EXECUTE, never CREATE, and
@@ -309,7 +309,7 @@ As built:
 ### 2.4 User schedules
 
 The owning backend and the scheduler bookkeeping live in a side table,
-`scheduled_task_orchestration` (migration 1875), one row per task the
+`scheduled_task_orchestration` (migration 1876), one row per task the
 orchestrator has taken over; a task without a row is Temporal's. It is not
 columns on `scheduled_tasks`: that table has many BEFORE UPDATE triggers and
 change notifications, and the tick writes its row on every fire. The row
@@ -324,7 +324,7 @@ Each row has a content-free companion in `scheduled_task_orchestration_claims`:
 the task, account and workspace ids, the owner, `next_fire_at`, a tick's
 short claim (`claim_until`) and whether a handover is unfinished. Every write
 to a task's row writes its claims row in the same transaction. The claims
-table is coordination state like the 1873 tables: control workers read it
+table is coordination state like the 1874 tables: control workers read it
 for every tenant by design, so its policy admits every row to the runtime
 role, and it carries ids and times only; the schedule and the task are read
 inside the task's workspace scope. This needs no SECURITY DEFINER routine. A
@@ -506,15 +506,15 @@ pending this way.
 | --- | --- |
 | Settings | `packages/config` (`orchestrator`, `orchestratorDrain`, `resolveOrchestratorEngines`) |
 | Activity Context shim | `apps/worker/src/orchestrator/activity-context.ts` |
-| Job engine (pg-boss) | `packages/db/src/orchestrator-jobs.ts`, `apps/worker/src/orchestrator/jobs/`, migration 1874 |
+| Job engine (pg-boss) | `packages/db/src/orchestrator-jobs.ts`, `apps/worker/src/orchestrator/jobs/`, migration 1875 |
 | Worker and API job starts | `apps/worker/src/workflow-starts.ts`, `apps/api/src/orchestrator/workflow-starts.ts`, `apps/api/src/orchestrator/workflow-client.ts` |
-| User schedules | `packages/core/src/orchestrator/schedule-*.ts`, `scheduled-task-fires.ts`, `packages/db/src/orchestrator-schedules.ts`, `apps/worker/src/orchestrator/schedules/` (tick), `apps/api/src/orchestrator/scheduled-task-*.ts` (sync, handover, Temporal port), migration 1875 |
+| User schedules | `packages/core/src/orchestrator/schedule-*.ts`, `scheduled-task-fires.ts`, `packages/db/src/orchestrator-schedules.ts`, `apps/worker/src/orchestrator/schedules/` (tick), `apps/api/src/orchestrator/scheduled-task-*.ts` (sync, handover, Temporal port), migration 1876 |
 | Coordinator, dispatch, pickup, sweeper | `apps/worker/src/orchestrator/` |
-| Orchestrator SQL | `packages/db/src/orchestrator*.ts`, migrations 1873+ |
+| Orchestrator SQL | `packages/db/src/orchestrator*.ts`, migrations 1874+ |
 | API workflow client | `apps/api/src/orchestrator/` (composed in `apps/api/src/index.ts`) |
 | Deployment | Helm `orchestrator.*` values, compose, `bun run dev` |
 
-Release note: migrations 1873 to 1875 add tables and the pg-boss schema
+Release note: migrations 1874 to 1876 add tables and the pg-boss schema
 only, and no SECURITY DEFINER routine, so the previous release runs beside
 this one on the same database and a rollback to it passes its readiness
 check after its own provisioning. A freshly migrated database runs

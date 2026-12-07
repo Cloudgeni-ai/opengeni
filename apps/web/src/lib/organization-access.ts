@@ -14,6 +14,7 @@ import {
   ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
   organizationAccessPresetPermissions,
   serviceAccountAllowsPermission,
+  type OrganizationServiceAccountRole,
   type Permission,
 } from "@opengeni/contracts";
 import type {
@@ -53,6 +54,19 @@ export function presetPermissions(
   preset: Exclude<OrganizationAccessPreset, "custom">,
 ): Permission[] {
   return organizationAccessPresetPermissions(preset);
+}
+
+/**
+ * Everything a service account with this role may give its keys, which is what
+ * Full access means for its keys: a member's keys never manage people, keys or
+ * billing. The server accepts this list as an explicit policy.
+ */
+export function serviceAccountFullAccessPermissions(
+  role: OrganizationServiceAccountRole,
+): Permission[] {
+  return presetPermissions("full").filter((permission) =>
+    serviceAccountAllowsPermission(role, permission),
+  );
 }
 
 /**
@@ -123,6 +137,22 @@ export function countLabel(count: number): string {
 export function policySummary(policy: OrganizationAccessPolicy): string {
   if (policy.preset === "custom") return `Custom · ${countLabel(policy.permissions.length)}`;
   return ACCESS_PRESET_COPY[policy.preset].label;
+}
+
+/**
+ * An organization API key's saved access in words. A key holding everything a
+ * member service account may hold is stored as Custom; it reads "Full member
+ * access", what was chosen.
+ */
+export function apiKeyPolicySummary(policy: OrganizationAccessPolicy): string {
+  if (policy.preset === "custom") {
+    const memberFull = serviceAccountFullAccessPermissions("member");
+    const held = new Set<string>(policy.permissions.map(normalizePermission));
+    if (held.has("connections:write")) held.add("connections:personal");
+    if (held.size === memberFull.length && memberFull.every((permission) => held.has(permission)))
+      return "Full member access";
+  }
+  return policySummary(policy);
 }
 
 /** "All workspaces", "Design preview" or "3 workspaces". */

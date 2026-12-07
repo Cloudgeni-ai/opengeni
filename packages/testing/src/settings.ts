@@ -239,6 +239,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     contextCompactionThresholdRatio: 0.9,
     contextReservedOutputTokens: 128_000,
     modelToolOutputTruncationTokens: 10_000,
+    earlierTurnToolOutput: "keep",
     betterAuthSecret: undefined,
     betterAuthAllowedHosts: "",
     betterAuthCookieDomain: undefined,
