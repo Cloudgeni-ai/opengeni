@@ -121,4 +121,28 @@ describe("event appends never write the sessions row", () => {
       select max(sequence)::int sequence from session_events where session_id = ${target.id}`;
     expect(after.cursor_sequence).toBe(last!.sequence);
   }, 60_000);
+
+  test("a generic append is not blocked by a session state writer holding the row", async () => {
+    const scope = await fixture();
+    const target = await session(scope);
+    const before = await rowVersion(target.id);
+    const holder = await shared.admin.reserve();
+    try {
+      await holder`begin`;
+      // What a semantic session-state writer holds while it works.
+      await holder`select id from sessions where id = ${target.id} for no key update`;
+      const append = appendSessionEvents(client.db, scope.workspaceId, target.id, [
+        { type: "session.title_set", payload: { title: "Unblocked", source: "agent" } },
+      ]);
+      const appended = await Promise.race([append, Bun.sleep(2_000).then(() => null)]);
+      await holder`rollback`;
+      await append;
+      expect(appended).not.toBeNull();
+      expect(appended![0]!.sequence).toBe(before.cursor_sequence + 1);
+    } finally {
+      await holder`rollback`.catch(() => undefined);
+      holder.release();
+    }
+    expect((await rowVersion(target.id)).xmin).toBe(before.xmin);
+  }, 60_000);
 });

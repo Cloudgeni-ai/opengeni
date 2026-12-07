@@ -223,6 +223,9 @@ row's own last change. Real lifecycle mutations still update their own fields,
 and a sessions trigger mirrors their activity onto the cursor. Activity uses
 PostgreSQL statement time without moving an existing activity time backwards.
 Lists, filters, discovery, Insights and the public `updatedAt` read the cursor.
+Because an event-only append changes no session state, the generic appender
+holds the session `FOR KEY SHARE` like raw batches: it no longer queues behind
+a semantic writer's `FOR NO KEY UPDATE`, and the cursor row orders the two.
 Receipt and operation checkpoints explicitly request the same narrow fence
 projection as plain event appends; they do not fetch frozen prompts or catalogs
 they never read. Plain mutation callbacks retain their full-row contract. Both

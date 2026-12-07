@@ -239,13 +239,14 @@ test("held session and cursor locks prevent semantic writes and event append seq
       },
     );
     // Confirm actual database contention, rather than interpreting a slow
-    // promise as proof that it is waiting for the lock.
+    // promise as proof that it is waiting for the lock. The event-only append
+    // holds the session with KEY SHARE, so it waits on the cursor row.
     let blocked = false;
     for (let count = 0; count < 100; count += 1) {
       const [row] = await shared.admin`
         select exists(select 1 from pg_stat_activity
           where datname=current_database() and wait_event_type='Lock'
-          and query like '%sessions%') as blocked
+          and query like '%session_event_cursors%') as blocked
       `;
       if (row?.blocked) {
         blocked = true;

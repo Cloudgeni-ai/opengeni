@@ -102329,6 +102329,10 @@ export async function appendSessionEvents(
           rowProjection: "event",
           workspaceId,
           controlLock: "none",
+          // This append changes no session state, and since 1878 it no longer
+          // writes the sessions row: the cursor row is its ordering mutex, so
+          // the session needs only the FK-compatible identity hold.
+          sessionLock: sessionEventRawLaneEnabled() ? "key_share" : "no_key_update",
           sessionIds: [sessionId],
           turnIds,
           attemptIds,

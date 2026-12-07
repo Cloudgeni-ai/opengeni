@@ -139,6 +139,9 @@ projection write and the raw writers' TypeScript projection writes. Explicit
 session-state writers still set `last_sequence` beside their own fields, which
 the regression clamp holds to the cursor, so their `RETURNING` rows stay exact
 until the column is dropped in step 3.
+The generic event-only appender (`appendSessionEvents`) now holds the session
+`FOR KEY SHARE`, like raw batches; writers that change session state keep
+`FOR NO KEY UPDATE`.
 
 1. Move all public `lastSequence` reads to the cursor authority.
 2. Remove compatibility dual-writes.
