@@ -99,6 +99,8 @@ async function buildApi(): Promise<void> {
     entrypoints: [
       join(repositoryRoot, "apps/api/src/index.ts"),
       join(repositoryRoot, "apps/api/src/editable-artifact-kernel-thread-entry.ts"),
+      // Run by hand during a Better Auth secret rotation (docs/deployment.md).
+      join(repositoryRoot, "apps/api/src/reencrypt-managed-auth-tokens.ts"),
     ],
     outdir,
     external: [

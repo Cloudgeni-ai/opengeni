@@ -1,8 +1,9 @@
 /**
  * Rotating OPENGENI_BETTER_AUTH_SECRET with OPENGENI_BETTER_AUTH_SECRET_PREVIOUS
- * (docs/deployment.md, "Rotating signing secrets"): a browser signed in before
- * the switch stays signed in, through Better Auth and Opengeni's own routes,
- * and new cookies are signed with the current secret only.
+ * and OPENGENI_BETTER_AUTH_SECRET_VERSIONED (docs/deployment.md, "Rotating
+ * signing secrets"): a browser signed in before the switch stays signed in,
+ * through Better Auth and Opengeni's own routes, new cookies are signed with
+ * the current secret only, and they survive the end of the rotation.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createDb, type DbClient } from "@opengeni/db";
@@ -32,7 +33,13 @@ afterAll(async () => {
   await shared?.release();
 }, 60_000);
 
-function managedApp(betterAuthSecret: string, betterAuthSecretPrevious?: string) {
+function managedApp(
+  betterAuthSecret: string,
+  options: {
+    previous?: string;
+    versioned?: boolean;
+  } = {},
+) {
   return createApp({
     settings: testSettings({
       databaseUrl: shared.appUrl,
@@ -40,7 +47,8 @@ function managedApp(betterAuthSecret: string, betterAuthSecretPrevious?: string)
       managedAuthSessionSetMode: "legacy",
       managedAuthRequireEmailVerification: false,
       betterAuthSecret,
-      betterAuthSecretPrevious,
+      betterAuthSecretPrevious: options.previous,
+      betterAuthSecretVersioned: options.versioned ?? options.previous !== undefined,
       publicBaseUrl: ORIGIN,
     }),
     db: client.db,
@@ -86,7 +94,7 @@ describe("rotating the Better Auth secret", () => {
     // A bare secret change signs everyone out: the rotation needs PREVIOUS.
     expect(await sessionEmail(managedApp(NEW), oldCookie)).toBeNull();
 
-    const rotating = managedApp(NEW, OLD);
+    const rotating = managedApp(NEW, { previous: OLD });
     expect(await sessionEmail(rotating, oldCookie)).toBe(email);
     // Opengeni's own routes read the same session.
     const workspaces = await rotating.request("/v1/workspaces", {
@@ -103,7 +111,10 @@ describe("rotating the Better Auth secret", () => {
     });
     expect(signIn.status).toBe(200);
     const newCookie = cookiesFrom(signIn);
-    expect(await sessionEmail(managedApp(NEW), newCookie)).toBe(email);
+    // The end of the rotation: the old value is gone, Better Auth stays versioned.
+    const after = managedApp(NEW, { versioned: true });
+    expect(await sessionEmail(after, newCookie)).toBe(email);
+    expect(await sessionEmail(after, oldCookie)).toBeNull();
     expect(await sessionEmail(managedApp(OLD), newCookie)).toBeNull();
   }, 60_000);
 });

@@ -7,6 +7,7 @@ import type {
   GitHubRepositoryPermissions,
   GitHubUserInstallationAccess,
   GitHubUserRepositoryAccess,
+  VerificationSecrets,
 } from "@opengeni/contracts";
 import type { VerifyPublicGitHubRepositoryRefResponse } from "@opengeni/contracts/github-repository-contracts";
 import {
@@ -433,7 +434,7 @@ export function githubOAuthAuthorizeUrl(input: {
 }
 
 /** One secret, or a ring: the first signs, any verifies (the rest are being retired). */
-export type SignedStateSecrets = string | readonly string[];
+type SignedStateSecrets = VerificationSecrets;
 
 function signedStateSecretList(secrets: SignedStateSecrets): readonly string[] {
   return typeof secrets === "string" ? [secrets] : secrets;

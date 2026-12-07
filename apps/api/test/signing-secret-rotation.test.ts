@@ -85,19 +85,28 @@ describe("signed browser state", () => {
 describe("Better Auth secrets", () => {
   test("outside a rotation Better Auth gets exactly the single secret it had before", () => {
     expect(
-      managedAuthSecretOptions({ betterAuthSecret: CURRENT, betterAuthSecretPrevious: undefined }),
+      managedAuthSecretOptions({
+        betterAuthSecret: CURRENT,
+        betterAuthSecretPrevious: undefined,
+        betterAuthSecretVersioned: false,
+      }),
     ).toEqual({ secret: CURRENT });
     expect(
       managedAuthSecretOptions({
         betterAuthSecret: undefined,
         betterAuthSecretPrevious: undefined,
+        betterAuthSecretVersioned: false,
       }),
     ).toEqual({ secret: undefined });
   });
 
   test("during a rotation the current secret signs and the retired one stays the legacy key", () => {
     expect(
-      managedAuthSecretOptions({ betterAuthSecret: CURRENT, betterAuthSecretPrevious: RETIRED }),
+      managedAuthSecretOptions({
+        betterAuthSecret: CURRENT,
+        betterAuthSecretPrevious: RETIRED,
+        betterAuthSecretVersioned: true,
+      }),
     ).toEqual({
       secret: RETIRED,
       secrets: [
@@ -108,6 +117,19 @@ describe("Better Auth secrets", () => {
     expect(managedAuthSecretVersion(CURRENT)).toBe(managedAuthSecretVersion(CURRENT));
     expect(managedAuthSecretVersion(CURRENT)).not.toBe(managedAuthSecretVersion(RETIRED));
     expect(Number.isSafeInteger(managedAuthSecretVersion(CURRENT))).toBe(true);
+  });
+
+  test("after a rotation Better Auth stays versioned with only the current secret", () => {
+    expect(
+      managedAuthSecretOptions({
+        betterAuthSecret: CURRENT,
+        betterAuthSecretPrevious: undefined,
+        betterAuthSecretVersioned: true,
+      }),
+    ).toEqual({
+      secret: CURRENT,
+      secrets: [{ version: managedAuthSecretVersion(CURRENT), value: CURRENT }],
+    });
   });
 });
 
@@ -129,6 +151,14 @@ describe("re-signing Better Auth cookies", () => {
     expect(headers.get("cookie")).toBe(
       `theme=dark; __Secure-better-auth.session_token=${signed(token, CURRENT)}; better-auth.dont_remember=${signed("true", CURRENT)}; other=${signed("x", "unrelated-secret")}`,
     );
+  });
+
+  test("a quoted cookie value is re-signed like an unquoted one", () => {
+    const headers = new Headers({
+      cookie: `better-auth.session_token="${signed(token, RETIRED)}"`,
+    });
+    resignRetiredManagedAuthCookies(headers, CURRENT, [RETIRED], names);
+    expect(headers.get("cookie")).toBe(`better-auth.session_token=${signed(token, CURRENT)}`);
   });
 
   test("current, foreign and malformed cookies are left exactly as sent", () => {

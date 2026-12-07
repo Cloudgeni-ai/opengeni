@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { ErrorCode, Permission, signedDelegatedAccessTokenClaims } from "@opengeni/contracts";
+import {
+  ErrorCode,
+  Permission,
+  signedDelegatedAccessTokenClaims,
+  type VerificationSecrets,
+} from "@opengeni/contracts";
 import {
   messageFingerprint,
   normalizeFingerprintMessage,
@@ -196,7 +201,7 @@ const USER_AGENT_PRODUCT =
 
 export async function rejectedCallerLogAttributes(
   headers: Headers,
-  delegationSecrets: string | readonly string[] | undefined,
+  delegationSecrets: VerificationSecrets | undefined,
 ): Promise<RejectedCallerAttributes> {
   const attributes: RejectedCallerAttributes = {};
   const product = USER_AGENT_PRODUCT.exec(headers.get("user-agent")?.trim() ?? "");

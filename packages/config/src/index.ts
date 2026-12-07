@@ -2686,6 +2686,10 @@ const SettingsSchema = z.object({
    * decrypts stored sign-in tokens, never signs or encrypts. Unset outside a
    * rotation. */
   betterAuthSecretPrevious: z.string().optional(),
+  /** Keep Better Auth on versioned secrets. Set from the first Better Auth
+   * rotation on and never unset: stored sign-in tokens written since then
+   * carry a secret version that the single-secret configuration can't read. */
+  betterAuthSecretVersioned: EnvBoolean.default(false),
   betterAuthAllowedHosts: z.string().default(""),
   betterAuthCookieDomain: z.string().optional(),
   /** Better Auth cookie name prefix; unset keeps Better Auth's default ("better-auth"). */
@@ -7323,6 +7327,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     signupMailMxLookupTimeoutMs: optional("OPENGENI_SIGNUP_MAIL_MX_LOOKUP_TIMEOUT_MS"),
     betterAuthSecret: optional("OPENGENI_BETTER_AUTH_SECRET"),
     betterAuthSecretPrevious: optional("OPENGENI_BETTER_AUTH_SECRET_PREVIOUS"),
+    betterAuthSecretVersioned: optional("OPENGENI_BETTER_AUTH_SECRET_VERSIONED"),
     betterAuthAllowedHosts: optional("OPENGENI_BETTER_AUTH_ALLOWED_HOSTS"),
     betterAuthCookieDomain: optional("OPENGENI_BETTER_AUTH_COOKIE_DOMAIN"),
     betterAuthCookiePrefix: optional("OPENGENI_BETTER_AUTH_COOKIE_PREFIX"),
@@ -7653,15 +7658,23 @@ export function signingSecretRotationIssues(settings: Settings): string[] {
     else if (previous.trim() === current.trim())
       issues.push(`${name}_PREVIOUS must differ from ${name}`);
   }
+  // Tokens Better Auth stores during a rotation carry a secret version; the
+  // single-secret configuration can't read them once the rotation ends.
+  if (settings.betterAuthSecretPrevious?.trim() && !settings.betterAuthSecretVersioned)
+    issues.push(
+      "OPENGENI_BETTER_AUTH_SECRET_PREVIOUS requires OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true (keep it set after the rotation)",
+    );
   // These fall back to the delegation secret when unset, so rotating it would
   // silently invalidate every enrollment, stream and relay credential too.
   if (settings.delegationSecretPrevious?.trim()) {
     if (!settings.enrollmentSigningSecret?.trim())
       issues.push(
-        "OPENGENI_ENROLLMENT_SIGNING_SECRET must be set while rotating the delegation secret",
+        "OPENGENI_ENROLLMENT_SIGNING_SECRET must be set to the delegation secret's value from before the rotation (a new value would invalidate every Connected Machine enrollment)",
       );
     if (!settings.streamTokenSecret?.trim())
-      issues.push("OPENGENI_STREAM_TOKEN_SECRET must be set while rotating the delegation secret");
+      issues.push(
+        "OPENGENI_STREAM_TOKEN_SECRET must be set to the delegation secret's value from before the rotation (a new value would invalidate every stream and relay credential)",
+      );
   }
   return issues;
 }

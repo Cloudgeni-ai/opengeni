@@ -1,37 +1,126 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { resolveBetterAuthVerificationSecrets, type Settings } from "@opengeni/config";
+import type { ManagedAuth } from "@opengeni/core";
+import { symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
 
 /**
  * Better Auth's secret options for this deployment. Outside a rotation this is
- * the single `secret`, exactly as before. While
- * `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` is set, Better Auth runs on versioned
- * secrets: the current one signs and encrypts, both decrypt stored sign-in
- * (OAuth) tokens written under a version, and the retired one stays Better
- * Auth's legacy secret so tokens it encrypted before the switch (bare, without
- * a version) still decrypt.
+ * the single `secret`, exactly as before, until
+ * `OPENGENI_BETTER_AUTH_SECRET_VERSIONED` is set. Versioned, the current secret
+ * signs and encrypts and stored sign-in (OAuth) tokens carry its version. While
+ * `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` is also set, both decrypt versioned
+ * tokens and the retired one stays Better Auth's legacy secret, so tokens
+ * encrypted before the switch (bare, without a version) still decrypt until
+ * {@link reencryptManagedAuthTokens} rewrites them.
  *
  * Versions derive from the secret values, so every pod agrees on them without
  * extra configuration and a version keeps naming the same value across later
  * rotations.
  */
 export function managedAuthSecretOptions(
-  settings: Pick<Settings, "betterAuthSecret" | "betterAuthSecretPrevious">,
+  settings: Pick<
+    Settings,
+    "betterAuthSecret" | "betterAuthSecretPrevious" | "betterAuthSecretVersioned"
+  >,
 ): { secret: string | undefined; secrets?: Array<{ version: number; value: string }> } {
   const ring = resolveBetterAuthVerificationSecrets(settings);
   const [current, previous] = ring;
-  if (!current || !previous) return { secret: settings.betterAuthSecret };
+  if (!current || (!previous && !settings.betterAuthSecretVersioned)) {
+    return { secret: settings.betterAuthSecret };
+  }
   const secrets = ring.map((value) => ({ version: managedAuthSecretVersion(value), value }));
-  if (secrets[0]!.version === secrets[1]!.version) {
+  if (secrets.length > 1 && secrets[0]!.version === secrets[1]!.version) {
     throw new Error(
       "OPENGENI_BETTER_AUTH_SECRET and OPENGENI_BETTER_AUTH_SECRET_PREVIOUS derive the same secret version; generate a new OPENGENI_BETTER_AUTH_SECRET",
     );
   }
-  return { secret: previous, secrets };
+  return { secret: previous ?? current, secrets };
 }
 
 /** A stable non-negative version number for a secret value (28 bits of its SHA-256). */
 export function managedAuthSecretVersion(value: string): number {
   return Number.parseInt(createHash("sha256").update(value, "utf8").digest("hex").slice(0, 7), 16);
+}
+
+/** Stored sign-in token columns Better Auth encrypts (`encryptOAuthTokens`). */
+const ENCRYPTED_TOKEN_FIELDS = ["accessToken", "refreshToken"] as const;
+
+export type ManagedAuthTokenReencryption = {
+  /** Stored tokens already under the current secret's version. */
+  current: number;
+  /** Tokens rewritten under the current secret (counted, not written, when checking). */
+  reencrypted: number;
+  /** Tokens no configured secret can decrypt, by sign-in identity id. */
+  unreadable: string[];
+};
+
+/**
+ * Rewrite every stored sign-in (OAuth) token under the current Better Auth
+ * secret, so the previous secret can be dropped without making any of them
+ * unreadable. Run it after the Better Auth switch has rolled out, while
+ * `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` is still set, and again with
+ * `check` to confirm nothing is left. Each write only lands if the token is
+ * unchanged since it was read, so a concurrent refresh always wins.
+ */
+export async function reencryptManagedAuthTokens(
+  auth: ManagedAuth,
+  options: { check?: boolean; pageSize?: number } = {},
+): Promise<ManagedAuthTokenReencryption> {
+  const context = await auth.$context;
+  if (!context.options.account?.encryptOAuthTokens) {
+    return { current: 0, reencrypted: 0, unreadable: [] };
+  }
+  const key = context.secretConfig;
+  if (typeof key === "string") {
+    throw new Error(
+      "Re-encrypting stored sign-in tokens needs OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true",
+    );
+  }
+  const currentPrefix = `$ba$${key.currentVersion}$`;
+  const pageSize = options.pageSize ?? 200;
+  const result: ManagedAuthTokenReencryption = { current: 0, reencrypted: 0, unreadable: [] };
+  for (let offset = 0; ; offset += pageSize) {
+    const accounts = await context.adapter.findMany<Record<string, unknown>>({
+      model: "account",
+      limit: pageSize,
+      offset,
+      sortBy: { field: "id", direction: "asc" },
+    });
+    for (const account of accounts) {
+      const id = String(account.id);
+      for (const field of ENCRYPTED_TOKEN_FIELDS) {
+        const stored = account[field];
+        if (typeof stored !== "string" || !looksEncrypted(stored)) continue;
+        if (stored.startsWith(currentPrefix)) {
+          result.current += 1;
+          continue;
+        }
+        let plain: string;
+        try {
+          plain = await symmetricDecrypt({ key, data: stored });
+        } catch {
+          result.unreadable.push(id);
+          continue;
+        }
+        result.reencrypted += 1;
+        if (options.check) continue;
+        await context.adapter.update({
+          model: "account",
+          where: [
+            { field: "id", value: id },
+            { field, value: stored },
+          ],
+          update: { [field]: await symmetricEncrypt({ key, data: plain }) },
+        });
+      }
+    }
+    if (accounts.length < pageSize) return result;
+  }
+}
+
+// Better Auth's own test for an encrypted (rather than plaintext) stored token.
+function looksEncrypted(token: string): boolean {
+  return token.startsWith("$ba$") || (token.length % 2 === 0 && /^[0-9a-f]+$/i.test(token));
 }
 
 /**
@@ -110,9 +199,12 @@ function resignedCookieValue(
   retired: readonly string[],
   accepts: (value: string) => boolean,
 ): string | null {
+  // better-call strips one pair of surrounding quotes before verifying.
+  const unquoted =
+    raw.length > 1 && raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
   let decoded: string;
   try {
-    decoded = decodeURIComponent(raw);
+    decoded = decodeURIComponent(unquoted);
   } catch {
     return null;
   }
