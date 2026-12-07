@@ -8,7 +8,7 @@ import {
 } from "react";
 
 import { cn } from "../lib/cn";
-import { cachedLogoFit, cachedLogoInk, measureLogo, type LogoFit, type LogoInk } from "../logo-fit";
+import { cachedLogo, measureLogo, type LogoFit, type MeasuredLogo } from "../logo-fit";
 import { displayImageSrc } from "../lib/content-hosting";
 
 /* ----------------------------------------------------------------------------
@@ -188,12 +188,7 @@ function LogoImage({
   fallback: ReactNode;
 }) {
   const [failed, setFailed] = useState(false);
-  const [measured, setMeasured] = useState<{ fit: LogoFit; ink: LogoInk | null } | undefined>(
-    () => {
-      const cached = cachedLogoFit(src);
-      return cached ? { fit: cached, ink: cachedLogoInk(src) ?? null } : undefined;
-    },
-  );
+  const [measured, setMeasured] = useState<MeasuredLogo | undefined>(() => cachedLogo(src));
   const resolved = fit === "auto" ? measured?.fit : fit;
   // A one-colour mark takes the theme's ink on the tile instead of a light
   // plate; until measured it stays hidden, so it never shows in the wrong ink.

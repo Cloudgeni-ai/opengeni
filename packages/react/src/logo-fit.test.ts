@@ -1,12 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import {
-  cachedLogoFit,
-  cachedLogoInk,
-  logoFitFromPixels,
-  logoInkFromPixels,
-  measureLogo,
-} from "./logo-fit";
+import { cachedLogo, logoFitFromPixels, logoInkFromPixels, measureLogo } from "./logo-fit";
 
 const SIZE = 32;
 
@@ -77,7 +71,7 @@ describe("measureLogo", () => {
       },
     } as unknown as HTMLImageElement;
     expect(measureLogo("https://cdn.example.test/logo.png", tainted).fit).toBe("contain");
-    expect(cachedLogoFit("https://cdn.example.test/logo.png")).toBe("contain");
+    expect(cachedLogo("https://cdn.example.test/logo.png")?.fit).toBe("contain");
   });
 
   test("reads the drawn pixels of a loaded image", () => {
@@ -95,7 +89,7 @@ describe("measureLogo", () => {
       },
     } as unknown as HTMLImageElement;
     expect(measureLogo("/v1/catalog-assets/icon.png", image).fit).toBe("cover");
-    expect(cachedLogoFit("/v1/catalog-assets/icon.png")).toBe("cover");
+    expect(cachedLogo("/v1/catalog-assets/icon.png")?.fit).toBe("cover");
   });
 });
 
@@ -162,12 +156,12 @@ describe("logoInkFromPixels", () => {
       fit: "contain",
       ink: "dark",
     });
-    expect(cachedLogoInk("/favicon.ico")).toBe("dark");
+    expect(cachedLogo("/favicon.ico")?.ink).toBe("dark");
     const blackIcon = pixels(() => true);
     expect(measureLogo("/black-app-icon.png", image(blackIcon))).toEqual({
       fit: "cover",
       ink: null,
     });
-    expect(cachedLogoInk("/never-measured.png")).toBeUndefined();
+    expect(cachedLogo("/never-measured.png")?.ink).toBeUndefined();
   });
 });

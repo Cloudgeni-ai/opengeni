@@ -26,41 +26,19 @@ export type LogoFit = "cover" | "contain";
 /** A one-colour mark's ink; coloured logos and app icons have none. */
 export type LogoInk = "dark" | "light";
 
+/** What one image measured to: its fit, and a mark's ink (null for none). */
+export type MeasuredLogo = { fit: LogoFit; ink: LogoInk | null };
+
 const SAMPLE = 32;
 const OPAQUE_ALPHA = 250;
 const SQUARE_TOLERANCE = 0.1;
 const CACHE_LIMIT = 2_000;
-/** Pixels at least this opaque are the mark itself, not its soft edge. */
-const INK_ALPHA = 128;
-/** Fewer drawn pixels than this is too little to judge. */
-const INK_MIN_PIXELS = 8;
-/** A mark leaves at least this share of its sample transparent; a solid image is not a mark. */
-const INK_MAX_COVER = 0.85;
-/** Brightest channel of a dark ink, darkest channel of a light one (0-255). */
-const DARK_INK_MAX = 96;
-const LIGHT_INK_MIN = 200;
-/** Channel spread a grey may have before it counts as a colour. */
-const GREY_SPREAD = 16;
 
-const fits = new Map<string, { fit: LogoFit; ink: LogoInk | null }>();
+const fits = new Map<string, MeasuredLogo>();
 
-/** The fit measured earlier for this exact `src`, if any. */
-export function cachedLogoFit(src: string): LogoFit | undefined {
-  return fits.get(src)?.fit;
-}
-
-/** The ink measured earlier for this exact `src`: undefined until measured, null for none. */
-export function cachedLogoInk(src: string): LogoInk | null | undefined {
-  return fits.get(src)?.ink;
-}
-
-function remember(src: string, fit: LogoFit, ink: LogoInk | null = null) {
-  if (fits.size >= CACHE_LIMIT) {
-    const oldest = fits.keys().next().value;
-    if (oldest !== undefined) fits.delete(oldest);
-  }
-  fits.set(src, { fit, ink });
-  return { fit, ink };
+/** What this exact `src` measured to earlier, if it was. */
+export function cachedLogo(src: string): MeasuredLogo | undefined {
+  return fits.get(src);
 }
 
 /** The pixels the decision reads: RGBA of a `SAMPLE`×`SAMPLE` scaled copy. */
@@ -97,23 +75,25 @@ export function logoFitFromPixels(
  * light grey, otherwise null (a coloured or two-tone logo, a solid image with
  * little or no transparency, or too little to judge).
  */
-export function logoInkFromPixels(pixels: LogoPixels): LogoInk | null {
-  const { data } = pixels;
+export function logoInkFromPixels({ width, height, data }: LogoPixels): LogoInk | null {
+  // The thresholds are inline (0-255 channels) to keep this startup code small.
   let drawn = 0;
   let dark = true;
   let light = true;
-  for (let index = 0; index < pixels.width * pixels.height * 4; index += 4) {
-    if ((data[index + 3] ?? 0) < INK_ALPHA) continue;
-    const rgb = [data[index] ?? 0, data[index + 1] ?? 0, data[index + 2] ?? 0];
+  for (let at = 0; at < width * height * 4; at += 4) {
+    // At least half opaque: the mark itself, not its soft edge.
+    if ((data[at + 3] ?? 0) < 128) continue;
+    const rgb = [data[at] ?? 0, data[at + 1] ?? 0, data[at + 2] ?? 0];
     const high = Math.max(...rgb);
     const low = Math.min(...rgb);
-    if (high - low > GREY_SPREAD) return null;
-    dark &&= high <= DARK_INK_MAX;
-    light &&= low >= LIGHT_INK_MIN;
-    drawn += 1;
+    // A spread over 16 between channels is a colour, not a grey.
+    if (high - low > 16) return null;
+    dark &&= high <= 96;
+    light &&= low >= 200;
+    drawn++;
   }
-  if (drawn < INK_MIN_PIXELS || drawn > pixels.width * pixels.height * INK_MAX_COVER) return null;
-  return dark ? "dark" : light ? "light" : null;
+  // Too little to judge, or a solid image (a mark leaves 15% or more transparent).
+  return drawn < 8 || drawn > width * height * 0.85 ? null : dark ? "dark" : light ? "light" : null;
 }
 
 /**
@@ -121,23 +101,25 @@ export function logoInkFromPixels(pixels: LogoPixels): LogoInk | null {
  * under `src`. Never throws: an unreadable image (tainted canvas, no 2D
  * context) is a mark with no ink.
  */
-export function measureLogo(
-  src: string,
-  image: HTMLImageElement,
-): { fit: LogoFit; ink: LogoInk | null } {
-  const known = fits.get(src);
-  if (known) return known;
+export function measureLogo(src: string, image: HTMLImageElement): MeasuredLogo {
+  let measured = fits.get(src);
+  if (measured) return measured;
+  measured = { fit: "contain", ink: null };
   try {
     const canvas = image.ownerDocument.createElement("canvas");
     canvas.width = SAMPLE;
     canvas.height = SAMPLE;
     const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) return remember(src, "contain");
-    context.drawImage(image, 0, 0, SAMPLE, SAMPLE);
-    const pixels = context.getImageData(0, 0, SAMPLE, SAMPLE);
-    const fit = logoFitFromPixels(image.naturalWidth, image.naturalHeight, pixels);
-    return remember(src, fit, fit === "contain" ? logoInkFromPixels(pixels) : null);
+    if (context) {
+      context.drawImage(image, 0, 0, SAMPLE, SAMPLE);
+      const pixels = context.getImageData(0, 0, SAMPLE, SAMPLE);
+      const fit = logoFitFromPixels(image.naturalWidth, image.naturalHeight, pixels);
+      measured = { fit, ink: fit === "contain" ? logoInkFromPixels(pixels) : null };
+    }
   } catch {
-    return remember(src, "contain");
+    // Unreadable: a mark with no ink.
   }
+  if (fits.size >= CACHE_LIMIT) fits.delete(fits.keys().next().value!);
+  fits.set(src, measured);
+  return measured;
 }

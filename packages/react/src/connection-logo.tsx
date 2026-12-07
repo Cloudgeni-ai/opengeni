@@ -1,6 +1,6 @@
 import { useCallback, useState, type ReactNode } from "react";
 
-import { cachedLogoFit, cachedLogoInk, measureLogo, type LogoFit, type LogoInk } from "./logo-fit";
+import { cachedLogo, measureLogo, type MeasuredLogo } from "./logo-fit";
 import { displayImageSrc } from "./lib/content-hosting";
 
 /**
@@ -24,14 +24,11 @@ export function ConnectionLogo({
   loading?: boolean;
 }) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const [measured, setMeasured] = useState<{
-    src: string;
-    fit: LogoFit;
-    ink: LogoInk | null;
-  } | null>(null);
+  const [measured, setMeasured] = useState<(MeasuredLogo & { src: string }) | null>(null);
   const showImage = Boolean(src && src !== failedSrc);
-  const fit = src ? (measured?.src === src ? measured.fit : cachedLogoFit(src)) : undefined;
-  const ink = src ? (measured?.src === src ? measured.ink : cachedLogoInk(src)) : undefined;
+  const known = src ? (measured?.src === src ? measured : cachedLogo(src)) : undefined;
+  const fit = known?.fit;
+  const ink = known?.ink;
   // An image already decoded before hydration never fires onLoad again.
   const measureIfLoaded = useCallback(
     (image: HTMLImageElement | null) => {
