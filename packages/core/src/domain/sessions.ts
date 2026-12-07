@@ -1161,6 +1161,10 @@ export async function createAndStartSessionWithOutcome(input: {
   /** Internal database-only composition seam. The exact session shell and this
    * linkage commit together before its first event/turn can be initialized. */
   beforeCreateCommit?: (tx: Database, sessionId: string) => Promise<void>;
+  /** `beforeCreateCommit` reauthorizes external continuation authority, which
+   * holds the organization membership lock exclusively; the create takes it
+   * exclusively up front instead of shared. */
+  organizationMembershipFence?: "exclusive";
   /** Backend-only accepted-work composition. Recheck live caller authority
    * here before capturing; session-shell authorization may have happened in
    * an earlier transaction. Called only for a newly inserted initial turn. */
@@ -1571,6 +1575,9 @@ export async function createAndStartSessionWithOutcome(input: {
           allowNestedAgentDepthIncrease: input.allowNestedAgentDepthIncrease ?? false,
           subjectId: input.subjectId ?? null,
           ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
+          ...(input.organizationMembershipFence
+            ? { organizationMembershipFence: input.organizationMembershipFence }
+            : {}),
         }),
     ).catch((error: unknown) => {
       throw repositoryRemovedHttpError(error);
@@ -1698,6 +1705,9 @@ export async function createAndStartSessionWithOutcome(input: {
         allowNestedAgentDepthIncrease: input.allowNestedAgentDepthIncrease ?? false,
         subjectId: input.subjectId ?? null,
         ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
+        ...(input.organizationMembershipFence
+          ? { organizationMembershipFence: input.organizationMembershipFence }
+          : {}),
       }),
     );
   } catch (error) {
@@ -4664,6 +4674,8 @@ async function createSessionForRequestInFileScope(
       sandboxGroupId,
       metadata: creationMetadata ?? {},
       ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
+      // External continuation reauthorizes under the exclusive lock.
+      ...(externalCommitAuthorizer ? { organizationMembershipFence: "exclusive" as const } : {}),
 
       ...(payload.startMode !== "realtime"
         ? {
