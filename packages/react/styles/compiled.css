@@ -16280,7 +16280,7 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   --og-connection-mark-plate: var(--og-color-fg,#fafafa);
 }
 :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]):where(.og-root),:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]):has(:where(.og-root)),:where(.og-root) :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]) {
-  --og-connection-mark-plate: var(--og-connection-icon-background, var(--og-color-surface-2,#f1f3f5));
+  --og-connection-mark-plate: var(--og-connection-icon-background, var(--og-color-surface-2,#232323));
 }
 :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img):where(.og-root),:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img):has(:where(.og-root)),:where(.og-root) :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img) {
   filter: var(--og-logo-dark-ink-filter, invert(1));

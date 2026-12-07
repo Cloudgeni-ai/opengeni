@@ -188,7 +188,7 @@
 .og-connection-logo[data-fit="contain"] img { padding:20%; }
 :where(.dark, [data-og-theme="dark"]) .og-connection-logo { --og-connection-mark-plate:var(--og-color-fg,#fafafa); }
 /* A one-colour mark (data-ink, see logo-fit) needs no light plate: it takes the theme's ink on the tile itself. The plate and the ink change under the same theme selectors, so a host using connect.css without the theme tokens still gets a visible mark. */
-:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink] { --og-connection-mark-plate:var(--og-connection-icon-background, var(--og-color-surface-2,#f1f3f5)); }
+:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink] { --og-connection-mark-plate:var(--og-connection-icon-background, var(--og-color-surface-2,#232323)); }
 :where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img { filter:var(--og-logo-dark-ink-filter, invert(1)); }
 :where([data-og-theme="light"]) .og-connection-logo[data-ink="light"] img { filter:var(--og-logo-light-ink-filter, invert(1)); }
 :where([data-og-theme="light"]) .og-connection-logo { --og-connection-mark-plate:var(--og-color-surface,#ffffff); }

@@ -28,7 +28,7 @@ describe("one-colour logos in connect.css alone", () => {
   test("a dark theme drops the light plate and turns a dark mark light itself", async () => {
     const css = await rules();
     expect(css.get(`${DARK} .og-connection-logo[data-ink]`)?.["--og-connection-mark-plate"]).toBe(
-      "var(--og-connection-icon-background, var(--og-color-surface-2,#f1f3f5))",
+      "var(--og-connection-icon-background, var(--og-color-surface-2,#232323))",
     );
     // Without the tokens the filter still inverts, so the mark is never black on a dark tile.
     expect(css.get(`${DARK} .og-connection-logo[data-ink="dark"] img`)?.filter).toBe(
