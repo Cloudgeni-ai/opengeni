@@ -4163,9 +4163,9 @@ billed at provider cost plus the configured credit margin (zero when
 `OPENGENI_CREDIT_MARGIN_BPS_OVERRIDE=0`). [Web search](web-search.md) owns the provider
 table, failover, URL rules, prices and the evaluation script.
 
-## Workspace AWS IAM roles (1874)
+## Workspace AWS IAM roles (1875)
 
-`1874_workspace_aws_roles.sql` is rolling: it adds the
+`1875_workspace_aws_roles.sql` is rolling: it adds the
 `workspace_aws_roles` table. Older processes never read it. The feature is
 off until the deployment opts in:
 
