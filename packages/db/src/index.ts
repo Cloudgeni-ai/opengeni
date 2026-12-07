@@ -14664,23 +14664,45 @@ export async function persistProviderOAuthConnection(
         ) {
           return null;
         }
+        const sameAccount = [
+          eq(schema.connections.workspaceId, input.workspaceId),
+          exactOwner,
+          eq(schema.connections.providerDomain, input.providerDomain),
+          eq(schema.connections.kind, "oauth2"),
+          sql`${schema.connections.metadata} ->> 'credentialRole' = ${input.credentialRole}`,
+          sql`${schema.connections.metadata} ->> 'providerFamily' = ${input.providerFamily}`,
+          sql`${schema.connections.metadata} ->> 'providerPrincipalId' = ${input.providerPrincipalId}`,
+        ];
+        // Reconnecting a row that was revoked while another live row holds the
+        // same account (a duplicate from before one live row per account)
+        // continues on that live row, as a new sign-in does: reactivating the
+        // revoked row would collide with it.
+        const live =
+          requested?.status === "revoked"
+            ? (
+                await tx
+                  .select(connectionMetadataColumns)
+                  .from(schema.connections)
+                  .where(
+                    and(
+                      ...sameAccount,
+                      ne(schema.connections.status, "revoked"),
+                      ne(schema.connections.id, requested.id),
+                    ),
+                  )
+                  .orderBy(desc(schema.connections.updatedAt), desc(schema.connections.id))
+                  .for("update")
+                  .limit(1)
+              )[0]
+            : undefined;
         const existing =
+          live ??
           requested ??
           (
             await tx
               .select(connectionMetadataColumns)
               .from(schema.connections)
-              .where(
-                and(
-                  eq(schema.connections.workspaceId, input.workspaceId),
-                  exactOwner,
-                  eq(schema.connections.providerDomain, input.providerDomain),
-                  eq(schema.connections.kind, "oauth2"),
-                  sql`${schema.connections.metadata} ->> 'credentialRole' = ${input.credentialRole}`,
-                  sql`${schema.connections.metadata} ->> 'providerFamily' = ${input.providerFamily}`,
-                  sql`${schema.connections.metadata} ->> 'providerPrincipalId' = ${input.providerPrincipalId}`,
-                ),
-              )
+              .where(and(...sameAccount))
               // A live row first: reactivating a revoked duplicate would
               // collide with the live row that holds the account.
               .orderBy(

@@ -9,6 +9,7 @@ import {
   MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
   MICROSOFT_SHAREPOINT_INTEGRATION_DEFINITION,
   integrationDefinitionById,
+  type IntegrationDefinition,
 } from "@opengeni/capabilities";
 import type { Settings } from "@opengeni/config";
 import {
@@ -190,6 +191,15 @@ function providerFixture() {
           },
           "/me/joinedTeams": {
             get: { operationId: "listJoinedTeams", responses: { "200": { description: "Teams" } } },
+          },
+          "/me/calendars": {
+            get: {
+              operationId: "listCalendars",
+              responses: { "200": { description: "Calendars" } },
+            },
+          },
+          "/me/messages": {
+            get: { operationId: "listMessages", responses: { "200": { description: "Messages" } } },
           },
           "/drives/{drive-id}/items/{driveItem-id}": {
             get: {
@@ -2110,6 +2120,252 @@ describe("API Integration provider OAuth", () => {
         )
         .map((instance) => instance.instanceKey),
     ).toEqual([`account-${first.id}`]);
+  }, 60_000);
+
+  /**
+   * Connect cards for one person: a workspace member, or an embedded
+   * product's own user acting through the product's key.
+   */
+  async function cardConnector(actor: "member" | "external user") {
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const app = testApp(fixture);
+    let headers: Record<string, string> = {
+      authorization: await bearer(workspace),
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    let subjectId = workspace.subjectId;
+    if (actor === "external user") {
+      const token = crypto.randomUUID();
+      await createOrganizationApiKey(client.db, {
+        accountId: workspace.accountId,
+        name: "Embedding product",
+        prefix: "fixture",
+        keyHash: createHash("sha256").update(token).digest("hex"),
+        permissions: [
+          "workspace:read",
+          "connections:read",
+          "connections:write",
+          "members:manage",
+          "capabilities:manage",
+        ],
+      });
+      headers = { ...headers, authorization: `Bearer ${token}` };
+      const identity = { externalId: "embedded-person", source: "embedding-product" };
+      const onboarded = await app.request(
+        `/v1/workspaces/${workspace.workspaceId}/external-members`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            identity,
+            permissions: [
+              "workspace:read",
+              "connections:read",
+              "connections:write",
+              "capabilities:manage",
+            ],
+          }),
+        },
+      );
+      expect(onboarded.status).toBe(200);
+      subjectId = (await onboarded.json()).subjectId;
+      headers = {
+        ...headers,
+        "x-opengeni-external-actor": encodeURIComponent(
+          JSON.stringify({ mode: "external", identity }),
+        ),
+      };
+    }
+    const base = `/v1/workspaces/${workspace.workspaceId}/connect/attempts`;
+    // Microsoft reports the resource's consented scopes, never offline_access.
+    const graph = (scopes: readonly string[]) =>
+      scopes.filter((scope) => !["offline_access", "openid", "profile", "email"].includes(scope));
+    /** The card's one-tap Connect, through the provider's redirect back. */
+    const connect = async (
+      definition: IntegrationDefinition,
+      granted: readonly string[],
+      card: Record<string, unknown> = {},
+    ) => {
+      const begun = await app.request(base, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          providerId: definition.id,
+          ownership: "personal",
+          returnUrl: "https://host.example/chat",
+          idempotencyKey: crypto.randomUUID(),
+          ...card,
+        }),
+      });
+      expect(begun.status).toBe(200);
+      const attempt = await begun.json();
+      fixture.microsoftPlans.push({ scopes: graph(granted), refreshToken: "microsoft-refresh" });
+      const state = new URL(attempt.nextAction.url).searchParams.get("state")!;
+      const returned = await callback(fixture, state);
+      expect(returned.status).toBe(302);
+      expect(returned.headers.get("location")).toBe("https://host.example/chat");
+      return await (await app.request(`${base}/${attempt.id}`, { headers })).json();
+    };
+    const account = async (id: string) =>
+      (await listConnectionsMetadata(client.db, workspace.workspaceId, subjectId)).find(
+        (connection) => connection.id === id,
+      )!;
+    const boundTo = async (connectionId: string) =>
+      (await listInstalledApiIntegrations(client.db, workspace.workspaceId, subjectId))
+        .filter((instance) => instance.connectionRef?.connectionId === connectionId)
+        .map((instance) => instance.definitionId)
+        .sort();
+    return { workspace, fixture, app, headers, subjectId, base, connect, account, boundTo };
+  }
+
+  const MAIL_AND_CALENDAR = [
+    ...MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.authentication.scopes,
+    ...MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.authentication.scopes,
+  ];
+
+  for (const actor of ["member", "external user"] as const)
+    test(`connecting another service on an account that already has one binds it and updates the account (${actor})`, async () => {
+      if (!available) return;
+      const card = await cardConnector(actor);
+      const calendar = await card.connect(
+        MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+        MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.authentication.scopes,
+      );
+      expect(calendar).toMatchObject({ state: "complete", integrationInstalled: true });
+      const before = await card.account(calendar.account.id);
+
+      const mail = await card.connect(
+        MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+        MAIL_AND_CALENDAR,
+      );
+      expect(mail).toMatchObject({
+        state: "complete",
+        credentialsCommitted: true,
+        integrationInstalled: true,
+        account: { id: calendar.account.id },
+      });
+      const after = await card.account(calendar.account.id);
+      expect(after.version).toBeGreaterThan(before.version);
+      expect(after.metadata.authorizedDefinitionIds).toEqual(
+        expect.arrayContaining([
+          MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.id,
+          MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+        ]),
+      );
+      expect(await card.boundTo(calendar.account.id)).toEqual(
+        [
+          MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.id,
+          MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+        ].sort(),
+      );
+    }, 60_000);
+
+  test("reconnecting a service whose account row was revoked as a duplicate binds it to the live account", async () => {
+    if (!available) return;
+    const card = await cardConnector("external user");
+    const calendar = await card.connect(
+      MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+      MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.authentication.scopes,
+    );
+    const mail = await card.connect(
+      MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+      MAIL_AND_CALENDAR,
+    );
+    const live = calendar.account.id as string;
+    expect(mail.account.id).toBe(live);
+    // Before one live row per account was enforced, a second sign-in to the
+    // same account could add a second row. That duplicate was later revoked,
+    // and the Mail it held still points at it.
+    const duplicate = crypto.randomUUID();
+    await shared!.admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`INSERT INTO connections
+        SELECT (jsonb_populate_record(c, jsonb_build_object(
+          'id', ${duplicate}::uuid, 'status', 'revoked', 'version', 5,
+          'authority_id', gen_random_uuid(), 'create_operation_id', null))).*
+        FROM connections c WHERE c.id = ${live}::uuid`;
+      await sql`UPDATE integration_facet_bindings SET connection_id = ${duplicate}::uuid
+        WHERE connection_id = ${live}::uuid
+          AND binding_key = ${mail.installationTarget.instanceKey}`;
+    });
+    expect(await card.boundTo(duplicate)).toEqual([
+      MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+    ]);
+    const before = await card.account(live);
+    // The card offers to reconnect the Mail that lost its sign-in.
+    const listed = (
+      await (
+        await card.app.request(`/v1/workspaces/${card.workspace.workspaceId}/integrations`, {
+          headers: card.headers,
+        })
+      ).json()
+    ).integrations as Array<Record<string, unknown>>;
+    const lapsed = listed.find(
+      (instance) =>
+        instance.definitionId === MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id &&
+        instance.ownership === "personal" &&
+        !instance.connected,
+    )!;
+    expect(lapsed.connectionId).toBe(duplicate);
+    const reconnected = await card.connect(
+      MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+      MAIL_AND_CALENDAR,
+      {
+        reconnectAccountId: duplicate,
+        installationTarget: {
+          instanceKey: lapsed.instanceKey,
+          displayName: lapsed.displayName,
+          expectedInstanceVersion: lapsed.instanceVersion,
+        },
+      },
+    );
+    expect(reconnected).toMatchObject({
+      state: "complete",
+      credentialsCommitted: true,
+      integrationInstalled: true,
+      account: { id: live },
+    });
+    expect((await card.account(live)).version).toBeGreaterThan(before.version);
+    expect(await card.boundTo(live)).toEqual(
+      [
+        MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.id,
+        MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+      ].sort(),
+    );
+    expect(await card.boundTo(duplicate)).toEqual([]);
+    expect((await card.account(duplicate))?.status ?? "revoked").toBe("revoked");
+  }, 60_000);
+
+  test("a sign-in that cannot be saved ends its attempt failed with the reason, never as finished", async () => {
+    if (!available) return;
+    const card = await cardConnector("external user");
+    const calendar = await card.connect(
+      MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+      MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.authentication.scopes,
+    );
+    const before = await card.account(calendar.account.id);
+    // A reconnect of this account, signed in to another one.
+    card.fixture.setMicrosoftPrincipalId("microsoft-principal-2");
+    const switched = await card.connect(
+      MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+      MAIL_AND_CALENDAR,
+      { reconnectAccountId: calendar.account.id },
+    );
+    expect(switched).toMatchObject({
+      revision: 2,
+      state: "failed",
+      credentialsCommitted: false,
+      integrationInstalled: false,
+      nextAction: { type: "none" },
+      error: { code: "account_mismatch", retryable: true },
+    });
+    expect(await card.account(calendar.account.id)).toMatchObject({ version: before.version });
+    expect(await card.boundTo(calendar.account.id)).toEqual([
+      MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.id,
+    ]);
   }, 60_000);
 
   async function beginBuiltIn(
