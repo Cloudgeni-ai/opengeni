@@ -1386,9 +1386,9 @@ jobs:
     needs: [automation-admission, plan]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.browserd_real_e2e == 'true' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && needs.plan.outputs.attested != 'true' }}
     runs-on: ubuntu-24.04
-    # 17m browser installation + 2m recovery + 13m headless + 5m headed,
+    # 17m browser installation + 4m recovery + 13m headless + 5m headed,
     # with 3m for checkout, dependencies and cleanup.
-    timeout-minutes: 40
+    timeout-minutes: 42
     steps:
       - name: Check out exact candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
