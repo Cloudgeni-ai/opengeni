@@ -1,0 +1,50 @@
+# Fake OpenAI-compatible model server. Code comes from the fake-model-code
+# ConfigMap (created by deploy.sh from fake-model/server.ts).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-model
+  namespace: opengeni-loadtest
+  labels: { app: fake-model }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: fake-model }
+  template:
+    metadata:
+      labels: { app: fake-model }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+    spec:
+      containers:
+        - name: server
+          image: pgorchtestacr.azurecr.io/loadtest/bun:1.3.5-slim
+          command: ["bun", "/app/server.ts"]
+          env:
+            - { name: PORT, value: "8080" }
+          ports: [{ containerPort: 8080, name: http }]
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { cpu: "2", memory: 1Gi }
+          volumeMounts: [{ name: code, mountPath: /app }]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+      volumes:
+        - name: code
+          configMap: { name: fake-model-code }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-model
+  namespace: opengeni-loadtest
+spec:
+  selector: { app: fake-model }
+  ports: [{ name: http, port: 8080, targetPort: 8080 }]

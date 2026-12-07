@@ -1,0 +1,16 @@
+# Long-lived tools pod: psql for bootstrap, SQL snapshots and turn accounting.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: loadtest-tools
+  namespace: opengeni-loadtest
+  labels: { app: loadtest-tools }
+spec:
+  containers:
+    - name: tools
+      image: pgorchtestacr.azurecr.io/loadtest/postgres:17
+      command: ["sleep", "infinity"]
+      envFrom: [{ secretRef: { name: loadtest-credentials } }]
+      resources:
+        requests: { cpu: 50m, memory: 64Mi }
+        limits: { cpu: "1", memory: 512Mi }

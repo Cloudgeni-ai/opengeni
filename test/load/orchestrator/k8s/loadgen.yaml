@@ -1,0 +1,31 @@
+# Long-lived load generator pod (Bun). run-level.sh copies loadgen.ts into
+# /data, starts runs with kubectl exec and copies the NDJSON results out.
+# Only the API access key is mounted.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: loadgen
+  namespace: opengeni-loadtest
+  labels: { app: loadgen }
+spec:
+  containers:
+    - name: loadgen
+      image: pgorchtestacr.azurecr.io/loadtest/bun:1.3.5-slim
+      command: ["sleep", "infinity"]
+      env:
+        - name: OPENGENI_API_URL
+          value: http://opengeni-api.opengeni.svc.cluster.local:8000
+        - name: OPENGENI_ACCESS_KEY
+          valueFrom: { secretKeyRef: { name: loadtest-credentials, key: OPENGENI_ACCESS_KEY } }
+      resources:
+        requests: { cpu: "1", memory: 1Gi }
+        limits: { cpu: "4", memory: 4Gi }
+      volumeMounts:
+        - { name: data, mountPath: /data }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        allowPrivilegeEscalation: false
+  volumes:
+    - name: data
+      emptyDir: { sizeLimit: 4Gi }

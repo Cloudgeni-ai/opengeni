@@ -1,0 +1,329 @@
+/**
+ * Deterministic fake OpenAI-compatible model server for orchestrator load and
+ * chaos tests. Zero dependencies; run with `bun server.ts`.
+ *
+ * Endpoints: POST /v1/responses, POST /v1/chat/completions (both streaming and
+ * non-streaming), POST /v1/embeddings, GET /v1/models, GET /healthz,
+ * GET /metrics (Prometheus text), GET /stats (JSON), GET /arrivals?since=<ms>.
+ *
+ * Behaviour is chosen by a directive in the latest user message:
+ *
+ *   [[fake {"id":"m-123","ttfbMs":200,"streamMs":5000,"chunks":10,
+ *           "tool":"wait_for_input","toolArgs":{"timeoutSeconds":60}}]]
+ *
+ * - ttfbMs: delay before the first streamed event (default FAKE_TTFB_MS, 100)
+ * - streamMs: time spread across the text deltas (default FAKE_STREAM_MS, 500)
+ * - chunks: number of text deltas (default 5)
+ * - tool: name (or suffix) of a tool offered in the request; the first model
+ *   call of the turn calls it with toolArgs, and the call after its output
+ *   answers with text. Unknown tools fall back to text and are counted.
+ * - id: a caller id recorded with the arrival time of the turn's first model
+ *   request (GET /arrivals), so load generators can measure "first model
+ *   request sent" without product instrumentation.
+ *
+ * Without a directive (titles, compaction, continuations) the server answers a
+ * short text immediately. Everything is deterministic: same input, same output.
+ */
+
+type Json = Record<string, unknown>;
+type Directive = {
+  id?: string;
+  ttfbMs?: number;
+  streamMs?: number;
+  chunks?: number;
+  tool?: string;
+  toolArgs?: Json;
+  text?: string;
+  /** overrides applied when the same id's first model request is seen again (e.g. a turn re-run after pause/resume) */
+  onRepeat?: Omit<Directive, "id" | "onRepeat">;
+};
+
+const PORT = Number(process.env.PORT ?? 8080);
+const DEFAULT_TTFB = Number(process.env.FAKE_TTFB_MS ?? 100);
+const DEFAULT_STREAM = Number(process.env.FAKE_STREAM_MS ?? 500);
+const MAX_ARRIVALS = Number(process.env.FAKE_MAX_ARRIVALS ?? 200_000);
+
+const counters = new Map<string, number>();
+const bump = (key: string, by = 1) => counters.set(key, (counters.get(key) ?? 0) + by);
+let inflight = 0;
+// first model request arrival per directive id (stage 7 signal)
+const arrivals: Array<{ id: string; at: number; kind: string; call: number }> = [];
+const seenIds = new Map<string, number>();
+let lastToolNames: string[] = [];
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
+const DIRECTIVE = /\[\[fake (\{.*?\})\]\]/s;
+
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === "string" ? part : String((part as Json)?.text ?? "")))
+      .join("\n");
+  }
+  return "";
+}
+
+/** Inspect conversation items; return the directive and whether a tool output follows it. */
+function analyse(items: Json[]): { directive: Directive | null; afterTool: boolean; lastUserIndex: number } {
+  let lastUserIndex = -1;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    const role = item.role;
+    if (role === "user" && (item.type === undefined || item.type === "message")) {
+      lastUserIndex = i;
+      break;
+    }
+  }
+  if (lastUserIndex < 0) return { directive: null, afterTool: false, lastUserIndex };
+  const text = textOf(items[lastUserIndex]!.content);
+  const match = DIRECTIVE.exec(text);
+  let directive: Directive | null = null;
+  if (match) {
+    try {
+      directive = JSON.parse(match[1]!) as Directive;
+    } catch {
+      bump("directive_parse_errors");
+    }
+  }
+  const afterTool = items
+    .slice(lastUserIndex + 1)
+    .some((item) => item.type === "function_call_output" || item.role === "tool");
+  return { directive, afterTool, lastUserIndex };
+}
+
+/**
+ * Auxiliary calls (session titles, summaries, compaction) carry the user's text
+ * but offer no tools; agent turns always offer tools. Auxiliary calls ignore
+ * directives so they neither delay nor count as a turn's first model request.
+ */
+const noDirective = { directive: null, afterTool: false, lastUserIndex: -1 } as const;
+function isAuxiliary(body: Json): boolean {
+  const aux = !Array.isArray(body.tools) || body.tools.length === 0;
+  if (aux) bump("auxiliary_requests");
+  return aux;
+}
+
+function toolNameOf(tool: Json): string | null {
+  if (typeof tool.name === "string") return tool.name;
+  const fn = tool.function as Json | undefined;
+  if (fn && typeof fn.name === "string") return fn.name;
+  return null;
+}
+
+function pickTool(tools: Json[], wanted: string): string | null {
+  const names = tools.map(toolNameOf).filter((n): n is string => !!n);
+  lastToolNames = names.slice(0, 200);
+  return names.find((n) => n === wanted) ?? names.find((n) => n.endsWith(wanted)) ?? null;
+}
+
+function recordArrival(directive: Directive | null, kind: string, afterTool: boolean): Directive | null {
+  if (!directive?.id || afterTool) return directive;
+  const call = (seenIds.get(directive.id) ?? 0) + 1;
+  seenIds.set(directive.id, call);
+  if (call > 1) bump(directive.onRepeat ? "expected_repeat_first_requests" : "repeat_first_requests"); // a retried/duplicated turn start
+  arrivals.push({ id: directive.id, at: Date.now(), kind, call });
+  if (arrivals.length > MAX_ARRIVALS) arrivals.splice(0, arrivals.length - MAX_ARRIVALS);
+  if (seenIds.size > MAX_ARRIVALS) seenIds.clear();
+  return call > 1 && directive.onRepeat ? { ...directive, ...directive.onRepeat } : directive;
+}
+
+type Plan = {
+  ttfbMs: number;
+  streamMs: number;
+  chunks: number;
+  text: string;
+  toolCall: { name: string; args: string } | null;
+};
+
+function plan(directive: Directive | null, afterTool: boolean, tools: Json[]): Plan {
+  const ttfbMs = directive?.ttfbMs ?? DEFAULT_TTFB;
+  const streamMs = directive?.streamMs ?? DEFAULT_STREAM;
+  const chunks = Math.max(1, Math.min(2000, directive?.chunks ?? 5));
+  if (directive?.tool && !afterTool) {
+    const name = pickTool(tools, directive.tool);
+    if (name) {
+      bump(`tool_calls{tool="${directive.tool}"}`);
+      return { ttfbMs, streamMs: 0, chunks: 1, text: "", toolCall: { name, args: JSON.stringify(directive.toolArgs ?? {}) } };
+    }
+    bump("tool_not_offered");
+  }
+  const base = directive?.text ?? (afterTool ? "Tool finished. Done." : directive ? "Fake answer for load test." : "OK.");
+  return { ttfbMs, streamMs: directive ? streamMs : 0, chunks: directive ? chunks : 1, text: base, toolCall: null };
+}
+
+function splitText(text: string, chunks: number): string[] {
+  if (chunks <= 1) return [text];
+  const out: string[] = [];
+  for (let i = 0; i < chunks; i++) out.push(i === 0 ? text : ` ${i}`);
+  return out;
+}
+
+const usage = { input_tokens: 100, output_tokens: 20, total_tokens: 120, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } };
+let seq = 0;
+const nextId = (prefix: string) => `${prefix}_${Date.now().toString(36)}${(++seq).toString(36)}`;
+
+function sse(events: AsyncGenerator<Json | string>, signal: AbortSignal): Response {
+  const encoder = new TextEncoder();
+  inflight++;
+  const stream = new ReadableStream({
+    async start(controller) {
+      try {
+        for await (const event of events) {
+          if (signal.aborted) break;
+          const data = typeof event === "string" ? event : JSON.stringify(event);
+          controller.enqueue(encoder.encode(`data: ${data}\n\n`));
+        }
+      } catch (error) {
+        bump("stream_errors");
+      } finally {
+        inflight--;
+        try {
+          controller.close();
+        } catch {}
+      }
+    },
+  });
+  return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
+}
+
+async function* responsesEvents(model: string, p: Plan): AsyncGenerator<Json> {
+  const responseId = nextId("resp");
+  const base = { id: responseId, object: "response", created_at: Math.floor(Date.now() / 1000), model, status: "in_progress", output: [] as Json[] };
+  await sleep(p.ttfbMs);
+  let n = 0;
+  yield { type: "response.created", sequence_number: n++, response: base };
+  yield { type: "response.in_progress", sequence_number: n++, response: base };
+  const output: Json[] = [];
+  if (p.toolCall) {
+    const item = { type: "function_call", id: nextId("fc"), call_id: nextId("call"), name: p.toolCall.name, arguments: "", status: "in_progress" };
+    yield { type: "response.output_item.added", sequence_number: n++, output_index: 0, item };
+    yield { type: "response.function_call_arguments.delta", sequence_number: n++, item_id: item.id, output_index: 0, delta: p.toolCall.args };
+    yield { type: "response.function_call_arguments.done", sequence_number: n++, item_id: item.id, output_index: 0, arguments: p.toolCall.args };
+    const done = { ...item, arguments: p.toolCall.args, status: "completed" };
+    output.push(done);
+    yield { type: "response.output_item.done", sequence_number: n++, output_index: 0, item: done };
+  } else {
+    const msgId = nextId("msg");
+    const item = { type: "message", id: msgId, role: "assistant", status: "in_progress", content: [] };
+    yield { type: "response.output_item.added", sequence_number: n++, output_index: 0, item };
+    yield { type: "response.content_part.added", sequence_number: n++, item_id: msgId, output_index: 0, content_index: 0, part: { type: "output_text", text: "", annotations: [] } };
+    const parts = splitText(p.text, p.chunks);
+    const gap = parts.length > 1 ? p.streamMs / (parts.length - 1) : p.streamMs;
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) await sleep(gap);
+      yield { type: "response.output_text.delta", sequence_number: n++, item_id: msgId, output_index: 0, content_index: 0, delta: parts[i], logprobs: [] };
+    }
+    const text = parts.join("");
+    yield { type: "response.output_text.done", sequence_number: n++, item_id: msgId, output_index: 0, content_index: 0, text, logprobs: [] };
+    const part = { type: "output_text", text, annotations: [], logprobs: [] };
+    yield { type: "response.content_part.done", sequence_number: n++, item_id: msgId, output_index: 0, content_index: 0, part };
+    const done = { type: "message", id: msgId, role: "assistant", status: "completed", content: [part] };
+    output.push(done);
+    yield { type: "response.output_item.done", sequence_number: n++, output_index: 0, item: done };
+  }
+  yield { type: "response.completed", sequence_number: n++, response: { ...base, status: "completed", output, usage } };
+}
+
+async function* chatEvents(model: string, p: Plan): AsyncGenerator<Json | string> {
+  const id = nextId("chatcmpl");
+  const created = Math.floor(Date.now() / 1000);
+  const chunk = (delta: Json, finish: string | null = null, extra: Json = {}) => ({ id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finish }], ...extra });
+  await sleep(p.ttfbMs);
+  if (p.toolCall) {
+    yield chunk({ role: "assistant", content: null, tool_calls: [{ index: 0, id: nextId("call"), type: "function", function: { name: p.toolCall.name, arguments: p.toolCall.args } }] });
+    yield chunk({}, "tool_calls");
+  } else {
+    const parts = splitText(p.text, p.chunks);
+    const gap = parts.length > 1 ? p.streamMs / (parts.length - 1) : p.streamMs;
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) await sleep(gap);
+      yield chunk(i === 0 ? { role: "assistant", content: parts[i] } : { content: parts[i] });
+    }
+    yield chunk({}, "stop");
+  }
+  yield { id, object: "chat.completion.chunk", created, model, choices: [], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } };
+  yield "[DONE]";
+}
+
+async function collect<T>(gen: AsyncGenerator<T>): Promise<T[]> {
+  const out: T[] = [];
+  for await (const item of gen) out.push(item);
+  return out;
+}
+
+function metricsText(): string {
+  const lines = ["# TYPE fake_model_inflight gauge", `fake_model_inflight ${inflight}`];
+  for (const [key, value] of counters) {
+    const [name, labels] = key.includes("{") ? [key.slice(0, key.indexOf("{")), key.slice(key.indexOf("{"))] : [key, ""];
+    lines.push(`fake_model_${name}_total${labels} ${value}`);
+  }
+  return lines.join("\n") + "\n";
+}
+
+Bun.serve({
+  port: PORT,
+  idleTimeout: 255,
+  async fetch(req) {
+    const url = new URL(req.url);
+    const path = url.pathname.replace(/^\/openai/, "");
+    if (req.method === "GET" && (path === "/healthz" || path === "/")) return new Response("ok");
+    if (req.method === "GET" && path === "/metrics") return new Response(metricsText());
+    if (req.method === "GET" && path === "/stats") {
+      return Response.json({ inflight, counters: Object.fromEntries(counters), arrivals: arrivals.length, lastToolNames });
+    }
+    if (req.method === "GET" && path === "/arrivals") {
+      const since = Number(url.searchParams.get("since") ?? 0);
+      return Response.json(arrivals.filter((a) => a.at >= since));
+    }
+    if (req.method === "GET" && path === "/v1/models") {
+      return Response.json({ object: "list", data: [{ id: "fake", object: "model", owned_by: "loadtest" }] });
+    }
+    if (req.method !== "POST") return new Response("not found", { status: 404 });
+    let body: Json;
+    try {
+      body = (await req.json()) as Json;
+    } catch {
+      return Response.json({ error: { message: "bad json" } }, { status: 400 });
+    }
+    const model = String(body.model ?? "fake");
+    if (path === "/v1/embeddings") {
+      bump(`requests{kind="embeddings"}`);
+      const inputs = Array.isArray(body.input) ? body.input : [body.input];
+      const dims = Number(body.dimensions ?? 1536);
+      return Response.json({ object: "list", model, data: inputs.map((_, index) => ({ object: "embedding", index, embedding: new Array(dims).fill(0).map((_, i) => ((i * 7 + index) % 13) / 13) })), usage: { prompt_tokens: 1, total_tokens: 1 } });
+    }
+    if (path === "/v1/responses") {
+      const input = typeof body.input === "string" ? [{ role: "user", content: body.input }] : ((body.input as Json[]) ?? []);
+      const analysed = isAuxiliary(body) ? noDirective : analyse(input);
+      const afterTool = analysed.afterTool;
+      const directive = recordArrival(analysed.directive, "responses", afterTool);
+      bump(`requests{kind="responses",directive="${directive ? "yes" : "no"}"}`);
+      const p = plan(directive, afterTool, (body.tools as Json[]) ?? []);
+      if (body.stream === false || body.stream === undefined) {
+        const events = await collect(responsesEvents(model, p));
+        return Response.json((events.at(-1) as Json).response);
+      }
+      return sse(responsesEvents(model, p), req.signal);
+    }
+    if (path === "/v1/chat/completions") {
+      const messages = (body.messages as Json[]) ?? [];
+      const analysed = isAuxiliary(body) ? noDirective : analyse(messages);
+      const afterTool = analysed.afterTool;
+      const directive = recordArrival(analysed.directive, "chat", afterTool);
+      bump(`requests{kind="chat",directive="${directive ? "yes" : "no"}"}`);
+      const p = plan(directive, afterTool, (body.tools as Json[]) ?? []);
+      if (!body.stream) {
+        await sleep(p.ttfbMs + p.streamMs);
+        const message = p.toolCall
+          ? { role: "assistant", content: null, tool_calls: [{ id: nextId("call"), type: "function", function: { name: p.toolCall.name, arguments: p.toolCall.args } }] }
+          : { role: "assistant", content: p.text };
+        return Response.json({ id: nextId("chatcmpl"), object: "chat.completion", created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, message, finish_reason: p.toolCall ? "tool_calls" : "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } });
+      }
+      return sse(chatEvents(model, p), req.signal);
+    }
+    bump(`unknown_paths`);
+    return Response.json({ error: { message: `unsupported ${path}` } }, { status: 404 });
+  },
+});
+console.log(`fake model server listening on :${PORT}`);

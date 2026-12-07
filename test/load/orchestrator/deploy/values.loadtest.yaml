@@ -1,0 +1,65 @@
+# Overlay for the orchestrator load-test environment. Applied after
+# values.azure-managed.example.yaml and the generated helm-values (see deploy.sh).
+# Fixed replica counts (no HPA) so Temporal and Postgres runs compare like for like;
+# run-level scripts scale worker-turns explicitly and record it.
+config:
+  OPENGENI_ENVIRONMENT: pgorch-loadtest
+  # Fake OpenAI-compatible model server in the loadtest namespace. The built-in
+  # OpenAI provider speaks Responses to it; no real model is ever called.
+  OPENGENI_OPENAI_BASE_URL: "http://fake-model.opengeni-loadtest.svc.cluster.local:8080/v1"
+  OPENGENI_OPENAI_RESPONSES_TRANSPORT: http
+  OPENGENI_OPENAI_MAX_RETRIES: "0"
+  OPENGENI_SANDBOX_BACKEND: none
+  OPENGENI_WEB_SEARCH_ENABLED: "false"
+  OPENGENI_DOCUMENT_CURATION_PROVIDER: heuristic
+  OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT: none
+  OPENGENI_AUTH_ALLOW_METRICS: "true"
+  OPENGENI_WEB_ALLOWED_HOSTS: "localhost,127.0.0.1"
+  OPENGENI_CORS_ALLOW_ORIGIN_REGEX: 'http://localhost(:[0-9]+)?'
+
+api:
+  replicaCount: 2
+  autoscaling:
+    enabled: false
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+worker:
+  control:
+    replicaCount: 2
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+  turns:
+    replicaCount: 4
+    autoscaling:
+      enabled: false
+    resources:
+      requests:
+        cpu: 500m
+        memory: 1Gi
+      limits:
+        cpu: "2"
+        memory: 4Gi
+
+web:
+  replicaCount: 1
+  autoscaling:
+    enabled: false
+
+# Not reachable from outside the cluster: no ingress, no relay, no
+# bring-your-own-compute. Reach the API with kubectl port-forward.
+ingress:
+  enabled: false
+selfhosted:
+  enabled: false
+relay:
+  enabled: false
+nats:
+  enabled: false

@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Terraform wrapper for the disposable orchestrator test environment.
+# Uses the repo's own deploy/terraform/azure root unchanged, with state in the
+# pgorchtesttfstate storage account inside the test resource group.
+#
+#   tf.sh plan            # writes .generated/tfplan and runs plan-guard
+#   tf.sh apply           # applies the guarded plan only
+#   tf.sh output          # terraform output -json > .generated/terraform-output.json
+#   tf.sh destroy-plan    # guarded destroy plan (needs --allow-delete review)
+#
+# Env: ARM_TENANT_ID ARM_CLIENT_ID ARM_CLIENT_SECRET ARM_SUBSCRIPTION_ID and
+# PG_ADMIN_PASSWORD (see env.example). Nothing secret is printed.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+source "$HERE/../lib/common.sh"
+ROOT="$REPO_ROOT/deploy/terraform/azure"
+GEN="$HARNESS_STATE_DIR/terraform"
+mkdir -p "$GEN"
+chmod 700 "$GEN"
+
+: "${PG_ADMIN_PASSWORD:?PG_ADMIN_PASSWORD is required}"
+PG_FIREWALL_JSON="${PG_FIREWALL_JSON:-{\}}"
+
+umask 077
+python3 - "$GEN/postgres.auto.tfvars.json" <<PY
+import json, os, sys
+fw = json.loads(os.environ.get("PG_FIREWALL_JSON") or "{}")
+json.dump({"postgres": {
+  "mode": "managed",
+  "name": "${PG_SERVER_NAME}",
+  "version": "17",
+  "administrator_login": "opengeniadmin",
+  "administrator_password": os.environ["PG_ADMIN_PASSWORD"],
+  "allow_azure_services": False,
+  "firewall_rules": fw,
+}}, open(sys.argv[1], "w"))
+PY
+
+tfc() { terraform -chdir="$ROOT" "$@"; }
+init() {
+  tfc init -input=false -reconfigure \
+    -backend-config="resource_group_name=$RESOURCE_GROUP" \
+    -backend-config="storage_account_name=$TF_STATE_ACCOUNT" \
+    -backend-config="container_name=tfstate" \
+    -backend-config="key=pgorch-test.tfstate" \
+    -backend-config="use_azuread_auth=true" >/dev/null
+}
+vars=(-var-file="$HERE/test-env.tfvars.json" -var-file="$GEN/postgres.auto.tfvars.json")
+
+case "${1:-}" in
+  plan)
+    init
+    tfc plan -input=false -out="$GEN/tfplan" "${vars[@]}" >"$GEN/plan.log" 2>&1 || { tail -40 "$GEN/plan.log"; exit 1; }
+    tfc show -json "$GEN/tfplan" | python3 "$HERE/plan-guard.py" "$RESOURCE_GROUP"
+    ;;
+  apply)
+    init
+    [ -f "$GEN/tfplan" ] || { echo "run tf.sh plan first"; exit 1; }
+    tfc show -json "$GEN/tfplan" | python3 "$HERE/plan-guard.py" "$RESOURCE_GROUP" >/dev/null
+    tfc apply -input=false "$GEN/tfplan" 2>&1 | tee "$GEN/apply.log" | grep -E 'Creat|Modif|Destr|Error|Apply complete' || true
+    rm -f "$GEN/tfplan"
+    ;;
+  output)
+    init
+    tfc output -json > "$GEN/terraform-output.json"
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k: v["value"] for k, v in d.items() if not v.get("sensitive") and isinstance(v["value"], (str, int, bool))})' "$GEN/terraform-output.json"
+    ;;
+  destroy-plan)
+    init
+    tfc plan -destroy -input=false -out="$GEN/tfplan" "${vars[@]}" >"$GEN/plan.log" 2>&1 || { tail -40 "$GEN/plan.log"; exit 1; }
+    tfc show -json "$GEN/tfplan" | python3 "$HERE/plan-guard.py" "$RESOURCE_GROUP" --allow-delete
+    ;;
+  destroy-apply)
+    init
+    tfc show -json "$GEN/tfplan" | python3 "$HERE/plan-guard.py" "$RESOURCE_GROUP" --allow-delete >/dev/null
+    tfc apply -input=false "$GEN/tfplan"
+    ;;
+  *) echo "usage: tf.sh plan|apply|output|destroy-plan|destroy-apply"; exit 2;;
+esac

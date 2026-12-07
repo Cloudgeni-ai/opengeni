@@ -1,0 +1,131 @@
+# Minimal in-cluster Prometheus that scrapes the chart's annotated Services and
+# pods (Opengeni API/workers, Temporal, fake model) every 5 s. Not exposed.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: loadtest-prometheus, namespace: opengeni-loadtest }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: { name: loadtest-prometheus }
+rules:
+  - apiGroups: [""]
+    resources: [nodes, nodes/metrics, services, endpoints, pods]
+    verbs: [get, list, watch]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - nonResourceURLs: ["/metrics", "/metrics/cadvisor"]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: { name: loadtest-prometheus }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: loadtest-prometheus }
+subjects: [{ kind: ServiceAccount, name: loadtest-prometheus, namespace: opengeni-loadtest }]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: loadtest-prometheus, namespace: opengeni-loadtest }
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 5s
+      scrape_timeout: 4s
+    scrape_configs:
+      - job_name: annotated-endpoints
+        kubernetes_sd_configs:
+          - role: endpoints
+            namespaces: { names: [opengeni, opengeni-platform, opengeni-loadtest] }
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_service_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_service_name]
+            target_label: service
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+      - job_name: annotated-pods
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces: { names: [opengeni-platform, opengeni-loadtest] }
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+      - job_name: cadvisor
+        scheme: https
+        tls_config: { insecure_skip_verify: true }
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs: [{ role: node }]
+        relabel_configs:
+          - target_label: __address__
+            replacement: kubernetes.default.svc:443
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: __metrics_path__
+            replacement: /api/v1/nodes/$1/proxy/metrics/cadvisor
+        metric_relabel_configs:
+          - source_labels: [namespace]
+            action: keep
+            regex: opengeni|opengeni-platform|opengeni-loadtest
+          - source_labels: [__name__]
+            action: keep
+            regex: container_cpu_usage_seconds_total|container_memory_working_set_bytes
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: loadtest-prometheus, namespace: opengeni-loadtest, labels: { app: loadtest-prometheus } }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector: { matchLabels: { app: loadtest-prometheus } }
+  template:
+    metadata: { labels: { app: loadtest-prometheus } }
+    spec:
+      serviceAccountName: loadtest-prometheus
+      containers:
+        - name: prometheus
+          image: pgorchtestacr.azurecr.io/loadtest/prometheus:v3.5.0
+          args: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=7d"]
+          ports: [{ containerPort: 9090 }]
+          resources:
+            requests: { cpu: 200m, memory: 512Mi }
+            limits: { cpu: "1", memory: 3Gi }
+          volumeMounts:
+            - { name: config, mountPath: /etc/prometheus }
+            - { name: data, mountPath: /prometheus }
+      volumes:
+        - name: config
+          configMap: { name: loadtest-prometheus }
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata: { name: loadtest-prometheus, namespace: opengeni-loadtest }
+spec:
+  selector: { app: loadtest-prometheus }
+  ports: [{ port: 9090, targetPort: 9090 }]
