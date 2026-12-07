@@ -275,6 +275,26 @@ run "refuses_a_new_name_prefix_after_the_first_apply" {
   expect_failures = [terraform_data.fixed]
 }
 
+run "refuses_turning_an_existing_stack_into_hosts_only" {
+  command = plan
+
+  variables {
+    existing_control = { url = "https://compute-control.example.com:8443", dial_cidrs = ["192.0.2.0/24"] }
+  }
+
+  expect_failures = [terraform_data.fixed]
+}
+
+run "refuses_a_new_host_disk_size_after_the_first_apply" {
+  command = plan
+
+  variables {
+    host_state_disk_gb = 150
+  }
+
+  expect_failures = [terraform_data.fixed]
+}
+
 run "every_machine_has_a_shell_without_ssh" {
   command = apply
 
@@ -283,13 +303,14 @@ run "every_machine_has_a_shell_without_ssh" {
     error_message = "without a key there is no SSH port, and every machine has a Session Manager command"
   }
   assert {
-    condition     = alltrue([for a in concat(aws_iam_role_policy_attachment.host_ssm, aws_iam_role_policy_attachment.stack_ssm) : endswith(a.policy_arn, ":iam::aws:policy/AmazonSSMManagedInstanceCore")]) && length(aws_iam_role_policy_attachment.host_ssm) == 2 && length(aws_iam_role_policy_attachment.stack_ssm) == 1
-    error_message = "the stack and each host can be managed through Session Manager"
+    condition     = alltrue([for p in concat(aws_iam_role_policy.host, aws_iam_role_policy.stack) : length([for s in jsondecode(p.policy).Statement : s if try(s.Sid, "") == "SessionManager" && !anytrue([for a in s.Action : startswith(a, "ssm:Get")])]) == 1])
+    error_message = "the stack and each host can open a Session Manager session, without Parameter Store reads"
   }
 }
 
 run "hosts_only_join_an_existing_control" {
-  command = apply
+  command   = apply
+  state_key = "hosts_only"
 
   variables {
     allowed_cidrs    = []
@@ -317,7 +338,8 @@ run "hosts_only_join_an_existing_control" {
 }
 
 run "refuses_an_open_dial_range" {
-  command = plan
+  command   = plan
+  state_key = "hosts_only"
 
   variables {
     existing_control = { url = "https://compute.example.com:8443", dial_cidrs = ["0.0.0.0/0"] }
@@ -327,7 +349,8 @@ run "refuses_an_open_dial_range" {
 }
 
 run "hosts_only_refuses_stack_settings" {
-  command = plan
+  command   = plan
+  state_key = "hosts_only"
 
   variables {
     allowed_cidrs    = []

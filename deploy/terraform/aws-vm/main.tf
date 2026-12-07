@@ -40,6 +40,7 @@ data "aws_ami" "ubuntu" {
 
 locals {
   stack      = var.existing_control == null
+  fixed      = { region = var.region, vpc_cidr = var.vpc_cidr, name_prefix = var.name_prefix, hosts_only = !local.stack, host_state_disk_gb = var.host_state_disk_gb }
   zone       = try(sort(tolist(setintersection(data.aws_availability_zones.available.names, data.aws_ec2_instance_type_offerings.host.locations)))[0], null)
   stack_ip   = cidrhost(aws_subnet.main.cidr_block, 10)
   hosts_port = 30843
@@ -54,15 +55,16 @@ locals {
 # Network: one public subnet; every machine has its own public address.
 # Settings fixed at the first apply: a new region, VPC range or name prefix
 # would replace the network or the bucket the machines sync from, and with
-# them the stack machine and its data. To change one, destroy and apply again.
+# them the stack machine and its data; setting existing_control would delete
+# the stack; a new host disk size would not reach existing hosts.
 resource "terraform_data" "fixed" {
-  input = { region = var.region, vpc_cidr = var.vpc_cidr, name_prefix = var.name_prefix }
+  input = local.fixed
 
   lifecycle {
     ignore_changes = [input]
     postcondition {
-      condition     = self.output.region == var.region && self.output.vpc_cidr == var.vpc_cidr && self.output.name_prefix == var.name_prefix
-      error_message = "region, vpc_cidr and name_prefix are fixed after the first apply (they were ${jsonencode(self.output)}); changing one would replace the stack machine and lose its data. To change one, terraform destroy and apply again."
+      condition     = jsonencode(self.output) == jsonencode(local.fixed)
+      error_message = "These settings are fixed after the first apply: ${jsonencode(self.output)}. Changing one would replace the stack machine and lose its data, or would not reach existing hosts. To change one, set the old values back, terraform destroy, then apply with the new ones."
     }
   }
 }
@@ -208,6 +210,15 @@ locals {
     { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource = ["${aws_s3_bucket.main.arn}/fleet/*"] },
     { Effect = "Allow", Action = ["s3:ListBucket"], Resource = [aws_s3_bucket.main.arn] },
   ]
+  # A shell through Session Manager with no SSH port or key (output
+  # shell_commands): only what a session needs, not the managed policy's
+  # Parameter Store reads (the stack's pods reach its role).
+  session_statement = {
+    Sid      = "SessionManager"
+    Effect   = "Allow"
+    Action   = ["ssm:UpdateInstanceInformation", "ssmmessages:CreateControlChannel", "ssmmessages:CreateDataChannel", "ssmmessages:OpenControlChannel", "ssmmessages:OpenDataChannel"]
+    Resource = ["*"]
+  }
 }
 
 # A role per host, so a host can read only its own certificate secret.
@@ -222,20 +233,12 @@ resource "aws_iam_role_policy" "host" {
   role  = aws_iam_role.host[count.index].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = concat(local.archive_statements, [
+    Statement = concat(local.archive_statements, [local.session_statement], [
       { Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/${local.bundle_key}"] },
       { Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/hosts/${local.host_names[count.index]}.env", "${aws_s3_bucket.main.arn}/hosts/host-init.sh"] },
       { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [aws_secretsmanager_secret.host[count.index].arn] },
     ])
   })
-}
-
-# A shell through Session Manager, with no SSH port or key (output
-# shell_commands). Guests cannot reach a host's role (IMDS hop limit 1).
-resource "aws_iam_role_policy_attachment" "host_ssm" {
-  count      = var.host_count
-  role       = aws_iam_role.host[count.index].name
-  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
 }
 
 # Each host's settings and the install script, fetched by the host's sync

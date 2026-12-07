@@ -46,7 +46,7 @@ variable "existing_control" {
 }
 
 variable "ami_id" {
-  description = "Ubuntu 24.04 image for both machines. Empty: the newest Canonical image. Pin it so a re-apply does not replace the machines."
+  description = "Ubuntu 24.04 image for all machines. Empty: the newest Canonical image (later applies keep the machines on the image they started with). A custom image needs a running SSM Agent, as Canonical's have, for shell_commands; otherwise set ssh_public_key."
   type        = string
   default     = ""
 }
@@ -94,7 +94,7 @@ variable "host_instance_type" {
 }
 
 variable "host_state_disk_gb" {
-  description = "The host's state volume (sandbox disks, images, snapshots), a gp3 EBS volume."
+  description = "The host's state volume (sandbox disks, images, snapshots), a gp3 EBS volume. Fixed after the first apply."
   type        = number
   default     = 100
 }

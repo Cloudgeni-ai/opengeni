@@ -67,9 +67,12 @@ sandboxes keep running. A failed install is retried the same way. Raising
 new `ssh_public_key` applies to machines created after it.
 The zone is chosen at the first apply and kept, so a new
 `host_instance_type` must be offered in that zone; the plan says so if not.
-`region`, `vpc_cidr` and `name_prefix` are fixed after the first apply: a
-change would replace the network or the bucket and lose the stack's data,
-so the plan refuses it. To change one, `terraform destroy` and apply again.
+`region`, `vpc_cidr`, `name_prefix`, `host_state_disk_gb` and whether
+`existing_control` is set are fixed after the first apply: a change would
+replace the network, the bucket or the stack and lose its data, or would not
+reach existing hosts, so the plan refuses it. To change one, set the old
+values back, `terraform destroy`, then apply with the new ones. Moving the
+control plane to EKS is a new hosts-only deployment in its own state.
 
 ## How the first host certificate works
 

@@ -159,12 +159,6 @@ resource "aws_iam_role" "stack" {
   assume_role_policy = data.aws_iam_policy_document.ec2.json
 }
 
-resource "aws_iam_role_policy_attachment" "stack_ssm" {
-  count      = local.stack_count
-  role       = aws_iam_role.stack[0].name
-  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
-}
-
 resource "aws_iam_role_policy" "stack" {
   count = local.stack_count
   role  = aws_iam_role.stack[0].id
@@ -172,6 +166,7 @@ resource "aws_iam_role_policy" "stack" {
     Version = "2012-10-17"
     Statement = concat(
       local.archive_statements,
+      [local.session_statement],
       [{ Sid = "StackConfig", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/stack/*"] }],
       [{ Sid = "HostCertificates", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = aws_secretsmanager_secret.host[*].arn }],
       [{ Sid = "AccessKey", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = aws_secretsmanager_secret.access_key[*].arn }],
