@@ -340,6 +340,27 @@ function BillingOverview({
             />
           </div>
         ) : null}
+        {canReadBilling && accountId && (!routes || routes.openInsights) ? (
+          <SettingRow
+            label="Where credits went"
+            controlWidth="auto"
+            control={
+              <RowButton
+                onClick={() =>
+                  routes?.openInsights
+                    ? routes.openInsights()
+                    : void navigate({
+                        to: "/workspaces/$workspaceId/organization",
+                        params: { workspaceId },
+                        search: { section: "insights", view: "credits" },
+                      })
+                }
+              >
+                See usage
+              </RowButton>
+            }
+          />
+        ) : null}
         {stripe && canManageBilling ? (
           <>
             <CreditTopupRow
@@ -435,32 +456,6 @@ function BillingOverview({
         }
         afterSummary={credits}
       />
-
-      {canReadBilling && accountId && (!routes || routes.openInsights) ? (
-        <Section title="Usage">
-          <SettingRowGroup>
-            <SettingRow
-              label="Where credits went"
-              controlWidth="auto"
-              control={
-                <RowButton
-                  onClick={() =>
-                    routes?.openInsights
-                      ? routes.openInsights()
-                      : void navigate({
-                          to: "/workspaces/$workspaceId/organization",
-                          params: { workspaceId },
-                          search: { section: "insights", view: "credits" },
-                        })
-                  }
-                >
-                  See usage
-                </RowButton>
-              }
-            />
-          </SettingRowGroup>
-        </Section>
-      ) : null}
 
       {canReadBilling && accountId ? (
         <Suspense fallback={null}>
