@@ -92,10 +92,9 @@ export OPENGENI_ORCHESTRATOR=postgres IMAGE_TAG=<tag> TENANTS=40
 ./run-level.sh P-3x-mt 3 600
 TURN_REPLICAS=30 ./run-level.sh P-10x-mt 10 480
 metrics/compare.py $HARNESS_STATE_DIR/results/{T,P}-1x-mt $HARNESS_STATE_DIR/results/{T,P}-3x-mt
-# 4. Chaos (same probe as the baseline)
-for s in kill-turn-worker kill-control-worker pg-restart network-drop rolling-deploy wake-storm timers cancel-cross-node; do
-  chaos/run.sh "$s" "P-C-$s"
-done
+# 4. Chaos (same probe as the baseline): all eight scenarios in sequence,
+#    or name some: PREFIX=P-C chaos/run-all.sh kill-turn-worker pg-restart
+PREFIX=P-C chaos/run-all.sh 2>&1 | tee "$HARNESS_STATE_DIR/chaos-all.log"
 # 5. Stop
 arm POST "$AKS_PATH/stop?api-version=2024-09-01" '{}'
 arm POST "$PG_PATH/stop?api-version=2022-12-01" '{}'

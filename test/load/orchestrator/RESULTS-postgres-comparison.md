@@ -14,7 +14,54 @@ environment, same load definition and same tooling as
 - **Models:** the fake model for all load and chaos. The only real-model
   calls are the check described below.
 
-<!-- SUMMARY -->
+## Summary
+
+- **Cutover rehearsal:** `docs/deployment.md`'s three phases, a rollback
+  and a second forward cutover all ran under 1x load. Totals: 5,644 turns,
+  0 lost, 0 duplicated, 0 client errors; 0 missed and 0 doubled scheduled
+  fires; drains finished within 90–154 s. 17 turns failed during the run.
+  The cause was an AKS CoreDNS replacement on the Temporal side, not the
+  cutover.
+- **Capacity:** the knee moves from 2x on Temporal to 3x on Postgres.
+  - Peak throughput: 4.35 turns/s in the database at 3x, against 4.0 at
+    Temporal's 2x.
+  - At 1x, dispatch (message accepted → turn started) is 231 / 524 /
+    765 ms (p50/p95/p99), against 389 / 831 / 1,056 ms for Temporal on
+    the same image.
+  - At 2x, dispatch is 320 / 872 / 1,267 ms, against 1,293 / 3,454 /
+    4,661 ms.
+- **What breaks first is the same on both backends:** the product's
+  session-list NOTIFY triggers, which serialize commits on Postgres's
+  NOTIFY lock. The Postgres engine itself adds no NOTIFY in hot
+  transactions.
+  - At 10x both backends time out at the API (60 s). Both lose nothing.
+  - The cluster was never the bottleneck: 7 nodes were enough throughout.
+- **Database load:** taking Temporal out of the shared database lowers it.
+  - At 1x: 112 connections against 149, WAL 1.46 MB/s against 1.82, and
+    no Temporal persistence writes (Temporal wrote 143k `executions`
+    updates and 45k `history_node` inserts per 10 minutes).
+  - At 2x: Postgres CPU 50% against 67%.
+- **Timers and cancels are faster:**
+  - human-input expiry 23 ms p50 against 100 ms
+  - `wait_for_input` timers 1.3 s p50 against 2.2 s
+  - cancel → stopped 250 ms p50 against 627 ms
+- **One regression:** one-shot scheduled tasks fire about 2.5 s after
+  `runAt`, against 0.4 s on Temporal. The cause is the 1 s schedule tick
+  plus pg-boss's 2 s idle poll; see the product issues.
+- **Chaos:** all eight scenarios ran with 0 lost, 0 double and 0 completed
+  twice.
+  - A dead turn worker's turns resume after 58.7 s (60 s lease), against
+    122.7 s on Temporal.
+  - A Postgres restart resumes turns 37 s after the restart call. The
+    server itself took 66 s to come back, and no sends were rejected.
+  - Cross-node pause stops the turn in 347 / 775 / 909 ms.
+  - 300 timers fired with 0 missed.
+  - A storm of 500 simultaneous wakes completed every turn.
+- **Correctness everywhere:** every level, the rehearsal and every chaos
+  scenario had 0 messages without a turn, 0 messages with two turns and 0
+  turns completed twice.
+- **Real-model check:** 3 of 3 turns on each backend on Claude Haiku 5.5
+  (low effort), about $0.014 in total.
 
 ## Cutover rehearsal (CUT-1)
 
@@ -423,4 +470,164 @@ first-delta histogram in the SSE route, and the worker identity on
   Postgres 1x it was below the top 60. It is product code, not the
   orchestrator; its caller was not identified here.
 
-<!-- CHAOS -->
+## Chaos (Postgres)
+
+`PREFIX=P-C chaos/run-all.sh` ran all eight scenarios one after another,
+from 20:09:43 to 21:07:27 UTC, Postgres-only on `2ee6992`.
+
+- **Probe:** the same as the Temporal baseline: 60 sessions over 40
+  organizations with 60 s turns. `timers`, `cancel-cross-node` and
+  `wake-storm` use their own probes (see `chaos/run.sh`).
+- **Turn workers:** 17 (left from the 5x level). The Temporal chaos ran
+  with 11, which does not change recovery times; those depend on timeouts.
+- **Recovery:** from the action to the interrupted turn running again on
+  another attempt.
+- **Database columns:** messages without a turn / messages with several
+  turns / turns completed twice. They were 0 in every scenario, as were
+  duplicate final answers and non-terminal turns.
+
+| Scenario | Turns in flight | Interrupted → resumed | Recovery p50 / p95 / max | DB lost / double / completed twice | Client-visible | Temporal baseline |
+|---|---|---|---|---|---|---|
+| kill-turn-worker (force-delete a worker-turns pod mid-turn) | 51 | 5 → 5 | **58.7 / 58.8 / 58.8 s** | 0 / 0 / 0 | No errors. Dispatch for other sessions 341 / 762 / 1,257 ms (p50/p95/p99) in the 2 minutes after, against 438 / 728 / 979 ms before. | 122.7 / 123.0 / 123.0 s (2-minute heartbeat timeout) |
+| kill-control-worker (force-delete a worker-control pod mid-turn) | 53 | 0 (none needed) | – | 0 / 0 / 0 | No errors. Dispatch 337 / 566 / 682 ms after, against 409 / 648 / 781 ms before. | not run |
+| network-drop (iptables DROP from one turn-worker pod to Postgres for 60 s) | 51 | 0 | – | 0 / 0 / 0 | No errors. Dispatch 353 / 536 / 699 ms after. See the limitation note below. | not run |
+| pg-restart (Azure flexible server restart mid-turn) | 50 | 13 → 13 | **37.2 / 37.4 / 37.4 s** | 0 / 0 / 0 | Server back after 65.6 s (Azure). **0 `send_message` rejections.** 528 SSE stream errors (clients reconnect). Dispatch p95 2.8 s in the 2 minutes after. Longest gap with no turn starting: 20.7 s. 6 model first requests repeated (re-run attempts). | 26.3 / 27.1 / 27.1 s; server back after 55 s; 16 `send_message` 503s; 463 SSE errors; 7 model first requests repeated |
+| rolling-deploy (`rollout restart` of api, worker-control and worker-turns under load) | 53 | 0 | – | 0 / 0 / 0 | No errors. Rollout took 193 s. Dispatch 361 / 654 / 717 ms during it, against 443 / 784 / 1,266 ms before. Draining pods finished their turns. | not run |
+| cancel-cross-node (pause 40 sessions' running 60 s turns through an API pod on another node than the turn) | 40 sessions, 107 pauses | – | – | 0 / 0 / 0 | **Pause → attempt stopped 347 / 775 / 909 ms** (max 959, n=107), 0 not stopped. | not run (level runs: Temporal 1x cancel 627 / 1,196 / 1,281 ms) |
+| timers (300 sessions, 70% `wait_for_input` 60 s timers, 30% human-input expiry) | 300 | – | – | 0 / 0 / 0 | **Timer lateness 1,364 / 4,701 / 5,463 ms** (max 5,562), 0 of 300 missed. Timer → next turn started 4,181 / 8,132 / 9,199 ms. Postgres CPU 51% average / 99% max. | not run (level runs: Temporal 1x 2,178 / 8,109 / 9,103 ms) |
+| wake-storm (500 idle sessions all sent a message within the same moment) | 500 | – | – | 0 / 0 / 0 | All 500 turns completed. **Message → turn start 21.1 / 45.9 / 46.9 s** (max 48.4). Client send → first delta 78.5 / 94.2 / 95.2 s. Postgres CPU 99% max; 101 commits waiting on the NOTIFY lock in a sample. | not run |
+
+- **Dead-worker recovery halves:** 58.7 s against Temporal's 122.7 s.
+  This is the 60 s turn lease (`OPENGENI_ORCHESTRATOR_TURN_LEASE_MS`):
+  another worker takes the turn once the lease expires. A shorter lease
+  with more frequent renewals would cut it further, at the cost of more
+  lease-renewal writes.
+- **The ~41 s "dispatch gap"** in the pod-kill, network-drop and
+  rolling-deploy rows is not a stall. It is the probe's closed-loop
+  rhythm: 60 s turns and 2 s think time leave gaps with no new turn start
+  anywhere. The first turn start after each action came within 128–645 ms.
+- **Postgres restart:** turns resume 11 s later than on Temporal (37.2 s
+  against 26.3 s), while the server took 10 s longer to come back (65.6 s
+  against 55 s). That makes the engine's own recovery after the database
+  returns about the same on both backends. Sends were not rejected this
+  time (0 against 16 503s).
+- **Wake storm:** 500 simultaneous wakes are 5.5 times the 1x concurrency.
+  The 17 turn workers have 459 turn slots, so a tail waits for capacity.
+  Most of the wait is the database: commits queue on the product's
+  session-list NOTIFY lock, the same first limit as the load levels.
+  Engine metric during the storm: `wake_to_loop` 0.98 / 12.2 / 26.4 s,
+  `loop_to_dispatch` 0.18 / 2.3 / 4.7 s, `dispatch_to_start` 0.07 / 2.6 /
+  4.6 s.
+- **Network-drop limitation:** the probe cannot attribute turns to pods.
+  The chosen pod (`pick_pod` takes the first running pod) logged no turn
+  activity during the drop and started new turns at once after it healed.
+  The run shows that a 60 s partition of one turn worker caused no failed,
+  lost or doubled turn. It does not show how a turn that is mid-stream on
+  the partitioned pod recovers. To get that, pick the pod from a running
+  turn's `orchestrator_turn_dispatches.worker_lease_owner`.
+
+Raw data: `$HARNESS_STATE_DIR/results/P-C-<scenario>/` (`chaos.md`,
+`action.json`, SQL snapshots, Azure Monitor, Prometheus, wait events).
+
+## Product issues found in phase 2
+
+Issues 1–9 of `RESULTS-temporal-baseline.md` still apply. Issue 5 (the
+2-minute dead-worker recovery) is halved by the Postgres engine's 60 s
+lease. Issue 7 (503s on a database restart) did not recur in Postgres mode.
+No product code was changed.
+
+1. **One DNS miss fails a whole turn.** The 17 failed turns in the
+   rehearsal (phase r2) came from a 16 s CoreDNS replacement by AKS.
+   - The turn's lookup of `OPENGENI_MCP_INTERNAL_URL`
+     (`http://opengeni-api:8000/...`) returned "MCP endpoint hostname was
+     not found" and the turn failed at once.
+   - Fix: retry transient resolution and connect errors (`ENOTFOUND`,
+     `EAI_AGAIN`, `ECONNREFUSED`) on the internal MCP endpoint with
+     backoff for a few seconds before failing the turn.
+   - This is independent of the orchestrator.
+2. **The same failures carry `recoveryHint: "user"`.** That points the
+   user at their own setup for a platform-side failure. They should be
+   classed as platform/transient, so the product offers a retry.
+3. **One-shot scheduled tasks are about 2 s later on Postgres.**
+   - runAt → fired: 2,492 / 2,556 ms (p50/p95) at 1x, against 370 /
+     568 ms on Temporal.
+   - Cause: the 1 s schedule tick, followed by pg-boss's 2 s idle poll
+     (`jobs/runtime.ts`) before the fire job is picked up.
+   - Fix: poke the local pg-boss worker (or NOTIFY after commit) when a
+     due job is enqueued, or lower the poll interval for the
+     schedule-fire queue.
+   - Interval schedules are unaffected: both engines show the same 10–19 s
+     start pacing from `reserveScheduledTaskStartSlot`.
+4. **No API load shedding** (as in the baseline). At 10x, requests on both
+   backends hang until the client's 60 s timeout instead of failing fast
+   with 429/503. Under such stalls, Postgres-mode session loops are also
+   taken over after lease expiry (27–59 s), which stays correct but adds
+   work.
+5. **`OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` is not set** by the
+   `azure-managed` runtime-values generator. Creating a workspace
+   connection (needed for the real-model check) then fails. The harness
+   generates the key into its private state and passes it in.
+6. **That failure is reported as 503 "unclassified".** It hides the actual
+   cause, a missing encryption key in the configuration. It should be a
+   clear configuration error.
+7. **Completed Temporal hook pods stay behind after uninstalling.** The
+   Temporal chart's schema/setup job pods remain after `helm uninstall`
+   in the Postgres-only step. They are harmless, but the doc's
+   Postgres-only step could tell operators to delete them.
+8. **A 300 s stream watchdog is the only guard against a silent model
+   stream.** When a model server stops sending without closing the
+   connection, the turn waits 300 s. This was seen with the harness's
+   wedged fake model. A shorter idle timeout between deltas (for example
+   60 s) would recover sooner.
+9. **The `getSessionAuthorizationFactsBatch` call rate is high.** It ran
+   at 3,009 calls/s at Postgres 2x (0.11 ms each, about 0.34 cores in
+   total), against about 250 calls/s at Temporal 3x. It is cheap but
+   worth finding the caller, since it scales faster than turns.
+
+## Environment state and cost log
+
+**State after phase 2:**
+
+- AKS `pgorch-test-aks`: stop requested at 21:08:18Z, Stopped by
+  21:10:05Z.
+- Postgres `pgorch-test-pg`: stop requested at 21:08:18Z, Stopped by
+  21:10:25Z.
+  - Azure restarts a stopped flexible server automatically after 7 days.
+    Stop it again, or delete the RG, if it is still unused then.
+- Kept: ACR `pgorchtestacr`, the storage accounts, the Key Vault and the
+  resource group.
+- The last deployed state is Postgres-only on `2ee6992`; the Temporal
+  databases are kept.
+
+**Cost:** hours × North Europe pay-as-you-go list price (Azure Retail
+Prices API). Node rows include the P10 OS disk ($19.71/month). Postgres
+storage is $0.1265/GB-month.
+
+| item | window (UTC, 2026-12-07) | unit-hours | $/unit-hour | cost $ |
+|---|---|---|---|---|
+| AKS nodes D4s_v4 ×3 | 10:47:27–11:52:58 | 3.28 | 0.2410 | 0.79 |
+| AKS nodes D4s_v4 ×7 | 11:52:58–21:10:05 | 65.00 | 0.2410 | 15.66 |
+| AKS Standard LB + egress public IP | 10:47:27–21:10:05 | 10.38 | 0.0300 | 0.31 |
+| PG GP_Standard_D4ds_v5 | 10:47:25–12:27:29 | 1.67 | 0.3950 | 0.66 |
+| PG MO_Standard_E8ds_v5 | 12:27:29–21:10:25 | 8.72 | 1.1120 | 9.69 |
+| PG storage 128 GiB | 10:47:25–14:09:55 | 3.38 | 0.0222 | 0.07 |
+| PG storage 512 GiB | 14:09:55–21:10:25 | 7.01 | 0.0887 | 0.62 |
+| ACR Standard | 10:47:26–21:10:25 | 10.38 | 0.0278 | 0.29 |
+| **Total while running** | | | | **28.10** |
+
+- **While stopped:** about $3.50/day for 512 GiB Postgres storage, ACR
+  Standard, the load balancer and the public IP. Storage accounts and the
+  Key Vault cost cents.
+- **Real-model spend:** about $0.014.
+- **Billable resources:**
+
+| resource | type / SKU | created (UTC) | stopped / scaled (UTC) | deleted |
+|---|---|---|---|---|
+| pgorch-test-aks | AKS, Free control plane, Standard_D4s_v4 nodes | 10:47:27 (3 nodes) | 3 → 7 nodes 11:52:58; stopped 21:10:05 | no |
+| pgorch-test-pg | PostgreSQL Flexible Server 17 | 10:47:25 (GP_Standard_D4ds_v5, 128 GiB) | E8ds_v5 12:27:29; 512 GiB 14:09:55; stopped 21:10:25 | no |
+| pgorchtestacr | ACR Standard (the module hardcodes Standard) | 10:47:26 | – | kept |
+| pgorchtesttfstate | Storage Standard_LRS (Terraform state) | 10:45:05 | – | kept |
+| pgorchtestfiles | Storage Standard_LRS (Opengeni files) | 10:47:25 | – | kept |
+| pgorchtestkv | Key Vault standard (no secrets) | 10:47:25 | – | kept |
+| pgorch-test-aks-egress-ip | Public IP Standard static | 10:47:25 | – | kept |
+| AKS load balancer (MC_ resource group) | Standard LB | about 10:50 | – | kept (with the cluster) |
