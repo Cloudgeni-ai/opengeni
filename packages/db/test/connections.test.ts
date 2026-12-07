@@ -367,10 +367,11 @@ describe("connections table and helpers", () => {
       first.reportMcpSetupFailure!(503),
       second.reportMcpSetupFailure!(503),
     ]);
-    expect(outcomes.sort()).toEqual([false, true]);
+    expect([...outcomes].sort()).toEqual([false, true]);
     // A report from a resolve that read an older value never overwrites a
     // newer answer saved since.
-    expect(await first.reportMcpSetupFailure!(404)).toBe(false);
+    const loser = outcomes[0] ? second : first;
+    expect(await loser.reportMcpSetupFailure!(404)).toBe(false);
     // A fact about the server: the connection stays active with its version
     // and authority, so nothing that holds it is invalidated.
     const diagnosed = await getConnectionMetadata(db, workspaceId, failing.id);
@@ -421,13 +422,29 @@ describe("connections table and helpers", () => {
       lastError: null,
       version: failing.version,
     });
+    // The address answered after a saved destination diagnostic, but with an
+    // error: clearing the one and saving the other in the same request both
+    // land, although the clear moved the version.
+    const refused = await resolver(request);
+    if (refused.status !== "ok") throw new Error("Expected credentials");
+    expect(await refused.reportMcpDestinationRefusal!("unresolvable")).toBe(true);
+    const answered = await resolver(request);
+    if (answered.status !== "ok") throw new Error("Expected credentials");
+    expect(await answered.clearMcpDestinationRefusal!()).toBe(true);
+    expect(await answered.reportMcpSetupFailure!(403)).toBe(true);
+    const reported = await getConnectionMetadata(db, workspaceId, failing.id);
+    expect(reported).toMatchObject({
+      status: "active",
+      lastError: mcpSetupConnectionError(403),
+      version: failing.version + 2,
+    });
     // A connection that changed since the resolve is never written.
     const changed = await resolver(request);
     if (changed.status !== "ok") throw new Error("Expected a live credential");
     expect(
       await setConnectionStatus(db, workspaceId, "needs_reauth", "expired", {
         id: failing.id,
-        version: failing.version,
+        version: reported!.version,
       }),
     ).toBe(true);
     expect(await changed.reportMcpSetupFailure!(503)).toBe(false);

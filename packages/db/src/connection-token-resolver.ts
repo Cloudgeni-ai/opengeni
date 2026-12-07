@@ -859,12 +859,19 @@ export function buildConnectionTokenResolver(
     const savedDestinationError = Object.values<string>(MCP_DESTINATION_CONNECTION_ERRORS).find(
       (message) => message === cred.lastError,
     );
-    const recordDestinationDiagnostic = (lastError: string | null) =>
-      deps.setStatus(db, cred.workspaceId, "active", lastError, {
+    // The row as this resolve last wrote it. Clearing a destination diagnostic
+    // bumps the version, so a setup diagnostic the same request saves after it
+    // (the address answered, but with an error) targets the new version.
+    let current = { version: cred.version, lastError: cred.lastError ?? null };
+    const recordDestinationDiagnostic = async (lastError: string | null) => {
+      const written = await deps.setStatus(db, cred.workspaceId, "active", lastError, {
         id: cred.id,
-        version: cred.version,
+        version: current.version,
         subjectId: cred.subjectId,
       });
+      if (written) current = { version: current.version + 1, lastError };
+      return written;
+    };
     const destinationDiagnostics =
       recordUsage && inputCredentialTarget === "mcp" && connectionUseAttribution
         ? {
@@ -883,15 +890,18 @@ export function buildConnectionTokenResolver(
     // the connection stays as it is, with its version, and is tried again.
     const recordDiagnostic = deps.recordDiagnostic;
     const savedSetupError = isMcpSetupConnectionError(cred.lastError);
-    const recordSetupDiagnostic = (lastError: string | null) =>
-      recordDiagnostic!(
+    const recordSetupDiagnostic = async (lastError: string | null) => {
+      const written = await recordDiagnostic!(
         db,
         cred.workspaceId,
         lastError,
-        { id: cred.id, version: cred.version, subjectId: cred.subjectId },
+        { id: cred.id, version: current.version, subjectId: cred.subjectId },
         // Only over what was read, so a concurrent answer isn't lost.
-        cred.lastError ?? null,
+        current.lastError,
       );
+      if (written) current = { ...current, lastError };
+      return written;
+    };
     const setupDiagnostics =
       recordDiagnostic &&
       recordUsage &&
@@ -900,7 +910,7 @@ export function buildConnectionTokenResolver(
       cred.status === "active"
         ? {
             reportMcpSetupFailure: async (status: number) =>
-              mcpSetupConnectionError(status) === cred.lastError
+              mcpSetupConnectionError(status) === current.lastError
                 ? false
                 : await recordSetupDiagnostic(mcpSetupConnectionError(status)),
             ...(savedSetupError ? { clearMcpSetupFailure: () => recordSetupDiagnostic(null) } : {}),

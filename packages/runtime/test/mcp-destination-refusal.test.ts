@@ -9,10 +9,11 @@ afterEach(() => configureRuntimeMetricsHooks(null));
 
 /**
  * Set up a connector whose MCP server answers `failing` methods (every one by
- * default) with HTTP `status`, then list its tools as a turn does.
+ * default) with HTTP `status` (`rpc_error`: HTTP 200 carrying a JSON-RPC
+ * error), then list its tools as a turn does.
  */
 async function setUpConnector(
-  status: number | "ok",
+  status: number | "ok" | "rpc_error",
   credential: {
     reportMcpSetupFailure: (status: number) => Promise<boolean>;
     clearMcpSetupFailure?: () => Promise<boolean>;
@@ -46,8 +47,18 @@ async function setUpConnector(
     },
   });
   const network = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
-    const { method } = JSON.parse(String(init?.body ?? "{}")) as { method?: string };
-    if (status !== "ok" && (failing === undefined || method === failing)) {
+    const { method, id } = JSON.parse(String(init?.body ?? "{}")) as {
+      method?: string;
+      id?: string | number;
+    };
+    if (status === "rpc_error" && method === failing) {
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32603, message: "Internal error" },
+      });
+    }
+    if (typeof status === "number" && (failing === undefined || method === failing)) {
       return new Response("unavailable", { status });
     }
     return await fetch(`http://127.0.0.1:${server.port}/mcp`, init);
@@ -129,6 +140,15 @@ test("listing the server's tools clears a saved setup diagnostic", async () => {
   expect(reportMcpSetupFailure).not.toHaveBeenCalled();
   // Only the tool list clears it, not the handshake.
   expect(clearMcpSetupFailure).toHaveBeenCalledTimes(1);
+  // HTTP 200 alone is not a tool list: a JSON-RPC error keeps the diagnostic.
+  const kept = mock(async () => true);
+  const failed = await setUpConnector(
+    "rpc_error",
+    { reportMcpSetupFailure, clearMcpSetupFailure: kept },
+    "tools/list",
+  );
+  expect(failed.tools ?? 0).toBe(0);
+  expect(kept).not.toHaveBeenCalled();
 });
 
 test("an answer from the address clears a saved destination diagnostic once", async () => {

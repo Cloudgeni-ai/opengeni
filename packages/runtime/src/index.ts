@@ -8977,6 +8977,12 @@ function attemptToolApproval(
 type McpDestinationPolicyFailure = {
   reason?: DestinationPolicyReason;
   report?: () => Promise<boolean>;
+  /**
+   * Clears a saved setup diagnostic once the client has actually listed the
+   * server's tools: an HTTP 200 can still carry a JSON-RPC error or a tool
+   * list the client rejects.
+   */
+  clearSetupFailure?: () => Promise<boolean>;
 };
 
 function mcpRequestHasSession(input: Parameters<FetchLike>[0], init: Parameters<FetchLike>[1]) {
@@ -9088,12 +9094,17 @@ function connectionBrokerFetch(
       const setupAnswer = !setupRequest
         ? undefined
         : response.ok
-          ? request.method === "tools/list"
-            ? credential.clearMcpSetupFailure
-            : undefined
+          ? undefined
           : failed && credential.reportMcpSetupFailure
             ? credential.reportMcpSetupFailure.bind(undefined, response.status)
             : undefined;
+      if (request.method === "tools/list") {
+        if (response.ok && credential.clearMcpSetupFailure) {
+          destinationPolicyFailure.clearSetupFailure = credential.clearMcpSetupFailure;
+        } else {
+          delete destinationPolicyFailure.clearSetupFailure;
+        }
+      }
       if (setupAnswer) {
         try {
           await setupAnswer();
@@ -11741,7 +11752,27 @@ export class PrefixedMcpServer implements MCPServer {
   private rawTools(): Promise<unknown[]> {
     if (!this.rawToolList) {
       if (this.listSizeRefusal) this.listSizeRefusal.refused = false;
-      this.rawToolList = this.inner.listTools() as Promise<unknown[]>;
+      const setup = this.destinationPolicyFailure;
+      if (setup) delete setup.clearSetupFailure;
+      this.rawToolList = (this.inner.listTools() as Promise<unknown[]>).then(
+        async (tools) => {
+          // Only a tool list the client accepted clears a saved setup diagnostic.
+          const clear = setup?.clearSetupFailure;
+          if (setup) delete setup.clearSetupFailure;
+          if (clear) {
+            try {
+              await clear();
+            } catch {
+              // A diagnostic write failure must not replace the tool list.
+            }
+          }
+          return tools;
+        },
+        (error: unknown) => {
+          if (setup) delete setup.clearSetupFailure;
+          throw error;
+        },
+      );
     }
     return this.rawToolList;
   }
