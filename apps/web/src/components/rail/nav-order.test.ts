@@ -174,18 +174,25 @@ describe("sidebar items among the entries", () => {
     ]);
   });
 
-  test("places follow the items' own order, and gone items are skipped", () => {
-    // The layout reordered elsewhere (the Sidebar page): work is first now.
+  test("a key places the item it names, whatever the layout's order; gone items are skipped", () => {
     const saved = ["item:gone", "new_session", "item:crm", "inbox"];
     expect(placeSidebarItems(top, saved, ["item:work", "item:crm"])).toEqual([
       "new_session",
-      "item:work",
+      "item:crm",
       "inbox",
       "agents",
       "apps",
       NAV_GROUP_KEY,
-      "item:crm",
+      "item:work",
     ]);
+    // A key after an entry this view lacks follows the last entry it has.
+    expect(
+      placeSidebarItems(
+        ["agents", "apps"],
+        ["new_session", "inbox", "item:crm", "agents"],
+        ["item:crm"],
+      ),
+    ).toEqual(["item:crm", "agents", "apps"]);
   });
 
   test("items stay at the top: never into the folded group", () => {

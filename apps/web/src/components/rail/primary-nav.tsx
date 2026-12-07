@@ -124,7 +124,9 @@ export function WorkspaceShortcutLinks({
   const hiddenEntries = useHiddenNavEntries(rail.workspaceId);
   const removeEntry = useRemoveNavEntry(rail.workspaceId);
   const rows = useSidebarLayoutRows();
-  const itemKeys = layout ? rows.keys : [];
+  // Items are always arranged, so a move where they don't show (the phone's
+  // Workspace tab) keeps their places; only `layout` shows them.
+  const itemKeys = rows.keys;
   const order = useNavOrder(rail.workspaceId);
   const front = primaryWorkspaceItems(simplified);
   const group = groupedWorkspaceItems(simplified);
@@ -188,7 +190,7 @@ export function WorkspaceShortcutLinks({
   const isItem = (key: string) => sidebarNavItemId(key) !== null;
   const visible = (key: string) =>
     isItem(key)
-      ? rows.shown(key) !== null
+      ? layout && rows.shown(key) !== null
       : key in (entries ?? {}) || (routes && items.has(key) && shown(items.get(key)!));
   const grouped = routes ? arrangement.group.filter(visible) : [];
   const surfacedKeys = grouped.filter((key) => {
@@ -393,12 +395,17 @@ export function WorkspaceShortcutLinks({
     );
   const place = (key: string) =>
     key === NAV_GROUP_KEY ? groupBlock : visible(key) ? entry(key) : null;
+  const List = layout ? "nav" : "div";
   // Items after the last entry come after everything the rail has, as the
   // sidebar's items always did, and so does Customize.
   let lastEntry = arrangement.top.length - 1;
   while (lastEntry >= 0 && isItem(arrangement.top[lastEntry]!)) lastEntry -= 1;
   return (
-    <div className={cn("grid gap-0.5", layout && "group/layout", className)}>
+    <List
+      // With the sidebar's own links it is the rail's links landmark, as their section was.
+      {...(layout ? { "aria-label": "Workspace links" } : {})}
+      className={cn("grid gap-0.5", layout && "group/layout", className)}
+    >
       {arrangement.top.slice(0, lastEntry + 1).map(place)}
       {unlistedRecording.map(link)}
       {arrangement.top.slice(lastEntry + 1).map(place)}
@@ -408,7 +415,7 @@ export function WorkspaceShortcutLinks({
           {moved}
         </span>
       ) : null}
-    </div>
+    </List>
   );
 }
 
@@ -576,12 +583,14 @@ function useNavOrder(workspaceId: string) {
     /** Save `moved`, with `changes` to the items (their own order) in the same request. */
     save: (moved: NavArrangement, changes: SidebarLayoutChange[] = []) => {
       // Entries this interface doesn't show keep their saved places; keys of
-      // items that are gone are left behind.
-      const entriesOnly = (list: readonly string[] | null) =>
-        list?.filter((key) => sidebarNavItemId(key) === null) ?? null;
+      // items that are gone are left behind. Item keys stay as anchors, so
+      // an entry put back lands on the same side of an item as before.
+      const kept = new Set(moved.top);
+      const anchors = (list: readonly string[] | null) =>
+        list?.filter((key) => sidebarNavItemId(key) === null || kept.has(key)) ?? null;
       const next = keepSavedElsewhere(
         moved,
-        entriesOnly(pending?.top ?? savedOrder),
+        anchors(pending?.top ?? savedOrder),
         pending?.group ?? savedGroup,
       );
       setPending(next);

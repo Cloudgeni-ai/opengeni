@@ -2,7 +2,7 @@
 // (docs/sidebar-layout.md, `hiddenNavEntries`). The page you are on, and an
 // entry with something waiting for you, still shows. "Remove from sidebar"
 // on an entry hides it at once, while the change saves.
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { SIDEBAR_NAV_ENTRIES, type SidebarNavEntry } from "@opengeni/contracts/sidebar-layout";
 import { userErrorText } from "@opengeni/react/ui/api-error";
@@ -92,32 +92,45 @@ export function useRemoveNavEntry(
   workspaceId: string,
 ): ((entry: SidebarNavEntry, label: string) => void) | undefined {
   const { layout, options, update } = useSidebarLayout(workspaceId);
+  // The hidden entries as they are now, for an Undo clicked later.
+  const latest = useRef<readonly string[]>([]);
+  latest.current = options?.hiddenNavEntries ?? [];
   if (layout?.personal.available !== true) return undefined;
   const failed = (error: unknown) =>
     toast.error("Couldn't change the sidebar", { description: userErrorText(error) });
+  /** Save `next` as the person's hidden entries, showing it at once. */
+  const save = (next: readonly string[] | null, shown: readonly string[]) => {
+    setSaving(workspaceId, shown);
+    return update({
+      scope: "personal",
+      changes: [{ op: "options", hiddenNavEntries: next as SidebarNavEntry[] | null }],
+    }).finally(() => {
+      if (savingHidden.get(workspaceId) === shown) setSaving(workspaceId, null);
+    });
+  };
   return (entry, label) => {
-    const before = savingHidden.get(workspaceId) ?? options?.hiddenNavEntries ?? [];
+    const before = savingHidden.get(workspaceId) ?? latest.current;
     if (before.includes(entry)) return;
-    const next = [...before, entry] as SidebarNavEntry[];
-    // Undo puts back the person's own choice, or none (the default's).
+    const next = [...before, entry];
+    // Undo shows just this entry again; with nothing else changed since, it
+    // puts back the person's own choice, or none (the default's).
     const own = layout.personal.options?.hiddenNavEntries ?? null;
-    setSaving(workspaceId, next);
-    void update({ scope: "personal", changes: [{ op: "options", hiddenNavEntries: next }] })
+    void save(next, next)
       .then(() =>
         toast(`Removed ${label} from your sidebar`, {
           action: {
             label: "Undo",
-            onClick: () =>
-              void update({
-                scope: "personal",
-                changes: [{ op: "options", hiddenNavEntries: own }],
-              }).catch(failed),
+            onClick: () => {
+              const now = savingHidden.get(workspaceId) ?? latest.current;
+              const restored = now.filter((hidden) => hidden !== entry);
+              const unchanged =
+                restored.length === before.length &&
+                restored.every((hidden, index) => hidden === before[index]);
+              void save(unchanged ? own : restored, restored).catch(failed);
+            },
           },
         }),
       )
-      .catch(failed)
-      .finally(() => {
-        if (savingHidden.get(workspaceId) === next) setSaving(workspaceId, null);
-      });
+      .catch(failed);
   };
 }

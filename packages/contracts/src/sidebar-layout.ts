@@ -139,11 +139,74 @@ export function sidebarNavItemId(key: string): string | null {
 }
 
 /**
+ * `navOrder` with the keys of the top-level items a layout change placed
+ * (`moved`) re-anchored to their new neighbours in `top` (the top-level item
+ * ids in the layout's order): just before the next item if navOrder names
+ * it, else just after the previous one, else left out (so it follows the
+ * entries). A reorder made on the Sidebar page or by an agent then shows in
+ * the rail as well.
+ */
+export function reanchorSidebarNavOrder(
+  navOrder: readonly string[],
+  top: readonly string[],
+  moved: readonly string[],
+): string[] {
+  let order = [...navOrder];
+  for (const id of new Set(moved)) {
+    const key = sidebarNavItemKey(id);
+    order = order.filter((entry) => entry !== key);
+    const index = top.indexOf(id);
+    if (index < 0) continue;
+    const next = top[index + 1];
+    const previous = top[index - 1];
+    const nextAt = next === undefined ? -1 : order.indexOf(sidebarNavItemKey(next));
+    const previousAt = previous === undefined ? -1 : order.indexOf(sidebarNavItemKey(previous));
+    if (nextAt >= 0) order.splice(nextAt, 0, key);
+    else if (previousAt >= 0) order.splice(previousAt + 1, 0, key);
+  }
+  return order;
+}
+
+/**
+ * `top` (top-level item ids in the layout's order) as the rail shows it: the
+ * items `navOrder` names first, in its order, then the others in the
+ * layout's order (the rail puts unnamed items after the entries). So the
+ * Sidebar page lists items in the order a `navOrder` change gave the rail.
+ */
+export function sortSidebarItemsByNavOrder(
+  top: readonly string[],
+  navOrder: readonly string[],
+): string[] {
+  const present = new Set(top);
+  const named = [...new Set(navOrder.flatMap((key) => sidebarNavItemId(key) ?? []))].filter((id) =>
+    present.has(id),
+  );
+  const isNamed = new Set(named);
+  return [...named, ...top.filter((id) => !isNamed.has(id))];
+}
+
+/** Whether a change says where its item goes (else it goes at the end). */
+function hasPosition(change: {
+  index?: number | undefined;
+  beforeId?: string | undefined;
+  afterId?: string | undefined;
+}): boolean {
+  return (
+    change.index !== undefined || change.beforeId !== undefined || change.afterId !== undefined
+  );
+}
+
+function namesItems(navOrder: readonly string[] | undefined): navOrder is string[] {
+  return navOrder?.some((key) => sidebarNavItemId(key) !== null) ?? false;
+}
+
+/**
  * The rail's built-in entries a person can reorder (`navOrder`, `navSetup`):
  * the hideable ones, "New session", and the folded group itself (`setup`,
  * "More" or "Advanced"). `navOrder` may also hold the sidebar's own
- * top-level items as `item:<id>`, so apps and links sit among the entries
- * (items it leaves out follow the entries). A newer version may add more.
+ * top-level items as `item:<id>`, each shown just after the entry before its
+ * key, so apps and links sit among the entries (items it leaves out follow
+ * the entries, in the layout's order). A newer version may add more.
  */
 export const SIDEBAR_NAV_ORDER_MAX = 100;
 const NavOrderKey = /* @__PURE__ */ defineSchema(() =>
@@ -155,6 +218,14 @@ const NavOrderKey = /* @__PURE__ */ defineSchema(() =>
       /^(?:[a-z_]{1,40}|item:[A-Za-z0-9_-]{1,64})$/,
       "Use a rail entry id such as inbox or new_session, or item:<id> for a sidebar item",
     ),
+);
+/** An entry inside the folded group: rail entries only, never items. */
+const NavSetupKey = /* @__PURE__ */ defineSchema(() =>
+  z
+    .string()
+    .min(1)
+    .max(40)
+    .regex(/^[a-z_]+$/, "Use a rail entry id such as knowledge or automations"),
 );
 
 /** Settings pages a person moves under More in the settings rail, at most. */
@@ -219,7 +290,7 @@ export const SidebarLayoutOptions = /* @__PURE__ */ defineSchema(() =>
        */
       navOrder: z.array(NavOrderKey).max(SIDEBAR_NAV_ORDER_MAX).optional(),
       /** Built-in rail entries inside the folded group, in order (default the rail's own). */
-      navSetup: z.array(NavOrderKey).max(SIDEBAR_NAV_ORDER_MAX).optional(),
+      navSetup: z.array(NavSetupKey).max(SIDEBAR_NAV_ORDER_MAX).optional(),
     })
     .strict(),
 );
@@ -957,7 +1028,7 @@ export const SidebarLayoutChange = /* @__PURE__ */ defineSchema(() =>
         settingsMore: z.array(SettingsEntryId).max(SIDEBAR_SETTINGS_MORE_MAX).nullable().optional(),
         /** The rail's built-in entries in order at the top, and inside the folded group. */
         navOrder: z.array(NavOrderKey).max(SIDEBAR_NAV_ORDER_MAX).nullable().optional(),
-        navSetup: z.array(NavOrderKey).max(SIDEBAR_NAV_ORDER_MAX).nullable().optional(),
+        navSetup: z.array(NavSetupKey).max(SIDEBAR_NAV_ORDER_MAX).nullable().optional(),
       })
       .strict(),
   ]),
@@ -1274,6 +1345,9 @@ export function applyWorkspaceSidebarChanges(
   // Fields a newer version added stay unless the default is reset.
   let beyond = structuredClone(fieldsBeyond(layout, SIDEBAR_LAYOUT_KEYS));
   let version = storedVersion(layout.version);
+  // Top-level items this request placed, and whether it set navOrder itself.
+  const placed: string[] = [];
+  let navOrderGiven = false;
   for (const change of changes) {
     switch (change.op) {
       case "reset":
@@ -1284,12 +1358,14 @@ export function applyWorkspaceSidebarChanges(
         break;
       case "options":
         options = applyOptions(options, change);
+        if (change.navOrder !== undefined) navOrderGiven = true;
         break;
       case "add": {
         const item = assignIds(change.item, collectIds(items), randomId, "workspace");
-        if (change.groupId === undefined)
+        if (change.groupId === undefined) {
           insertAt(items, item, positionIndex(levelIds(items), change));
-        else {
+          if (hasPosition(change)) placed.push(item.id);
+        } else {
           if (item.type === "group") throw new SidebarLayoutChangeError("Groups don't nest");
           const group = items.find(
             (entry) => entry.id === change.groupId && entry.type === "group",
@@ -1321,6 +1397,7 @@ export function applyWorkspaceSidebarChanges(
         const [item] = found.level.splice(found.index, 1);
         const targetGroupId =
           change.groupId === undefined ? (found.parent?.id ?? null) : change.groupId;
+        placed.push(change.itemId);
         if (targetGroupId === null) insertAt(items, item!, positionIndex(levelIds(items), change));
         else {
           if (item!.type === "group") throw new SidebarLayoutChangeError("Groups don't nest");
@@ -1335,6 +1412,17 @@ export function applyWorkspaceSidebarChanges(
     }
   }
   checkLimits(items);
+  // Named items (`item:<id>` in navOrder) and the layout's own order agree:
+  // a navOrder given sorts the items, a move elsewhere re-anchors its key.
+  if (namesItems(options?.navOrder)) {
+    const top = items.map((item) => item.id);
+    if (navOrderGiven) {
+      const sorted = sortSidebarItemsByNavOrder(top, options.navOrder);
+      const byId = new Map(items.map((item) => [item.id, item]));
+      items = sorted.map((id) => byId.get(id)!);
+    } else if (placed.length)
+      options = { ...options, navOrder: reanchorSidebarNavOrder(options.navOrder, top, placed) };
+  }
   return withOptions<StoredSidebarLayout>({ ...beyond, version, items }, options);
 }
 
@@ -1384,6 +1472,9 @@ export function applyPersonalSidebarChanges(
     insertAt(ids, id, positionIndex(ids, position));
     next.order[levelKey] = ids;
   };
+  // Top-level items this request placed, and whether it set navOrder itself.
+  const placed: string[] = [];
+  let navOrderGiven = false;
   for (const change of changes) {
     switch (change.op) {
       case "reset":
@@ -1392,6 +1483,7 @@ export function applyPersonalSidebarChanges(
       case "options": {
         const { options: _options, ...rest } = next;
         next = withOptions<StoredSidebarPersonalChanges>(rest, applyOptions(next.options, change));
+        if (change.navOrder !== undefined) navOrderGiven = true;
         break;
       }
       case "add": {
@@ -1417,6 +1509,7 @@ export function applyPersonalSidebarChanges(
             own.item.items = children;
           } else next.added.push({ parentId: groupId, item });
         } else next.added.push({ parentId: null, item });
+        if (groupId === null && hasPosition(change)) placed.push(item.id);
         if (
           change.index !== undefined ||
           change.beforeId !== undefined ||
@@ -1497,6 +1590,7 @@ export function applyPersonalSidebarChanges(
             next.added.push({ parentId: target === SIDEBAR_ROOT_KEY ? null : target, item: item! });
         }
         place(target, change.itemId, change);
+        if (target === SIDEBAR_ROOT_KEY) placed.push(change.itemId);
         break;
       }
     }
@@ -1504,6 +1598,19 @@ export function applyPersonalSidebarChanges(
   if (next.added.length > SIDEBAR_LAYOUT_MAX_ITEMS)
     throw new SidebarLayoutLimitError(`You can add at most ${SIDEBAR_LAYOUT_MAX_ITEMS} items`);
   checkLimits(next.added.map((entry) => entry.item));
+  // Named items (`item:<id>` in navOrder) and the layout's own order agree:
+  // a navOrder given sorts the items, a move elsewhere re-anchors its key.
+  if (namesItems(next.options?.navOrder)) {
+    const top = mergeSidebarLayout(workspace, next).items.map((item) => item.id);
+    if (navOrderGiven) {
+      const sorted = sortSidebarItemsByNavOrder(top, next.options.navOrder);
+      if (sorted.some((id, index) => id !== top[index])) next.order[SIDEBAR_ROOT_KEY] = sorted;
+    } else if (placed.length)
+      next.options = {
+        ...next.options,
+        navOrder: reanchorSidebarNavOrder(next.options.navOrder, top, placed),
+      };
+  }
   // Keep only order entries for levels and items that still exist.
   const merged = mergeSidebarLayout(workspace, next);
   const known = new Map<string, Set<string>>([

@@ -48,7 +48,8 @@ export function SidebarEntryMenu({
 }) {
   const navigate = useNavigate();
   const rail = useRail();
-  const trigger = useRef<HTMLDivElement>(null);
+  // The link the menu was opened on (a list holds several), if any.
+  const target = useRef<HTMLAnchorElement | null>(null);
   // What the menu offers, read as it opens: the row's link and the pointer.
   const [opened, setOpened] = useState<{ href: string | null; touch: boolean }>({
     href: null,
@@ -61,14 +62,19 @@ export function SidebarEntryMenu({
     <ContextMenu
       onOpenChange={(next) => {
         if (!next) return;
-        const link = trigger.current?.querySelector<HTMLAnchorElement>("a[href]");
-        setOpened({ href: link?.href ?? null, touch: coarsePointer() });
+        setOpened({ href: target.current?.href ?? null, touch: coarsePointer() });
       }}
     >
       <ContextMenuTrigger asChild>
         <div
-          ref={trigger}
           data-sidebar-entry={entry}
+          onContextMenu={(event) => {
+            const link =
+              event.target instanceof Element
+                ? event.target.closest<HTMLAnchorElement>("a[href]")
+                : null;
+            target.current = link && event.currentTarget.contains(link) ? link : null;
+          }}
           // A long press opens this menu, not the phone's own link preview.
           className={cn("[-webkit-touch-callout:none]", className)}
         >

@@ -25,7 +25,10 @@ const APP_TITLES: Readonly<Record<string, string>> = {
   "18f6cc27-43cc-43ec-b87b-27b552f4bfdb": "Abuse",
   "6a0e1a5e-8a3f-4b7e-9d6c-0b5e2f4a7c11": "Release notes",
 };
-const PINNED_APPS = ["6a0e1a5e-8a3f-4b7e-9d6c-0b5e2f4a7c11"];
+const PINNED_APPS = [
+  "6a0e1a5e-8a3f-4b7e-9d6c-0b5e2f4a7c11",
+  "4c52196e-3f59-4ba0-8b0e-b8b1dc168a45",
+];
 
 /** The workspace default: two app links an admin added. */
 const WORKSPACE: StoredSidebarLayout = {
@@ -50,11 +53,29 @@ const WORKSPACE: StoredSidebarLayout = {
  * `?layout=customized`: a person who already changed their sidebar before
  * routes and apps shared one order (their own apps, their rail order);
  * `?layout=default`: someone who never changed anything; `?layout=pinned`:
- * the default with a Pinned apps list as well.
+ * the default with a Pinned apps list as well; `?layout=ordered`: an admin
+ * put Incidents above Inbox in the default, and the person, with no rail
+ * order of their own, lists their CRM first.
  */
 const SCENARIOS: Readonly<Record<string, StoredSidebarPersonalChanges>> = {
   default: EMPTY_SIDEBAR_PERSONAL_CHANGES,
   pinned: EMPTY_SIDEBAR_PERSONAL_CHANGES,
+  ordered: {
+    version: SIDEBAR_LAYOUT_VERSION,
+    hidden: [],
+    added: [
+      {
+        parentId: null,
+        item: {
+          id: "my-crm",
+          type: "app",
+          appId: "4c52196e-3f59-4ba0-8b0e-b8b1dc168a45",
+          icon: "users",
+        },
+      },
+    ],
+    order: { root: ["my-crm", "app-agent-work", "app-incidents"] },
+  },
   customized: {
     version: SIDEBAR_LAYOUT_VERSION,
     hidden: [],
@@ -117,7 +138,14 @@ export function sidebarLayoutPreviewClient(
             { id: "pinned-apps", type: "live_list", list: "pinned_apps" },
           ],
         }
-      : WORKSPACE;
+      : scenario === "ordered"
+        ? {
+            ...WORKSPACE,
+            options: {
+              navOrder: ["new_session", "item:app-incidents", "inbox", "agents", "apps", "setup"],
+            },
+          }
+        : WORKSPACE;
   const saved = (() => {
     try {
       const raw = window.localStorage.getItem(`${STORAGE_KEY}:${scenario}`);
@@ -185,7 +213,7 @@ export function sidebarLayoutPreviewClient(
         ...(options ? { options } : {}),
       },
       workspace: { revision: 21, canEdit: false },
-      options: mergeSidebarOptions(undefined, options),
+      options: mergeSidebarOptions(workspace.options, options),
     };
   };
 

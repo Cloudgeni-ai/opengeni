@@ -242,6 +242,107 @@ test("in the desktop app the menu has no tabs to open", async () => {
   }
 });
 
+test("an app the default places above Inbox stays there; the person's own order doesn't take its place", async () => {
+  const { context, page, errors } = await open("platform=browser&layout=ordered");
+  try {
+    // The admin named Incidents; the person's layout lists CRM first, which
+    // follows the entries as before.
+    expect(await entries(page)).toEqual([
+      "new_session",
+      "item:app-incidents",
+      "inbox",
+      "agents",
+      "apps",
+      "setup",
+      "item:my-crm",
+      "item:app-agent-work",
+    ]);
+    expect(await requests(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Open in new tab opens the app the menu was opened on, inside a list too", async () => {
+  const { context, page } = await open("platform=browser&layout=pinned");
+  try {
+    const crm = page.locator('[data-sidebar-entry="item:pinned-apps"] a', { hasText: "CRM" });
+    await crm.waitFor({ timeout: 90_000 });
+    await page.evaluate(() => {
+      (window as unknown as { opened: string[] }).opened = [];
+      window.open = (target) => {
+        (window as unknown as { opened: string[] }).opened.push(String(target));
+        return null;
+      };
+    });
+    await crm.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Open in new tab" }).click();
+    const opened = await page.evaluate(() => (window as unknown as { opened: string[] }).opened);
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toBe(await crm.evaluate((link) => (link as HTMLAnchorElement).href));
+  } finally {
+    await context.close();
+  }
+});
+
+test("moving an entry on the phone's Workspace tab keeps the apps placed among the entries", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 780 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  try {
+    // On a computer first: Abuse goes above Agents.
+    const desk = await context.newPage();
+    await desk.setViewportSize({ width: 1100, height: 760 });
+    await desk.goto(`${url}?platform=browser&layout=customized`);
+    const abuse = desk.locator('[data-sidebar-entry="item:my-abuse"]');
+    await abuse.waitFor({ timeout: 90_000 });
+    await abuse.dragTo(desk.locator('[data-sidebar-entry="agents"]'), {
+      targetPosition: { x: 20, y: 2 },
+    });
+    await until(desk, (order) => order.indexOf("item:my-abuse") < order.indexOf("agents"));
+    await desk.waitForFunction(`(${qa})().personal().options?.navOrder?.includes("item:my-abuse")`);
+    await desk.close();
+
+    // Then on the phone's Workspace tab, Agents moves down.
+    const phone = await context.newPage();
+    await phone.goto(`${url}?platform=browser&layout=customized&mobile=1`);
+    await phone.locator('[data-sidebar-entry="new_session"]').waitFor({ timeout: 90_000 });
+    await phone.getByRole("tab", { name: "Workspace" }).click();
+    const agents = phone.locator('[data-sidebar-entry="agents"]').last();
+    await agents.waitFor();
+    const box = (await agents.boundingBox())!;
+    const cdp = await context.newCDPSession(phone);
+    const point = { x: box.x + 40, y: box.y + box.height / 2 };
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+    await phone.locator('[data-sidebar-entry-menu="agents"]').waitFor();
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await phone.getByRole("menuitem", { name: "Move down" }).click();
+    await phone.waitForFunction(() => {
+      const order = (
+        window as unknown as { sidebarLayoutQa: { personal(): Personal } }
+      ).sidebarLayoutQa.personal().options?.navOrder;
+      return order !== undefined && order.indexOf("apps") < order.indexOf("agents");
+    });
+    const saved = (await personal(phone)).options!.navOrder!;
+    expect(saved.indexOf("item:my-abuse")).toBeGreaterThan(saved.indexOf("inbox"));
+    expect(saved.indexOf("item:my-abuse")).toBeLessThan(saved.indexOf("apps"));
+    await phone.close();
+
+    const again = await context.newPage();
+    await again.setViewportSize({ width: 1100, height: 760 });
+    await again.goto(`${url}?platform=browser&layout=customized`);
+    await again.locator('[data-sidebar-entry="item:my-abuse"]').waitFor({ timeout: 90_000 });
+    const order = await entries(again);
+    expect(order.indexOf("item:my-abuse")).toBeLessThan(order.indexOf("apps"));
+    expect(order.indexOf("apps")).toBeLessThan(order.indexOf("agents"));
+  } finally {
+    await context.close();
+  }
+});
+
 test("on a phone a long press opens the menu, which moves the app", async () => {
   const { context, page, errors } = await open("platform=browser&layout=customized&mobile=1", {
     touch: true,

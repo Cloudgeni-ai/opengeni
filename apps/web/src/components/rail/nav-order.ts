@@ -191,12 +191,12 @@ export function keepSavedElsewhere(
 
 /**
  * The top with the sidebar's own items (`item:<id>` keys, in the layout's
- * order) placed among the entries. Each item key `order` holds is a place
- * just after the entry before it (or first); items it doesn't name follow
- * the entries, where the sidebar always had them, so a layout saved before
- * items could move shows as it did. Places are filled in the items' own
- * order, so a reorder made elsewhere (the Sidebar page, an agent) shows here
- * too; keys of items that are gone are skipped.
+ * order) placed among the entries. An item `order` names goes just after
+ * the entry before its key (or first); items it doesn't name follow the
+ * entries in the layout's order, where the sidebar always had them, so a
+ * layout saved before items could move shows as it did. Keys of items that
+ * are gone are skipped. (A layout move made elsewhere re-anchors the moved
+ * item's key on the server, so it shows here too.)
  */
 export function placeSidebarItems(
   top: readonly string[],
@@ -205,28 +205,19 @@ export function placeSidebarItems(
 ): string[] {
   const present = new Set(items);
   const entries = new Set(top);
-  const places = new Map<string | null, number>();
+  const places = new Map<string | null, string[]>();
   const named = new Set<string>();
   let after: string | null = null;
   for (const key of order ?? []) {
     if (entries.has(key)) after = key;
     else if (present.has(key) && !named.has(key)) {
       named.add(key);
-      places.set(after, (places.get(after) ?? 0) + 1);
+      places.set(after, [...(places.get(after) ?? []), key]);
     }
   }
-  const queue = [...items];
-  const placed: string[] = [];
-  const fill = (at: string | null) => {
-    for (let count = places.get(at) ?? 0; count > 0 && queue.length > 0; count--)
-      placed.push(queue.shift()!);
-  };
-  fill(null);
-  for (const key of top) {
-    placed.push(key);
-    fill(key);
-  }
-  return [...placed, ...queue];
+  const placed = [...(places.get(null) ?? [])];
+  for (const key of top) placed.push(key, ...(places.get(key) ?? []));
+  return [...placed, ...items.filter((key) => !named.has(key))];
 }
 
 /**

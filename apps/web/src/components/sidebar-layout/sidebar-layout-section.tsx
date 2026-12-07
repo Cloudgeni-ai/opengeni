@@ -21,6 +21,7 @@ import { toast } from "sonner";
 import type { ResolvedSidebarChild, ResolvedSidebarItem, SidebarLayoutChange } from "@opengeni/sdk";
 import {
   flattenSidebarItemsForMobile,
+  NewSidebarItem,
   SIDEBAR_LABEL_MAX_CHARS,
   sidebarItemsShown,
   sidebarNavItemId,
@@ -957,6 +958,49 @@ function without(
   );
 }
 
+/** A person's own item as an add brings it back, with its id (a group with its items), or null. */
+function restorable(item: ResolvedSidebarItem | ResolvedSidebarChild): NewSidebarItem | null {
+  const icon = "icon" in item && item.icon ? { icon: item.icon } : {};
+  const candidate = (() => {
+    switch (item.type) {
+      case "app":
+        return {
+          id: item.id,
+          type: "app",
+          appId: item.appId,
+          ...(item.path ? { path: item.path } : {}),
+          ...icon,
+        };
+      case "link":
+        return { id: item.id, type: "link", url: item.url, label: item.label, ...icon };
+      case "agent":
+        return { id: item.id, type: "agent", agentId: item.agentId };
+      case "live_list":
+        return {
+          id: item.id,
+          type: "live_list",
+          list: item.list,
+          label: item.label,
+          limit: item.limit,
+        };
+      case "group":
+        return {
+          id: item.id,
+          type: "group",
+          label: item.label,
+          ...(item.collapsed ? { collapsed: true } : {}),
+          ...icon,
+          items: item.items.flatMap((child) => restorable(child) ?? []),
+        };
+      default:
+        return null;
+    }
+  })();
+  // Only what the API takes back (an icon or list kind this version knows).
+  const parsed = NewSidebarItem.safeParse(candidate);
+  return parsed.success ? parsed.data : null;
+}
+
 /** The add change that puts a removed item of a person's own back where it was, or null. */
 function addBack(
   item: ResolvedSidebarItem,
@@ -972,29 +1016,8 @@ function addBack(
     ...(group ? { groupId: group.id } : {}),
     ...(next ? { beforeId: next.id } : {}),
   };
-  const icon = "icon" in item && item.icon ? { icon: item.icon as never } : {};
-  // A group's items aren't known here, and a list's limit is: those come back from Customize.
-  if (item.type === "app")
-    return {
-      op: "add",
-      item: {
-        id: item.id,
-        type: "app",
-        appId: item.appId,
-        ...(item.path ? { path: item.path } : {}),
-        ...icon,
-      },
-      ...place,
-    };
-  if (item.type === "link")
-    return {
-      op: "add",
-      item: { id: item.id, type: "link", url: item.url, label: item.label, ...icon },
-      ...place,
-    };
-  if (item.type === "agent")
-    return { op: "add", item: { id: item.id, type: "agent", agentId: item.agentId }, ...place };
-  return null;
+  const restored = restorable(item);
+  return restored ? { op: "add", item: restored, ...place } : null;
 }
 
 /**
