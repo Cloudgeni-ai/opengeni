@@ -2383,6 +2383,9 @@ export const FORCE_RLS_TABLES = [
   "nango_usage_events",
   "network_routes",
   "new_session_drafts",
+  "orchestrator_cutover_marker",
+  "orchestrator_sessions",
+  "orchestrator_turn_dispatches",
   "organization_agent_admin_access",
   "organization_api_key_workspaces",
   "organization_codex_rotation_settings",
@@ -2903,6 +2906,9 @@ export const RUNTIME_FULL_DML_TABLES = [
   "model_call_fact_reconciliation_progress",
   "model_call_facts",
   "new_session_drafts",
+  // 1873: Postgres orchestrator session leases and turn dispatches.
+  "orchestrator_sessions",
+  "orchestrator_turn_dispatches",
   "organization_agent_admin_access",
   "organization_api_key_workspaces",
   "organization_codex_rotation_settings",
@@ -3332,6 +3338,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "interaction_operations",
   "interaction_resource_operations",
   "network_routes",
+  // 1873: set once the Postgres orchestrator ran on this database.
+  "orchestrator_cutover_marker",
   // 1511: a member's Console role; 'none' clears it, never deleted.
   "organization_console_roles",
   "scheduled_task_runs",
