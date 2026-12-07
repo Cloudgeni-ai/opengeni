@@ -3683,6 +3683,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         };
       }
       const noticeKeys = connectionCardNoticeKeys(payload, target, askedScopes);
+      // When the card a found-done view settles was posted.
+      let cardPostedAt: string | null = null;
       if (alreadyDone) {
         // The card found setup already done when it loaded: finished in another
         // window, on another device, or after the card was closed. Settle it
@@ -3705,6 +3707,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             outcome: "not_needed",
             reason: "not_requester",
           } satisfies ContinueAfterCapabilitySetupResponse);
+        cardPostedAt = card.occurredAt;
       }
       // The card is done: it no longer needs the person, here or in another
       // chat that asked for the same account, whatever the agent does next.
@@ -3731,13 +3734,10 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           () => true,
           () => false,
         );
-      // A wait older than a day is only cleared: opening an old chat never
-      // starts its agent on a task the person has likely moved on from.
-      if (
-        alreadyDone &&
-        session.awaitingConnectionSince &&
-        Date.now() - Date.parse(session.awaitingConnectionSince) > ALREADY_DONE_CONTINUE_WINDOW_MS
-      ) {
+      // A card older than a day is only cleared: opening an old chat never
+      // starts its agent on a task the person has likely moved on from. The
+      // card's own age counts, not the chat's oldest wait.
+      if (cardPostedAt && Date.now() - Date.parse(cardPostedAt) > ALREADY_DONE_CONTINUE_WINDOW_MS) {
         if (!(await settleThisChat())) throw alreadyDoneSettleRetryError();
         return c.json({
           outcome: "not_needed",

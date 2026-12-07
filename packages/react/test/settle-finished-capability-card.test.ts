@@ -1,4 +1,4 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, setSystemTime, test } from "bun:test";
 import { OpenGeniApiError } from "@opengeni/sdk";
 import { settleFinishedCapabilityCard } from "../src/session-capability-policy";
 
@@ -17,14 +17,21 @@ function client(replies: Reply[]) {
   return { calls, client: fake as unknown as Parameters<typeof settleFinishedCapabilityCard>[0] };
 }
 
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
-let clock = Date.parse("2026-12-07T10:00:00.000Z");
-// Each view comes after the short ask-again pause.
-const later = () => {
-  clock += 31_000;
-  setSystemTime(new Date(clock));
+// Lets the fake client's answer land; timers are faked, microtasks are not.
+const flush = async () => {
+  for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
 };
-afterEach(() => setSystemTime());
+let clock = Date.parse("2026-12-07T10:00:00.000Z");
+// Each view comes after the longest ask-again pause.
+const later = () => {
+  clock += 11 * 60_000;
+  jest.setSystemTime(clock);
+};
+beforeEach(() => jest.useFakeTimers({ now: clock }));
+afterEach(() => {
+  jest.useRealTimers();
+  setSystemTime();
+});
 
 test("a card's views settle each wait once, and a later wait in the same chat again", async () => {
   const { calls, client: fake } = client([{ outcome: "queued", updateId: "u1" }]);
@@ -79,22 +86,65 @@ test("a failed, not-yet-ready or not-yet-waited-on settle is sent again by the n
   expect(refused.calls).toHaveLength(1);
 });
 
-test("a card that may be asked again waits a short while between views", async () => {
+test("a card that may be asked again pauses between views, and a card left on screen asks when the pause ends", async () => {
   const { calls, client: fake } = client([
     { outcome: "not_needed", reason: "no_card" },
+    new OpenGeniApiError(500, "", {}),
     { outcome: "queued", updateId: "u1" },
   ]);
-  const settle = () =>
-    settleFinishedCapabilityCard(fake, "ws-pause", "chat", "api:fiken", "2026-12-07T10:00:00.000Z");
+  const settle = (signal?: AbortSignal) =>
+    settleFinishedCapabilityCard(
+      fake,
+      "ws-pause",
+      "chat",
+      "api:fiken",
+      "2026-12-07T10:00:00.000Z",
+      signal,
+    );
   later();
-  settle();
+  const first = new AbortController();
+  settle(first.signal);
   await flush();
-  // Scrolled back into view right away: no new request.
-  settle();
+  first.abort();
+  // Reopened during the pause and left on screen: no request now, one once
+  // the pause ends.
+  const reopened = new AbortController();
+  settle(reopened.signal);
+  settle(reopened.signal);
   await flush();
   expect(calls).toHaveLength(1);
-  later();
-  settle();
+  jest.advanceTimersByTime(30_000);
   await flush();
   expect(calls).toHaveLength(2);
+  // The next pause doubles; the card still shows, so it asks then.
+  jest.advanceTimersByTime(30_000);
+  await flush();
+  expect(calls).toHaveLength(2);
+  jest.advanceTimersByTime(30_000);
+  await flush();
+  expect(calls).toHaveLength(3);
+  // Settled: nothing more, however long the card stays.
+  jest.advanceTimersByTime(60 * 60_000);
+  await flush();
+  expect(calls).toHaveLength(3);
+  reopened.abort();
+});
+
+test("a card that goes away during the pause doesn't ask again", async () => {
+  const { calls, client: fake } = client([{ outcome: "not_needed", reason: "not_ready" }]);
+  later();
+  const view = new AbortController();
+  settleFinishedCapabilityCard(
+    fake,
+    "ws-gone",
+    "chat",
+    "api:fiken",
+    "2026-12-07T10:00:00.000Z",
+    view.signal,
+  );
+  await flush();
+  view.abort();
+  jest.advanceTimersByTime(60 * 60_000);
+  await flush();
+  expect(calls).toHaveLength(1);
 });

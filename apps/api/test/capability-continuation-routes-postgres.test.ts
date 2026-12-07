@@ -869,12 +869,25 @@ describe("capability continuation API", () => {
       await tx`
         update sessions set awaiting_connection_since = now() - interval '3 days'
         where id = ${old.id}`;
+      await tx`
+        update session_events set occurred_at = now() - interval '3 days'
+        where session_id = ${old.id} and type = 'tool.auth_needed'`;
+    });
+    // A fresh card in a chat that also waits on an older card: the fresh
+    // card's own age counts, so its agent continues and the older wait stays.
+    const freshBesideOld = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`
+        update sessions set awaiting_connection_since = now() - interval '3 days',
+          awaiting_connection_keys = array_append(awaiting_connection_keys, 'older-card')
+        where id = ${freshBesideOld.id}`;
     });
     expect(await waitingIn(session.id)).toBe(true);
     expect(await waitingIn(old.id)).toBe(true);
     expect(await waitingIn(notWaiting.id)).toBe(false);
     await connectFiken(f);
-    for (const chat of [session, sameAsk, othersCard, notWaiting, old])
+    for (const chat of [session, sameAsk, othersCard, notWaiting, old, freshBesideOld])
       await attachFiken(f, chat.id);
     const wakesBefore = wakes();
     const alreadyDone = (sessionId: string) =>
@@ -910,6 +923,14 @@ describe("capability continuation API", () => {
     });
     expect(await waitingIn(old.id)).toBe(false);
     expect(wakes()).toBe(wakesBefore + 1);
+
+    const fresh = await alreadyDone(freshBesideOld.id);
+    expect(fresh.status, await fresh.clone().text()).toBe(200);
+    expect(((await fresh.json()) as { outcome: string }).outcome).toBe("queued");
+    expect(wakes()).toBe(wakesBefore + 2);
+    const [beside] = await shared.admin<Array<{ keys: string[] | null }>>`
+      select awaiting_connection_keys as keys from sessions where id = ${freshBesideOld.id}`;
+    expect(beside!.keys).toEqual(["older-card"]);
   });
 
   test("a card whose continuation fails to queue keeps its chat's wait for the next view", async () => {

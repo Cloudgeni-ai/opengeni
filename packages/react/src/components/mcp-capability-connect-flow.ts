@@ -544,13 +544,20 @@ export function useMcpCapabilityConnect({
     // connection card: setup finished where no card saw it (another window or
     // device, or after the card was closed). Settle that wait once, as
     // finishing setup here would have; the server checks it is this card's.
-    if (options.mount && reading.complete && sessionId && session?.awaitingConnectionSince)
+    if (
+      options.mount &&
+      reading.complete &&
+      sessionId &&
+      session?.awaitingConnectionSince &&
+      invocation
+    )
       settleFinishedCapabilityCard(
         client,
         workspaceId,
         sessionId,
         resolved.id,
         session.awaitingConnectionSince,
+        invocation.signal,
       );
     if (checkFailedRef.current) {
       checkFailedRef.current = false;

@@ -98890,6 +98890,8 @@ export async function latestCapabilityAuthNotice(
 ): Promise<{
   id: string;
   payload: Record<string, unknown>;
+  /** When the card was posted. */
+  occurredAt: string;
   /** The person whose turn posted it, or the chat's creator for a service turn. */
   askedBySubjectId: string;
   /** The notice keys the chat still waits on the person for. */
@@ -98906,6 +98908,7 @@ export async function latestCapabilityAuthNotice(
       .select({
         id: schema.sessionEvents.id,
         payload: schema.sessionEvents.payload,
+        occurredAt: schema.sessionEvents.occurredAt,
         initiatingHumanSubjectId: schema.sessionTurns.initiatingHumanSubjectId,
       })
       .from(schema.sessionEvents)
@@ -98941,6 +98944,7 @@ export async function latestCapabilityAuthNotice(
     return {
       id: card.id,
       payload,
+      occurredAt: card.occurredAt.toISOString(),
       askedBySubjectId: card.initiatingHumanSubjectId ?? session?.createdBySubjectId ?? "",
       awaitingConnectionKeys: session?.awaitingKeys ?? [],
     };

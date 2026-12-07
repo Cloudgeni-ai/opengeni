@@ -305,6 +305,7 @@ export function useIntegrationCapabilityConnect({
                 sessionId,
                 capabilityId,
                 session.awaitingConnectionSince,
+                abort.signal,
               );
           })
           .catch(() => undefined);
