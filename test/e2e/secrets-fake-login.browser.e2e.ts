@@ -894,11 +894,11 @@ describe(`fake-login flows through browserd with secret references (${mode})`, (
 
   // A session that is never really ended is handed off live when the
   // supervisor closes, and nothing adopts it once the root is deleted: every
-  // run used to leave its 12 Chromes running on the machine.
+  // run used to leave its 12 Chromes running on the machine. Runs last: it
+  // ends every browser the tests above opened (none when run on its own).
   test.skipIf(process.platform !== "linux")(
     "every browser this file opened has stopped once its session ended",
     async () => {
-      expect(opened.length).toBeGreaterThan(0);
       await Promise.all(opened.map(async (browser) => await browser.end()));
       // Chrome's helper processes exit just after its main process.
       const deadline = Date.now() + 10_000;
