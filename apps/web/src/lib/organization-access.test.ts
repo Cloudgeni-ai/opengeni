@@ -10,8 +10,42 @@ import {
   ORGANIZATION_PERMISSION_GROUPS,
   apiKeyPolicySummary,
   connectedAgentDefaultPolicy,
+  creatorCanGive,
   serviceAccountFullAccessPermissions,
 } from "./organization-access";
+
+describe("what an organization admin who isn't the owner can give a key", () => {
+  const creator = {
+    organizationId: "org",
+    accountGrants: [
+      {
+        accountId: "org",
+        permissions: ["account:read", "members:manage", "workspace:create", "billing:read"],
+      },
+    ],
+    workspaceGrants: [
+      { accountId: "org", workspaceId: "team", permissions: ["workspace:read", "secrets:read"] },
+      { accountId: "other", workspaceId: "ops", permissions: ["secrets:read"] },
+    ],
+  };
+
+  test("everyday work everywhere, secret values only where they read them", () => {
+    expect(creatorCanGive(creator, ["team", "ops"], "sessions:write")).toBe(true);
+    expect(creatorCanGive(creator, ["team"], "secrets:read")).toBe(true);
+    // Another organization's grant doesn't count.
+    expect(creatorCanGive(creator, ["team", "ops"], "secrets:read")).toBe(false);
+    // "All workspaces" with none yet reaches nowhere they hold it.
+    expect(creatorCanGive(creator, [], "secrets:read")).toBe(false);
+    // Still loading: the server decides.
+    expect(creatorCanGive(creator, null, "secrets:read")).toBe(true);
+  });
+
+  test("organization powers only from their own organization grant", () => {
+    expect(creatorCanGive(creator, null, "billing:read")).toBe(true);
+    expect(creatorCanGive(creator, null, "billing:manage")).toBe(false);
+    expect(creatorCanGive(creator, ["team"], "account:admin")).toBe(false);
+  });
+});
 
 describe("connected agent sign-in defaults", () => {
   test("starts with Read only plus exactly the everyday-work set", () => {

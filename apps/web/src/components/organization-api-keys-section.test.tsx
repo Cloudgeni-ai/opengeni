@@ -386,6 +386,80 @@ describe("organization API keys section", () => {
     container.remove();
   });
 
+  test("a key never gets secret values its creator can't read where it reaches", async () => {
+    const createApiKey = mock(async () => ({ apiKey: key(), token: "og_within_creator" }));
+    const organizationId = "22222222-2222-4222-8222-222222222222";
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <OrganizationApiKeysSection
+          organizationId={organizationId}
+          canManage
+          memberLevelOnly
+          creatorGrants={{
+            organizationId,
+            accountGrants: [
+              {
+                accountId: organizationId,
+                permissions: ["account:read", "members:manage", "workspace:create", "billing:read"],
+              },
+            ],
+            // Reads secret values in Team only, not in Ops.
+            workspaceGrants: [
+              {
+                accountId: organizationId,
+                workspaceId: "team",
+                permissions: ["workspace:read", "secrets:read"],
+              },
+            ],
+          }}
+          workspaces={[
+            { id: "team", name: "Team" },
+            { id: "ops", name: "Ops" },
+          ]}
+          view="new-key"
+          onViewChange={() => undefined}
+          listApiKeys={async () => []}
+          createApiKey={createApiKey}
+          deleteApiKey={async () => key()}
+        />,
+      );
+    });
+    await flush();
+    const accessPicker = pickers(container).find((each) => each.textContent?.includes("Read only"));
+    await act(async () => accessPicker!.click());
+    await flush();
+    // Full member access says what it leaves out, and stays one click.
+    expect(option("Full member access")?.getAttribute("aria-disabled")).not.toBe("true");
+    expect(option("Full member access")?.textContent).toContain(
+      "what's beyond your own access: Read secret values.",
+    );
+    await act(async () => option("Custom")!.click());
+    const field = (permission: string) =>
+      Array.from(container.querySelectorAll<HTMLLabelElement>("label"))
+        .map((label) => label.parentElement?.parentElement ?? null)
+        .find((each) => each?.textContent?.includes(permission));
+    expect(field("secrets:read")?.hasAttribute("data-disabled")).toBe(true);
+    expect(field("secrets:read")?.textContent).toContain("beyond your own access");
+    expect(field("billing:manage")?.textContent).toContain("only the organization owner");
+    await act(async () => accessPicker!.click());
+    await act(async () => option("Full member access")!.click());
+    await act(async () => container.querySelector("form")!.requestSubmit());
+    await flush();
+    expect(createApiKey).toHaveBeenCalledWith({
+      name: "Organization automation",
+      policy: {
+        preset: "custom",
+        permissions: MEMBER_FULL.filter((permission) => permission !== "secrets:read"),
+        workspaceScope: { kind: "all" },
+      },
+    });
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
   test.each([
     ["an admin service account's page", "admin", "full", presetPermissions("full")],
     ["a member service account's page", "member", "custom", MEMBER_FULL],
