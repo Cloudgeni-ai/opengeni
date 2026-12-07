@@ -16,9 +16,12 @@ describe("orchestrator settings", () => {
   });
 
   test("postgres drains Temporal only when a Temporal host is configured", () => {
-    expect(
-      resolveOrchestratorEngines(getSettings({ OPENGENI_ORCHESTRATOR: "postgres" })),
-    ).toEqual({ primary: "postgres", temporal: false, postgres: true, postgresDrainNeedsMarker: false });
+    expect(resolveOrchestratorEngines(getSettings({ OPENGENI_ORCHESTRATOR: "postgres" }))).toEqual({
+      primary: "postgres",
+      temporal: false,
+      postgres: true,
+      postgresDrainNeedsMarker: false,
+    });
     expect(
       resolveOrchestratorEngines(
         getSettings({
@@ -26,7 +29,12 @@ describe("orchestrator settings", () => {
           OPENGENI_TEMPORAL_HOST: "temporal-frontend:7233",
         }),
       ),
-    ).toEqual({ primary: "postgres", temporal: true, postgres: true, postgresDrainNeedsMarker: false });
+    ).toEqual({
+      primary: "postgres",
+      temporal: true,
+      postgres: true,
+      postgresDrainNeedsMarker: false,
+    });
     expect(
       resolveOrchestratorEngines(
         getSettings({
@@ -41,10 +49,20 @@ describe("orchestrator settings", () => {
   test("explicit drain keeps the Postgres engine running under Temporal", () => {
     expect(
       resolveOrchestratorEngines(getSettings({ OPENGENI_ORCHESTRATOR_DRAIN: "true" })),
-    ).toEqual({ primary: "temporal", temporal: true, postgres: true, postgresDrainNeedsMarker: false });
+    ).toEqual({
+      primary: "temporal",
+      temporal: true,
+      postgres: true,
+      postgresDrainNeedsMarker: false,
+    });
     expect(
       resolveOrchestratorEngines(getSettings({ OPENGENI_ORCHESTRATOR_DRAIN: "false" })),
-    ).toEqual({ primary: "temporal", temporal: true, postgres: false, postgresDrainNeedsMarker: false });
+    ).toEqual({
+      primary: "temporal",
+      temporal: true,
+      postgres: false,
+      postgresDrainNeedsMarker: false,
+    });
   });
 
   test("unknown values are rejected", () => {

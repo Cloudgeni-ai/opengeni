@@ -118,7 +118,10 @@ export function createTurnTaskQueueStatsReader(
  */
 export function createPostgresTurnTaskQueueStatsReader(
   db: Database,
-): (options: TurnTaskQueueReadOptions, identity: TurnTaskQueueIdentity) => Promise<TurnTaskQueueStats> {
+): (
+  options: TurnTaskQueueReadOptions,
+  identity: TurnTaskQueueIdentity,
+) => Promise<TurnTaskQueueStats> {
   return async ({ signal }, identity) => {
     signal.throwIfAborted();
     const backlog = await orchestratorTurnBacklog(db, identity.taskQueue);

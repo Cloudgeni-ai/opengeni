@@ -259,7 +259,9 @@ test("a worker crash and repeated wakes at the task usage limit never replay or 
     // platform's crash-recovery bound but longer than this quiet-phase check,
     // so crash only once the run has closed.
     if (backend === "postgres") {
-      const table = stack.schema ? `"${stack.schema}".orchestrator_sessions` : "orchestrator_sessions";
+      const table = stack.schema
+        ? `"${stack.schema}".orchestrator_sessions`
+        : "orchestrator_sessions";
       await waitFor(
         async () => {
           const rows = await stack.admin.unsafe<Array<{ closed: boolean }>>(

@@ -42,7 +42,11 @@ export function createTemporalSessionSignalPort(client: TemporalClient): Tempora
         workflowId: target.workflowId,
         workflowIdReusePolicy: "ALLOW_DUPLICATE",
         args: [
-          { accountId: target.accountId, workspaceId: target.workspaceId, sessionId: target.sessionId },
+          {
+            accountId: target.accountId,
+            workspaceId: target.workspaceId,
+            sessionId: target.sessionId,
+          },
         ],
         signal: signal.kind,
         signalArgs: temporalSignalArgs(signal),
@@ -50,7 +54,9 @@ export function createTemporalSessionSignalPort(client: TemporalClient): Tempora
     },
     signal: async (target, signal) => {
       try {
-        await client.workflow.getHandle(target.workflowId).signal(signal.kind, ...temporalSignalArgs(signal));
+        await client.workflow
+          .getHandle(target.workflowId)
+          .signal(signal.kind, ...temporalSignalArgs(signal));
         return "delivered";
       } catch (error) {
         if (error instanceof WorkflowNotFoundError) return "not_found";
@@ -89,7 +95,11 @@ export function fenceTemporalSessionActivities<T extends object>(
         return peekInput.includeDeletion ? { kind: "deleted" } : { kind: "unavailable" };
       }
     }
-    return await (peek as (...args: unknown[]) => Promise<unknown>).call(activities, peekInput, ...rest);
+    return await (peek as (...args: unknown[]) => Promise<unknown>).call(
+      activities,
+      peekInput,
+      ...rest,
+    );
   };
   return { ...activities, peekSessionWork: fencedPeek } as T;
 }
@@ -158,7 +168,11 @@ export async function runOrchestratorMigrationSweep(input: {
   /** Rollback paging cursor, carried between passes. */
   cursor?: { afterSessionId?: string };
 }): Promise<OrchestratorMigrationSweepReport> {
-  const report: OrchestratorMigrationSweepReport = { handoversRequested: 0, flipped: 0, temporalStarts: 0 };
+  const report: OrchestratorMigrationSweepReport = {
+    handoversRequested: 0,
+    flipped: 0,
+    temporalStarts: 0,
+  };
   const { db, temporal, port } = input;
   if (input.primary === "postgres") {
     let seen = 0;
@@ -194,7 +208,9 @@ export async function runOrchestratorMigrationSweep(input: {
         if (!(error instanceof WorkflowNotFoundError)) throw error;
       }
       if (open) continue;
-      if (await flipOrchestratorSessionToPostgres(db, { ...target, temporalCheckedAtMs: checkedAtMs })) {
+      if (
+        await flipOrchestratorSessionToPostgres(db, { ...target, temporalCheckedAtMs: checkedAtMs })
+      ) {
         report.flipped += 1;
       }
     }
@@ -229,7 +245,10 @@ export async function runOrchestratorMigrationSweep(input: {
       row.pendingQuiescenceProofs.length > 0 ||
       (await orchestratorSessionHasUnprocessedDispatch(db, row.sessionId));
     if (busy) {
-      if (!row.handoverRequested && (await requestOrchestratorSessionHandover(db, { ...target, backend: "postgres" }))) {
+      if (
+        !row.handoverRequested &&
+        (await requestOrchestratorSessionHandover(db, { ...target, backend: "postgres" }))
+      ) {
         report.handoversRequested += 1;
       }
       continue;
