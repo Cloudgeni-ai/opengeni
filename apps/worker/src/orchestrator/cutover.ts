@@ -178,7 +178,11 @@ export async function runOrchestratorMigrationSweep(input: {
         await port.signal(target, { kind: "sessionControl" });
       }
     }
-    for (const row of await listOrchestratorHandovers(db, { backend: "temporal", limit: input.limit })) {
+    for (const row of await listOrchestratorHandovers(db, {
+      backend: "temporal",
+      taskQueue: input.taskQueue,
+      limit: input.limit,
+    })) {
       const target = identityOf(row);
       if (!target) continue;
       const checkedAtMs = await orchestratorDatabaseNowMs(db);
@@ -197,7 +201,11 @@ export async function runOrchestratorMigrationSweep(input: {
     return report;
   }
   // Temporal primary: repair owed Temporal starts first, then move Postgres loops.
-  for (const row of await listOwedOrchestratorTemporalStarts(db, { limit: input.limit, olderThanMs: 30_000 })) {
+  for (const row of await listOwedOrchestratorTemporalStarts(db, {
+    taskQueue: input.taskQueue,
+    limit: input.limit,
+    olderThanMs: 30_000,
+  })) {
     const target = identityOf(row);
     if (!target) continue;
     await port.signalWithStart(target, { kind: "queueChanged" });
@@ -206,6 +214,7 @@ export async function runOrchestratorMigrationSweep(input: {
   }
   const cursor = input.cursor ?? {};
   const rows = await listPostgresOwnedOrchestratorSessions(db, {
+    taskQueue: input.taskQueue,
     limit: input.limit,
     ...(cursor.afterSessionId ? { afterSessionId: cursor.afterSessionId } : {}),
   });

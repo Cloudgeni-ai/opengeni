@@ -96,6 +96,44 @@ re-exports).
 - The backlog metric (`turn-task-queue-reader.ts`) becomes a SQL count of
   queued dispatches with the same metric names.
 
+### 2.2a Session engine: implementation notes
+
+These refine §2.1–§2.2 as built (worker W1):
+
+- **Marker.** `orchestrator_cutover_marker` is a singleton row written when a
+  process starts the Postgres engine; `resolveOrchestratorEngines` reads it
+  once at startup (`postgresDrainNeedsMarker`), never per request.
+- **Rows.** `account_id` is nullable: a row created by a Temporal run's peek
+  fence may not know the account yet (the Postgres loop needs it, so such a
+  row moves only once it is known). `next_wake_at = 'infinity'` means
+  "parked until the next signal" (never due by time). On a Temporal-owned row,
+  `next_wake_at` set means "a Temporal start is owed" after a rollback flip;
+  the migration sweep repairs a crash between the flip and the start.
+- **Runs.** continueAsNew is dropped. A wait longer than `parkAfterMs`
+  (default 60 s) parks the lease instead, and every claim starts a new `pg:`
+  run id, so attempt rows and logs still show one run per loop lifetime.
+- **Run failure.** A `TemporalFailure` escaping the loop closes the run as
+  failed (as the Temporal workflow fails): the lease is released with no timer;
+  the next signal starts a fresh run.
+- **Signals.** Signal-with-start creates or wakes the row. A signal without
+  start reaches only an open loop (leased, or parked on a timer), as a Temporal
+  signal fails on a closed workflow.
+- **Dispatch insert renews the lease** in the same statement, so a rollback
+  flip (which needs an expired lease) and a dispatch can never both succeed.
+- **Capacity-wake jitter** comes from coordinator config
+  (`capacityWakeJitterMaxMs`), not the workflow input.
+- **Maintenance cadences** that start Temporal workflows (wake-outbox
+  delivery, idle reaper and similar) run only when the Temporal engine runs.
+  The coordinator pumps `session_workflow_wake_outbox` itself
+  (`NOTIFY opengeni_orchestrator_wake_outbox` plus a poll). The remaining
+  cadences move to pg-boss (§2.3, W2); until then, Postgres-only mode skips
+  them and the API's `start*` methods for non-session workflows throw an error
+  that names the missing engine.
+- **Backlog metric.** In Postgres mode the backlog and oldest-age gauges come
+  from one indexed count; add and dispatch rates are not tracked and read 0.
+- **Postgres-only API.** With no Temporal engine the API composes a Postgres
+  session client and never constructs a Temporal connection.
+
 ### 2.3 Background jobs (pg-boss)
 
 All other workflow types in `apps/worker/src/workflows` run as pg-boss jobs.
@@ -124,11 +162,23 @@ chooses the primary for new work.
 
 - **Sessions.** A wake for a session owned by the non-primary backend is
   delivered to that backend while its loop is live. Once that loop has closed
-  (Temporal: signal without start returns not-found; Postgres: no lease), the
+  (Temporal: signal without start returns not-found; Postgres: no lease, no
+  unprocessed dispatch and no turn still running after a TRY_CANCEL), the
   owner flips to the primary in one compare-and-set and the wake starts the
-  primary's loop. A migration sweep moves idle-but-waiting loops: it flips the
-  owner when no attempt is live and sends the old loop an interruption wake,
-  so its next peek sees the fence and closes it.
+  primary's loop. A migration sweep (every 30 s, per task queue) moves
+  idle-but-waiting loops: it records a handover request and sends the old loop
+  an interruption wake, so its next peek sees the fence and closes it.
+  - A Temporal run denied by a handover request moves the session to Postgres
+    in the same statement and makes it due, so a wake delivered to that
+    closing run is never dropped. A Temporal run denied on a Postgres-owned
+    session wakes the Postgres loop for the same reason.
+  - The primary withdraws a stale handover request on a session its own
+    engine owns (mixed primaries during a rolling deploy), so sessions do not
+    close their loop on every wake.
+  - A flip to Postgres fails if a Temporal run peeked after the not-found
+    check (`temporal_seen_at`); a Temporal run started after a flip is ended
+    by its peek fence. Temporal and the coordinator never run one session's
+    turn at once (cutover suite, including a randomized mixed-primary run).
 - **Jobs.** New jobs go to the primary; the other engine keeps running until
   its in-flight work finishes.
 - **Schedules.** Each task is handed over individually: pause the Temporal
@@ -148,3 +198,22 @@ chooses the primary for new work.
 | Orchestrator SQL | `packages/db/src/orchestrator*.ts`, migrations 1873+ |
 | API workflow client | `apps/api/src/orchestrator/` (composed in `apps/api/src/index.ts`) |
 | Deployment | Helm `orchestrator.*` values, compose, `bun run dev` |
+
+## 5. Latency signals
+
+Message-to-turn-start latency per stage on both engines. Postgres-only
+stages are recorded as `opengeni_orchestrator_stage_seconds{backend="postgres",
+stage}` (a histogram with a bounded `stage` label).
+
+| Stage | Temporal | Postgres |
+| --- | --- | --- |
+| 1. API accepts the message | existing HTTP and admission metrics | same |
+| 2. Wake reaches the session loop | workflow-task schedule-to-start (SDK metrics) | `stage="wake_to_loop"` (last signal to loop observation) |
+| 3. Loop picks up the work | as stage 2 (the workflow task runs the peek) | as stage 2 |
+| 4. Turn dispatched | activity scheduled (SDK) | `stage="loop_to_dispatch"` |
+| 5. Turn worker starts | activity schedule-to-start (SDK) | `stage="dispatch_to_start"` |
+| Timer lateness | not exposed | `stage="timer_lateness"` (wake time minus due time) |
+| Cancel to stop | not exposed | `stage="cancel_to_stop"` (cancel request to turn settled) |
+
+The end-to-end figure comparable on both engines is the "queue" segment of
+the existing turn timing profile, which both engines record unchanged.

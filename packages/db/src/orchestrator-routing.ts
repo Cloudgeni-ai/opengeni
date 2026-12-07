@@ -11,6 +11,7 @@ import {
   type OrchestratorQuiescenceProof,
   type OrchestratorSessionIdentity,
   type OrchestratorSessionSignalKind,
+  withdrawOrchestratorSessionHandover,
 } from "./orchestrator";
 
 /** A session-loop signal with the arguments the Temporal workflow takes. */
@@ -85,16 +86,14 @@ export function createOrchestratorSessionRouter(input: {
   if (engines.temporal && !temporal) {
     throw new Error("the Temporal engine runs but no Temporal signal port was given");
   }
-  const signalPostgres = (
-    target: OrchestratorSessionIdentity,
-    signal: OrchestratorSessionSignal,
-    start: boolean,
-  ) =>
+  // Signal-with-start on the Postgres side: creates the row when missing and
+  // wakes a closed loop, but never touches a row Temporal owns.
+  const signalPostgres = (target: OrchestratorSessionIdentity, signal: OrchestratorSessionSignal) =>
     signalOrchestratorSession(db, {
       ...target,
       kind: signal.kind as OrchestratorSessionSignalKind,
       ...(signal.kind === "sessionAttemptQuiesced" ? { proof: signal.proof } : {}),
-      start,
+      start: true,
     });
 
   return {
@@ -107,7 +106,7 @@ export function createOrchestratorSessionRouter(input: {
         // Postgres only. A row left owned by Temporal from a transitional
         // period has no engine to run it any more: take it over.
         for (let attempt = 0; attempt < MAX_ROUTING_ATTEMPTS; attempt += 1) {
-          const delivered = await signalPostgres(target, signal, true);
+          const delivered = await signalPostgres(target, signal);
           if (delivered.delivered) return "postgres";
           await flipOrchestratorSessionToPostgres(db, {
             ...target,
@@ -128,7 +127,10 @@ export function createOrchestratorSessionRouter(input: {
               row.pendingQuiescenceProofs.length > 0 ||
               (await orchestratorSessionHasUnprocessedDispatch(db, target.sessionId)));
           if (engines.primary === "postgres" || loopOpen) {
-            const delivered = await signalPostgres(target, signal, false);
+            if (engines.primary === "postgres" && row?.handoverRequested) {
+              await withdrawOrchestratorSessionHandover(db, { sessionId: target.sessionId, backend: "postgres" });
+            }
+            const delivered = await signalPostgres(target, signal);
             if (delivered.delivered) return "postgres";
             continue;
           }
@@ -140,6 +142,9 @@ export function createOrchestratorSessionRouter(input: {
           continue;
         }
         if (engines.primary === "temporal") {
+          if (row?.handoverRequested) {
+            await withdrawOrchestratorSessionHandover(db, { sessionId: target.sessionId, backend: "temporal" });
+          }
           await temporal!.signalWithStart(target, signal);
           return "temporal";
         }
@@ -153,7 +158,7 @@ export function createOrchestratorSessionRouter(input: {
             temporalCheckedAtMs: checkedAtMs,
           })
         ) {
-          const delivered = await signalPostgres(target, signal, false);
+          const delivered = await signalPostgres(target, signal);
           if (delivered.delivered) return "postgres";
         }
       }
@@ -164,7 +169,7 @@ export function createOrchestratorSessionRouter(input: {
         await temporal!.signalWithStart(target, signal);
         return "temporal";
       }
-      const delivered = await signalPostgres(target, signal, false);
+      const delivered = await signalPostgres(target, signal);
       if (delivered.delivered) return "postgres";
       throw new Error(`could not route a signal for session ${target.sessionId}`);
     },

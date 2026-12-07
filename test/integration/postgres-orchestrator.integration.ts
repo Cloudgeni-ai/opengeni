@@ -3,12 +3,18 @@ import { sql } from "drizzle-orm";
 import {
   abandonOrchestratorSessionLease,
   claimDueOrchestratorSessions,
+  completeOrchestratorTurnDispatch,
+  flipOrchestratorSessionToTemporal,
   insertOrchestratorTurnDispatch,
+  orchestratorSessionHasUnprocessedDispatch,
+  orchestratorTemporalPeekFence,
   pickupOrchestratorTurnDispatch,
   readOrchestratorSession,
   readOrchestratorTurnDispatch,
   releaseOrchestratorSession,
   renewOrchestratorSessionLeases,
+  requestOrchestratorSessionHandover,
+  requestOrchestratorTurnCancel,
   signalOrchestratorSession,
   sweepOrchestratorTurnDispatches,
 } from "@opengeni/db";
@@ -168,6 +174,7 @@ describe("Postgres orchestrator", () => {
           workflowRunId: first!.runId!,
           epoch: first!.epoch,
           owner: "a",
+          leaseMs: 30_000,
           taskQueue: `${taskQueue}-turns`,
           input: {},
         }),
@@ -666,6 +673,7 @@ describe("Postgres orchestrator", () => {
           workflowRunId: claim!.runId!,
           epoch: claim!.epoch,
           owner: "c",
+          leaseMs: 30_000,
           taskQueue: `${taskQueue}-turns`,
           input: {},
         }),
@@ -679,6 +687,117 @@ describe("Postgres orchestrator", () => {
       const row = await readOrchestratorSession(db, target.sessionId);
       expect(row?.nextWakeAtMs).not.toBeNull();
       expect(row!.nextWakeAtMs!).toBeLessThanOrEqual(row!.nowMs);
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a rollback flip waits for a cancelled turn that still runs",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const target = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      await signalOrchestratorSession(db, { ...target, kind: "queueChanged", start: true });
+      const [claim] = await claimDueOrchestratorSessions(db, { taskQueue, owner: "c", leaseMs: 30_000, limit: 1 });
+      const id = crypto.randomUUID();
+      expect(
+        await insertOrchestratorTurnDispatch(db, {
+          id,
+          attemptId: crypto.randomUUID(),
+          sessionId: target.sessionId,
+          workflowRunId: claim!.runId!,
+          epoch: claim!.epoch,
+          owner: "c",
+          leaseMs: 30_000,
+          taskQueue: `${taskQueue}-turns`,
+          input: {},
+        }),
+      ).toBe(true);
+      await pickupOrchestratorTurnDispatch(db, { taskQueue: `${taskQueue}-turns`, owner: "w", leaseMs: 30_000 });
+      // TRY_CANCEL: the loop stops observing the turn and closes.
+      await requestOrchestratorTurnCancel(db, id);
+      expect(
+        await releaseOrchestratorSession(db, {
+          sessionId: target.sessionId,
+          epoch: claim!.epoch,
+          owner: "c",
+          counters: claim!.counters,
+          nextWakeAtMs: null,
+        }),
+      ).toBe(true);
+      // The turn has not stopped yet, so Temporal must not start the session.
+      expect(await orchestratorSessionHasUnprocessedDispatch(db, target.sessionId)).toBe(true);
+      expect(await flipOrchestratorSessionToTemporal(db, { sessionId: target.sessionId })).toBe(false);
+      await completeOrchestratorTurnDispatch(db, { id, owner: "w", state: "cancelled", failure: { kind: "cancelled" } });
+      expect(await orchestratorSessionHasUnprocessedDispatch(db, target.sessionId)).toBe(false);
+      expect(await flipOrchestratorSessionToTemporal(db, { sessionId: target.sessionId })).toBe(true);
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a dispatch racing a rollback flip on an expired lease never lets both succeed",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const target = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      await signalOrchestratorSession(db, { ...target, kind: "queueChanged", start: true });
+      const [claim] = await claimDueOrchestratorSessions(db, { taskQueue, owner: "c", leaseMs: 100, limit: 1 });
+      // The lease expired but nobody took it over: the loop may still dispatch.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      let flip: Promise<boolean> | undefined;
+      const inserted = await db.transaction(async (tx) => {
+        const ok = await insertOrchestratorTurnDispatch(tx, {
+          id: crypto.randomUUID(),
+          attemptId: crypto.randomUUID(),
+          sessionId: target.sessionId,
+          workflowRunId: claim!.runId!,
+          epoch: claim!.epoch,
+          owner: "c",
+          leaseMs: 30_000,
+          taskQueue: `${taskQueue}-turns`,
+          input: {},
+        });
+        // The flip starts while the dispatch is uncommitted.
+        flip = flipOrchestratorSessionToTemporal(db, { sessionId: target.sessionId });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return ok;
+      });
+      expect(inserted).toBe(true);
+      expect(await flip!).toBe(false);
+      expect((await readOrchestratorSession(db, target.sessionId))?.backend).toBe("postgres");
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a Temporal run denied by a handover request moves the session to Postgres and passes its wake on",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const target = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      // A live Temporal run peeks: allowed, recorded as Temporal-owned.
+      expect(await orchestratorTemporalPeekFence(db, target)).toBe(true);
+      const owned = await readOrchestratorSession(db, target.sessionId);
+      expect(owned?.backend).toBe("temporal");
+      expect(owned?.nextWakeAtMs).toBeNull();
+      // The migration sweep asks it to hand over; its next peek is denied.
+      expect(await requestOrchestratorSessionHandover(db, { ...target, backend: "temporal" })).toBe(true);
+      expect(await orchestratorTemporalPeekFence(db, target)).toBe(false);
+      const moved = await readOrchestratorSession(db, target.sessionId);
+      expect(moved?.backend).toBe("postgres");
+      expect(moved?.handoverRequested).toBe(false);
+      expect(moved?.epoch).toBe(owned!.epoch + 1);
+      expect(moved?.nextWakeAtMs).not.toBeNull();
+      expect(moved!.nextWakeAtMs!).toBeLessThanOrEqual(moved!.nowMs);
+      // A later stale Temporal run is denied too and only wakes the Postgres loop.
+      expect(await orchestratorTemporalPeekFence(db, target)).toBe(false);
+      const woken = await readOrchestratorSession(db, target.sessionId);
+      expect(woken?.backend).toBe("postgres");
+      expect(woken?.epoch).toBe(moved!.epoch);
+      expect(woken?.counters.wake).toBe(moved!.counters.wake + 1);
+      const [claim] = await claimDueOrchestratorSessions(db, { taskQueue, owner: "c", leaseMs: 30_000, limit: 1 });
+      expect(claim?.sessionId).toBe(target.sessionId);
     },
     testTimeoutMs,
   );

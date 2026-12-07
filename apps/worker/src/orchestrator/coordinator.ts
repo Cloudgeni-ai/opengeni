@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { TemporalFailure } from "@temporalio/workflow";
 import { hostname } from "node:os";
 import {
   abandonOrchestratorSessionLease,
@@ -73,6 +74,11 @@ export type PostgresSessionCoordinatorOptions = {
   dispatchRetentionMs?: number;
   /** Deliver the workflow-wake outbox from this process. */
   wakeOutboxPump?: boolean;
+  /**
+   * A run ended with a workflow-level failure (Temporal: the execution
+   * failed). Diagnostics and tests; the run is already closed.
+   */
+  onRunFailed?: (run: { sessionId: string; workflowId: string; runId: string; error: unknown }) => void;
   wakeOutboxPollMs?: number;
   random?: () => number;
   /** Test-only ceiling for capacity-wake jitter (the workflow input of the same name). */
@@ -383,6 +389,38 @@ export class PostgresSessionCoordinator {
         }
         return;
       }
+      if (outcome instanceof TemporalFailure) {
+        // An activity or application failure escaped the workflow code:
+        // Temporal fails the execution and the next signal-with-start begins
+        // a new run. Close the same way; a signal that raced the failure
+        // (counters moved) keeps the row due, so that new run starts at once.
+        this.recordError("Postgres session run failed", outcome);
+        try {
+          this.config.onRunFailed?.({
+            sessionId: state.sessionId,
+            workflowId: state.row.workflowId,
+            runId: state.runId,
+            error: outcome,
+          });
+        } catch {
+          // Diagnostics only.
+        }
+        const closed = await releaseOrchestratorSession(this.db, {
+          sessionId: state.sessionId,
+          epoch: state.epoch,
+          owner: this.owner,
+          counters: state.row.counters,
+          nextWakeAtMs: null,
+        });
+        if (!closed) {
+          await abandonOrchestratorSessionLease(this.db, {
+            sessionId: state.sessionId,
+            epoch: state.epoch,
+            owner: this.owner,
+          });
+        }
+        return;
+      }
       // A loop that failed outside its activities (a bug or a database
       // outage) hands its lease back with a short delay, as Temporal retries
       // a failed workflow task.
@@ -656,6 +694,7 @@ export class PostgresSessionCoordinator {
             workflowRunId: state.runId,
             epoch: state.epoch,
             owner: this.owner,
+            leaseMs: this.options.leaseMs,
             taskQueue: this.turnTaskQueue,
             input: start,
           });

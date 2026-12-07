@@ -191,6 +191,14 @@ export {
   type WorkerShutdownTiming,
 } from "./worker-shutdown";
 
+// ---- Postgres orchestrator: for hosts that compose createOpenGeniWorker themselves ----
+export {
+  createOrchestratorWorkerRuntime,
+  type OrchestratorWorkerHook,
+  type OrchestratorWorkerRuntime,
+} from "./orchestrator/runtime";
+// ---- end Postgres orchestrator ----
+
 export const FILE_UPLOAD_REAPER_SCHEDULE_ID = "opengeni-file-upload-reaper";
 export const FILE_UPLOAD_REAPER_PERIOD_MS = 15 * 60 * 1_000;
 export const SESSION_STORAGE_MAINTENANCE_SCHEDULE_ID = "opengeni-session-storage-maintenance";
@@ -1097,7 +1105,8 @@ export async function createOpenGeniWorkerService(
       });
     }
 
-    // Postgres orchestrator: Temporal schedules only where Temporal runs.
+    // ---- Postgres orchestrator: these start Temporal workflows, so they run only
+    // where Temporal runs (the coordinator pumps the session wake outbox itself). ----
     const temporalRuns = orchestrator?.engines.temporal !== false;
     if (temporalRuns && workerOwnsInternalSchedules(options.role, options.internalSchedules)) {
       schedules.push(
@@ -1114,8 +1123,6 @@ export async function createOpenGeniWorkerService(
           { ...retryOptions, onRetry },
         ),
       );
-    }
-    if (workerOwnsInternalSchedules(options.role, options.internalSchedules)) {
       schedules.push(
         await retryStartupDependency(
           "work-checked maintenance cadences",
