@@ -25,7 +25,11 @@ import { capabilityLogoSource } from "./capability-logo-source";
 import { DetailBody, type ConnectAction } from "./capability-detail-sheet";
 import { performCapabilityAction } from "./perform-capability-action";
 import { useCapabilitiesCatalog } from "./use-capabilities-catalog";
-import { addedSetupServer, SessionCustomMcpCard } from "./session-custom-mcp-card";
+import {
+  addedSetupServer,
+  CheckingCapabilityCard,
+  SessionCustomMcpCard,
+} from "./session-custom-mcp-card";
 import { SessionConnectInputsCard } from "./session-connect-inputs-card";
 import {
   capabilityConnectPlan,
@@ -137,7 +141,13 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
     !current &&
     context.workspaceMcpCatalogReady === false
   )
-    return <CheckingCapabilityCard name={setupRequest.name} connection />;
+    return (
+      <CheckingCapabilityCard
+        name={setupRequest.name}
+        subtitle={props.item.providerDomain}
+        connection
+      />
+    );
   if (setupRequest && !current) {
     return (
       <SessionCustomMcpCard
@@ -296,33 +306,6 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       restoreFocus={current?.restoreFocus ?? false}
       openSetup={current?.open ?? false}
       onOpenedSetup={openedSetup}
-    />
-  );
-}
-
-const ignore = () => undefined;
-
-/** A card whose state isn't known yet: its name and a quiet line, no action. */
-function CheckingCapabilityCard({ name, connection }: { name: string; connection: boolean }) {
-  return (
-    <SessionCapabilityFrame
-      name={name}
-      subtitle=""
-      logo={null}
-      typeLabel=""
-      description={
-        connection
-          ? t("sessionMcpCapabilityCard.checkingConnection")
-          : t("sessionCapabilityFrame.checking")
-      }
-      skill={false}
-      expanded={false}
-      complete={false}
-      actionLabel=""
-      note=""
-      onOpen={ignore}
-      onClose={ignore}
-      pending
     />
   );
 }

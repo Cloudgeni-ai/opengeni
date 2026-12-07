@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { AuthNeededItem } from "../../../timeline";
-import type { CapabilityCatalogItem } from "../../types";
+import { addedSetupServer } from "../../../components/conversation-capability-connect";
 import { t } from "../../lib/console-text";
 import { useAppContext } from "../../app-context";
 import { apiErrorFacts, userErrorText } from "../../../ui/api-error";
@@ -24,15 +24,7 @@ type Props = {
   onRegistered: (id: string, restoreFocus: boolean, openSetup?: boolean) => void;
 };
 
-/** The workspace's live entry for a server an agent asked to add, once added. */
-export function addedSetupServer(
-  catalog: readonly CapabilityCatalogItem[],
-  endpointUrl: string,
-): CapabilityCatalogItem | undefined {
-  return catalog.find(
-    (entry) => entry.kind === "mcp" && entry.endpointUrl === endpointUrl && !entry.stale,
-  );
-}
+export { addedSetupServer };
 
 /** A proposed URL is untrusted display data until the human submits this form.
  * Creation uses the ordinary human-only Capabilities endpoint; the existing
@@ -133,7 +125,8 @@ function MicrosoftDynamicsCard({ item, workspaceId, onRegistered }: Props) {
 
   if (checking)
     return (
-      <CheckingSetupCard
+      <CheckingCapabilityCard
+        connection
         name={MICROSOFT_DYNAMICS_CONNECTION_NAME}
         subtitle={host}
         logo={bundledServiceLogo({ id: "", mcpUrl: endpointUrl })}
@@ -166,17 +159,20 @@ function MicrosoftDynamicsCard({ item, workspaceId, onRegistered }: Props) {
 }
 
 /**
- * A requested server whose catalog check hasn't answered yet: its name and a
- * quiet line, never an action the check may show isn't needed.
+ * A card whose state isn't known yet (a requested server whose catalog check
+ * hasn't answered, a capability before its chat's catalog loads): its name and
+ * a quiet line, never an action the check may show isn't needed.
  */
-function CheckingSetupCard({
+export function CheckingCapabilityCard({
   name,
-  subtitle,
-  logo,
+  connection,
+  subtitle = "",
+  logo = null,
 }: {
   name: string;
-  subtitle: string;
-  logo: string | null;
+  connection: boolean;
+  subtitle?: string | undefined;
+  logo?: string | null | undefined;
 }) {
   return (
     <SessionCapabilityFrame
@@ -184,18 +180,24 @@ function CheckingSetupCard({
       subtitle={subtitle}
       logo={logo}
       typeLabel=""
-      description={t("sessionMcpCapabilityCard.checkingConnection")}
+      description={
+        connection
+          ? t("sessionMcpCapabilityCard.checkingConnection")
+          : t("sessionCapabilityFrame.checking")
+      }
       skill={false}
       expanded={false}
       complete={false}
       actionLabel=""
       note=""
-      onOpen={() => undefined}
-      onClose={() => undefined}
+      onOpen={ignore}
+      onClose={ignore}
       pending
     />
   );
 }
+
+const ignore = () => undefined;
 
 function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
   const context = useAppContext();
@@ -316,7 +318,9 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
   // card): no Review server until the catalog says it isn't. A failed read
   // still ends the check; submitting reads again.
   if (checking && !expanded)
-    return <CheckingSetupCard name={proposal.name} subtitle={item.providerDomain} logo={null} />;
+    return (
+      <CheckingCapabilityCard name={proposal.name} subtitle={item.providerDomain} connection />
+    );
   return (
     <SessionCapabilityFrame
       name={proposal.name}

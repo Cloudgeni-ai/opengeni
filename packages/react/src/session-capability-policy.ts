@@ -263,7 +263,9 @@ export function continueAfterCapabilitySetup(
  * was closed), so nothing reported it. The server checks the capability is
  * usable here, that this chat still waits on this card and that the viewer is
  * the person it asked; then it clears the wait and lets the agent continue,
- * as finishing setup on the card would have. Never fails the card.
+ * as finishing setup on the card would have. Never fails the card. Sent once
+ * per chat and capability for the page's life: every view and remount of the
+ * same card shares it.
  */
 export function settleFinishedCapabilityCard(
   client: ChatClient<OpenGeniClient>,
@@ -271,6 +273,9 @@ export function settleFinishedCapabilityCard(
   sessionId: string,
   capabilityId: string,
 ): void {
+  const key = `${workspaceId}\u0000${sessionId}\u0000${capabilityId}`;
+  if (settledCards.has(key)) return;
+  settledCards.add(key);
   void Promise.resolve()
     .then(() =>
       client.continueAfterCapabilitySetup(workspaceId, sessionId, {
@@ -280,3 +285,5 @@ export function settleFinishedCapabilityCard(
     )
     .catch(() => undefined);
 }
+
+const settledCards = new Set<string>();

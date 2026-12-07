@@ -56,6 +56,7 @@ export function registerNangoRoutes(app: Hono, deps: ApiRouteDeps): void {
     db: deps.db,
     settings: deps.settings,
     mcpServerLogoStorage: deps.objectStorage,
+    bus: deps.bus,
   };
 
   // Public: the signed state and its browser binding are the authority.

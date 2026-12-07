@@ -35,7 +35,7 @@ import {
   connectionCardNoticeKey,
 } from "@opengeni/contracts";
 import {
-  connectionCardWithdrawals,
+  withdrawConnectionCardNotices as withdrawFinishedCardNotices,
   type ConnectionCardWithdrawalKey,
 } from "../connection-card-withdrawals";
 import type { ContinueAfterCapabilitySetupResponse } from "@opengeni/contracts";
@@ -46,7 +46,6 @@ import {
   latestConnectionAuthNotice,
   latestCapabilityAuthNotice,
   listAttachedBrowserDevices,
-  listInboxItems,
 } from "@opengeni/db";
 import {
   buildCapabilityCatalog,
@@ -511,6 +510,8 @@ type SessionRouteDeps = ApiRouteDeps & Pick<ViewerServices, "establishSandboxSes
 
 /** One immediate stop attempt; a sleeping compute sandbox wakes within it. */
 const BACKGROUND_COMMAND_STOP_DELIVERY_TIMEOUT_MS = 5_000;
+/** How long after a chat began waiting a card found already done still continues its agent. */
+const ALREADY_DONE_CONTINUE_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** Readers without schedule authority see no schedule relationship at all. */
 const NO_SESSION_SCHEDULE_TARGETS: SessionScheduleTargets = {
   scheduled: new Set<string>(),
@@ -3451,23 +3452,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     keys: readonly ConnectionCardWithdrawalKey[],
     options: { thisChatOnly?: boolean } = {},
   ): Promise<void> {
-    const sessions = connectionCardWithdrawals(
+    await withdrawFinishedCardNotices(
+      { db, bus },
+      person,
       { workspaceId, sessionId },
       keys,
-      options.thisChatOnly ? [] : await listInboxItems(db, person),
+      options,
     );
-    for (const [id, entry] of sessions) {
-      await appendAndPublishEvents(
-        db,
-        bus,
-        entry.workspaceId,
-        id,
-        [...entry.keys].map((key) => ({
-          type: "session.notification.withdrawn" as const,
-          payload: { key },
-        })),
-      ).catch(() => undefined);
-    }
   }
 
   /** The notices a finished card may have opened, by every name its continuation knows. */
@@ -3542,6 +3533,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         relatedSessionAccessFor(c),
       );
       if (!session) throw new HTTPException(404, { message: "session not found" });
+      // Nothing waits on the person here: a card that found its setup done
+      // has nothing to settle, so answer before reading the catalog.
+      if (alreadyDone && !session.awaitingConnectionSince)
+        return c.json({
+          outcome: "not_needed",
+          reason: "no_card",
+        } satisfies ContinueAfterCapabilitySetupResponse);
       if ("capabilityId" in payload && payload.capabilityId === CONNECTED_MACHINE_CAPABILITY_ID) {
         // The Chrome card continues through its own message. Once the
         // person's Chrome is linked, this chat no longer waits on them for it,
@@ -3697,6 +3695,17 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         noticeKeys,
         { thisChatOnly: alreadyDone },
       ).catch(() => undefined);
+      // A wait older than a day is only cleared: opening an old chat never
+      // starts its agent on a task the person has likely moved on from.
+      if (
+        alreadyDone &&
+        session.awaitingConnectionSince &&
+        Date.now() - Date.parse(session.awaitingConnectionSince) > ALREADY_DONE_CONTINUE_WINDOW_MS
+      )
+        return c.json({
+          outcome: "not_needed",
+          reason: "no_card",
+        } satisfies ContinueAfterCapabilitySetupResponse);
       const result = await enqueueCapabilitySetupContinuation(db, {
         accountId: grant.accountId,
         workspaceId,

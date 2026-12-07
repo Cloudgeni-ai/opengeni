@@ -21,6 +21,7 @@ import {
   createOrganizationApiKey,
   encryptEnvironmentValue,
   latestCapabilityAuthNotice,
+  listInboxItems,
   listSessionSystemUpdatesForTurn,
   peekSessionWork,
   reconcileAttachedBrowserInventory,
@@ -32,6 +33,10 @@ import {
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
+import {
+  capabilityConnectionCardKeys,
+  withdrawConnectionCardNotices,
+} from "../src/connection-card-withdrawals";
 
 // After a person finishes setup from the agent's capability card, the client
 // asks the chat to continue. Through the real HTTP app and PostgreSQL in the
@@ -853,15 +858,29 @@ describe("capability continuation API", () => {
     const sameAsk = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
     // A shared chat whose card asked someone else.
     const othersCard = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
-    await shared.admin`
-      update session_turns set initiating_human_subject_id = 'user:someone-else'
-      where id = ${othersCard.cardTurnId}`;
+    // The turn's human is immutable once accepted; rewrite the fixture row.
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`
+        update session_turns set initiating_human_subject_id = 'user:someone-else'
+        where id = ${othersCard.cardTurnId}`;
+    });
     // A chat whose card no longer waits on anyone.
     const notWaiting = await idleSessionWithFikenCard(f);
+    // A chat that has waited for days: cleared, but its agent isn't started.
+    const old = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`
+        update sessions set awaiting_connection_since = now() - interval '3 days'
+        where id = ${old.id}`;
+    });
     expect(await waitingIn(session.id)).toBe(true);
+    expect(await waitingIn(old.id)).toBe(true);
     expect(await waitingIn(notWaiting.id)).toBe(false);
     await connectFiken(f);
-    for (const chat of [session, sameAsk, othersCard, notWaiting]) await attachFiken(f, chat.id);
+    for (const chat of [session, sameAsk, othersCard, notWaiting, old])
+      await attachFiken(f, chat.id);
     const wakesBefore = wakes();
     const alreadyDone = (sessionId: string) =>
       continueAfterSetup(f, sessionId, "api:fiken", f.host, { alreadyDone: true });
@@ -887,6 +906,55 @@ describe("capability continuation API", () => {
     const again = await alreadyDone(session.id);
     expect(await again.json()).toEqual({ outcome: "not_needed", reason: "no_card" });
     expect(wakes()).toBe(wakesBefore + 1);
+
+    const stale = await alreadyDone(old.id);
+    expect(stale.status, await stale.clone().text()).toBe(200);
+    expect(await stale.json()).toEqual({
+      outcome: "not_needed",
+      reason: "no_card",
+    });
+    expect(await waitingIn(old.id)).toBe(false);
+    expect(wakes()).toBe(wakesBefore + 1);
+  });
+
+  test("a sign-in that finishes a capability settles the person's chats waiting on it, opened or not", async () => {
+    // The sign-in callback turns the capability on with no card on screen (a
+    // closed tab, the system browser after the card closed): the chats that
+    // asked for it must stop reading "Waiting on you" without being opened.
+    const f = await fixture();
+    const waitingIn = async (sessionId: string) => {
+      const [row] = await shared.admin<Array<{ since: Date | null }>>`
+        select awaiting_connection_since as since from sessions where id = ${sessionId}`;
+      return row!.since !== null;
+    };
+    const first = await idleSessionWithFikenCard(f, FIKEN_CARD, {
+      notice: true,
+    });
+    const second = await idleSessionWithFikenCard(f, FIKEN_CARD, {
+      notice: true,
+    });
+    const person = {
+      accountId: f.accountId,
+      subjectId: (first.createdBy as { subjectId: string }).subjectId,
+    };
+    const open = (await listInboxItems(client.db, person)).filter(
+      (item) => item.kind === "notification" && !item.resolvedAt,
+    );
+    expect(open.map((item) => item.sessionId).sort()).toEqual([first.id, second.id].sort());
+    const wakesBefore = f.workflow.calls.filter((call) => call === "wakeSessionWorkflow").length;
+
+    await withdrawConnectionCardNotices(
+      { db: client.db, bus: new MemoryEventBus() },
+      person,
+      { workspaceId: f.workspaceId, sessionId: null },
+      capabilityConnectionCardKeys({ id: "api:fiken" }),
+    );
+    expect(await waitingIn(first.id)).toBe(false);
+    expect(await waitingIn(second.id)).toBe(false);
+    // Only cleared: the agent continues when the person comes back to it.
+    expect(f.workflow.calls.filter((call) => call === "wakeSessionWorkflow")).toHaveLength(
+      wakesBefore,
+    );
   });
 
   test("a request to add a server counts as the card of the capability it became", async () => {

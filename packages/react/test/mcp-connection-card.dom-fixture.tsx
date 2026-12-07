@@ -1390,6 +1390,35 @@ test("using a connection in the conversation lets the agent continue its request
   }
 });
 
+test("the agent's request continues once attached, even if the card goes away before it settles", async () => {
+  // The chat stops waiting on the card as soon as its tools are in the chat:
+  // a card unmounted (or still busy) after that must not leave it waiting.
+  const h = conversationClient();
+  const view = await renderComponent(
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="service"
+      name="Example service"
+      returnUrl="https://host.example/"
+      onConfigured={() => new Promise<void>(() => undefined)}
+      dialogOnly
+    />,
+  );
+  try {
+    await flush();
+    const use = [...document.querySelectorAll("button.og-session-capability-primary")].find(
+      (node) => node.textContent === "Use in this conversation",
+    ) as HTMLButtonElement | undefined;
+    await actRun(() => use!.click());
+    await flush();
+    expect(h.calls).toEqual(["updateSessionToolPolicy", "continueAfterCapabilitySetup"]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("a failed conversation attach never continues the agent's request", async () => {
   const h = conversationClient({ failAttach: true });
   const view = await renderComponent(

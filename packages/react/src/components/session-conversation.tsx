@@ -62,6 +62,7 @@ import { MessageTimeline, type MessageTimelineProps } from "./message-timeline";
 import {
   inChatConnectDecision,
   isAgentCapabilityRequest,
+  isServerAddRequest,
   useInChatConnectSupport,
   type InChatConnectSource,
 } from "./conversation-capability-connect";
@@ -604,7 +605,9 @@ function ConversationView({
   const showsCapabilityRequest = useMemo(
     () =>
       conversation.timeline.some(
-        (item) => item.kind === "auth-needed" && isAgentCapabilityRequest(item),
+        (item) =>
+          item.kind === "auth-needed" &&
+          (isAgentCapabilityRequest(item) || isServerAddRequest(item)),
       ),
     [conversation.timeline],
   );

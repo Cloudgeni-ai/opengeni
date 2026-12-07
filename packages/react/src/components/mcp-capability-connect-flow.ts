@@ -1131,10 +1131,12 @@ export function useMcpCapabilityConnect({
     }
     if (!active()) return;
     await attachSessionCapability(t, client, workspaceId, sessionId, capability, active);
+    // Attached: setup is done whether or not this card is still on screen
+    // (a remount or a closed chat must not leave the chat waiting on it).
+    continueAfterCapabilitySetup(client, workspaceId, sessionId, capability.id);
     if (!active()) return;
     await onConfigured?.();
     if (!active()) return;
-    continueAfterCapabilitySetup(client, workspaceId, sessionId, capability.id);
     setComplete(true);
     setExpanded(false);
     // Other cards for this service, and this chat's other views, follow.
