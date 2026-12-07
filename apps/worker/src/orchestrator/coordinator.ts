@@ -299,8 +299,9 @@ export class PostgresSessionCoordinator {
   private retentionCursor: { updatedAtMs: number; sessionId: string } | null = null;
   /**
    * The last sweep left work behind, failed, or none ran yet. Only then does the
-   * status report count the purge backlog: the count reads every row past
-   * retention, which once a sweep keeps up is under one purge batch.
+   * status report count the purge backlog: the count reads the rows past
+   * retention (oldest first, up to its cap), which once a sweep keeps up is
+   * under one purge batch.
    */
   private sweepBacklogged = true;
 
@@ -1009,7 +1010,7 @@ export class PostgresSessionCoordinator {
       });
       gauge?.({
         name: ORCHESTRATOR_PURGE_BACKLOG_METRIC,
-        help: "Postgres orchestrator: processed turn dispatches past retention not yet removed (counted up to 100000).",
+        help: "Postgres orchestrator: processed turn dispatches past retention not yet removed (counted up to 10000).",
         value: status.purgeBacklog ?? 0,
       });
       gauge?.({
