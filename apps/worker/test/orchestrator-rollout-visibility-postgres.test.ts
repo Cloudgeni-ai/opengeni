@@ -1,0 +1,341 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+  bootstrapWorkspace,
+  createDb,
+  createScheduledTask,
+  orchestratorPostgresOverdueWork,
+  orchestratorPostgresOwnedWork,
+  type DbClient,
+} from "@opengeni/db";
+import {
+  OrchestratorJobs,
+  orchestratorJobsSchema,
+  orchestratorPgBossOptions,
+  PgBoss,
+} from "@opengeni/db/orchestrator-jobs";
+import { waitFor } from "@opengeni/testing/process";
+import { testSettings } from "@opengeni/testing/settings";
+import {
+  acquireRestrictedRuntimeTestDatabase,
+  type RestrictedRuntimeTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import { createScheduledTaskSynchronizer } from "../../api/src/orchestrator/scheduled-task-sync";
+import {
+  createOrchestratorWorkerRuntime,
+  ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC,
+  ORCHESTRATOR_POSTGRES_OWNED_WORK_METRIC,
+} from "../src/orchestrator/runtime";
+
+// What operators see while the Postgres orchestrator runs, or should
+// (docs/postgres-orchestrator.md §3, §5), without a Temporal server:
+// - the Postgres-owned drain check (sessions, turns, schedules, jobs) as a
+//   gauge, the check before an image rollback;
+// - overdue Postgres-owned schedule fires and queued jobs (nobody runs the
+//   tick or the job lanes) as a gauge and an error log;
+// - the drain-phase warning only where Temporal ran (not on a fresh
+//   Postgres-only install);
+// - a failing periodic marker check names its cause (SQLSTATE) in the
+//   message, info first and a warning only while it persists.
+
+const SCHEMA = "og_rollout_visibility";
+
+let shared: RestrictedRuntimeTestDatabase | null = null;
+let client: DbClient | null = null;
+let boss: PgBoss | null = null;
+
+beforeAll(async () => {
+  shared = await acquireRestrictedRuntimeTestDatabase("orchestrator-rollout-visibility", SCHEMA);
+  if (!shared) {
+    if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") throw new Error("PostgreSQL required");
+    return;
+  }
+  client = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
+  boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
+  await boss.start();
+}, 300_000);
+
+afterAll(async () => {
+  await boss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  await client?.close();
+  await shared?.release();
+}, 120_000);
+
+type Line = { level: "info" | "warn" | "error"; message: string };
+
+function capture() {
+  const lines: Line[] = [];
+  const gauges = new Map<string, number>();
+  const observability = {
+    info: (message: string) => void lines.push({ level: "info", message }),
+    warn: (message: string) => void lines.push({ level: "warn", message }),
+    error: (message: string) => void lines.push({ level: "error", message }),
+    setGauge: (input: { name: string; labels?: Record<string, string>; value: number }) =>
+      void gauges.set(`${input.name}{${input.labels?.kind ?? ""}}`, input.value),
+  };
+  return { lines, gauges, observability: observability as never };
+}
+
+async function postgresOwnedSchedule(db: DbClient["db"]) {
+  const scope = (
+    await bootstrapWorkspace(db, {
+      accountExternalSource: "test",
+      accountExternalId: crypto.randomUUID(),
+      accountName: "Rollout visibility",
+      workspaceExternalSource: "test",
+      workspaceExternalId: crypto.randomUUID(),
+      workspaceName: "Rollout visibility",
+      subjectId: crypto.randomUUID(),
+    })
+  ).workspaceGrants[0]!;
+  const task = await createScheduledTask(db, {
+    ...scope,
+    name: "Every five minutes",
+    status: "active",
+    schedule: { type: "interval", everySeconds: 300 },
+    temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
+    runMode: "new_session_per_run",
+    overlapPolicy: "buffer_one",
+    agentConfig: { prompt: "Review activity", resources: [], tools: [], metadata: {} },
+    metadata: {},
+    createdBy: { kind: "subject", subjectId: scope.subjectId },
+  });
+  await createScheduledTaskSynchronizer({
+    engines: { primary: "postgres", temporal: false, postgres: true },
+    temporalSynchronizer: {
+      sync: async () => {
+        throw new Error("unused");
+      },
+      remove: async () => undefined,
+    },
+    db,
+    jobs: new OrchestratorJobs(boss!, db, { dbSchema: SCHEMA }),
+  }).sync(task);
+  return { scope, task };
+}
+
+describe("Postgres orchestrator rollout visibility", () => {
+  test("overdue Postgres-owned schedule fires and queued jobs are counted, gauged and logged", async () => {
+    if (!client || !shared) return;
+    const db = client.db;
+    const admin = shared.admin;
+    const { scope, task } = await postgresOwnedSchedule(db);
+    const jobs = new OrchestratorJobs(boss!, db, { dbSchema: SCHEMA });
+    const workflowId = `${task.temporalScheduleId}-workflow-2026-12-07T18:00:00Z`;
+    await jobs.startWorkflow({
+      workflowType: "scheduledTaskFireWorkflow",
+      workflowId,
+      input: {
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        taskId: task.id,
+        triggerType: "scheduled",
+      },
+    });
+    // Fresh: nothing is overdue yet.
+    expect(await orchestratorPostgresOverdueWork(db, { graceMs: 5 * 60_000 })).toMatchObject({
+      schedules: 0,
+      jobs: 0,
+    });
+    // Nobody ticked or ran them for twenty minutes.
+    await admin.unsafe(
+      `update ${SCHEMA}.scheduled_task_orchestration_claims
+         set next_fire_at = now() - interval '20 minutes', claim_until = null
+       where task_id = $1`,
+      [task.id],
+    );
+    await admin.unsafe(
+      `update ${orchestratorJobsSchema(SCHEMA)}.job
+         set start_after = now() - interval '20 minutes' where singleton_key = $1`,
+      [workflowId],
+    );
+    const overdue = await orchestratorPostgresOverdueWork(db, { graceMs: 5 * 60_000 });
+    expect(overdue.schedules).toBe(1);
+    expect(overdue.jobs).toBe(1);
+    expect(Math.round(overdue.oldestScheduleAgeMs! / 60_000)).toBe(20);
+    // A tick holding the task's claim is working on it: not overdue.
+    await admin.unsafe(
+      `update ${SCHEMA}.scheduled_task_orchestration_claims
+         set claim_until = now() + interval '1 minute' where task_id = $1`,
+      [task.id],
+    );
+    expect((await orchestratorPostgresOverdueWork(db, { graceMs: 5 * 60_000 })).schedules).toBe(0);
+    await admin.unsafe(
+      `update ${SCHEMA}.scheduled_task_orchestration_claims set claim_until = null
+       where task_id = $1`,
+      [task.id],
+    );
+
+    // A Postgres-only control worker reports both, and the drain check.
+    const seen = capture();
+    const runtime = await createOrchestratorWorkerRuntime({
+      role: "control",
+      settings: testSettings({
+        dbSchema: SCHEMA,
+        orchestrator: "postgres",
+        orchestratorDrain: "auto",
+        temporalHostConfigured: false,
+      }),
+      db,
+      observability: seen.observability,
+      ownedWorkEveryMs: 60_000,
+    });
+    try {
+      await waitFor(() => seen.gauges.has(`${ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC}{jobs}`), {
+        timeoutMs: 10_000,
+      });
+      expect(seen.gauges.get(`${ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC}{schedules}`)).toBe(1);
+      expect(seen.gauges.get(`${ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC}{jobs}`)).toBe(1);
+      const owned = await orchestratorPostgresOwnedWork(db);
+      expect(owned.schedules).toBeGreaterThanOrEqual(1);
+      expect(owned.jobs).toBeGreaterThanOrEqual(1);
+      expect(seen.gauges.get(`${ORCHESTRATOR_POSTGRES_OWNED_WORK_METRIC}{schedules}`)).toBe(
+        owned.schedules,
+      );
+      expect(seen.gauges.get(`${ORCHESTRATOR_POSTGRES_OWNED_WORK_METRIC}{jobs}`)).toBe(owned.jobs);
+      const error = seen.lines.find(
+        (line) => line.level === "error" && line.message.includes("overdue"),
+      );
+      expect(error?.message).toContain("1 Postgres-owned schedule fires (oldest 20 min late)");
+      expect(error?.message).toContain("1 queued jobs (oldest 20 min waiting)");
+    } finally {
+      await runtime!.close();
+      await admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+      await admin.unsafe(
+        `update ${SCHEMA}.scheduled_task_orchestration_claims set next_fire_at = now() + interval '1 hour'`,
+      );
+    }
+  }, 60_000);
+
+  test("the drain-phase warning appears only where Temporal ran", async () => {
+    if (!client || !shared) return;
+    const db = client.db;
+    const admin = shared.admin;
+    const settings = testSettings({
+      dbSchema: SCHEMA,
+      orchestrator: "postgres",
+      orchestratorDrain: "auto",
+      temporalHostConfigured: false,
+    });
+    const start = async () => {
+      const seen = capture();
+      const runtime = await createOrchestratorWorkerRuntime({
+        role: "control",
+        settings,
+        db,
+        observability: seen.observability,
+        ownedWorkEveryMs: 60_000,
+      });
+      await runtime!.close();
+      return seen.lines;
+    };
+    // A fresh Postgres-only install: no Temporal host, nothing Temporal's.
+    await admin.unsafe(`delete from ${SCHEMA}.orchestrator_cutover_marker`);
+    await admin.unsafe(`delete from ${SCHEMA}.orchestrator_sessions where backend = 'temporal'`);
+    await admin.unsafe(
+      `update ${SCHEMA}.scheduled_task_orchestration_claims set backend = 'postgres'`,
+    );
+    for (let restart = 0; restart < 2; restart += 1) {
+      const lines = await start();
+      expect(lines.some((line) => line.message.includes("without the drain phase"))).toBe(false);
+      expect(
+        lines.some(
+          (line) => line.level === "info" && line.message.includes("Postgres-only install"),
+        ),
+      ).toBe(true);
+    }
+    // A session recorded as Temporal's: Temporal ran here.
+    const sessionId = crypto.randomUUID();
+    await admin.unsafe(
+      `insert into ${SCHEMA}.orchestrator_sessions
+         (session_id, workspace_id, workflow_id, task_queue, backend)
+       values ($1, $2, $3, 'opengeni-runs-ts', 'temporal')`,
+      [sessionId, crypto.randomUUID(), `session-${sessionId}`],
+    );
+    try {
+      const lines = await start();
+      const warning = lines.find(
+        (line) => line.level === "warn" && line.message.includes("without the drain phase"),
+      );
+      expect(warning?.message).toContain("sessions recorded as Temporal's");
+    } finally {
+      await admin.unsafe(`delete from ${SCHEMA}.orchestrator_sessions where session_id = $1`, [
+        sessionId,
+      ]);
+    }
+    // A configured Temporal host is history too (here with the drain off,
+    // so this process runs no Temporal engine itself).
+    const seen = capture();
+    const configured = await createOrchestratorWorkerRuntime({
+      role: "control",
+      settings: testSettings({
+        dbSchema: SCHEMA,
+        orchestrator: "postgres",
+        orchestratorDrain: "false",
+        temporalHostConfigured: true,
+      }),
+      db,
+      observability: seen.observability,
+      ownedWorkEveryMs: 60_000,
+    });
+    await configured!.close();
+    expect(
+      seen.lines.find((line) => line.message.includes("without the drain phase"))?.message,
+    ).toContain("OPENGENI_TEMPORAL_HOST is set");
+  }, 60_000);
+
+  test("a failing marker check names its cause: info first, a warning while it persists", async () => {
+    if (!client || !shared) return;
+    const db = client.db;
+    const admin = shared.admin;
+    const role = decodeURIComponent(new URL(shared.appUrl).username);
+    await admin.unsafe(`delete from ${SCHEMA}.orchestrator_cutover_marker`);
+    const settings = testSettings({
+      dbSchema: SCHEMA,
+      orchestrator: "temporal",
+      orchestratorDrain: "auto",
+    });
+    const revoke = () =>
+      admin.unsafe(`revoke select on ${SCHEMA}.orchestrator_cutover_marker from "${role}"`);
+    // The window between the migration creating the table and role
+    // provisioning granting it: the runtime role cannot read the marker. At
+    // startup that goes into the startup retry (never "no marker").
+    await revoke();
+    try {
+      await expect(
+        createOrchestratorWorkerRuntime({ role: "turn", settings, db, markerRecheckMs: 100 }),
+      ).rejects.toThrow();
+    } finally {
+      await admin.unsafe(`grant select on ${SCHEMA}.orchestrator_cutover_marker to "${role}"`);
+    }
+    // Afterwards, in the periodic check: logged with its cause, then retried.
+    const seen = capture();
+    const runtime = await createOrchestratorWorkerRuntime({
+      role: "turn",
+      settings,
+      db,
+      markerRecheckMs: 100,
+      observability: seen.observability,
+    });
+    await revoke();
+    try {
+      expect(runtime!.worker.dormant).toBe(true);
+      await waitFor(() => seen.lines.some((line) => line.level === "warn"), { timeoutMs: 10_000 });
+      const failures = seen.lines.filter((line) => line.message.includes("marker check failed"));
+      expect(failures[0]!.level).toBe("info");
+      expect(failures[0]!.message).toContain("SQLSTATE 42501");
+      expect(failures[0]!.message).toContain("1 in a row");
+      expect(failures[1]!.level).toBe("warn");
+      expect(failures[1]!.message).toContain("2 in a row");
+      // Readiness stays as it was (Temporal only, healthy).
+      await runtime!.check();
+      // Granted again: the checks recover quietly.
+      await admin.unsafe(`grant select on ${SCHEMA}.orchestrator_cutover_marker to "${role}"`);
+      const count = seen.lines.length;
+      await Bun.sleep(500);
+      expect(seen.lines.slice(count).filter((line) => line.level !== "info")).toEqual([]);
+    } finally {
+      await admin.unsafe(`grant select on ${SCHEMA}.orchestrator_cutover_marker to "${role}"`);
+      await runtime!.close();
+    }
+  }, 60_000);
+});

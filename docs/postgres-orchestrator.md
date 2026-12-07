@@ -41,13 +41,24 @@ attempt/dispatch fence; it replaces only the coordination layer.
   the Postgres engine on this database, for example an API with
   `OPENGENI_ORCHESTRATOR=postgres`), the process starts the Postgres engine in
   place, without a restart: the Temporal peek fence, ownership routing of
-  session signals, and the coordinator (control workers) or turn runner (turn
-  workers). Its pg-boss lanes and crons (§2.3) start on its next restart.
+  session signals, the coordinator (control workers) or turn runner (turn
+  workers), and the worker's pg-boss job lanes, the user schedule tick
+  (control workers) and, on the worker that owns the internal schedules, the
+  removal of the internal crons a non-primary engine does not run (§2.3,
+  §2.4). A start that fails is retried on the next 30 s check; the job lanes
+  stop with the process.
+- A periodic check that fails is logged with its cause in the message
+  (including the SQLSTATE): at info the first time and as a warning while it
+  keeps failing. One expected first failure: right after migration 1874
+  created the marker table and before role provisioning granted it to the
+  runtime role, the read fails with SQLSTATE 42501.
 - `DRAIN=false` with Temporal primary never runs the Postgres engine. Such a
   process checks at startup and every 30 s whether Postgres still owns open
-  work (leased or timed sessions, unprocessed turns); while it does, it logs
-  an error with the counts and a worker fails readiness (the work would stall
-  and its sessions would run unfenced). It does not exit.
+  work (the Postgres-owned drain check of §3: leased or timed sessions,
+  unprocessed turns, schedules it owns or is handing over, unfinished pg-boss
+  jobs); while it does, it logs an error with the counts and a worker fails
+  readiness (the work would stall and its sessions would run unfenced). It
+  does not exit.
 - With both engines ("transitional"), work is routed by recorded ownership.
 
 ## 2. Components
@@ -399,15 +410,36 @@ appearing, without a restart; any process that runs the Postgres engine, and
 an API that is Postgres primary, writes the marker first. A Postgres-primary
 control process logs a warning at startup when the marker shows the drain
 phase never ran on this database (no Temporal-engine process was ever
-recorded); unfenced signalling by older processes cannot be detected
-otherwise.
+recorded) and the install shows Temporal history: `OPENGENI_TEMPORAL_HOST`
+is set, or a session or schedule is recorded as Temporal's. Without any of
+these it logs at info that this is a Postgres-only install, where there is
+nothing to drain. Temporal turn attempts are under row level security, so a
+deployment whose only Temporal history is turn attempts (sessions that never
+got an orchestrator row) and that removed its Temporal host before the
+first Postgres start is not detected. Unfenced signalling by older processes
+cannot be detected otherwise.
 
-`OPENGENI_ORCHESTRATOR=postgres` on the API alone is a misconfiguration the
-system now survives: the API writes the marker before routing anything, the
-workers start their Postgres engine within 30 s, and while due sessions wait
-with no coordinator alive the API logs an error (see §2.2a, coordinator
-liveness). `OPENGENI_ORCHESTRATOR_DRAIN=false` with Temporal primary while
-Postgres still owns work logs an error and fails worker readiness (§1).
+`OPENGENI_ORCHESTRATOR=postgres` on the API alone is a misconfiguration
+that Opengeni recovers from once the workers pick up the marker; until then
+the work waits. The API writes the marker before routing anything; workers
+of this release that run with the default `DRAIN=auto` start their Postgres
+engine in place within 30 s (session loops, turns, job lanes and the
+schedule tick), so the sessions, jobs and schedule fires the API routed to
+Postgres meanwhile run late, not never. Workers with `DRAIN=false`, or of a
+release before this one, never pick it up; then:
+
+- while due sessions wait with no coordinator alive, the API logs an error
+  (§2.2a, coordinator liveness);
+- while Postgres-owned schedule fires are more than 5 minutes past due with
+  no tick holding them, or pg-boss jobs have waited more than 5 minutes to
+  start, the API's liveness check and every control worker running the
+  Postgres engine set `opengeni_orchestrator_postgres_overdue_work{kind=
+  "schedules"|"jobs"}` and log an error with the counts and the oldest delay.
+  This is not a readiness failure: every replica would fail together, and
+  restarting them does not make the work run.
+
+`OPENGENI_ORCHESTRATOR_DRAIN=false` with Temporal primary while Postgres
+still owns work logs an error and fails worker readiness (§1).
 
 **Drain check.** Remove Temporal only when all of these are 0:
 
@@ -499,6 +531,39 @@ pending this way.
   Postgres engine draining what it owns (`auto`), so every Temporal-primary
   process of a release that knows the marker fences and drains. Do not use
   `DRAIN=false` until Postgres owns no open work (§1).
+
+**Postgres-owned drain check.** The mirror of the drain check above, for
+leaving the Postgres engine: `opengeni_orchestrator_postgres_owned_work{kind}`,
+emitted every 30 s by every control worker that runs the Postgres engine
+(and by `DRAIN=false` processes), counts `sessions` (leased or with a
+timer), `dispatches` (turns whose outcome no loop processed), `schedules`
+(scheduled tasks the Postgres engine owns or is handing over) and `jobs`
+(pg-boss jobs created, retrying or active). The same counts as SQL, run in
+the data schema (the jobs schema is `opengeni_jobs` for `public`, otherwise
+`<schema>_jobs`):
+
+```sql
+select
+  (select count(*) from orchestrator_sessions
+    where backend = 'postgres' and (lease_owner is not null or next_wake_at is not null)) as sessions,
+  (select count(*) from orchestrator_turn_dispatches where outcome_processed_at is null) as dispatches,
+  (select count(*) from scheduled_task_orchestration_claims
+    where backend = 'postgres' or handover_pending) as schedules,
+  (select count(*) from opengeni_jobs.job where state in ('created', 'retry', 'active')) as jobs;
+```
+
+**Image rollback below this release.** A release before the Postgres engine
+runs nothing Postgres owns. Before rolling the image back below this release
+after phase 2, roll out `OPENGENI_ORCHESTRATOR=temporal` with
+`OPENGENI_ORCHESTRATOR_DRAIN=auto` (and Temporal reachable) and wait until
+every kind of the Postgres-owned drain check reads 0; then roll the image
+back. The older release's `db:provision-roles` revokes the runtime role's
+grants on the five tables it does not know (`orchestrator_sessions`,
+`orchestrator_turn_dispatches`, `orchestrator_cutover_marker`,
+`scheduled_task_orchestration` and its claims table). Rolling forward again,
+this release's processes answer 503 on readiness until this release's
+`db:provision-roles` runs again, which re-grants them; run it with the
+migrations, as in every deploy.
 
 ## 4. Code map
 

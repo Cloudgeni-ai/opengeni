@@ -1955,7 +1955,7 @@ describe("Postgres orchestrator", () => {
       });
       await waitFor(() => source.connected());
       const before = orchestratorHintStats();
-      const ids = Array.from({ length: 40 }, () => crypto.randomUUID());
+      const ids: string[] = Array.from({ length: 40 }, () => crypto.randomUUID());
       for (const id of ids) {
         // Each distinct hint twice: the duplicate is dropped within the window.
         for (let copy = 0; copy < 2; copy += 1) {

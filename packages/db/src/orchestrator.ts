@@ -1206,19 +1206,157 @@ export async function orchestratorCoordinatorStatus(
  * Open work the Postgres session engine still owns: sessions with a live
  * lease or a timer, and turn dispatches whose outcome no loop processed.
  * Temporal-primary processes with OPENGENI_ORCHESTRATOR_DRAIN=false report it.
+ * Also the schedule and job halves: user schedules the Postgres engine owns
+ * or is handing over (migration 1876's claims table) and pg-boss jobs not yet
+ * finished (created, retry or active). This is the Postgres-owned drain check
+ * (the gauge `opengeni_orchestrator_postgres_owned_work`): before an image
+ * rollback below the release that added the engine, every count must be 0.
  */
 export async function orchestratorPostgresOwnedWork(
   db: Database,
-): Promise<{ sessions: number; dispatches: number }> {
-  const [row] = await rawRows<{ sessions: number; dispatches: number }>(
+): Promise<OrchestratorPostgresOwnedWork> {
+  const [row] = await rawRows<{ sessions: number; dispatches: number; schedules: number }>(
     db,
     sql`select
       (select count(*) from orchestrator_sessions
         where backend = 'postgres' and (lease_owner is not null or next_wake_at is not null))::float8 as sessions,
       (select count(*) from orchestrator_turn_dispatches
-        where outcome_processed_at is null)::float8 as dispatches`,
+        where outcome_processed_at is null)::float8 as dispatches,
+      (select count(*) from scheduled_task_orchestration_claims
+        where backend = 'postgres' or handover_pending)::float8 as schedules`,
   );
-  return { sessions: Number(row?.sessions ?? 0), dispatches: Number(row?.dispatches ?? 0) };
+  const jobs = await orchestratorJobTableCount(
+    db,
+    sql`state in ('created', 'retry', 'active')`,
+  );
+  return {
+    sessions: Number(row?.sessions ?? 0),
+    dispatches: Number(row?.dispatches ?? 0),
+    schedules: Number(row?.schedules ?? 0),
+    jobs: jobs.count,
+  };
+}
+
+export type OrchestratorPostgresOwnedWork = {
+  sessions: number;
+  dispatches: number;
+  schedules: number;
+  jobs: number;
+};
+
+/** Total of the Postgres-owned drain check (0: nothing left for the Postgres engine). */
+export function orchestratorPostgresOwnedTotal(owned: OrchestratorPostgresOwnedWork): number {
+  return owned.sessions + owned.dispatches + owned.schedules + owned.jobs;
+}
+
+/**
+ * The pg-boss job table's schema for this connection's data schema (the
+ * name migration 1875 creates: opengeni_jobs for public, otherwise
+ * `<schema>_jobs`; orchestratorJobsSchema computes the same).
+ */
+async function orchestratorJobTableCount(
+  db: Database,
+  where: ReturnType<typeof sql>,
+  options: { oldestColumn?: "start_after" } = {},
+): Promise<{ count: number; oldestAgeMs: number | null }> {
+  const [schema] = await rawRows<{ jobs_schema: string; present: boolean }>(
+    db,
+    sql`select s.name as jobs_schema, to_regclass(format('%I.job', s.name)) is not null as present
+      from (select case when current_schema() = 'public' then 'opengeni_jobs'
+        else current_schema() || '_jobs' end as name) s`,
+  );
+  // Migration 1875 not applied (or another schema layout): no jobs to count.
+  if (!schema?.present) return { count: 0, oldestAgeMs: null };
+  const table = sql.raw(`"${schema.jobs_schema.replaceAll('"', '""')}".job`);
+  const oldest = options.oldestColumn
+    ? sql.raw(
+        `(extract(epoch from (now() - min(${options.oldestColumn}))) * 1000)::float8`,
+      )
+    : sql`null::float8`;
+  try {
+    const [row] = await rawRows<{ n: number; oldest_ms: number | null }>(
+      db,
+      sql`select count(*)::float8 as n, ${oldest} as oldest_ms from ${table} where ${where}`,
+    );
+    return {
+      count: Number(row?.n ?? 0),
+      oldestAgeMs: row?.oldest_ms === null || row?.oldest_ms === undefined ? null : Number(row.oldest_ms),
+    };
+  } catch (error) {
+    if (nestedPostgresSqlState(error) === "42P01") return { count: 0, oldestAgeMs: null };
+    throw error;
+  }
+}
+
+/**
+ * Postgres-owned work that is overdue: user schedules the Postgres engine
+ * owns whose next fire is past `graceMs` with no tick holding them, and
+ * pg-boss jobs waiting to start for longer than `graceMs`. Nonzero means no
+ * process runs the Postgres engine's ticks or job lanes (or they are far
+ * behind). Reads the tick's due index and pg-boss's fetch index.
+ */
+export async function orchestratorPostgresOverdueWork(
+  db: Database,
+  input: { graceMs: number },
+): Promise<{
+  schedules: number;
+  oldestScheduleAgeMs: number | null;
+  jobs: number;
+  oldestJobAgeMs: number | null;
+}> {
+  const [row] = await rawRows<{ n: number; oldest_ms: number | null }>(
+    db,
+    sql`select count(*)::float8 as n,
+        (extract(epoch from (now() - min(next_fire_at))) * 1000)::float8 as oldest_ms
+      from scheduled_task_orchestration_claims
+      where backend = 'postgres' and next_fire_at is not null
+        and next_fire_at < now() - ${input.graceMs} * interval '1 millisecond'
+        and (claim_until is null or claim_until < now())`,
+  );
+  const jobs = await orchestratorJobTableCount(
+    db,
+    sql`state in ('created', 'retry')
+      and start_after < now() - ${input.graceMs} * interval '1 millisecond'`,
+    { oldestColumn: "start_after" },
+  );
+  return {
+    schedules: Number(row?.n ?? 0),
+    oldestScheduleAgeMs:
+      row?.oldest_ms === null || row?.oldest_ms === undefined ? null : Number(row.oldest_ms),
+    jobs: jobs.count,
+    oldestJobAgeMs: jobs.oldestAgeMs,
+  };
+}
+
+/**
+ * Whether this database shows that Temporal ran sessions or schedules here:
+ * a session or a scheduled task recorded as Temporal's. Turn attempts are
+ * behind workspace RLS, so the runtime role cannot look across tenants for a
+ * Temporal (non-`pg:`) attempt; a deployment whose only Temporal history is
+ * attempts of sessions that never got an orchestrator row is not detected
+ * here (callers also treat a configured Temporal host as history).
+ */
+export async function orchestratorTemporalHistory(
+  db: Database,
+): Promise<{ sessions: boolean; schedules: boolean }> {
+  const [row] = await rawRows<{ sessions: boolean; schedules: boolean }>(
+    db,
+    sql`select
+      exists (select 1 from orchestrator_sessions where backend = 'temporal') as sessions,
+      exists (select 1 from scheduled_task_orchestration_claims where backend = 'temporal') as schedules`,
+  );
+  return { sessions: row?.sessions === true, schedules: row?.schedules === true };
+}
+
+/**
+ * An orchestrator failure for a log line: the message and, for a database
+ * error, its SQLSTATE. Log lines carry it in the message text, since plain
+ * logs print only the message and structured logs drop an `error` attribute.
+ */
+export function describeOrchestratorError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const state = nestedPostgresSqlState(error);
+  return state && !message.includes(state) ? `${message} (SQLSTATE ${state})` : message;
 }
 
 /**

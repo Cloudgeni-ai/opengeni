@@ -1179,8 +1179,9 @@ With the defaults, the only new work a worker or API process does is to read
 the one-row `orchestrator_cutover_marker` table at startup and every 30 s
 while it is empty; until a row appears everything runs exactly as before. If
 the row appears (another process ran the Postgres engine on this database),
-the process starts the Postgres session engine in place to fence and drain it;
-background jobs and schedules on that engine start at its next restart.
+the process starts the Postgres engine in place to fence and drain it: its
+session engine, and on workers its job lanes and the user schedule tick. A
+failed start is retried every 30 s, and each failure is logged with its cause.
 `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` is how long a turn on the Postgres
 engine may go without a lease renewal (every 10 s) before it is declared lost
 and recovered. `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` caps the session loops
@@ -1280,7 +1281,10 @@ gradual and reversible:
    release runs. Do not skip this phase: processes of the previous release do
    not fence, and during step 3 they could keep a session's Temporal loop
    running next to its Postgres loop. A Postgres-primary control process logs
-   a warning at startup when this phase never ran on the database.
+   a warning at startup when this phase never ran on a database that shows
+   Temporal history (`OPENGENI_TEMPORAL_HOST` set, or a session or schedule
+   recorded as Temporal's); on a new Postgres-only install it logs at info
+   that there is nothing to drain.
 3. Set `orchestrator.backend=postgres` (`OPENGENI_ORCHESTRATOR=postgres`) and
    keep the Temporal connection: `temporal.enabled`, `OPENGENI_TEMPORAL_HOST`
    and the queue-name settings stay as they are, and drain stays `true` (or
@@ -1343,10 +1347,40 @@ Rollback: set `orchestrator.backend=temporal` again, with Temporal reachable
 durable cutover marker keeps the Postgres engine draining what it owns. Leave
 drain at `auto` (or `true`) until Postgres owns nothing; `false` would strand
 that work, so a worker with `false` logs an error and fails readiness while
-Postgres still owns sessions or unprocessed turns (it does not exit). A
-reinstalled Temporal starts empty: the control workers recreate the internal
-Schedules and the handover recreates each user schedule, so restoring the
-`temporal` databases is not needed.
+Postgres still owns sessions, unprocessed turns, schedules or unfinished jobs
+(it does not exit). A reinstalled Temporal starts empty: the control workers
+recreate the internal Schedules and the handover recreates each user
+schedule, so restoring the `temporal` databases is not needed.
+
+Postgres owns nothing once every kind of
+`opengeni_orchestrator_postgres_owned_work` reads 0 (`sessions`,
+`dispatches`, `schedules`, `jobs`; emitted every 30 s by control workers that
+run the Postgres engine). The same check as SQL, in the data schema (the
+jobs schema is `opengeni_jobs` for `public`, otherwise `<schema>_jobs`):
+
+```sql
+SELECT
+  (SELECT count(*) FROM orchestrator_sessions
+   WHERE backend = 'postgres' AND (lease_owner IS NOT NULL OR next_wake_at IS NOT NULL)) AS sessions,
+  (SELECT count(*) FROM orchestrator_turn_dispatches
+   WHERE outcome_processed_at IS NULL) AS dispatches,
+  (SELECT count(*) FROM scheduled_task_orchestration_claims
+   WHERE backend = 'postgres' OR handover_pending) AS schedules,
+  (SELECT count(*) FROM opengeni_jobs.job
+   WHERE state IN ('created', 'retry', 'active')) AS jobs;
+```
+
+Rolling the image back below the release that added the Postgres engine
+(after step 3) needs that first: a release before it runs nothing Postgres
+owns. Set `orchestrator.backend=temporal` with drain `auto`, wait until the
+check above reads 0, then roll the image back. That older release's
+`db:provision-roles` revokes the runtime role's grants on the five tables it
+does not know (`orchestrator_sessions`, `orchestrator_turn_dispatches`,
+`orchestrator_cutover_marker`, `scheduled_task_orchestration`,
+`scheduled_task_orchestration_claims`). When you roll forward again, this
+release's pods report 503 on readiness until this release's
+`db:provision-roles` runs, which grants them again; run it with the
+migrations as usual.
 
 #### Postgres sizing and autovacuum
 

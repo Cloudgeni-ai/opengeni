@@ -1,6 +1,7 @@
 import {
   flushOrchestratorHints,
   completeOrchestratorTurnDispatch,
+  describeOrchestratorError,
   ORCHESTRATOR_CANCEL_CHANNEL,
   ORCHESTRATOR_DISPATCH_CHANNEL,
   pickupOrchestratorTurnDispatch,
@@ -208,9 +209,10 @@ export class PostgresTurnRunner {
   }
 
   private recordError(message: string, error: unknown): void {
-    const detail = error instanceof Error ? error.message : String(error);
-    this.lastError = { atMs: Date.now(), message: `${message}: ${detail}` };
-    this.config.observability?.warn?.(message, { surface: "postgres_orchestrator", error: detail });
+    // The detail goes into the message: plain logs print only the message.
+    const text = `${message}: ${describeOrchestratorError(error)}`;
+    this.lastError = { atMs: Date.now(), message: text };
+    this.config.observability?.warn?.(text, { surface: "postgres_orchestrator" });
   }
 
   private onNotification(event: OrchestratorNotification): void {

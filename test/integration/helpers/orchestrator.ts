@@ -149,8 +149,8 @@ export type PostgresTestWorkerOptions = {
 export type PostgresTestWorker = {
   run: () => Promise<void>;
   shutdown: () => void;
-  coordinator?: PostgresSessionCoordinator;
-  runner?: PostgresTurnRunner;
+  coordinator?: PostgresSessionCoordinator | undefined;
+  runner?: PostgresTurnRunner | undefined;
 };
 
 /** The Postgres counterpart of the suites' `testWorker`: same defaults, same activities. */
@@ -160,7 +160,7 @@ export function postgresTestWorker(
   activities: Record<string, (...args: any[]) => Promise<unknown>>,
   options: PostgresTestWorkerOptions = {},
 ): PostgresTestWorker {
-  const defaults = {
+  const defaults: Record<string, (...args: any[]) => Promise<unknown>> = {
     enqueueGoalRetryWake: async () => undefined,
     maybeContinueGoal: async () => ({ action: "none" }),
     getCodexCapacityWait: async () => null,

@@ -886,3 +886,110 @@ suite("worker engine resolution while Temporal runs", () => {
     }
   }, 60_000);
 });
+
+suite("in-place activation of a control worker, with Temporal", () => {
+  const inPlace = restrictedDatabase("orchestrator-in-place-jobs", "og_in_place_jobs");
+  let apiBoss: PgBoss | null = null;
+  afterAll(async () => {
+    await apiBoss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  });
+
+  test("the marker appearing mid-run starts the job lanes too, and the Temporal engine is recorded only once its worker is connected", async () => {
+    const db = inPlace.client!.db;
+    const schema = inPlace.shared!.schema;
+    const admin = inPlace.shared!.admin;
+    await admin.unsafe(`delete from ${schema}.orchestrator_cutover_marker`);
+    const settings = testSettings({
+      dbSchema: schema,
+      orchestrator: "temporal",
+      orchestratorDrain: "auto",
+      temporalHost: temporalAddress!,
+    });
+    const lines: string[] = [];
+    const observability = {
+      info: (message: string) => void lines.push(`info ${message}`),
+      warn: (message: string) => void lines.push(`warn ${message}`),
+      error: (message: string) => void lines.push(`error ${message}`),
+    };
+    // A default control worker that started before anything ran on Postgres.
+    const runtime = await createOrchestratorWorkerRuntime({
+      role: "control",
+      settings,
+      db,
+      markerRecheckMs: 100,
+      observability,
+    });
+    expect(runtime!.worker.dormant).toBe(true);
+    // What apps/worker/src/index.ts registers: the worker's own job lanes
+    // and schedule tick. The first start fails and is retried.
+    let starts = 0;
+    let closed = 0;
+    const ran: string[] = [];
+    runtime!.onActivated!(async () => {
+      starts += 1;
+      if (starts === 1) throw new Error("job lanes not reachable yet");
+      const { openPostgresWorkerJobs } = await import(
+        "../../apps/worker/src/orchestrator/jobs/worker-jobs"
+      );
+      const opened = await openPostgresWorkerJobs({
+        settings,
+        engines: runtime!.engines,
+        db,
+        role: "control",
+        observability: observability as never,
+        runtime: { idlePollMs: 100, shutdownGraceMs: 1_000 },
+      });
+      await opened!.run({
+        maintainSiteAuthConnections: async () => {
+          ran.push("maintainSiteAuthConnections");
+        },
+      } as never);
+      return {
+        close: async () => {
+          closed += 1;
+          await opened!.close();
+        },
+      };
+    });
+    const target = runtime!.worker.runTarget({ activities: {} });
+    const running = target.run();
+    try {
+      // The Postgres-primary API queued a job before any worker ran the engine.
+      apiBoss = new PgBoss(orchestratorPgBossOptions({ db, dbSchema: schema, role: "api" }));
+      await apiBoss.start();
+      await new OrchestratorJobs(apiBoss, db, { dbSchema: schema }).startWorkflow({
+        workflowType: "siteAuthMaintenanceWorkflow",
+        workflowId: `site-auth-maintenance-${crypto.randomUUID()}`,
+        input: null,
+      });
+      await Bun.sleep(500);
+      expect(ran).toEqual([]);
+      expect(starts).toBe(0);
+      await recordOrchestratorCutoverMarker(db);
+      // No restart: the engine starts in place, and with it the job lanes.
+      await waitFor(() => ran.length > 0, { timeoutMs: 20_000 });
+      expect(starts).toBe(2);
+      expect(
+        lines.some((line) =>
+          line.startsWith("warn Postgres orchestrator could not start its job lanes"),
+        ),
+      ).toBe(true);
+      expect(lines.some((line) => line.includes("job lanes not reachable yet"))).toBe(true);
+      // The Temporal worker of this process has not reported its connection.
+      const seenAt = async () =>
+        (
+          await admin.unsafe<{ seen: Date | null }[]>(
+            `select temporal_engine_seen_at as seen from ${schema}.orchestrator_cutover_marker`,
+          )
+        )[0]?.seen ?? null;
+      expect(await seenAt()).toBeNull();
+      runtime!.worker.temporalWorkerConnected!();
+      await waitFor(async () => (await seenAt()) !== null, { timeoutMs: 10_000 });
+    } finally {
+      target.shutdown();
+      await running;
+      await runtime!.close();
+    }
+    expect(closed).toBe(1);
+  }, 90_000);
+});
