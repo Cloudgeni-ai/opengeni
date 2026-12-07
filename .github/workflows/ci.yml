@@ -1386,9 +1386,9 @@ jobs:
     needs: [automation-admission, plan]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.browserd_real_e2e == 'true' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && needs.plan.outputs.attested != 'true' }}
     runs-on: ubuntu-24.04
-    # 17m browser installation + 2m recovery + 13m headless + 5m headed,
+    # 17m browser installation + 4m recovery + 13m headless + 5m headed,
     # with 3m for checkout, dependencies and cleanup.
-    timeout-minutes: 40
+    timeout-minutes: 42
     steps:
       - name: Check out exact candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1411,7 +1411,7 @@ jobs:
           browsers: chromium
 
       - name: Verify managed recovery in an owned process namespace
-        timeout-minutes: 2
+        timeout-minutes: 4
         run: |
           set -euo pipefail
           chromium_binary="$(bun -e 'import { chromium } from "playwright"; process.stdout.write(chromium.executablePath())')"
@@ -1425,7 +1425,7 @@ jobs:
             --setuid="$(id -u)" --setgid="$(id -g)" \
             "$(command -v bun)" test --timeout 120000 \
             packages/browserd/test/supervisor.e2e.test.ts \
-            --test-name-pattern '^a (graceful|killed) controller leaves the same live browser'
+            --test-name-pattern '^a ((graceful|killed) controller leaves the same live browser|browser no controller takes over|browser its successor adopts)'
 
       - name: Run headless browserd end-to-end suite
         # The suite runs about 7.7 minutes on main; 13 keeps a stalled run

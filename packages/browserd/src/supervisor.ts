@@ -82,6 +82,12 @@ import { uploadBrowserDownload } from "./download-upload";
 import { BrowserRecording, type RecordingFrameSource, type RecordingSummary } from "./recording";
 import type { ResolvedLightpandaBinary } from "./lightpanda-binary";
 import { LightpandaRunner } from "./lightpanda-runner";
+import {
+  BROWSER_LEASE_TTL_MS,
+  browserLeasePath,
+  extendProcessLease,
+  handOffProcessLease,
+} from "./process-lease";
 import { ExternalProviderCdpRunner } from "./external-provider-runner";
 import { BrowserPasskeyManager } from "./passkeys";
 import {
@@ -1529,6 +1535,10 @@ export class BrowserSupervisor {
       this.detachedWaitHolds.delete(options.browserSessionId);
       if (detachedHold !== undefined && runtime.waitHoldUntil === null) {
         runtime.waitHoldUntil = detachedHold;
+        await this.leaseWaitHold(
+          runtime.sessionDirectory,
+          waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil),
+        );
       }
       this.sessions.set(options.browserSessionId, runtime);
       const observation =
@@ -3100,6 +3110,11 @@ export class BrowserSupervisor {
         currentTargets = await driver.listTargets();
       await recordTabIds(driver, runtime.sessionDirectory);
       runtime.driver = driver;
+      // The replacement's lease starts fresh; keep a wait still in progress.
+      await this.leaseWaitHold(
+        runtime.sessionDirectory,
+        waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil),
+      );
       for (const hold of runtime.presence) await this.bindPresence(runtime, hold);
       runtime.controller = this.createController(runtime, driver);
       runtime.lastTargets = currentTargets;
@@ -3736,9 +3751,23 @@ export class BrowserSupervisor {
     if (runtime) {
       if (runtime.options.controllerGeneration !== reference.controllerGeneration) return false;
       runtime.waitHoldUntil = nextWaitHold(runtime.waitHoldUntil, hold, this.now());
-      return this.now() < waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil);
+      const ends = waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil);
+      await this.leaseWaitHold(runtime.sessionDirectory, ends);
+      return this.now() < ends;
     }
     return await this.holdDetachedForWait(reference.browserSessionId, hold);
+  }
+
+  /** A wait hold keeps the browser's lease too (process-lease.ts), so a
+   * browser whose controller is killed during the wait outlives the wait,
+   * and the session finds it again when it resumes. Best effort. */
+  private async leaseWaitHold(sessionDirectory: string, ends: number): Promise<void> {
+    if (!Number.isFinite(ends) || ends <= this.now()) return;
+    await extendProcessLease(
+      browserLeasePath(sessionDirectory),
+      Date.now() + (ends - this.now()),
+      BROWSER_LEASE_TTL_MS,
+    );
   }
 
   private detachedUnsettled(browserSessionId: string): boolean {
@@ -3759,7 +3788,18 @@ export class BrowserSupervisor {
     if (this.detachedUnsettled(browserSessionId)) return false;
     const sessionDirectory = join(this.rootDirectory, "sessions", browserSessionId);
     const record = await readDetachedBrowserRecord(sessionDirectory, browserSessionId);
-    if (!record || this.detachedUnsettled(browserSessionId)) return false;
+    if (!record) {
+      // A browser a killed controller left has no record; it is not held,
+      // but its lease is kept past the wait for the session to recover it.
+      if (!this.detachedUnsettled(browserSessionId)) {
+        await this.leaseWaitHold(
+          sessionDirectory,
+          Math.min(hold.until, this.now() + BROWSER_WAIT_HOLD_MAX_MS),
+        );
+      }
+      return false;
+    }
+    if (this.detachedUnsettled(browserSessionId)) return false;
     const current = this.detachedWaitHolds.get(browserSessionId) ?? record.waitHoldUntil ?? null;
     const next = nextWaitHold(current, hold, this.now());
     if (next === null) this.detachedWaitHolds.delete(browserSessionId);
@@ -3861,18 +3901,36 @@ export class BrowserSupervisor {
       // unused for the idle release time even if its session never returns.
       // Best effort: a missing record only means the browser waits for its
       // session, as before.
+      // A live view, recording or request still open at shutdown is a use
+      // that has not ended yet, so the successor's idle time starts now.
+      const lastUsedAt = runtime.presence.size > 0 ? this.now() : runtime.lastUsedAt;
+      let recorded = false;
       try {
         await writeDetachedBrowserRecord(runtime.sessionDirectory, {
           version: 1,
           browserSessionId: runtime.options.browserSessionId,
-          // A live view, recording or request still open at shutdown is a use
-          // that has not ended yet, so the successor's idle time starts now.
-          lastUsedAt: runtime.presence.size > 0 ? this.now() : runtime.lastUsedAt,
+          lastUsedAt,
           ...(runtime.waitHoldUntil !== null ? { waitHoldUntil: runtime.waitHoldUntil } : {}),
           process: runtime.workingReceipt.process,
         });
+        recorded = true;
       } catch (error) {
         console.warn("browserd.detached_record_failed", {
+          browserSessionId: runtime.options.browserSessionId,
+          error: errorMessage(error),
+        });
+      }
+      // And the browser itself: if no controller ever takes it over, its
+      // guard stops it when its successor would have (process-lease.ts).
+      const idleMs = this.idleReleaseMs > 0 ? this.idleReleaseMs : BROWSER_IDLE_RELEASE_MS;
+      const releaseAt = idleSince(lastUsedAt, runtime.waitHoldUntil) + idleMs;
+      try {
+        await handOffProcessLease(browserLeasePath(runtime.sessionDirectory), {
+          expiresAt: Date.now() + (releaseAt - this.now()),
+          handoff: recorded ? { idleMs, waitHoldMaxMs: BROWSER_WAIT_HOLD_MAX_MS } : null,
+        });
+      } catch (error) {
+        console.warn("browserd.browser_lease_handoff_failed", {
           browserSessionId: runtime.options.browserSessionId,
           error: errorMessage(error),
         });
@@ -4299,7 +4357,8 @@ export function waitHoldEnds(lastUsedAt: number, waitHoldUntil: number | null): 
 
 /** Since when a browser counts as unused for its idle release: its last use,
  * or the end of a wait hold after it, so the turn a wait resumes gets the
- * normal idle time to use its browser again. */
+ * normal idle time to use its browser again. A handed-off browser's guard
+ * repeats this rule in sh (`expired` in process-lease.ts); keep them alike. */
 export function idleSince(lastUsedAt: number, waitHoldUntil: number | null): number {
   return Math.max(lastUsedAt, waitHoldEnds(lastUsedAt, waitHoldUntil));
 }
