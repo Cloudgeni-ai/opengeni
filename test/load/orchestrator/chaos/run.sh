@@ -137,6 +137,7 @@ PY
   *) echo "unknown scenario $scenario" >&2; exit 2 ;;
 esac
 
+detect_deployed
 cat > "$out/run.env" <<EOF
 name=$name
 run_id=$run_id
@@ -147,8 +148,9 @@ duration=$duration
 turn_replicas=$(kubectl -n "$ns_app" get deploy opengeni-worker-turns -o jsonpath='{.spec.replicas}')
 from_iso=$from_iso
 from_epoch=$from_epoch
-image_tag=${IMAGE_TAG:-}
-orchestrator=${OPENGENI_ORCHESTRATOR:-temporal}
+image_tag=${IMAGE_TAG:-$deployed_tag}
+orchestrator=$deployed_orch
+drain=$deployed_drain
 EOF
 STAGE_SAMPLES=0 "$ROOT/level-collect.sh" "$name" > "$out/collect.log" 2>&1 || log "collect reported an error (see $out/collect.log)"
 python3 "$HERE/analyze.py" "$out" > "$out/chaos.md"

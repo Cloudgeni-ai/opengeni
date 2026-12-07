@@ -25,3 +25,15 @@ refresh_kubeconfig() {
   arm POST "$AKS_PATH/listClusterAdminCredential?api-version=2024-09-01" '{}' \
     | python3 -c 'import sys,json,base64;sys.stdout.write(base64.b64decode(json.load(sys.stdin)["kubeconfigs"][0]["value"]).decode())' > "$KUBECONFIG"
 }
+
+# What is actually deployed (not what the caller's env says): sets
+# deployed_orch (temporal|postgres), deployed_drain (auto|true|false) and
+# deployed_tag (image tag of worker-control).
+detect_deployed() {
+  local v
+  v=$(helm get values opengeni -n "$APP_NAMESPACE" -a -o json 2>/dev/null | python3 -c 'import json,sys
+o=json.load(sys.stdin).get("orchestrator") or {}
+print(o.get("backend","temporal"), o.get("drain","auto"))' || echo "temporal auto")
+  read -r deployed_orch deployed_drain <<<"$v"
+  deployed_tag=$(kubectl -n "$APP_NAMESPACE" get deploy opengeni-worker-control -o jsonpath='{.spec.template.spec.containers[0].image}' | sed -E 's/@.*//; s/.*://')
+}

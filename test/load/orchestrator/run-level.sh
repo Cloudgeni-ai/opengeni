@@ -35,6 +35,7 @@ procs=$(( (sessions + SESSIONS_PER_PROC - 1) / SESSIONS_PER_PROC ))
 TURN_REPLICAS=${TURN_REPLICAS:-$(python3 -c "import math;print(max(4, math.ceil($sessions*0.9/24)))")}
 out="$HARNESS_STATE_DIR/results/$name"
 mkdir -p "$out"
+detect_deployed
 
 log "level $name: ${mult}x → $sessions sessions, $procs loadgen process(es), worker-turns=$TURN_REPLICAS, ${duration}s"
 kubectl -n "$APP_NAMESPACE" scale deployment/opengeni-worker-turns --replicas="$TURN_REPLICAS" >/dev/null
@@ -72,7 +73,8 @@ duration=$duration
 turn_replicas=$TURN_REPLICAS
 from_iso=$from_iso
 from_epoch=$from_epoch
-image_tag=${IMAGE_TAG:-}
-orchestrator=${OPENGENI_ORCHESTRATOR:-temporal}
+image_tag=${IMAGE_TAG:-$deployed_tag}
+orchestrator=$deployed_orch
+drain=$deployed_drain
 EOF
 exec "$HERE/level-collect.sh" "$name"
