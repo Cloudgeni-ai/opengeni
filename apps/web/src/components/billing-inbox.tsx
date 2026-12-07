@@ -52,8 +52,8 @@ export function BillingInboxSection({
 }
 
 /**
- * A usage notice opens the usage view that explains it; billing stays one
- * step away in the row's menu. Other notices open billing.
+ * A usage notice opens the usage view that explains it, with billing as a
+ * quiet second action. Other notices open billing.
  */
 function BillingInboxRow({
   notice,
@@ -76,7 +76,8 @@ function BillingInboxRow({
     : billingPath
       ? { path: billingPath, label: "Manage billing" }
       : null;
-  const menuBilling = usagePath && billingPath ? billingPath : null;
+  const secondary =
+    usagePath && billingPath ? { path: billingPath, label: "Manage billing" } : null;
   const read = async () => {
     if (busy || notice.read) return;
     setBusy(true);
@@ -106,46 +107,41 @@ function BillingInboxRow({
           <RelativeTime date={notice.createdAt} />
         </div>
         {primary ? (
-          <RowButton asChild className="mt-3">
-            <a
-              href={primary.path}
-              onClick={(event) => {
-                void read();
-                if (
-                  event.button !== 0 ||
-                  event.metaKey ||
-                  event.ctrlKey ||
-                  event.shiftKey ||
-                  event.altKey
-                )
-                  return;
-                // Keep ordinary navigation in the app so unloading the document
-                // cannot cancel the billing acknowledgement request.
-                event.preventDefault();
-                onOpen(primary.path);
-              }}
-            >
-              {primary.label}
-            </a>
-          </RowButton>
+          <div className="mt-3 flex flex-wrap items-center gap-1">
+            {[primary, secondary].map((action, index) =>
+              action ? (
+                <RowButton key={action.label} asChild variant={index === 0 ? "outline" : "ghost"}>
+                  <a
+                    href={action.path}
+                    className={index === 0 ? undefined : "text-fg-muted"}
+                    onClick={(event) => {
+                      void read();
+                      if (
+                        event.button !== 0 ||
+                        event.metaKey ||
+                        event.ctrlKey ||
+                        event.shiftKey ||
+                        event.altKey
+                      )
+                        return;
+                      // Keep ordinary navigation in the app so unloading the document
+                      // cannot cancel the billing acknowledgement request.
+                      event.preventDefault();
+                      onOpen(action.path);
+                    }}
+                  >
+                    {action.label}
+                  </a>
+                </RowButton>
+              ) : null,
+            )}
+          </div>
         ) : null}
       </div>
-      {!notice.read || menuBilling ? (
+      {!notice.read ? (
         <div className="shrink-0 self-start">
           <MoreMenu label={`More actions for ${copy.title}`} quiet disabled={busy}>
-            {menuBilling ? (
-              <DropdownMenuItem
-                onSelect={() => {
-                  void read();
-                  onOpen(menuBilling);
-                }}
-              >
-                Manage billing
-              </DropdownMenuItem>
-            ) : null}
-            {!notice.read ? (
-              <DropdownMenuItem onSelect={() => void read()}>Mark as read</DropdownMenuItem>
-            ) : null}
+            <DropdownMenuItem onSelect={() => void read()}>Mark as read</DropdownMenuItem>
           </MoreMenu>
         </div>
       ) : null}

@@ -1,5 +1,7 @@
 import {
   BillingAlertSettings,
+  BillingCreditDailySpend,
+  BillingCreditDailySpendQuery,
   BillingCreditNotificationDetails,
   BillingCreditNotificationKind,
   DEFAULT_LOW_BALANCE_THRESHOLD_MICROS,
@@ -107,6 +109,68 @@ export function unusualCreditSpend(input: {
     input.lastHourSpendMicros >= 10_000_000 &&
     input.lastHourSpendMicros >= 5 * (input.baselineSpendMicros / Math.min(168, input.historyHours))
   );
+}
+
+/**
+ * Credits spent per UTC day, and in one hour, counted exactly like the
+ * spending notices count them (every debit but accounting movements, by
+ * created_at). The window is at most 31 days of one account, read through the
+ * (account_id, created_at) index. Readers hold billing:read, so these are the
+ * organization totals Billing already shows them.
+ */
+export async function getBillingCreditDailySpend(
+  db: Database,
+  input: BillingCreditDailySpendQuery & { accountId: string },
+): Promise<BillingCreditDailySpend> {
+  const query = BillingCreditDailySpendQuery.parse(input);
+  const since = `${query.from}T00:00:00Z`;
+  const until = new Date(Date.parse(`${query.to}T00:00:00Z`) + 24 * HOUR_MS).toISOString();
+  const hourEnd = query.hourEndingAt ? new Date(query.hourEndingAt).toISOString() : null;
+  const hourStart = hourEnd ? new Date(Date.parse(hourEnd) - HOUR_MS).toISOString() : null;
+  return withAccountRls(db, input.accountId, async (tx) => {
+    const days = await rawRows<{ day: string; spend: string; non_model: string }>(
+      tx,
+      sql`
+      select to_char(created_at at time zone 'UTC','YYYY-MM-DD') as day,sum(-amount_micros)::text as spend,
+        coalesce(sum(-amount_micros) filter(where type<>'model_usage_debit'),0)::text as non_model
+      from credit_ledger_entries
+      where account_id=${input.accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
+        and created_at>=${since}::timestamptz and created_at<${until}::timestamptz
+      group by 1 order by 1`,
+    );
+    const [hour] =
+      hourStart && hourEnd
+        ? await rawRows<{ spend: string; non_model: string }>(
+            tx,
+            // The detector's own window: the hour up to and including its sample.
+            sql`
+            select coalesce(sum(-amount_micros),0)::text as spend,
+              coalesce(sum(-amount_micros) filter(where type<>'model_usage_debit'),0)::text as non_model
+            from credit_ledger_entries
+            where account_id=${input.accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
+              and created_at>=${hourStart}::timestamptz and created_at<=${hourEnd}::timestamptz`,
+          )
+        : [];
+    return BillingCreditDailySpend.parse({
+      accountId: input.accountId,
+      from: query.from,
+      to: query.to,
+      days: days.map((row) => ({
+        day: row.day,
+        spendMicros: Number(row.spend),
+        nonModelMicros: Number(row.non_model),
+      })),
+      hour:
+        hour && hourStart && hourEnd
+          ? {
+              start: hourStart,
+              end: hourEnd,
+              spendMicros: Number(hour.spend),
+              nonModelMicros: Number(hour.non_model),
+            }
+          : null,
+    });
+  });
 }
 
 export async function getBillingAlertSettings(
@@ -436,7 +500,7 @@ export async function claimBillingCreditNotification(
       select d.*,n.kind,n.details,r.personal_workspace_id,case when u.email_verified and lower(u.email) not like '%@passkey.invalid' then u.email end as live_email,
         (select a.name from managed_accounts a where a.id=d.account_id) as organization_name,
         n.created_at::text as notification_created_at,
-        to_char(n.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI"Z"') as notification_minute
+        to_char(n.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') as notification_minute
       from billing_credit_notification_deliveries d join billing_credit_notifications n on n.id=d.notification_id
       left join billing_credit_notification_recipients r on r.account_id=d.account_id and r.subject_id=d.subject_id
       left join auth_users u on r.subject_id='user:' || u.id

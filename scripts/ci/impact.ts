@@ -316,7 +316,7 @@ const ROOT_TEST_DEPENDENCIES: Record<string, string[]> = {
     "@opengeni/sdk",
     "@opengeni/testing",
   ],
-  "test/e2e/spend-insights.browser.e2e.ts": [
+  "test/e2e/credits-insights.browser.e2e.ts": [
     "opengeni-web",
     "@opengeni/react",
     "@opengeni/sdk",

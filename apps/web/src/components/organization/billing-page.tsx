@@ -433,7 +433,6 @@ function BillingOverview({
           <SettingRowGroup>
             <SettingRow
               label="Where credits went"
-              description="Credits per day, by chat, person and model."
               controlWidth="auto"
               control={
                 <RowButton
@@ -443,7 +442,7 @@ function BillingOverview({
                       : void navigate({
                           to: "/workspaces/$workspaceId/organization",
                           params: { workspaceId },
-                          search: { section: "insights", view: "spend" },
+                          search: { section: "insights", view: "credits" },
                         })
                   }
                 >

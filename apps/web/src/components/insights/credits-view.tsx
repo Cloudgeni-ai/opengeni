@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import type { BillingCreditDailySpend } from "@opengeni/sdk";
 
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { workspaceSessionPath } from "@opengeni/react/app/lib/routes";
@@ -12,13 +13,15 @@ import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { FilterChips, type FilterDimension } from "./filter-picker";
 import { catalogLabels, modelDisplayName, type ModelLabelSource } from "./model-display";
 import {
+  CREDITS_DAYS,
+  CREDITS_GROUPS,
+  creditsHourWords,
+  creditsSummary,
+  creditsWindow,
   dailyCredits,
-  SPEND_GROUPS,
-  spendSummary,
-  spendWindow,
-  type SpendGroup,
-  type SpendSearch,
-} from "./spend-summary";
+  type CreditsGroup,
+  type CreditsSearch,
+} from "./credits-summary";
 import { StackedBarChart, type ChartBucket } from "./usage-chart";
 import {
   parseModelFilterKey,
@@ -30,7 +33,7 @@ import {
 import { ShareCell } from "./usage-dashboard";
 import { formatBucket, formatMoney, formatMoneyAxis, sourceName } from "./usage-format";
 import { breakdownRows } from "./usage-groups";
-import { loadUsage } from "./usage-source";
+import { loadUsage, routeUnsupported } from "./usage-source";
 
 const PANEL = "min-w-0 rounded-lg border border-border";
 /** The list shows the largest few; the full dashboard has the rest. */
@@ -39,7 +42,7 @@ const COLUMNS: RowListColumn[] = [
   { id: "cost", label: "Credits", width: 96, align: "end", leadsWhenFolded: true },
   { id: "share", label: "Share", width: 112, align: "end" },
 ];
-const NAME_LABEL: Record<SpendGroup, string> = {
+const NAME_LABEL: Record<CreditsGroup, string> = {
   rootSession: "Chat",
   person: "Person",
   model: "Model",
@@ -57,33 +60,29 @@ const FILTER_LABEL: Partial<Record<UsageFilterField, string>> = {
   provider: "Provider",
 };
 
-type Load = { key: string; usage: UsageResponse } | null;
-
-/** One usage query, reloaded when it changes; null loads nothing. */
-function useUsageLoad(scope: UsageScope, query: UsageQuery | null) {
-  const { client } = useAppContext();
-  const key = query ? `${scope.accountId}|${JSON.stringify(query)}` : null;
-  const [load, setLoad] = useState<Load>(null);
+/** One read, reloaded when its key changes; a null key loads nothing. */
+function useLoad<T>(key: string | null, load: (signal: AbortSignal) => Promise<T>) {
+  const [state, setState] = useState<{ key: string; value: T } | null>(null);
   const [error, setError] = useState<{ key: string; error: unknown } | null>(null);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
-    if (!query || !key) return;
+    if (!key) return;
     const controller = new AbortController();
-    loadUsage(client, scope, query, controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted) setLoad({ key, usage: data.usage });
+    load(controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) setState({ key, value });
       })
       .catch((caught: unknown) => {
         if (!controller.signal.aborted) setError({ key, error: caught });
       });
     return () => controller.abort();
-    // The key holds the scope and query.
+    // The key holds everything the read depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, key, retry]);
+  }, [key, retry]);
   return {
-    usage: load?.key === key ? load.usage : null,
-    /** The previous selection's numbers, kept on screen while the next one loads. */
-    previous: load?.usage ?? null,
+    value: state?.key === key ? state.value : null,
+    /** The previous selection's result, kept on screen while the next one loads. */
+    previous: state?.value ?? null,
     error: error?.key === key ? error.error : null,
     retry: () => {
       setError(null);
@@ -93,60 +92,67 @@ function useUsageLoad(scope: UsageScope, query: UsageQuery | null) {
 }
 
 /**
- * Organization usage, opened from a spending notice: credits per day with the
- * noticed day against a usual day, and where they went, by chat, person, model
- * or agent. Chats open; the other rows narrow the list to their chats.
+ * Organization usage, opened from a spending or credit notice: credits per day
+ * (counted as the notices count them) against a usual day, and where they went
+ * in the noticed hour, by chat, person, model or agent. Chats open; the other
+ * rows narrow the list to their chats.
  */
-export function SpendView(props: {
+export function CreditsView(props: {
   accountId: string;
-  search: SpendSearch;
-  onSearchChange: (next: SpendSearch) => void;
+  search: CreditsSearch;
+  onSearchChange: (next: CreditsSearch) => void;
   modelLabels?: ReadonlyArray<{ id: string; label: string }>;
   onOpenSession: (sessionId: string, workspaceId: string) => void;
-  /** The full usage dashboard for the same days and filters. */
+  /** The full usage dashboard for the same window and filters. */
   onOpenDetails: (window: { from: string; to: string }) => void;
   deniedMessage: string;
   /** Tests pin the clock. */
   now?: Date;
 }) {
+  const { client } = useAppContext();
   const [mountedAt] = useState(() => props.now ?? new Date());
   const window = useMemo(
-    () => spendWindow(props.search.at, mountedAt),
+    () => creditsWindow(props.search.at, mountedAt),
     [props.search.at, mountedAt],
   );
   const scope = useMemo<UsageScope>(
     () => ({ kind: "organization", accountId: props.accountId, workspaceId: null }),
     [props.accountId],
   );
-  // Credits only: the notices count Opengeni credits, never plans or own keys.
-  const filters = useMemo(
-    () => ({ ...props.search.filters, payer: ["opengeni_credits" as const] }),
-    [props.search.filters],
+  // Daily totals come from the credit ledger, like the notices: model usage,
+  // images, video, voice, search and fees alike.
+  const spend = useLoad<BillingCreditDailySpend>(
+    `${props.accountId}|${window.from}|${window.to}|${window.hour?.at ?? ""}`,
+    (signal) =>
+      client.getBillingCreditDailySpend(
+        {
+          accountId: props.accountId,
+          from: window.from,
+          to: window.to,
+          ...(window.hour ? { hourEndingAt: window.hour.at } : {}),
+        },
+        { signal },
+      ),
   );
-  const chartQuery: UsageQuery = {
+  // Where it went: the noticed hour, or the whole window. Credits only.
+  const listWindow = window.hour
+    ? { from: window.hour.start, to: window.hour.end }
+    : { from: window.from, to: window.to };
+  const listQuery: UsageQuery = {
     range: "custom",
-    from: window.from,
-    to: window.to,
-    // With a focus day the list loads that day; the chart's grouping then stays put.
-    groupBy: window.focus ? "rootSession" : props.search.group,
-    filters,
+    ...listWindow,
+    groupBy: props.search.group,
+    filters: { ...props.search.filters, payer: ["opengeni_credits"] },
   };
-  const listQuery: UsageQuery | null = window.focus
-    ? {
-        range: "custom",
-        from: window.focus,
-        to: window.focus,
-        groupBy: props.search.group,
-        filters,
-      }
-    : null;
-  const chart = useUsageLoad(scope, chartQuery);
-  // Without a focus day the chart's response answers the list too.
-  const focusList = useUsageLoad(scope, listQuery);
-  const list = listQuery ? focusList : chart;
+  const list = useLoad<UsageResponse>(
+    `${props.accountId}|${JSON.stringify(listQuery)}`,
+    async (signal) => (await loadUsage(client, scope, listQuery, signal)).usage,
+  );
   const labels = useMemo(() => catalogLabels(props.modelLabels ?? []), [props.modelLabels]);
 
-  const failure = chart.error ?? focusList.error;
+  // A server from before the daily read still answers the list.
+  const spendFailure = spend.error && !routeUnsupported(spend.error) ? spend.error : null;
+  const failure = spendFailure ?? list.error;
   if (failure && isPermissionDenied(failure)) {
     return (
       <p role="alert" className="text-sm text-fg-muted">
@@ -154,106 +160,110 @@ export function SpendView(props: {
       </p>
     );
   }
-  if (failure) {
-    return (
-      <div role="alert">
-        <Notice
-          tone="failed"
-          title="Usage couldn't load"
-          action={
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                chart.retry();
-                focusList.retry();
-              }}
-            >
-              Try again
-            </Button>
-          }
-        >
-          {apiErrorAdvice(failure)}
-        </Notice>
-      </div>
-    );
-  }
+  const failed = failure ? (
+    <div role="alert">
+      <Notice
+        tone="failed"
+        title="Usage couldn't load"
+        action={
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => (spendFailure ? spend.retry() : list.retry())}
+          >
+            Try again
+          </Button>
+        }
+      >
+        {apiErrorAdvice(failure)}
+      </Notice>
+    </div>
+  ) : null;
 
-  const chartUsage = chart.usage ?? chart.previous;
-  const values = chartUsage ? dailyCredits(chartUsage, window.days) : null;
-  const summary = values ? spendSummary(values, window, mountedAt) : null;
+  const daily = spend.value ?? spend.previous;
+  const values = daily ? dailyCredits(daily, window.days) : null;
+  const summary = daily ? creditsSummary(daily, window, mountedAt) : null;
   const buckets: ChartBucket[] = window.days.map((day, index) => ({
     key: day,
     label: formatBucket(`${day}T00:00:00Z`, "day"),
     title: formatBucket(`${day}T00:00:00Z`, "day", true),
     values: { credits: values?.[index] ?? 0 },
   }));
-  const today = mountedAt.toISOString().slice(0, 10);
-  const when = window.focus
-    ? window.focus === today
-      ? "today"
-      : `on ${formatBucket(`${window.focus}T00:00:00Z`, "day")}`
-    : `in the last ${window.days.length} days`;
+  const when = window.hour
+    ? creditsHourWords(window.hour, mountedAt)
+    : `in the last ${CREDITS_DAYS} days`;
+  const unlisted = window.hour ? daily?.hour?.nonModelMicros : undefined;
 
   return (
-    <div data-spend-view className="flex min-w-0 flex-col gap-6">
-      <section
-        aria-label="Credits per day"
-        aria-busy={!chart.usage || undefined}
-        className={`${PANEL} flex flex-col gap-4 p-4`}
-      >
-        {summary ? (
-          <h2 className="text-sm leading-5 font-semibold text-fg">{summary.sentence}</h2>
-        ) : (
-          <span className="h-5 w-64 max-w-full rounded-[6px] bg-surface-2 animate-og-skeleton" />
-        )}
-        {values ? (
-          <StackedBarChart
-            label="Credits used per day"
-            buckets={buckets}
-            series={[{ id: "credits", label: "Credits", text: "text-chart-1", bg: "bg-chart-1" }]}
-            formatValue={(value) => formatMoney(value)}
-            formatAxis={formatMoneyAxis}
-            showLegend={false}
-            emphasis={window.focus ?? undefined}
-            {...(window.focus && summary && summary.usual > 0
-              ? { reference: { value: summary.usual, label: "Usual day" } }
-              : {})}
-          />
-        ) : (
-          <div className="h-[220px] rounded-md bg-surface-2 animate-og-skeleton" />
-        )}
-      </section>
-      <WhereItWent
-        when={when}
-        search={props.search}
-        usage={list.usage}
-        stale={list.previous}
-        labels={labels}
-        groups={SPEND_GROUPS.filter(
-          (option) =>
-            !chartUsage ||
-            option.value === props.search.group ||
-            chartUsage.capabilities.groupBy.includes(option.value),
-        )}
-        onSearchChange={props.onSearchChange}
-        onOpenSession={props.onOpenSession}
-        onOpenDetails={() => props.onOpenDetails({ from: window.from, to: window.to })}
-      />
+    <div data-credits-view className="flex min-w-0 flex-col gap-6">
+      {spendFailure ? (
+        failed
+      ) : spend.error ? null : (
+        <section
+          aria-label="Credits per day"
+          aria-busy={!spend.value || undefined}
+          className={`${PANEL} flex flex-col gap-4 p-4`}
+        >
+          {summary ? (
+            <h2 className="text-sm leading-5 font-semibold text-fg">{summary.sentence}</h2>
+          ) : (
+            <span className="h-5 w-64 max-w-full rounded-[6px] bg-surface-2 animate-og-skeleton" />
+          )}
+          {values ? (
+            <StackedBarChart
+              label="Credits used per day"
+              buckets={buckets}
+              series={[{ id: "credits", label: "Credits", text: "text-chart-1", bg: "bg-chart-1" }]}
+              formatValue={(value) => formatMoney(value)}
+              formatAxis={formatMoneyAxis}
+              showLegend={false}
+              emphasis={window.focus ?? undefined}
+              {...(summary && summary.usual > 0
+                ? { reference: { value: summary.usual, label: "Usual day" } }
+                : {})}
+            />
+          ) : (
+            <div className="h-[220px] rounded-md bg-surface-2 animate-og-skeleton" />
+          )}
+        </section>
+      )}
+      {list.error && !spendFailure ? (
+        failed
+      ) : (
+        <WhereItWent
+          when={when}
+          search={props.search}
+          usage={list.value}
+          stale={list.previous}
+          labels={labels}
+          unlistedMicros={unlisted ?? 0}
+          groups={CREDITS_GROUPS.filter(
+            (option) =>
+              !list.previous ||
+              option.value === props.search.group ||
+              list.previous.capabilities.groupBy.includes(option.value),
+          )}
+          onSearchChange={props.onSearchChange}
+          onOpenSession={props.onOpenSession}
+          onOpenDetails={() => props.onOpenDetails(listWindow)}
+        />
+      )}
     </div>
   );
 }
 
 function WhereItWent(props: {
   when: string;
-  search: SpendSearch;
+  search: CreditsSearch;
   usage: UsageResponse | null;
   stale: UsageResponse | null;
   labels: ModelLabelSource;
+  /** Credits in the window that aren't model usage, so not split by chat. */
+  unlistedMicros: number;
   /** The groupings this server answers. */
-  groups: typeof SPEND_GROUPS;
-  onSearchChange: (next: SpendSearch) => void;
+  groups: typeof CREDITS_GROUPS;
+  onSearchChange: (next: CreditsSearch) => void;
   onOpenSession: (sessionId: string, workspaceId: string) => void;
   onOpenDetails: () => void;
 }) {
@@ -282,7 +292,7 @@ function WhereItWent(props: {
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <h2 className={SECTION_TITLE_CLASS}>{`Where it went ${props.when}`}</h2>
-        <SegmentedControl<SpendGroup>
+        <SegmentedControl<CreditsGroup>
           size="sm"
           aria-label="Group by"
           value={search.group}
@@ -302,7 +312,7 @@ function WhereItWent(props: {
           ))}
         </div>
       ) : shown.length === 0 ? (
-        <p className="py-6 text-center text-sm text-fg-muted">{`No credits were used ${props.when}.`}</p>
+        <p className="py-6 text-center text-sm text-fg-muted">{`No model usage ${props.when}.`}</p>
       ) : (
         <RowList
           variant="table"
@@ -372,6 +382,9 @@ function WhereItWent(props: {
       )}
       <p className="text-xs leading-4.5 text-fg-subtle">
         {rows.length > shown.length ? `The ${shown.length} largest. ` : ""}
+        {props.unlistedMicros > 0
+          ? `${formatMoney(props.unlistedMicros)} went to images, video, voice and search, which aren't listed here. `
+          : ""}
         {rows.some((row) => row.kind === "private")
           ? "Other people's private chats show as amounts only. "
           : ""}
@@ -389,7 +402,7 @@ function WhereItWent(props: {
 
 /** Chips for the active drill-down filters, named from the response where it can. */
 function activeDimensions(
-  search: SpendSearch,
+  search: CreditsSearch,
   usage: UsageResponse | null,
   rows: ReturnType<typeof breakdownRows>,
   labels: ModelLabelSource,

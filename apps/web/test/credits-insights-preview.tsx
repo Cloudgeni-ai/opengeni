@@ -67,7 +67,9 @@ const credits = (micros: number, calls = 1): UsageMeasures => ({
   listMicros: micros,
   byPayer: { opengeni_credits: { calls, chargedMicros: micros, listMicros: micros } },
 });
-/** A usual day is about $2–3; today a translation run spent $31. */
+/** A usual day is about $2–3; today a translation run spent $31, $26.10 of it in the noticed hour. */
+const HOUR_MICROS = 26_100_000;
+const HOUR_MEDIA_MICROS = 1_200_000;
 const dailyMicros = (day: string) =>
   day === today ? 31_200_000 : 2_000_000 + ((Date.parse(day) / DAY) % 5) * 200_000;
 const people = [
@@ -180,38 +182,74 @@ function groupsFor(groupBy: string, person: string | null, share: number): Usage
 
 const calls: string[] = [];
 const client = new OpenGeniBrowserClient({
-  baseUrl: "https://spend-insights-fixture.invalid",
+  baseUrl: "https://credits-insights-fixture.invalid",
   fetch: async (input) => {
     const url = new URL(String(input));
     calls.push(url.pathname + url.search);
+    if (url.pathname === "/v1/billing/credit-spend") {
+      const from = url.searchParams.get("from")!;
+      const to = url.searchParams.get("to")!;
+      const hourEndingAt = url.searchParams.get("hourEndingAt");
+      const days: Array<{ day: string; spendMicros: number; nonModelMicros: number }> = [];
+      for (
+        let day = Date.parse(`${from}T00:00:00Z`);
+        day <= Date.parse(`${to}T00:00:00Z`);
+        day += DAY
+      ) {
+        const name = new Date(day).toISOString().slice(0, 10);
+        days.push({
+          day: name,
+          spendMicros: dailyMicros(name),
+          nonModelMicros: name === today ? HOUR_MEDIA_MICROS : 0,
+        });
+      }
+      return Response.json({
+        accountId,
+        from,
+        to,
+        days,
+        hour: hourEndingAt
+          ? {
+              start: new Date(Date.parse(hourEndingAt) - 3_600_000).toISOString(),
+              end: new Date(hourEndingAt).toISOString(),
+              spendMicros: HOUR_MICROS,
+              nonModelMicros: HOUR_MEDIA_MICROS,
+            }
+          : null,
+      });
+    }
     if (url.pathname === `/v1/organizations/${accountId}/insights/usage`) {
       const from = url.searchParams.get("from")!;
       const to = url.searchParams.get("to")!;
       const groupBy = url.searchParams.get("groupBy")!;
       const person = url.searchParams.get("person");
+      // The noticed hour arrives as UTC minutes; the 14 days as UTC days.
+      const hour = from.includes("T");
       const days: string[] = [];
-      for (
-        let day = Date.parse(`${from}T00:00:00Z`);
-        day <= Date.parse(`${to}T00:00:00Z`);
-        day += DAY
-      )
-        days.push(new Date(day).toISOString().slice(0, 10));
+      if (!hour)
+        for (
+          let day = Date.parse(`${from}T00:00:00Z`);
+          day <= Date.parse(`${to}T00:00:00Z`);
+          day += DAY
+        )
+          days.push(new Date(day).toISOString().slice(0, 10));
       const share = person === "user:linus" ? 0.8 : person ? 0.15 : 1;
-      const series = days.map((day) => ({
-        start: `${day}T00:00:00.000Z`,
-        measures: credits(Math.round(dailyMicros(day) * share)),
-      }));
-      const total = series.reduce((sum, point) => sum + point.measures.chargedMicros, 0);
-      const single = days.length === 1;
-      const groups = groupsFor(groupBy, person, single ? dailyMicros(days[0]!) / 31_200_000 : 1.6);
+      const groups = groupsFor(
+        groupBy,
+        person,
+        hour ? (HOUR_MICROS - HOUR_MEDIA_MICROS) / 31_200_000 : 1.6,
+      );
+      const total = groups.reduce((sum, group) => sum + group.measures.chargedMicros, 0);
       return Response.json({
         scope: { kind: "organization", accountId, workspaceId: null },
         range: "custom",
-        windowStart: `${from}T00:00:00.000Z`,
-        windowEnd: new Date(Date.parse(`${to}T00:00:00Z`) + DAY).toISOString(),
+        windowStart: hour ? new Date(from).toISOString() : `${from}T00:00:00.000Z`,
+        windowEnd: hour
+          ? new Date(to).toISOString()
+          : new Date(Date.parse(`${to}T00:00:00Z`) + DAY).toISOString(),
         priorWindowStart: null,
         priorWindowEnd: null,
-        bucket: single ? "hour" : "day",
+        bucket: hour ? "hour" : "day",
         generatedAt: new Date(now).toISOString(),
         dataThrough: null,
         totals: credits(total),
@@ -220,7 +258,10 @@ const client = new OpenGeniBrowserClient({
         groups,
         groupCount: groups.length,
         groupsTruncated: false,
-        series: single ? [] : series,
+        series: days.map((day) => ({
+          start: `${day}T00:00:00.000Z`,
+          measures: credits(Math.round(dailyMicros(day) * share)),
+        })),
         facets: {
           workspaces: [{ id: productWorkspaceId, name: "Product", personal: false }],
           providers: ["anthropic", "openai"],
@@ -248,7 +289,7 @@ const context = {
     { id: productWorkspaceId, accountId, name: "Product" },
   ],
 } as unknown as AppContextValue;
-Object.assign(window, { spendInsightsPreview: { calls } });
+Object.assign(window, { creditsInsightsPreview: { calls } });
 
 function Inbox() {
   const navigate = useNavigate();

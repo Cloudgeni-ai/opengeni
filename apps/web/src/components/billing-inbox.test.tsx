@@ -20,7 +20,7 @@ const notice: BillingCreditNotification = {
   },
 };
 
-test("a usage notice opens the usage view, keeps billing in its menu and acknowledges the read", async () => {
+test("a usage notice opens the usage view, keeps billing a quiet second action and acknowledges the read", async () => {
   const reads: string[] = [];
   const navigations: string[] = [];
   const props = {
@@ -33,16 +33,18 @@ test("a usage notice opens the usage view, keeps billing in its menu and acknowl
       navigations.push(path);
     },
   };
-  const usage = `/workspaces/${workspaceId}/organization?section=insights&view=spend`;
+  const usage = `/workspaces/${workspaceId}/organization?section=insights&view=credits`;
   const view = await renderComponent(<BillingInboxSection {...props} />);
   expect(view.container.querySelector('[aria-label="Billing notifications"]')).not.toBeNull();
-  expect(view.container.querySelectorAll("a").length).toBe(1);
-  const action = view.container.querySelector("a")!;
-  expect(action.textContent).toBe("See usage");
-  expect(action.getAttribute("href")).toBe(usage);
+  // See usage leads; billing stays one quiet step away.
+  const links = [...view.container.querySelectorAll("a")];
+  expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+    ["See usage", usage],
+    ["Manage billing", notice.action.path],
+  ]);
+  const action = links[0]!;
   expect(view.container.querySelector('[aria-label="Unread billing notice"]')).not.toBeNull();
   expect(view.container.textContent).not.toContain("Open session");
-  // Billing stays one step away, in the row's menu.
   expect(
     view.container.querySelector('[aria-label="More actions for General credits are used up"]'),
   ).not.toBeNull();
@@ -51,14 +53,16 @@ test("a usage notice opens the usage view, keeps billing in its menu and acknowl
   );
   expect(reads).toEqual([notice.id]);
   expect(navigations).toEqual([usage]);
+  await actRun(() =>
+    links[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })),
+  );
+  expect(navigations).toEqual([usage, notice.action.path]);
   await view.rerender(
     <BillingInboxSection {...props} notifications={[{ ...notice, read: true }]} />,
   );
   expect(view.container.querySelector('[aria-label="Unread billing notice"]')).toBeNull();
-  // Read usage notices keep the menu while it still holds Manage billing.
-  expect(
-    view.container.querySelector('[aria-label="More actions for General credits are used up"]'),
-  ).not.toBeNull();
+  // A read notice has nothing left for a menu.
+  expect(view.container.querySelector('[aria-label^="More actions"]')).toBeNull();
   // A payment notice opens billing directly.
   await view.rerender(
     <BillingInboxSection

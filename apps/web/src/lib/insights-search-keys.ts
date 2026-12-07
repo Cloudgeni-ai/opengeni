@@ -20,7 +20,7 @@ export const INSIGHTS_SEARCH_KEYS = [
   "src",
   "start",
   "end",
-  /** Organization usage: the moment a spending notice points at (a UTC minute). */
+  /** Organization usage: when a spending notice was sent (a UTC instant); its hour is the spike. */
   "at",
 ] as const;
 

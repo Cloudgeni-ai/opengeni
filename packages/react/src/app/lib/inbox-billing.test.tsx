@@ -242,12 +242,12 @@ describe("billing presentation", () => {
     }
     expect(billingInboxActionPath(notice, [])).toBeNull();
   });
-  test("usage notices open the usage view in the billing link's workspace; a spike focuses its minute", () => {
+  test("usage notices open the usage view in the billing link's workspace; a spike carries its moment", () => {
     const workspaces = [
       { id: workspaceId, accountId },
       { id: otherWorkspaceId, accountId: otherAccountId },
     ];
-    const usage = `/workspaces/${workspaceId}/organization?section=insights&view=spend`;
+    const usage = `/workspaces/${workspaceId}/organization?section=insights&view=credits`;
     expect(billingInboxUsagePath(notice, workspaces)).toBe(usage);
     expect(billingInboxUsagePath({ ...notice, kind: "exhausted" }, workspaces)).toBe(usage);
     expect(
@@ -255,7 +255,7 @@ describe("billing presentation", () => {
         { ...notice, kind: "unusual_spend", createdAt: "2026-12-07T13:07:15.123Z" },
         workspaces,
       ),
-    ).toBe(`${usage}&at=2026-12-07T13:07Z`);
+    ).toBe(`${usage}&at=2026-12-07T13:07:15Z`);
     // The generic fallback resolves to the same organization's workspace.
     expect(
       billingInboxUsagePath(

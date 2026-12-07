@@ -3,7 +3,7 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 
-import type { SpendSearch } from "./spend-summary";
+import type { CreditsSearch } from "./credits-summary";
 import { emptyMeasures, type UsageGroup, type UsageResponse } from "./usage-contract";
 
 const ACCOUNT = "22222222-2222-4222-8222-222222222222";
@@ -13,10 +13,10 @@ const NOW = new Date("2026-12-07T15:30:00Z");
 
 const requests: Array<Record<string, string> & { path: string }> = [];
 let denied = false;
+let spendMissing = false;
 const measures = (chargedMicros: number) => ({ ...emptyMeasures(), calls: 1, chargedMicros });
 
 function respond(query: Record<string, string>): UsageResponse {
-  const day = query.from === query.to;
   const groups: Record<string, UsageGroup[]> = {
     rootSession: [
       {
@@ -45,20 +45,14 @@ function respond(query: Record<string, string>): UsageResponse {
     model: [],
     agent: [],
   };
-  const series = day
-    ? []
-    : Array.from({ length: 14 }, (_, index) => ({
-        start: new Date(Date.parse(`${query.from}T00:00:00Z`) + index * 86_400_000).toISOString(),
-        measures: measures(index === 13 ? 30_000_000 : 2_000_000),
-      }));
   return {
     scope: { kind: "organization", accountId: ACCOUNT, workspaceId: null },
     range: "custom",
-    windowStart: `${query.from}T00:00:00Z`,
-    windowEnd: `${query.to}T00:00:00Z`,
+    windowStart: query.from!,
+    windowEnd: query.to!,
     priorWindowStart: null,
     priorWindowEnd: null,
-    bucket: day ? "hour" : "day",
+    bucket: "hour",
     generatedAt: NOW.toISOString(),
     dataThrough: null,
     totals: measures(30_000_000),
@@ -67,7 +61,7 @@ function respond(query: Record<string, string>): UsageResponse {
     groups: groups[query.groupBy!] ?? [],
     groupCount: 2,
     groupsTruncated: false,
-    series,
+    series: [],
     facets: {
       workspaces: [],
       providers: [],
@@ -82,8 +76,36 @@ function respond(query: Record<string, string>): UsageResponse {
   };
 }
 
+const DAY = 86_400_000;
 const context = {
   client: {
+    getBillingCreditDailySpend: mock(
+      async (query: { accountId?: string; from: string; to: string; hourEndingAt?: string }) => {
+        requests.push({ path: "/v1/billing/credit-spend", ...query });
+        if (denied) throw Object.assign(new Error("Forbidden"), { status: 403 });
+        if (spendMissing) throw Object.assign(new Error("Not Found"), { status: 404 });
+        const days = Array.from({ length: 14 }, (_, index) => {
+          const day = new Date(Date.parse(`${query.from}T00:00:00Z`) + index * DAY)
+            .toISOString()
+            .slice(0, 10);
+          return { day, spendMicros: index === 13 ? 31_000_000 : 2_000_000, nonModelMicros: 0 };
+        });
+        return {
+          accountId: ACCOUNT,
+          from: query.from,
+          to: query.to,
+          days,
+          hour: query.hourEndingAt
+            ? {
+                start: new Date(Date.parse(query.hourEndingAt) - 3_600_000).toISOString(),
+                end: query.hourEndingAt,
+                spendMicros: 31_000_000,
+                nonModelMicros: 1_000_000,
+              }
+            : null,
+        };
+      },
+    ),
     requestJson: mock(
       async (_method: string, path: string, _body: unknown, query: Record<string, string>) => {
         requests.push({ path, ...query });
@@ -118,20 +140,21 @@ afterAll(() => {
 beforeEach(() => {
   requests.length = 0;
   denied = false;
+  spendMissing = false;
 });
 
-const { SpendView } = await import("./spend-view");
+const { CreditsView } = await import("./credits-view");
 
-async function render(search: SpendSearch) {
+async function render(search: CreditsSearch) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const changes: SpendSearch[] = [];
+  const changes: CreditsSearch[] = [];
   const opened: Array<[string, string]> = [];
   const details: Array<{ from: string; to: string }> = [];
   await act(async () => {
     root.render(
-      <SpendView
+      <CreditsView
         accountId={ACCOUNT}
         search={search}
         onSearchChange={(next) => changes.push(next)}
@@ -157,21 +180,33 @@ async function render(search: SpendSearch) {
   };
 }
 
-test("a spike opens on its day: credits per day against a usual day, and the chats behind it", async () => {
-  const view = await render({ at: "2026-12-07T13:07Z", group: "rootSession", filters: {} });
-  // Two bounded queries, both credits only: 14 days for the chart, the spike day for the list.
-  const usage = requests.filter((request) => request.path?.endsWith("/insights/usage"));
-  expect(usage.map((request) => [request.from, request.to, request.payer])).toEqual([
-    ["2026-11-24", "2026-12-07", "opengeni_credits"],
-    ["2026-12-07", "2026-12-07", "opengeni_credits"],
+const AT = "2026-12-07T13:07:15Z";
+const HOUR_WORDS = `in the hour to ${new Date(AT).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`;
+
+test("a spike opens on its hour: credits per day against a usual day, and the chats behind it", async () => {
+  const view = await render({ at: AT, group: "rootSession", filters: {} });
+  // Two bounded reads: the ledger's 14 days plus the noticed hour, and that hour's chats.
+  expect(requests.map((request) => [request.path, request.from, request.to])).toEqual([
+    ["/v1/billing/credit-spend", "2026-11-24", "2026-12-07"],
+    [`/v1/organizations/${ACCOUNT}/insights/usage`, "2026-12-07T12:08Z", "2026-12-07T13:08Z"],
   ]);
-  expect(usage[0]!.path).toBe(`/v1/organizations/${ACCOUNT}/insights/usage`);
-  expect(view.container.querySelector("h2")?.textContent).toBe("$30.00 today, 15× a usual day.");
+  expect(requests[0]).toMatchObject({
+    accountId: ACCOUNT,
+    hourEndingAt: "2026-12-07T13:07:15.000Z",
+  });
+  expect(requests[1]).toMatchObject({ payer: "opengeni_credits", groupBy: "rootSession" });
+  expect(view.container.querySelector("h2")?.textContent).toBe(
+    `$31.00 ${HOUR_WORDS}, more than a usual day ($2.00).`,
+  );
   expect(view.container.querySelector("[data-chart-reference]")?.textContent).toBe(
     "Usual day $2.00",
   );
   expect(view.container.querySelectorAll("[data-emphasis]")).toHaveLength(1);
-  expect(view.container.textContent).toContain("Where it went today");
+  expect(view.container.textContent).toContain(`Where it went ${HOUR_WORDS}`);
+  // Media spend is counted in the total and named, since it has no chat rows.
+  expect(view.container.textContent).toContain(
+    "$1.00 went to images, video, voice and search, which aren't listed here.",
+  );
   // The chat links to itself; other people's private chats are amounts only.
   const link = view.container.querySelector<HTMLAnchorElement>(
     `a[href="/workspaces/${WORKSPACE}/sessions/${SPIKE_CHAT}"]`,
@@ -190,18 +225,21 @@ test("a spike opens on its day: credits per day against a usual day, and the cha
     (button) => button.textContent === "All usage details",
   )!;
   await act(async () => details.click());
-  expect(view.details).toEqual([{ from: "2026-11-24", to: "2026-12-07" }]);
+  expect(view.details).toEqual([{ from: "2026-12-07T12:08Z", to: "2026-12-07T13:08Z" }]);
   await view.unmount();
 });
 
 test("people narrow the list to their chats", async () => {
   const view = await render({ group: "person", filters: {} });
-  // Without a focus one query answers both the chart and the list.
-  expect(requests.filter((request) => request.path?.endsWith("/insights/usage"))).toHaveLength(1);
+  expect(requests.map((request) => [request.path, request.from, request.to])).toEqual([
+    ["/v1/billing/credit-spend", "2026-11-24", "2026-12-07"],
+    [`/v1/organizations/${ACCOUNT}/insights/usage`, "2026-11-24", "2026-12-07"],
+  ]);
+  expect(requests[0]!.hourEndingAt).toBeUndefined();
   expect(view.container.querySelector("h2")?.textContent).toBe(
-    "$56.00 in the last 14 days, about $4.00 a day.",
+    "$57.00 in the last 14 days, about $2.00 on a usual day.",
   );
-  expect(view.container.querySelector("[data-chart-reference]")).toBeNull();
+  expect(view.container.textContent).toContain("Where it went in the last 14 days");
   const ada = [
     ...view.container.querySelectorAll<HTMLButtonElement>("button[data-row-action]"),
   ].find((button) => button.textContent === "Ada")!;
@@ -214,6 +252,15 @@ test("people narrow the list to their chats", async () => {
     filtered.container.querySelector('[aria-label="Remove filter Person: Ada"]'),
   ).not.toBeNull();
   await filtered.unmount();
+});
+
+test("a server without the daily read still lists where credits went", async () => {
+  spendMissing = true;
+  const view = await render({ at: AT, group: "rootSession", filters: {} });
+  expect(view.container.querySelector('[aria-label="Credits per day"]')).toBeNull();
+  expect(view.container.querySelector('[role="alert"]')).toBeNull();
+  expect(view.container.textContent).toContain("Translate the help center");
+  await view.unmount();
 });
 
 test("people without billing access see who can, not numbers", async () => {

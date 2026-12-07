@@ -28,6 +28,7 @@ import type {
 } from "@opengeni/contracts";
 import type {
   BillingAlertSettings,
+  BillingCreditDailySpend,
   UpdateBillingAlertSettingsRequest,
   ListBillingCreditNotificationsResponse,
 } from "@opengeni/contracts/billing-credit-notifications";
@@ -13668,6 +13669,25 @@ export class OpenGeniClient {
     options: { accountId?: string } = {},
   ): Promise<ListBillingCreditNotificationsResponse> {
     return this.requestJson("GET", "/v1/billing/notifications", undefined, options);
+  }
+
+  /** Credits spent per UTC day (at most 31), counted like spending notices count them. */
+  async getBillingCreditDailySpend(
+    options: { accountId?: string; from: string; to: string; hourEndingAt?: string },
+    requestOptions: OpenGeniRequestOptions = {},
+  ): Promise<BillingCreditDailySpend> {
+    return await this.requestJson(
+      "GET",
+      "/v1/billing/credit-spend",
+      undefined,
+      {
+        ...(options.accountId !== undefined ? { accountId: options.accountId } : {}),
+        from: options.from,
+        to: options.to,
+        ...(options.hourEndingAt !== undefined ? { hourEndingAt: options.hourEndingAt } : {}),
+      },
+      requestOptions,
+    );
   }
 
   async markBillingCreditNotificationRead(

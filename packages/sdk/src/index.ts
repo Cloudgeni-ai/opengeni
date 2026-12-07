@@ -39,6 +39,7 @@ export type {
 } from "@opengeni/contracts";
 export type {
   BillingAlertSettings,
+  BillingCreditDailySpend,
   UpdateBillingAlertSettingsRequest,
   BillingCreditNotification,
   BillingCreditNotificationKind,

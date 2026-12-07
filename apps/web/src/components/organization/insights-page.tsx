@@ -4,8 +4,8 @@ import { useMemo } from "react";
 import { useSettingsPlaceLabel, useSettingsPlaceTabs } from "@/components/settings/settings-places";
 import { UsageDashboard } from "@/components/insights/usage-dashboard";
 import { parseUsageSearch, type UsageSearch } from "@/components/insights/usage-search";
-import { SpendView } from "@/components/insights/spend-view";
-import { parseSpendSearch, spendSearchParams } from "@/components/insights/spend-summary";
+import { CreditsView } from "@/components/insights/credits-view";
+import { parseCreditsSearch, creditsSearchParams } from "@/components/insights/credits-summary";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { workspaceSessionPath } from "@opengeni/react/app/lib/routes";
@@ -15,7 +15,7 @@ import { useWorkspaceModelCatalog } from "@opengeni/react/app/lib/use-workspace-
  * Organization settings > Billing > Usage: the workspace Insights dashboard across
  * every workspace in the organization, with a workspace filter and group-by.
  * Other people's private chats and Personal workspaces count as amounts only.
- * `view=spend` is the short answer to "where did the credits go", which
+ * `view=credits` is the short answer to "where did the credits go", which
  * spending notices and Billing open.
  */
 export function OrganizationInsightsPage(props: {
@@ -31,9 +31,9 @@ export function OrganizationInsightsPage(props: {
   // Usage is a tab of Billing in the settings rail.
   const placeTabs = useSettingsPlaceTabs();
   const placeLabel = useSettingsPlaceLabel();
-  const spend = props.search.view === "spend";
+  const credits = props.search.view === "credits";
   const search = useMemo(() => parseUsageSearch(props.search), [props.search]);
-  const spendSearch = useMemo(() => parseSpendSearch(props.search), [props.search]);
+  const creditsSearch = useMemo(() => parseCreditsSearch(props.search), [props.search]);
   const catalog = useWorkspaceModelCatalog(props.canRead ? props.anchorWorkspaceId : null);
   const deniedMessage =
     "Only organization owners and billing admins can see usage. Ask an owner for access.";
@@ -44,25 +44,25 @@ export function OrganizationInsightsPage(props: {
       <PageHeader
         title={placeLabel ?? "Usage"}
         description={
-          spend
+          credits
             ? `Where ${props.organizationName}'s credits went.`
             : `Spend, tokens and model calls across ${props.organizationName}.`
         }
         tabs={placeTabs}
       />
-      {props.canRead && spend ? (
-        <SpendView
+      {props.canRead && credits ? (
+        <CreditsView
           accountId={props.organizationId}
-          search={spendSearch}
-          onSearchChange={(next) => props.onSearchChange(spendSearchParams(next))}
+          search={creditsSearch}
+          onSearchChange={(next) => props.onSearchChange(creditsSearchParams(next))}
           modelLabels={catalog.models}
           onOpenSession={openSession}
           onOpenDetails={({ from, to }) =>
             props.onSearchChange({
-              ...spendSearchParams(spendSearch),
+              ...creditsSearchParams(creditsSearch),
               view: undefined,
               at: undefined,
-              group: spendSearch.group,
+              group: creditsSearch.group,
               range: "custom",
               start: from,
               end: to,

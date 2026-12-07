@@ -52,13 +52,14 @@ test("usage notices link to the usage view first, billing second", () => {
     sender: "sender@example.test",
     email: "owner@example.test",
     billingUrl: "https://app.test/w/p/organization?section=billing",
-    usageUrl: "https://app.test/w/p/organization?section=insights&view=spend&at=2026-12-07T13:07Z",
+    usageUrl:
+      "https://app.test/w/p/organization?section=insights&view=credits&at=2026-12-07T13:07:15Z",
   });
   expect(result.text).toEndWith(
-    "\n\nSee usage: https://app.test/w/p/organization?section=insights&view=spend&at=2026-12-07T13:07Z\nManage billing: https://app.test/w/p/organization?section=billing",
+    "\n\nSee usage: https://app.test/w/p/organization?section=insights&view=credits&at=2026-12-07T13:07:15Z\nManage billing: https://app.test/w/p/organization?section=billing",
   );
   expect(result.html).toEndWith(
-    '<p><a href="https://app.test/w/p/organization?section=insights&amp;view=spend&amp;at=2026-12-07T13:07Z">See usage</a></p><p><a href="https://app.test/w/p/organization?section=billing">Manage billing</a></p>',
+    '<p><a href="https://app.test/w/p/organization?section=insights&amp;view=credits&amp;at=2026-12-07T13:07:15Z">See usage</a></p><p><a href="https://app.test/w/p/organization?section=billing">Manage billing</a></p>',
   );
   const billingOnly = billingCreditEmail({
     kind: "topup_success",

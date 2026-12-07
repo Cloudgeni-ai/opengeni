@@ -58,6 +58,59 @@ export type ListBillingCreditNotificationsResponse = z.infer<
   typeof ListBillingCreditNotificationsResponse
 >;
 
+const DAY_MS = 86_400_000;
+/** The longest window one credit spend read may cover. */
+export const BILLING_CREDIT_DAILY_SPEND_MAX_DAYS = 31;
+const BillingCreditSpendDay = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((value) => {
+    const instant = Date.parse(`${value}T00:00:00Z`);
+    return Number.isFinite(instant) && new Date(instant).toISOString().slice(0, 10) === value;
+  }, "Expected a UTC day (YYYY-MM-DD)");
+const Micros = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+
+/**
+ * Credits spent per UTC day, counted like the spending notices count them:
+ * every credit debit (model usage, images, video, voice, search, fees), not
+ * top-ups, grants, refunds or holds. `from` and `to` are inclusive UTC days.
+ * `hourEndingAt` also sums the hour that ends at that instant.
+ */
+export const BillingCreditDailySpendQuery = z
+  .object({
+    accountId: z.uuid().optional(),
+    from: BillingCreditSpendDay,
+    to: BillingCreditSpendDay,
+    hourEndingAt: z.iso.datetime().optional(),
+  })
+  .strict()
+  .refine((value) => {
+    const days = (Date.parse(value.to) - Date.parse(value.from)) / DAY_MS + 1;
+    return days >= 1 && days <= BILLING_CREDIT_DAILY_SPEND_MAX_DAYS;
+  }, `Expected from <= to, at most ${BILLING_CREDIT_DAILY_SPEND_MAX_DAYS} days`);
+export type BillingCreditDailySpendQuery = z.infer<typeof BillingCreditDailySpendQuery>;
+
+const BillingCreditSpendAmount = z.object({
+  spendMicros: Micros,
+  /** The part that is not model usage: images, video, voice, search and fees. */
+  nonModelMicros: Micros,
+});
+export const BillingCreditDailySpend = z.object({
+  accountId: z.uuid(),
+  from: BillingCreditSpendDay,
+  to: BillingCreditSpendDay,
+  /** Days with spend, oldest first; days without any are left out. */
+  days: z
+    .array(BillingCreditSpendAmount.extend({ day: BillingCreditSpendDay }))
+    .max(BILLING_CREDIT_DAILY_SPEND_MAX_DAYS),
+  /** The hour ending at `hourEndingAt`, when asked. */
+  hour: BillingCreditSpendAmount.extend({
+    start: z.iso.datetime(),
+    end: z.iso.datetime(),
+  }).nullable(),
+});
+export type BillingCreditDailySpend = z.infer<typeof BillingCreditDailySpend>;
+
 /** Notices about how credits were used open the usage view, not billing. */
 export const BILLING_CREDIT_USAGE_KINDS: readonly BillingCreditNotificationKind[] = [
   "unusual_spend",
@@ -71,15 +124,15 @@ export function isBillingCreditUsageKind(kind: BillingCreditNotificationKind): b
 
 /**
  * The organization usage view that explains a notice: credits per day and
- * where they went. A spending spike focuses the day it was noticed (`at`, a
- * UTC minute such as 2026-12-07T13:07Z).
+ * where they went. A spending spike focuses the hour before it was noticed
+ * (`at`, a UTC minute such as 2026-12-07T13:07Z).
  */
 export function billingCreditUsagePath(
   workspaceId: string,
   notice: { kind: BillingCreditNotificationKind; createdAt?: string | null },
 ): string {
-  const base = `/workspaces/${encodeURIComponent(workspaceId)}/organization?section=insights&view=spend`;
+  const base = `/workspaces/${encodeURIComponent(workspaceId)}/organization?section=insights&view=credits`;
   if (notice.kind !== "unusual_spend" || !notice.createdAt) return base;
   const at = Date.parse(notice.createdAt);
-  return Number.isFinite(at) ? `${base}&at=${new Date(at).toISOString().slice(0, 16)}Z` : base;
+  return Number.isFinite(at) ? `${base}&at=${new Date(at).toISOString().slice(0, 19)}Z` : base;
 }

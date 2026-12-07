@@ -40,28 +40,33 @@ afterAll(async () => {
   await Promise.allSettled([browser?.close(), web?.stop()]);
 });
 
-const preview = "/test/spend-insights-preview.html";
+const preview = "/test/credits-insights-preview.html";
 const workspaceId = "22222222-2222-4222-8222-222222222222";
 const productWorkspaceId = "33333333-3333-4333-8333-333333333333";
 const spikeChat = "44444444-4444-4444-8444-444444444444";
 
 async function capture(page: Page, name: string): Promise<void> {
-  if (process.env.OPENGENI_SPEND_INSIGHTS_SCREENSHOTS) {
+  if (process.env.OPENGENI_CREDITS_INSIGHTS_SCREENSHOTS) {
     await page.screenshot({
-      path: `${process.env.OPENGENI_SPEND_INSIGHTS_SCREENSHOTS}/${name}.png`,
+      path: `${process.env.OPENGENI_CREDITS_INSIGHTS_SCREENSHOTS}/${name}.png`,
       animations: "disabled",
       fullPage: true,
     });
   }
 }
 
+function spikeNotice(page: Page) {
+  return page
+    .getByRole("list", { name: "Billing notifications" })
+    .getByRole("listitem")
+    .filter({ hasText: "$26.10 used in the last hour." });
+}
+
 async function openSpikeFromInbox(page: Page) {
-  const notices = page.getByRole("list", { name: "Billing notifications" });
-  await notices.getByText("$26.10 used in the last hour.", { exact: true }).waitFor();
-  // The payment notice still opens billing; the spike opens usage.
-  await notices.getByRole("link", { name: "Manage billing" }).waitFor();
-  await notices.getByRole("link", { name: "See usage" }).click();
-  await page.getByText("Where it went today", { exact: true }).waitFor();
+  const spike = spikeNotice(page);
+  await spike.waitFor();
+  await spike.getByRole("link", { name: "See usage" }).click();
+  await page.getByText(/^Where it went in the hour to /).waitFor();
 }
 
 test("the spending notice opens where the credits went: the spike day, its chats and people", async () => {
@@ -73,12 +78,14 @@ test("the spending notice opens where the credits went: the spike day, its chats
     const hash = new URL(page.url()).hash;
     expect(hash).toStartWith(`#/workspaces/${workspaceId}/organization?`);
     expect(hash).toContain("section=insights");
-    expect(hash).toContain("view=spend");
-    expect(hash).toMatch(/at=\d{4}-\d{2}-\d{2}T\d{2}%3A\d{2}Z|at=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z/);
+    expect(hash).toContain("view=credits");
+    expect(decodeURIComponent(hash)).toMatch(/at=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/);
 
-    // One plain sentence and one chart: the day against a usual day.
+    // One plain sentence in the notice's own figure, and one chart against a usual day.
     const summary = page.getByRole("heading", { level: 2 }).first();
-    expect(await summary.textContent()).toMatch(/^\$31\.20 today, \d+× a usual day\.$/);
+    expect(await summary.textContent()).toMatch(
+      /^\$26\.10 in the hour to .+, more than a usual day \(\$\d+\.\d{2}\)\.$/,
+    );
     expect(await page.locator("[data-chart-reference]").textContent()).toMatch(/^Usual day \$\d/);
     expect(await page.locator("[data-emphasis]").count()).toBe(1);
 
@@ -90,6 +97,8 @@ test("the spending notice opens where the credits went: the spike day, its chats
     );
     expect(await table.getByRole("link").count()).toBe(2);
     await table.getByText("Private chats", { exact: true }).waitFor();
+    // Images, video and other media count in the figure but have no chat rows.
+    await page.getByText(/^\$1\.20 went to images, video, voice and search/).waitFor();
     await capture(page, "after-light-2-opens");
     await chat.click();
     await page.getByRole("heading", { name: `Chat ${spikeChat}` }).waitFor();
@@ -109,27 +118,24 @@ test("the spending notice opens where the credits went: the spike day, its chats
     expect(await narrowed.getByText("Review open pull requests").count()).toBe(0);
     expect(new URL(page.url()).hash).toContain("who=user");
 
-    // The full dashboard is one quiet step away, on the same days and credits.
+    // The full dashboard is one quiet step away, on the same hour and credits.
     await page.getByRole("button", { name: "All usage details" }).click();
     await page.getByRole("button", { name: "Remove filter Person: Linus" }).waitFor();
     const details = new URL(page.url()).hash;
     expect(details).toContain("range=custom");
     expect(details).toContain("payer=opengeni_credits");
-    expect(details).not.toContain("view=spend");
+    expect(details).not.toContain("view=credits");
   } finally {
     await context.close();
   }
 }, 60_000);
 
-test("billing stays one step away in the notice's menu", async () => {
+test("billing stays one quiet step away on the notice", async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   try {
     const page = await context.newPage();
     await page.goto(`${origin}${preview}`);
-    await page
-      .getByRole("button", { name: "More actions for Spending is higher than usual" })
-      .click();
-    await page.getByRole("menuitem", { name: "Manage billing" }).click();
+    await spikeNotice(page).getByRole("link", { name: "Manage billing" }).click();
     await page.getByRole("heading", { name: "Billing" }).waitFor();
     expect(new URL(page.url()).hash).toBe(
       `#/workspaces/${workspaceId}/organization?section=billing`,
