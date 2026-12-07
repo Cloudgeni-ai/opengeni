@@ -892,6 +892,7 @@ fn aged(name: &str, days_over: u64, spare_without: bool) -> Aged {
     Aged {
         name: name.to_owned(),
         age: secs((14 + days_over) * 24 * 3600),
+        stale: false,
         spare_without,
     }
 }

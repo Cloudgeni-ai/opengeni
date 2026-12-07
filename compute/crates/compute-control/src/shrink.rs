@@ -179,12 +179,16 @@ pub struct Look<'a> {
     pub coming: u32,
 }
 
-/// A member of the group whose instance is past [`Shrinking::rotate_after`].
+/// A member of the group whose instance is past [`Shrinking::rotate_after`],
+/// or was made from another template than the group's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Aged {
     pub name: String,
     /// How old its instance is.
     pub age: Duration,
+    /// Whether it was made from another template than the group makes
+    /// instances from now, whatever its age.
+    pub stale: bool,
     /// Whether the group keeps the spare its policy asks for, and its
     /// minimum, without this host: drained now, it would not grow.
     pub spare_without: bool,
@@ -476,7 +480,8 @@ impl Shrinker {
             tracing::info!(
                 host = %aged.name,
                 age = ?aged.age,
-                "a host has run longer than the group's hosts may; draining it to replace it"
+                stale_template = aged.stale,
+                "a host has run longer than the group's hosts may, or from an older template; draining it to replace it"
             );
             self.start(&aged.name, look.now, true, Duration::ZERO, true);
             return Some(

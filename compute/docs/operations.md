@@ -582,10 +582,16 @@ to hosts that offer them; other pools' teams reach none.
 - **Rotating hosts.** With `--scale-rotate-after-s` set (chart:
   `computeControl.scaling.rotateAfterSeconds`; 0, the default, never),
   the leader replaces each host of the group once its instance is that
-  old, so that hosts run the kernel and packages of the group's current
+  old, or, whatever its age, once it was made from another instance
+  template than the group's (a new bundle, boot image or host setting),
+  so that hosts run the kernel and packages of the group's current
   template and image rather than patching themselves in place:
   unattended-upgrades installs kernels on a running host but nothing
-  reboots it into them. It works with the shrinker's machinery, one host
+  reboots it into them. With the group's update policy `OPPORTUNISTIC`, a
+  new template otherwise reaches only new hosts, and an
+  `update-instances` refresh of a running host only changes its metadata;
+  rotation is what replaces it. Hosts of the older template are taken
+  oldest first, before hosts that are merely old. It works with the shrinker's machinery, one host
   at a time and only with shrinking's conditions (every host reports
   `keeps_memory`): it takes the oldest host past its age that is live,
   idle in the group and not draining; it waits while the group would grow
@@ -606,7 +612,7 @@ to hosts that offer them; other pools' teams reach none.
   `a host has run longer than the group's hosts may; draining it to
   replace it` and `grew the host group by one to replace a host past its
   age`, and reports `compute_fleet_rotation_aged_hosts` (hosts past their
-  age), `compute_fleet_rotation_outgoing` (1 while one drains for its
+  age or of an older template), `compute_fleet_rotation_outgoing` (1 while one drains for its
   age), `compute_fleet_rotation_replacements_total` and
   `compute_fleet_rotation_removals_total`; alert on
   `compute_fleet_rotation_aged_hosts` above 0 for longer than a few

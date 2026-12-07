@@ -60,6 +60,11 @@ struct Compute {
     /// When each instance was made (`creationTimestamp`), by name; not
     /// said for one not named.
     made: Mutex<HashMap<String, String>>,
+    /// The template the group makes instances from, if it names one.
+    template: Mutex<Option<String>>,
+    /// The template each instance was made from (`instance-template`
+    /// metadata), by name; none noted for one not named.
+    made_from: Mutex<HashMap<String, String>>,
 }
 
 impl Compute {
@@ -87,10 +92,14 @@ async fn token() -> Json<Value> {
 }
 
 async fn describe(State(compute): State<Arc<Compute>>) -> Json<Value> {
-    Json(json!({
+    let mut group = json!({
         "targetSize": compute.target_size.load(Ordering::SeqCst),
         "baseInstanceName": "hosts",
-    }))
+    });
+    if let Some(template) = compute.template.lock().unwrap().clone() {
+        group["instanceTemplate"] = template.into();
+    }
+    Json(group)
 }
 
 async fn group_action(
@@ -161,6 +170,10 @@ async fn instance(State(compute): State<Arc<Compute>>, Path(name): Path<String>)
             let mut instance = json!({ "name": name, "status": status });
             if let Some(made) = made {
                 instance["creationTimestamp"] = made.into();
+            }
+            if let Some(from) = compute.made_from.lock().unwrap().get(&name) {
+                instance["metadata"] =
+                    json!({ "items": [{ "key": "instance-template", "value": from }] });
             }
             Json(instance).into_response()
         }
@@ -1480,6 +1493,77 @@ async fn a_host_the_group_cannot_spare_is_replaced_before_it_goes() {
     assert!(
         !asked.contains(&"remove hosts-n3w0".to_owned()),
         "{asked:?}"
+    );
+}
+
+/// A host made from an older template than the group's (as after a new
+/// bundle) is replaced however young, once rotation is on; a host of the
+/// group's template stays, and so does one the group is refreshing, which
+/// a refresh that needs a restart leaves listed for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_of_an_older_template_is_replaced_however_young() {
+    let (fleet, compute) = fleet_full(
+        &[
+            ("hosts-a1b2", "RUNNING"),
+            ("hosts-c3d4", "RUNNING"),
+            ("hosts-e5f6", "RUNNING"),
+        ],
+        |compute| {
+            *compute.template.lock().unwrap() = Some(
+                "https://compute.example/compute/v1/projects/p/global/instanceTemplates/hosts-2"
+                    .to_owned(),
+            );
+            *compute.made.lock().unwrap() = [
+                ("hosts-a1b2".to_owned(), NEW.to_owned()),
+                ("hosts-c3d4".to_owned(), NEW.to_owned()),
+                ("hosts-e5f6".to_owned(), NEW.to_owned()),
+            ]
+            .into();
+            *compute.made_from.lock().unwrap() = [
+                (
+                    "hosts-a1b2".to_owned(),
+                    "projects/1038/global/instanceTemplates/hosts-2".to_owned(),
+                ),
+                (
+                    "hosts-c3d4".to_owned(),
+                    "projects/1038/global/instanceTemplates/hosts-1".to_owned(),
+                ),
+                (
+                    "hosts-e5f6".to_owned(),
+                    "projects/1038/global/instanceTemplates/hosts-2".to_owned(),
+                ),
+            ]
+            .into();
+            compute
+                .actions
+                .lock()
+                .unwrap()
+                .insert("hosts-c3d4".to_owned(), "REFRESHING".to_owned());
+        },
+        Duration::ZERO,
+        Some(ROTATING),
+    )
+    .await;
+    let _hosts = [
+        fleet.host("hosts-a1b2").await,
+        fleet.host("hosts-c3d4").await,
+        fleet.host("hosts-e5f6").await,
+    ];
+    until(
+        Duration::from_secs(20),
+        "the host of the older template is removed",
+        async || compute.asked().contains(&"remove hosts-c3d4".to_owned()),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let asked = compute.asked();
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|asked| asked.starts_with("remove"))
+            .count(),
+        1,
+        "the hosts of the group's template stay: {asked:?}"
     );
 }
 

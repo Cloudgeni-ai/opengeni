@@ -45,7 +45,7 @@ use compute_protocol::fleet::Boot as MachineBoot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::group::{Fenced, GcpGroup, Member, Started};
+use crate::group::{Fenced, GcpGroup, Made, Member, Started, template_name};
 use crate::metrics::{GaveUp, GroupSeen, Metrics};
 use crate::service::{Drained, Service};
 use crate::shrink::{Aged, Look as GroupLook, Shrinker, Shrinking, Step};
@@ -909,13 +909,15 @@ impl<S: Store> Sizing<S> {
     }
 
     /// The members of the group whose instance is older than
-    /// [`Shrinking::rotate_after`], oldest first, with whether the group,
+    /// [`Shrinking::rotate_after`] or made from another template than
+    /// `template`, the group's own, oldest first, with whether the group,
     /// as `seen`, keeps what its policy asks for without each: none
     /// without rotation.
     async fn aged(
         &mut self,
         scaling: &Scaling,
         rules: &Shrinking,
+        template: Option<&str>,
         members: &[Member],
         hosts: &HashMap<String, GroupHost>,
         seen: &GroupView,
@@ -928,6 +930,7 @@ impl<S: Store> Sizing<S> {
             &self.ages,
             crate::service::now_ms(),
             after,
+            template,
             members,
             hosts,
             seen,
@@ -936,10 +939,10 @@ impl<S: Store> Sizing<S> {
     }
 }
 
-/// When each member of the group was made, by the service's clock in
-/// milliseconds, as the cloud last said, and when that was read.
+/// When each member of the group was made, and from which template, as
+/// the cloud last said, and when that was read.
 #[derive(Debug, Default)]
-struct Ages(HashMap<String, (u64, Instant)>);
+struct Ages(HashMap<String, (Made, Instant)>);
 
 impl Ages {
     /// Reads when each of `members` was made, unless that was read within
@@ -959,10 +962,9 @@ impl Ages {
             {
                 continue;
             }
-            match group.created(&member.name).await {
-                Ok(Some(made_ms)) => {
-                    self.0
-                        .insert(member.name.clone(), (made_ms, Instant::now()));
+            match group.made(&member.name).await {
+                Ok(Some(made)) => {
+                    self.0.insert(member.name.clone(), (made, Instant::now()));
                 }
                 Ok(None) => {}
                 Err(error) => tracing::warn!(
@@ -974,21 +976,25 @@ impl Ages {
         }
     }
 
-    fn made_ms(&self, name: &str) -> Option<u64> {
-        self.0.get(name).map(|(made_ms, _)| *made_ms)
+    fn made(&self, name: &str) -> Option<&Made> {
+        self.0.get(name).map(|(made, _)| made)
     }
 }
 
 /// The members of the group with a registered host whose instance, by
-/// `ages`, is at least `after` old at `now_ms`, oldest first (then by
-/// name), each with whether the group keeps what `policy` asks for without
-/// it: what [`without`] it leaves would not grow the group. A draining
-/// host is listed too, so that a drain a leader before began goes on as a
-/// rotation.
+/// `ages`, is at least `after` old at `now_ms`, or was made from another
+/// template than `template` (the group's, when it names one, as after a
+/// new bundle or boot image), oldest first (then by name), each with
+/// whether the group keeps what `policy` asks for without it: what
+/// [`without`] it leaves would not grow the group. A draining host is
+/// listed too, so that a drain a leader before began goes on as a
+/// rotation. Those of an older template come first.
+#[allow(clippy::too_many_arguments)]
 fn aged(
     ages: &Ages,
     now_ms: u64,
     after: Duration,
+    template: Option<&str>,
     members: &[Member],
     hosts: &HashMap<String, GroupHost>,
     seen: &GroupView,
@@ -999,10 +1005,15 @@ fn aged(
         .filter(|member| !member.leaving)
         .filter_map(|member| {
             let host = hosts.get(&member.name)?;
-            let age = Duration::from_millis(now_ms.saturating_sub(ages.made_ms(&member.name)?));
-            (age >= after).then(|| Aged {
+            let made = ages.made(&member.name)?;
+            let age = Duration::from_millis(now_ms.saturating_sub(made.at_ms));
+            let stale = template
+                .zip(made.template.as_deref())
+                .is_some_and(|(group, made)| template_name(group) != template_name(made));
+            (age >= after || stale).then(|| Aged {
                 name: member.name.clone(),
                 age,
+                stale,
                 spare_without: host.draining
                     || !matches!(
                         policy.decide(&without(seen, host, policy)),
@@ -1011,7 +1022,12 @@ fn aged(
             })
         })
         .collect();
-    listed.sort_by(|a, b| b.age.cmp(&a.age).then_with(|| a.name.cmp(&b.name)));
+    listed.sort_by(|a, b| {
+        b.stale
+            .cmp(&a.stale)
+            .then_with(|| b.age.cmp(&a.age))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     listed
 }
 
@@ -1063,7 +1079,14 @@ async fn scale<S: Store>(
     if let Some(shrinking) = &scaling.shrinking {
         sizing.collect().await;
         let aged = sizing
-            .aged(scaling, shrinking, &members, &hosts, &seen)
+            .aged(
+                scaling,
+                shrinking,
+                described.instance_template.as_deref(),
+                &members,
+                &hosts,
+                &seen,
+            )
             .await;
         let step = sizing.shrinker.plan(
             shrinking,

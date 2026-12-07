@@ -159,6 +159,9 @@ pub struct Described {
     pub target_size: u32,
     /// The name its instances' names start with, followed by a dash.
     pub base_instance_name: String,
+    /// The instance template it makes new instances from.
+    #[serde(default)]
+    pub instance_template: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -189,11 +192,43 @@ struct Instance {
     status: String,
 }
 
-/// When an instance was made, as the API reads it.
+/// When an instance was made, and from what, as the API reads it.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Made {
+struct MadeRead {
     creation_timestamp: String,
+    #[serde(default)]
+    metadata: MetadataRead,
+}
+
+#[derive(Default, Deserialize)]
+struct MetadataRead {
+    #[serde(default)]
+    items: Vec<MetadataItem>,
+}
+
+#[derive(Deserialize)]
+struct MetadataItem {
+    key: String,
+    #[serde(default)]
+    value: String,
+}
+
+/// When an instance was made, and the template its group made it from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    /// Milliseconds since the Unix epoch.
+    pub at_ms: u64,
+    /// The template's name (the last part of its path), as the group noted
+    /// it on the instance (`instance-template` metadata); none if not noted.
+    pub template: Option<String>,
+}
+
+/// The name of instance template `path`: its last part, so that a path by
+/// project number and a URL by project name compare equal.
+#[must_use]
+pub fn template_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// A guest attribute, as the API reads one.
@@ -424,11 +459,11 @@ impl GcpGroup {
         Ok(Some(instance.status))
     }
 
-    /// When instance `name` was made, in milliseconds since the Unix epoch,
-    /// or `None` if it does not exist: the age of what its host runs, as
-    /// the group made it from its template (image, kernel and bundle).
-    /// Needs only `compute.instances.get`, which fencing needs too.
-    pub async fn created(&self, name: &str) -> anyhow::Result<Option<u64>> {
+    /// When instance `name` was made, and from which template, or `None` if
+    /// it does not exist: the age and source of what its host runs (image,
+    /// kernel and bundle). Needs only `compute.instances.get`, which
+    /// fencing needs too.
+    pub async fn made(&self, name: &str) -> anyhow::Result<Option<Made>> {
         let token = self.token().await?;
         let response = self
             .http
@@ -439,15 +474,22 @@ impl GcpGroup {
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let made: Made = response.error_for_status()?.json().await?;
+        let made: MadeRead = response.error_for_status()?.json().await?;
         let at = time::OffsetDateTime::parse(
             &made.creation_timestamp,
             &time::format_description::well_known::Rfc3339,
         )
         .with_context(|| format!("{name}'s creation time {:?}", made.creation_timestamp))?;
-        Ok(Some(
-            u64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(0),
-        ))
+        let template = made
+            .metadata
+            .items
+            .into_iter()
+            .find(|item| item.key == "instance-template")
+            .map(|item| template_name(&item.value).to_owned());
+        Ok(Some(Made {
+            at_ms: u64::try_from(at.unix_timestamp_nanos() / 1_000_000).unwrap_or(0),
+            template,
+        }))
     }
 
     /// Whether instance `name` may still hold the memory of its host's
@@ -656,7 +698,11 @@ impl GcpGroup {
                 Some(Member {
                     name,
                     stopped: managed.instance_status.as_deref() == Some("TERMINATED"),
-                    idle: action.is_none_or(|action| action == "NONE"),
+                    // A refresh changes nothing the host runs, and one that
+                    // needs a restart to apply (a new template's metadata,
+                    // under an update policy that allows only refreshes)
+                    // stays listed for good: it holds nothing up.
+                    idle: action.is_none_or(|action| matches!(action, "NONE" | "REFRESHING")),
                     leaving: matches!(action, Some("DELETING" | "ABANDONING")),
                 })
             }));
