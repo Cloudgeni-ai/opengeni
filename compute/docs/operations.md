@@ -815,8 +815,7 @@ before users move to compute from Modal:
   the host or each other.
 - **The network.** Each sandbox has its own namespace and nftables rules:
   internet through NAT, nothing else; no host, no other sandbox, no
-  private or shared ranges, no metadata service, no Azure WireServer
-  (168.63.129.16)
+  private or shared ranges, no metadata service
   ([ADR 11](adr/0011-fixed-guest-network.md)), but for the exact
   destinations and TCP ports a host lists with `--reach`. Guests resolve
   names through the host's answer at their gateway, which asks public
@@ -1516,8 +1515,7 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
 ## Network
 
 - Sandboxes cannot reach the host, other sandboxes, private ranges or the
-  metadata address, nor Azure's WireServer (168.63.129.16)
-  ([ADR 11](adr/0011-fixed-guest-network.md)). Where the
+  metadata address ([ADR 11](adr/0011-fixed-guest-network.md)). Where the
   cloud maps a public address onto the host, the host can also be reached
   through that address: pass it with `--block`, and check from a guest that
   it is refused.
