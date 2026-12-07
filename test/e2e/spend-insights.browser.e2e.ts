@@ -1,0 +1,162 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { freePort } from "@opengeni/testing/compose";
+import { startProcess, type StartedProcess } from "@opengeni/testing/process";
+import { chromium, type Browser, type Page } from "playwright";
+
+let web: StartedProcess;
+let browser: Browser;
+let origin: string;
+
+beforeAll(async () => {
+  const port = await freePort();
+  origin = `http://127.0.0.1:${port}`;
+  web = await startProcess(
+    [
+      "bun",
+      "run",
+      "vite",
+      "dev",
+      ".",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(port),
+      "--strictPort",
+    ],
+    {
+      cwd: `${new URL("../..", import.meta.url).pathname}/apps/web`,
+      env: { VITE_API_BASE_URL: "" },
+      ready: async () => (await fetch(origin).catch(() => null))?.ok === true,
+      timeoutMs: 45_000,
+    },
+  );
+  browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  });
+}, 60_000);
+
+afterAll(async () => {
+  await Promise.allSettled([browser?.close(), web?.stop()]);
+});
+
+const preview = "/test/spend-insights-preview.html";
+const workspaceId = "22222222-2222-4222-8222-222222222222";
+const productWorkspaceId = "33333333-3333-4333-8333-333333333333";
+const spikeChat = "44444444-4444-4444-8444-444444444444";
+
+async function capture(page: Page, name: string): Promise<void> {
+  if (process.env.OPENGENI_SPEND_INSIGHTS_SCREENSHOTS) {
+    await page.screenshot({
+      path: `${process.env.OPENGENI_SPEND_INSIGHTS_SCREENSHOTS}/${name}.png`,
+      animations: "disabled",
+      fullPage: true,
+    });
+  }
+}
+
+async function openSpikeFromInbox(page: Page) {
+  const notices = page.getByRole("list", { name: "Billing notifications" });
+  await notices.getByText("$26.10 used in the last hour.", { exact: true }).waitFor();
+  // The payment notice still opens billing; the spike opens usage.
+  await notices.getByRole("link", { name: "Manage billing" }).waitFor();
+  await notices.getByRole("link", { name: "See usage" }).click();
+  await page.getByText("Where it went today", { exact: true }).waitFor();
+}
+
+test("the spending notice opens where the credits went: the spike day, its chats and people", async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${origin}${preview}?theme=light`);
+    await openSpikeFromInbox(page);
+    const hash = new URL(page.url()).hash;
+    expect(hash).toStartWith(`#/workspaces/${workspaceId}/organization?`);
+    expect(hash).toContain("section=insights");
+    expect(hash).toContain("view=spend");
+    expect(hash).toMatch(/at=\d{4}-\d{2}-\d{2}T\d{2}%3A\d{2}Z|at=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z/);
+
+    // One plain sentence and one chart: the day against a usual day.
+    const summary = page.getByRole("heading", { level: 2 }).first();
+    expect(await summary.textContent()).toMatch(/^\$31\.20 today, \d+× a usual day\.$/);
+    expect(await page.locator("[data-chart-reference]").textContent()).toMatch(/^Usual day \$\d/);
+    expect(await page.locator("[data-emphasis]").count()).toBe(1);
+
+    // Chats link to themselves; private chats and automations are amounts only.
+    const table = page.getByRole("table", { name: "Credits by chat" });
+    const chat = table.getByRole("link", { name: /Translate the help center/ });
+    expect(await chat.getAttribute("href")).toBe(
+      `/workspaces/${productWorkspaceId}/sessions/${spikeChat}`,
+    );
+    expect(await table.getByRole("link").count()).toBe(2);
+    await table.getByText("Private chats", { exact: true }).waitFor();
+    await capture(page, "after-light-2-opens");
+    await chat.click();
+    await page.getByRole("heading", { name: `Chat ${spikeChat}` }).waitFor();
+    await page.goBack();
+
+    // Agents and people narrow the list to their chats, with a chip to undo it.
+    await page.getByRole("radio", { name: "Agents" }).click();
+    const agents = page.getByRole("table", { name: "Credits by agent" });
+    await agents.getByRole("button", { name: "Docs translator" }).waitFor();
+    await agents.getByText("No agent", { exact: true }).waitFor();
+    await page.getByRole("radio", { name: "People" }).click();
+    await page.getByRole("table", { name: "Credits by person" }).waitFor();
+    await page.getByRole("button", { name: "Linus" }).click();
+    await page.getByRole("button", { name: "Remove filter Person: Linus" }).waitFor();
+    const narrowed = page.getByRole("table", { name: "Credits by chat" });
+    await narrowed.getByRole("link", { name: /Translate the help center/ }).waitFor();
+    expect(await narrowed.getByText("Review open pull requests").count()).toBe(0);
+    expect(new URL(page.url()).hash).toContain("who=user");
+
+    // The full dashboard is one quiet step away, on the same days and credits.
+    await page.getByRole("button", { name: "All usage details" }).click();
+    await page.getByRole("button", { name: "Remove filter Person: Linus" }).waitFor();
+    const details = new URL(page.url()).hash;
+    expect(details).toContain("range=custom");
+    expect(details).toContain("payer=opengeni_credits");
+    expect(details).not.toContain("view=spend");
+  } finally {
+    await context.close();
+  }
+}, 60_000);
+
+test("billing stays one step away in the notice's menu", async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${origin}${preview}`);
+    await page
+      .getByRole("button", { name: "More actions for Spending is higher than usual" })
+      .click();
+    await page.getByRole("menuitem", { name: "Manage billing" }).click();
+    await page.getByRole("heading", { name: "Billing" }).waitFor();
+    expect(new URL(page.url()).hash).toBe(
+      `#/workspaces/${workspaceId}/organization?section=billing`,
+    );
+  } finally {
+    await context.close();
+  }
+}, 45_000);
+
+test("on a phone the usage view fits the screen", async () => {
+  const context = await browser.newContext({
+    viewport: { width: 393, height: 852 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`${origin}${preview}?theme=dark`);
+    await openSpikeFromInbox(page);
+    await page.getByRole("table", { name: "Credits by chat" }).waitFor();
+    await page.getByRole("radiogroup", { name: "Group by" }).waitFor();
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    );
+    expect(overflow).toBeLessThanOrEqual(0);
+    await capture(page, "after-phone-2-opens");
+  } finally {
+    await context.close();
+  }
+}, 45_000);

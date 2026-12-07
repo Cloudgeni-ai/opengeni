@@ -3,6 +3,8 @@ import {
   BillingCreditNotificationDetails,
   BillingCreditNotificationKind,
   DEFAULT_LOW_BALANCE_THRESHOLD_MICROS,
+  billingCreditUsagePath,
+  isBillingCreditUsageKind,
   type BillingCreditNotification,
 } from "@opengeni/contracts/billing-credit-notifications";
 import { sql } from "drizzle-orm";
@@ -379,6 +381,8 @@ export type BillingCreditMessageContext = {
   /** Display name of the organization, null when unavailable. */
   organizationName: string | null;
   workspacePath: (workspaceId: string) => string | null;
+  /** The usage view that explains a usage notice; null for other kinds or without a workspace. */
+  usagePath: string | null;
   /** Where the notice's window spend went, for kinds that show it. */
   spend: BillingCreditSpend | null;
 };
@@ -425,12 +429,14 @@ export async function claimBillingCreditNotification(
       personal_workspace_id: string | null;
       organization_name: string | null;
       notification_created_at: string;
+      notification_minute: string;
     }>(
       tx,
       sql`
       select d.*,n.kind,n.details,r.personal_workspace_id,case when u.email_verified and lower(u.email) not like '%@passkey.invalid' then u.email end as live_email,
         (select a.name from managed_accounts a where a.id=d.account_id) as organization_name,
-        n.created_at::text as notification_created_at
+        n.created_at::text as notification_created_at,
+        to_char(n.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI"Z"') as notification_minute
       from billing_credit_notification_deliveries d join billing_credit_notifications n on n.id=d.notification_id
       left join billing_credit_notification_recipients r on r.account_id=d.account_id and r.subject_id=d.subject_id
       left join auth_users u on r.subject_id='user:' || u.id
@@ -464,6 +470,13 @@ export async function claimBillingCreditNotification(
           organizationName: row.organization_name,
           workspacePath: (workspaceId) =>
             billingCreditWorkspacePath(row.personal_workspace_id, workspaceId),
+          usagePath:
+            row.personal_workspace_id && isBillingCreditUsageKind(row.kind)
+              ? billingCreditUsagePath(row.personal_workspace_id, {
+                  kind: row.kind,
+                  createdAt: row.notification_minute,
+                })
+              : null,
           spend: windowHours
             ? await billingCreditSpendBreakdown(tx, {
                 accountId: input.accountId,

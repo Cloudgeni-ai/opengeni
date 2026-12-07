@@ -4,6 +4,8 @@ import { useMemo } from "react";
 import { useSettingsPlaceLabel, useSettingsPlaceTabs } from "@/components/settings/settings-places";
 import { UsageDashboard } from "@/components/insights/usage-dashboard";
 import { parseUsageSearch, type UsageSearch } from "@/components/insights/usage-search";
+import { SpendView } from "@/components/insights/spend-view";
+import { parseSpendSearch, spendSearchParams } from "@/components/insights/spend-summary";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { workspaceSessionPath } from "@opengeni/react/app/lib/routes";
@@ -13,6 +15,8 @@ import { useWorkspaceModelCatalog } from "@opengeni/react/app/lib/use-workspace-
  * Organization settings > Billing > Usage: the workspace Insights dashboard across
  * every workspace in the organization, with a workspace filter and group-by.
  * Other people's private chats and Personal workspaces count as amounts only.
+ * `view=spend` is the short answer to "where did the credits go", which
+ * spending notices and Billing open.
  */
 export function OrganizationInsightsPage(props: {
   organizationId: string;
@@ -21,22 +25,53 @@ export function OrganizationInsightsPage(props: {
   anchorWorkspaceId: string;
   canRead: boolean;
   search: Record<string, string>;
-  onSearchChange: (next: UsageSearch) => void;
+  onSearchChange: (next: UsageSearch | Record<string, string | undefined>) => void;
 }) {
   const navigate = useNavigate();
   // Usage is a tab of Billing in the settings rail.
   const placeTabs = useSettingsPlaceTabs();
   const placeLabel = useSettingsPlaceLabel();
+  const spend = props.search.view === "spend";
   const search = useMemo(() => parseUsageSearch(props.search), [props.search]);
+  const spendSearch = useMemo(() => parseSpendSearch(props.search), [props.search]);
   const catalog = useWorkspaceModelCatalog(props.canRead ? props.anchorWorkspaceId : null);
+  const deniedMessage =
+    "Only organization owners and billing admins can see usage. Ask an owner for access.";
+  const openSession = (sessionId: string, workspaceId: string) =>
+    void navigate({ href: workspaceSessionPath(workspaceId, sessionId) });
   return (
     <ContentPage width="wide" data-insights className="gap-6">
       <PageHeader
         title={placeLabel ?? "Usage"}
-        description={`Spend, tokens and model calls across ${props.organizationName}.`}
+        description={
+          spend
+            ? `Where ${props.organizationName}'s credits went.`
+            : `Spend, tokens and model calls across ${props.organizationName}.`
+        }
         tabs={placeTabs}
       />
-      {props.canRead ? (
+      {props.canRead && spend ? (
+        <SpendView
+          accountId={props.organizationId}
+          search={spendSearch}
+          onSearchChange={(next) => props.onSearchChange(spendSearchParams(next))}
+          modelLabels={catalog.models}
+          onOpenSession={openSession}
+          onOpenDetails={({ from, to }) =>
+            props.onSearchChange({
+              ...spendSearchParams(spendSearch),
+              view: undefined,
+              at: undefined,
+              group: spendSearch.group,
+              range: "custom",
+              start: from,
+              end: to,
+              payer: "opengeni_credits",
+            })
+          }
+          deniedMessage={deniedMessage}
+        />
+      ) : props.canRead ? (
         <UsageDashboard
           scope={{ kind: "organization", accountId: props.organizationId, workspaceId: null }}
           search={search}
@@ -47,11 +82,11 @@ export function OrganizationInsightsPage(props: {
               ? void navigate({ href: workspaceSessionPath(workspaceId, sessionId) })
               : undefined
           }
-          deniedMessage="Only organization owners and billing admins can see usage. Ask an owner for access."
+          deniedMessage={deniedMessage}
         />
       ) : (
         <p role="alert" className="text-sm text-fg-muted">
-          Only organization owners and billing admins can see usage. Ask an owner for access.
+          {deniedMessage}
         </p>
       )}
     </ContentPage>

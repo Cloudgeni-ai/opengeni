@@ -1,4 +1,8 @@
 import type { AccessContext, BillingCreditNotification, Workspace } from "@opengeni/sdk";
+import {
+  billingCreditUsagePath,
+  isBillingCreditUsageKind,
+} from "@opengeni/contracts/billing-credit-notifications";
 
 /** Account grants, never workspace administration, authorize billing presentation. */
 export function inboxBillingAccountIds(context: AccessContext): string[] {
@@ -32,6 +36,27 @@ export function billingInboxActionPath(
     : null;
 }
 
+/**
+ * The usage view that explains a usage notice (a spending spike, low or used-up
+ * credits), in the same workspace as its validated billing link. Null for
+ * notices about payments and top-ups.
+ */
+export function billingInboxUsagePath(
+  notice: BillingCreditNotification,
+  workspaces: Pick<Workspace, "id" | "accountId">[],
+): string | null {
+  if (!isBillingCreditUsageKind(notice.kind)) return null;
+  const billing = billingInboxActionPath(notice, workspaces);
+  const workspace = billing
+    ? workspaces.find(
+        (candidate) =>
+          candidate.accountId === notice.accountId &&
+          billing === `/workspaces/${candidate.id}/organization?section=billing`,
+      )
+    : undefined;
+  return workspace ? billingCreditUsagePath(workspace.id, notice) : null;
+}
+
 const dollars = (micros: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(micros / 1_000_000);
 
@@ -59,8 +84,8 @@ export function billingInboxCopy(
         title: "Spending is higher than usual",
         body:
           details.lastHourSpendMicros === undefined
-            ? "Review your recent usage."
-            : `${dollars(details.lastHourSpendMicros)} used in the last hour. Review your recent usage.`,
+            ? "Credits were used faster than usual."
+            : `${dollars(details.lastHourSpendMicros)} used in the last hour.`,
       };
     case "topup_success":
       return {

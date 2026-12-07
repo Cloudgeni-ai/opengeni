@@ -57,3 +57,29 @@ export const ListBillingCreditNotificationsResponse = z.object({
 export type ListBillingCreditNotificationsResponse = z.infer<
   typeof ListBillingCreditNotificationsResponse
 >;
+
+/** Notices about how credits were used open the usage view, not billing. */
+export const BILLING_CREDIT_USAGE_KINDS: readonly BillingCreditNotificationKind[] = [
+  "unusual_spend",
+  "low_balance",
+  "exhausted",
+];
+
+export function isBillingCreditUsageKind(kind: BillingCreditNotificationKind): boolean {
+  return BILLING_CREDIT_USAGE_KINDS.includes(kind);
+}
+
+/**
+ * The organization usage view that explains a notice: credits per day and
+ * where they went. A spending spike focuses the day it was noticed (`at`, a
+ * UTC minute such as 2026-12-07T13:07Z).
+ */
+export function billingCreditUsagePath(
+  workspaceId: string,
+  notice: { kind: BillingCreditNotificationKind; createdAt?: string | null },
+): string {
+  const base = `/workspaces/${encodeURIComponent(workspaceId)}/organization?section=insights&view=spend`;
+  if (notice.kind !== "unusual_spend" || !notice.createdAt) return base;
+  const at = Date.parse(notice.createdAt);
+  return Number.isFinite(at) ? `${base}&at=${new Date(at).toISOString().slice(0, 16)}Z` : base;
+}

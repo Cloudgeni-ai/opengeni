@@ -2,7 +2,11 @@ import type { BillingCreditNotification, Workspace } from "@opengeni/sdk";
 import { CreditCardIcon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
-import { billingInboxActionPath, billingInboxCopy } from "@opengeni/react/app/lib/inbox-billing";
+import {
+  billingInboxActionPath,
+  billingInboxCopy,
+  billingInboxUsagePath,
+} from "@opengeni/react/app/lib/inbox-billing";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
@@ -16,12 +20,13 @@ export function BillingInboxSection({
   notifications,
   workspaces,
   markRead,
-  onManageBilling,
+  onOpen,
 }: {
   notifications: BillingCreditNotification[];
   workspaces: Pick<Workspace, "id" | "accountId">[];
   markRead: (notice: BillingCreditNotification) => Promise<void>;
-  onManageBilling: (path: string) => void;
+  /** Opens an in-app path: the usage view or billing. */
+  onOpen: (path: string) => void;
 }) {
   const showPurchasePrompts = useShowPurchasePrompts();
   if (notifications.length === 0) return null;
@@ -35,9 +40,10 @@ export function BillingInboxSection({
           <BillingInboxRow
             key={notice.id}
             notice={notice}
-            path={showPurchasePrompts ? billingInboxActionPath(notice, workspaces) : null}
+            usagePath={billingInboxUsagePath(notice, workspaces)}
+            billingPath={showPurchasePrompts ? billingInboxActionPath(notice, workspaces) : null}
             markRead={markRead}
-            onManageBilling={onManageBilling}
+            onOpen={onOpen}
           />
         ))}
       </ul>
@@ -45,20 +51,32 @@ export function BillingInboxSection({
   );
 }
 
+/**
+ * A usage notice opens the usage view that explains it; billing stays one
+ * step away in the row's menu. Other notices open billing.
+ */
 function BillingInboxRow({
   notice,
-  path,
+  usagePath,
+  billingPath,
   markRead,
-  onManageBilling,
+  onOpen,
 }: {
   notice: BillingCreditNotification;
-  path: string | null;
+  usagePath: string | null;
+  billingPath: string | null;
   markRead: (notice: BillingCreditNotification) => Promise<void>;
-  onManageBilling: (path: string) => void;
+  onOpen: (path: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const showPurchasePrompts = useShowPurchasePrompts();
   const copy = billingInboxCopy(notice, showPurchasePrompts);
+  const primary = usagePath
+    ? { path: usagePath, label: "See usage" }
+    : billingPath
+      ? { path: billingPath, label: "Manage billing" }
+      : null;
+  const menuBilling = usagePath && billingPath ? billingPath : null;
   const read = async () => {
     if (busy || notice.read) return;
     setBusy(true);
@@ -87,10 +105,10 @@ function BillingInboxRow({
         <div className="mt-1 text-xs text-fg-subtle">
           <RelativeTime date={notice.createdAt} />
         </div>
-        {path ? (
+        {primary ? (
           <RowButton asChild className="mt-3">
             <a
-              href={path}
+              href={primary.path}
               onClick={(event) => {
                 void read();
                 if (
@@ -104,18 +122,30 @@ function BillingInboxRow({
                 // Keep ordinary navigation in the app so unloading the document
                 // cannot cancel the billing acknowledgement request.
                 event.preventDefault();
-                onManageBilling(path);
+                onOpen(primary.path);
               }}
             >
-              Manage billing
+              {primary.label}
             </a>
           </RowButton>
         ) : null}
       </div>
-      {!notice.read ? (
+      {!notice.read || menuBilling ? (
         <div className="shrink-0 self-start">
           <MoreMenu label={`More actions for ${copy.title}`} quiet disabled={busy}>
-            <DropdownMenuItem onSelect={() => void read()}>Mark as read</DropdownMenuItem>
+            {menuBilling ? (
+              <DropdownMenuItem
+                onSelect={() => {
+                  void read();
+                  onOpen(menuBilling);
+                }}
+              >
+                Manage billing
+              </DropdownMenuItem>
+            ) : null}
+            {!notice.read ? (
+              <DropdownMenuItem onSelect={() => void read()}>Mark as read</DropdownMenuItem>
+            ) : null}
           </MoreMenu>
         </div>
       ) : null}

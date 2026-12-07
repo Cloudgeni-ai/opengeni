@@ -20,6 +20,8 @@ export const INSIGHTS_SEARCH_KEYS = [
   "src",
   "start",
   "end",
+  /** Organization usage: the moment a spending notice points at (a UTC minute). */
+  "at",
 ] as const;
 
 export type InsightsRawSearch = Partial<Record<(typeof INSIGHTS_SEARCH_KEYS)[number], string>>;

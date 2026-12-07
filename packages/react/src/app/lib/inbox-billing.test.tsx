@@ -7,7 +7,12 @@ import type {
 } from "@opengeni/sdk";
 import { AppContext, type AppContextValue } from "../app-context";
 import { InboxStore, inboxAttentionCount, inboxStoreFor, useInbox } from "./inbox";
-import { billingInboxActionPath, billingInboxCopy, inboxBillingAccountIds } from "./inbox-billing";
+import {
+  billingInboxActionPath,
+  billingInboxCopy,
+  billingInboxUsagePath,
+  inboxBillingAccountIds,
+} from "./inbox-billing";
 import { actRun, registerDom, renderComponent } from "../../../test/render-hook";
 
 registerDom();
@@ -236,6 +241,44 @@ describe("billing presentation", () => {
       ).toBeNull();
     }
     expect(billingInboxActionPath(notice, [])).toBeNull();
+  });
+  test("usage notices open the usage view in the billing link's workspace; a spike focuses its minute", () => {
+    const workspaces = [
+      { id: workspaceId, accountId },
+      { id: otherWorkspaceId, accountId: otherAccountId },
+    ];
+    const usage = `/workspaces/${workspaceId}/organization?section=insights&view=spend`;
+    expect(billingInboxUsagePath(notice, workspaces)).toBe(usage);
+    expect(billingInboxUsagePath({ ...notice, kind: "exhausted" }, workspaces)).toBe(usage);
+    expect(
+      billingInboxUsagePath(
+        { ...notice, kind: "unusual_spend", createdAt: "2026-12-07T13:07:15.123Z" },
+        workspaces,
+      ),
+    ).toBe(`${usage}&at=2026-12-07T13:07Z`);
+    // The generic fallback resolves to the same organization's workspace.
+    expect(
+      billingInboxUsagePath(
+        { ...notice, action: { ...notice.action, path: "/billing" } },
+        workspaces,
+      ),
+    ).toBe(usage);
+    // Payment notices stay on billing; unknown or foreign workspaces open nothing.
+    for (const kind of ["topup_success", "topup_failed", "cap_reached"] as const)
+      expect(billingInboxUsagePath({ ...notice, kind }, workspaces)).toBeNull();
+    expect(
+      billingInboxUsagePath(
+        {
+          ...notice,
+          action: {
+            ...notice.action,
+            path: `/workspaces/${otherWorkspaceId}/organization?section=billing`,
+          },
+        },
+        workspaces,
+      ),
+    ).toBeNull();
+    expect(billingInboxUsagePath(notice, [])).toBeNull();
   });
   test("all six kinds have concise, truthful copy with amounts in USD", () => {
     const kinds = [
