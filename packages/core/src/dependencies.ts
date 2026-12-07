@@ -81,7 +81,16 @@ export type SessionWorkflowClient = {
      */
     onFailure?: (tx: Database, error: unknown) => Promise<Error | null>;
   }) => Promise<void>;
-  deleteScheduledTaskSchedule: (input: { temporalScheduleId: string }) => Promise<void>;
+  /**
+   * Remove a deleted task's schedule. `workspaceId` and `scheduledTaskId`
+   * (from the cleanup claim) let the Postgres orchestrator also drop the
+   * task's orchestration row; without them only the Temporal Schedule goes.
+   */
+  deleteScheduledTaskSchedule: (input: {
+    temporalScheduleId: string;
+    workspaceId?: string;
+    scheduledTaskId?: string | null;
+  }) => Promise<void>;
   triggerScheduledTask: (input: {
     task: ScheduledTask;
     agentRunUsageIdempotencyKey: string;

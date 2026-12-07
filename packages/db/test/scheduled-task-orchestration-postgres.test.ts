@@ -8,9 +8,11 @@ import { sql } from "drizzle-orm";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "../src";
 import {
   claimDueScheduledTaskFires,
+  claimDueScheduledTaskFiresWithNextDue,
   compareAndSetScheduledTaskOwner,
   databaseClockMs,
   listScheduledTaskHandoverCandidates,
+  lockScheduledTaskFire,
   lockScheduledTaskOrchestration,
   nudgeScheduledTaskFire,
   readScheduledTaskOrchestration,
@@ -223,6 +225,14 @@ describe("migration 1877", () => {
     // Leased: only the row that was locked is claimable now.
     const again = await claimDueScheduledTaskFires(client.db, { limit: 50, leaseSeconds: 30 });
     expect(again.map((ref) => ref.taskId)).toEqual([locked.id]);
+    // Nothing is due now; the earliest fire not due yet is at most the hour-away one.
+    const idle = await claimDueScheduledTaskFiresWithNextDue(client.db, {
+      limit: 50,
+      leaseSeconds: 30,
+    });
+    expect(idle.claimed).toEqual([]);
+    expect(idle.nextDueInMs).toBeGreaterThan(0);
+    expect(idle.nextDueInMs!).toBeLessThanOrEqual(3_600_000);
     // The claim stamped the lease, which the task's own scope reads back.
     const leased = await withScheduledTaskScope(client.db, first, (tx) =>
       readScheduledTaskOrchestration(tx, dueA.id),
@@ -378,6 +388,49 @@ describe("migration 1877", () => {
         + (select count(*) from scheduled_task_orchestration_claims where task_id = ${owned.id}::uuid)
         as count`.then((found) => found.map((entry) => ({ count: Number(entry.count) })));
     expect(count).toBe(0);
+  });
+
+  test("the tick's lock read returns the row, the clock and the task's state, and waits at most its lock timeout", async () => {
+    if (!shared || !client) return;
+    const scope = await workspace();
+    const owned = await task(scope);
+    await save(owned);
+    const before = await databaseClockMs(client.db);
+    const read = await withScheduledTaskScope(client.db, scope, (tx) =>
+      lockScheduledTaskFire(tx, owned.id),
+    );
+    expect(read!.row.taskId).toBe(owned.id);
+    expect(read!.nowMs).toBeGreaterThanOrEqual(before);
+    expect(read!.task).toEqual({ visible: true, deleted: false, manual: false });
+    await shared.admin`
+      update scheduled_tasks set deleted_at = now(), status = 'paused' where id = ${owned.id}::uuid
+    `;
+    const deleted = await withScheduledTaskScope(client.db, scope, (tx) =>
+      lockScheduledTaskFire(tx, owned.id),
+    );
+    expect(deleted!.task).toEqual({ visible: true, deleted: true, manual: false });
+
+    // Another transaction holds the row: the read gives up after its timeout.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let lockedIt!: () => void;
+    const isLocked = new Promise<void>((resolve) => (lockedIt = resolve));
+    const holder = withScheduledTaskScope(client.db, scope, async (tx) => {
+      await lockScheduledTaskOrchestration(tx, owned.id);
+      lockedIt();
+      await held;
+    });
+    await isLocked;
+    const startedMs = Date.now();
+    try {
+      await expect(
+        withScheduledTaskScope(client.db, scope, (tx) => lockScheduledTaskFire(tx, owned.id, 300)),
+      ).rejects.toThrow();
+      expect(Date.now() - startedMs).toBeLessThan(3_000);
+    } finally {
+      release();
+      await holder;
+    }
   });
 });
 

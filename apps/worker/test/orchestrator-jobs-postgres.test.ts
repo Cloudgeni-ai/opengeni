@@ -87,6 +87,7 @@ async function runtime(
   options: {
     role?: "control" | "turn";
     onWorkflowDone?: Parameters<typeof openPostgresJobsRuntime>[0]["onWorkflowDone"];
+    idlePollMs?: number;
   } = {},
 ) {
   const opened = await openPostgresJobsRuntime({
@@ -94,7 +95,7 @@ async function runtime(
     db: client!.db,
     role: options.role ?? "control",
     log,
-    idlePollMs: 100,
+    idlePollMs: options.idlePollMs ?? 100,
     shutdownGraceMs: 2_000,
     ...(options.onWorkflowDone ? { onWorkflowDone: options.onWorkflowDone } : {}),
   });
@@ -373,6 +374,65 @@ describe("job engine on PostgreSQL", () => {
       (count) => count === 1,
     );
     expect(started[0]! - requested).toBeGreaterThanOrEqual(2_400);
+  }, 60_000);
+
+  test("a local start wakes its lane at once, a delayed one at its start time, a transactional one on nudge", async () => {
+    if (skip()) return;
+    const ran = new Map<string, number>();
+    // Idle polling far slower than every expectation below: only wakes can meet them.
+    const engine = await runtime(
+      {
+        indexDocument: async (input: { documentId: string }) =>
+          void ran.set(input.documentId, Date.now()),
+        deleteTransientObjects: async (input: { workspaceId: string }) =>
+          void ran.set(input.workspaceId, Date.now()),
+      },
+      { idlePollMs: 30_000 },
+    );
+    const idle = () => Bun.sleep(3_500);
+    const ranAfter = async (key: string, fromMs: number) => {
+      await until(
+        async () => ran.has(key),
+        (done) => done,
+      );
+      return ran.get(key)! - fromMs;
+    };
+
+    await idle();
+    const delayedAt = Date.now();
+    await engine.workflow.start("transientObjectDeletionWorkflow", {
+      workflowId: unique("transient-object-deletion"),
+      startDelay: 1_500,
+      args: [{ workspaceId: "delayed", objectKeys: ["k"] }],
+    });
+    const delayed = await ranAfter("delayed", delayedAt);
+    expect(delayed).toBeGreaterThanOrEqual(1_400);
+    expect(delayed).toBeLessThan(2_300);
+
+    await idle();
+    const immediateAt = Date.now();
+    await engine.workflow.start("documentIndexWorkflow", {
+      workflowId: unique("document-index"),
+      args: [{ documentId: "immediate" }],
+    });
+    expect(await ranAfter("immediate", immediateAt)).toBeLessThan(700);
+
+    await idle();
+    // A start in the caller's transaction is not visible before the commit,
+    // so it does not wake the lane itself; the caller nudges after committing.
+    await client!.db.transaction(async (tx) => {
+      await engine.jobs.startWorkflow(
+        {
+          workflowType: "documentIndexWorkflow",
+          workflowId: unique("document-index"),
+          input: { documentId: "transactional" },
+        },
+        tx,
+      );
+    });
+    const nudgedAt = Date.now();
+    engine.jobs.nudgeWorkflow("documentIndexWorkflow");
+    expect(await ranAfter("transactional", nudgedAt)).toBeLessThan(700);
   }, 60_000);
 
   test("a multi-step workflow carries its state and run id across steps", async () => {

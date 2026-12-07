@@ -419,6 +419,10 @@ export function orchestratorPgBossOptions(input: {
     monitorVacuum: false,
     registerInstance: false,
     useListenNotify: false,
+    // No pg-boss spans or metrics: they would cost CPU on every send, fetch and
+    // completion (a span each once an OpenTelemetry SDK is registered), and
+    // the workflow steps report through the worker's own observability.
+    openTelemetry: { enabled: false },
   } as ConstructorOptions;
 }
 
@@ -442,15 +446,32 @@ export type OrchestratorWorkflowStatus = "RUNNING" | "COMPLETED" | "FAILED";
  */
 export class OrchestratorJobs {
   readonly schema: string;
-  private readonly onStarted?: (lane: OrchestratorJobLane) => void;
+  private readonly onStarted?: (lane: OrchestratorJobLane, startAfter?: Date) => void;
 
   constructor(
     readonly boss: PgBoss,
     readonly db: Database,
-    options: { dbSchema: string; onStarted?: (lane: OrchestratorJobLane) => void },
+    options: {
+      dbSchema: string;
+      /**
+       * A job became available on `lane` (at `startAfter` when it is delayed).
+       * Called after the job is committed; a worker process uses it to wake its
+       * own lane instead of waiting for the next poll.
+       */
+      onStarted?: (lane: OrchestratorJobLane, startAfter?: Date) => void;
+    },
   ) {
     this.schema = orchestratorJobsSchema(options.dbSchema);
     if (options.onStarted) this.onStarted = options.onStarted;
+  }
+
+  /**
+   * Tell this process's lane that a job of `workflowType` is available. For
+   * a start made in the caller's transaction (startWorkflow with `tx`), which
+   * does not wake the lane itself: call it after that transaction commits.
+   */
+  nudgeWorkflow(workflowType: string, startAfter?: Date): void {
+    this.onStarted?.(orchestratorWorkflowEntry(workflowType).lane, startAfter);
   }
 
   /**
@@ -458,7 +479,9 @@ export class OrchestratorJobs {
    * with a waiting or running job is "already started" for every policy;
    * REJECT_DUPLICATE also rejects an id whose first job is still retained
    * (deterministic job id); FAILED_ONLY rejects an id whose latest run
-   * completed successfully.
+   * completed successfully. A start in the caller's `tx` does not wake the
+   * local lane (the job is not visible before the commit); the caller calls
+   * nudgeWorkflow after committing.
    */
   async startWorkflow(
     request: OrchestratorWorkflowStart,
@@ -498,7 +521,7 @@ export class OrchestratorJobs {
           ? await this.db.transaction(async (scoped) => await send(scoped))
           : await send(this.db);
     if (id === null) return "already_started";
-    this.onStarted?.(found.lane);
+    if (tx === undefined) this.onStarted?.(found.lane, request.startAfter);
     return "started";
   }
 
@@ -555,7 +578,7 @@ export class OrchestratorJobs {
       });
       return true;
     });
-    if (started) this.onStarted?.(found.lane);
+    if (started) this.onStarted?.(found.lane, request.startAfter);
     return started ? "started" : "coalesced";
   }
 
@@ -585,16 +608,24 @@ export class OrchestratorJobs {
       | { kind: "done"; outcome: OrchestratorWorkflowOutcome },
   ): Promise<boolean> {
     const queue = ORCHESTRATOR_JOB_QUEUES[lane];
+    if (outcome.kind === "done") {
+      // A last step only settles its job: one statement, no transaction.
+      const settled = await this.boss.complete(
+        queue,
+        { id: job.id, retryCount: job.retryCount } as never,
+        outcome.outcome,
+      );
+      return (settled as { affected?: number }).affected === 1;
+    }
     const advanced = await this.db.transaction(async (tx) => {
       const handle = orchestratorJobsTransaction(tx);
       const settled = await this.boss.complete(
         queue,
         { id: job.id, retryCount: job.retryCount } as never,
-        outcome.kind === "done" ? outcome.outcome : { step: job.data.step },
+        { step: job.data.step },
         { db: handle },
       );
       if ((settled as { affected?: number }).affected !== 1) return false;
-      if (outcome.kind === "done") return true;
       const data: OrchestratorJobData = {
         workflowType: job.data.workflowType,
         workflowId: job.data.workflowId,
@@ -618,7 +649,7 @@ export class OrchestratorJobs {
       }
       return true;
     });
-    if (advanced && outcome.kind === "next") this.onStarted?.(lane);
+    if (advanced) this.onStarted?.(lane, outcome.startAfter);
     return advanced;
   }
 

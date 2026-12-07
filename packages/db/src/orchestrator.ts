@@ -1225,11 +1225,15 @@ export async function orchestratorCoordinatorStatus(
   const purgeBacklog =
     input.retentionMs === undefined
       ? sql`null::float8`
-      : sql`(select count(*) from (select 1 from orchestrator_turn_dispatches
+      : // Oldest first through the processed index, so the count reads the
+        // capped rows only; unordered, the plan is a sequential scan of the
+        // whole table, which during a backlog is large.
+        sql`(select count(*) from (select 1 from orchestrator_turn_dispatches
           where outcome_processed_at is not null
             and outcome_processed_at < now() - ${input.retentionMs} * interval '1 millisecond'
             and state not in ('queued', 'running')
-          limit ${input.purgeBacklogCap ?? 100_000}) b)::float8`;
+          order by outcome_processed_at
+          limit ${input.purgeBacklogCap ?? 10_000}) b)::float8`;
   const [row] = await rawRows<{
     due: number;
     oldest_ms: number | null;
@@ -1282,9 +1286,14 @@ export async function orchestratorPostgresOwnedWork(
 ): Promise<OrchestratorPostgresOwnedWork> {
   const [row] = await rawRows<{ sessions: number; dispatches: number; schedules: number }>(
     db,
+    // Sessions counted as two disjoint halves, each the predicate of a
+    // partial index (leased_idx, due_idx): the combined `or` matches neither
+    // and reads the whole table, parked and idle rows alike, on every report.
     sql`select
-      (select count(*) from orchestrator_sessions
-        where backend = 'postgres' and (lease_owner is not null or next_wake_at is not null))::float8 as sessions,
+      ((select count(*) from orchestrator_sessions
+          where backend = 'postgres' and lease_owner is not null)
+        + (select count(*) from orchestrator_sessions
+          where backend = 'postgres' and lease_owner is null and next_wake_at is not null))::float8 as sessions,
       (select count(*) from orchestrator_turn_dispatches
         where outcome_processed_at is null)::float8 as dispatches,
       (select count(*) from scheduled_task_orchestration_claims
