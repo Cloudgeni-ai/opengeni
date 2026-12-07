@@ -150,7 +150,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "b5059e2f7f3cf3b00469d618ad13ae0a91dab6b18e3f0e94c1b2f9a7867f6bbb"
+      "sha256": "edc3ad8111f837429b926a02b98d84ef9f03a343b28b0a61973720ab003bdfc5"
     },
     {
       "path": ".github/workflows/release-embedded.yml",

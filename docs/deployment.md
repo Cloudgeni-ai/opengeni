@@ -3251,22 +3251,29 @@ Each attestation is bound to an exact digest and is stored both in GitHub's
 attestation store and as an OCI referrer next to the artifact in the registry.
 
 Only versions published by `release.yml` or `release-embedded.yml` (those with
-a `release-bom.json`) are attested. Canary charts and `canary-sha-*` images
-are not. Releases built before attestation was added carry none, and a hotfix
+a `release-bom.json`) are attested by the release workflows. Canary charts
+and `canary-sha-*` images are not, apart from the main CI provenance on the
+sandbox, relay and desktop canaries that a release may promote. Releases built before attestation was added carry none, and a hotfix
 can still reuse an image built by such an earlier candidate: verify every
 digest in the BOM, and treat one without an attestation as unverified.
 
 | Artifact | Digest source | Signing workflow |
 | --- | --- | --- |
-| The seven BOM images (`opengeni-api`, `-worker`, `-web`, `-relay`, `-sandbox`, `-artifact-materializer`, `-artifact-outbox-dispatcher`; migrations reuse the API image) | `images[].digest` in `release-bom.json` | `.github/workflows/release-candidate.yml` |
-| `opengeni-desktop` (the chart's default `desktop.imageRef`) | the digest in the packaged chart's `values.yaml` | `.github/workflows/release-candidate.yml` |
+| The BOM images (`opengeni-api`, `-worker`, `-web`, `-relay`, `-sandbox`, `-artifact-materializer`, `-artifact-outbox-dispatcher`, and `-app-runtime` when the release ships it; migrations reuse the API image) | `images[].digest` in `release-bom.json` | `.github/workflows/release-candidate.yml`, or `.github/workflows/ci.yml` for a promoted main CI image |
+| `opengeni-desktop` (the chart's default `desktop.imageRef`) | the digest in the packaged chart's `values.yaml` | `.github/workflows/release-candidate.yml`, or `.github/workflows/ci.yml` when promoted |
 | Helm chart `charts/opengeni/opengeni` | `chart.manifestDigest` in `release-bom.json` | `.github/workflows/release.yml` or `.github/workflows/release-embedded.yml` |
 
 Images are attested by the candidate run that built them, before its receipt
 exists; release publication promotes those same digests and attests only the
 chart, whose OCI manifest is created by the final release job. A hotfix that
 reuses an image by digest keeps the attestation of the earlier candidate run
-that built it, if that run attested it. Every signing workflow runs from an
+that built it, if that run attested it. A sandbox, relay or desktop image
+promoted from main CI (see "Promoted main CI images" above) keeps the
+provenance main CI signed: certificate identity
+`https://github.com/Cloudgeni-ai/opengeni/.github/workflows/ci.yml@refs/heads/main`,
+stored in GitHub's attestation store only (not as an OCI referrer). The
+release's `release-candidate-reuse.json`, attested by the candidate run, lists
+each promoted digest. Every release signing workflow runs from an
 `opengeni-release-head-<40-hex controller SHA>` tag, so the certificate identity
 is `https://github.com/Cloudgeni-ai/opengeni/<workflow path>@refs/tags/opengeni-release-head-<sha>`
 and the issuer is `https://token.actions.githubusercontent.com`. Attestations
@@ -3303,7 +3310,10 @@ cosign verify-attestation \
 ```
 
 For the chart, use the chart reference and the `release(-embedded)?\.yml`
-identity shown above. Always pin the signer workflow or identity: `--owner`
+identity shown above. A promoted main CI image has no attestation in the
+registry, so verify it with
+`gh attestation verify ... --signer-workflow Cloudgeni-ai/opengeni/.github/workflows/ci.yml`
+instead. Always pin the signer workflow or identity: `--owner`
 alone accepts an attestation from any workflow in the organization, including
 ones that attest other images.
 

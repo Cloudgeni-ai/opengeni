@@ -1937,7 +1937,10 @@ describe("release image workflow contract", () => {
       "Verify candidate images support anonymous pull",
     );
     const receipt = stepIndex(candidate, "candidate", "Write immutable candidate receipt");
-    const attestations = candidateSteps.filter((step) => step.uses === attest);
+    // Image attestations name a digest; the main CI promotion record is a file.
+    const attestations = candidateSteps.filter(
+      (step) => step.uses === attest && step.with?.["subject-digest"] !== undefined,
+    );
     const roles = [
       "api",
       "worker",
@@ -1946,8 +1949,11 @@ describe("release image workflow contract", () => {
       "relay",
       "artifact-materializer",
       "artifact-outbox-dispatcher",
+      "app-runtime",
       "desktop",
     ];
+    // Promoted main CI images keep main CI's provenance.
+    const promoted = new Set(["sandbox", "relay", "desktop"]);
     expect(attestations).toHaveLength(roles.length);
     for (const role of roles) {
       const key = role.replaceAll("-", "_");
@@ -1963,7 +1969,10 @@ describe("release image workflow contract", () => {
         "push-to-registry": true,
       });
       // Reused hotfix digests were built, and attested, by an earlier run.
-      expect(step!.if, role).toBe(`\${{ steps.reuse.outputs.${key} != 'true' }}`);
+      let condition = `steps.reuse.outputs.${key} != 'true'`;
+      if (promoted.has(role)) condition += ` && steps.main-promoted.outputs.${key} != 'true'`;
+      if (role === "app-runtime") condition += ` && steps.app-runtime.outputs.digest != ''`;
+      expect(step!.if, role).toBe(`\${{ ${condition} }}`);
       const index = candidateSteps.indexOf(step!);
       expect(index, role).toBeGreaterThan(candidateSteps.findIndex((s) => s.id === role));
       // Before the publishing credential is dropped and before any receipt exists.

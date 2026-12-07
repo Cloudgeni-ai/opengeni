@@ -95,7 +95,7 @@ gh attestation verify \
   --signer-workflow Cloudgeni-ai/opengeni/.github/workflows/release-candidate.yml
 ```
 
-Only versions published with a release BOM are attested; canary images and charts are not.
+Only versions published with a release BOM are attested; canary images and charts are not. A release can reuse the sandbox, relay or desktop image that main CI built; those keep main CI's provenance, so verify them with `--signer-workflow Cloudgeni-ai/opengeni/.github/workflows/ci.yml`. The release's `release-candidate-reuse.json` lists which ones.
 
 The same check works on a copy in your own registry, such as Azure Container Registry, as long as the copy kept the digest (`az acr import`, `oras cp`, or `crane copy`). To verify with cosign, from the mirror alone, or without access to GitHub, follow [Verifying release images and the chart](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#verifying-release-images-and-the-chart).
 

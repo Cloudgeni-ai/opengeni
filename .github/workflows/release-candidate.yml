@@ -983,7 +983,9 @@ jobs:
       # publishing credential is still present and before the receipt exists, so
       # a failed attestation leaves only this attempt's run-scoped candidate tags
       # and no receipt that release.yml could promote. Images a hotfix reuses
-      # keep the attestation of the candidate run that built them.
+      # keep the attestation of the candidate run that built them, and promoted
+      # main CI images keep main CI's provenance (verified above before
+      # promotion; this run attests the promotion record instead).
       - name: Attest API candidate build provenance
         if: ${{ steps.reuse.outputs.api != 'true' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -1009,7 +1011,7 @@ jobs:
           push-to-registry: true
 
       - name: Attest sandbox candidate build provenance
-        if: ${{ steps.reuse.outputs.sandbox != 'true' }}
+        if: ${{ steps.reuse.outputs.sandbox != 'true' && steps.main-promoted.outputs.sandbox != 'true' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-sandbox
@@ -1017,7 +1019,7 @@ jobs:
           push-to-registry: true
 
       - name: Attest relay candidate build provenance
-        if: ${{ steps.reuse.outputs.relay != 'true' }}
+        if: ${{ steps.reuse.outputs.relay != 'true' && steps.main-promoted.outputs.relay != 'true' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-relay
@@ -1040,8 +1042,17 @@ jobs:
           subject-digest: ${{ steps.artifact-outbox-dispatcher.outputs.digest }}
           push-to-registry: true
 
+      # A hotfix source that predates the app runtime resolves no digest.
+      - name: Attest app runtime candidate build provenance
+        if: ${{ steps.reuse.outputs.app_runtime != 'true' && steps.app-runtime.outputs.digest != '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-app-runtime
+          subject-digest: ${{ steps.app-runtime.outputs.digest }}
+          push-to-registry: true
+
       - name: Attest desktop candidate build provenance
-        if: ${{ steps.reuse.outputs.desktop != 'true' }}
+        if: ${{ steps.reuse.outputs.desktop != 'true' && steps.main-promoted.outputs.desktop != 'true' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-desktop
