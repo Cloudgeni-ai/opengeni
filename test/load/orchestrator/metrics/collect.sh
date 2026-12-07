@@ -39,6 +39,8 @@ snapshot() {
   q postgres "select datname, numbackends, xact_commit, xact_rollback, blks_read, blks_hit, tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted, temp_files, temp_bytes, deadlocks, now() at
               from pg_stat_database where datname in ('opengeni','temporal','temporal_visibility')" > "$f/databases.tsv"
   q postgres "select pg_database_size('opengeni') opengeni_bytes, pg_database_size('temporal') temporal_bytes, pg_database_size('temporal_visibility') visibility_bytes" > "$f/sizes.tsv"
+  # Server-wide WAL volume (all databases): rate = after − before over the run.
+  q postgres "select now() at, wal_records, wal_fpi, wal_bytes, wal_buffers_full from pg_stat_wal" > "$f/wal.tsv" 2>/dev/null || true
   log "sql snapshot $label → $f"
 }
 

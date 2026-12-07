@@ -42,6 +42,8 @@ echo "{\"name\":\"$name\",\"multiplier\":$mult,\"sessions\":$sessions,\"turnRepl
 bun "$HERE/loadgen/loadgen.ts" analyze "$out"/loadgen.*.ndjson > "$out/summary.json"
 if [ "${STAGE_SAMPLES:-40}" -gt 0 ] && [ "$orchestrator" = temporal ]; then
   python3 "$HERE/metrics/temporal-stages.py" --samples "${STAGE_SAMPLES:-40}" "$out"/loadgen.*.ndjson > "$out/stages.json" || log "stage breakdown failed"
+elif [ "$orchestrator" = postgres ]; then
+  python3 "$HERE/metrics/pg-stages.py" "$out"/loadgen.*.ndjson > "$out/stages.json" || log "stage breakdown failed"
 fi
 # Azure Monitor lags a minute or two behind
 wait_until=$(( to_epoch + 120 ))

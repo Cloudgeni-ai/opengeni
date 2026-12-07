@@ -44,6 +44,21 @@ def pgstage(c, name):
     return f"{q.get('0.5', '–')} / {q.get('0.95', '–')} / {q.get('0.99', '–')}"
 
 
+def wal_rate(d):
+    """WAL MB/s and records/s between sql-before and sql-after (server-wide)."""
+    from datetime import datetime
+    a, b = tsv(os.path.join(d, "sql-before"), "wal.tsv"), tsv(os.path.join(d, "sql-after"), "wal.tsv")
+    if not a or not b:
+        return None
+    t = lambda r: datetime.fromisoformat(r["at"].split("+")[0].replace(" ", "T") + "+00:00").timestamp()
+    dt = t(b[0]) - t(a[0])
+    if dt <= 0:
+        return None
+    mb = (int(b[0]["wal_bytes"]) - int(a[0]["wal_bytes"])) / dt / 1e6
+    rec = (int(b[0]["wal_records"]) - int(a[0]["wal_records"])) / dt
+    return f"{mb:.2f} ({rec:.0f})"
+
+
 def get(obj, *path):
     for p in path:
         if not isinstance(obj, dict):
@@ -145,6 +160,7 @@ row("Postgres IOPS (avg / max)", lambda c: az(c, "iops"))
 row("Postgres disk IOPS consumed % (avg / max)", lambda c: az(c, "disk_iops_consumed_percentage"))
 row("Postgres connections (avg / max)", lambda c: az(c, "active_connections"))
 row("Postgres tps (max)", lambda c: (c["az"].get("tps") or {}).get("max_of_max"))
+row("WAL written, MB/s over the run (records/s)", lambda c: wal_rate(c["d"]))
 row("Commits queued on NOTIFY lock (mean / max per sample)", lambda c: f"{sum(c['notify']) / c['samples']:.0f} / {max(c['notify'])}" if c["notify"] else None)
 row("Sessions waiting on Lock:object (mean / max per sample)", lambda c: f"{sum(c['lockobj']) / c['samples']:.0f} / {max(c['lockobj'])}" if c["lockobj"] else None)
 row("API CPU cores (avg / max)", lambda c: comp(c, "cpu_cores_by_component", "opengeni-api"))
