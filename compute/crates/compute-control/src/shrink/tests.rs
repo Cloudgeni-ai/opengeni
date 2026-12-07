@@ -1048,11 +1048,61 @@ fn a_rotation_asks_for_one_replacement_at_most() {
     );
     shrinker.replaced("h-a", Ok(()));
     assert_eq!(
+        rotate(&mut shrinker, start + secs(30), &three(), &not_spare),
+        Step::Hold,
+        "growth acknowledged, but no new host listed yet: nothing drains, nothing more is asked"
+    );
+    assert_eq!(
         rotate(&mut shrinker, start + secs(120), &four, &not_spare),
         Step::Drain("h-a".into()),
         "the new host registered: the old one goes, with no second replacement"
     );
     assert_eq!(shrinker.seen(start).replacements, 1);
+
+    // Above its minimum, a live host counted before the growth is no
+    // replacement: only a host that was not there.
+    let five = group(&[
+        ("h-a", 10, Live),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+        ("h-d", 30, Live),
+        ("h-e", 30, Live),
+    ]);
+    let at_three = |shrinker: &mut Shrinker, at: Instant, group: &Group| {
+        rotate_with(shrinker, at, ScaleDecision::Hold, group, &not_spare, 0, 3)
+    };
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        at_three(&mut shrinker, start, &four),
+        Step::Replace("h-a".into())
+    );
+    shrinker.replaced("h-a", Ok(()));
+    assert_eq!(at_three(&mut shrinker, start + secs(30), &four), Step::Hold);
+    assert_eq!(
+        at_three(&mut shrinker, start + secs(120), &five),
+        Step::Drain("h-a".into())
+    );
+
+    // A replacement that never registers is asked again after a drain
+    // window.
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        at_three(&mut shrinker, start, &four),
+        Step::Replace("h-a".into())
+    );
+    shrinker.replaced("h-a", Ok(()));
+    assert_eq!(
+        at_three(
+            &mut shrinker,
+            start + RULES.drain_within.saturating_sub(secs(1)),
+            &four
+        ),
+        Step::Hold
+    );
+    assert_eq!(
+        at_three(&mut shrinker, start + RULES.drain_within, &four),
+        Step::Replace("h-a".into())
+    );
 
     // A group already a host past its maximum (an earlier leader's
     // replacement) is not grown again: that host stands in.

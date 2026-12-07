@@ -233,9 +233,14 @@ if [ "$console_log" != off ] && [ -c "$tty" ]; then
 fi
 if [ "$console_running" = yes ]; then
   # A package that writes the rule anew has it set aside again. A file
-  # with any other rule in it is left be: a repeated line loses nothing.
-  if [ -e "$google_rule" ] &&
-    [ -z "$(grep -Ev '^[[:space:]]*(#|$)' "$google_rule" | grep -v '/dev/console' || true)" ]; then
+  # with anything but comments and plain selector lines writing to
+  # /dev/console, or that cannot be read, is left be: a repeated line
+  # loses nothing. grep answers 1 when no line is anything else.
+  other_rules=0
+  [ ! -f "$google_rule" ] ||
+    grep -Evq '^[[:space:]]*(#.*)?$|^[[:space:]]*[a-z*][a-z0-9*.,;=!]*[[:space:]]+-?/dev/console[[:space:]]*$' "$google_rule" ||
+    other_rules=$?
+  if [ -f "$google_rule" ] && [ "$other_rules" -eq 1 ]; then
     mv -f "$google_rule" "$google_rule_off"
     systemctl try-restart rsyslog.service || true
   fi

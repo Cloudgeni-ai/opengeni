@@ -197,6 +197,16 @@ printf '%s\n' 'auth.* /var/log/auth-copy' >>"$google"
 setup
 [ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "console log: a console rule file with other rules left be" || bad "console log: other rules set aside with the console rule"
 expect "console log: nothing restarted for a file left be" 0 "$(calls 'try-restart rsyslog')"
+# Nor one whose other rule only mentions the console.
+host 32874672 22884
+printf '%s\n' 'if $msg contains "/dev/console" then action(type="omfile" file="/var/log/console-errors.log")' >>"$google"
+setup
+[ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "console log: a rule mentioning the console left be" || bad "console log: a rule mentioning the console set aside"
+# Plain console lines of any selector, sync or not, are the console rule.
+host 32874672 22884
+printf '%s\n' '  kern.warning;daemon.!=debug   -/dev/console' '*.emerg /dev/console' >>"$google"
+setup
+[ ! -e "$google" ] && ok "console log: plain console lines set aside" || bad "console log: plain console lines left in place"
 
 # console-log, against a stand-in journal: $JOURNAL, one entry a line,
 # each entry's place its line number. Like journalctl, the stand-in shows
