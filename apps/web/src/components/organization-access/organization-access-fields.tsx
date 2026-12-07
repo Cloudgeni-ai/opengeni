@@ -238,8 +238,8 @@ export function PermissionChecklist({
 }: {
   selected: readonly string[];
   canGrant: (permission: string) => boolean;
-  /** Why a permission is off, naming who can give it. */
-  withheldHint?: string;
+  /** Why a permission is off, naming who can give it; per permission when they differ. */
+  withheldHint?: string | ((permission: string) => string);
   disabled?: boolean;
   onChange: (next: string[]) => void;
 }) {
@@ -261,7 +261,15 @@ export function PermissionChecklist({
                     description={
                       <span className="font-mono">
                         {permission}
-                        {allowed ? null : <span className="font-sans"> · {withheldHint}</span>}
+                        {allowed ? null : (
+                          <span className="font-sans">
+                            {" "}
+                            ·{" "}
+                            {typeof withheldHint === "function"
+                              ? withheldHint(permission)
+                              : withheldHint}
+                          </span>
+                        )}
                       </span>
                     }
                     checked={allowed && selected.includes(permission)}

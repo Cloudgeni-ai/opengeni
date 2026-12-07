@@ -29,6 +29,7 @@ import {
 } from "@opengeni/contracts/claude-subscription-model-ids";
 import {
   authorizationHoldsOrganizationPermission,
+  requireAgentOrganizationPermissionsHeld,
   requireExplicitPermissionDelegation,
 } from "../access";
 import { acceptSessionFileAttachments } from "@opengeni/db";
@@ -1103,6 +1104,13 @@ export type SessionCreateRequestOptions = {
    * entry points only; not part of the public create request.
    */
   agentAccessSubjectId?: string;
+  /**
+   * The caller's resolved authorization, for entry points that create without
+   * passing it as the request authorization (the first-party MCP tool). Used
+   * only to prove organization powers the new chat's agent receives; it
+   * changes nothing else about the create. Trusted entry points only.
+   */
+  organizationAuthority?: AccessGrantAuthorization;
 };
 
 const AGENT_CHILD_AUTOMATIC_TITLE_CONTEXT_KEY = "agentChildAutomaticTitle" as const;
@@ -4085,6 +4093,15 @@ async function createSessionForRequestInFileScope(
     });
   }
   requireExplicitPermissionDelegation(grant, firstPartyMcpPermissions ?? []);
+  // A child keeps what its parent's agent literally holds (that was checked
+  // when the parent got it); anything else needs the caller's own grant.
+  requireAgentOrganizationPermissionsHeld(
+    authorization ?? requestOptions.organizationAuthority,
+    grant,
+    (firstPartyMcpPermissions ?? []).filter(
+      (permission) => !parentFirstPartyMcpPermissions?.includes(permission),
+    ),
+  );
   for (const permission of firstPartyMcpPermissions ?? []) {
     if (!hasPermission(grant.permissions, permission)) {
       throw new HTTPException(403, {
@@ -6160,6 +6177,7 @@ export async function updateSessionToolPolicy(
   grant: AccessGrant,
   sessionId: string,
   request: UpdateSessionToolPolicyRequest,
+  authorization?: AccessGrantAuthorization,
 ): Promise<Session> {
   await requireSessionAuthorization(deps, grant, {
     sessionId,
@@ -6529,6 +6547,16 @@ export async function updateSessionToolPolicy(
       const currentFirstPartyMcpPermissions = [
         ...(session.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS),
       ];
+      // What the chat already holds may stay; an organization power it gains
+      // needs the caller's own organization grant.
+      if (requestedFirstPartyMcpPermissions)
+        requireAgentOrganizationPermissionsHeld(
+          authorization,
+          grant,
+          requestedFirstPartyMcpPermissions.filter(
+            (permission) => !currentFirstPartyMcpPermissions.includes(permission),
+          ),
+        );
       if (requestedFirstPartyMcpPermissions && session.parentSessionId) {
         const parent = await context.getLockedSession(session.parentSessionId);
         if (!parent) {

@@ -442,13 +442,18 @@ import {
   type UpdateOrganizationApiKeyRequest,
 } from "@opengeni/contracts";
 import {
+  OrganizationApiKeyChangedError,
   organizationApiKeyAllowsWorkspace,
   organizationApiKeyPolicyProjection,
   readOrganizationApiKeyWorkspaceScopes,
   replaceOrganizationApiKeyWorkspaceScope,
+  sameOrganizationKeyAccess,
   validateOrganizationApiKeyWorkspaceScope,
 } from "./organization-api-key-access";
-export { OrganizationApiKeyWorkspaceScopeError } from "./organization-api-key-access";
+export {
+  OrganizationApiKeyChangedError,
+  OrganizationApiKeyWorkspaceScopeError,
+} from "./organization-api-key-access";
 export * from "./personal-api-keys";
 export * from "./account-deletion";
 export * from "./organization-privacy-preferences";
@@ -459,6 +464,7 @@ import {
   effectiveKeyPermissions,
   insertOrganizationServiceAccount,
   lockOrganizationServiceAccount,
+  OrganizationServiceAccountNotFoundError,
   OrganizationServiceAccountRoleError,
   permissionsBeyondServiceAccountRole,
   serviceAccountsForKeys,
@@ -5643,26 +5649,60 @@ export async function updateOrganizationApiKey(
   accountId: string,
   keyId: string,
   input: UpdateOrganizationApiKeyRequest,
+  options: {
+    /**
+     * The access the caller checked the change against. If the key's access
+     * changed since, this change is refused instead of applied on top
+     * (OrganizationApiKeyChangedError). Renames don't count.
+     */
+    expectedAccess?: Pick<ApiKey, "permissions" | "permissionMode" | "workspaceScope">;
+    /**
+     * The caller manages only keys held by member service accounts: a holder
+     * made an admin since refuses the change (OrganizationApiKeyChangedError).
+     */
+    memberHolderOnly?: boolean;
+  } = {},
 ): Promise<ApiKey | null> {
   return withRlsContext(db, { accountId, workspaceId: null }, async (tx) => {
-    const [prior] = await tx
-      .select()
-      .from(schema.apiKeys)
-      .where(
-        and(
-          eq(schema.apiKeys.accountId, accountId),
-          eq(schema.apiKeys.id, keyId),
-          isNull(schema.apiKeys.workspaceId),
-          eq(schema.apiKeys.credentialKind, "organization"),
-        ),
-      )
-      .for("update");
-    if (!prior) return null;
+    const keyMatch = and(
+      eq(schema.apiKeys.accountId, accountId),
+      eq(schema.apiKeys.id, keyId),
+      isNull(schema.apiKeys.workspaceId),
+      eq(schema.apiKeys.credentialKind, "organization"),
+    );
     const policy = input.policy ? normalizeOrganizationAccessPolicy(input.policy) : undefined;
+    // The holder first, then the key: the order service account changes lock
+    // them in. A key's holder never changes.
+    const [held] = await tx
+      .select({ serviceAccountId: schema.apiKeys.serviceAccountId })
+      .from(schema.apiKeys)
+      .where(keyMatch);
+    if (!held) return null;
+    const holder =
+      held.serviceAccountId && (policy || options.memberHolderOnly)
+        ? await lockOrganizationServiceAccount(tx, accountId, held.serviceAccountId).catch(
+            (error: unknown) => {
+              // A deleted holder can't have become an admin; its keys are revoked.
+              if (!policy && error instanceof OrganizationServiceAccountNotFoundError) return null;
+              throw error;
+            },
+          )
+        : null;
+    const [prior] = await tx.select().from(schema.apiKeys).where(keyMatch).for("update");
+    if (!prior) return null;
+    if (options.expectedAccess) {
+      const current = mapApiKey(
+        prior,
+        (await readOrganizationApiKeyWorkspaceScopes(tx, [prior])).get(prior.id),
+      );
+      if (!sameOrganizationKeyAccess(current, options.expectedAccess))
+        throw new OrganizationApiKeyChangedError();
+    }
     if (policy)
       await validateOrganizationApiKeyWorkspaceScope(tx, accountId, policy.workspaceScope);
-    if (policy && prior.serviceAccountId) {
-      const holder = await lockOrganizationServiceAccount(tx, accountId, prior.serviceAccountId);
+    if (options.memberHolderOnly && holder?.role === "admin")
+      throw new OrganizationApiKeyChangedError();
+    if (policy && holder) {
       const beyond = permissionsBeyondServiceAccountRole(holder.role, policy.permissions);
       if (beyond.length > 0) throw new OrganizationServiceAccountRoleError(beyond);
     }

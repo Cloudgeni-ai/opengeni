@@ -10,8 +10,52 @@ import {
   ORGANIZATION_PERMISSION_GROUPS,
   apiKeyPolicySummary,
   connectedAgentDefaultPolicy,
+  creatorCanGive,
+  creatorCanGiveInChosenWorkspaces,
   serviceAccountFullAccessPermissions,
 } from "./organization-access";
+
+describe("what an organization admin who isn't the owner can give a key", () => {
+  const creator = {
+    organizationId: "org",
+    accountGrants: [
+      {
+        accountId: "org",
+        permissions: ["account:read", "members:manage", "workspace:create", "billing:read"],
+      },
+    ],
+    workspaceGrants: [
+      { accountId: "org", workspaceId: "team", permissions: ["workspace:read", "secrets:read"] },
+      { accountId: "other", workspaceId: "ops", permissions: ["secrets:read"] },
+    ],
+  };
+
+  const all = { kind: "all" } as const;
+  const selected = (...workspaceIds: string[]) => ({ kind: "selected" as const, workspaceIds });
+
+  test("everyday work everywhere, secret values only where they read them", () => {
+    expect(creatorCanGive(creator, all, "sessions:write")).toBe(true);
+    expect(creatorCanGive(creator, selected("team", "ops"), "sessions:write")).toBe(true);
+    expect(creatorCanGive(creator, selected("team"), "secrets:read")).toBe(true);
+    // Another organization's grant doesn't count.
+    expect(creatorCanGive(creator, selected("team", "ops"), "secrets:read")).toBe(false);
+    // Every workspace includes ones created later, where they hold nothing yet.
+    expect(creatorCanGive(creator, all, "secrets:read")).toBe(false);
+    expect(creatorCanGive(creator, all, "members:manage")).toBe(false);
+    // Secret values are theirs to give for Team, so only chosen workspaces are the limit.
+    expect(creatorCanGiveInChosenWorkspaces(creator, "secrets:read", ["team", "ops"])).toBe(true);
+    expect(creatorCanGiveInChosenWorkspaces(creator, "members:manage", ["team"])).toBe(false);
+    // Only workspaces a key can choose count (never a Personal one).
+    expect(creatorCanGiveInChosenWorkspaces(creator, "secrets:read", ["ops"])).toBe(false);
+  });
+
+  test("organization powers only from their own organization grant", () => {
+    expect(creatorCanGive(creator, all, "billing:read")).toBe(true);
+    expect(creatorCanGive(creator, all, "billing:manage")).toBe(false);
+    expect(creatorCanGive(creator, selected("team"), "account:admin")).toBe(false);
+    expect(creatorCanGive(creator, selected("team"), "usage_allowances:manage")).toBe(false);
+  });
+});
 
 describe("connected agent sign-in defaults", () => {
   test("starts with Read only plus exactly the everyday-work set", () => {
