@@ -1756,6 +1756,10 @@ jobs:
           terraform -chdir=deploy/terraform/gcp init -backend=false
           terraform -chdir=deploy/terraform/gcp validate
           terraform -chdir=deploy/terraform/gcp test
+          terraform -chdir=deploy/terraform/aws-vm fmt -check -recursive
+          terraform -chdir=deploy/terraform/aws-vm init -backend=false
+          terraform -chdir=deploy/terraform/aws-vm validate
+          terraform -chdir=deploy/terraform/aws-vm test
 
   artifact-runtime:
     name: Build exact artifact runtime inputs

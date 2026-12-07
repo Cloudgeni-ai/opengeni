@@ -1,12 +1,14 @@
-# Opengeni on two kinds of plain EC2 machines (platform = "vm"):
-# - the stack: one instance running k3s with the chart's single-node profile
-#   and compute-control, behind Caddy with Let's Encrypt certificates;
-# - compute hosts: instances with nested virtualization running the compute
-#   host agent (Firecracker sandboxes), archiving to S3.
-# The stack makes the hosts' authority itself and issues each host's first
-# certificate with `compute-control issue-host-certificate`, handing it over
-# in a Secrets Manager secret only that host can read; no private key passes
-# through Terraform state.
+# Opengeni on plain EC2 machines (platform = "vm"):
+# - the stack (stack.tf): one instance running k3s with the chart's
+#   single-node profile and compute-control, behind Caddy with Let's
+#   Encrypt certificates;
+# - compute hosts (this file): instances with nested virtualization running
+#   the compute host agent (Firecracker sandboxes), archiving to S3.
+# With existing_control there is no stack: the hosts join a compute-control
+# that runs elsewhere (for example in EKS through the Helm chart).
+# Each host's first certificate reaches it through a Secrets Manager secret
+# only that host can read, filled by the stack (or by the operator with
+# existing_control); no private key passes through Terraform state.
 
 data "aws_availability_zones" "available" {
   state = "available"
@@ -37,18 +39,19 @@ data "aws_ami" "ubuntu" {
 }
 
 locals {
-  zone        = sort(tolist(setintersection(data.aws_availability_zones.available.names, data.aws_ec2_instance_type_offerings.host.locations)))[0]
-  stack_ip    = cidrhost(aws_subnet.main.cidr_block, 10)
-  hosts_port  = 30843
-  host_names  = [for i in range(var.host_count) : "${var.name_prefix}-host-${i + 1}"]
-  domain      = var.domain != "" ? var.domain : "${replace(aws_eip.stack.public_ip, ".", "-")}.sslip.io"
-  bundle_key  = "bundles/${basename(var.host_bundle.path)}"
-  ami         = var.ami_id != "" ? var.ami_id : data.aws_ami.ubuntu.id
-  key_name    = var.ssh_public_key == "" ? null : aws_key_pair.main[0].key_name
-  admin_cidrs = concat(var.allowed_cidrs, [var.vpc_cidr, "${aws_eip.stack.public_ip}/32"], [for ip in aws_eip.host : "${ip.public_ip}/32"])
+  stack      = var.existing_control == null
+  zone       = sort(tolist(setintersection(data.aws_availability_zones.available.names, data.aws_ec2_instance_type_offerings.host.locations)))[0]
+  stack_ip   = cidrhost(aws_subnet.main.cidr_block, 10)
+  hosts_port = 30843
+  host_names = [for i in range(var.host_count) : "${var.name_prefix}-host-${i + 1}"]
+  bundle_key = "bundles/${basename(var.host_bundle.path)}"
+  ami        = var.ami_id != "" ? var.ami_id : data.aws_ami.ubuntu.id
+  key_name   = var.ssh_public_key == "" ? null : aws_key_pair.main[0].key_name
+  # The hosts connect here; compute-control dials them back on 7443.
+  control_url = local.stack ? "https://${local.stack_ip}:${local.hosts_port}" : var.existing_control.url
 }
 
-# Network: one public subnet; both machines have their own public address.
+# Network: one public subnet; every machine has its own public address.
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr
   enable_dns_hostnames = true
@@ -81,23 +84,12 @@ resource "aws_route_table_association" "main" {
   route_table_id = aws_route_table.main.id
 }
 
-resource "aws_eip" "stack" {
-  domain = "vpc"
-  tags   = { Name = "${var.name_prefix}-stack" }
-}
-
-# Hosts get fixed addresses too: sandboxes reach the stack's public names
-# (files, relay) from them, and the stack admits exactly these.
+# Hosts get fixed addresses: sandboxes reach Opengeni's public names (files,
+# relay) from them, and Opengeni admits exactly these.
 resource "aws_eip" "host" {
   count  = var.host_count
   domain = "vpc"
   tags   = { Name = local.host_names[count.index] }
-}
-
-resource "aws_security_group" "stack" {
-  name        = "${var.name_prefix}-stack"
-  description = "Opengeni stack"
-  vpc_id      = aws_vpc.main.id
 }
 
 resource "aws_security_group" "host" {
@@ -106,65 +98,25 @@ resource "aws_security_group" "host" {
   vpc_id      = aws_vpc.main.id
 }
 
-resource "aws_vpc_security_group_egress_rule" "all" {
-  for_each          = { stack = aws_security_group.stack.id, host = aws_security_group.host.id }
-  security_group_id = each.value
+resource "aws_vpc_security_group_egress_rule" "host" {
+  security_group_id = aws_security_group.host.id
   ip_protocol       = "-1"
   cidr_ipv4         = "0.0.0.0/0"
 }
 
-# Let's Encrypt's HTTP challenge; Caddy redirects everything else to HTTPS.
-resource "aws_vpc_security_group_ingress_rule" "stack_acme" {
-  security_group_id = aws_security_group.stack.id
+# compute-control outside this VPC dials each host's public address.
+resource "aws_vpc_security_group_ingress_rule" "host_from_control" {
+  for_each          = toset(local.stack ? [] : var.existing_control.dial_cidrs)
+  security_group_id = aws_security_group.host.id
   ip_protocol       = "tcp"
-  from_port         = 80
-  to_port           = 80
-  cidr_ipv4         = "0.0.0.0/0"
-}
-
-resource "aws_vpc_security_group_ingress_rule" "stack_https" {
-  for_each          = toset(var.allowed_cidrs)
-  security_group_id = aws_security_group.stack.id
-  ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
+  from_port         = 7443
+  to_port           = 7443
   cidr_ipv4         = each.value
 }
 
-# Sandboxes reach the stack's public names (files, relay) from their host's
-# address.
-resource "aws_vpc_security_group_ingress_rule" "stack_https_from_host_addresses" {
-  count             = var.host_count
-  security_group_id = aws_security_group.stack.id
-  ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  cidr_ipv4         = "${aws_eip.host[count.index].public_ip}/32"
-}
-
-# Hosts reach the agent link (443, by the stack's private address) and
-# compute-control's hosts port.
-resource "aws_vpc_security_group_ingress_rule" "stack_from_hosts" {
-  for_each                     = { https = 443, control = local.hosts_port }
-  security_group_id            = aws_security_group.stack.id
-  ip_protocol                  = "tcp"
-  from_port                    = each.value
-  to_port                      = each.value
-  referenced_security_group_id = aws_security_group.host.id
-}
-
-# compute-control dials the host agent.
-resource "aws_vpc_security_group_ingress_rule" "host_from_stack" {
-  security_group_id            = aws_security_group.host.id
-  ip_protocol                  = "tcp"
-  from_port                    = 7443
-  to_port                      = 7443
-  referenced_security_group_id = aws_security_group.stack.id
-}
-
 resource "aws_vpc_security_group_ingress_rule" "ssh" {
-  for_each          = var.ssh_public_key == "" ? {} : { for pair in setproduct(["stack", "host"], var.allowed_cidrs) : "${pair[0]}-${pair[1]}" => pair }
-  security_group_id = each.value[0] == "stack" ? aws_security_group.stack.id : aws_security_group.host.id
+  for_each          = var.ssh_public_key == "" ? {} : { for pair in setproduct(local.stack ? ["stack", "host"] : ["host"], var.allowed_cidrs) : "${pair[0]}-${pair[1]}" => pair }
+  security_group_id = each.value[0] == "stack" ? aws_security_group.stack[0].id : aws_security_group.host.id
   ip_protocol       = "tcp"
   from_port         = 22
   to_port           = 22
@@ -205,24 +157,12 @@ resource "aws_s3_object" "bundle" {
   etag   = filemd5(var.host_bundle.path)
 }
 
-# One secret per host, filled by the stack with the host's first
-# certificate and key; only that host reads it.
+# One secret per host for its first certificate and key; only that host
+# reads it.
 resource "aws_secretsmanager_secret" "host" {
   count                   = var.host_count
   name_prefix             = "${local.host_names[count.index]}-certificate-"
   recovery_window_in_days = 0
-}
-
-resource "aws_secretsmanager_secret" "model" {
-  count                   = var.model == null ? 0 : 1
-  name_prefix             = "${var.name_prefix}-model-"
-  recovery_window_in_days = 0
-}
-
-resource "aws_secretsmanager_secret_version" "model" {
-  count         = var.model == null ? 0 : 1
-  secret_id     = aws_secretsmanager_secret.model[0].id
-  secret_string = var.model.api_key
 }
 
 data "aws_iam_policy_document" "ec2" {
@@ -235,9 +175,14 @@ data "aws_iam_policy_document" "ec2" {
   }
 }
 
-resource "aws_iam_role" "stack" {
-  name_prefix        = "${var.name_prefix}-stack-"
-  assume_role_policy = data.aws_iam_policy_document.ec2.json
+# compute-control reads stored copies' pointers and its sweep deletes; the
+# hosts write them. The same grant serves a compute-control elsewhere
+# (output control_archive_policy).
+locals {
+  archive_statements = [
+    { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource = ["${aws_s3_bucket.main.arn}/fleet/*"] },
+    { Effect = "Allow", Action = ["s3:ListBucket"], Resource = [aws_s3_bucket.main.arn] },
+  ]
 }
 
 # A role per host, so a host can read only its own certificate secret.
@@ -247,112 +192,22 @@ resource "aws_iam_role" "host" {
   assume_role_policy = data.aws_iam_policy_document.ec2.json
 }
 
-data "aws_iam_policy_document" "stack" {
-  # compute-control reads stored copies' pointers and its sweep deletes.
-  statement {
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-    resources = ["${aws_s3_bucket.main.arn}/fleet/*"]
-  }
-  statement {
-    actions   = ["s3:ListBucket"]
-    resources = [aws_s3_bucket.main.arn]
-  }
-  statement {
-    actions   = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"]
-    resources = aws_secretsmanager_secret.host[*].arn
-  }
-  dynamic "statement" {
-    for_each = aws_secretsmanager_secret.model
-    content {
-      actions   = ["secretsmanager:GetSecretValue"]
-      resources = [statement.value.arn]
-    }
-  }
-}
-
-resource "aws_iam_role_policy" "stack" {
-  role   = aws_iam_role.stack.id
-  policy = data.aws_iam_policy_document.stack.json
-}
-
 resource "aws_iam_role_policy" "host" {
   count = var.host_count
   role  = aws_iam_role.host[count.index].id
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource = ["${aws_s3_bucket.main.arn}/fleet/*"] },
-      { Effect = "Allow", Action = ["s3:ListBucket"], Resource = [aws_s3_bucket.main.arn] },
+    Statement = concat(local.archive_statements, [
       { Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/${local.bundle_key}"] },
       { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [aws_secretsmanager_secret.host[count.index].arn] },
-    ]
+    ])
   })
-}
-
-resource "aws_iam_instance_profile" "stack" {
-  name_prefix = "${var.name_prefix}-stack-"
-  role        = aws_iam_role.stack.name
 }
 
 resource "aws_iam_instance_profile" "host" {
   count       = var.host_count
   name_prefix = "${local.host_names[count.index]}-"
   role        = aws_iam_role.host[count.index].name
-}
-
-resource "aws_instance" "stack" {
-  ami                    = local.ami
-  instance_type          = var.stack_instance_type
-  subnet_id              = aws_subnet.main.id
-  private_ip             = local.stack_ip
-  vpc_security_group_ids = [aws_security_group.stack.id]
-  iam_instance_profile   = aws_iam_instance_profile.stack.name
-  key_name               = local.key_name
-
-  root_block_device {
-    volume_size = var.stack_disk_gb
-    volume_type = "gp3"
-    encrypted   = true
-  }
-
-  # Pods (compute-control) reach the instance role through one more hop.
-  metadata_options {
-    http_tokens                 = "required"
-    http_put_response_hop_limit = 2
-  }
-
-  user_data_base64 = base64gzip(join("\n", [
-    "#!/bin/bash",
-    templatefile("${path.module}/stack-env.tftpl", {
-      region       = var.region
-      bucket       = aws_s3_bucket.main.id
-      domain       = local.domain
-      stack_ip     = local.stack_ip
-      hosts_port   = local.hosts_port
-      admin_cidrs  = join(" ", local.admin_cidrs)
-      opengeni_ref = var.opengeni_ref
-      images       = var.images
-      host_secrets = join(" ", [for i, name in local.host_names : "${name}=${aws_secretsmanager_secret.host[i].arn}"])
-      model_secret = var.model == null ? "" : aws_secretsmanager_secret.model[0].arn
-      model_url    = nonsensitive(var.model == null ? "" : var.model.base_url)
-      model_name   = nonsensitive(var.model == null ? "" : var.model.name)
-    }),
-    file("${path.module}/stack-init.sh"),
-  ]))
-  user_data_replace_on_change = true
-
-  tags = { Name = "${var.name_prefix}-stack" }
-
-  lifecycle {
-    ignore_changes = [ami]
-  }
-
-  depends_on = [aws_route_table_association.main]
-}
-
-resource "aws_eip_association" "stack" {
-  instance_id   = aws_instance.stack.id
-  allocation_id = aws_eip.stack.id
 }
 
 resource "aws_instance" "host" {
@@ -397,11 +252,15 @@ resource "aws_instance" "host" {
       bundle_sha256 = var.host_bundle.sha256
       name          = local.host_names[count.index]
       secret        = aws_secretsmanager_secret.host[count.index].arn
-      stack_ip      = local.stack_ip
-      hosts_port    = local.hosts_port
-      app_host      = "opengeni.${local.domain}"
-      base_image    = var.images.host_base
-      huge_pct      = var.huge_pages_percent
+      control_url   = local.control_url
+      public_ip     = aws_eip.host[count.index].public_ip
+      # Behind the stack, the agent link is reached at the stack's private
+      # address and compute-control dials the private one.
+      advertise  = local.stack ? "private" : "public"
+      stack_ip   = local.stack ? local.stack_ip : ""
+      app_host   = local.stack ? "opengeni.${local.domain}" : ""
+      base_image = var.images.host_base
+      huge_pct   = var.huge_pages_percent
     }),
     file("${path.module}/host-init.sh"),
   ]))

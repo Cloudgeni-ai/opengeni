@@ -1,4 +1,4 @@
-# Plan-only checks with a mocked provider: no AWS account needed.
+# Checks with a mocked provider: no AWS account needed.
 #   terraform test
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
@@ -15,6 +15,12 @@ mock_provider "aws" {
   }
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
+  }
+  mock_data "aws_caller_identity" {
+    defaults = { account_id = "123456789012" }
+  }
+  mock_data "aws_partition" {
+    defaults = { partition = "aws" }
   }
 }
 
@@ -81,4 +87,124 @@ run "refuses_hosts_without_nested_virtualization" {
   }
 
   expect_failures = [var.host_instance_type]
+}
+
+run "stack_pods_reach_the_instance_role_and_nothing_extra_is_granted" {
+  command = apply
+
+  assert {
+    condition     = aws_instance.stack[0].metadata_options[0].http_tokens == "required" && aws_instance.stack[0].metadata_options[0].http_put_response_hop_limit == 2
+    error_message = "the stack must require IMDSv2 with hop limit 2, so its pods (api, worker, compute-control) get the instance role"
+  }
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if can(regex("^(Bedrock|AgentRoles)", try(s.Sid, "")))]) == 0
+    error_message = "without bedrock or agent_role_arns the stack role gets no Bedrock or AssumeRole grant"
+  }
+}
+
+run "bedrock_lets_the_stack_role_invoke_claude" {
+  command = apply
+
+  variables {
+    bedrock = { default_model = "eu.anthropic.claude-opus-5-5" }
+  }
+
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if try(s.Sid, "") == "BedrockInvoke"][0].Action) == jsonencode(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"])
+    error_message = "the stack role needs InvokeModel and InvokeModelWithResponseStream (Converse uses the same)"
+  }
+  assert {
+    condition     = contains([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if try(s.Sid, "") == "BedrockInvoke"][0].Resource, "arn:aws:bedrock:*:123456789012:inference-profile/*anthropic.claude-*")
+    error_message = "invocation is limited to Claude models and this account's inference profiles"
+  }
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if try(s.Sid, "") == "BedrockDiscovery"]) == 1
+    error_message = "model discovery needs the list actions"
+  }
+  assert {
+    condition     = alltrue([for h in aws_instance.host : h.metadata_options[0].http_put_response_hop_limit == 1])
+    error_message = "hosts keep hop limit 1 with Bedrock on"
+  }
+}
+
+run "agent_roles_are_assumable_exactly" {
+  command = apply
+
+  variables {
+    agent_role_arns = ["arn:aws:iam::210987654321:role/opengeni-agent"]
+  }
+
+  assert {
+    condition     = jsonencode([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if try(s.Sid, "") == "AgentRoles"][0]) == jsonencode({ Action = ["sts:AssumeRole"], Effect = "Allow", Resource = ["arn:aws:iam::210987654321:role/opengeni-agent"], Sid = "AgentRoles" })
+    error_message = "the stack role may assume exactly the listed roles"
+  }
+}
+
+run "refuses_agent_roles_that_are_not_roles" {
+  command = plan
+
+  variables {
+    agent_role_arns = ["arn:aws:iam::210987654321:user/someone"]
+  }
+
+  expect_failures = [var.agent_role_arns]
+}
+
+run "refuses_model_and_bedrock_together" {
+  command = plan
+
+  variables {
+    model   = { base_url = "https://models.example/v1", name = "m", api_key = "k" }
+    bedrock = { default_model = "eu.anthropic.claude-opus-5-5" }
+  }
+
+  expect_failures = [aws_instance.stack]
+}
+
+run "hosts_only_join_an_existing_control" {
+  command = apply
+
+  variables {
+    allowed_cidrs    = []
+    opengeni_ref     = ""
+    images           = { host_base = "docker.io/library/ubuntu:24.04@sha256:00" }
+    existing_control = { url = "https://compute.example.com:8443", dial_cidrs = ["198.51.100.0/28"] }
+  }
+
+  assert {
+    condition     = length(aws_instance.stack) == 0 && length(aws_iam_role.stack) == 0 && length(aws_security_group.stack) == 0 && output.url == null
+    error_message = "existing_control creates no stack machine"
+  }
+  assert {
+    condition     = length(aws_instance.host) == 2 && length(output.host_certificate_secrets) == 2
+    error_message = "the hosts and their certificate secrets are still created"
+  }
+  assert {
+    condition     = keys(aws_vpc_security_group_ingress_rule.host_from_control) == ["198.51.100.0/28"] && aws_vpc_security_group_ingress_rule.host_from_control["198.51.100.0/28"].from_port == 7443
+    error_message = "only compute-control's addresses may dial the hosts"
+  }
+  assert {
+    condition     = alltrue([for h in aws_instance.host : h.metadata_options[0].http_put_response_hop_limit == 1])
+    error_message = "hosts keep hop limit 1"
+  }
+}
+
+run "refuses_an_open_dial_range" {
+  command = plan
+
+  variables {
+    existing_control = { url = "https://compute.example.com:8443", dial_cidrs = ["0.0.0.0/0"] }
+  }
+
+  expect_failures = [var.existing_control]
+}
+
+run "refuses_a_stack_without_images" {
+  command = plan
+
+  variables {
+    opengeni_ref = ""
+  }
+
+  expect_failures = [aws_instance.stack]
 }

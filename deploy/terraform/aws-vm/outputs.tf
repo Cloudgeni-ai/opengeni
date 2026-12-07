@@ -1,10 +1,15 @@
 output "url" {
-  description = "Opengeni, once the stack finished installing (about 10 minutes after apply)."
-  value       = "https://opengeni.${local.domain}"
+  description = "Opengeni, once the stack finished installing (about 10 minutes after apply). Null with existing_control."
+  value       = local.stack ? "https://opengeni.${local.domain}" : null
 }
 
 output "stack_public_ip" {
-  value = aws_eip.stack.public_ip
+  value = local.stack ? aws_eip.stack[0].public_ip : null
+}
+
+output "stack_role_arn" {
+  description = "The stack's instance role: Bedrock calls and workspace AWS IAM roles use it; trust it in each agent role."
+  value       = local.stack ? aws_iam_role.stack[0].arn : null
 }
 
 output "host_names" {
@@ -16,7 +21,18 @@ output "host_public_ips" {
 }
 
 output "archive" {
-  value = "s3://${aws_s3_bucket.main.id}/fleet"
+  description = "Set compute-control's archive (computeControl.archive) to this."
+  value       = "s3://${aws_s3_bucket.main.id}/fleet"
+}
+
+output "host_certificate_secrets" {
+  description = "Each host's first-certificate secret. With existing_control, put {ca, key, cert} JSON in each (README)."
+  value       = zipmap(local.host_names, aws_secretsmanager_secret.host[*].arn)
+}
+
+output "control_archive_policy" {
+  description = "IAM policy for a compute-control running elsewhere (its IRSA or Pod Identity role) to use the archive."
+  value       = jsonencode({ Version = "2012-10-17", Statement = local.archive_statements })
 }
 
 output "progress" {

@@ -1,6 +1,7 @@
 # A compute sandbox host, as root from cloud-init (after the variables
-# above): fetches the bundle, takes the first certificate the stack issued
-# for it, and installs the host agent on its state volume. Idempotent.
+# above): fetches the bundle, takes the first certificate the stack (or the
+# operator) put in its secret, and installs the host agent on its state
+# volume. Idempotent.
 set -euo pipefail
 # One run at a time: a second run waits for the first.
 exec 9>/run/compute-host-init.lock
@@ -18,14 +19,17 @@ imds() {
   curl -fsS -H "X-aws-ec2-metadata-token: $token" "http://169.254.169.254/latest/meta-data/$1"
 }
 private_ip() { imds local-ipv4; }
-public_ip() { imds public-ipv4 2>/dev/null || true; }
 zone() { imds placement/availability-zone; }
+online() { curl -sS -o /dev/null --max-time 5 "https://s3.$REGION.amazonaws.com"; }
 fetch_bundle() { aws s3 cp --only-show-errors --region "$REGION" "$BUNDLE_URL" "$1"; }
 secret_get() { aws secretsmanager get-secret-value --region "$REGION" --secret-id "$1" --query SecretString --output text; }
 cloud_tools() { command -v aws >/dev/null || snap install aws-cli --classic >/dev/null; }
 store_env() { printf 'AWS_REGION=%s\nAWS_DEFAULT_REGION=%s\n' "$REGION" "$REGION"; }
 [ -f /etc/opengeni/hooks.sh ] && . /etc/opengeni/hooks.sh
 
+# The public address is attached just after launch; until then there is no
+# way out.
+for _ in $(seq 60); do online 2>/dev/null && break; sleep 5; done
 apt-get install -y -qq jq >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq jq >/dev/null; }
 cloud_tools
 [ -c /dev/kvm ] || { log "no /dev/kvm: launch the instance with nested virtualization"; exit 1; }
@@ -42,8 +46,11 @@ if [ ! -x "$bundle/install.sh" ]; then
 fi
 mark bundle
 
-# The agent link is served on the stack's public name; reach it privately.
-grep -q " $APP_HOST\$" /etc/hosts || echo "$STACK_IP $APP_HOST" >>/etc/hosts
+# Behind the stack, the agent link is served on the stack's public name;
+# reach it privately.
+if [ -n "$APP_HOST" ]; then
+  grep -q " $APP_HOST\$" /etc/hosts || echo "$STACK_IP $APP_HOST" >>/etc/hosts
+fi
 
 etc=/etc/compute
 install -d -m 700 "$etc"
@@ -75,13 +82,13 @@ if [ ! -s "$etc/state-volume.uuid" ]; then
 fi
 
 address=$(private_ip)
-public=$(public_ip)
+[ "$ADVERTISE" = public ] && address=$PUBLIC_IP
 huge=$(($(awk '/MemTotal/ {print $2}' /proc/meminfo) * HUGE_PCT / 100 / 2048))
 args="--memory-profile nested"
-[ -n "$public" ] && args="$args --block $public/32"
+[ -n "$PUBLIC_IP" ] && args="$args --block $PUBLIC_IP/32"
 umask 077
 cat >"$etc/host.env.new" <<EOF
-COMPUTE_CONTROL=https://$STACK_IP:$HOSTS_PORT
+COMPUTE_CONTROL=$CONTROL_URL
 COMPUTE_NAME=$HOST_NAME
 COMPUTE_ADDRESS=$address:7443
 COMPUTE_ZONE=$(zone)
@@ -96,4 +103,4 @@ authority=()
 [ -s "$etc/authority.pem.new" ] && authority=(--authority "$etc/authority.pem.new")
 "$bundle/install.sh" --config "$etc/host.env.new" "${authority[@]}" ${state:+--state-device "$state"}
 mark installed
-log "installed; the agent connects to https://$STACK_IP:$HOSTS_PORT"
+log "installed; the agent connects to $CONTROL_URL"

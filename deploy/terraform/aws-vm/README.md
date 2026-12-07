@@ -31,8 +31,9 @@ group running the host agent). Only `vm` exists here.
   from the compute release workflow) and its SHA-256.
 - A commit of this repository and the matching image tags (see
   `terraform.tfvars.example`).
-- Optionally an OpenAI-compatible model endpoint; otherwise connect a model in
-  Settings after install.
+- A model: Claude on Amazon Bedrock through the stack's instance role
+  (`bedrock`), an OpenAI-compatible endpoint (`model`), or neither and connect
+  one in Settings after install.
 
 ## Steps
 
@@ -58,6 +59,70 @@ in a Secrets Manager secret that only that host's role can read. The host
 installs it before the agent starts and renews it itself from then on. A
 host that stays off for more than a week needs a new certificate: delete
 the secret's value and rerun the stack script, then the host script.
+
+## AWS identity: Bedrock and agent roles
+
+The api, worker and compute-control pods use the stack's instance role
+through IMDSv2: the stack allows hop limit 2 (AWS's setting for
+containers), while hosts keep hop limit 1 so no sandbox can get a host's
+role. No AWS keys are stored.
+
+- **Bedrock:** `bedrock = { default_model = "eu.anthropic.claude-opus-5-5" }`
+  turns on Opengeni's Bedrock provider in `region` and lets the role call
+  `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` (Converse
+  uses the same two) on Anthropic Claude models and this account's inference
+  profiles, plus model discovery. `models` adds more ids people may pick;
+  `resources` replaces the allowed model ARNs. Enable model access in the
+  Bedrock console first. See `docs/amazon-bedrock.md`.
+- **Agents working in AWS accounts:** list the roles in `agent_role_arns`.
+  The stack role may then `sts:AssumeRole` exactly those, and the workspace
+  AWS IAM role setting is turned on. Each role's trust policy must allow
+  `terraform output stack_role_arn` with the workspace's external ID; a
+  workspace admin then sets the role ARN for the workspace.
+
+## Control plane on EKS, sandbox hosts from this module
+
+If Opengeni already runs on Kubernetes (EKS with the Helm chart and
+`computeControl.enabled`), this module can add only the sandbox hosts:
+
+```hcl
+existing_control = {
+  url        = "https://compute.example.com:8443" # = computeControl.hostUrl
+  dial_cidrs = ["203.0.113.4/32"]                 # where compute-control connects from
+}
+```
+
+No stack machine, model or Opengeni image is created then; `host_bundle` and
+`images.host_base` are still needed. Then:
+
+1. Expose compute-control's hosts port to the hosts over TCP pass-through
+   (`computeControl.hostsService`, for example a Network Load Balancer); TLS
+   must reach compute-control unterminated. Hosts register with their public
+   address, which compute-control dials on 7443 from `dial_cidrs`.
+2. Set `computeControl.archive` to `terraform output archive` and give
+   compute-control's IRSA or Pod Identity role `terraform output
+   control_archive_policy`.
+3. Admit the hosts' addresses (`terraform output host_public_ips`) at
+   Opengeni's ingress: sandboxes and the agent link reach Opengeni's public
+   names from them.
+4. Issue each host's first certificate from the hosts' authority
+   (`ca.crt` and `ca.key` in compute-control's `hostsTls` secret, in a
+   directory `a/`) and put it in that host's secret; the host waits for it:
+
+   ```bash
+   name=opengeni-host-1 secret=<terraform output host_certificate_secrets[name]>
+   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+     -keyout host.key -subj "/CN=$name" -out host.csr
+   docker run --rm -v "$PWD:/w" ghcr.io/cloudgeni-ai/opengeni-compute-control:<tag> \
+     issue-host-certificate --name "$name" --csr /w/host.csr --authority /w/a >host.pem
+   jq -n --rawfile ca a/ca.crt --rawfile key host.key --rawfile cert host.pem \
+     '{ca: $ca, key: $key, cert: $cert}' >handoff.json
+   aws secretsmanager put-secret-value --secret-id "$secret" --secret-string file://handoff.json
+   rm host.key handoff.json
+   ```
+
+Hosts then reach compute-control over the internet (mutual TLS); placing them
+in the cluster's VPC instead is not supported by this module yet.
 
 ## Limits
 

@@ -21,12 +21,27 @@ variable "tags" {
 }
 
 variable "allowed_cidrs" {
-  description = "Addresses that may open Opengeni (HTTPS) and SSH. Opengeni runs in local access mode here: anyone who reaches it acts as its one built-in person, so keep this to your own network."
+  description = "Addresses that may open Opengeni (HTTPS) and SSH. Opengeni runs in local access mode here: anyone who reaches it acts as its one built-in person, so keep this to your own network. May be empty with existing_control (then it only opens SSH)."
   type        = list(string)
+  default     = []
 
   validation {
-    condition     = length(var.allowed_cidrs) > 0 && !contains(var.allowed_cidrs, "0.0.0.0/0")
+    condition     = (length(var.allowed_cidrs) > 0 || var.existing_control != null) && !contains(var.allowed_cidrs, "0.0.0.0/0")
     error_message = "allowed_cidrs must list your own addresses; 0.0.0.0/0 is refused."
+  }
+}
+
+variable "existing_control" {
+  description = "Hosts only: join the hosts to a compute-control that already runs elsewhere (for example in EKS through the Helm chart) and create no stack machine. url is compute-control's hosts endpoint exactly as computeControl.hostUrl says, reached over TCP pass-through (no TLS-terminating proxy). dial_cidrs are the addresses compute-control connects from to each host's port 7443 (for example the cluster's NAT gateway addresses)."
+  type = object({
+    url        = string
+    dial_cidrs = list(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.existing_control == null || (startswith(try(var.existing_control.url, ""), "https://") && length(try(var.existing_control.dial_cidrs, [])) > 0 && !contains(try(var.existing_control.dial_cidrs, []), "0.0.0.0/0"))
+    error_message = "existing_control needs an https:// url and the exact dial_cidrs compute-control connects from; 0.0.0.0/0 is refused."
   }
 }
 
@@ -104,28 +119,29 @@ variable "host_bundle" {
 }
 
 variable "opengeni_ref" {
-  description = "Commit of Cloudgeni-ai/opengeni whose Helm chart and k3s bootstrap the stack installs. Match it to the images."
+  description = "Commit of Cloudgeni-ai/opengeni whose Helm chart and k3s bootstrap the stack installs. Match it to the images. Not used with existing_control."
   type        = string
+  default     = ""
 
   validation {
-    condition     = can(regex("^[0-9a-f]{40}$", var.opengeni_ref))
+    condition     = var.opengeni_ref == "" || can(regex("^[0-9a-f]{40}$", var.opengeni_ref))
     error_message = "opengeni_ref must be a full commit SHA."
   }
 }
 
 variable "images" {
-  description = "Images: the Opengeni tag (api, worker, web, relay), the compute-control tag, the sandbox and desktop images by digest, and the host's base image by digest."
+  description = "Images: the Opengeni tag (api, worker, web, relay), the compute-control tag, the sandbox and desktop images by digest, and the host's base image by digest. With existing_control only host_base is used."
   type = object({
-    opengeni_tag        = string
-    compute_control_tag = string
-    sandbox             = string
-    desktop             = string
+    opengeni_tag        = optional(string, "")
+    compute_control_tag = optional(string, "")
+    sandbox             = optional(string, "")
+    desktop             = optional(string, "")
     host_base           = string
   })
 }
 
 variable "model" {
-  description = "Optional OpenAI-compatible model endpoint set at install (base URL, model name, API key). Null: connect a model in Settings after install."
+  description = "Optional OpenAI-compatible model endpoint set at install (base URL, model name, API key). Null: connect a model in Settings after install. Set this or bedrock, not both."
   type = object({
     base_url = string
     name     = string
@@ -133,4 +149,31 @@ variable "model" {
   })
   default   = null
   sensitive = true
+}
+
+variable "bedrock" {
+  description = "Optional Claude on Amazon Bedrock through the stack's instance role (no keys): default_model and models are Bedrock inference profile or model ids (eu.anthropic.claude-opus-5-5), region defaults to the module's, and resources overrides which models the role may invoke (default: Anthropic Claude models and this account's inference profiles). Enable model access in the Bedrock console first."
+  type = object({
+    default_model = string
+    models        = optional(list(string), [])
+    region        = optional(string)
+    resources     = optional(list(string))
+  })
+  default = null
+
+  validation {
+    condition     = var.bedrock == null || alltrue([for id in concat([try(var.bedrock.default_model, "")], try(var.bedrock.models, [])) : can(regex("^[A-Za-z0-9][A-Za-z0-9.:/_-]*$", id))])
+    error_message = "bedrock model ids may only contain letters, digits and . : / _ -."
+  }
+}
+
+variable "agent_role_arns" {
+  description = "IAM roles agents may work in through Opengeni's workspace AWS IAM role setting: the stack's instance role may assume exactly these (sts:AssumeRole), and the setting is turned on. Each role's trust policy must allow the stack role (output stack_role_arn) with the workspace's external ID."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for arn in var.agent_role_arns : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$", arn))])
+    error_message = "agent_role_arns must be IAM role ARNs (arn:aws:iam::<account>:role/<name>)."
+  }
 }

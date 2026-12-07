@@ -17,9 +17,15 @@ images = {
   host_base           = "docker.io/library/ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac"
 }
 
-# Optional: a model at install.
+# Optional: a model at install, either Claude on Bedrock with the instance
+# role (no keys) ...
+# bedrock = { default_model = "eu.anthropic.claude-opus-5-5" }
+# ... or an OpenAI-compatible endpoint.
 # model = {
 #   base_url = "https://openrouter.ai/api/v1"
 #   name     = "<model id>"
 #   api_key  = "<key>"
 # }
+
+# Optional: IAM roles agents may work in (workspace AWS IAM role setting).
+# agent_role_arns = ["arn:aws:iam::<account>:role/<role>"]

@@ -17,6 +17,7 @@ mark start
 secret_get() { aws secretsmanager get-secret-value --region "$REGION" --secret-id "$1" --query SecretString --output text; }
 secret_put() { aws secretsmanager put-secret-value --region "$REGION" --secret-id "$1" --secret-string "file://$2" >/dev/null; }
 cloud_tools() { command -v aws >/dev/null || snap install aws-cli --classic >/dev/null; }
+online() { curl -sS -o /dev/null --max-time 5 https://github.com; }
 [ -f /etc/opengeni/hooks.sh ] && . /etc/opengeni/hooks.sh
 
 HELM_VERSION=v3.22.1
@@ -29,6 +30,9 @@ app=opengeni.$DOMAIN relay=relay.$DOMAIN files=files.$DOMAIN nats=nats.$DOMAIN
 ha=/root/stack/ha sec=/root/stack/secrets
 
 log tools
+# The public address is attached just after launch; until then there is no
+# way out.
+for _ in $(seq 60); do online 2>/dev/null && break; sleep 5; done
 apt-get update -qq
 apt-get install -y -qq docker.io jq curl openssl caddy >/dev/null
 systemctl enable --now docker
@@ -175,10 +179,14 @@ done
 mark secrets
 
 log "chart values"
+# Bedrock and workspace AWS roles use the instance role from the api and
+# worker pods (IMDSv2, hop limit 2), in AWS_REGION unless set otherwise.
 jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$nats" --arg ogtag "$OG_TAG" \
   --arg cctag "$CC_TAG" --arg archive "$ARCHIVE" --arg hosturl "https://$STACK_IP:$HOSTS_PORT" \
   --arg sandbox "$SANDBOX_IMAGE" --arg desktop "$DESKTOP_IMAGE" --argjson port "$HOSTS_PORT" \
-  --arg region "$REGION" --arg murl "$MODEL_URL" --arg mname "$MODEL_NAME" '
+  --arg region "$REGION" --arg murl "$MODEL_URL" --arg mname "$MODEL_NAME" \
+  --arg bregion "$BEDROCK_REGION" --arg bmodel "$BEDROCK_MODEL" --arg bmodels "$BEDROCK_MODELS" \
+  --arg roles "$AGENT_ROLES" '
   def img($r): {repository: $r, tag: $ogtag, pullPolicy: "IfNotPresent"};
   {
     global: {imageRegistry: "ghcr.io/cloudgeni-ai"},
@@ -202,7 +210,13 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
     } + (if $mname != "" then {
       OPENGENI_OPENAI_PROVIDER: "openai", OPENGENI_OPENAI_BASE_URL: $murl, OPENGENI_OPENAI_MODEL: $mname,
       OPENGENI_OPENAI_ALLOWED_MODELS: $mname, OPENGENI_OPENAI_RESPONSES_WEBSOCKET_ENABLED: "false"
-    } else {} end)),
+    } else {} end)
+    + (if $region != "" then {AWS_REGION: $region, AWS_DEFAULT_REGION: $region} else {} end)
+    + (if $bmodel != "" then {
+      OPENGENI_BEDROCK_REGION: $bregion, OPENGENI_OPENAI_MODEL: "bedrock/\($bmodel)",
+      OPENGENI_OPENAI_ALLOWED_MODELS: "bedrock/\($bmodel)"
+    } + (if $bmodels != "" then {OPENGENI_BEDROCK_MODELS: $bmodels} else {} end) else {} end)
+    + (if $roles == "true" then {OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED: "true"} else {} end)),
     computeControl: {
       enabled: true,
       image: {repository: "opengeni-compute-control", tag: $cctag, pullPolicy: "IfNotPresent"},
