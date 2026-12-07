@@ -2745,21 +2745,6 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
-    "id": "GET /v1/billing/credit-spend",
-    "method": "GET",
-    "path": "/v1/billing/credit-spend",
-    "request": [
-      "BillingCreditDailySpendQuery"
-    ],
-    "query": [
-      "accountId",
-      "from",
-      "hourEndingAt",
-      "to"
-    ],
-    "response": []
-  },
-  {
     "id": "GET /v1/billing/integration-usage",
     "method": "GET",
     "path": "/v1/billing/integration-usage",
@@ -3767,6 +3752,23 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "BillingCheckoutStatus"
+    ]
+  },
+  {
+    "id": "getBillingCreditDailySpend",
+    "method": "GET",
+    "path": "/v1/billing/credit-spend",
+    "request": [
+      "BillingCreditDailySpendQuery"
+    ],
+    "query": [
+      "accountId",
+      "from",
+      "hourEndingAt",
+      "to"
+    ],
+    "response": [
+      "BillingCreditDailySpend"
     ]
   },
   {
