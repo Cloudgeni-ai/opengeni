@@ -5,7 +5,7 @@ import { nestedPostgresSqlState } from "./persistence-errors";
 
 /**
  * SQL for the Postgres-native orchestrator (docs/postgres-orchestrator.md
- * §2.1, §2.2, §3; migration 1874). Only processes that run the Postgres
+ * §2.1, §2.2, §3; migration 1875). Only processes that run the Postgres
  * engine call these; with the default OPENGENI_ORCHESTRATOR=temporal nothing
  * here runs.
  *
@@ -1245,7 +1245,7 @@ export async function orchestratorCoordinatorStatus(
  * lease or a timer, and turn dispatches whose outcome no loop processed.
  * Temporal-primary processes with OPENGENI_ORCHESTRATOR_DRAIN=false report it.
  * Also the schedule and job halves: user schedules the Postgres engine owns
- * or is handing over (migration 1876's claims table) and pg-boss jobs not yet
+ * or is handing over (migration 1877's claims table) and pg-boss jobs not yet
  * finished (created, retry or active). This is the Postgres-owned drain check
  * (the gauge `opengeni_orchestrator_postgres_owned_work`): before an image
  * rollback below the release that added the engine, every count must be 0.
@@ -1286,7 +1286,7 @@ export function orchestratorPostgresOwnedTotal(owned: OrchestratorPostgresOwnedW
 
 /**
  * The pg-boss job table's schema for this connection's data schema (the
- * name migration 1875 creates: opengeni_jobs for public, otherwise
+ * name migration 1876 creates: opengeni_jobs for public, otherwise
  * `<schema>_jobs`; orchestratorJobsSchema computes the same).
  */
 async function orchestratorJobTableCount(
@@ -1300,7 +1300,7 @@ async function orchestratorJobTableCount(
       from (select case when current_schema() = 'public' then 'opengeni_jobs'
         else current_schema() || '_jobs' end as name) s`,
   );
-  // Migration 1875 not applied (or another schema layout): no jobs to count.
+  // Migration 1876 not applied (or another schema layout): no jobs to count.
   if (!schema?.present) return { count: 0, oldestAgeMs: null };
   const table = sql.raw(`"${schema.jobs_schema.replaceAll('"', '""')}".job`);
   const oldest = options.oldestColumn
@@ -1536,7 +1536,7 @@ export async function orchestratorTemporalDrainCounts(
 
 /**
  * The schedule half of the drain check: scheduled tasks recorded as owned by
- * Temporal, or with a handover in progress (migration 1876's content-free
+ * Temporal, or with a handover in progress (migration 1877's content-free
  * claims table). Tasks with no orchestration row at all are Temporal's too;
  * those only Temporal's schedule list shows, so the gauge also counts
  * `scheduled-task-*` Temporal Schedules.
@@ -1552,7 +1552,7 @@ export async function orchestratorTemporalScheduleDrainCount(db: Database): Prom
 
 /**
  * Whether the Postgres engine ran on this database. Only a missing table
- * (SQLSTATE 42P01: migration 1874 not applied yet) means "no marker"; any
+ * (SQLSTATE 42P01: migration 1875 not applied yet) means "no marker"; any
  * other error is thrown, so a process never settles on Temporal only (unfenced
  * and not draining) because of a transient failure.
  */
