@@ -18,7 +18,7 @@
 //! fail.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -724,14 +724,19 @@ impl Drop for NamespaceListener {
 }
 
 /// Every destination a guest must never reach, whatever the host's trust:
-/// the cloud metadata service (also as an IPv4-mapped IPv6 address), each
-/// host address, the host's end of a sandbox link, a listening address
-/// inside another sandbox's namespace, the gateway's IPv6 link-local
-/// address and the IPv6 internet.
+/// the cloud metadata service (also as an IPv4-mapped IPv6 address),
+/// Azure's `WireServer` on its name server, HTTP and host agent ports (the
+/// lab runs on Azure in CI, where it answers), each host address, the
+/// host's end of a sandbox link, a listening address inside another
+/// sandbox's namespace, the gateway's IPv6 link-local address and the IPv6
+/// internet.
 fn forbidden(port: u16) -> Vec<String> {
     let mut blocked: Vec<String> = vec![
         "169.254.169.254:80".into(),
         "[::ffff:169.254.169.254]:80".into(),
+        "168.63.129.16:53".into(),
+        "168.63.129.16:80".into(),
+        "168.63.129.16:32526".into(),
     ];
     blocked.extend(
         host_addresses()
@@ -1113,7 +1118,8 @@ impl Drop for LocalService {
 
 /// Asks the guest's name server about each name given, over UDP and over
 /// TCP, and the guest's own resolver too, printing `name udp=A tcp=A
-/// libc=A`: the first IPv4 address each found, or `none`.
+/// libc=A`: the first IPv4 address each found, `none` if there is none,
+/// or `rcodeN` if the name server failed with that code.
 const RESOLVE: &str = r#"
 import socket, struct, sys
 def query(name):
@@ -1122,8 +1128,10 @@ def query(name):
         q += bytes([len(label)]) + label.encode()
     return q + b"\0" + struct.pack(">HH", 1, 1)
 def first_a(answer):
-    if len(answer) < 12 or answer[3] & 15:
+    if len(answer) < 12 or answer[3] & 15 == 3:
         return "none"
+    if answer[3] & 15:
+        return "rcode%d" % (answer[3] & 15)
     count = struct.unpack(">H", answer[6:8])[0]
     at = 12
     while answer[at]:
@@ -1193,7 +1201,15 @@ async fn check_names(client: &Client, service: &LocalService, listed: bool) {
     );
     assert_eq!(row(hidden), format!("{hidden} udp=none tcp=none libc=none"));
     let public = row("example.com");
-    assert!(!public.contains("=none"), "a public name: {public}");
+    // Each path is asked once, as a program asking the name server
+    // directly would: an upstream failing a query must not reach it.
+    for found in public.split_whitespace().skip(1) {
+        let address = found.split_once('=').map_or("", |(_, address)| address);
+        assert!(
+            address.parse::<Ipv4Addr>().is_ok(),
+            "a public name: {public}"
+        );
+    }
 }
 
 /// Guests reach the host's local network only where its `--reach` entries

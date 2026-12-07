@@ -290,6 +290,23 @@ impl<S: Store> Service<S> {
         if let Some(image) = self.settings.image_named(&spec.image) {
             return Ok(image);
         }
+        // A new fleet's image of this name is being built: wait for it
+        // rather than refuse a name it will know in minutes.
+        if self.settings.images.building(&spec.image) {
+            tracing::info!(image = %spec.image, "a create waits for its image's first build");
+            return match self
+                .settings
+                .images
+                .built(&spec.image, self.settings.build_within)
+                .await
+            {
+                Some(image) => Ok(image),
+                None => Err(Failure::Unavailable(format!(
+                    "the image {} is still being built for this release",
+                    spec.image
+                ))),
+            };
+        }
         if let Some(key) = spec.image.strip_prefix(TEMPLATE_PREFIX) {
             let template = self
                 .store

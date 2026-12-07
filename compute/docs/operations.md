@@ -198,7 +198,10 @@ enabling it changes no session's backend.
    host, different OCI images on different hosts; the host's log says
    `built and stored a sandbox image`), records it, and new creates of
    that name start from it; until then they start from the image the name
-   had before. A host bundle upgrade that changes the guest programs
+   had before. In a new fleet, where the name had none, a create of it
+   waits for that first build (up to 90 s, then it is answered 503
+   `unavailable`, which Opengeni tries again) instead of failing with
+   `no such image`. A host bundle upgrade that changes the guest programs
    (`compute-guest`, envd, bash) has every followed image built again
    once most live hosts run it, so new sandboxes get the new programs
    without an app release; the control service's log says `new creates
@@ -846,7 +849,8 @@ before users move to compute from Modal:
   the host or each other.
 - **The network.** Each sandbox has its own namespace and nftables rules:
   internet through NAT, nothing else; no host, no other sandbox, no
-  private or shared ranges, no metadata service
+  private or shared ranges, no metadata service, no Azure WireServer
+  (168.63.129.16)
   ([ADR 11](adr/0011-fixed-guest-network.md)), but for the exact
   destinations and TCP ports a host lists with `--reach`. Guests resolve
   names through the host's answer at their gateway, which asks public
@@ -1455,6 +1459,17 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   `compute-host hand-over-guard`: it marks the hand-over, so that the
   guard's stop hook leaves the VMs to the new guard, and restarts the
   service.
+  A dedicated host going down (a power-off or restart, from the machine
+  or its cloud) stops its guard too, after the agent: the guard stops the
+  VMs, then lengthens the watchdog to 10 minutes as it ends (its log says
+  `the machine is going down`), so the machine powers off or restarts
+  once, as asked, and is reset only if it hangs on its way down. Before,
+  the watchdog reset the machine 3 s after the guard ended: a power-off
+  became a restart, and a restart could repeat until the cloud forced
+  the machine off. A guard that hangs, or that is stopped while the
+  machine stays up, still resets it within 3 s, and a lengthened watchdog
+  that outlives the boot (`systemctl soft-reboot`) is set back to 3 s by
+  the next guard as it opens it.
   Installing such an earlier release over a later one (a rollback)
   installs its unit, which keeps no descriptors, so systemd drops the
   stored one; the running guard then keeps the watchdog itself, like an
@@ -1548,7 +1563,8 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
 ## Network
 
 - Sandboxes cannot reach the host, other sandboxes, private ranges or the
-  metadata address ([ADR 11](adr/0011-fixed-guest-network.md)). Where the
+  metadata address, nor Azure's WireServer (168.63.129.16)
+  ([ADR 11](adr/0011-fixed-guest-network.md)). Where the
   cloud maps a public address onto the host, the host can also be reached
   through that address: pass it with `--block`, and check from a guest that
   it is refused.
@@ -1564,7 +1580,8 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   range sandboxes may never reach. `--dns` names the upstream name
   servers the host asks for everything else (1.1.1.1 and 8.8.8.8 by
   default); keep them public, as sandboxes can look up whatever they
-  know.
+  know. They are asked in order, and one that fails a query (a server
+  failure or a refusal) is passed over for the next.
 - **Private destinations only some sandboxes need.** Where only some
   workloads should reach a private destination, such as CI jobs that
   deploy to a private cluster's API, offer it under a name instead:
