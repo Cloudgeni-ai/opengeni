@@ -122,6 +122,7 @@ export function OwnSubscriptionPlanNotice({
       tone={onDismiss ? "info" : "waiting"}
       title={`Using your own subscription needs ${plan.label}`}
       {...(onDismiss ? { onDismiss } : {})}
+      data-testid="own-subscription-plan-notice"
       actionLayout="responsive"
       action={
         canUpgrade ? (
@@ -131,12 +132,10 @@ export function OwnSubscriptionPlanNotice({
     >
       {canUpgrade ? (
         price ? (
-          <span data-testid="own-subscription-plan-notice">{`${plan.label} is ${price}.`}</span>
+          <span>{`${plan.label} is ${price}.`}</span>
         ) : null
       ) : (
-        <span data-testid="own-subscription-plan-notice">
-          {`Ask an organization owner to upgrade to ${plan.label}.`}
-        </span>
+        <span>{`Ask an organization owner to upgrade to ${plan.label}.`}</span>
       )}
     </Notice>
   );

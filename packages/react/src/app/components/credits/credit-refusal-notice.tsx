@@ -115,6 +115,7 @@ export function CreditRefusalNotice({
                 : "API usage uses credits, not your plan credit"
         }
         {...(onDismiss ? { onDismiss } : {})}
+        data-testid="credit-refusal-notice"
         // The one fix sits beside the title, and under it on narrow screens.
         actionLayout="responsive"
         action={
@@ -131,7 +132,7 @@ export function CreditRefusalNotice({
           ) : undefined
         }
       >
-        {askOwner ? <span data-testid="credit-refusal-notice">{askOwner}</span> : null}
+        {askOwner ? <span>{askOwner}</span> : null}
       </Notice>
     );
   }

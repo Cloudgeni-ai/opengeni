@@ -150,6 +150,11 @@ export function OrganizationCreditBalance({
               key={grant.grantId}
               label={grant.planCredit ? "Plan credit" : grant.label}
               amount={formatMoneyMicros(grant.remainingMicros, balance.currency)}
+              {...(grant.planCredit && plan
+                ? {
+                    amountDetail: `of ${formatMoneyMicros(plan.creditGrantedMicros, balance.currency)}`,
+                  }
+                : {})}
               eligibleModelIds={grant.eligibleModelIds}
               coversVoice={grant.coversVoice}
               description={

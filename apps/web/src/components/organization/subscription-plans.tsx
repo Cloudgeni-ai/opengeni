@@ -21,8 +21,11 @@ import { PlanCard, planPrice } from "@/components/plans/plan-card";
 type Selection = { target: CatalogPlan; action: PlanAction; idempotencyKey: string };
 
 /**
- * The current plan, then (after `afterSummary`, the balance on Billing) the
- * plan comparison. Key this controller by the full organization admin identity.
+ * The current plan, then `afterSummary` (the balance on Billing), then the
+ * plan comparison. Without a catalog or plan it renders only `unavailable` and
+ * `afterSummary`, in the same places, so the balance keeps its state (a typed
+ * promo code, an open row) when the catalog arrives or is retried.
+ * Key this controller by the full organization admin identity.
  */
 export function SubscriptionPlans({
   client,
@@ -34,17 +37,20 @@ export function SubscriptionPlans({
   onChanged,
   supportEmail,
   afterSummary,
+  unavailable,
 }: {
   client: ChatClient<OpenGeniBrowserClient>;
   accountId: string;
   returnUrl: string;
-  catalog: BillingSubscriptionCatalog;
-  plan: BillingPlanBalance;
+  catalog: BillingSubscriptionCatalog | null | undefined;
+  plan: BillingPlanBalance | null | undefined;
   canManage: boolean;
   supportEmail?: string | null | undefined;
   onChanged: () => void;
   /** Sections between the current plan and the plan comparison. */
   afterSummary?: ReactNode | undefined;
+  /** In the current plan's place while there is no catalog or plan (a failed read). */
+  unavailable?: ReactNode | undefined;
 }) {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [busy, setBusy] = useState(false);
@@ -61,13 +67,15 @@ export function SubscriptionPlans({
       live.current = false;
     };
   }, []);
-  const current = catalog.plans.find((item) => item.key === plan.key);
-  const reset = planDate(plan.periodResetAt);
-  const next = catalog.plans.find(
-    (item) =>
-      subscriptionAction(plan, catalog.plans, item) ===
-      (plan.key === "free" ? "checkout" : "upgrade"),
-  );
+  const current = plan ? catalog?.plans.find((item) => item.key === plan.key) : undefined;
+  const reset = planDate(plan?.periodResetAt ?? null);
+  const next = plan
+    ? catalog?.plans.find(
+        (item) =>
+          subscriptionAction(plan, catalog.plans, item) ===
+          (plan.key === "free" ? "checkout" : "upgrade"),
+      )
+    : undefined;
 
   function choose(target: CatalogPlan, action: PlanAction) {
     const key = `${action}:${target.key}`;
@@ -145,6 +153,13 @@ export function SubscriptionPlans({
   }
 
   const price = current?.monthlyPriceMicros ?? null;
+  if (!catalog || !plan)
+    return (
+      <>
+        {unavailable}
+        {afterSummary}
+      </>
+    );
   return (
     <>
       <Section title="Your plan">
@@ -154,7 +169,7 @@ export function SubscriptionPlans({
               {plan.label}
             </p>
             <p className="mt-0.5 text-sm leading-5 text-fg-muted">
-              {price !== null ? `${planPrice(price)} a month · ` : null}
+              {price !== null ? `${planPrice(price)} / month · ` : null}
               {planSeats(plan)}
             </p>
           </div>

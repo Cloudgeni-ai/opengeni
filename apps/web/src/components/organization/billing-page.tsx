@@ -407,34 +407,34 @@ function BillingOverview({
           />
         </Suspense>
       ) : null}
-      {subscriptions.catalog && visibleBilling?.balance.plan ? (
-        <SubscriptionPlans
-          key={`plans:${identityKey}`}
-          client={client}
-          accountId={accountId}
-          returnUrl={returnUrl}
-          catalog={subscriptions.catalog}
-          plan={visibleBilling.balance.plan}
-          canManage={canManageBilling}
-          supportEmail={clientConfig.supportEmail}
-          onChanged={() => notifyCreditBalanceChanged(accountId)}
-          afterSummary={credits}
-        />
-      ) : null}
-      {subscriptions.error ? (
-        <BillingLoadFailure
-          title="Couldn't load subscription options"
-          denied="Ask an organization owner to manage subscriptions."
-          error={
-            subscriptions.error instanceof Error
-              ? subscriptions.error
-              : new Error(String(subscriptions.error))
-          }
-          onRetry={subscriptions.retry}
-        />
-      ) : null}
-      {/* With plans, the balance sits between the current plan and the plan comparison. */}
-      {showPlans ? null : credits}
+      {/* Always mounted, so the balance between the current plan and the plan
+          comparison keeps its state when the catalog arrives or is retried. */}
+      <SubscriptionPlans
+        key={`plans:${identityKey}`}
+        client={client}
+        accountId={accountId}
+        returnUrl={returnUrl}
+        catalog={subscriptions.catalog}
+        plan={visibleBilling?.balance.plan}
+        canManage={canManageBilling}
+        supportEmail={clientConfig.supportEmail}
+        onChanged={() => notifyCreditBalanceChanged(accountId)}
+        unavailable={
+          subscriptions.error ? (
+            <BillingLoadFailure
+              title="Couldn't load subscription options"
+              denied="Ask an organization owner to manage subscriptions."
+              error={
+                subscriptions.error instanceof Error
+                  ? subscriptions.error
+                  : new Error(String(subscriptions.error))
+              }
+              onRetry={subscriptions.retry}
+            />
+          ) : null
+        }
+        afterSummary={credits}
+      />
 
       {canReadBilling && accountId && (!routes || routes.openInsights) ? (
         <Section title="Usage">

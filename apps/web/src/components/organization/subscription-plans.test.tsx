@@ -332,6 +332,8 @@ test("scoped monthly credit appears once and is not subtracted from purchased ge
   expect(container.textContent).toContain("$25.00");
   expect(container.textContent).not.toContain("$15.00");
   expect(container.textContent).toMatch(/For app use · Resets [A-Z][a-z]{2} \d{1,2} · View models/);
+  // The grant row also shows what the plan grants this period.
+  expect(container.textContent).toContain("$10.00of $10.00");
   const disclosure = container.querySelector("button")!;
   await act(async () => disclosure.click());
   expect(container.textContent).toContain("GPT-6 Luna");
@@ -765,4 +767,54 @@ test("a funding hold explains unavailable free funds without erasing purchased c
   expect(container.textContent).toContain("$10.00 of the balance is on hold");
   expect(container.textContent).toContain("$25.00");
   expect(container.textContent).not.toContain("For app use · Resets monthly");
+});
+
+test("the balance sits between the current plan and the plans, and keeps its state when the catalog arrives", async () => {
+  function Balance() {
+    return (
+      <section aria-label="Credits and payments">
+        <input aria-label="Promo code" defaultValue="" />
+      </section>
+    );
+  }
+  const props = {
+    client: clientFixture() as unknown as ChatClient<OpenGeniBrowserClient>,
+    accountId: "org-a",
+    returnUrl: "https://console.example.test/workspaces/a/organization?section=billing",
+    canManage: true,
+    onChanged: () => {},
+    afterSummary: <Balance key="credits" />,
+  };
+  await mount(
+    <SubscriptionPlans
+      {...props}
+      catalog={null}
+      plan={previewPlan("free")}
+      unavailable={<p>Couldn't load subscription options</p>}
+    />,
+  );
+  expect(document.body.textContent).toBe("Couldn't load subscription options");
+  const typed = document.querySelector<HTMLInputElement>('input[aria-label="Promo code"]')!;
+  typed.value = "SPRING";
+  await act(async () =>
+    root!.render(
+      <SubscriptionPlans
+        {...props}
+        catalog={{
+          accountId: "org-a",
+          revision: 1,
+          plans: previewPlans,
+          plan: previewPlan("free"),
+        }}
+        plan={previewPlan("free")}
+      />,
+    ),
+  );
+  const order = [...document.body.querySelectorAll("section")].map(
+    (section) => section.querySelector("h2")?.textContent ?? section.getAttribute("aria-label"),
+  );
+  expect(order).toEqual(["Your plan", "Credits and payments", "Plans"]);
+  // The same input, not a remounted one: a typed promo code survives.
+  expect(document.querySelector('input[aria-label="Promo code"]')).toBe(typed);
+  expect(typed.value).toBe("SPRING");
 });
