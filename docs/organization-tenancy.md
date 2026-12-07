@@ -1685,10 +1685,11 @@ acting as such a person also stays within its own access setting. A change never
 key already had, but it can't reach further than before, so renaming or
 narrowing a key always works. A change checked against a read the key's access
 (or its holder's role) has moved on from is refused with 409. The refusal (403)
-names what was withheld. The owner (signed in, or through their own personal
-key or connected agent whatever its setting), anything holding the owner's
-literal `account:admin` (setup flows use it to mint full keys), and
-organization keys are unaffected: an explicit key keeps its exact policy
+names what was withheld. Anything holding the owner's literal `account:admin`
+(the owner signed in, and agents given the owner's administration, which
+setup flows use to mint full keys) and organization keys are unaffected; the
+owner's personal key or connected agent without it stays within its own
+access setting: an explicit key keeps its exact policy
 ceiling, and a full key holds key administration only the owner gives.
 
 A chat agent's token carries the chat's permissions to organization routes

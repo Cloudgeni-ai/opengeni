@@ -123,18 +123,18 @@ export function creatorCanGive(
 }
 
 /**
- * Whether the creator could give this permission to a key for some workspace
- * they work in: a key for every workspace can't, because it also reaches ones
+ * Whether the creator could give this permission to a key for one of the
+ * workspaces a key can choose (`workspaceIds`, the organization's shared
+ * workspaces): a key for every workspace can't, because it also reaches ones
  * created later, but one for chosen workspaces can.
  */
 export function creatorCanGiveInChosenWorkspaces(
   creator: KeyCreatorGrants,
   permission: string,
+  workspaceIds: readonly string[],
 ): boolean {
-  return creator.workspaceGrants.some(
-    (grant) =>
-      grant.accountId === creator.organizationId &&
-      creatorCanGive(creator, { kind: "selected", workspaceIds: [grant.workspaceId] }, permission),
+  return workspaceIds.some((workspaceId) =>
+    creatorCanGive(creator, { kind: "selected", workspaceIds: [workspaceId] }, permission),
   );
 }
 

@@ -43,8 +43,10 @@ describe("what an organization admin who isn't the owner can give a key", () => 
     expect(creatorCanGive(creator, all, "secrets:read")).toBe(false);
     expect(creatorCanGive(creator, all, "members:manage")).toBe(false);
     // Secret values are theirs to give for Team, so only chosen workspaces are the limit.
-    expect(creatorCanGiveInChosenWorkspaces(creator, "secrets:read")).toBe(true);
-    expect(creatorCanGiveInChosenWorkspaces(creator, "members:manage")).toBe(false);
+    expect(creatorCanGiveInChosenWorkspaces(creator, "secrets:read", ["team", "ops"])).toBe(true);
+    expect(creatorCanGiveInChosenWorkspaces(creator, "members:manage", ["team"])).toBe(false);
+    // Only workspaces a key can choose count (never a Personal one).
+    expect(creatorCanGiveInChosenWorkspaces(creator, "secrets:read", ["ops"])).toBe(false);
   });
 
   test("organization powers only from their own organization grant", () => {

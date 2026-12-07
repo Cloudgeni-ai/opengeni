@@ -349,10 +349,10 @@ describe("organization API keys never exceed their creator's access", () => {
     // The owner's own agents are unchanged, whatever their setting. One saved
     // as Full before agents and tool credentials existed still mints the setup
     // flow's full and Developer setup keys.
-    const ownersAgent = async (permissions: string[]) => {
+    const ownersAgent = async (permissions: string[], workspaceIds?: string[]) => {
       const response = await send(ownerHeaders, "/personal-api-keys", "POST", {
         name: `Owner's agent ${crypto.randomUUID().slice(0, 8)}`,
-        access: policy(permissions),
+        access: policy(permissions, workspaceIds),
       });
       expect(response.status).toBe(201);
       return { authorization: `Bearer ${((await response.json()) as { token: string }).token}` };
@@ -374,6 +374,18 @@ describe("organization API keys never exceed their creator's access", () => {
     );
     await created(await mint(keysOnly, { access: "read" }));
     await created(await mint(keysOnly, { policy: policy(["workspace:read"], [ops.id]) }));
+    // Without the owner's administration, it stays within its own setting.
+    const narrow = await ownersAgent(
+      ["api_keys:manage", "workspace:read", "secrets:read"],
+      [ops.id],
+    );
+    await created(
+      await mint(narrow, { policy: policy(["workspace:read", "secrets:read"], [ops.id]) }),
+    );
+    await refusal(
+      await mint(narrow, { policy: policy(["workspace:read", "secrets:read"]) }),
+      "secrets:read",
+    );
 
     // A Workspace admin who isn't the owner can't give a chat's agent the
     // owner's administration, which its token would carry to these routes.

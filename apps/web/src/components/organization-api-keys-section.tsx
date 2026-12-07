@@ -549,7 +549,11 @@ function CreateApiKeyPage({
   const chosenWorkspacesOnly = (permission: string) =>
     scope.kind === "all" &&
     !!creatorGrants &&
-    creatorCanGiveInChosenWorkspaces(creatorGrants, permission);
+    creatorCanGiveInChosenWorkspaces(
+      creatorGrants,
+      permission,
+      (workspaces ?? []).map((workspace) => workspace.id),
+    );
   const withheldFromFull = serviceAccountFullAccessPermissions(ceilingRole).filter(
     (each) => !creatorGives(each),
   );

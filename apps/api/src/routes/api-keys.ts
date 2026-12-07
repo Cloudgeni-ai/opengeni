@@ -426,13 +426,13 @@ type KeyScope = OrganizationKeyAccess["workspaceScope"];
 
 /**
  * What this caller can give an organization key (a permission, wherever a
- * scope reaches), or null for no limit: the owner (signed in, or through their
- * own personal key or connected agent), anything holding a literal
- * `account:admin`, or an organization key, whose limits stay
- * `ensureOrganizationPolicyDelegable`'s.
- * Anyone else gives what their own grants could give
- * (`organizationKeyCreatorGives`, shared with the form). An agent or personal
- * key acting as such a person also stays within its access setting.
+ * scope reaches), or null for no limit: anything holding a literal
+ * `account:admin` (the owner signed in, or an agent given the owner's
+ * administration), or an organization key, whose limits stay
+ * `ensureOrganizationPolicyDelegable`'s. The owner's agent without it gives
+ * what its access setting allows. Anyone else gives what their own grants
+ * could give (`organizationKeyCreatorGives`, shared with the form); an agent
+ * or personal key acting as such a person also stays within its setting.
  */
 function creatorGives(
   context: AccessContext,
@@ -443,8 +443,7 @@ function creatorGives(
       ?.permissions ?? [];
   // The owner, and anything acting with the owner's administration, is
   // unchanged: setup flows have the owner's agents mint full keys.
-  if (held.includes("account:admin") || holdsOrganizationOwnership(context, organizationId))
-    return null;
+  if (held.includes("account:admin")) return null;
   // A full key holds key administration, which only the owner gives; an
   // explicit key keeps its exact policy ceiling. Both are unchanged.
   if (accountScopedApiKeyWorkspaceAuthority(context)) return null;
@@ -471,6 +470,9 @@ function creatorGives(
           : scope.workspaceIds.every((workspaceId) =>
               organizationWorkspaceInScope(setting.workspaceScope, workspaceId),
             ))));
+  // The owner holds everything, so their personal key or connected agent
+  // without the owner's administration stays within its own setting only.
+  if (holdsOrganizationOwnership(context, organizationId)) return withinSetting;
   const creator: OrganizationKeyCreator = {
     organizationPermissions,
     administersOrganization: holdsOrganizationAdministration(context, organizationId),
