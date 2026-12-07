@@ -1931,7 +1931,9 @@ Provider 400 invalid-request answers are counted, for monitoring only, as
 `opengeni_model_invalid_requests_total{provider,path,code}` with the request
 path the provider names and every index collapsed (`input[].tools[].name`).
 A new path is a new class of malformed request; the Runtime Failures
-dashboard shows it. Nothing is blocked or retried because of it.
+dashboard shows it. Nothing is blocked or retried because of it. A Claude 400
+refusing an account with no credits left (or at its own API usage limit) is
+the provider account, not a malformed request, and is not counted there.
 
 Static prompt/control-schema changes at upgrade invalidate the old cached prefix
 once for existing sessions; this is not a zero-cache-miss deployment. After that
