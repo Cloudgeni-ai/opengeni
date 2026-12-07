@@ -8,9 +8,10 @@ model was called.
 
 ## Summary
 
-- The system was healthy at 1x. It saturated between 2x and 3x, at a ceiling
-  of about 3.3–3.5 completed turns/s with this test's ~28 s turns. 10x
-  collapsed at the API.
+- The system was healthy at 1x. 2x was the knee and the throughput peak
+  (4.0 completed turns/s with this test's ~28 s turns, dispatch p50 1.3 s).
+  At 3x throughput fell back to 3.3 turns/s while latency rose sharply
+  (dispatch p50 6.5 s). 10x collapsed at the API.
 - What broke first was the application database (`opengeni` on the shared
   flexible server), not Temporal and not the cluster:
   1. The first limit was commit serialization on Postgres's database-wide
@@ -106,7 +107,54 @@ Level notes:
 | T-3x-mt-nonotify | P20 | **diagnostic only**: hot NOTIFY triggers disabled |
 | other levels | P20 | 40 organizations |
 
-<!-- LEVELS -->
+| Metric | T-1x-mt | T-2x-mt | T-3x-mt | T-10x-mt | T-3x | T-3x-mt-nonotify |
+|---|---|---|---|---|---|---|
+| Orchestrator | temporal | temporal | temporal | temporal | temporal | temporal |
+| Sessions (concurrent) | 90 | 180 | 270 | 900 | 270 | 270 |
+| Turn workers | 4 | 7 | 11 | 30 | 11 | 11 |
+| Turns observed (outcomes) | 1551 {"completed": 1551} | 2786 {"completed": 2786} | 2445 {"completed": 2426, "timeout": 19} | 1576 {"completed": 1, "rejected": 1320, "timeout": 255} | 2603 {"completed": 2602, "timeout": 1} | 2957 {"completed": 2956, "timeout": 1} |
+| Throughput, turns/s | 2.14 | 4.01 | 3.31 | 0 | 3.49 | 4.07 |
+| DB: turns completed per second of run | 2.26 | 4.22 | 3.52 | 3.15 | 3.68 | 4.28 |
+| API errors (5xx/429/timeouts) | 0 | 0 | 0 | 1986 | 0 | 0 |
+| API send_message | 234 / 480 / 758 | 1052 / 3048 / 4809 | 4608 / 10143 / 13179 | 60001 / 60002 / 60003 | 18616 / 26201 / 28276 | 5704 / 13695 / 16709 |
+| API create_session | 388 / 617 / 853 | 609 / 4797 / 7361 | 1892 / 9105 / 9933 | 60001 / 60002 / 60002 | 2616 / 15974 / 16442 | 1896 / 11056 / 12858 |
+| API pause (control) | 112 / 305 / 465 | 491 / 1726 / 2030 | 2359 / 5323 / 6269 | 10 / 10 / 10 | 2097 / 7146 / 9376 | 1980 / 4307 / 5429 |
+| Message accepted → turn.started (dispatch, stages 2–5) | 479 / 1040 / 1323 | 1293 / 3454 / 4661 | 6481 / 11977 / 14718 | 13162 / 20690 / 21811 | 561 / 2076 / 5863 | 2162 / 7826 / 10428 |
+| Client send → turn.started received | 742 / 1405 / 1869 | 2592 / 6153 / 8262 | 12084 / 17529 / 20129 | 44641 / 186906 / 197140 | 24963 / 33827 / 37398 | 11447 / 19046 / 23301 |
+| Stage 1: client send → message accepted (API) | 242 / 493 / 758 | 1027 / 3072 / 5164 | 4522 / 9886 / 12994 | 60001 / 60002 / 60003 | 18292 / 25832 / 28215 | 5489 / 13439 / 16597 |
+| Stage 2 (wake latency): accepted → wake recorded in session loop | 76 / 160 / 234 | 311 / 1231 / 1449 | 2088 / 3503 / 3876 | – | 120 / 279 / 1127 | 561 / 1407 / 1706 |
+| Stage 3a: accepted → loop task running | 106 / 220 / 336 | 483 / 1553 / 2213 | 2392 / 3723 / 4298 | – | 151 / 505 / 1174 | 690 / 1908 / 2653 |
+| Stage 3b: accepted → loop found the work | 184 / 391 / 568 | 701 / 2668 / 2916 | 2932 / 5954 / 7897 | – | 238 / 628 / 1365 | 1039 / 2858 / 3858 |
+| Stage 4: accepted → turn dispatched to turn worker | 234 / 469 / 684 | 764 / 2821 / 3274 | 3145 / 6014 / 8652 | – | 276 / 667 / 1420 | 1177 / 3486 / 4093 |
+| Stage 5a: accepted → turn worker picked it up | 252 / 499 / 756 | 800 / 2987 / 3311 | 3335 / 6084 / 8901 | – | 298 / 685 / 1458 | 1261 / 3722 / 4881 |
+| Stage 5b: accepted → turn.started (claimed) | 576 / 916 / 1177 | 1521 / 4288 / 5170 | 7299 / 11126 / 15049 | – | 522 / 1096 / 2136 | 2143 / 7230 / 8276 |
+| Stage 7: accepted → first model request (history sample) | 1145 / 2240 / 2811 | 2729 / 6930 / 9981 | 19567 / 32485 / 38735 | – | 4135 / 7050 / 11494 | 5497 / 19116 / 25875 |
+| Stage 7→8: first model request → first delta at client (incl. 1000 ms fake TTFB) | 1207 / 1594 / 1870 | 1632 / 2976 / 4853 | 7460 / 12707 / 14009 | 36460 / 116974 / 136961 | 11176 / 18255 / 22860 | 6732 / 15617 / 17214 |
+| turn.started → first model request (stages 6–7) | 555 / 1369 / 1928 | 1338 / 3533 / 4895 | 12283 / 26427 / 31584 | 17962 / 32371 / 37578 | 3257 / 8884 / 11949 | 4113 / 13522 / 20971 |
+| Time to first streamed event (client send → first delta) | 2581 / 3866 / 4568 | 5376 / 11030 / 13253 | 30752 / 46961 / 50940 | 58973 / 152741 / 167288 | 34030 / 46046 / 51976 | 20960 / 38190 / 45671 |
+| Timer lateness: wait_for_input fired | 1722 / 4771 / 5800 | 2219 / 5297 / 6244 | 3942 / 7101 / 9244 | – | 1785 / 4431 / 4883 | 2996 / 7178 / 8934 |
+| Timer lateness: next turn started | 2425 / 5301 / 6604 | 4113 / 7772 / 9626 | 12201 / 19856 / 21159 | – | 2582 / 8295 / 10959 | 7932 / 14494 / 19317 |
+| Human-input expiry lateness | 126 / 190 / 282 | 338 / 792 / 1249 | 717 / 1539 / 1644 | 564 / 564 / 564 | 154 / 554 / 744 | 483 / 1762 / 2363 |
+| Cancel (pause) → attempt stopped | 711 / 1134 / 1214 | 1292 / 3039 / 4074 | 5076 / 10886 / 14673 | – | 2625 / 7464 / 9912 | 2471 / 7125 / 7868 |
+| Scheduled task runAt → fired | 425 / 824 / 824 | 942 / 1906 / 1906 | 2983 / 4436 / 4436 | – | 464 / 2019 / 2019 | 2112 / 7142 / 7142 |
+| Scheduled task runAt → turn.started | 1295 / 2289 / 2289 | 2570 / 6045 / 6045 | 13661 / 22241 / 22241 | – | 1284 / 3873 / 3873 | 3954 / 18525 / 18525 |
+| DB: messages without a turn / double turns | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| DB: turns completed twice / retried attempts | 0 / 74 | 0 / 136 | 0 / 104 | 0 / 772 | 0 / 112 | 0 / 133 |
+| Postgres CPU % (avg / max) | 28.08 / 43.16 | 66.67 / 96.53 | 58.20 / 98.78 | 52.67 / 98.74 | 24.95 / 97.65 | 64.01 / 98.34 |
+| Postgres memory % (avg / max) | 38.87 / 41.67 | 43.88 / 48.09 | 44.78 / 53.09 | 49.92 / 70.32 | 39.71 / 53.86 | 47.49 / 53.29 |
+| Postgres IOPS (avg / max) | 351.25 / 491 | 386.83 / 587 | 277.00 / 488 | 241.08 / 493 | 213.12 / 617 | 394.77 / 594 |
+| Postgres disk IOPS consumed % (avg / max) | 11.75 / 17 | 11.20 / 20 | 11.81 / 20 | 11.04 / 20 | 46.32 / 100 | 14.08 / 23 |
+| Postgres connections (avg / max) | 177.21 / 201 | 213.75 / 239 | 233.68 / 296 | 369.48 / 495 | 202.14 / 308 | 277.00 / 292 |
+| Postgres tps (max) | 939.07 | 1704.73 | 1568.90 | 1562.07 | 1320.53 | 1665.47 |
+| Commits queued on NOTIFY lock (mean / max per sample) | 0 / 0 | 0 / 5 | 40 / 82 | 223 / 298 | – | 0 / 0 |
+| Sessions waiting on Lock:object (mean / max per sample) | – | 0 / 5 | 40 / 82 | 223 / 299 | – | – |
+| API CPU cores (avg / max) | 0.89 / 1.19 | 1.54 / 1.91 | 1.02 / 1.85 | 0.31 / 1.19 | 0.66 / 1.95 | 1.50 / 1.96 |
+| API memory GiB (avg / max) | 0.93 / 1.04 | 1.05 / 1.25 | 0.98 / 1.17 | 0.88 / 1.15 | 0.94 / 1.23 | 1.07 / 1.23 |
+| Turn workers CPU cores (avg / max) | 2.31 / 3.19 | 4.38 / 5.54 | 3.05 / 5.88 | 2.62 / 7.39 | 1.94 / 5.32 | 4.94 / 6.72 |
+| Turn workers memory GiB (avg / max) | 3.53 / 5.31 | 4.64 / 5.21 | 5.93 / 7.50 | 11.24 / 15.79 | 4.93 / 6.94 | 8.89 / 13.28 |
+| Control worker CPU cores (avg / max) | 0.24 / 0.33 | 0.43 / 0.57 | 0.30 / 0.61 | 0.24 / 0.98 | 0.17 / 0.47 | 0.43 / 0.66 |
+| Temporal history CPU cores (avg / max) | 0.69 / 0.91 | 1.14 / 1.38 | 0.93 / 1.65 | 0.94 / 1.91 | 0.49 / 1.34 | 1.21 / 1.55 |
+| Temporal frontend CPU cores (avg / max) | 0.27 / 0.35 | 0.43 / 0.54 | 0.38 / 0.66 | 0.42 / 0.84 | 0.21 / 0.55 | 0.47 / 0.60 |
 
 Notes on the rows:
 
@@ -129,15 +177,17 @@ Notes on the rows:
 
 ### What breaks first, and in which order
 
-1. **1x:** healthy. Dispatch was 445 ms p50 and 1.1 s p99. Postgres CPU
-   averaged 26%.
-2. **2x:** see the 2x column; this is the knee.
+1. **1x:** healthy. Dispatch was 479 ms p50 and 1.3 s p99. Postgres CPU
+   averaged 28%.
+2. **2x:** the knee and the throughput peak: 4.0 turns/s, dispatch 1.3 s
+   p50 / 4.7 s p99, Postgres CPU 67% average with peaks at 97%, first
+   commits queuing on the NOTIFY lock (max 5).
 3. **3x:** Postgres CPU peaks at 98–99%.
    - Commits queue on the NOTIFY lock: mean 40, max 82 sessions waiting.
    - Single organization: the per-organization advisory lock dominates
      (send_message 18.6 s p50).
    - 40 organizations: sends take 4.6 s p50, dispatch 6.5 s p50.
-   - Throughput stops growing at 3.3–3.5 turns/s.
+   - Throughput falls back from 4.0 to 3.3–3.5 turns/s.
 4. **10x:** the NOTIFY queue averages 223 sessions (max 298).
    - API requests do not complete within 60 s. The API has no load shedding,
      so requests wait instead of failing fast with 429/503.
@@ -181,22 +231,36 @@ come from the load generator's client timestamps and the session events. All
 values are cumulative from "message accepted" (the `user.message` event
 time), except stage 1, which is the API call.
 
-<!-- STAGES -->
+Stage rows per level, p50 / p95 / p99 in ms (same data as the level table):
 
-Orchestration share (stages 1–5) at 1x, p50:
+| Stage (cumulative from message accepted unless noted) | T-1x-mt | T-2x-mt | T-3x-mt | T-10x-mt |
+|---|---|---|---|---|
+| Stage 1: client send → message accepted (API) | 242 / 493 / 758 | 1027 / 3072 / 5164 | 4522 / 9886 / 12994 | 60001 / 60002 / 60003 |
+| Stage 2 (wake latency): accepted → wake recorded in session loop | 76 / 160 / 234 | 311 / 1231 / 1449 | 2088 / 3503 / 3876 | – |
+| Stage 3a: accepted → loop task running | 106 / 220 / 336 | 483 / 1553 / 2213 | 2392 / 3723 / 4298 | – |
+| Stage 3b: accepted → loop found the work | 184 / 391 / 568 | 701 / 2668 / 2916 | 2932 / 5954 / 7897 | – |
+| Stage 4: accepted → turn dispatched to turn worker | 234 / 469 / 684 | 764 / 2821 / 3274 | 3145 / 6014 / 8652 | – |
+| Stage 5a: accepted → turn worker picked it up | 252 / 499 / 756 | 800 / 2987 / 3311 | 3335 / 6084 / 8901 | – |
+| Stage 5b: accepted → turn.started (claimed) | 576 / 916 / 1177 | 1521 / 4288 / 5170 | 7299 / 11126 / 15049 | – |
+| turn.started → first model request (stages 6–7) | 555 / 1369 / 1928 | 1338 / 3533 / 4895 | 12283 / 26427 / 31584 | 17962 / 32371 / 37578 |
+| Stage 7: accepted → first model request (history sample) | 1145 / 2240 / 2811 | 2729 / 6930 / 9981 | 19567 / 32485 / 38735 | – |
+| Stage 7→8: first model request → first delta at client (incl. 1000 ms fake TTFB) | 1207 / 1594 / 1870 | 1632 / 2976 / 4853 | 7460 / 12707 / 14009 | 36460 / 116974 / 136961 |
+| Time to first streamed event (client send → first delta) | 2581 / 3866 / 4568 | 5376 / 11030 / 13253 | 30752 / 46961 / 50940 | 58973 / 152741 / 167288 |
 
-- The API accepts the message in 276 ms.
-- Accepted → turn.started takes 457 ms:
-  - 238 ms in Temporal hops: signal 74, loop task 25, peek 71, schedule
-    activity 37, worker pickup 17
-  - 206 ms for the turn worker's claim and startup DB work (5a → 5b)
-- Stages 6–7 (turn.started → first model request) take 504 ms. There is no
+Orchestration share (stages 1–5) at 1x (40 organizations), p50:
+
+- The API accepts the message in 242 ms (stage 1).
+- Accepted → turn.started takes 479 ms (session events; 576 ms in the
+  40-message history sample):
+  - 252 ms in Temporal hops up to worker pickup: signal 76, loop task 30,
+    peek 78, schedule activity 50, worker pickup 18
+  - about 320 ms for the turn worker's claim and startup DB work (5a → 5b)
+- Stages 6–7 (turn.started → first model request) take 555 ms. There is no
   sandbox in this test, so this is context building and DB work.
-- The fake model's time to first byte is 1000 ms.
-- The SSE delivery of the first delta (stage 8) takes about 195 ms beyond
-  that.
+- The fake model's time to first byte is 1000 ms; the first delta reaches
+  the client about 200 ms after that (stage 7 → 8 is 1207 ms in total).
 
-So orchestration is about 0.73 s of the 2.48 s TTFE at p50.
+So orchestration (stages 1–5) is about 0.72 s of the 2.58 s TTFE at p50.
 
 ### Today's values from staging and production (read-only Grafana, 12 h window, 2026-12-07)
 
@@ -350,4 +414,30 @@ metrics/compare.py $HARNESS_STATE_DIR/results/T-1x-mt $HARNESS_STATE_DIR/results
 
 ## Cost log
 
-<!-- COSTLOG -->
+The environment stays up for phase 2 (Postgres backend) on the same resources. Stop times and hours × list price are recorded in `RESULTS-postgres-comparison.md` when AKS and Postgres are stopped.
+
+| resource | type | sku | created (UTC) | stopped/scaled (UTC) | deleted (UTC) | notes |
+|---|---|---|---|---|---|---|
+| pgorchtesttfstate | storage account | Standard_LRS StorageV2 | 2026-12-07T10:45:05Z | n/a | kept | Terraform state for the test env |
+| pgorch-test-aks | AKS managed cluster (Free tier control plane) | 3 x Standard_D4s_v4 nodes (128 GB managed OS disk each) in AKS-managed RG MC_rg-opengeni-pgorch-test_pgorch-test-aks_northeurope | 2026-12-07T10:47:27Z (ready ~10:51Z) | | | node RG auto-created by AKS, tagged owner/requester, deleted with the cluster |
+| pgorch-test-pg | PostgreSQL Flexible Server 17 | GP_Standard_D4ds_v5, 128 GiB P10, no HA | 2026-12-07T10:47:25Z (ready ~10:52Z) | | | |
+| pgorchtestacr | Container Registry | Standard (module hardcodes Standard) | 2026-12-07T10:47:26Z | n/a | kept | |
+| pgorchtestfiles | Storage account (Opengeni files) | Standard_LRS | 2026-12-07T10:47:25Z | n/a | | |
+| pgorchtestkv | Key Vault | standard | 2026-12-07T10:47:25Z | n/a | | no secrets stored |
+| pgorch-test-aks-egress-ip | Public IP (AKS egress) | Standard static | 2026-12-07T10:47:25Z | | | |
+| kubernetes (MC_ RG) | Standard Load Balancer (AKS-managed) | Standard | 2026-12-07T~10:50Z | | | |
+
+Node pool scaling (Standard_D4s_v4, each with a 128 GB managed OS disk):
+
+| change | requested (UTC) | done (UTC) |
+|---|---|---|
+| 3 → 7 nodes | 2026-12-07T11:51:01Z | 2026-12-07T11:52:58Z |
+
+Postgres compute changes:
+
+| change | requested (UTC) | done (UTC) | reason |
+|---|---|---|---|
+| GP_Standard_D4ds_v5 → MO_Standard_E8ds_v5 (shared_buffers 4 → 16 GiB) | 2026-12-07T12:18:43Z | 2026-12-07T12:27:29Z | D4ds_v5 ran out of memory and crash-restarted twice at 3x (memory 100%); E8ds_v5 matches production's Postgres compute |
+| storage 128 GiB (P10, 500 IOPS) → 512 GiB (P20, 2300 IOPS); cannot be shrunk | 2026-12-07T14:03:04Z | 2026-12-07T14:09:55Z | disk IOPS consumed reached 88–100% at P10 during 1x/3x; 512 GiB matches production's storage size |
+
+AKS outbound SNAT ports: Terraform `aks_outbound_ports_allocated` 0 (automatic, 1024 ports/node at 7 nodes) → 3600 per node, applied 2026-12-07T12:35:16Z–12:36:58Z (no cost change). Reason: two API/control nodes exhausted their 1024 SNAT ports to the public Postgres endpoint (Failed SNAT connections from 12:07Z), timing out new DB connections.

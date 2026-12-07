@@ -29,7 +29,17 @@ TURN_REPLICAS="${TURN_REPLICAS:-4}"
 GEN="$HARNESS_STATE_DIR/gen-$IMAGE_TAG"
 mkdir -p "$GEN"
 PGH="$PG_SERVER_NAME.postgres.database.azure.com"
-cd "$REPO_ROOT"
+# Chart, values profiles and generators must come from the same commit as the
+# images: deploy from a worktree at SOURCE_REF (default: the image tag), not
+# from this harness checkout.
+SOURCE_REF="${SOURCE_REF:-$IMAGE_TAG}"
+SRC="$HARNESS_STATE_DIR/src-$IMAGE_TAG"
+if [ ! -d "$SRC" ]; then
+  git -C "$REPO_ROOT" worktree add -q --detach "$SRC" "$SOURCE_REF"
+  (cd "$SRC" && bun install --frozen-lockfile >/dev/null 2>&1) || log "bun install in $SRC reported an error"
+fi
+log "deploying chart and generators from $(git -C "$SRC" log --oneline -1)"
+cd "$SRC"
 
 log "kubeconfig"
 refresh_kubeconfig
