@@ -247,7 +247,16 @@ chooses the primary for new work.
 | Activity Context shim | `apps/worker/src/orchestrator/activity-context.ts` |
 | Job engine (pg-boss) | `packages/db/src/orchestrator-jobs.ts`, `apps/worker/src/orchestrator/jobs/`, migration 1874 |
 | Worker and API job starts | `apps/worker/src/workflow-starts.ts`, `apps/api/src/orchestrator/workflow-starts.ts`, `apps/api/src/orchestrator/workflow-client.ts` |
+| User schedules | `packages/core/src/orchestrator/schedule-*.ts`, `scheduled-task-fires.ts`, `packages/db/src/orchestrator-schedules.ts`, `apps/worker/src/orchestrator/schedules/` (tick), `apps/api/src/orchestrator/scheduled-task-*.ts` (sync, handover, Temporal port), migration 1875 |
 | Coordinator, dispatch, pickup, sweeper | `apps/worker/src/orchestrator/` |
 | Orchestrator SQL | `packages/db/src/orchestrator*.ts`, migrations 1873+ |
 | API workflow client | `apps/api/src/orchestrator/` (composed in `apps/api/src/index.ts`) |
 | Deployment | Helm `orchestrator.*` values, compose, `bun run dev` |
+
+Release note: migration 1875 creates the tick's claim routine and the
+handover listing without runtime EXECUTE (the previous release's readiness
+refuses unknown definers it can execute). A migration in the following
+release grants both to the application roles and removes them from
+`DEFERRED_RUNTIME_PRIVATE_ROUTINES`; until then the tick and the handover
+sweep idle and log that they are unavailable, so `OPENGENI_ORCHESTRATOR=postgres`
+must not be turned on before that release.

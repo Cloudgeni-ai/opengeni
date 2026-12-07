@@ -7,7 +7,7 @@ import {
   type OrchestratorJobData,
   type PgBoss,
 } from "@opengeni/db/orchestrator-jobs";
-import type { Observability } from "@opengeni/observability";
+import type { AttributeValue, Attributes, Observability } from "@opengeni/observability";
 import type { DocumentServices } from "@opengeni/documents";
 import { nudgeScheduledTaskFire } from "@opengeni/db/orchestrator-schedules";
 import { startInternalMaintenanceCadences, type WorkflowStarter } from "../../internal-maintenance";
@@ -179,12 +179,16 @@ function scheduleLogger(log: Observability) {
     (level: "info" | "warn" | "error") =>
     (message?: unknown, ...rest: unknown[]) => {
       const [only] = rest;
-      const attributes =
-        rest.length === 1 && only !== null && typeof only === "object" && !Array.isArray(only)
-          ? (only as Record<string, unknown>)
-          : rest.length > 0
-            ? { detail: rest.map(String).join(" ") }
-            : {};
+      const attributes: Attributes = {};
+      if (rest.length === 1 && only !== null && typeof only === "object" && !Array.isArray(only)) {
+        for (const [key, value] of Object.entries(only))
+          attributes[key] =
+            value === null || ["string", "number", "boolean"].includes(typeof value)
+              ? (value as AttributeValue)
+              : String(value);
+      } else if (rest.length > 0) {
+        attributes.detail = rest.map(String).join(" ");
+      }
       log[level](String(message), attributes);
     };
   return { info: line("info"), warn: line("warn"), error: line("error") };
