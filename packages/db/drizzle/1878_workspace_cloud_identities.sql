@@ -103,7 +103,7 @@ ALTER TABLE vaults ADD CONSTRAINT vaults_provider_shape CHECK (
     AND provider_vault_ref IS NOT NULL AND provider_connection_id IS NOT NULL)
   OR (source = 'host' AND provider_vault_ref IS NOT NULL AND provider_connection_id IS NULL)
 ) NOT VALID;
--- 1876 validates both in its own transaction.
+-- 1879 validates both in its own transaction.
 
 -- link_provider_vault accepts the new sources. The routine is recreated from
 -- its installed definition with exactly these replacements, so its owner,
