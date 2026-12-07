@@ -278,7 +278,7 @@ async function writeLeaseFile(path: string, text: string): Promise<void> {
 export const PROCESS_GUARD_SCRIPT = `date=$1 sleep=$2 ps=$3 poll=$4 grace=$5 lease=$6 record=$7
 shift 7
 identify() {
-  b= g=
+  b= g= u=
   if [ -r "/proc/$1/stat" ]; then
     s=
     read -r s 2>/dev/null <"/proc/$1/stat"
@@ -291,14 +291,20 @@ identify() {
     b=$(TZ=UTC0 LC_ALL=C "$ps" -o lstart= -p "$1" 2>/dev/null)
     g=$("$ps" -o pgid= -p "$1" 2>/dev/null)
     g=\${g##* }
+    # ps could not run (no fork): whether it is the same process is unknown.
+    [ -n "$b" ] || ! kill -s 0 "$1" 2>/dev/null || u=1
   fi
 }
 alive() {
-  live=
+  live= unsure=
   for p in $targets; do
     identify "$p"
     eval "want=\\$born_$p"
-    if [ -n "$b" ] && [ "$b" = "$want" ]; then live="$live $p"; fi
+    if [ -n "$u" ]; then
+      live="$live $p" unsure="$unsure $p"
+    elif [ -n "$b" ] && [ "$b" = "$want" ]; then
+      live="$live $p"
+    fi
   done
   targets=$live
 }
@@ -404,6 +410,8 @@ while [ -n "$targets$groups" ]; do
   alive
   occupied
   [ -n "$targets$groups" ] || exit 0
+  # A process it cannot identify may be one it must keep: wait.
+  [ -z "$unsure" ] || continue
   if [ -z "$targets" ] || expired; then misses=$((misses + 1)); else misses=0; fi
   [ "$misses" -ge "$grace" ] || continue
   all=$targets
@@ -420,11 +428,13 @@ while [ -n "$targets$groups" ]; do
   "$sleep" 1
   alive
   for p in $all; do
+    case " $unsure " in *" $p "*) continue ;; esac
     case " $targets " in *" $p "*) kill -s KILL "$p" 2>/dev/null ;; esac
   done
   occupied
   last=
   for q in $groups; do
+    case " $unsure " in *" $q "*) [ "$q" = "$own" ] || continue ;; esac
     if [ "$q" = "$own" ]; then last=$q; else kill -s KILL -- "-$q" 2>/dev/null; fi
   done
   [ -z "$last" ] || kill -s KILL -- "-$last" 2>/dev/null
