@@ -8,6 +8,9 @@
 #   tf.sh output          # terraform output -json > .generated/terraform-output.json
 #   tf.sh destroy-plan    # guarded destroy plan (needs --allow-delete review)
 #
+# TF_TARGET="addr1 addr2" limits plan to those resources (for example to leave
+# subscription-policy drift such as AKS Defender settings untouched).
+#
 # Env: ARM_TENANT_ID ARM_CLIENT_ID ARM_CLIENT_SECRET ARM_SUBSCRIPTION_ID and
 # PG_ADMIN_PASSWORD (see env.example). Nothing secret is printed.
 set -euo pipefail
@@ -53,7 +56,8 @@ vars=(-var-file="$HERE/test-env.tfvars.json" -var-file="$GEN/postgres.auto.tfvar
 case "${1:-}" in
   plan)
     init
-    tfc plan -input=false -out="$GEN/tfplan" "${vars[@]}" >"$GEN/plan.log" 2>&1 || { tail -40 "$GEN/plan.log"; exit 1; }
+    targets=(); for t in ${TF_TARGET:-}; do targets+=(-target="$t"); done
+    tfc plan -input=false -out="$GEN/tfplan" "${targets[@]}" "${vars[@]}" >"$GEN/plan.log" 2>&1 || { tail -40 "$GEN/plan.log"; exit 1; }
     tfc show -json "$GEN/tfplan" | python3 "$HERE/plan-guard.py" "$RESOURCE_GROUP"
     ;;
   apply)

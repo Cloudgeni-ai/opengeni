@@ -11,7 +11,9 @@
 #
 # Env overrides: BASE_SESSIONS, TURN_SECONDS, THINK_MS, TIMERS, HUMAN, CANCEL,
 # SCHEDULES, TURN_REPLICAS (default: sized for the level), SESSIONS_PER_PROC,
-# STAGE_SAMPLES (Temporal stage breakdown sample size, 0 to skip).
+# STAGE_SAMPLES (Temporal stage breakdown sample size, 0 to skip),
+# TENANTS (N > 0: spread sessions over N organizations created by
+# deploy/tenants.sh; 0 = all sessions in the single configured organization).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$HERE/lib/common.sh"
@@ -24,7 +26,10 @@ BASE_SESSIONS=${BASE_SESSIONS:-90}
 TURN_SECONDS=${TURN_SECONDS:-27}
 THINK_MS=${THINK_MS:-3000}
 sessions=$(python3 -c "import math;print(max(1, math.ceil($BASE_SESSIONS*$mult)))")
-SESSIONS_PER_PROC=${SESSIONS_PER_PROC:-300}
+# Each session holds one SSE stream; Bun caps concurrent fetches per process
+# (BUN_CONFIG_MAX_HTTP_REQUESTS, default 256), so keep shards well below that
+# and raise the cap.
+SESSIONS_PER_PROC=${SESSIONS_PER_PROC:-150}
 procs=$(( (sessions + SESSIONS_PER_PROC - 1) / SESSIONS_PER_PROC ))
 # 32 turns per worker pod at most (azure-managed profile); size for ~75% use.
 TURN_REPLICAS=${TURN_REPLICAS:-$(python3 -c "import math;print(max(4, math.ceil($sessions*0.9/24)))")}
@@ -47,9 +52,12 @@ args=(--name "$name" --run-id "$run_id" --sessions "$sessions" --duration "$dura
   --ttfb-ms 1000 --stream-ms $(( TURN_SECONDS * 1000 - 1000 )) --chunks "$TURN_SECONDS" --think-ms "$THINK_MS"
   --timers "${TIMERS:-0.05}" --human "${HUMAN:-0.02}" --cancel "${CANCEL:-0.03}" --schedules "${SCHEDULES:-10}"
   --per-workspace "${PER_WORKSPACE:-25}" --seed "${SEED:-42}")
+if [ "${TENANTS:-0}" -gt 0 ]; then
+  args+=(--tenants /secret/tenants.json --tenant-count "$TENANTS")
+fi
 for ((i = 0; i < procs; i++)); do
   kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c \
-    "nohup bun /data/loadgen.ts run ${args[*]} --shard $i/$procs > /data/$name.$i.ndjson 2> /data/$name.$i.log &"
+    "BUN_CONFIG_MAX_HTTP_REQUESTS=4096 nohup bun /data/loadgen.ts run ${args[*]} --shard $i/$procs > /data/$name.$i.ndjson 2> /data/$name.$i.log &"
 done
 
 # The load runs inside the cluster; the rest is resumable: if this shell dies,

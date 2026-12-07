@@ -42,7 +42,7 @@ from_iso=$(utc_now); from_epoch=$(date +%s)
 run_id="$name-$from_epoch" # unique per run: client idempotency keys and the loadRun tag derive from it
 
 start_probe() { # start_probe <loadgen subcommand and args...>
-  kubectl -n "$ns_lt" exec loadgen -- sh -c "nohup bun /data/loadgen.ts $* > /data/$name.0.ndjson 2> /data/$name.0.log &"
+  kubectl -n "$ns_lt" exec loadgen -- sh -c "BUN_CONFIG_MAX_HTTP_REQUESTS=4096 nohup bun /data/loadgen.ts $* > /data/$name.0.ndjson 2> /data/$name.0.log &"
 }
 probe_args=(--name "$name" --run-id "$run_id" --sessions "$PROBE_SESSIONS" --duration "$PROBE_SECONDS" --ramp 20
   --ttfb-ms 500 --stream-ms $(( PROBE_TURN_SECONDS * 1000 )) --chunks "$PROBE_TURN_SECONDS" --think-ms 2000

@@ -16,6 +16,11 @@
  *
  * Environment: OPENGENI_API_URL (default http://opengeni-api.opengeni.svc.cluster.local:8000),
  * OPENGENI_ACCESS_KEY (required).
+ *
+ * --tenants <file> (JSON from deploy/tenants.sh, mounted from the Secret
+ * loadtest-tenants) spreads sessions over separate organizations: session i
+ * uses tenant i % N, and requests to a tenant's workspace carry its workspace
+ * key as Bearer next to the deployment access key.
  */
 
 type Json = Record<string, any>;
@@ -23,6 +28,15 @@ type Json = Record<string, any>;
 const API = (process.env.OPENGENI_API_URL ?? "http://opengeni-api.opengeni.svc.cluster.local:8000").replace(/\/$/, "");
 const KEY = process.env.OPENGENI_ACCESS_KEY ?? "";
 let contract = process.env.OPENGENI_API_CONTRACT ?? "";
+// workspaceId -> workspace API key (multi-tenant runs only)
+const wsTokens = new Map<string, string>();
+function authHeaders(path: string): Record<string, string> {
+  const h: Record<string, string> = { "x-opengeni-access-key": KEY };
+  const ws = /^\/v1\/workspaces\/([0-9a-f-]{36})/.exec(path)?.[1];
+  const token = ws ? wsTokens.get(ws) : undefined;
+  if (token) h.authorization = `Bearer ${token}`;
+  return h;
+}
 
 // ── args ─────────────────────────────────────────────────────────────────────
 function parseArgs(argv: string[]): { cmd: string; opts: Json; rest: string[] } {
@@ -63,7 +77,7 @@ function rng(seed: number) {
 // ── HTTP with latency records ────────────────────────────────────────────────
 const counters = { apiErrors: 0, apiCalls: 0 };
 async function api(op: string, method: string, path: string, body?: unknown, attempt = 0): Promise<{ status: number; json: any; ms: number; at: number }> {
-  const headers: Record<string, string> = { "x-opengeni-access-key": KEY, "content-type": "application/json" };
+  const headers: Record<string, string> = { ...authHeaders(path), "content-type": "application/json" };
   if (contract) headers["x-opengeni-api-contract"] = contract;
   const t0 = performance.now();
   const at = Date.now();
@@ -128,7 +142,7 @@ class SessionStream {
     while (!this.closed) {
       this.ctrl = new AbortController();
       try {
-        const headers: Record<string, string> = { "x-opengeni-access-key": KEY, accept: "text/event-stream" };
+        const headers: Record<string, string> = { ...authHeaders(`/v1/workspaces/${this.ws}`), accept: "text/event-stream" };
         if (contract) headers["x-opengeni-api-contract"] = contract;
         const res = await fetch(`${API}/v1/workspaces/${this.ws}/sessions/${this.sid}/events/stream?after=${this.lastSeq}`, { headers, signal: this.ctrl.signal });
         if (!res.ok || !res.body) throw new Error(`stream status ${res.status}`);
@@ -186,7 +200,7 @@ type Cfg = {
   name: string; runId: string; sessions: number; durationMs: number; rampMs: number; thinkMs: number;
   ttfbMs: number; streamMs: number; chunks: number; timerShare: number; humanShare: number; cancelShare: number;
   timerSeconds: number; turnTimeoutMs: number; seed: number; perWorkspace: number; schedules: number;
-  shard: number; shards: number;
+  shard: number; shards: number; tenants: string; tenantCount: number;
 };
 
 function directive(id: string, cfg: Cfg, kind: Kind): string {
@@ -421,6 +435,13 @@ async function schedules(cfg: Cfg, ws: string, startAt: number, endAt: number) {
 
 // ── run ──────────────────────────────────────────────────────────────────────
 async function workspaces(cfg: Cfg): Promise<string[]> {
+  if (cfg.tenants) {
+    const list = JSON.parse(await Bun.file(cfg.tenants).text()) as Array<{ workspaceId: string; token: string }>;
+    const used = list.slice(0, cfg.tenantCount > 0 ? cfg.tenantCount : list.length);
+    for (const t of used) wsTokens.set(t.workspaceId, t.token);
+    if (!used.length) throw new Error(`no tenants in ${cfg.tenants}`);
+    return used.map((t) => t.workspaceId);
+  }
   const me = await api("access_me", "GET", "/v1/access/me");
   const count = Math.max(1, Math.ceil(cfg.sessions / cfg.perWorkspace));
   const list = await api("list_workspaces", "GET", "/v1/workspaces");
@@ -469,6 +490,9 @@ async function run(opts: Json) {
   clearInterval(timer);
   out({ k: "end", at: Date.now(), apiCalls: counters.apiCalls, apiErrors: counters.apiErrors });
   info("done");
+  // Closed SSE sockets can keep Bun's event loop alive; leave right away so a
+  // late SIGTERM cannot append a second (aborted) end record.
+  process.exit(0);
 }
 
 /**
@@ -533,6 +557,8 @@ function config(opts: Json): Cfg {
     schedules: num(opts.schedules, 10),
     shard: Number(String(opts.shard ?? "0/1").split("/")[0]),
     shards: Number(String(opts.shard ?? "0/1").split("/")[1]),
+    tenants: opts.tenants && opts.tenants !== true ? String(opts.tenants) : "",
+    tenantCount: num(opts["tenant-count"], 0),
   };
 }
 
