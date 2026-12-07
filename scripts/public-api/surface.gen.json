@@ -29773,6 +29773,7 @@
         "$.id": "string!",
         "$.label": "string!",
         "$.origin": "ref(ConnectionOwnership)!",
+        "$.renamed": "boolean?",
         "$.type": "const!=[\"\\\"agent\\\"\"]"
       }
     },
@@ -29788,6 +29789,7 @@
         "$.label": "string!",
         "$.origin": "ref(ConnectionOwnership)!",
         "$.path": "string! null",
+        "$.renamed": "boolean?",
         "$.type": "const!=[\"\\\"app\\\"\"]"
       }
     },
@@ -29826,6 +29828,7 @@
         "$.collapsed": "boolean!",
         "$.icon": "string?",
         "$.id": "string!",
+        "$.incomplete": "boolean?",
         "$.items": "array!",
         "$.items[]": "ref(ResolvedSidebarChild)",
         "$.label": "string!",
