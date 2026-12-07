@@ -278,8 +278,12 @@ export function settleFinishedCapabilityCard(
   awaitingSince: string,
 ): void {
   const key = `${workspaceId}\u0000${sessionId}\u0000${capabilityId}\u0000${awaitingSince}`;
-  if (settledCards.has(key)) return;
-  settledCards.add(key);
+  // A key holds until it may be asked again: forever once settled or
+  // refused, for a short while after an answer that may change.
+  const askAgainAt = settledCards.get(key);
+  if (askAgainAt !== undefined && Date.now() < askAgainAt) return;
+  settledCards.set(key, Number.POSITIVE_INFINITY);
+  const askAgainSoon = () => settledCards.set(key, Date.now() + SETTLE_ASK_AGAIN_MS);
   void Promise.resolve()
     .then(() =>
       client.continueAfterCapabilitySetup(workspaceId, sessionId, {
@@ -295,7 +299,7 @@ export function settleFinishedCapabilityCard(
           response?.outcome === "not_needed" &&
           (response.reason === "not_ready" || response.reason === "no_card")
         )
-          settledCards.delete(key);
+          askAgainSoon();
       },
       // One that failed in transit (status 0) or on the server is sent again;
       // one the server refused (an older server) is not.
@@ -306,9 +310,11 @@ export function settleFinishedCapabilityCard(
           error.status === 0 ||
           error.status >= 500
         )
-          settledCards.delete(key);
+          askAgainSoon();
       },
     );
 }
 
-const settledCards = new Set<string>();
+/** How soon a card view may ask again after an answer that may change. */
+const SETTLE_ASK_AGAIN_MS = 30_000;
+const settledCards = new Map<string, number>();
