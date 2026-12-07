@@ -17,8 +17,10 @@ import {
   PgBoss,
 } from "@opengeni/db/orchestrator-jobs";
 import {
+  claimDueScheduledTaskFires,
   databaseClockMs,
   readScheduledTaskOrchestration,
+  scheduledTaskOrchestrationRoutinesGranted,
   withScheduledTaskScope,
 } from "@opengeni/db/orchestrator-schedules";
 import {
@@ -274,5 +276,29 @@ describe("Postgres schedule synchronizer", () => {
       ),
     ).rejects.toThrow("receipt");
     expect(await row(subject)).toBeNull();
+  });
+
+  // Review proof (pgorch/review-security): migration 1875 creates the tick's
+  // cross-workspace claim without runtime EXECUTE, yet the synchronizer still
+  // makes the task Postgres-owned. Nothing on this release can then fire it:
+  // the tick only logs once and idles. A schedule the synchronizer hands to
+  // Postgres must be one the tick can claim.
+  test("a schedule the synchronizer makes Postgres-owned is one the tick can claim", async () => {
+    if (!client) return;
+    const created = await task();
+    await sync!.sync(created);
+    const applied = await row(created);
+    if (applied?.backend !== "postgres") return;
+    const claimable = await claimDueScheduledTaskFires(client.db, {
+      limit: 1,
+      leaseSeconds: 5,
+    }).then(
+      () => true,
+      (error: unknown) => String(error),
+    );
+    expect({
+      granted: await scheduledTaskOrchestrationRoutinesGranted(client.db),
+      claimable,
+    }).toEqual({ granted: true, claimable: true });
   });
 });
