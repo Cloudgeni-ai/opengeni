@@ -302,7 +302,9 @@ export function ManagedAuthPanel(props: {
     setSuccessMessage(null);
     setVerificationEmail(null);
     if (Object.keys(validationErrors).length > 0) return;
-    if (setupCodeView && !setupCode.trim()) {
+    // Block an empty code only once the server asked for it: a page loaded
+    // before the first account existed may no longer need one.
+    if (setupCodeAskedByServer && !setupCode.trim()) {
       setFormError("Enter your install's setup code.");
       return;
     }
@@ -334,7 +336,7 @@ export function ManagedAuthPanel(props: {
         ...input,
         name: input.name || input.email,
         ...(challengeRequired ? { signupChallengeToken } : {}),
-        ...(setupCodeView ? { setupCode: setupCode.trim() } : {}),
+        ...(setupCodeView && setupCode.trim() ? { setupCode: setupCode.trim() } : {}),
       });
       if (mode === "signup") {
         if (emailVerificationRequired) setVerificationEmail(input.email);
@@ -376,7 +378,9 @@ export function ManagedAuthPanel(props: {
       ) {
         setSetupCodeAskedByServer(true);
         setFormError(
-          setupCodeView ? "That setup code isn't right." : "Enter your install's setup code.",
+          setupCodeView && setupCode.trim()
+            ? "That setup code isn't right."
+            : "Enter your install's setup code.",
         );
         return;
       }

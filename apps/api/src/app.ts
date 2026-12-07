@@ -2096,8 +2096,13 @@ export function createAppComposition(
             ? heedeoClientConfig(deps.settings, await readHeedeoSignupMode(deps.db))
             : undefined,
           deps.settings.productAccessMode === "managed" &&
-            // Sign-up still asks for the code if this read fails.
-            (await firstAccountSetupGate.required().catch(() => false)),
+            // The server still enforces the code at sign-up if this read fails.
+            (await firstAccountSetupGate.required().catch((error: unknown) => {
+              observability.warn("Could not check whether the first account exists", {
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return false;
+            })),
         ),
         documentationUrl: deps.settings.documentationUrl,
         analytics: clientAnalyticsConfig(deps.settings),

@@ -262,8 +262,9 @@ identity (no stored key), or Resend with an API key.
 
 Email also proves that whoever signs up owns the address. Without it, anyone
 who knows a listed address and your URL could sign up as that person first.
-The setup code protects your own first account; for everyone else, the
-install accepts only one address in `OPENGENI_ALLOWED_USER_EMAILS`.
+With the allowlist on, the setup code protects your own first account; for
+everyone else, the install accepts only one address in
+`OPENGENI_ALLOWED_USER_EMAILS`.
 Turn email on, with `OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION: "true"`
 as below, before you add colleagues. To list several addresses without email
 anyway, set `selfHost.unverifiedSignUps: true` in `my-values.yaml` and have

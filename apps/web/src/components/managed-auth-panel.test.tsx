@@ -979,6 +979,50 @@ test("the first account's sign-up asks for the setup code and sends it", async (
   }
 });
 
+test("a sign-up page loaded before the first account exists still signs up without a code", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const submits: Array<Record<string, unknown>> = [];
+  const setField = async (selector: string, value: string) => {
+    const input = host.querySelector<HTMLInputElement>(selector)!;
+    const propsKey = Object.keys(input).find((k) => k.startsWith("__reactProps$"))!;
+    await act(async () => {
+      (input as unknown as Record<string, { onChange: (e: unknown) => void }>)[propsKey]!.onChange({
+        target: { value },
+      });
+    });
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <ManagedAuthPanel
+          initialMode="signup"
+          emailVerificationRequired={false}
+          setupCodeRequired
+          onSubmit={async (_mode, input) => {
+            submits.push(input);
+          }}
+        />,
+      ),
+    );
+    await setField("#managed-auth-name", "Colleague");
+    await setField("#managed-auth-email", "colleague@example.test");
+    await setField('input[type="password"]', "long-enough-password");
+    await act(async () =>
+      host
+        .querySelector("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+    );
+    expect(submits).toHaveLength(1);
+    expect("setupCode" in submits[0]!).toBe(false);
+    expect(host.textContent).toContain("Account created.");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
 test("config shows the setup code field on sign-up, not on sign-in", async () => {
   const host = document.createElement("div");
   document.body.append(host);

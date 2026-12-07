@@ -57,6 +57,8 @@ selfHost:
   openSignup: false
   # With email verification off, more than one allowlisted address needs this
   # explicit opt-in: nothing proves the person signing up owns the address.
+  # These checks read OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION from
+  # `config`, so set it there, not in the runtime Secret.
   unverifiedSignUps: false
 
 # Creates the Secrets this release reads, with random values, before install
