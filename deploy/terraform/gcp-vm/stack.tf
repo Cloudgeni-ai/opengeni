@@ -245,8 +245,9 @@ resource "google_compute_instance" "stack" {
 
   lifecycle {
     # Never replace the stack (its disk holds the data): configuration
-    # reaches it through the bucket.
-    ignore_changes = [boot_disk[0].initialize_params[0].image, metadata["user-data"], metadata["ssh-keys"]]
+    # reaches it through the bucket. The login mode stays as created (see
+    # ssh_public_key).
+    ignore_changes = [boot_disk[0].initialize_params[0].image, metadata["user-data"], metadata["ssh-keys"], metadata["enable-oslogin"]]
 
     precondition {
       condition     = var.opengeni_vm_runs_sandboxes || var.host_count > 0

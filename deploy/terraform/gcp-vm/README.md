@@ -86,8 +86,9 @@ the install again in place (`sudo systemctl start opengeni-sync` does it at
 once). The stack's disk keeps its data. A host installs a new bundle beside
 the old one, and its sandboxes keep running. A failed install is retried
 the same way. Raising `host_count` adds hosts, and their certificates are
-issued on the next run. A new `ssh_public_key` applies to machines created
-after it.
+issued on the next run. Setting or removing `ssh_public_key` applies only to
+machines created after it; existing machines keep the login they started
+with (OS Login or the key).
 
 `project`, `region`, `zone`, `vpc_cidr`, `name_prefix`,
 `host_state_disk_gb` and `opengeni_vm_runs_sandboxes` are fixed after the

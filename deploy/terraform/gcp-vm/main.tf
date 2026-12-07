@@ -308,8 +308,9 @@ resource "google_compute_instance" "host" {
   allow_stopping_for_update = true
 
   lifecycle {
-    # Upgrades reach the host through the bucket, in place.
-    ignore_changes = [boot_disk[0].initialize_params[0].image, metadata["user-data"], metadata["ssh-keys"]]
+    # Upgrades reach the host through the bucket, in place. The login mode
+    # stays as created (see ssh_public_key).
+    ignore_changes = [boot_disk[0].initialize_params[0].image, metadata["user-data"], metadata["ssh-keys"], metadata["enable-oslogin"]]
   }
 
   # After the stack's internal address is reserved, so no host takes it.
