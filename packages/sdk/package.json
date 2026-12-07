@@ -158,6 +158,10 @@
       "types": "./src/recordings.ts",
       "default": "./src/recordings.ts"
     },
+    "./recording-silence": {
+      "types": "./src/recording-silence.ts",
+      "default": "./src/recording-silence.ts"
+    },
     "./editable-artifacts": {
       "types": "./src/editable-artifacts.ts",
       "default": "./src/editable-artifacts.ts"

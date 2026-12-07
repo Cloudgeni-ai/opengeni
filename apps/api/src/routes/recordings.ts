@@ -164,7 +164,10 @@ const clientTimingStages = {
   transcriptWaitMs: "client_transcript_wait",
   stopToTranscriptMs: "stop_to_transcript",
   stopToComposerMs: "stop_to_composer",
-} as const satisfies Record<Exclude<keyof RecordingClientTimings, "purpose">, RecordingTimingStage>;
+} as const satisfies Record<
+  Exclude<keyof RecordingClientTimings, "purpose" | "microphoneSilent">,
+  RecordingTimingStage
+>;
 
 /** The type the worker stored a prepared track with, read from its key's extension. */
 function preparedTrackContentType(objectKey: string): string {
@@ -1477,11 +1480,16 @@ export function registerRecordingRoutes(
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, RecordingClientTimings);
     const context = recordingTimingContext(recordingId, body.purpose);
+    const microphone =
+      body.microphoneSilent === undefined
+        ? {}
+        : { recordingMicrophone: body.microphoneSilent ? "silent" : "sound" };
     for (const key of Object.keys(clientTimingStages) as Array<keyof typeof clientTimingStages>) {
       const duration = body[key];
       if (duration !== undefined) {
         recordRecordingTiming(observability, context, clientTimingStages[key], duration, {
           recordingTimingSource: "client",
+          ...microphone,
         });
       }
     }
