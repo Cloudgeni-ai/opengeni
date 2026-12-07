@@ -98967,12 +98967,21 @@ export async function latestCapabilityAuthNotice(
  * chat's latest auth card for its capability, server or account, checked
  * under the chat's event lock: a request that read an older card never
  * clears the wait a newer card opened for the same thing.
+ * With `ownCapabilityId` (an account's card that carries a capability, whose
+ * notice is keyed by it), the card must also still be the latest for that
+ * capability: a newer card for it, from another account, keeps its wait.
  */
 export async function appendSessionEventsIfLatestAuthCard(
   db: Database,
   workspaceId: string,
   sessionId: string,
-  card: { eventId: string; capabilityId: string; endpointUrl?: string; connectionId?: string },
+  card: {
+    eventId: string;
+    capabilityId: string;
+    endpointUrl?: string;
+    connectionId?: string;
+    ownCapabilityId?: string;
+  },
   inputs: AppendEventInput[],
 ): Promise<SessionEvent[]> {
   return await appendSessionEvents(db, workspaceId, sessionId, inputs, {
@@ -98984,7 +98993,14 @@ export async function appendSessionEventsIfLatestAuthCard(
         ...(card.endpointUrl ? { endpointUrl: card.endpointUrl } : {}),
         ...(card.connectionId ? { connectionId: card.connectionId } : {}),
       });
-      return latest?.id === card.eventId;
+      if (latest?.id !== card.eventId) return false;
+      if (!card.ownCapabilityId) return true;
+      const [latestForCapability] = await latestAuthCardTx(tx, {
+        workspaceId,
+        sessionId,
+        capabilityId: card.ownCapabilityId,
+      });
+      return latestForCapability?.id === card.eventId;
     },
   });
 }

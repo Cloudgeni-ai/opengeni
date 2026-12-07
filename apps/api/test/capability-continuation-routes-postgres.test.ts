@@ -1047,13 +1047,15 @@ describe("capability continuation API", () => {
       metadata: {},
       createdBySubjectId: subjectId,
     });
-    // The account lapsed mid-call: its own reconnect card, no capability.
+    // The account lapsed: the agent's reconnect card for its capability, so
+    // the card's notice is keyed by the capability, not the account.
     const card = {
       serverId: "gmail",
       toolName: "create_draft",
       providerDomain: "gmailmcp.googleapis.com",
       connectionId: connection.id,
       reason: "expired",
+      capability: { ...FIKEN_CARD.capability, id: "mcp:gmail", name: "Gmail", kind: "mcp" },
     };
     const first = await claim(f, session.id);
     await settle(f, session.id, first, true);
@@ -1142,6 +1144,62 @@ describe("capability continuation API", () => {
     const [row] = await shared.admin<Array<{ keys: string[] | null }>>`
       select awaiting_connection_keys as keys from sessions where id = ${session.id}`;
     expect(row!.keys).toEqual([key]);
+  });
+
+  test("an account's card keyed by a capability never clears a newer card's wait for it", async () => {
+    const f = await fixture();
+    const session = await idleSessionWithFikenCard(f, FIKEN_CARD, { notice: true });
+    // The agent's reconnect card for Fiken on account A.
+    const reconnect = {
+      serverId: "opengeni",
+      toolName: "capability_authorization_request",
+      providerDomain: FIKEN_CARD.providerDomain,
+      connectionId: "account-a",
+      reason: "expired",
+      capability: FIKEN_CARD.capability,
+    };
+    await appendSessionEvents(client.db, f.workspaceId, session.id, [
+      { type: "tool.auth_needed", payload: reconnect },
+      { type: "session.notification.posted", payload: connectionCardNotice(reconnect)! },
+    ]);
+    const accountCard = await latestCapabilityAuthNotice(client.db, {
+      workspaceId: f.workspaceId,
+      sessionId: session.id,
+      capabilityId: "api:fiken",
+      connectionId: "account-a",
+    });
+    expect(accountCard).not.toBeNull();
+    const key = connectionCardNotice(reconnect)!.key;
+    // A first connection for Fiken (another account) now uses the same key.
+    await appendSessionEvents(client.db, f.workspaceId, session.id, [
+      {
+        type: "tool.auth_needed",
+        payload: {
+          serverId: "opengeni",
+          toolName: "capability_authorization_request",
+          providerDomain: FIKEN_CARD.providerDomain,
+          reason: "missing_connection",
+          capability: FIKEN_CARD.capability,
+        },
+      },
+    ]);
+    const settleAccountCard = () =>
+      appendSessionEventsIfLatestAuthCard(
+        client.db,
+        f.workspaceId,
+        session.id,
+        {
+          eventId: accountCard!.id,
+          capabilityId: "api:fiken",
+          connectionId: "account-a",
+          ownCapabilityId: "api:fiken",
+        },
+        [{ type: "session.notification.withdrawn", payload: { key } }],
+      );
+    expect(await settleAccountCard()).toEqual([]);
+    const [row] = await shared.admin<Array<{ keys: string[] | null }>>`
+      select awaiting_connection_keys as keys from sessions where id = ${session.id}`;
+    expect(row!.keys).toContain(key);
   });
 
   test("a request to add a server counts as the card of the capability it became", async () => {

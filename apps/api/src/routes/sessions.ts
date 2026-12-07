@@ -3390,6 +3390,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         connectionId: string;
         /** The more access the card asked for, which the account now holds. */
         askedScopes: string[];
+        /** The card the account's readiness was checked against. */
+        cardEventId: string;
       }
     | "no_card"
     | null
@@ -3434,6 +3436,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       toolsVerified: false,
       connectionId,
       askedScopes: card.payload.reason === "insufficient_scope" ? asked : [],
+      cardEventId: card.id,
     };
   }
 
@@ -3598,6 +3601,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         } satisfies ContinueAfterCapabilitySetupResponse);
       }
       let askedScopes: string[] = [];
+      // For an account's card, the card its readiness was checked against.
+      let readinessCardId: string | null = null;
       let target: {
         capabilityId: string;
         capabilityName: string;
@@ -3627,8 +3632,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             reason: "no_card",
           } satisfies ContinueAfterCapabilitySetupResponse);
         }
-        const { askedScopes: readyScopes, ...readyTarget } = ready;
+        const { askedScopes: readyScopes, cardEventId, ...readyTarget } = ready;
         askedScopes = readyScopes;
+        readinessCardId = cardEventId;
         target = readyTarget;
       } else {
         // A reviewed integration's card stands for the person's own connected
@@ -3698,8 +3704,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...(target.endpointUrl ? { endpointUrl: target.endpointUrl } : {}),
           ...("connectionId" in payload ? { connectionId: payload.connectionId } : {}),
         });
+        // A newer card for the account landed after its readiness was
+        // checked (it may ask for more access): check again on the next view.
+        if (card && readinessCardId !== null && card.id !== readinessCardId)
+          return c.json({
+            outcome: "not_needed",
+            reason: "not_ready",
+          } satisfies ContinueAfterCapabilitySetupResponse);
         // The card's own notice, by the key it opened (a reconnect card for
         // a capability is keyed by the capability, an account's by the account).
+        const cardCapabilityId = (card?.payload.capability as { id?: unknown } | undefined)?.id;
         if (card) {
           const ownKey = connectionCardNoticeKey({
             ...(card.payload as Omit<
@@ -3728,6 +3742,11 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           capabilityId: target.capabilityId,
           ...(target.endpointUrl ? { endpointUrl: target.endpointUrl } : {}),
           ...("connectionId" in payload ? { connectionId: payload.connectionId } : {}),
+          // An account's card keyed by a capability clears that key only
+          // while no newer card for the capability (another account) uses it.
+          ...("connectionId" in payload && typeof cardCapabilityId === "string"
+            ? { ownCapabilityId: cardCapabilityId }
+            : {}),
         };
       }
       // The card is done: it no longer needs the person, here or in another
