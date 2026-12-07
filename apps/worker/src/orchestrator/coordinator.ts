@@ -6,14 +6,19 @@ import {
   claimDueOrchestratorSessions,
   findUnprocessedOrchestratorTurnDispatch,
   insertOrchestratorTurnDispatch,
+  isSessionDefinitivelyDeleted,
+  listIdleOrchestratorSessions,
   markOrchestratorTurnDispatchProcessed,
   ORCHESTRATOR_DISPATCH_CHANNEL,
   ORCHESTRATOR_WAKE_CHANNEL,
   ORCHESTRATOR_WAKE_OUTBOX_CHANNEL,
+  orchestratorCoordinatorStatus,
   orchestratorSessionFenceHolds,
   readOrchestratorSession,
+  recordOrchestratorCoordinatorSeen,
   readOrchestratorTurnDispatches,
   releaseOrchestratorSession,
+  removeIdleOrchestratorSession,
   removeOrchestratorQuiescenceProof,
   renewOrchestratorSessionLeases,
   requestOrchestratorTurnCancel,
@@ -79,6 +84,15 @@ export type PostgresSessionCoordinatorOptions = {
   dispatchPollMs?: number;
   /** Waits longer than this release the lease with a durable timer. */
   parkAfterMs?: number;
+  /**
+   * A loop whose turn ran this long parks until the turn settles (or a
+   * signal arrives), so running turns do not hold loop slots; 0 never parks.
+   */
+  parkTurnAfterMs?: number;
+  /** How long a session may sit idle before retention checks whether it still exists. */
+  retentionIdleMs?: number;
+  /** Cadence of the retention pass and the liveness/claim-lag report. */
+  statusEveryMs?: number;
   sweepEveryMs?: number;
   dispatchRetentionMs?: number;
   /** Deliver the workflow-wake outbox from this process. */
@@ -99,6 +113,10 @@ export type PostgresSessionCoordinatorOptions = {
   capacityWakeJitterMaxMs?: number;
 };
 
+export const ORCHESTRATOR_DUE_SESSIONS_METRIC = "opengeni_orchestrator_due_sessions";
+export const ORCHESTRATOR_OLDEST_DUE_METRIC = "opengeni_orchestrator_oldest_due_seconds";
+export const ORCHESTRATOR_ACTIVE_LOOPS_METRIC = "opengeni_orchestrator_active_loops";
+
 export const ORCHESTRATOR_DEFAULTS = {
   maxConcurrentLoops: 512,
   leaseMs: 30_000,
@@ -108,7 +126,10 @@ export const ORCHESTRATOR_DEFAULTS = {
   claimPollMs: 1_000,
   dispatchPollMs: 2_000,
   parkAfterMs: 60_000,
+  parkTurnAfterMs: 2_000,
   sweepEveryMs: 5_000,
+  retentionIdleMs: 60 * 60_000,
+  statusEveryMs: 15_000,
   dispatchRetentionMs: 24 * 60 * 60_000,
   wakeOutboxPollMs: 5_000,
 } as const;
@@ -147,6 +168,12 @@ type LoopState = {
    * session, so the loop stops before acting again.
    */
   leaseValidUntilMs: number;
+  /**
+   * The turn whose park compare-and-set is in flight. Its outcome is held
+   * back until the result is known: a park that succeeded must not let this
+   * loop act on the outcome (the next claim processes it).
+   */
+  parkingTurn: string | null;
   done: Promise<void>;
 };
 
@@ -176,6 +203,9 @@ export class PostgresSessionCoordinator {
       | "claimPollMs"
       | "dispatchPollMs"
       | "parkAfterMs"
+      | "parkTurnAfterMs"
+      | "retentionIdleMs"
+      | "statusEveryMs"
       | "sweepEveryMs"
       | "dispatchRetentionMs"
       | "wakeOutboxPollMs"
@@ -203,6 +233,8 @@ export class PostgresSessionCoordinator {
    */
   private healthySinceMs: number | null = null;
   private lastExpiredScanAtMs = 0;
+  private reporting = false;
+  private lastRetentionAtMs = 0;
 
   constructor(private readonly config: PostgresSessionCoordinatorOptions) {
     this.db = config.db;
@@ -219,6 +251,9 @@ export class PostgresSessionCoordinator {
       claimPollMs: config.claimPollMs ?? ORCHESTRATOR_DEFAULTS.claimPollMs,
       dispatchPollMs: config.dispatchPollMs ?? ORCHESTRATOR_DEFAULTS.dispatchPollMs,
       parkAfterMs: config.parkAfterMs ?? ORCHESTRATOR_DEFAULTS.parkAfterMs,
+      parkTurnAfterMs: config.parkTurnAfterMs ?? ORCHESTRATOR_DEFAULTS.parkTurnAfterMs,
+      retentionIdleMs: config.retentionIdleMs ?? ORCHESTRATOR_DEFAULTS.retentionIdleMs,
+      statusEveryMs: config.statusEveryMs ?? ORCHESTRATOR_DEFAULTS.statusEveryMs,
       sweepEveryMs: config.sweepEveryMs ?? ORCHESTRATOR_DEFAULTS.sweepEveryMs,
       dispatchRetentionMs: config.dispatchRetentionMs ?? ORCHESTRATOR_DEFAULTS.dispatchRetentionMs,
       wakeOutboxPollMs: config.wakeOutboxPollMs ?? ORCHESTRATOR_DEFAULTS.wakeOutboxPollMs,
@@ -259,10 +294,12 @@ export class PostgresSessionCoordinator {
     every(this.options.renewEveryMs, () => void this.renewLeases());
     every(this.options.dispatchPollMs, () => void this.pollDispatches([...this.watched.keys()]));
     every(this.options.sweepEveryMs, () => void this.sweep());
+    every(this.options.statusEveryMs, () => void this.reportStatus());
     if (this.config.wakeOutboxPump !== false && this.activities.dispatchSessionWorkflowWakes) {
       every(this.options.wakeOutboxPollMs, () => void this.maybePumpWakeOutbox());
     }
     this.kickClaim();
+    void this.reportStatus();
   }
 
   /** Stop claiming, end every loop at its next wait and hand its lease back. */
@@ -394,25 +431,6 @@ export class PostgresSessionCoordinator {
       await abandon(1_000);
       return;
     }
-    let resumedByTimerAtMs: number | undefined;
-    if (row.nextWakeAtMs !== null) {
-      const signalMadeDue = row.lastSignalAtMs !== null && row.lastSignalAtMs >= row.nextWakeAtMs;
-      if (!signalMadeDue && Number.isFinite(row.nextWakeAtMs))
-        resumedByTimerAtMs = row.nextWakeAtMs;
-      if (signalMadeDue) {
-        observeOrchestratorStage(
-          this.config.observability,
-          "wake_to_loop",
-          row.nowMs - row.lastSignalAtMs!,
-        );
-      } else {
-        observeOrchestratorStage(
-          this.config.observability,
-          "timer_lateness",
-          row.nowMs - row.nextWakeAtMs,
-        );
-      }
-    }
     if (row.accountId === null) {
       // Unreachable: a Postgres-owned row always records its account (check
       // constraint). Leave it for an operator rather than guess.
@@ -428,6 +446,27 @@ export class PostgresSessionCoordinator {
       this.dbFailed("Postgres orchestrator re-attach read failed", error);
       await abandon(5_000);
       return;
+    }
+    let resumedByTimerAtMs: number | undefined;
+    // A loop parked while its turn ran is woken by the turn settling (or by
+    // its safety-net timer); that is neither a signal nor a loop timer.
+    if (row.nextWakeAtMs !== null) {
+      const signalMadeDue = row.lastSignalAtMs !== null && row.lastSignalAtMs >= row.nextWakeAtMs;
+      if (!signalMadeDue && !attached && Number.isFinite(row.nextWakeAtMs))
+        resumedByTimerAtMs = row.nextWakeAtMs;
+      if (signalMadeDue) {
+        observeOrchestratorStage(
+          this.config.observability,
+          "wake_to_loop",
+          row.nowMs - row.lastSignalAtMs!,
+        );
+      } else if (!attached) {
+        observeOrchestratorStage(
+          this.config.observability,
+          "timer_lateness",
+          row.nowMs - row.nextWakeAtMs,
+        );
+      }
     }
     if (this.stopping) {
       await abandon();
@@ -445,6 +484,7 @@ export class PostgresSessionCoordinator {
       refreshAgain: false,
       lastWakeObservedAtMs: Date.now(),
       leaseValidUntilMs,
+      parkingTurn: null,
       done: Promise.resolve(),
     };
     this.loops.set(row.sessionId, state);
@@ -672,8 +712,11 @@ export class PostgresSessionCoordinator {
     try {
       const rows = await readOrchestratorTurnDispatches(this.db, ids);
       this.dbHealthy();
+      const parking = new Set<string>();
+      for (const loop of this.loops.values()) if (loop.parkingTurn) parking.add(loop.parkingTurn);
       for (const row of rows) {
         if (row.state === "queued" || row.state === "running") continue;
+        if (parking.has(row.id)) continue;
         const resolvers = this.watched.get(row.id);
         if (!resolvers) continue;
         this.watched.delete(row.id);
@@ -697,6 +740,79 @@ export class PostgresSessionCoordinator {
       this.dbHealthy();
     } catch (error) {
       this.dbFailed("Postgres orchestrator sweep failed", error);
+    }
+  }
+
+  /**
+   * On a slow cadence: record that a coordinator is alive (the API warns when
+   * due sessions wait and none was seen), report claim lag, and remove idle
+   * rows of sessions that no longer exist (deleted sessions, workspaces or
+   * accounts; a live loop removes its own row when it sees the deletion).
+   */
+  private async reportStatus(): Promise<void> {
+    if (this.reporting || this.stopping) return;
+    this.reporting = true;
+    try {
+      await recordOrchestratorCoordinatorSeen(this.db);
+      const status = await orchestratorCoordinatorStatus(this.db, { taskQueue: this.taskQueue });
+      const gauge = this.config.observability?.setGauge?.bind(this.config.observability);
+      gauge?.({
+        name: ORCHESTRATOR_DUE_SESSIONS_METRIC,
+        help: "Postgres orchestrator: sessions due on this control queue that no loop has claimed yet (claim lag).",
+        labels: { task_queue: this.taskQueue },
+        value: status.dueSessions,
+      });
+      gauge?.({
+        name: ORCHESTRATOR_OLDEST_DUE_METRIC,
+        help: "Postgres orchestrator: how long the oldest unclaimed due session has waited.",
+        labels: { task_queue: this.taskQueue },
+        value: (status.oldestDueAgeMs ?? 0) / 1000,
+      });
+      gauge?.({
+        name: ORCHESTRATOR_ACTIVE_LOOPS_METRIC,
+        help: "Postgres orchestrator: session loops this process runs (capped by OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS).",
+        labels: { task_queue: this.taskQueue },
+        value: this.loops.size,
+      });
+      if (Date.now() - this.lastRetentionAtMs >= this.options.retentionIdleMs / 4) {
+        this.lastRetentionAtMs = Date.now();
+        await this.removeDeletedSessions();
+      }
+    } catch (error) {
+      this.recordError("Postgres orchestrator status report failed", error);
+    } finally {
+      this.reporting = false;
+    }
+  }
+
+  private async removeDeletedSessions(): Promise<void> {
+    const idle = await listIdleOrchestratorSessions(this.db, {
+      limit: 100,
+      idleForMs: this.options.retentionIdleMs,
+    });
+    let removed = 0;
+    for (const row of idle) {
+      if (this.stopping) return;
+      const deleted = await isSessionDefinitivelyDeleted(
+        this.db,
+        row.workspaceId,
+        row.sessionId,
+        row.accountId ?? undefined,
+      );
+      if (!deleted) continue;
+      if (
+        await removeIdleOrchestratorSession(this.db, {
+          sessionId: row.sessionId,
+          updatedAtMs: row.updatedAtMs,
+        })
+      )
+        removed += 1;
+    }
+    if (removed > 0) {
+      this.config.observability?.info?.("Postgres orchestrator removed rows of deleted sessions", {
+        surface: "postgres_orchestrator",
+        removed: String(removed),
+      });
     }
   }
 
@@ -947,6 +1063,7 @@ export class PostgresSessionCoordinator {
     }
     return await new Promise<boolean>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let parkTimer: ReturnType<typeof setTimeout> | undefined;
       const dueAtMs = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
       const onAbort = () => {
         waiter.cleanup();
@@ -958,12 +1075,60 @@ export class PostgresSessionCoordinator {
         reject,
         cleanup: () => {
           clearTimeout(timer);
+          clearTimeout(parkTimer);
           options?.signal?.removeEventListener("abort", onAbort);
           state.waiters.delete(waiter);
         },
       };
       state.waiters.add(waiter);
       options?.signal?.addEventListener("abort", onAbort, { once: true });
+      const parkTurn = options?.parkTurn;
+      if (parkTurn && timeoutMs === undefined && this.options.parkTurnAfterMs > 0) {
+        // The loop only waits for its running turn: give the slot back. The
+        // turn's settlement (or a signal) makes the session due again and
+        // the next claim re-attaches; the safety-net deadline covers a lost
+        // settlement wake.
+        const attempt = async () => {
+          if (!state.waiters.has(waiter) || stop.aborted || this.stopping) return;
+          let parked = false;
+          state.parkingTurn = parkTurn.dispatchId;
+          try {
+            parked =
+              !this.leaseExpired(state) &&
+              (await releaseOrchestratorSession(this.db, {
+                sessionId: state.sessionId,
+                epoch: state.epoch,
+                owner: this.owner,
+                counters: state.row.counters,
+                nextWakeAtMs: Date.now() + this.options.turnLeaseMs + this.options.sweepEveryMs,
+                holdUntilMs: null,
+                whileTurnRuns: {
+                  dispatchId: parkTurn.dispatchId,
+                  settledSeq: state.row.dispatchSettledSeq,
+                },
+              }));
+            this.dbHealthy();
+          } catch (error) {
+            this.dbFailed("Postgres orchestrator could not park a loop while its turn runs", error);
+          } finally {
+            state.parkingTurn = null;
+          }
+          if (parked) {
+            this.watched.delete(parkTurn.dispatchId);
+            this.stopLoop(state, "parked");
+            return;
+          }
+          // An outcome held back during the attempt is delivered now.
+          void this.pollDispatches([parkTurn.dispatchId]);
+          // A signal or the turn's settlement landed first: catch up (the
+          // waiter or the outcome resolves), then try again later.
+          await this.scheduleRefresh(state);
+          if (state.waiters.has(waiter) && !stop.aborted) {
+            parkTimer = setTimeout(() => void attempt(), this.options.parkTurnAfterMs);
+          }
+        };
+        parkTimer = setTimeout(() => void attempt(), this.options.parkTurnAfterMs);
+      }
       if (dueAtMs !== undefined) {
         timer = setTimeout(() => {
           observeOrchestratorStage(

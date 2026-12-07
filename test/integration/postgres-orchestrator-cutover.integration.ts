@@ -16,6 +16,7 @@ import {
 import {
   createTemporalSessionSignalPort,
   fenceTemporalSessionActivities,
+  lazilyFencedTemporalSessionActivities,
   runOrchestratorMigrationSweep,
 } from "../../apps/worker/src/orchestrator/cutover";
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
@@ -180,7 +181,18 @@ describe("Postgres orchestrator cutover", () => {
   }, 60_000);
 
   /** Both engines on one queue, as in one transitional worker process. */
-  async function engines(taskQueue: string, shared: ReturnType<typeof sharedSessions>) {
+  async function engines(
+    taskQueue: string,
+    shared: ReturnType<typeof sharedSessions>,
+    options: {
+      /**
+       * The Temporal worker stands for a process that started Temporal-only
+       * (default settings, no marker yet): its peeks are fenced only once
+       * this returns true (its 30 s marker re-read found the marker).
+       */
+      temporalSawMarker?: () => boolean;
+    } = {},
+  ) {
     const defaults = {
       enqueueGoalRetryWake: async () => undefined,
       maybeContinueGoal: async () => ({ action: "none" }),
@@ -197,7 +209,13 @@ describe("Postgres orchestrator cutover", () => {
         namespace: "default",
         taskQueue,
         workflowsPath: workflowDefinitionsPath,
-        activities: fenceTemporalSessionActivities(control, { db: database.db, taskQueue }),
+        activities: options.temporalSawMarker
+          ? lazilyFencedTemporalSessionActivities(control, () =>
+              options.temporalSawMarker!()
+                ? fenceTemporalSessionActivities(control, { db: database.db, taskQueue })
+                : undefined,
+            )
+          : fenceTemporalSessionActivities(control, { db: database.db, taskQueue }),
         maxConcurrentActivityTaskExecutions: CONTROL_WORKER_MAX_CONCURRENT_ACTIVITIES,
       }),
       Worker.create({
@@ -277,6 +295,108 @@ describe("Postgres orchestrator cutover", () => {
         sql`select count(*)::int as n from orchestrator_turn_dispatches where session_id = ${sessionId}::uuid`,
       )
     )[0]?.n ?? 0;
+
+  /** A message delivered straight to Temporal, as an API on the pre-orchestrator client does. */
+  const staleSignalWithStart = (target: OrchestratorSessionIdentity, eventId: string) =>
+    temporal.workflow.signalWithStart("sessionWorkflow", {
+      taskQueue: target.taskQueue,
+      workflowId: target.workflowId,
+      workflowIdReusePolicy: "ALLOW_DUPLICATE",
+      args: [
+        {
+          accountId: target.accountId,
+          workspaceId: target.workspaceId,
+          sessionId: target.sessionId,
+        },
+      ],
+      signal: "userMessage",
+      signalArgs: [eventId],
+    });
+
+  const postgresIdle = async (sessionId: string) => {
+    const row = await readOrchestratorSession(database.db, sessionId);
+    return row?.leaseOwner === null && row.nextWakeAtMs === null;
+  };
+
+  test(
+    "under the cutover procedure every process fences: a stale signal-with-start of a Postgres-owned session ends at the fence and Postgres runs the turn",
+    async () => {
+      const taskQueue = `pg-cutover-${crypto.randomUUID()}`;
+      const shared = sharedSessions();
+      // Phase (a) of the procedure put the Postgres engine (and so the fence)
+      // into every process before any process became Postgres primary.
+      const env = await engines(taskQueue, shared);
+      try {
+        const target = session(taskQueue);
+        shared.queue(target.sessionId).push("t1");
+        expect(await env.router("postgres").deliver(target, { kind: "queueChanged" })).toBe(
+          "postgres",
+        );
+        await waitFor(() => shared.ran.length === 1);
+        await waitFor(() => postgresIdle(target.sessionId));
+        shared.queue(target.sessionId).push("t2");
+        const stale = await staleSignalWithStart(target, "e2");
+        // The Temporal run peeks, is fenced and closes; the fence passes the
+        // wake on to the Postgres owner, which runs the turn.
+        await stale.result();
+        await waitFor(() => shared.ran.length === 2);
+        expect(shared.ran.map((entry) => [entry.item, entry.engine])).toEqual([
+          ["t1", "postgres"],
+          ["t2", "postgres"],
+        ]);
+        expect(shared.overlap).toBe(0);
+        expect((await readOrchestratorSession(database.db, target.sessionId))?.backend).toBe(
+          "postgres",
+        );
+      } finally {
+        await env.stop();
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a process that started Temporal-only fences as soon as its marker re-read finds the marker",
+    async () => {
+      const taskQueue = `pg-cutover-${crypto.randomUUID()}`;
+      const shared = sharedSessions();
+      let sawMarker = false;
+      const env = await engines(taskQueue, shared, { temporalSawMarker: () => sawMarker });
+      try {
+        const target = session(taskQueue);
+        // Before the marker the Temporal process runs exactly as before.
+        shared.queue(target.sessionId).push("t0");
+        const before = await staleSignalWithStart(target, "e0");
+        await before.result();
+        expect(shared.ran.map((entry) => [entry.item, entry.engine])).toEqual([["t0", "temporal"]]);
+        // The unfenced run left no ownership record. The old process's
+        // re-read finds the marker, and a Postgres-primary router moves the
+        // closed session to Postgres.
+        await waitFor(async () => !(await temporalRunning(target.workflowId)));
+        sawMarker = true;
+        shared.queue(target.sessionId).push("t1");
+        expect(await env.router("postgres").deliver(target, { kind: "queueChanged" })).toBe(
+          "postgres",
+        );
+        await waitFor(() => shared.ran.length === 2);
+        await waitFor(() => postgresIdle(target.sessionId));
+        // A stale signal-with-start now ends at that process's fence.
+        shared.queue(target.sessionId).push("t2");
+        const stale = await staleSignalWithStart(target, "e2");
+        await stale.result();
+        await waitFor(() => shared.ran.length === 3);
+        expect(shared.ran.map((entry) => [entry.item, entry.engine])).toEqual([
+          ["t0", "temporal"],
+          ["t1", "postgres"],
+          ["t2", "postgres"],
+        ]);
+        expect(shared.overlap).toBe(0);
+      } finally {
+        await env.stop();
+      }
+    },
+    testTimeoutMs,
+  );
 
   test(
     "Postgres primary: a wake for a live Temporal run goes to that run; once it closed the session moves to Postgres",

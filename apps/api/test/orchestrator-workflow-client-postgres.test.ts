@@ -1,5 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createDb, type DbClient } from "@opengeni/db";
+import {
+  createDb,
+  readOrchestratorSession,
+  recordOrchestratorCutoverMarker,
+  signalOrchestratorSession,
+  type DbClient,
+} from "@opengeni/db";
+import { waitFor } from "@opengeni/testing/process";
 import { orchestratorJobsSchema } from "@opengeni/db/orchestrator-jobs";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -205,12 +212,76 @@ describe("API workflow client composition", () => {
         `select count(*)::int as count from ${orchestratorJobsSchema(shared.schema)}.job`,
       );
       expect(jobs).toEqual({ count: 1 });
+      // Written before anything was routed to Postgres, so Temporal-primary
+      // processes start their Postgres engine (fence and drain).
+      const [marker] = await shared.admin.unsafe<{ count: number }[]>(
+        `select count(*)::int as count from ${shared.schema}.orchestrator_cutover_marker`,
+      );
+      expect(marker).toEqual({ count: 1 });
       expect(composed.documentIndexer).toBeDefined();
       expect(composed.startOrgAgentPublishMove).toBeFunction();
     } finally {
       await composed.close();
     }
     expect(created).toEqual([]);
+  });
+});
+
+describe("API workflow client: the cutover marker appears while it runs", () => {
+  test("a Temporal-only API keeps the Temporal client until the marker appears, then routes by ownership", async () => {
+    if (!shared || !temporalAddress) return;
+    await shared.admin.unsafe(`delete from ${shared.schema}.orchestrator_cutover_marker`);
+    const calls: string[] = [];
+    const warnings: string[] = [];
+    const composed = await createOrchestratorApiWorkflowClient({
+      settings: testSettings({
+        dbSchema: shared.schema,
+        orchestrator: "temporal",
+        temporalHost: temporalAddress,
+      }),
+      db: client!.db,
+      temporal: async () => fakeTemporal(calls),
+      engines: {
+        primary: "temporal",
+        temporal: true,
+        postgres: false,
+        postgresDrainNeedsMarker: true,
+      },
+      handoverSweepIntervalMs: 0,
+      recheckMs: 100,
+      logger: { warn: (message) => void warnings.push(message) },
+    });
+    try {
+      const sessionId = crypto.randomUUID();
+      const accountId = crypto.randomUUID();
+      const workspaceId = crypto.randomUUID();
+      const workflowId = `session-${sessionId}`;
+      await signalOrchestratorSession(client!.db, {
+        sessionId,
+        accountId,
+        workspaceId,
+        workflowId,
+        taskQueue: "opengeni-runs-ts",
+        kind: "queueChanged",
+        start: true,
+      });
+      // No marker: exactly the Temporal client, even for a Postgres-owned row.
+      await composed.client.signalUserMessage({ sessionId, eventId: "e1", workflowId } as never);
+      expect(calls).toEqual(["signalUserMessage"]);
+      await recordOrchestratorCutoverMarker(client!.db);
+      await waitFor(() => warnings.some((message) => message.includes("marker appeared")), {
+        timeoutMs: 10_000,
+      });
+      const before = await readOrchestratorSession(client!.db, sessionId);
+      await composed.client.signalUserMessage({ sessionId, eventId: "e2", workflowId } as never);
+      // Routed to the Postgres owner; Temporal saw nothing new.
+      expect(calls).toEqual(["signalUserMessage"]);
+      const after = await readOrchestratorSession(client!.db, sessionId);
+      expect(after!.counters.wake).toBe(before!.counters.wake + 1);
+    } finally {
+      await composed.close();
+    }
+    expect(calls).toContain("temporal:close");
   });
 });
 

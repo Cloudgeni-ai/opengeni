@@ -127,6 +127,10 @@ export type PostgresTestWorkerOptions = {
   renewEveryMs?: number;
   renewRetryMs?: number;
   parkAfterMs?: number;
+  /** Park a loop whose turn runs after this long (coordinator default: 2 s; 0 never). */
+  parkTurnAfterMs?: number;
+  retentionIdleMs?: number;
+  statusEveryMs?: number;
   claimPollMs?: number;
   dispatchPollMs?: number;
   sweepEveryMs?: number;
@@ -185,6 +189,13 @@ export function postgresTestWorker(
         claimPollMs: options.claimPollMs ?? 250,
         dispatchPollMs: options.dispatchPollMs ?? 250,
         parkAfterMs: options.parkAfterMs ?? 60_000,
+        ...(options.parkTurnAfterMs !== undefined
+          ? { parkTurnAfterMs: options.parkTurnAfterMs }
+          : {}),
+        ...(options.retentionIdleMs !== undefined
+          ? { retentionIdleMs: options.retentionIdleMs }
+          : {}),
+        ...(options.statusEveryMs !== undefined ? { statusEveryMs: options.statusEveryMs } : {}),
         sweepEveryMs: options.sweepEveryMs ?? 500,
         wakeOutboxPump: false,
         onRunFailed: ({ workflowId, error }) => failedRuns.push({ workflowId, error }),

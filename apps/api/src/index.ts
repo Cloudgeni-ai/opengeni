@@ -402,7 +402,8 @@ export async function startApi(options: StartApiOptions = {}) {
     );
     workflowClient = await retryStartupDependency(
       "Temporal",
-      // ---- Postgres orchestrator: exactly createTemporalWorkflowClient with default settings ----
+      // ---- Postgres orchestrator: with default settings createTemporalWorkflowClient,
+      // plus a re-read of the cutover marker every 30 s ----
       () =>
         createOrchestratorApiWorkflowClient({
           settings,

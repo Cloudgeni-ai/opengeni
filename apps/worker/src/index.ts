@@ -870,7 +870,8 @@ export async function createOpenGeniWorkerService(
       catalogSource: resolvedCatalog.source,
       catalogVersion: resolvedCatalog.version,
     });
-    // ---- Postgres orchestrator: undefined (Temporal only) with default settings ----
+    // ---- Postgres orchestrator: with default settings a dormant runtime that
+    // passes everything through to Temporal and re-reads the cutover marker ----
     orchestrator = await retryStartupDependency(
       "Postgres orchestrator",
       () =>
@@ -885,7 +886,7 @@ export async function createOpenGeniWorkerService(
     );
     // ---- end Postgres orchestrator ----
     const needsSignaler =
-      orchestrator !== undefined ||
+      orchestrator?.engines.postgres === true ||
       options.role === "turn" ||
       !options.activityDependencies.wakeSessionWorkflow ||
       !options.activityDependencies.signalSessionAttemptQuiesced ||
@@ -912,8 +913,9 @@ export async function createOpenGeniWorkerService(
     // Loaded only when this process runs the Postgres engine; the default
     // (Temporal-only) path opens and imports nothing here.
     // The orchestrator runtime resolved the engines, including the cutover marker.
+    // (A process whose engine starts in place later runs jobs after a restart.)
     const orchestratorEngines = orchestrator?.engines;
-    const postgresJobs = orchestratorEngines
+    const postgresJobs = orchestratorEngines?.postgres
       ? await (
           await import("./orchestrator/jobs/worker-jobs")
         ).openPostgresWorkerJobs({

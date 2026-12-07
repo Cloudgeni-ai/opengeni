@@ -604,6 +604,10 @@ const SettingsSchema = z.object({
   // had healthy database access this long, so a database outage does not
   // declare live turns lost.
   orchestratorTurnLeaseMs: z.coerce.number().int().min(15_000).max(600_000).default(60_000),
+  // Postgres engine: session loops one control process runs at once. A loop
+  // whose turn runs gives its slot back until the turn settles, so this caps
+  // sessions being decided, not running turns.
+  orchestratorMaxSessionLoops: z.coerce.number().int().min(1).max(10_000).default(512),
   // True when OPENGENI_TEMPORAL_HOST was set explicitly (not the built-in default).
   temporalHostConfigured: EnvBoolean.default(false),
   startupDependencyRetryAttempts: z.coerce.number().int().positive().default(30),
@@ -6649,6 +6653,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     orchestrator: optional("OPENGENI_ORCHESTRATOR"),
     orchestratorDrain: optional("OPENGENI_ORCHESTRATOR_DRAIN"),
     orchestratorTurnLeaseMs: optional("OPENGENI_ORCHESTRATOR_TURN_LEASE_MS"),
+    orchestratorMaxSessionLoops: optional("OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS"),
     temporalHostConfigured: optional("OPENGENI_TEMPORAL_HOST") ? "true" : undefined,
     startupDependencyRetryAttempts: optional("OPENGENI_STARTUP_DEPENDENCY_RETRY_ATTEMPTS"),
     startupDependencyRetryInitialDelayMs: optional(
@@ -12979,9 +12984,10 @@ export type OrchestratorBackend = "temporal" | "postgres";
  * work that has no recorded owner and is the migration target. The other
  * engine runs only to drain work it still owns. `postgresDrainNeedsMarker`
  * means the Postgres engine starts only once the durable cutover marker
- * exists (it was used on this database before); callers check it at startup
- * and periodically. With only Temporal enabled, behaviour is exactly the
- * pre-orchestrator code path.
+ * exists (it was used on this database before). Opengeni's worker and API
+ * read it at startup and every 30 s while it is absent, and start the
+ * Postgres engine in place when it appears. Until then behaviour is exactly
+ * the pre-orchestrator code path.
  */
 export type OrchestratorEngines = {
   primary: OrchestratorBackend;

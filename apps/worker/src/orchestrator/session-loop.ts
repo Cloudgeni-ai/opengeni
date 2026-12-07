@@ -84,6 +84,13 @@ export type WaitOptions = {
    * the hold): the host may park the loop instead of waiting in memory.
    */
   park?: { holdUntilMs?: number };
+  /**
+   * The loop only waits for this turn's outcome (or a control signal): the
+   * host may park the loop while the turn runs, releasing its lease and
+   * slot. The turn's settlement or a signal wakes the session, and the next
+   * claim re-attaches to the turn.
+   */
+  parkTurn?: { dispatchId: string };
   signal?: AbortSignal;
 };
 
@@ -678,6 +685,7 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
         host
           .wait(() => interruptionWakeups() !== interruptionBaseline, undefined, {
             signal: stopControlWait.signal,
+            parkTurn: { dispatchId },
           })
           .then(() => ({ kind: "control" as const })),
       ]).finally(() => stopControlWait.abort());

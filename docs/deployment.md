@@ -1173,12 +1173,23 @@ Temporal remains the default everywhere; nothing changes until you set:
 | `OPENGENI_ORCHESTRATOR` | `orchestrator.backend` | `temporal`, `postgres` | `temporal` |
 | `OPENGENI_ORCHESTRATOR_DRAIN` | `orchestrator.drain` | `auto`, `true`, `false` | `auto` |
 | `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` | (environment) | 15000–600000 | 60000 |
+| `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` | (environment) | 1–10000 | 512 |
 
-With the defaults, the only new work a worker does is one read of the
-`orchestrator_cutover_marker` table at startup; when it is empty everything
-runs exactly as before. `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` is how long a
-turn on the Postgres engine may go without a lease renewal (every 10 s) before
-it is declared lost and recovered.
+With the defaults, the only new work a worker or API process does is to read
+the one-row `orchestrator_cutover_marker` table at startup and every 30 s
+while it is empty; until a row appears everything runs exactly as before. If
+the row appears (another process ran the Postgres engine on this database),
+the process starts the Postgres session engine in place to fence and drain it;
+background jobs and schedules on that engine start at its next restart.
+`OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` is how long a turn on the Postgres
+engine may go without a lease renewal (every 10 s) before it is declared lost
+and recovered. `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` caps the session loops
+one control worker runs at once; a loop whose turn is running gives its slot
+back, so it does not cap running turns. When
+`opengeni_orchestrator_due_sessions` or `opengeni_orchestrator_oldest_due_seconds`
+stays high, add control workers or raise the cap. An API running the Postgres
+engine logs an error while sessions wait and no control worker runs it
+(`opengeni_orchestrator_coordinator_seen_seconds`).
 
 `OPENGENI_ORCHESTRATOR` chooses the engine for new work. Work that is already
 running stays with the engine that owns it, and `OPENGENI_ORCHESTRATOR_DRAIN`
@@ -1258,7 +1269,10 @@ gradual and reversible:
      `select count(*) from session_turn_attempts where state in ('claimed', 'running') and temporal_workflow_run_id not like 'pg:%';`
    - Temporal schedules and background workflows: none running in the
      Temporal UI or `temporal workflow count`.
-5. Remove Temporal: drop `OPENGENI_TEMPORAL_HOST` (with drain `auto` the
+   While Temporal is configured, processes keep running both engines even if
+   it is unreachable (nothing Temporal owns is taken over); only once the host
+   is removed does a wake take a Temporal-owned session over.
+5. Remove Temporal only after step 4 reads 0: drop `OPENGENI_TEMPORAL_HOST` (with drain `auto` the
    processes stop connecting), then remove the Temporal server. For the
    chart's embedded Temporal, apply the Postgres-only values file with
    `--set upgradeGuard.allowRemoval={temporal}`; the upgrade guard otherwise
@@ -1271,7 +1285,8 @@ Rollback: set `orchestrator.backend=temporal` again, with Temporal reachable
 (reinstall it first if it was removed). New work returns to Temporal, and the
 durable cutover marker keeps the Postgres engine draining what it owns. Leave
 drain at `auto` (or `true`) until Postgres owns nothing; `false` would strand
-that work.
+that work, so a worker with `false` logs an error and fails readiness while
+Postgres still owns sessions or unprocessed turns (it does not exit).
 
 #### Postgres sizing and autovacuum
 

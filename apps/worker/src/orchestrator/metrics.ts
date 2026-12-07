@@ -1,7 +1,10 @@
 import type { Observability } from "@opengeni/observability";
 
 export type OrchestratorObservability = Partial<
-  Pick<Observability, "observeHistogram" | "warn" | "info" | "incrementCounter" | "setGauge">
+  Pick<
+    Observability,
+    "observeHistogram" | "warn" | "error" | "info" | "incrementCounter" | "setGauge"
+  >
 >;
 
 /**

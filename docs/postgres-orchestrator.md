@@ -17,6 +17,7 @@ attempt/dispatch fence; it replaces only the coordination layer.
 | `OPENGENI_ORCHESTRATOR` | `temporal`, `postgres` | `temporal` |
 | `OPENGENI_ORCHESTRATOR_DRAIN` | `auto`, `true`, `false` | `auto` |
 | `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` | 15000–600000 | 60000 |
+| `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` | 1–10000 | 512 |
 
 `resolveOrchestratorEngines()` (packages/config) decides what one process runs:
 
@@ -28,11 +29,25 @@ attempt/dispatch fence; it replaces only the coordination layer.
 - `temporal` primary: the Postgres engine also runs when `DRAIN=true`, or `auto`
   and the durable cutover marker exists (the Postgres engine was used on this
   database before). This makes rollback a single setting flip.
-- With the default settings (`temporal`, `auto`) a worker process does exactly
-  one new thing: one read of `orchestrator_cutover_marker` at startup. When
-  the row is absent (or the read fails) it runs only the Temporal engine and
-  every code path is the pre-orchestrator one: no ownership reads, no new
-  pollers, no LISTEN connection, no pg-boss. The API does not read the marker.
+- With the default settings (`temporal`, `auto`) a worker or API process does
+  exactly one new thing: it reads `orchestrator_cutover_marker` (a singleton
+  row) at startup and then every 30 s while the row is absent. Until it
+  appears every code path is the pre-orchestrator one: no ownership reads, no
+  new pollers, no LISTEN connection, no pg-boss, no extra Temporal
+  connection. A missing table (migration not applied) reads as "no marker";
+  any other startup read failure goes into the startup retry instead of
+  settling on Temporal only.
+- When the marker appears while such a process runs (another process started
+  the Postgres engine on this database, for example an API with
+  `OPENGENI_ORCHESTRATOR=postgres`), the process starts the Postgres engine in
+  place, without a restart: the Temporal peek fence, ownership routing of
+  session signals, and the coordinator (control workers) or turn runner (turn
+  workers). Its pg-boss lanes and crons (§2.3) start on its next restart.
+- `DRAIN=false` with Temporal primary never runs the Postgres engine. Such a
+  process checks at startup and every 30 s whether Postgres still owns open
+  work (leased or timed sessions, unprocessed turns); while it does, it logs
+  an error with the counts and a worker fails readiness (the work would stall
+  and its sessions would run unfenced). It does not exit.
 - With both engines ("transitional"), work is routed by recorded ownership.
 
 ## 2. Components
@@ -51,7 +66,8 @@ re-exports).
   whose last successful renewal is older than the TTL stops before acting
   again), signal counters (`wake_seq`, `interruption_seq`,
   `approval_seq`, `capacity_seq`), durable pending quiescence proofs,
-  `next_wake_at` (durable timer) and `hold_until`.
+  `next_wake_at` (durable timer), `hold_until` and `dispatch_settled_seq`
+  (bumped whenever one of the session's turns settles).
 - **Signals.** `userMessage`/`queueChanged` bump `wake_seq`, `sessionControl`
   bumps `interruption_seq`, `approvalDecision` bumps `approval_seq`,
   `codexCapacityChanged` bumps `capacity_seq`, `sessionAttemptQuiesced`
@@ -64,8 +80,23 @@ re-exports).
   `epoch`, from a partial index that holds no leased row. Rows whose lease
   expired are taken over by a separate scan on the sweep cadence, and only by
   a process whose database access has been healthy for a full session lease
-  (so after an outage the owners renew first). A per-process cap bounds
-  concurrent loops, and a process never runs two loops of one session.
+  (so after an outage the owners renew first). A per-process cap
+  (`OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS`, default 512) bounds concurrent
+  loops, and a process never runs two loops of one session. Claim saturation
+  is visible as `opengeni_orchestrator_due_sessions` and
+  `opengeni_orchestrator_oldest_due_seconds` (due rows no loop claimed yet,
+  per control queue) next to `opengeni_orchestrator_active_loops`.
+- **Parked while a turn runs.** A loop whose only work is waiting for its
+  running turn (or a control signal) parks after 2 s: the lease and the loop
+  slot are released with a safety-net `next_wake_at` (turn lease plus one
+  sweep interval). The cap therefore bounds sessions being decided, not
+  running turns. The turn's settlement (completed, failed, cancelled or lost)
+  bumps `dispatch_settled_seq` and, for an unleased row, sets
+  `next_wake_at = now()` and sends the wake NOTIFY; the park is a
+  compare-and-set on the counters and `dispatch_settled_seq`, so a settlement
+  or signal that lands during the park is never lost. The next claim
+  re-attaches to the turn with the dispatch-time baseline counters, so a
+  Pause or Steer that arrived while parked still requests TRY_CANCEL at once.
 - **Durable timers.** Every long wait in the workflow is derived from
   PostgreSQL (`expiresAt`, `notBefore`, `nextCheckAt`) or recorded
   (`hold_until`). A wait longer than the park threshold releases the lease
@@ -107,9 +138,10 @@ re-exports).
   with the defaults about 60–65 s after its last renewal, which is 50–65 s
   after it died (Temporal: the 2-minute heartbeat timeout). The regression
   suite measures this with a 2 s lease and a 500 ms sweep.
-- Outcome processing is resumable: a coordinator that restarts while a
-  dispatch is in flight or terminal-but-unprocessed re-attaches to it instead of
-  dispatching again.
+- Outcome processing is resumable: a coordinator that restarts (or a loop
+  that parked while the turn ran) re-attaches to a dispatch that is in flight
+  or terminal-but-unprocessed instead of dispatching again, judging signals
+  against the baseline counters recorded in the dispatch row.
 - Attempt rows keep `workflow_id`/`workflow_run_id`/`activity_id`; Postgres
   runs use a `pg:`-prefixed run id, and `inspectSessionAttemptActivity` answers
   from the dispatch row for those.
@@ -121,10 +153,26 @@ re-exports).
 These refine §2.1–§2.2 as built (worker W1):
 
 - **Marker.** `orchestrator_cutover_marker` is a singleton row written when a
-  process starts the Postgres engine; `resolveOrchestratorEngines` reads it
-  once at startup (`postgresDrainNeedsMarker`), never per request. Processes
-  that run both engines also refresh `temporal_engine_seen_at` every 30 s
-  (see §3, drain check).
+  control process starts the Postgres engine and by an API that is Postgres
+  primary (before it routes anything to Postgres). Temporal-primary processes
+  read it at startup and every 30 s while it is absent
+  (`postgresDrainNeedsMarker`), never per request. Processes that run both
+  engines refresh `temporal_engine_seen_at` every 30 s (see §3, drain check);
+  running coordinators refresh `coordinator_seen_at` every 15 s.
+- **Coordinator liveness.** An API running the Postgres engine reports
+  `opengeni_orchestrator_coordinator_seen_seconds` (-1: never) and logs an
+  error every 30 s while due sessions have waited over a minute and no
+  coordinator reported in the last 90 s (for example the Postgres setting on
+  the API only). API readiness is not affected: the API keeps accepting
+  messages, which run once a coordinator starts.
+- **Retention.** A loop that sees its session deleted removes its row. Rows
+  of sessions deleted while idle (including whole workspaces and accounts,
+  whose deletion routines do not enumerate the orchestrator tables) are
+  removed by the coordinators: every 15 minutes each checks up to 100 rows
+  idle for over an hour (no lease, no timer, no proof, no unprocessed turn)
+  against `sessions` and deletes those whose session is gone, by
+  compare-and-set on `updated_at`. Processed dispatches are purged after 24
+  hours by the sweeper.
 - **Fenced outcome processing.** Marking a dispatch outcome processed and
   TRY_CANCEL both require the loop's epoch and lease owner, so a loop that
   was taken over cannot consume or cancel a turn the new owner is handling.
@@ -290,13 +338,24 @@ chooses the primary for new work.
 
 Phase 1 is what makes "Temporal and the coordinator never run one session at
 once" hold during the flip: in phase 2, every process that can still run a
-Temporal session workflow fences it. Skipping it leaves processes of the
-previous release (which do not know the marker) running Temporal session
-workflows unfenced next to Postgres-primary processes until they are gone. A
-Postgres-primary control process logs a warning at startup when the marker
-shows the drain phase never ran on this database (no Temporal-engine process
-was ever recorded); unfenced signalling by older processes cannot be detected
+Temporal session workflow fences it. Skipping it leaves processes of a
+release before this one (which do not know the marker) running Temporal
+session workflows unfenced next to Postgres-primary processes until they are
+gone. Processes of this release that started Temporal-only re-read the
+marker every 30 s and start fencing (and draining) within 30 s of it
+appearing, without a restart; any process that runs the Postgres engine, and
+an API that is Postgres primary, writes the marker first. A Postgres-primary
+control process logs a warning at startup when the marker shows the drain
+phase never ran on this database (no Temporal-engine process was ever
+recorded); unfenced signalling by older processes cannot be detected
 otherwise.
+
+`OPENGENI_ORCHESTRATOR=postgres` on the API alone is a misconfiguration the
+system now survives: the API writes the marker before routing anything, the
+workers start their Postgres engine within 30 s, and while due sessions wait
+with no coordinator alive the API logs an error (see §2.2a, coordinator
+liveness). `OPENGENI_ORCHESTRATOR_DRAIN=false` with Temporal primary while
+Postgres still owns work logs an error and fails worker readiness (§1).
 
 **Drain check.** Remove Temporal only when all of these are 0:
 
@@ -310,6 +369,14 @@ otherwise.
   level security, so run it with the migration or an admin role):
   `select count(*) from session_turn_attempts where state in ('claimed',
   'running') and temporal_workflow_run_id not like 'pg:%'`.
+
+Temporal configured but unreachable is not the same as Temporal absent. With
+`OPENGENI_TEMPORAL_HOST` set (and `DRAIN=auto` or `true`), a process still
+runs both engines: wakes for Temporal-owned sessions go to Temporal and fail
+while it is unreachable (the wake outbox retries them), and nothing is taken
+over. Without a host the process is Postgres-only: a wake for a
+Temporal-owned session takes it over at once. Remove the host only after the
+drain check is 0; then no Temporal loop or turn can still be open.
 
 A Postgres-only process cannot ask Temporal whether a Temporal turn attempt
 still runs. It answers "pending" for such an attempt (so the attempt is never
@@ -371,7 +438,8 @@ pending this way.
   (for example through a replica that does not route yet) yields one run.
 - **Rollback** flips `OPENGENI_ORCHESTRATOR` back; the cutover marker keeps the
   Postgres engine draining what it owns (`auto`), so every Temporal-primary
-  process of a release that knows the marker fences and drains.
+  process of a release that knows the marker fences and drains. Do not use
+  `DRAIN=false` until Postgres owns no open work (§1).
 
 ## 4. Code map
 
@@ -413,3 +481,12 @@ stage}` (a histogram with a bounded `stage` label).
 
 The end-to-end figure comparable on both engines is the "queue" segment of
 the existing turn timing profile, which both engines record unchanged.
+
+A session woken by its own turn settling after a park records neither
+`wake_to_loop` nor `timer_lateness` (it is not a signal or a loop timer); a
+Pause or Steer that woke a parked session records `wake_to_loop`.
+
+Saturation and liveness of the Postgres session engine:
+`opengeni_orchestrator_due_sessions`, `opengeni_orchestrator_oldest_due_seconds`
+and `opengeni_orchestrator_active_loops` (control workers, per control queue,
+every 15 s) and `opengeni_orchestrator_coordinator_seen_seconds` (API).

@@ -104,6 +104,27 @@ export function fenceTemporalSessionActivities<T extends object>(
   return { ...activities, peekSessionWork: fencedPeek } as T;
 }
 
+/**
+ * The fence for a process that started Temporal-only: the original peek,
+ * unchanged and without a database read, until `fenced()` returns the fenced
+ * activities (the cutover marker appeared and the Postgres engine started in
+ * place); from then on every Temporal peek goes through the fence.
+ */
+export function lazilyFencedTemporalSessionActivities<T extends object>(
+  activities: T,
+  fenced: () => T | undefined,
+): T {
+  type Peek = (...args: unknown[]) => Promise<unknown>;
+  const peek = (activities as Record<string, unknown>).peekSessionWork;
+  if (typeof peek !== "function") return activities;
+  const peekSessionWork = (...args: unknown[]) => {
+    const current = fenced() as Record<string, unknown> | undefined;
+    if (!current) return (peek as Peek).apply(activities, args);
+    return (current.peekSessionWork as Peek)(...args);
+  };
+  return { ...activities, peekSessionWork } as T;
+}
+
 type SessionWorkflowInput = { accountId: string; workspaceId: string; sessionId: string };
 
 /** The input a Temporal session run started with (its first history event). */
@@ -165,8 +186,12 @@ export async function runOrchestratorMigrationSweep(input: {
   port: TemporalSessionSignalPort;
   taskQueue: string;
   limit: number;
-  /** Rollback paging cursor, carried between passes. */
-  cursor?: { afterSessionId?: string };
+  /**
+   * Paging cursors carried between passes: the Temporal visibility page
+   * token (cutover) and the last session id (rollback), so every pass moves
+   * on to sessions the previous one did not reach.
+   */
+  cursor?: { afterSessionId?: string; temporalPageToken?: Uint8Array };
 }): Promise<OrchestratorMigrationSweepReport> {
   const report: OrchestratorMigrationSweepReport = {
     handoversRequested: 0,
@@ -175,10 +200,25 @@ export async function runOrchestratorMigrationSweep(input: {
   };
   const { db, temporal, port } = input;
   if (input.primary === "postgres") {
-    let seen = 0;
     const query = `WorkflowType = 'sessionWorkflow' AND ExecutionStatus = 'Running' AND TaskQueue = '${input.taskQueue.replaceAll("'", "")}'`;
-    for await (const execution of temporal.workflow.list({ query, pageSize: input.limit })) {
-      if (++seen > input.limit) break;
+    const pageCursor = input.cursor ?? {};
+    const page = await temporal.workflowService.listWorkflowExecutions({
+      namespace: temporal.options.namespace,
+      query,
+      pageSize: input.limit,
+      ...(pageCursor.temporalPageToken ? { nextPageToken: pageCursor.temporalPageToken } : {}),
+    });
+    // Start over from the first page once the listing ran out.
+    if (page.nextPageToken && page.nextPageToken.length > 0) {
+      pageCursor.temporalPageToken = page.nextPageToken;
+    } else {
+      delete pageCursor.temporalPageToken;
+    }
+    for (const raw of page.executions ?? []) {
+      const workflowId = raw.execution?.workflowId;
+      const runId = raw.execution?.runId;
+      if (!workflowId || !runId) continue;
+      const execution = { workflowId, runId };
       const row = await readOrchestratorSessionByWorkflowId(db, execution.workflowId);
       if (row && (row.handoverRequested || row.backend === "postgres")) continue;
       const start = await temporalSessionInput(temporal, {
@@ -279,7 +319,7 @@ export function startOrchestratorMigrationSweep(input: {
   limit?: number;
   observability?: OrchestratorObservability;
 }): { close(): Promise<void>; runOnce(): Promise<OrchestratorMigrationSweepReport> } {
-  const cursor: { afterSessionId?: string } = {};
+  const cursor: { afterSessionId?: string; temporalPageToken?: Uint8Array } = {};
   let running: Promise<OrchestratorMigrationSweepReport> | null = null;
   const runOnce = () => {
     running ??= runOrchestratorMigrationSweep({

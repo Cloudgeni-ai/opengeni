@@ -19,7 +19,9 @@ import {
   markOrchestratorTurnDispatchProcessed,
   orchestratorTemporalDrainCounts,
   orchestratorTemporalEngineQuiet,
+  orchestratorCoordinatorStatus,
   recordOrchestratorCutoverMarker,
+  removeIdleOrchestratorSession,
   recordOrchestratorTemporalEngineSeen,
   sweepOrchestratorTurnDispatches,
 } from "@opengeni/db";
@@ -1322,6 +1324,215 @@ describe("Postgres orchestrator", () => {
       expect(
         await orchestratorTemporalEngineQuiet(db, { quietMs: 100, unrecordedMs: 60_000 }),
       ).toBe(true);
+    },
+    testTimeoutMs,
+  );
+  test(
+    "running turns do not hold loop slots: six turns run at once under a cap of two loops",
+    async () => {
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const sessions = Array.from({ length: 6 }, () => ({
+        ...scope(),
+        workflowId: `session-${crypto.randomUUID()}`,
+      }));
+      const queues = new Map(sessions.map((s) => [s.sessionId, ["only"]]));
+      const calls = new Map<string, number>();
+      const running = new Set<string>();
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async (input: { sessionId: string }) =>
+            (queues.get(input.sessionId)?.length ?? 0) > 0
+              ? { kind: "runnable" }
+              : { kind: "idle" },
+          markSessionIdle: async () => undefined,
+          failSessionAttempt: async () => undefined,
+          settleSessionInterruptions: async () => ({ action: "continue" }),
+          runAgentTurn: async (input: { sessionId: string; attemptId: string }) => {
+            calls.set(input.sessionId, (calls.get(input.sessionId) ?? 0) + 1);
+            running.add(input.sessionId);
+            await gate;
+            running.delete(input.sessionId);
+            const item = queues.get(input.sessionId)?.shift();
+            if (!item) return { status: "unclaimed", reason: "no-work" };
+            return { status: "idle", turnId: item, attemptId: input.attemptId };
+          },
+        },
+        { maxConcurrentLoops: 2, parkTurnAfterMs: 200 },
+      );
+      const run = worker.run();
+      try {
+        const client = postgresSessionClient(database.db);
+        const handles = await Promise.all(
+          sessions.map((s) =>
+            client.workflow.start("sessionWorkflow", {
+              taskQueue,
+              workflowId: s.workflowId,
+              args: [s],
+            }),
+          ),
+        );
+        // Every turn runs at once although only two loops fit: loops park
+        // while their turn runs and give the slot to the next session.
+        await waitFor(() => running.size === sessions.length, { timeoutMs: 20_000 });
+        expect(worker.coordinator!.activeLoops).toBeLessThanOrEqual(2);
+        release();
+        await orchestratorResultsWithin(database.db, handles, 30_000);
+        // Each settled turn was processed by a re-attaching claim, never dispatched twice.
+        for (const s of sessions) expect(calls.get(s.sessionId)).toBe(1);
+      } finally {
+        release();
+        worker.shutdown();
+        await run;
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "a Pause during a parked running turn wakes the session and cancels the turn promptly",
+    async () => {
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      let paused = false;
+      let reason: unknown;
+      let started = false;
+      const { observability, stages } = recordingObservability();
+      const activities = {
+        peekSessionWork: async () => (paused ? { kind: "idle" } : { kind: "runnable" }),
+        markSessionIdle: async () => undefined,
+        failSessionAttempt: async () => undefined,
+        settleSessionInterruptions: async () => ({ action: paused ? "paused" : "stale" }),
+        recoverDispatch: async () => ({ action: "recovering" }),
+        runAgentTurn: async (input: { attemptId: string }) => {
+          started = true;
+          const signal = currentActivityContext()?.cancellationSignal;
+          await new Promise<void>((resolve) =>
+            signal?.addEventListener("abort", () => resolve(), { once: true }),
+          );
+          reason = signal?.reason;
+          return { status: "cancelled", turnId: "t", attemptId: input.attemptId };
+        },
+      };
+      const control = postgresTestWorker(database, taskQueue, activities, {
+        roles: ["control"],
+        owner: "parking-control",
+        observability,
+        parkTurnAfterMs: 200,
+      });
+      const turns = postgresTestWorker(database, taskQueue, activities, {
+        roles: ["turn"],
+        owner: "parking-turns",
+        observability,
+        renewEveryMs: 2_500,
+        leaseMs: 10_000,
+      });
+      const runs = [control.run(), turns.run()];
+      try {
+        const client = postgresSessionClient(database.db);
+        const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+        const handle = await client.workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId: s.workflowId,
+          args: [s],
+        });
+        await waitFor(() => started);
+        // The loop parked: no lease, a safety-net timer, the turn still running.
+        await waitFor(async () => {
+          const row = await readOrchestratorSession(database.db, s.sessionId);
+          return row?.leaseOwner === null && row.nextWakeAtMs !== null;
+        });
+        expect(control.coordinator!.activeLoops).toBe(0);
+        paused = true;
+        const pausedAt = Date.now();
+        await handle.signal("sessionControl");
+        await waitFor(() => reason !== undefined, { timeoutMs: 10_000 });
+        const cancelToStopMs = Date.now() - pausedAt;
+        console.info(`pause during a parked turn: cancel-to-stop ${cancelToStopMs} ms`);
+        expect(cancelToStopMs).toBeLessThan(2_000);
+        expect(String((reason as { message?: string })?.message ?? reason)).toContain("CANCELLED");
+        await handle.result();
+        expect(stages.some((entry) => entry.stage === "cancel_to_stop")).toBe(true);
+      } finally {
+        control.shutdown();
+        turns.shutdown();
+        await Promise.all(runs);
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "retention removes idle rows of deleted sessions and keeps rows with pending work",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      // A row whose session no longer exists (its workspace is gone), idle.
+      const gone = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      await signalOrchestratorSession(db, { ...gone, kind: "queueChanged", start: true });
+      await rawRows(
+        db,
+        sql`update orchestrator_sessions set next_wake_at = null
+          where session_id = ${gone.sessionId}::uuid returning session_id`,
+      );
+      // Same, but with a durable timer: a loop still owes it work.
+      const timed = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
+      await signalOrchestratorSession(db, { ...timed, kind: "queueChanged", start: true });
+      await rawRows(
+        db,
+        sql`update orchestrator_sessions set next_wake_at = now() + interval '1 hour'
+          where session_id = ${timed.sessionId}::uuid returning session_id`,
+      );
+      // The removal is a compare-and-set on the row's last change.
+      const stale = await readOrchestratorSession(db, gone.sessionId);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await rawRows(
+        db,
+        sql`update orchestrator_sessions set updated_at = now()
+          where session_id = ${gone.sessionId}::uuid returning session_id`,
+      );
+      expect(
+        await removeIdleOrchestratorSession(db, {
+          sessionId: gone.sessionId,
+          updatedAtMs: stale!.updatedAtMs,
+        }),
+      ).toBe(false);
+      const gauges: string[] = [];
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async () => ({ kind: "idle" }),
+          markSessionIdle: async () => undefined,
+        },
+        {
+          roles: ["control"],
+          retentionIdleMs: 300,
+          statusEveryMs: 100,
+          observability: {
+            setGauge: ((input: { name: string }) => void gauges.push(input.name)) as never,
+          },
+        },
+      );
+      const run = worker.run();
+      try {
+        await waitFor(async () => !(await readOrchestratorSession(db, gone.sessionId)), {
+          timeoutMs: 10_000,
+        });
+        expect(await readOrchestratorSession(db, timed.sessionId)).not.toBeNull();
+        expect(gauges).toContain("opengeni_orchestrator_due_sessions");
+        expect(gauges).toContain("opengeni_orchestrator_oldest_due_seconds");
+        const status = await orchestratorCoordinatorStatus(db, { taskQueue });
+        expect(status.coordinatorSeenAgeMs).not.toBeNull();
+        expect(status.coordinatorSeenAgeMs!).toBeLessThan(5_000);
+      } finally {
+        worker.shutdown();
+        await run;
+      }
     },
     testTimeoutMs,
   );

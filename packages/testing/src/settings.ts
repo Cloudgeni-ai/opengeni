@@ -58,6 +58,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     orchestrator: "temporal",
     orchestratorDrain: "auto",
     orchestratorTurnLeaseMs: 60_000,
+    orchestratorMaxSessionLoops: 512,
     temporalHostConfigured: false,
     startupDependencyRetryAttempts: 1,
     startupDependencyRetryInitialDelayMs: 1,

@@ -11,9 +11,12 @@ import {
   createOrchestratorSessionRouter,
   markSessionWorkflowWakeDelivered,
   notifyOrchestratorWakeOutbox,
+  orchestratorCoordinatorStatus,
   orchestratorCutoverMarkerExists,
   orchestratorDatabaseNowMs,
+  orchestratorPostgresOwnedWork,
   readOrchestratorSessionByWorkflowId,
+  recordOrchestratorCutoverMarker,
   signalOrchestratorSession,
   temporalSignalArgs,
   type Database,
@@ -63,25 +66,183 @@ type Logger = {
   info?: (message: string, fields?: LogFields) => void;
   warn?: (message: string, fields?: LogFields) => void;
   error?: (message: string, fields?: LogFields) => void;
+  setGauge?: (input: {
+    name: string;
+    help?: string;
+    labels?: Record<string, string>;
+    value: number;
+  }) => void;
 };
 
-/** Engines this API runs; at most one marker read with default settings, never fatal. */
+/** How often a Temporal-only API re-reads the cutover marker (and the liveness check cadence). */
+export const API_ORCHESTRATOR_RECHECK_MS = 30_000;
+/** Seconds since a Postgres session coordinator last reported (-1: never). */
+export const ORCHESTRATOR_COORDINATOR_SEEN_METRIC =
+  "opengeni_orchestrator_coordinator_seen_seconds";
+
+/**
+ * Engines this API runs at startup: with default settings one marker read.
+ * Only a missing table reads as "no marker"; other failures are thrown into
+ * the startup retry.
+ */
 export async function resolveApiOrchestratorEngines(
   settings: Settings,
   db: Database,
-  logger?: Logger,
+  _logger?: Logger,
 ): Promise<OrchestratorEngines> {
   const engines = resolveOrchestratorEngines(settings);
   if (engines.postgres || !engines.postgresDrainNeedsMarker) return engines;
-  try {
-    return (await orchestratorCutoverMarkerExists(db)) ? { ...engines, postgres: true } : engines;
-  } catch (error) {
-    logger?.warn?.("Postgres orchestrator cutover marker could not be read", {
+  return (await orchestratorCutoverMarkerExists(db)) ? { ...engines, postgres: true } : engines;
+}
+
+/**
+ * Temporal only for now: exactly `temporal()`, plus one read every 30 s.
+ * Mode `marker` re-reads the cutover marker and, once it appears, routes
+ * through the orchestrated client built in place. Mode `drain_disabled`
+ * (OPENGENI_ORCHESTRATOR_DRAIN=false) logs an error while Postgres still owns
+ * open work.
+ */
+async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>(
+  input: Parameters<typeof createOrchestratorApiWorkflowClient<B>>[0],
+  engines: OrchestratorEngines,
+  mode: "marker" | "drain_disabled",
+  recheckMs: number,
+): Promise<B> {
+  const { db, logger } = input;
+  const temporalBundle = await input.temporal();
+  let active: B | undefined;
+  let activating: Promise<void> | null = null;
+  let closed = false;
+  const warn = (message: string, error: unknown) =>
+    logger?.warn?.(message, {
       surface: "postgres_orchestrator",
       error: error instanceof Error ? error.message : String(error),
     });
-    return engines;
-  }
+  const recheck = async () => {
+    if (closed || active || activating) return;
+    try {
+      if (mode === "drain_disabled") {
+        const owned = await orchestratorPostgresOwnedWork(db);
+        if (owned.sessions + owned.dispatches > 0) {
+          logger?.error?.(
+            "OPENGENI_ORCHESTRATOR_DRAIN=false but the Postgres orchestrator still owns open work; it will not run until a process drains it (set OPENGENI_ORCHESTRATOR_DRAIN=auto)",
+            {
+              surface: "postgres_orchestrator",
+              sessions: String(owned.sessions),
+              dispatches: String(owned.dispatches),
+            },
+          );
+        }
+        return;
+      }
+      if (!(await orchestratorCutoverMarkerExists(db))) return;
+      activating = (async () => {
+        const opened = await createOrchestratorApiWorkflowClient<B>({
+          ...input,
+          engines: { ...engines, postgres: true },
+          temporal: async () => temporalBundle,
+        });
+        if (closed) {
+          await opened.close();
+          return;
+        }
+        active = opened;
+        logger?.warn?.(
+          "Postgres orchestrator cutover marker appeared: session signals now follow recorded ownership",
+          { surface: "postgres_orchestrator" },
+        );
+      })();
+      await activating;
+    } catch (error) {
+      warn("Postgres orchestrator periodic check failed", error);
+    } finally {
+      activating = null;
+    }
+  };
+  if (mode === "drain_disabled") await recheck();
+  const timer = setInterval(() => void recheck(), recheckMs);
+  timer.unref?.();
+  const base = temporalBundle.client as unknown as Record<string, unknown>;
+  const client = Object.fromEntries(
+    Object.entries(base).map(([key, value]) => [
+      key,
+      typeof value === "function"
+        ? (...args: unknown[]) => {
+            const current = (active?.client ?? temporalBundle.client) as unknown as Record<
+              string,
+              (...callArgs: unknown[]) => unknown
+            >;
+            return current[key]!(...args);
+          }
+        : value,
+    ]),
+  ) as unknown as SessionWorkflowClient;
+  return {
+    ...temporalBundle,
+    client,
+    close: async () => {
+      closed = true;
+      clearInterval(timer);
+      await activating?.catch(() => undefined);
+      // The orchestrated bundle owns the Temporal bundle once it exists.
+      await (active ?? temporalBundle).close();
+    },
+  } as B;
+}
+
+/**
+ * While the Postgres engine owns sessions on this queue: report how long ago
+ * a session coordinator was last seen, and log loudly while due sessions wait
+ * and none is alive (for example OPENGENI_ORCHESTRATOR=postgres set on the
+ * API only).
+ */
+function startCoordinatorLivenessWatch(input: {
+  db: Database;
+  taskQueue: string;
+  logger?: Logger;
+  everyMs: number;
+}): () => Promise<void> {
+  let running = false;
+  const check = async () => {
+    if (running) return;
+    running = true;
+    try {
+      const status = await orchestratorCoordinatorStatus(input.db, { taskQueue: input.taskQueue });
+      input.logger?.setGauge?.({
+        name: ORCHESTRATOR_COORDINATOR_SEEN_METRIC,
+        help: "Seconds since a Postgres orchestrator session coordinator last reported (-1: never).",
+        labels: { task_queue: input.taskQueue },
+        value: status.coordinatorSeenAgeMs === null ? -1 : status.coordinatorSeenAgeMs / 1000,
+      });
+      const coordinatorAlive =
+        status.coordinatorSeenAgeMs !== null && status.coordinatorSeenAgeMs < 90_000;
+      if (status.dueSessions > 0 && (status.oldestDueAgeMs ?? 0) > 60_000 && !coordinatorAlive) {
+        input.logger?.error?.(
+          "Postgres orchestrator sessions are due but no session coordinator is alive: run control workers with the Postgres engine (OPENGENI_ORCHESTRATOR=postgres or OPENGENI_ORCHESTRATOR_DRAIN)",
+          {
+            surface: "postgres_orchestrator",
+            dueSessions: String(status.dueSessions),
+            oldestDueSeconds: String(Math.round((status.oldestDueAgeMs ?? 0) / 1000)),
+            coordinatorSeenSeconds:
+              status.coordinatorSeenAgeMs === null
+                ? "never"
+                : String(Math.round(status.coordinatorSeenAgeMs / 1000)),
+          },
+        );
+      }
+    } catch (error) {
+      input.logger?.warn?.("Postgres orchestrator liveness check failed", {
+        surface: "postgres_orchestrator",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      running = false;
+    }
+  };
+  void check();
+  const timer = setInterval(() => void check(), input.everyMs);
+  timer.unref?.();
+  return async () => clearInterval(timer);
 }
 
 function temporalSessionPort(client: TemporalClient): TemporalSessionSignalPort {
@@ -133,11 +294,28 @@ export async function createOrchestratorApiWorkflowClient<
   engines?: OrchestratorEngines;
   /** Schedule handover sweep cadence; 0 runs no sweep (tests). */
   handoverSweepIntervalMs?: number;
+  /**
+   * Marker re-read and liveness cadence; defaults to 30 s. 0 keeps a
+   * Temporal-only API exactly `temporal()` with no re-read (tests).
+   */
+  recheckMs?: number;
 }): Promise<B> {
   const { settings, db } = input;
   const engines =
     input.engines ?? (await resolveApiOrchestratorEngines(settings, db, input.logger));
-  if (!engines.postgres) return await input.temporal();
+  const recheckMs = input.recheckMs ?? API_ORCHESTRATOR_RECHECK_MS;
+  if (!engines.postgres) {
+    const mode = engines.postgresDrainNeedsMarker
+      ? "marker"
+      : settings.orchestratorDrain === "false"
+        ? "drain_disabled"
+        : undefined;
+    if (recheckMs <= 0 || !mode) return await input.temporal();
+    return await createDormantApiWorkflowClient(input, engines, mode, recheckMs);
+  }
+  // Before anything is routed to Postgres: Temporal-primary processes that
+  // re-read the marker start their Postgres engine (fence and drain).
+  if (engines.primary === "postgres") await recordOrchestratorCutoverMarker(db);
 
   const temporalBundle = engines.temporal ? await input.temporal() : undefined;
   let connection: Connection | undefined;
@@ -175,6 +353,16 @@ export async function createOrchestratorApiWorkflowClient<
     });
     const openedSchedules = schedules;
     closers.push(() => openedSchedules.close());
+    if (recheckMs > 0) {
+      closers.push(
+        startCoordinatorLivenessWatch({
+          db,
+          taskQueue: settings.temporalTaskQueue,
+          ...(input.logger ? { logger: input.logger } : {}),
+          everyMs: recheckMs,
+        }),
+      );
+    }
   } catch (error) {
     await closeAll();
     throw error;
@@ -294,7 +482,7 @@ export async function createOrchestratorApiWorkflowClient<
 /** Adapts the API logger to the Console-shaped logger the schedule modules take. */
 function scheduleLogger(logger: Logger): Pick<Console, "info" | "warn" | "error"> {
   const level =
-    (name: keyof Logger) =>
+    (name: "info" | "warn" | "error") =>
     (message?: unknown, fields?: unknown): void =>
       logger[name]?.(String(message), fields as LogFields | undefined);
   return { info: level("info"), warn: level("warn"), error: level("error") };

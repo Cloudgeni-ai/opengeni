@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { rawRows, type Database } from "./database";
+import { nestedPostgresSqlState } from "./persistence-errors";
 
 /**
  * SQL for the Postgres-native orchestrator (docs/postgres-orchestrator.md
@@ -74,6 +75,10 @@ export type OrchestratorSessionRow = {
   handoverRequested: boolean;
   temporalSeenAtMs: number | null;
   lastSignalAtMs: number | null;
+  /** Bumped whenever one of the session's turns settles. */
+  dispatchSettledSeq: number;
+  /** Last change of the row (retention compares it). */
+  updatedAtMs: number;
   /** Database clock when the statement ran. */
   nowMs: number;
 };
@@ -100,6 +105,8 @@ type SessionSqlRow = {
   handover_requested: boolean;
   temporal_seen_at_ms: number | null;
   last_signal_at_ms: number | null;
+  dispatch_settled_seq: number;
+  updated_at_ms: number;
   now_ms: number;
 };
 
@@ -116,11 +123,13 @@ const SESSION_COLUMNS = sql.join(
       s.approval_seq::float8 as approval_seq, s.capacity_seq::float8 as capacity_seq,
       s.proof_seq::float8 as proof_seq, s.pending_quiescence_proofs,
       (s.handover_requested_at is not null) as handover_requested,
+      s.dispatch_settled_seq::float8 as dispatch_settled_seq,
       (extract(epoch from now()) * 1000)::float8 as now_ms`),
     ms("s.next_wake_at"),
     ms("s.hold_until"),
     ms("s.temporal_seen_at"),
     ms("s.last_signal_at"),
+    ms("s.updated_at"),
   ],
   sql`, `,
 );
@@ -153,6 +162,8 @@ function sessionRow(row: SessionSqlRow): OrchestratorSessionRow {
     handoverRequested: row.handover_requested === true,
     temporalSeenAtMs: row.temporal_seen_at_ms === null ? null : Number(row.temporal_seen_at_ms),
     lastSignalAtMs: row.last_signal_at_ms === null ? null : Number(row.last_signal_at_ms),
+    dispatchSettledSeq: Number(row.dispatch_settled_seq),
+    updatedAtMs: Number(row.updated_at_ms),
     nowMs: Number(row.now_ms),
   };
 }
@@ -428,13 +439,24 @@ export async function releaseOrchestratorSession(
     holdUntilMs?: number | null;
     /** Remove the row (the session was deleted). */
     remove?: boolean;
+    /**
+     * Park while this turn runs: refused once the turn settled (its row is
+     * no longer queued or running) or settled concurrently (the session's
+     * settled counter moved), so the settle wake is never overwritten.
+     */
+    whileTurnRuns?: { dispatchId: string; settledSeq: number };
   },
 ): Promise<boolean> {
+  const turn = input.whileTurnRuns
+    ? sql`and dispatch_settled_seq = ${input.whileTurnRuns.settledSeq}
+      and exists (select 1 from orchestrator_turn_dispatches d
+        where d.id = ${input.whileTurnRuns.dispatchId}::uuid and d.state in ('queued', 'running'))`
+    : sql``;
   const match = sql`session_id = ${input.sessionId}::uuid and epoch = ${input.epoch}
     and lease_owner = ${input.owner} and backend = 'postgres'
     and wake_seq = ${input.counters.wake} and interruption_seq = ${input.counters.interruption}
     and approval_seq = ${input.counters.approval} and capacity_seq = ${input.counters.capacity}
-    and proof_seq = ${input.counters.proof}`;
+    and proof_seq = ${input.counters.proof} ${turn}`;
   const nextWake =
     input.nextWakeAtMs === null
       ? sql`null`
@@ -626,6 +648,21 @@ function dispatchRow(row: DispatchSqlRow): OrchestratorTurnDispatchRow {
     nowMs: Number(row.now_ms),
   };
 }
+
+/**
+ * A turn settled: bump the session's settled counter and, when no loop holds
+ * the session (it parked while the turn ran), make it due and wake a
+ * coordinator, which re-attaches and processes the outcome.
+ */
+const settleWake = (alias: string) =>
+  sql.raw(`settled as (
+      update orchestrator_sessions s set dispatch_settled_seq = s.dispatch_settled_seq + 1,
+        next_wake_at = case when s.lease_owner is null then now() else s.next_wake_at end
+      where s.session_id in (select session_id from ${alias}) and s.backend = 'postgres'
+      returning s.session_id, s.task_queue, s.lease_owner,
+        case when s.lease_owner is null then pg_notify('${ORCHESTRATOR_WAKE_CHANNEL}', json_build_object(
+          'schema', current_schema(), 'sessionId', s.session_id, 'taskQueue', s.task_queue)::text)
+        end as notified)`);
 
 const notifyDispatch = (alias: string) =>
   sql.raw(`pg_notify('${ORCHESTRATOR_DISPATCH_CHANNEL}', json_build_object(
@@ -825,9 +862,11 @@ export async function completeOrchestratorTurnDispatch(
         worker_lease_owner = null, worker_lease_expires_at = null,
         finished_at = now(), updated_at = now()
       where id = ${input.id}::uuid and state = 'running' and worker_lease_owner = ${input.owner}
-      returning id, session_id, task_queue, state, cancel_requested_at, finished_at)
+      returning id, session_id, task_queue, state, cancel_requested_at, finished_at),
+    ${settleWake("up")}
     select (extract(epoch from up.cancel_requested_at) * 1000)::float8 as cancel_requested_at_ms,
-      (extract(epoch from up.finished_at) * 1000)::float8 as finished_at_ms, ${notifyDispatch("up")}
+      (extract(epoch from up.finished_at) * 1000)::float8 as finished_at_ms, ${notifyDispatch("up")},
+      (select count(*) from settled) as settled
     from up`,
   );
   return row
@@ -904,9 +943,13 @@ export async function sweepOrchestratorTurnDispatches(
       where d.state = 'running' and d.worker_lease_expires_at < now()
       returning d.id, d.session_id, d.task_queue, d.state),
     woke as (
-      update orchestrator_sessions s set next_wake_at = least(coalesce(s.next_wake_at, now()), now())
+      update orchestrator_sessions s set next_wake_at = least(coalesce(s.next_wake_at, now()), now()),
+        dispatch_settled_seq = s.dispatch_settled_seq + 1
       where s.session_id in (select session_id from up) and s.backend = 'postgres'
-      returning s.session_id)
+      returning s.session_id,
+        case when s.lease_owner is null then pg_notify(${ORCHESTRATOR_WAKE_CHANNEL}, json_build_object(
+          'schema', current_schema(), 'sessionId', s.session_id, 'taskQueue', s.task_queue)::text)
+        end as notified)
     select up.id, ${notifyDispatch("up")}, (select count(*) from woke) as woke from up`,
         );
   const purged = await rawRows<{ id: string }>(
@@ -963,6 +1006,108 @@ export async function recordOrchestratorCutoverMarker(
       (select count(*) from up) as n`,
   );
   return { existed: row?.existed === true, temporalEngineSeen: row?.temporal_engine_seen === true };
+}
+
+/** A session coordinator is alive (coordinators refresh this on a cadence). */
+export async function recordOrchestratorCoordinatorSeen(db: Database): Promise<void> {
+  await rawRows(
+    db,
+    sql`update orchestrator_cutover_marker set coordinator_seen_at = now() returning singleton`,
+  );
+}
+
+/**
+ * Saturation and liveness of the session engine on one control queue: due
+ * sessions no loop has claimed (claim lag) and when a coordinator was last
+ * seen. Reads the due index only.
+ */
+export async function orchestratorCoordinatorStatus(
+  db: Database,
+  input: { taskQueue: string },
+): Promise<{
+  dueSessions: number;
+  oldestDueAgeMs: number | null;
+  coordinatorSeenAgeMs: number | null;
+}> {
+  const [row] = await rawRows<{
+    due: number;
+    oldest_ms: number | null;
+    seen_ms: number | null;
+  }>(
+    db,
+    sql`select
+      (select count(*) from orchestrator_sessions
+        where backend = 'postgres' and task_queue = ${input.taskQueue}
+          and lease_owner is null and next_wake_at is not null and next_wake_at <= now())::float8 as due,
+      (select (extract(epoch from (now() - min(next_wake_at))) * 1000)::float8 from orchestrator_sessions
+        where backend = 'postgres' and task_queue = ${input.taskQueue}
+          and lease_owner is null and next_wake_at is not null and next_wake_at <= now()) as oldest_ms,
+      (select (extract(epoch from (now() - coordinator_seen_at)) * 1000)::float8
+        from orchestrator_cutover_marker limit 1) as seen_ms`,
+  );
+  const num = (value: number | null | undefined) =>
+    value === null || value === undefined ? null : Number(value);
+  return {
+    dueSessions: Number(row?.due ?? 0),
+    oldestDueAgeMs: num(row?.oldest_ms),
+    coordinatorSeenAgeMs: num(row?.seen_ms),
+  };
+}
+
+/**
+ * Open work the Postgres session engine still owns: sessions with a live
+ * lease or a timer, and turn dispatches whose outcome no loop processed.
+ * Temporal-primary processes with OPENGENI_ORCHESTRATOR_DRAIN=false report it.
+ */
+export async function orchestratorPostgresOwnedWork(
+  db: Database,
+): Promise<{ sessions: number; dispatches: number }> {
+  const [row] = await rawRows<{ sessions: number; dispatches: number }>(
+    db,
+    sql`select
+      (select count(*) from orchestrator_sessions
+        where backend = 'postgres' and (lease_owner is not null or next_wake_at is not null))::float8 as sessions,
+      (select count(*) from orchestrator_turn_dispatches
+        where outcome_processed_at is null)::float8 as dispatches`,
+  );
+  return { sessions: Number(row?.sessions ?? 0), dispatches: Number(row?.dispatches ?? 0) };
+}
+
+/** Idle orchestrator rows (no lease, no timer) not changed for a while, oldest first. */
+export async function listIdleOrchestratorSessions(
+  db: Database,
+  input: { limit: number; idleForMs: number },
+): Promise<OrchestratorSessionRow[]> {
+  const rows = await rawRows<SessionSqlRow>(
+    db,
+    sql`select ${SESSION_COLUMNS} from orchestrator_sessions s
+      where s.lease_owner is null and s.next_wake_at is null
+        and s.updated_at < now() - ${input.idleForMs} * interval '1 millisecond'
+      order by s.updated_at limit ${input.limit}`,
+  );
+  return rows.map(sessionRow);
+}
+
+/**
+ * Remove an idle row whose session no longer exists. Compare-and-set on the
+ * row's last change, so a signal or flip that landed meanwhile keeps it.
+ */
+export async function removeIdleOrchestratorSession(
+  db: Database,
+  input: { sessionId: string; updatedAtMs: number },
+): Promise<boolean> {
+  const rows = await rawRows<{ session_id: string }>(
+    db,
+    sql`delete from orchestrator_sessions o
+      where o.session_id = ${input.sessionId}::uuid
+        and o.lease_owner is null and o.next_wake_at is null
+        and jsonb_array_length(o.pending_quiescence_proofs) = 0
+        and abs(extract(epoch from o.updated_at) * 1000 - ${input.updatedAtMs}::float8) < 1
+        and not exists (select 1 from orchestrator_turn_dispatches d
+          where d.session_id = o.session_id and d.outcome_processed_at is null)
+      returning o.session_id`,
+  );
+  return rows.length > 0;
 }
 
 /**
@@ -1026,12 +1171,23 @@ export async function orchestratorTemporalDrainCounts(
   };
 }
 
+/**
+ * Whether the Postgres engine ran on this database. Only a missing table
+ * (SQLSTATE 42P01: migration 1873 not applied yet) means "no marker"; any
+ * other error is thrown, so a process never settles on Temporal only (unfenced
+ * and not draining) because of a transient failure.
+ */
 export async function orchestratorCutoverMarkerExists(db: Database): Promise<boolean> {
-  const rows = await rawRows<{ singleton: boolean }>(
-    db,
-    sql`select singleton from orchestrator_cutover_marker limit 1`,
-  );
-  return rows.length > 0;
+  try {
+    const rows = await rawRows<{ singleton: boolean }>(
+      db,
+      sql`select singleton from orchestrator_cutover_marker limit 1`,
+    );
+    return rows.length > 0;
+  } catch (error) {
+    if (nestedPostgresSqlState(error) === "42P01") return false;
+    throw error;
+  }
 }
 
 /**

@@ -65,6 +65,10 @@ CREATE TABLE orchestrator_sessions (
   handover_requested_at timestamptz,
   temporal_seen_at timestamptz,
   last_signal_at timestamptz,
+  -- Bumped when one of the session's turns settles (completed, failed,
+  -- cancelled, lost). A loop that parks while its turn runs compares it, so a
+  -- turn that settles during the park cannot leave the session asleep.
+  dispatch_settled_seq bigint NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT orchestrator_sessions_lease_shape CHECK ((lease_owner IS NULL) = (lease_expires_at IS NULL)),
@@ -88,6 +92,10 @@ CREATE INDEX orchestrator_sessions_leased_idx ON orchestrator_sessions (task_que
 -- Cutover: sessions whose owner was asked to hand over.
 CREATE INDEX orchestrator_sessions_handover_idx ON orchestrator_sessions (handover_requested_at)
   WHERE handover_requested_at IS NOT NULL;
+-- Retention: idle rows (no lease, no timer), oldest first, checked against
+-- the sessions table and removed once their session is gone.
+CREATE INDEX orchestrator_sessions_idle_idx ON orchestrator_sessions (updated_at)
+  WHERE lease_owner IS NULL AND next_wake_at IS NULL;
 -- Cutover: the migration sweep finds a running Temporal workflow's row by its id.
 CREATE INDEX orchestrator_sessions_workflow_idx ON orchestrator_sessions (workflow_id);
 
@@ -145,7 +153,10 @@ CREATE TABLE orchestrator_cutover_marker (
   first_postgres_start_at timestamptz NOT NULL DEFAULT now(),
   last_postgres_start_at timestamptz NOT NULL DEFAULT now(),
   -- Refreshed by processes that run both engines; null until one ran.
-  temporal_engine_seen_at timestamptz
+  temporal_engine_seen_at timestamptz,
+  -- Refreshed by running session coordinators, so the API can tell whether
+  -- any coordinator is alive while Postgres-owned sessions are due.
+  coordinator_seen_at timestamptz
 );
 COMMENT ON TABLE orchestrator_cutover_marker IS 'Set once the Postgres orchestrator ran on this database, so Temporal-primary processes keep draining it (OPENGENI_ORCHESTRATOR_DRAIN=auto).';
 
