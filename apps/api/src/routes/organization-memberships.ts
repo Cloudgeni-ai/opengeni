@@ -557,6 +557,11 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
       { authUserId: session.user.id },
       deps.observability,
     );
+    // A replay of a completed setup is not a second join, so it doesn't log one.
+    const firstOrganization = await listSelfOrganizationMemberships(deps.db, subjectId).then(
+      (memberships) => memberships.length === 0,
+      () => false,
+    );
     // This legacy first-organization route writes the same self-serve setup
     // receipt and Free eligibility as organization onboarding, so it records
     // the signup network, applies its rate limit and evaluates the new
@@ -582,12 +587,14 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
     }
     const organization = CreateOrganizationResponse.parse(created.organization);
     await evaluateSignupNetworkAccountsAfterSetup(deps.db, created.evaluateAccountIds);
-    recordManagedAccountPlacement(deps.observability, {
-      event: "organization_joined",
-      authUserId: session.user.id,
-      organizationId: organization.organization.id,
-      via: "self_created",
-    });
+    if (firstOrganization) {
+      recordManagedAccountPlacement(deps.observability, {
+        event: "organization_joined",
+        authUserId: session.user.id,
+        organizationId: organization.organization.id,
+        via: "self_created",
+      });
+    }
     return context.json(organization, 201);
   });
 
@@ -1363,12 +1370,15 @@ export function registerOrganizationMembershipRoutes(app: Hono, deps: ApiRouteDe
         accountId: invitation.organizationId,
         personalWorkspaceId: result.membership.personalWorkspaceId,
       });
-      recordManagedAccountPlacement(deps.observability, {
-        event: "organization_joined",
-        authUserId: session.user.id,
-        organizationId: invitation.organizationId,
-        via: "invitation",
-      });
+      // A replay of an accepted invitation is not a second join.
+      if (invitation.status === "pending") {
+        recordManagedAccountPlacement(deps.observability, {
+          event: "organization_joined",
+          authUserId: session.user.id,
+          organizationId: invitation.organizationId,
+          via: "invitation",
+        });
+      }
       return context.json({
         invitation: OrganizationInvitation.parse(result.invitation),
         membership: OrganizationMember.parse(result.membership),

@@ -3,7 +3,10 @@ import {
   acceptOrganizationInvitation,
   bindPendingOrganizationInvitationsForVerifiedEmail,
   createOrganizationInvitation,
+  listAuthUserEmails,
   listOrganizationJoinActorCandidates,
+  listOrganizationInvitations,
+  listOrganizationMembers,
   listSelfOrganizationInvitations,
   listSelfOrganizationMemberships,
   type Database,
@@ -16,7 +19,9 @@ import {
  * in"). An organization admin invites the person as a member under a derived,
  * idempotent operation id and the person accepts it, so the join has the same
  * audit trail as an ordinary invitation and a retried or concurrent sign-in
- * replays the same commands instead of adding the person twice.
+ * replays the same invitation instead of adding the person twice. Each accept
+ * has its own operation id, so of concurrent accepts across replicas only one
+ * commits and reports "joined"; the others find the membership.
  */
 export type OrganizationAutoJoinOutcome =
   /** This call made the person an active member. */
@@ -25,6 +30,8 @@ export type OrganizationAutoJoinOutcome =
   | "already_member"
   /** The person has a pending invitation there; it keeps the role an admin chose. */
   | "invitation_pending"
+  /** Another account of the same mailbox was suspended or removed there; an admin can invite them. */
+  | "not_added_back"
   /** Nothing to join with: the caller's precondition no longer holds. */
   | "skipped";
 
@@ -93,6 +100,85 @@ function invitationName(name: string | null): string | null {
 }
 
 /**
+ * The mailbox an address delivers to, for "was this person removed": case
+ * folded and without a "+tag" in the local part, since Google Workspace and
+ * Microsoft 365 deliver alice+1@ to alice@.
+ */
+export function normalizedMailbox(email: string): string {
+  const lowered = email.trim().toLowerCase();
+  const at = lowered.lastIndexOf("@");
+  if (at < 1) return lowered;
+  const local = lowered.slice(0, at);
+  const plus = local.indexOf("+");
+  return `${plus > 0 ? local.slice(0, plus) : local}${lowered.slice(at)}`;
+}
+
+const MAX_INVITATION_PAGES = 50;
+
+/**
+ * The mailboxes of people suspended or removed from the organization (by an
+ * admin, or who left): their accounts' current emails, and the address each
+ * accepted invitation of theirs was sent to, which stays after an account is
+ * deleted. Read as an organization admin.
+ */
+async function removedMailboxes(
+  db: Database,
+  organizationId: string,
+  actorSubjectId: string,
+): Promise<Set<string>> {
+  const members = await listOrganizationMembers(db, { organizationId, actorSubjectId });
+  const removed = members.filter(
+    (member) => member.status === "suspended" || member.status === "revoked",
+  );
+  const mailboxes = new Set<string>();
+  if (removed.length === 0) return mailboxes;
+  const authUserIds = removed
+    .map((member) => member.subjectId)
+    .filter((subject) => subject.startsWith("user:"))
+    .map((subject) => subject.slice("user:".length));
+  for (const email of await listAuthUserEmails(db, authUserIds)) {
+    mailboxes.add(normalizedMailbox(email));
+  }
+  const removedMembershipIds = new Set(removed.map((member) => member.id));
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_INVITATION_PAGES; page += 1) {
+    const { invitations, nextCursor } = await listOrganizationInvitations(db, {
+      organizationId,
+      actorSubjectId,
+      limit: 100,
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const invitation of invitations) {
+      if (
+        invitation.acceptedMembershipId &&
+        removedMembershipIds.has(invitation.acceptedMembershipId)
+      ) {
+        mailboxes.add(normalizedMailbox(invitation.targetEmail));
+      }
+    }
+    if (!nextCursor) break;
+    cursor = nextCursor;
+  }
+  return mailboxes;
+}
+
+/** The first of these, then of the organization's people, who is an active owner or admin. */
+async function firstActiveAdmin(
+  db: Database,
+  organizationId: string,
+  preferred: readonly string[],
+): Promise<string | null> {
+  for (const candidate of preferred) {
+    if (await isActiveOrganizationAdmin(db, candidate, organizationId)) return candidate;
+  }
+  for (const candidate of await listOrganizationJoinActorCandidates(db, organizationId)) {
+    if (preferred.includes(candidate)) continue;
+    if (await isActiveOrganizationAdmin(db, candidate, organizationId)) return candidate;
+  }
+  return null;
+}
+
+/**
  * Makes the person a member of the organization unless they already have a
  * membership there (in any status) or a pending invitation to it. Throws when
  * no current owner or admin can add them, or when a command fails; the caller
@@ -101,7 +187,8 @@ function invitationName(name: string | null): string | null {
  * Concurrent joins of the same person in this process (several tabs, or the
  * sign-in hook and the onboarding request) share one attempt, and only the
  * first caller reports "joined", so the join is logged once. Across replicas
- * the derived operation ids still make it one membership.
+ * the derived invitation id makes it one membership, and only the accept that
+ * commits reports "joined".
  */
 export async function joinOrganizationAsMember(
   db: Database,
@@ -114,6 +201,19 @@ export async function joinOrganizationAsMember(
     name: string | null;
     /** Namespaces the derived operation ids; never change it for an existing caller. */
     operationLabel: string;
+    /**
+     * Accept a pending member invitation to the organization for the person,
+     * as this join would have made them a member anyway (its initial
+     * workspaces still apply). Covers this join's own invitation left over
+     * when an earlier accept failed. Other roles stay pending for the person.
+     */
+    acceptPendingMemberInvitation?: boolean;
+    /**
+     * Don't add the person when the organization suspended or removed
+     * another account of the same mailbox (normalizedMailbox), so a second
+     * account doesn't get a removed person back in.
+     */
+    refuseRemovedMailboxes?: boolean;
     /**
      * Admins to try first, read only when a join is needed. Null stops the
      * join (the caller's precondition no longer holds).
@@ -147,27 +247,50 @@ async function joinOrganizationAsMemberOnce(
 ): Promise<OrganizationAutoJoinOutcome> {
   const subjectId = `user:${input.authUserId}`;
   if (await hasMembership(db, subjectId, input.organizationId)) return "already_member";
-  // An invitation sent to their email before they had an account counts as
-  // pending too; inviting them again would revoke it and lose its role.
-  if (input.emailVerified) {
-    await bindPendingOrganizationInvitationsForVerifiedEmail(db, {
-      subjectId,
-      email: input.email,
+  // Each accept is its own command: of concurrent accepts of one invitation
+  // only one commits, and the others fail on its revision and find the
+  // membership below. A retry after an unclear accept ends there too.
+  const accept = async (invitation: { id: string; revision: number }) => {
+    await acceptOrganizationInvitation(db, {
+      organizationId: input.organizationId,
+      actorSubjectId: subjectId,
+      operationId: crypto.randomUUID(),
+      invitationId: invitation.id,
+      expectedRevision: invitation.revision,
     });
-  }
-  const pending = await listSelfOrganizationInvitations(db, { subjectId, limit: 100 });
-  if (
-    pending.invitations.some(
+    return "joined" as const;
+  };
+  try {
+    // An invitation sent to their email before they had an account counts as
+    // pending too; inviting them again would revoke it and lose its role.
+    if (input.emailVerified) {
+      await bindPendingOrganizationInvitationsForVerifiedEmail(db, {
+        subjectId,
+        email: input.email,
+      });
+    }
+    const pending = (
+      await listSelfOrganizationInvitations(db, { subjectId, limit: 100 })
+    ).invitations.filter(
       (invitation) =>
         invitation.organizationId === input.organizationId && invitation.status === "pending",
-    )
-  ) {
-    return "invitation_pending";
-  }
-  const preferred = input.preferredActors ? await input.preferredActors() : [];
-  if (preferred === null) return "skipped";
-  const targetName = invitationName(input.name);
-  try {
+    );
+    if (pending.length > 0) {
+      const [only] = pending;
+      if (input.acceptPendingMemberInvitation && pending.length === 1 && only?.role === "member") {
+        return await accept(only);
+      }
+      return "invitation_pending";
+    }
+    const preferred = input.preferredActors ? await input.preferredActors() : [];
+    if (preferred === null) return "skipped";
+    if (input.refuseRemovedMailboxes) {
+      const admin = await firstActiveAdmin(db, input.organizationId, [...new Set(preferred)]);
+      if (!admin) throw new OrganizationAutoJoinNoAdminError();
+      const removed = await removedMailboxes(db, input.organizationId, admin);
+      if (removed.has(normalizedMailbox(input.email))) return "not_added_back";
+    }
+    const targetName = invitationName(input.name);
     // The same command per organization, person, day and admin, so a retry
     // or a concurrent sign-in replays it.
     const day = Math.floor((input.now?.() ?? Date.now()) / 86_400_000);
@@ -209,14 +332,7 @@ async function joinOrganizationAsMemberOnce(
     }
     if (!invitation) throw lastError ?? new OrganizationAutoJoinNoAdminError();
     if (invitation.status !== "pending") return "already_member";
-    await acceptOrganizationInvitation(db, {
-      organizationId: input.organizationId,
-      actorSubjectId: subjectId,
-      operationId: derivedOperationId(`${input.operationLabel}:accept`, invitation.id),
-      invitationId: invitation.id,
-      expectedRevision: invitation.revision,
-    });
-    return "joined";
+    return await accept(invitation);
   } catch (error) {
     // A concurrent sign-in of the same person may have joined them first.
     if (await hasMembership(db, subjectId, input.organizationId).catch(() => false)) {

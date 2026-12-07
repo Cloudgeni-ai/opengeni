@@ -161,6 +161,15 @@ export function registerManagedOnboardingRoutes(
       { authUserId: session.user.id },
       deps.observability,
     );
+    // A replay of a completed setup (the person is already in it) is not a
+    // second join, so it doesn't log one.
+    const firstOrganization = await listSelfOrganizationMemberships(
+      deps.db,
+      `user:${session.user.id}`,
+    ).then(
+      (memberships) => memberships.length === 0,
+      () => false,
+    );
     // Bounded and failing open (migration 1493): only the flag is recorded.
     // Started now so the MX lookup overlaps the fingerprint; never throws.
     const pendingSignupMailSignal = requestSignupMailSignal(session.user.email, deps.settings);
@@ -195,12 +204,14 @@ export function registerManagedOnboardingRoutes(
       // An idempotent replay of the same operation returns the same committed
       // setup and is counted again; clients retry only on an ambiguous response.
       recordOrganizationSetupOutcome(deps.observability, "created");
-      recordManagedAccountPlacement(deps.observability, {
-        event: "organization_joined",
-        authUserId: session.user.id,
-        organizationId: completed.organizationId,
-        via: "self_created",
-      });
+      if (firstOrganization) {
+        recordManagedAccountPlacement(deps.observability, {
+          event: "organization_joined",
+          authUserId: session.user.id,
+          organizationId: completed.organizationId,
+          via: "self_created",
+        });
+      }
       if (parsed.data.useCase) {
         // The organization is already committed, so a failure to keep the
         // signup answer must not fail its setup. The first answer is kept

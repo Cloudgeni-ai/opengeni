@@ -20,10 +20,22 @@ export async function findAuthUserSignInProfile(
   return row ? { email: row.email, emailVerified: row.email_verified, name: row.name } : null;
 }
 
+/** The current emails of these accounts (deleted accounts have none). */
+export async function listAuthUserEmails(db: Database, authUserIds: string[]): Promise<string[]> {
+  if (authUserIds.length === 0) return [];
+  const rows = await rawRows<{ email: string }>(
+    db,
+    sql`select email from auth_users
+        where id in (select jsonb_array_elements_text(${JSON.stringify(authUserIds)}::jsonb))`,
+  );
+  return rows.map((row) => row.email);
+}
+
 /**
- * Everyone in the organization's workspaces, workspace owners and admins
- * first, then longest-standing: where automatic joining looks for a current
- * organization admin to add people. The order is deterministic, so every API
+ * Everyone in the organization's workspaces (every member has their personal
+ * workspace there), workspace owners and admins first, then longest-standing:
+ * where automatic joining looks for a current organization admin to add
+ * people. The order is deterministic, so every API
  * replica picks the same admin (and so the same idempotent join command). The
  * caller confirms each is an active organization owner or admin and stops at
  * the first.

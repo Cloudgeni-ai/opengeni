@@ -353,16 +353,204 @@ test("an organization that doesn't exist warns and joins nobody", async () => {
   expect(
     await joinDefaultOrganization(client.db, settings, { authUserId: person }, observability),
   ).toBe("failed");
-  expect(logs.map((log) => [log.level, log.message])).toEqual([
+  expect(logs.map((log) => [log.level, log.message, log.attributes])).toEqual([
+    [
+      "warn",
+      "OPENGENI_DEFAULT_ORGANIZATION_ID adds anyone who signs up with a verified email; set OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS or OPENGENI_ALLOWED_USER_EMAILS to limit it to your staff",
+      {},
+    ],
     [
       "warn",
       "OPENGENI_DEFAULT_ORGANIZATION_ID names an organization that does not exist; nobody joins it until it does",
+      {},
     ],
-    ["warn", "The default organization does not exist; people who sign in set up their own"],
+    [
+      "warn",
+      "Could not add a person to the default organization; they set up their own",
+      { reason: "missing_organization", placementOrganizationId: settings.defaultOrganizationId },
+    ],
   ]);
+  // At most once a minute per reason and organization.
+  expect(
+    await joinDefaultOrganization(client.db, settings, { authUserId: person }, observability),
+  ).toBe("failed");
+  expect(logs).toHaveLength(3);
   // They set up their own as usual.
   expect(await onboardingState(person, email)).toBe("required");
   await selfServiceOrganization(person);
+});
+
+test("the startup check warns only when nothing limits who joins", async () => {
+  if (!client) return;
+  const org = await staffOrganization();
+  for (const limited of [
+    { defaultOrganizationEmailDomains: [org.domain] },
+    { allowedUserEmails: [`owner@${org.domain}`] },
+    { managedAuthNewSignupsEnabled: false },
+  ]) {
+    const { logs, observability } = recorder();
+    await checkDefaultOrganizationAtStartup(
+      client.db,
+      { defaultOrganizationId: org.organizationId, ...limited },
+      observability,
+    );
+    expect(logs).toEqual([]);
+  }
+  const { logs, observability } = recorder();
+  await checkDefaultOrganizationAtStartup(
+    client.db,
+    { defaultOrganizationId: org.organizationId },
+    observability,
+  );
+  expect(logs.map((log) => log.message)).toEqual([
+    "OPENGENI_DEFAULT_ORGANIZATION_ID adds anyone who signs up with a verified email; set OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS or OPENGENI_ALLOWED_USER_EMAILS to limit it to your staff",
+  ]);
+});
+
+test("a passkey-only account never joins", async () => {
+  if (!client) return;
+  const org = await staffOrganization();
+  const id = crypto.randomUUID();
+  const person = await user(`${id}@passkey.invalid`);
+  expect(
+    await joinDefaultOrganization(
+      client.db,
+      { defaultOrganizationId: org.organizationId },
+      { authUserId: person },
+    ),
+  ).toBe("not_eligible");
+  expect(await memberships(person, org.organizationId)).toEqual([]);
+});
+
+test("a suspended or removed person doesn't get back in with another account of the same mailbox", async () => {
+  if (!client) return;
+  const org = await staffOrganization();
+  const settings = { defaultOrganizationId: org.organizationId };
+  for (const kind of ["suspend", "offboard"] as const) {
+    const local = `${kind}-${label()}`;
+    const person = await user(`${local}@${org.domain}`);
+    expect(await joinDefaultOrganization(client.db, settings, { authUserId: person })).toBe(
+      "joined",
+    );
+    const [membership] = await shared!.admin<{ id: string; authorization_revision: number }[]>`
+      select id, authorization_revision from organization_memberships
+      where account_id = ${org.organizationId}::uuid and subject_id = ${`user:${person}`}`;
+    await updateOrganizationMember(client.db, {
+      organizationId: org.organizationId,
+      actorSubjectId: `user:${org.ownerId}`,
+      operationId: crypto.randomUUID(),
+      membershipId: membership!.id,
+      transition: { kind, expectedAuthorizationRevision: membership!.authorization_revision },
+    });
+    for (const email of [`${local}+second@${org.domain}`, `${local}+third@${org.domain}`]) {
+      const second = await user(email);
+      expect(await joinDefaultOrganization(client.db, settings, { authUserId: second })).toBe(
+        "not_added_back",
+      );
+      expect(await memberships(second, org.organizationId)).toEqual([]);
+      // They go through ordinary onboarding; an admin can invite them.
+      expect(await onboardingState(second, email)).toBe("required");
+    }
+  }
+  // Someone else in the same domain still joins.
+  const colleague = await user(`colleague-${label()}@${org.domain}`);
+  expect(await joinDefaultOrganization(client.db, settings, { authUserId: colleague })).toBe(
+    "joined",
+  );
+});
+
+test("a removed person's mailbox is remembered from their invitation after the account is gone", async () => {
+  if (!client) return;
+  const org = await staffOrganization();
+  const settings = { defaultOrganizationId: org.organizationId };
+  const local = `gone-${label()}`;
+  const person = await user(`${local}@${org.domain}`);
+  expect(await joinDefaultOrganization(client.db, settings, { authUserId: person })).toBe("joined");
+  const [membership] = await shared!.admin<{ id: string; authorization_revision: number }[]>`
+    select id, authorization_revision from organization_memberships
+    where account_id = ${org.organizationId}::uuid and subject_id = ${`user:${person}`}`;
+  await updateOrganizationMember(client.db, {
+    organizationId: org.organizationId,
+    actorSubjectId: `user:${org.ownerId}`,
+    operationId: crypto.randomUUID(),
+    membershipId: membership!.id,
+    transition: {
+      kind: "offboard",
+      expectedAuthorizationRevision: membership!.authorization_revision,
+    },
+  });
+  // Their account's email changed out of reach (as after deletion); only the
+  // invitation they accepted still names the mailbox.
+  await shared!.admin`update auth_users set email = ${`${crypto.randomUUID()}@deleted.invalid`}
+    where id = ${person}`;
+  const again = await user(`${local}@${org.domain}`);
+  expect(await joinDefaultOrganization(client.db, settings, { authUserId: again })).toBe(
+    "not_added_back",
+  );
+});
+
+test("a pending member invitation is accepted for the person; a half-finished join completes", async () => {
+  if (!client) return;
+  const org = await staffOrganization();
+  const settings = { defaultOrganizationId: org.organizationId };
+  const person = await user(`leftover-${label()}@${org.domain}`);
+  // As if an earlier join created its invitation and then failed to accept it.
+  await createOrganizationInvitation(client.db, {
+    organizationId: org.organizationId,
+    actorSubjectId: `user:${org.ownerId}`,
+    operationId: crypto.randomUUID(),
+    targetSubjectId: `user:${person}`,
+    targetEmail: `leftover@${org.domain}`,
+    role: "member",
+    expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+  });
+  const { logs, observability } = recorder();
+  expect(
+    await joinDefaultOrganization(client.db, settings, { authUserId: person }, observability),
+  ).toBe("joined");
+  expect(await memberships(person, org.organizationId)).toMatchObject([
+    { role: "member", status: "active" },
+  ]);
+  expect(logs.map((log) => log.message)).toEqual(["Managed account joined an organization"]);
+});
+
+test("concurrent joins on two API replicas produce one membership and one join", async () => {
+  if (!client) return;
+  const org = await staffOrganization();
+  const person = await user(`replicas-${label()}@${org.domain}`);
+  // A second instance of the module: its own in-process single flight, as on
+  // another replica.
+  const modulePath = new URL("../src/auth/organization-auto-join.ts", import.meta.url).pathname;
+  const replicas = [
+    (await import(modulePath)) as typeof import("../src/auth/organization-auto-join"),
+    (await import(
+      `${modulePath}?replica=2`
+    )) as typeof import("../src/auth/organization-auto-join"),
+  ];
+  for (let round = 0; round < 3; round += 1) {
+    const subject = round === 0 ? person : await user(`replicas-${label()}@${org.domain}`);
+    const outcomes = await Promise.all(
+      replicas.flatMap((replica) =>
+        Array.from({ length: 2 }, () =>
+          replica.joinOrganizationAsMember(client!.db, {
+            organizationId: org.organizationId,
+            authUserId: subject,
+            email: `replicas@${org.domain}`,
+            emailVerified: false,
+            name: null,
+            operationLabel: "opengeni:default-organization",
+          }),
+        ),
+      ),
+    );
+    expect(outcomes.filter((outcome) => outcome === "joined")).toHaveLength(1);
+    expect(outcomes.filter((outcome) => outcome !== "joined")).toEqual(
+      Array(3).fill("already_member"),
+    );
+    expect(await memberships(subject, org.organizationId)).toMatchObject([
+      { role: "member", status: "active" },
+    ]);
+  }
 });
 
 test("Entra SSO keeps an emailed invitation's role instead of replacing it", async () => {

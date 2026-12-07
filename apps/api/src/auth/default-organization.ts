@@ -1,4 +1,5 @@
 import type { Settings } from "@opengeni/config";
+import { isPasskeyOnlyAccountEmail } from "@opengeni/contracts/passkey-only-account";
 import {
   findAuthUserSignInProfile,
   listSelfOrganizationInvitations,
@@ -27,6 +28,10 @@ export type DefaultOrganizationSettings = Pick<
   "defaultOrganizationId" | "defaultOrganizationEmailDomains"
 >;
 
+/** What the startup check also reads: whether anything limits who can sign up. */
+export type DefaultOrganizationStartupSettings = DefaultOrganizationSettings &
+  Partial<Pick<Settings, "allowedUserEmails" | "managedAuthNewSignupsEnabled">>;
+
 export type DefaultOrganizationObservability = Pick<
   Observability,
   "incrementCounter" | "info" | "warn"
@@ -41,11 +46,15 @@ export type DefaultOrganizationJoinOutcome =
   /** The join failed; a warning was logged and the person continues as before. */
   | "failed";
 
-/** Whether a verified email may join: any domain unless domains are configured. */
+/**
+ * Whether a verified email may join: any domain unless domains are
+ * configured. A passkey-only account's placeholder address never does.
+ */
 export function defaultOrganizationEmailAllowed(
   settings: DefaultOrganizationSettings,
   email: string,
 ): boolean {
+  if (isPasskeyOnlyAccountEmail(email)) return false;
   const domains = settings.defaultOrganizationEmailDomains;
   if (!domains) return true;
   const at = email.lastIndexOf("@");
@@ -84,6 +93,8 @@ export async function joinDefaultOrganization(
       emailVerified: true,
       name: profile.name,
       operationLabel: "opengeni:default-organization",
+      acceptPendingMemberInvitation: true,
+      refuseRemovedMailboxes: true,
     });
     if (outcome === "joined" && recordJoin) {
       recordManagedAccountPlacement(observability, {
@@ -104,11 +115,11 @@ export async function joinDefaultOrganization(
       // who isn't in the organization tries again.
       warnThrottled(
         observability,
-        missing
-          ? "The default organization does not exist; people who sign in set up their own"
-          : noAdmin
-            ? "The default organization has no active owner or admin to add people; they set up their own"
-            : "Could not add a person to the default organization; they set up their own",
+        "Could not add a person to the default organization; they set up their own",
+        {
+          reason: missing ? "missing_organization" : noAdmin ? "no_admin" : "command_failed",
+          placementOrganizationId: organizationId,
+        },
       );
     } catch {
       // Logging must never change sign-in.
@@ -123,11 +134,13 @@ const lastWarnedAt = new Map<string, number>();
 function warnThrottled(
   observability: Pick<Observability, "warn"> | undefined,
   message: string,
+  attributes: { reason: string; placementOrganizationId: string },
 ): void {
+  const key = `${attributes.reason}:${attributes.placementOrganizationId}`;
   const now = Date.now();
-  if (now - (lastWarnedAt.get(message) ?? -Infinity) < WARNING_INTERVAL_MS) return;
-  lastWarnedAt.set(message, now);
-  observability?.warn(message);
+  if (now - (lastWarnedAt.get(key) ?? -Infinity) < WARNING_INTERVAL_MS) return;
+  lastWarnedAt.set(key, now);
+  observability?.warn(message, attributes);
 }
 
 /**
@@ -188,13 +201,25 @@ export async function placeNewManagedAccount(
 /**
  * At API startup: a configured default organization that does not exist is a
  * warning, not a crash. Nobody joins it, and sign-in works as if it were unset.
+ * So is one that anyone who can make an account would join: no domain list,
+ * no allowed emails, and new sign-ups open (email and password sign-up is
+ * always on, whatever the OAuth clients allow).
  */
 export async function checkDefaultOrganizationAtStartup(
   db: Database,
-  settings: DefaultOrganizationSettings,
+  settings: DefaultOrganizationStartupSettings,
   observability?: Pick<Observability, "warn">,
 ): Promise<void> {
   if (!settings.defaultOrganizationId) return;
+  if (
+    !settings.defaultOrganizationEmailDomains &&
+    !settings.allowedUserEmails &&
+    settings.managedAuthNewSignupsEnabled !== false
+  ) {
+    observability?.warn(
+      "OPENGENI_DEFAULT_ORGANIZATION_ID adds anyone who signs up with a verified email; set OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS or OPENGENI_ALLOWED_USER_EMAILS to limit it to your staff",
+    );
+  }
   try {
     if (await managedOrganizationExists(db, settings.defaultOrganizationId)) return;
     observability?.warn(
