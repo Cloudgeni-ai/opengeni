@@ -281,6 +281,57 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       );
     });
 
+    test("links cloud secret stores read-only through their own connections", async () => {
+      const w = await world();
+      for (const source of ["awssecretsmanager", "azurekeyvault", "gcpsecretmanager"] as const) {
+        const connection = await createConnection(w.db, {
+          accountId: w.accountId,
+          workspaceId: w.workspaceId,
+          subjectId: null,
+          providerDomain: `vault:${source}`,
+          kind: "api_key",
+          credentialEncrypted: encryptEnvironmentValue(key, JSON.stringify({ provider: source })),
+          grantedScopes: [],
+          expiresAt: null,
+          metadata: {
+            credentialRole: "external_vault_provider",
+            vaultProvider: {
+              provider: source,
+              version: 1,
+              verificationStatus: "ready",
+              ownership: "workspace",
+            },
+          },
+          createdBySubjectId: w.subjectId,
+        });
+        const linked = await linkProviderVault(w.db, w.context, {
+          ownerKind: "workspace",
+          name: `Cloud ${source}`,
+          source,
+          providerConnectionId: connection.id,
+          providerVaultRef: "store-1",
+          mode: "read_only",
+        });
+        expect(linked).toMatchObject({
+          source,
+          mode: "read_only",
+          providerConnectionId: connection.id,
+        });
+        // Another provider's connection never links as this one.
+        await expectVaultError(
+          linkProviderVault(w.db, w.context, {
+            ownerKind: "workspace",
+            name: `Cloud ${source} 2`,
+            source: source === "azurekeyvault" ? "gcpsecretmanager" : "azurekeyvault",
+            providerConnectionId: connection.id,
+            providerVaultRef: "store-2",
+            mode: "read_only",
+          }),
+          "vault_not_found",
+        );
+      }
+    });
+
     test("links host vaults without a connection; hosted vaults have no sync target", async () => {
       const w = await world();
       const host = await linkProviderVault(w.db, w.context, {

@@ -146,10 +146,13 @@ export {
   awsStsEndpoint,
   AwsStsError,
   isAwsRegionName,
+  signAwsRequest,
   type AssumeAwsRoleInput,
+  type AwsCredentials,
   type AssumedAwsRoleCredentials,
   type AwsCredentialProvider,
 } from "./aws-sts";
+export * from "./cloud-identity";
 export * from "./anthropic-request-size";
 import { executeCommandReadWithRefresh } from "./command-read-refresh";
 import {

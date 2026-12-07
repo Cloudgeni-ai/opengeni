@@ -147,6 +147,142 @@ Rules that hold across the table:
   re-enrollment atomically advances the row's credential generation, so the old
   `oge_` bearer can neither authenticate nor self-revoke the new generation.
 
+## Cloud identities
+
+Agents can work in AWS, Azure and Google Cloud as a workspace's own cloud
+identity, with no long-lived keys anywhere. Opengeni is an OpenID Connect
+issuer for each organization. For every agent turn it signs a short-lived
+token for the workspace, and the customer's cloud trusts that token for that
+workspace only:
+
+| | Value |
+|---|---|
+| Issuer | `<OPENGENI_PUBLIC_BASE_URL origin>/v1/organizations/<organization id>/identity` |
+| Discovery and keys | `<issuer>/.well-known/openid-configuration`, `<issuer>/jwks.json` (public) |
+| Subject (`sub`) | `workspace:<workspace id>` |
+| Audience (`aud`) | AWS `sts.amazonaws.com`; Azure `api://AzureADTokenExchange`; GCP `//iam.googleapis.com/<workload identity provider>` |
+| Lifetime | One hour, RS256; also `account_id`, `workspace_id` and `session_id` claims |
+
+`GET /v1/workspaces/<id>/cloud-identities` returns the issuer, subject and
+audiences to paste into the cloud, and each cloud's settings. Workspace
+admins set a cloud with `PUT …/cloud-identities/aws|azure|gcp`, remove it
+with `DELETE`, and test it with `POST …/cloud-identities/<cloud>/verify`,
+which makes the same exchange agent commands make and answers with what to
+fix. Agents cannot change them. The SDK has `getWorkspaceCloudIdentities`,
+`putWorkspaceCloudIdentity`, `deleteWorkspaceCloudIdentity` and
+`verifyWorkspaceCloudIdentity` in `@opengeni/sdk/workspace-integrations`;
+the same calls are app actions. The first save in an organization creates
+its signing key and takes an organization owner or admin; later saves take a
+workspace admin. The same tokens authenticate
+[cloud secret stores](external-vaults.md#cloud-secret-stores).
+
+The deployment needs only `OPENGENI_PUBLIC_BASE_URL` (and the credential
+encryption key every deployment has). AWS and Azure fetch the discovery
+document and keys from the internet, so those two paths must be reachable from
+outside; the rest of Opengeni can stay private behind a proxy that forwards
+only them. Google Cloud can instead take the keys uploaded once (`gcloud iam
+workload-identity-pools providers update-oidc … --jwk-json-path`), for an
+issuer nobody outside can reach. The same setup works for hosted Opengeni and
+self-hosted installs; a self-hosted install in AWS can also keep using
+[AWS IAM roles](#aws-iam-roles) with an external ID and the worker's own AWS
+identity.
+
+Commands get each cloud's standard variables and files, delivered and renewed
+like the AWS role keys below (never through the sandbox manifest or a
+metadata service), on every managed-sandbox turn in the workspace:
+
+- **AWS** (`"federation": "web_identity"`): the worker calls
+  `AssumeRoleWithWebIdentity` and commands get `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` and the region, exactly as with
+  an external ID. It needs no AWS identity on the worker and no
+  `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED`.
+- **Azure**: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_FEDERATED_TOKEN_FILE`
+  (the Opengeni token, as on AKS workload identity), `AZURE_AUTHORITY_HOST`,
+  `ARM_TENANT_ID`, `ARM_CLIENT_ID`, `ARM_USE_OIDC=true`,
+  `ARM_OIDC_TOKEN_FILE_PATH` and, when set, `AZURE_SUBSCRIPTION_ID` and
+  `ARM_SUBSCRIPTION_ID`. Azure SDKs (`DefaultAzureCredential`) and Terraform's
+  azurerm provider use them as they are. The Azure CLI signs in with
+  `az login --service-principal -u "$AZURE_CLIENT_ID" -t "$AZURE_TENANT_ID"
+  --federated-token "$(cat "$AZURE_FEDERATED_TOKEN_FILE")"`.
+- **GCP**: `GOOGLE_APPLICATION_CREDENTIALS` and
+  `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` name a workload identity federation
+  configuration (`external_account`) that reads the token file, and
+  `GOOGLE_CLOUD_PROJECT` and `CLOUDSDK_CORE_PROJECT` the project when set.
+  Google client libraries, `gcloud` and Terraform's google provider exchange
+  the token themselves.
+
+Before delivering a token the worker exchanges it once, so a wrong trust
+reaches the agent as a notice that names the cloud's error and the exact
+issuer, subject and audience to trust, and the turn continues without that
+cloud. Renewal, keeping material through a failed renewal and withdrawing it
+one minute before it expires work as described for AWS roles below; each
+cloud renews on its own schedule. Disabling or deleting an identity stops new
+tokens at the next renewal; tokens already exchanged stay valid until they
+expire (at most an hour).
+
+### AWS
+
+1. Add an IAM OIDC identity provider: provider URL = the issuer, audience
+   `sts.amazonaws.com`.
+2. Create the role with this trust policy (`<issuer host and path>` is the
+   issuer without `https://`):
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Principal": { "Federated": "arn:aws:iam::<account id>:oidc-provider/<issuer host and path>" },
+       "Action": "sts:AssumeRoleWithWebIdentity",
+       "Condition": { "StringEquals": {
+         "<issuer host and path>:aud": "sts.amazonaws.com",
+         "<issuer host and path>:sub": "workspace:<workspace id>"
+       } }
+     }]
+   }
+   ```
+
+   Attach the permissions agents need (for example the read-only policies in
+   [step 3 below](#3-customer-create-the-role)).
+3. `PUT …/cloud-identities/aws` with
+   `{"roleArn":"arn:aws:iam::<account id>:role/<name>","region":"<region>","federation":"web_identity"}`.
+   A role saved earlier through `…/aws-role` keeps its external ID and keeps
+   working; saving it here with `web_identity` switches it.
+
+### Azure
+
+1. Create an app registration (or a user-assigned managed identity) in the
+   tenant.
+2. Add a federated credential to it: issuer = the issuer, subject
+   `workspace:<workspace id>`, audience `api://AzureADTokenExchange`
+   (Entra's "Other issuer" scenario, or
+   `az ad app federated-credential create` /
+   `az identity federated-credential create`).
+3. Grant it Azure RBAC roles on exactly what agents may use, for example
+   Reader on a resource group, or Key Vault Secrets User on one key vault.
+4. `PUT …/cloud-identities/azure` with
+   `{"tenantId":"<tenant id>","clientId":"<application or managed identity client id>","subscriptionId":"<optional>"}`.
+
+### Google Cloud
+
+1. Create a workload identity pool and an OIDC provider in it: issuer URI =
+   the issuer, allowed audiences left at the default (the provider's own
+   name), attribute mapping `google.subject=assertion.sub`. To accept only
+   some workspaces, add an attribute condition such as
+   `assertion.sub == 'workspace:<workspace id>'`.
+2. Either grant roles directly to
+   `principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<pool>/subject/workspace:<workspace id>`,
+   or create a service account, grant it the roles, and grant that principal
+   Workload Identity User (`roles/iam.workloadIdentityUser`) on it.
+3. `PUT …/cloud-identities/gcp` with
+   `{"workloadIdentityProvider":"projects/<project number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>","serviceAccountEmail":"<optional>","projectId":"<optional>"}`.
+
+Each workspace has its own subject, so a trust written for one workspace never
+accepts another's token, even inside the same organization. Opengeni's own
+platform identities (an instance's managed identity, a GKE service account)
+are never handed to workspaces: one platform identity serves every
+workspace, so a per-workspace subject is the only boundary a cloud can check.
+
 ## AWS IAM roles
 
 Agents can work in AWS through an IAM role in the customer's account, with no

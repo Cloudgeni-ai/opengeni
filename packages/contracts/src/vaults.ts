@@ -17,7 +17,18 @@ export const VaultOwnerKind = /* @__PURE__ */ defineSchema(() =>
 );
 export type VaultOwnerKind = z.infer<typeof VaultOwnerKind>;
 export const VaultSource = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["opengeni", "onepassword", "host", "external", "protonpass", "keeper", "bitwarden"]),
+  z.enum([
+    "opengeni",
+    "onepassword",
+    "host",
+    "external",
+    "protonpass",
+    "keeper",
+    "bitwarden",
+    "awssecretsmanager",
+    "azurekeyvault",
+    "gcpsecretmanager",
+  ]),
 );
 export type VaultSource = z.infer<typeof VaultSource>;
 export const VaultMode = /* @__PURE__ */ defineSchema(() => z.enum(["read_write", "read_only"]));
@@ -856,7 +867,15 @@ export type DisconnectOnePasswordResponse = z.infer<typeof DisconnectOnePassword
 
 /** Providers installed through the generic connection lifecycle. */
 export const ExternalVaultProviderKind = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["external", "protonpass", "keeper", "bitwarden"]),
+  z.enum([
+    "external",
+    "protonpass",
+    "keeper",
+    "bitwarden",
+    "awssecretsmanager",
+    "azurekeyvault",
+    "gcpsecretmanager",
+  ]),
 );
 export type ExternalVaultProviderKind = z.infer<typeof ExternalVaultProviderKind>;
 
@@ -898,6 +917,60 @@ export const VaultProviderCredentials = /* @__PURE__ */ defineSchema(() =>
         hostname: z.string().max(253).optional(),
       })
       .strict(),
+    /**
+     * Cloud secret stores hold no setup secret: they authenticate with the
+     * connection's workspace cloud identity (docs/credentials.md#cloud-identities).
+     * Each region, key vault or project becomes one linkable vault.
+     */
+    z
+      .object({
+        provider: z.literal("awssecretsmanager"),
+        regions: z
+          .array(
+            z
+              .string()
+              .trim()
+              .regex(/^[a-z]{2}(?:-[a-z]+)+-\d{1,2}$/u, {
+                message: "Use AWS region names, like eu-north-1",
+              }),
+          )
+          .min(1)
+          .max(20),
+      })
+      .strict(),
+    z
+      .object({
+        provider: z.literal("azurekeyvault"),
+        /** Key vault names, as in https://<name>.vault.azure.net. */
+        vaults: z
+          .array(
+            z
+              .string()
+              .trim()
+              .regex(/^[a-z][a-z0-9-]{1,22}[a-z0-9]$/iu, {
+                message: "Use key vault names, like contoso-prod",
+              }),
+          )
+          .min(1)
+          .max(50),
+      })
+      .strict(),
+    z
+      .object({
+        provider: z.literal("gcpsecretmanager"),
+        projects: z
+          .array(
+            z
+              .string()
+              .trim()
+              .regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/u, {
+                message: "Use project IDs, like my-project",
+              }),
+          )
+          .min(1)
+          .max(20),
+      })
+      .strict(),
   ]),
 );
 export type VaultProviderCredentials = z.infer<typeof VaultProviderCredentials>;
@@ -924,7 +997,16 @@ export type ReplaceVaultProviderCredentialsRequest = z.infer<
 export const VaultProviderConnectionSummary = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,
-    provider: z.enum(["onepassword", "external", "protonpass", "keeper", "bitwarden"]),
+    provider: z.enum([
+      "onepassword",
+      "external",
+      "protonpass",
+      "keeper",
+      "bitwarden",
+      "awssecretsmanager",
+      "azurekeyvault",
+      "gcpsecretmanager",
+    ]),
     ownership: z.enum(["user", "workspace", "organization"]),
     accountName: primitives.nullableString,
     label: primitives.nullableString,
@@ -986,7 +1068,17 @@ export type DisconnectVaultProviderResponse = z.infer<typeof DisconnectVaultProv
 export const LinkProviderVaultRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
-      provider: z.enum(["onepassword", "host", "external", "protonpass", "keeper", "bitwarden"]),
+      provider: z.enum([
+        "onepassword",
+        "host",
+        "external",
+        "protonpass",
+        "keeper",
+        "bitwarden",
+        "awssecretsmanager",
+        "azurekeyvault",
+        "gcpsecretmanager",
+      ]),
       /** Required except for an in-process host provider. */
       connectionId: primitives.optionalUuid,
       externalVaultId: primitives.string,

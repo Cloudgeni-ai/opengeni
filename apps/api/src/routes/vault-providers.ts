@@ -30,6 +30,7 @@ import {
   ONEPASSWORD_CREDENTIAL_ROLE,
   ONEPASSWORD_PROVIDER_DOMAIN,
   createWorkspaceVaultProviderRegistry,
+  cloudSecretStoreFactories,
   createRemoteExternalVaultFactories,
   externalActorContinuationForAuthorization,
   hasPermission,
@@ -195,6 +196,7 @@ export function externalVaultFactoriesFor(deps: ApiRouteDeps): ExternalVaultProv
     factories = {
       ...createRemoteExternalVaultFactories(deps.settings),
       ...createNativeExternalVaultFactories(deps.settings),
+      ...cloudSecretStoreFactories(deps.db, deps.settings),
     };
     defaultExternalVaultFactories.set(deps, factories);
   }
@@ -1484,6 +1486,7 @@ export function registerVaultProviderRoutes(
     const prepared = await factory({
       credentials,
       ...(connectionId ? { connectionId } : {}),
+      scope: { accountId: authorization.grant.accountId, workspaceId },
       signal,
       persistCredentials: async (next) => {
         const parsed = StoredVaultProviderCredentials.safeParse(next);

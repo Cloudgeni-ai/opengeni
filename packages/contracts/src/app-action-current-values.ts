@@ -43,7 +43,10 @@ type AppActionRead = {
   read: Omit<ToolReviewCurrentValueRead, "tool" | "arguments">;
 };
 
-type AppActionReadOverride = (body: Record<string, unknown>) => AppActionRead | undefined;
+type AppActionReadOverride = (
+  body: Record<string, unknown>,
+  path: Record<string, unknown>,
+) => AppActionRead | undefined;
 
 /* --------------------------------- Sidebar -------------------------------- */
 
@@ -467,6 +470,12 @@ const SITE_ARTIFACT: AppActionReadOverride = () => ({
 const SESSION: AppActionReadOverride = () => ({ action: "getSession", read: {} });
 
 const READ_OVERRIDES: Readonly<Record<string, AppActionReadOverride>> = {
+  // The role is read nested; each cloud's identity is one record of the read.
+  putWorkspaceAwsRole: () => ({ action: "getWorkspaceAwsRole", read: { at: "awsRole" } }),
+  putWorkspaceCloudIdentity: (_body, path) =>
+    typeof path.cloud === "string" && /^[a-z]+$/u.test(path.cloud)
+      ? { action: "getWorkspaceCloudIdentities", read: { at: path.cloud } }
+      : undefined,
   // Settings are read with the workspace; these merge one level down.
   updateWorkspaceSettings: () => ({
     action: "getWorkspace",
@@ -619,9 +628,10 @@ export function appActionCurrentValueReadPlan(args: unknown): ToolReviewReadPlan
   if (!entry || !plainObject(body) || Object.keys(body).length === 0) return undefined;
   // Never one that carries a secret, nor one only a person in the app makes.
   if ((entry.secretFields?.length ?? 0) > 0 || entry.browserOnly !== undefined) return undefined;
+  const sentPath = plainObject(call.pathParameters) ? call.pathParameters : {};
   const override = Object.hasOwn(READ_OVERRIDES, entry.id) ? READ_OVERRIDES[entry.id] : undefined;
   const planned: AppActionRead | undefined = override
-    ? override(body)
+    ? override(body, sentPath)
     : (() => {
         const read = samePathRead(entry);
         return read ? { action: read.id, read: {} } : undefined;
@@ -631,7 +641,6 @@ export function appActionCurrentValueReadPlan(args: unknown): ToolReviewReadPlan
   if (!readable(readEntry)) return undefined;
   // The read names the same records: the call's own path ids, as sent; a
   // workspace it leaves out is the chat's, as for the update itself.
-  const sentPath = plainObject(call.pathParameters) ? call.pathParameters : {};
   const pathParameters: Record<string, string> = {};
   for (const name of pathParameterNames(readEntry.path)) {
     const value = sentPath[name];

@@ -13,7 +13,10 @@ export type VaultSource =
   | "external"
   | "protonpass"
   | "keeper"
-  | "bitwarden";
+  | "bitwarden"
+  | "awssecretsmanager"
+  | "azurekeyvault"
+  | "gcpsecretmanager";
 export type VaultMode = "read_write" | "read_only";
 export type VaultSyncStatus = "ok" | "syncing" | "error" | "auth_expired" | "rate_limited";
 export type VaultItemType =
@@ -397,7 +400,14 @@ export type VaultErrorCode =
   | "human_auth_required"
   | "secret_search_cursor_invalid";
 
-export type ExternalVaultProviderKind = "external" | "protonpass" | "keeper" | "bitwarden";
+export type ExternalVaultProviderKind =
+  | "external"
+  | "protonpass"
+  | "keeper"
+  | "bitwarden"
+  | "awssecretsmanager"
+  | "azurekeyvault"
+  | "gcpsecretmanager";
 export type VaultProviderCredentials =
   | { provider: "external"; endpoint: string; signingSecret: string }
   | {
@@ -411,7 +421,11 @@ export type VaultProviderCredentials =
       masterPassword: string;
     }
   | { provider: "protonpass"; token: string }
-  | { provider: "keeper"; oneTimeToken: string; hostname?: string | undefined };
+  | { provider: "keeper"; oneTimeToken: string; hostname?: string | undefined }
+  /** Cloud secret stores authenticate with the workspace's cloud identity; no secret. */
+  | { provider: "awssecretsmanager"; regions: string[] }
+  | { provider: "azurekeyvault"; vaults: string[] }
+  | { provider: "gcpsecretmanager"; projects: string[] };
 export type InstallVaultProviderRequest = {
   credentials: VaultProviderCredentials;
   ownership: "user" | "workspace" | "organization";

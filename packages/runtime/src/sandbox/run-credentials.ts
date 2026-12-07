@@ -596,6 +596,13 @@ export type MaterializeRunCredentialsOptions = {
   commandRunner?: RunCredentialCommandRunner;
 };
 
+/**
+ * In a credential file's content, this text becomes the absolute directory of
+ * the generation's files, so one file can name another (a GCP credential
+ * configuration names its token file).
+ */
+export const RUN_CREDENTIAL_FILES_DIRECTORY = "${OPENGENI_RUN_CREDENTIAL_FILES}";
+
 /** Materialize one complete immutable generation, then atomically flip current. */
 export async function materializeRunCredentials(
   session: RunCredentialCommandSession,
@@ -659,7 +666,11 @@ async function materializeRunCredentialsUnscoped(
     const directory = `${stage}/files`;
     steps.push(
       credentialFileCommand(directory, file.path, 'mkdir -p -- "${_opengeni_credential_path%/*}"'),
-      ...credentialFileWriteSteps(directory, file.path, file.content),
+      ...credentialFileWriteSteps(
+        directory,
+        file.path,
+        file.content.replaceAll(RUN_CREDENTIAL_FILES_DIRECTORY, `${version}/files`),
+      ),
       credentialFileCommand(
         directory,
         file.path,

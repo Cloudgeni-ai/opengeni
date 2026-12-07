@@ -144,6 +144,67 @@ export type IdJagTokenResponse = {
   scope: string | null;
 };
 
+/** How long a workspace identity token is valid. */
+export const WORKSPACE_IDENTITY_TOKEN_LIFETIME_SECONDS = 60 * 60;
+
+/** The subject a workspace identity token names; clouds trust it per workspace. */
+export function workspaceIdentitySubject(workspaceId: string): string {
+  return `workspace:${workspaceId.toLowerCase()}`;
+}
+
+export class WorkspaceIdentityUnavailableError extends Error {
+  readonly name = "WorkspaceIdentityUnavailableError";
+}
+
+/**
+ * A short-lived token that names one workspace, signed with its
+ * organization's identity issuer key: what a cloud's federation (Azure
+ * workload identity federation, GCP workload identity pools, AWS
+ * AssumeRoleWithWebIdentity) trusts. `sub` is `workspace:<id>`; `aud` is the
+ * cloud's. The token grants nothing by itself.
+ */
+export async function mintWorkspaceIdentityToken(
+  db: Database,
+  settings: Settings,
+  input: { accountId: string; workspaceId: string; sessionId?: string; audience: string },
+  now = new Date(),
+): Promise<{ token: string; expiresAt: Date }> {
+  if (!settings.publicBaseUrl) {
+    throw new WorkspaceIdentityUnavailableError(
+      "Opengeni's public URL (OPENGENI_PUBLIC_BASE_URL) is not configured, so it has no identity issuer",
+    );
+  }
+  const key = await getOrganizationIdentityIssuerKey(db, input.accountId);
+  if (!key) {
+    throw new WorkspaceIdentityUnavailableError(
+      "the organization has no identity issuer key yet; an organization admin creates it by saving a cloud identity",
+    );
+  }
+  const encryptionKey = environmentsEncryptionKeyBytes(settings);
+  if (!encryptionKey) {
+    throw new WorkspaceIdentityUnavailableError("credential encryption is not configured");
+  }
+  const issuedAt = Math.floor(now.getTime() / 1000);
+  const exp = issuedAt + WORKSPACE_IDENTITY_TOKEN_LIFETIME_SECONDS;
+  const token = signJwt(
+    { alg: key.algorithm, typ: "JWT", kid: key.keyId },
+    {
+      iss: organizationIdentityIssuerUrl(settings.publicBaseUrl, input.accountId),
+      sub: workspaceIdentitySubject(input.workspaceId),
+      aud: input.audience,
+      jti: randomUUID(),
+      iat: issuedAt,
+      nbf: issuedAt - 60,
+      exp,
+      account_id: input.accountId.toLowerCase(),
+      workspace_id: input.workspaceId.toLowerCase(),
+      ...(input.sessionId ? { session_id: input.sessionId } : {}),
+    },
+    decryptEnvironmentValue(encryptionKey, key.privateKeyEncrypted),
+  );
+  return { token, expiresAt: new Date(exp * 1000) };
+}
+
 /** The app refused the ID-JAG. `message` is plain words for the admin. */
 export class IdJagExchangeError extends Error {
   readonly name = "IdJagExchangeError";

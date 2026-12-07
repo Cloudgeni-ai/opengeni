@@ -27,6 +27,9 @@ export const PROVIDER_IDS: readonly VaultProviderId[] = [
   "protonpass",
   "keeper",
   "bitwarden",
+  "awssecretsmanager",
+  "azurekeyvault",
+  "gcpsecretmanager",
   "external",
 ];
 
@@ -82,6 +85,33 @@ export const PROVIDERS: Record<VaultProviderId, ProviderInfo> = {
     renewLabel: "Reconnect",
     vaultNoun: { one: "vault or collection", many: "vaults and collections" },
     home: "Bitwarden",
+  },
+  awssecretsmanager: {
+    id: "awssecretsmanager",
+    name: "AWS Secrets Manager",
+    summary: "Read secrets with the workspace's AWS role. No key to paste.",
+    credential: "the workspace's AWS role",
+    renewLabel: "Change regions",
+    vaultNoun: { one: "region", many: "regions" },
+    home: "AWS Secrets Manager",
+  },
+  azurekeyvault: {
+    id: "azurekeyvault",
+    name: "Azure Key Vault",
+    summary: "Read secrets with the workspace's Azure identity. No key to paste.",
+    credential: "the workspace's Azure identity",
+    renewLabel: "Change key vaults",
+    vaultNoun: { one: "key vault", many: "key vaults" },
+    home: "Azure Key Vault",
+  },
+  gcpsecretmanager: {
+    id: "gcpsecretmanager",
+    name: "Google Secret Manager",
+    summary: "Read secrets with the workspace's GCP identity. No key to paste.",
+    credential: "the workspace's GCP identity",
+    renewLabel: "Change projects",
+    vaultNoun: { one: "project", many: "projects" },
+    home: "Google Secret Manager",
   },
   external: {
     id: "external",
@@ -412,6 +442,9 @@ const RENEWED: Record<ExternalVaultProviderKind, { done: string; saved: string }
   protonpass: { done: "Token replaced", saved: "Saved the new token" },
   keeper: { done: "Reconnected", saved: "Saved the new device" },
   bitwarden: { done: "Reconnected", saved: "Saved the new API key" },
+  awssecretsmanager: { done: "Regions updated", saved: "Saved the regions" },
+  azurekeyvault: { done: "Key vaults updated", saved: "Saved the key vaults" },
+  gcpsecretmanager: { done: "Projects updated", saved: "Saved the projects" },
   external: { done: "Service updated", saved: "Saved the service settings" },
 };
 

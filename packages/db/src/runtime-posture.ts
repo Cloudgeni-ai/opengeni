@@ -2719,6 +2719,8 @@ export const FORCE_RLS_TABLES = [
   // 1877_workspace_aws_roles: the IAM role a workspace's agent commands assume.
   "workspace_aws_roles",
   "workspace_captures",
+  // 1875_workspace_cloud_identities: a workspace's Azure and GCP identities.
+  "workspace_cloud_identities",
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
   "workspace_credential_providers",
@@ -3126,6 +3128,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   // 1877_workspace_aws_roles: the IAM role a workspace's agent commands assume.
   "workspace_aws_roles",
   "workspace_captures",
+  // 1875_workspace_cloud_identities: a workspace's Azure and GCP identities.
+  "workspace_cloud_identities",
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
   "workspace_credential_providers",

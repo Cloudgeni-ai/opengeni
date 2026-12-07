@@ -2253,6 +2253,13 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": []
   },
   {
+    "id": "deleteWorkspaceCloudIdentity",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+    "request": [],
+    "response": []
+  },
+  {
     "id": "deleteWorkspaceCredentialProvider",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/credential-provider",
@@ -5208,6 +5215,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "ClaudeSubscriptionUsage"
+    ]
+  },
+  {
+    "id": "getWorkspaceCloudIdentities",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities",
+    "request": [],
+    "response": [
+      "GetWorkspaceCloudIdentitiesResponse"
     ]
   },
   {
@@ -9254,6 +9270,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "putWorkspaceCloudIdentity",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+    "request": [
+      "PutWorkspaceCloudIdentityAwsRequest"
+    ],
+    "response": [
+      "GetWorkspaceCloudIdentitiesResponse"
+    ]
+  },
+  {
     "id": "putWorkspaceCredentialProvider",
     "method": "PUT",
     "path": "/v1/workspaces/:workspaceId/credential-provider",
@@ -12124,6 +12151,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "RigChange"
+    ]
+  },
+  {
+    "id": "verifyWorkspaceCloudIdentity",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/verify",
+    "request": [],
+    "response": [
+      "VerifyWorkspaceCloudIdentityResponse"
     ]
   },
   {

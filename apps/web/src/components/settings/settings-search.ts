@@ -94,6 +94,9 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "bitwarden",
     "proton pass",
     "keeper",
+    "aws secrets manager",
+    "azure key vault",
+    "google secret manager",
   ],
   "workspace:/workspaces/$workspaceId/rigs": ["sandbox", "rigs", "docker", "image", "setup script"],
   "workspace:/workspaces/$workspaceId/machines": [

@@ -4345,6 +4345,28 @@ profile. Sandboxes never use instance metadata; the worker delivers the role's
 short-lived keys to agent commands. [Credentials](credentials.md#aws-iam-roles)
 owns the workspace setup, the customer trust policy and failure behavior.
 
+## Workspace cloud identities and cloud secret stores (1875, 1876)
+
+`1875_workspace_cloud_identities.sql` is rolling: it adds the
+`workspace_cloud_identities` table (Azure and GCP identities), a `federation`
+column on `workspace_aws_roles` whose default keeps existing roles on the
+external ID, and the three cloud secret store vault sources, with their check
+constraints added `NOT VALID`. `1876_validate_cloud_secret_store_vault_sources.sql`
+validates those constraints in its own transaction. Older processes never read
+the new table or column and never link the new sources.
+
+Nothing new is configured: Opengeni signs workspace tokens with the
+organization identity issuer key, so `OPENGENI_PUBLIC_BASE_URL` must be set and
+its issuer paths (`/v1/organizations/<id>/identity/.well-known/openid-configuration`
+and `/jwks.json`) reachable by AWS and Azure. The worker and the API need
+HTTPS egress to `login.microsoftonline.com`, `sts.googleapis.com`,
+`iamcredentials.googleapis.com`, `sts.<region>.amazonaws.com` and the secret
+store endpoints (`secretsmanager.<region>.amazonaws.com`,
+`<vault>.vault.azure.net`, `secretmanager.googleapis.com`). Web identity AWS
+roles need neither `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED` nor an AWS identity
+on the worker. [Credentials](credentials.md#cloud-identities) owns the
+customer setup.
+
 ## Terraform Registry MCP Docs
 
 The Helm chart can deploy an optional, cluster-internal HashiCorp Terraform MCP

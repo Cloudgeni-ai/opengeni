@@ -1,0 +1,214 @@
+import { describe, expect, test } from "bun:test";
+import {
+  createCloudSecretStoreProvider,
+  type CloudSecretStoreRequest,
+} from "../src/cloud-secret-stores";
+import { createProviderCallBudget, VaultProviderError } from "../src/index";
+
+const ctx = () => ({ connectionId: null, budget: createProviderCallBudget(50) });
+
+function cloud(answer: (request: CloudSecretStoreRequest) => { status: number; body: unknown }) {
+  const requests: CloudSecretStoreRequest[] = [];
+  const send = async (request: CloudSecretStoreRequest) => {
+    requests.push(request);
+    const { status, body } = answer(request);
+    return new Response(JSON.stringify(body), { status });
+  };
+  return { requests, send };
+}
+
+async function refused(promise: Promise<unknown>): Promise<VaultProviderError> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(VaultProviderError);
+    return error as VaultProviderError;
+  }
+  throw new Error("expected a refusal");
+}
+
+describe("AWS Secrets Manager", () => {
+  test("lists across pages and reads a value, signed for the region", async () => {
+    const { requests, send } = cloud((request) => {
+      const target = request.headers["x-amz-target"];
+      const body = JSON.parse(request.body ?? "{}") as Record<string, unknown>;
+      if (target === "secretsmanager.ListSecrets") {
+        return body.NextToken
+          ? { status: 200, body: { SecretList: [{ Name: "db/password", LastChangedDate: 1.7e9 }] } }
+          : { status: 200, body: { SecretList: [{ Name: "api-key" }], NextToken: "p2" } };
+      }
+      return { status: 200, body: { SecretString: `value of ${String(body.SecretId)}` } };
+    });
+    const provider = createCloudSecretStoreProvider({
+      kind: "awssecretsmanager",
+      vaults: ["eu-west-1"],
+      send,
+    });
+    const items = await provider.listItems(ctx(), "eu-west-1");
+    expect(items.map((item) => item.externalItemId)).toEqual(["api-key", "db/password"]);
+    expect(items[0]!.fields).toEqual([
+      { externalFieldId: "value", name: "value", kind: "concealed" },
+    ]);
+    const fields = await provider.readFields(ctx(), "eu-west-1", "db/password", ["value"]);
+    expect(fields).toEqual([
+      { externalFieldId: "value", material: { type: "text", value: "value of db/password" } },
+    ]);
+    expect(requests[0]!.url.hostname).toBe("secretsmanager.eu-west-1.amazonaws.com");
+    expect(requests[0]!.aws).toEqual({ region: "eu-west-1", service: "secretsmanager" });
+  });
+
+  test("a denied read says the identity needs read access", async () => {
+    const { send } = cloud(() => ({
+      status: 400,
+      body: {
+        __type: "AccessDeniedException",
+        Message: "User is not authorized to perform: secretsmanager:GetSecretValue",
+      },
+    }));
+    const provider = createCloudSecretStoreProvider({
+      kind: "awssecretsmanager",
+      vaults: ["us-east-1"],
+      send,
+    });
+    const error = await refused(provider.readFields(ctx(), "us-east-1", "other", ["value"]));
+    expect(error.code).toBe("provider_permission_denied");
+    expect(error.message).toContain("Grant the identity read access");
+    expect(error.message).toContain("GetSecretValue");
+  });
+});
+
+describe("Azure Key Vault", () => {
+  test("skips managed and disabled secrets and follows only the vault's own next link", async () => {
+    const { send } = cloud((request) =>
+      request.url.pathname === "/secrets"
+        ? {
+            status: 200,
+            body: {
+              value: [
+                {
+                  id: "https://kv-one.vault.azure.net/secrets/db-password",
+                  attributes: { enabled: true },
+                },
+                {
+                  id: "https://kv-one.vault.azure.net/secrets/off",
+                  attributes: { enabled: false },
+                },
+                { id: "https://kv-one.vault.azure.net/secrets/cert", managed: true },
+              ],
+              nextLink: "https://attacker.example/secrets?x",
+            },
+          }
+        : { status: 200, body: { value: "s3cret" } },
+    );
+    const provider = createCloudSecretStoreProvider({
+      kind: "azurekeyvault",
+      vaults: ["kv-one"],
+      send,
+    });
+    const error = await refused(provider.listItems(ctx(), "kv-one"));
+    expect(error.message).toContain("unexpected next page");
+    const fields = await provider.readFields(ctx(), "kv-one", "db-password", ["value"]);
+    expect(fields[0]!.material).toEqual({ type: "text", value: "s3cret" });
+  });
+
+  test("lists the secrets of one page", async () => {
+    const { requests, send } = cloud(() => ({
+      status: 200,
+      body: {
+        value: [
+          {
+            id: "https://kv-one.vault.azure.net/secrets/db-password",
+            attributes: { updated: 1.7e9 },
+          },
+          { id: "https://kv-one.vault.azure.net/secrets/cert", managed: true },
+        ],
+      },
+    }));
+    const provider = createCloudSecretStoreProvider({
+      kind: "azurekeyvault",
+      vaults: ["kv-one"],
+      send,
+    });
+    const items = await provider.listItems(ctx(), "kv-one");
+    expect(items.map((item) => item.externalItemId)).toEqual(["db-password"]);
+    expect(requests[0]!.url.hostname).toBe("kv-one.vault.azure.net");
+  });
+
+  test("a forbidden answer names the HTTP status and the cloud's words", async () => {
+    const { send } = cloud(() => ({
+      status: 403,
+      body: { error: { code: "Forbidden", message: "Caller is not authorized to perform action" } },
+    }));
+    const provider = createCloudSecretStoreProvider({
+      kind: "azurekeyvault",
+      vaults: ["kv-one"],
+      send,
+    });
+    const error = await refused(provider.readFields(ctx(), "kv-one", "x", ["value"]));
+    expect(error.code).toBe("provider_permission_denied");
+    expect(error.message).toContain("HTTP 403");
+    expect(error.message).toContain("Caller is not authorized");
+  });
+});
+
+describe("Google Secret Manager", () => {
+  test("lists names and reads the latest version", async () => {
+    const { requests, send } = cloud((request) =>
+      request.url.pathname.endsWith("/secrets")
+        ? { status: 200, body: { secrets: [{ name: "projects/123/secrets/api-key" }] } }
+        : { status: 200, body: { payload: { data: Buffer.from("gcp-value").toString("base64") } } },
+    );
+    const provider = createCloudSecretStoreProvider({
+      kind: "gcpsecretmanager",
+      vaults: ["my-project"],
+      send,
+    });
+    const items = await provider.listItems(ctx(), "my-project");
+    expect(items.map((item) => item.externalItemId)).toEqual(["api-key"]);
+    const fields = await provider.readFields(ctx(), "my-project", "api-key", ["value"]);
+    expect(fields[0]!.material).toEqual({ type: "text", value: "gcp-value" });
+    expect(requests[1]!.url.pathname).toBe(
+      "/v1/projects/my-project/secrets/api-key/versions/latest:access",
+    );
+  });
+});
+
+describe("every cloud secret store", () => {
+  test("is read-only and never writes", async () => {
+    const provider = createCloudSecretStoreProvider({
+      kind: "gcpsecretmanager",
+      vaults: ["my-project"],
+      send: async () => {
+        throw new Error("no request expected");
+      },
+    });
+    expect(provider.capabilities().write).toBe(false);
+    const error = await refused(provider.writeItem(ctx(), "my-project", {} as never));
+    expect(error.code).toBe("provider_permission_denied");
+    expect(error.message).toContain("read-only");
+  });
+
+  test("refuses a store outside the connection and names that would change a hostname", async () => {
+    const provider = createCloudSecretStoreProvider({
+      kind: "azurekeyvault",
+      vaults: ["kv-one"],
+      send: async () => new Response("{}"),
+    });
+    const outside = await refused(provider.listItems(ctx(), "kv-two"));
+    expect(outside.code).toBe("provider_not_found");
+    expect(() =>
+      createCloudSecretStoreProvider({
+        kind: "azurekeyvault",
+        vaults: ["evil.example/x"],
+        send: async () => new Response("{}"),
+      }),
+    ).toThrow("not a valid name");
+    expect(() =>
+      createCloudSecretStoreProvider({
+        kind: "awssecretsmanager",
+        vaults: ["attacker.example"],
+        send: async () => new Response("{}"),
+      }),
+    ).toThrow("not a valid name");
+  });
+});

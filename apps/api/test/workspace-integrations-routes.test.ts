@@ -10,6 +10,7 @@ import {
   createSession,
   deleteOrganizationCredentialProvider,
   encryptEnvironmentValue,
+  generateOrganizationIdentityKey,
   OrganizationIntegrationWorkspaceError,
   resolveWorkspaceCredentialProvider,
   updateOrganizationWebhook,
@@ -37,6 +38,7 @@ let workspaceId: string;
 let accountId: string;
 let sessionId: string;
 const subjectId = "user:integration-admin";
+const CLIENT_ID = "22222222-3333-4444-5555-666666666666";
 const delegationSecret = "workspace-integration-route-test-secret";
 const settings = testSettings({
   delegationSecret,
@@ -287,6 +289,130 @@ describe("workspace integration routes", () => {
     };
     expect(recreated.awsRole.externalId).not.toBe(awsRole.externalId);
     await call("DELETE", "/aws-role", undefined, target);
+  });
+
+  test("cloud identities: admins save Azure, GCP and web-identity AWS; agents cannot", async () => {
+    const empty = (await (await call("GET", "/cloud-identities")).json()) as Record<
+      string,
+      unknown
+    >;
+    expect(empty).toMatchObject({
+      issuer: `http://127.0.0.1:3000/v1/organizations/${accountId}/identity`,
+      jwksUri: `http://127.0.0.1:3000/v1/organizations/${accountId}/identity/jwks.json`,
+      subject: `workspace:${workspaceId}`,
+      awsExternalIdEnabled: false,
+      aws: null,
+      azure: null,
+      gcp: null,
+    });
+
+    const tenantId = "11111111-2222-3333-4444-555555555555";
+    // The first save creates the organization's signing key, which takes an
+    // organization admin; a workspace admin's token alone gets the fix.
+    const noKey = await call("PUT", "/cloud-identities/azure", { tenantId, clientId: CLIENT_ID });
+    expect(noKey.status).toBe(409);
+    expect(await noKey.text()).toContain("organization owner or admin");
+    const key = generateOrganizationIdentityKey(settings);
+    await shared!.admin`insert into organization_identity_issuers
+      (account_id, key_id, algorithm, public_jwk, private_key_encrypted, created_by_subject_id)
+      values (${accountId}::uuid, ${key.keyId}, ${key.algorithm},
+        ${shared!.admin.json(key.publicJwk as never)}, ${key.privateKeyEncrypted}, ${subjectId})`;
+    const azure = await call("PUT", "/cloud-identities/azure", { tenantId, clientId: CLIENT_ID });
+    expect(azure.status).toBe(200);
+    expect(azure.headers.get("cache-control")).toBe("private, no-store");
+    const saved = (await azure.json()) as Record<string, any>;
+    expect(saved.issuerReady).toBe(true);
+    expect(saved.azure).toMatchObject({
+      tenantId,
+      clientId: CLIENT_ID,
+      subscriptionId: null,
+      enabled: true,
+      audience: "api://AzureADTokenExchange",
+    });
+
+    const provider =
+      "projects/123456789/locations/global/workloadIdentityPools/opengeni/providers/workspaces";
+    const gcp = (await (
+      await call("PUT", "/cloud-identities/gcp", {
+        workloadIdentityProvider: provider,
+        serviceAccountEmail: "opengeni-agent@proj.iam.gserviceaccount.com",
+      })
+    ).json()) as Record<string, any>;
+    expect(gcp.gcp).toMatchObject({
+      workloadIdentityProvider: provider,
+      audience: `//iam.googleapis.com/${provider}`,
+    });
+    expect(gcp.azure.clientId).toBe(CLIENT_ID);
+
+    // Web identity needs no deployment opt-in; the external ID still does.
+    const roleArn = "arn:aws:iam::111122223333:role/opengeni-agent";
+    const externalId = await call("PUT", "/cloud-identities/aws", { roleArn });
+    expect(externalId.status).toBe(409);
+    expect(await externalId.text()).toContain('"federation": "web_identity"');
+    const aws = (await (
+      await call("PUT", "/cloud-identities/aws", { roleArn, federation: "web_identity" })
+    ).json()) as Record<string, any>;
+    expect(aws.aws).toMatchObject({
+      roleArn,
+      federation: "web_identity",
+      audience: "sts.amazonaws.com",
+    });
+    // The AWS role route keeps answering as before.
+    expect(
+      ((await (await call("GET", "/aws-role")).json()) as { awsRole: { roleArn: string } }).awsRole
+        .roleArn,
+    ).toBe(roleArn);
+
+    // Values that would change a URL or are not identifiers are refused.
+    for (const [cloud, body] of [
+      ["azure", { tenantId: "evil.example/../x", clientId: CLIENT_ID }],
+      ["gcp", { workloadIdentityProvider: "projects/x/../../evil" }],
+      ["gcp", { workloadIdentityProvider: provider, serviceAccountEmail: "not-an-email" }],
+    ] as const) {
+      expect((await call("PUT", `/cloud-identities/${cloud}`, body)).status).toBe(400);
+    }
+    expect((await call("PUT", "/cloud-identities/oracle", { x: 1 })).status).toBe(404);
+    expect(
+      (
+        await call(
+          "PUT",
+          "/cloud-identities/azure",
+          { tenantId, clientId: "11111111-0000-0000-0000-000000000000" },
+          { kind: "agent_attempt" },
+        )
+      ).status,
+    ).toBe(403);
+    expect((await call("GET", "/cloud-identities", undefined, { admin: false })).status).toBe(403);
+    expect(
+      (await call("POST", "/cloud-identities/azure/verify", undefined, { kind: "agent_attempt" }))
+        .status,
+    ).toBe(403);
+
+    for (const cloud of ["aws", "azure", "gcp"]) {
+      expect((await call("DELETE", `/cloud-identities/${cloud}`)).status).toBe(204);
+    }
+    expect((await call("POST", "/cloud-identities/gcp/verify")).status).toBe(404);
+    expect(await (await call("GET", "/cloud-identities")).json()).toMatchObject({
+      aws: null,
+      azure: null,
+      gcp: null,
+    });
+  });
+
+  test("cloud identities need the deployment's public URL", async () => {
+    const noUrl = new Hono();
+    registerWorkspaceIntegrationRoutes(noUrl, {
+      db: client.db,
+      settings: { ...settings, publicBaseUrl: undefined },
+    } as unknown as ApiRouteDeps);
+    const response = await call(
+      "PUT",
+      "/cloud-identities/azure",
+      { tenantId: "contoso.onmicrosoft.com", clientId: CLIENT_ID },
+      { target: noUrl },
+    );
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain("OPENGENI_PUBLIC_BASE_URL");
   });
 
   test("lists only allowlisted sandbox images", async () => {

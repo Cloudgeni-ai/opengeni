@@ -16,7 +16,7 @@ each hosted field keeps encrypted **versions**.
 | Concept | Values |
 |---|---|
 | Vault owner kind | `user` (shown as **Only me**), `workspace`, `organization`, `task` |
-| Vault source | `opengeni` (hosted), `onepassword`, `host` (in-process embedder), `external` (remote embedder), `protonpass`, `keeper`, `bitwarden` |
+| Vault source | `opengeni` (hosted), `onepassword`, `host` (in-process embedder), `external` (remote embedder), `protonpass`, `keeper`, `bitwarden`, and the read-only cloud secret stores `awssecretsmanager`, `azurekeyvault`, `gcpsecretmanager` ([details](external-vaults.md#cloud-secret-stores)) |
 | Vault mode | `read_write`, `read_only` (hosted vaults are always read-write) |
 | Item type | `login`, `api_key`, `note`, `card`, `identity`, `ssh_key`, `file`, `passkey` |
 | Item category | optional lower-case token such as `database` or `bank_account` ([details](external-vaults.md#item-types)) |

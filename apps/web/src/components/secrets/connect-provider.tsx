@@ -153,6 +153,7 @@ function DocsLink({ href, children }: { href: string; children: ReactNode }) {
 }
 
 type FieldErrors = {
+  stores?: string;
   secret?: string;
   endpoint?: string;
   label?: string;
@@ -168,9 +169,49 @@ const DESCRIPTION: Record<ExternalVaultProviderKind, string> = {
     "Link shared folders from Keeper Secrets Manager. Values stay in Keeper; agents read them when they run.",
   bitwarden:
     "Link your vault and organization collections from Bitwarden or Vaultwarden. Values stay in Bitwarden; agents read them when they run.",
+  awssecretsmanager:
+    "Read secrets from AWS Secrets Manager with the workspace's AWS role. Values stay in AWS; agents read them when they run, and Opengeni never writes to it.",
+  azurekeyvault:
+    "Read secrets from Azure Key Vault with the workspace's Azure identity. Values stay in Azure; agents read them when they run, and Opengeni never writes to it.",
+  gcpsecretmanager:
+    "Read secrets from Google Secret Manager with the workspace's GCP identity. Values stay in Google Cloud; agents read them when they run, and Opengeni never writes to it.",
   external:
     "Link vaults from a service your product runs. Opengeni signs every request; your service checks who is asking and what they may see.",
 };
+
+/** Cloud secret stores: one field naming the regions, key vaults or projects. */
+const CLOUD_STORES: Partial<
+  Record<
+    ExternalVaultProviderKind,
+    { label: string; hint: string; placeholder: string; error: string }
+  >
+> = {
+  awssecretsmanager: {
+    label: "Regions",
+    hint: "Each region becomes a vault. Set the workspace's AWS role first, in its cloud identities.",
+    placeholder: "eu-north-1, us-east-1",
+    error: "Enter region names, like eu-north-1.",
+  },
+  azurekeyvault: {
+    label: "Key vaults",
+    hint: "Their names, as in https://<name>.vault.azure.net. Set the workspace's Azure identity first.",
+    placeholder: "contoso-prod, contoso-shared",
+    error: "Enter key vault names, like contoso-prod.",
+  },
+  gcpsecretmanager: {
+    label: "Projects",
+    hint: "Each project becomes a vault. Set the workspace's GCP identity first.",
+    placeholder: "my-project",
+    error: "Enter project IDs, like my-project.",
+  },
+};
+
+function storeNames(form: HTMLFormElement): string[] {
+  return String(new FormData(form).get("stores") ?? "")
+    .split(/[\s,]+/u)
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
 
 /** The provider's access fields. Secret values are read from the form on submit. */
 function CredentialFields({
@@ -338,6 +379,24 @@ function CredentialFields({
         </>
       );
     }
+    case "awssecretsmanager":
+    case "azurekeyvault":
+    case "gcpsecretmanager": {
+      const store = CLOUD_STORES[provider]!;
+      return (
+        <Field label={store.label} hint={store.hint} error={errors.stores}>
+          <TextInput
+            name="stores"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={store.placeholder}
+            suppressAutofill
+            data-autofocus
+            onChange={() => onEdit("stores")}
+          />
+        </Field>
+      );
+    }
     case "external": {
       return (
         <>
@@ -429,6 +488,20 @@ function readCredentials(
         return { errors };
       return {
         credentials: { provider, serverUrl, clientId, clientSecret: secret, masterPassword },
+      };
+    }
+    case "awssecretsmanager":
+    case "azurekeyvault":
+    case "gcpsecretmanager": {
+      const names = storeNames(form);
+      if (names.length === 0) return { errors: { stores: CLOUD_STORES[provider]!.error } };
+      return {
+        credentials:
+          provider === "awssecretsmanager"
+            ? { provider, regions: names }
+            : provider === "azurekeyvault"
+              ? { provider, vaults: names }
+              : { provider, projects: names },
       };
     }
     case "external": {
@@ -754,6 +827,12 @@ const RENEW_DESCRIPTION: Record<ExternalVaultProviderKind, (name: string) => str
     `Add a new device to the same Keeper application and paste its one-time access token. ${name}'s linked folders keep working.`,
   bitwarden: (name) =>
     `Enter ${name}'s API key and master password again, for example after rotating the account's encryption key. Linked vaults and collections keep working.`,
+  awssecretsmanager: (name) =>
+    `Change which regions ${name} reads. Linked vaults of regions you keep stay linked.`,
+  azurekeyvault: (name) =>
+    `Change which key vaults ${name} reads. Linked key vaults you keep stay linked.`,
+  gcpsecretmanager: (name) =>
+    `Change which projects ${name} reads. Linked projects you keep stay linked.`,
   external: (name) =>
     `Change where ${name} runs or the secret it signs with. Linked vaults keep working.`,
 };

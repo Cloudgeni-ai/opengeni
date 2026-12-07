@@ -294,6 +294,10 @@ function renewHow(provider: VaultProviderId): string {
       return "Reconnect with a one-time access token from a new device; the linked folders keep their links.";
     case "bitwarden":
       return "Reconnect with the account's API key and master password; the linked vaults and collections keep their links.";
+    case "awssecretsmanager":
+    case "azurekeyvault":
+    case "gcpsecretmanager":
+      return "Fix the workspace's cloud identity, or change which stores it reads; the linked vaults keep their links.";
     case "external":
       return "Update the service's address or signing secret; the linked vaults keep their links.";
   }

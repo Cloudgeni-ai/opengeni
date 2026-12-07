@@ -28,6 +28,7 @@ import {
   WorkspaceWebhookDelivery,
   type AccessGrant,
 } from "@opengeni/contracts";
+import { registerWorkspaceCloudIdentityRoutes } from "./workspace-cloud-identities";
 import {
   requireAccessGrant,
   requireWorkspaceSettingsGrant,
@@ -133,7 +134,7 @@ function providerProjection(row: WorkspaceCredentialProviderRow): WorkspaceCrede
   });
 }
 
-function awsRoleProjection(row: WorkspaceAwsRoleRow): WorkspaceAwsRole {
+export function awsRoleProjection(row: WorkspaceAwsRoleRow): WorkspaceAwsRole {
   return WorkspaceAwsRole.parse({
     workspaceId: row.workspaceId,
     roleArn: row.roleArn,
@@ -343,6 +344,9 @@ export function registerWorkspaceIntegrationRoutes(
     await deleteWorkspaceAwsRole(deps.db, { accountId: grant.accountId, workspaceId });
     return c.body(null, 204);
   });
+
+  // AWS, Azure and GCP identities together (docs/credentials.md#cloud-identities).
+  registerWorkspaceCloudIdentityRoutes(app, deps, requireIntegrationAdmin);
 
   app.get("/v1/workspaces/:workspaceId/webhooks", async (c) => {
     const workspaceId = c.req.param("workspaceId");

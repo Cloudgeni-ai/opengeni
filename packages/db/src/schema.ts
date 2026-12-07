@@ -4581,6 +4581,11 @@ export const workspaceAwsRoles = pgTable(
     region: text("region"),
     durationSeconds: integer("duration_seconds"),
     enabled: boolean("enabled").notNull().default(true),
+    /** `external_id` (AssumeRole) or `web_identity` (migration 1875). */
+    federation: text("federation")
+      .$type<"external_id" | "web_identity">()
+      .notNull()
+      .default("external_id"),
     createdBySubjectId: text("created_by_subject_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -4592,6 +4597,36 @@ export const workspaceAwsRoles = pgTable(
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
     workspaceUnique: uniqueIndex("workspace_aws_roles_workspace_uq").on(table.workspaceId),
+  }),
+);
+
+// The Azure and GCP identities a workspace uses through Opengeni-signed
+// workspace tokens (migration 1875). `settings` holds identifiers only.
+export const workspaceCloudIdentities = pgTable(
+  "workspace_cloud_identities",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id").notNull(),
+    cloud: text("cloud").$type<"azure" | "gcp">().notNull(),
+    settings: jsonb("settings").$type<Record<string, unknown>>().notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    createdBySubjectId: text("created_by_subject_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    workspaceAccount: foreignKey({
+      name: "workspace_cloud_identities_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    workspaceCloudUnique: uniqueIndex("workspace_cloud_identities_workspace_cloud_uq").on(
+      table.workspaceId,
+      table.cloud,
+    ),
   }),
 );
 

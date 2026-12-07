@@ -1,8 +1,9 @@
 /**
- * One signed STS AssumeRole call, shared by Amazon Bedrock attribution and
+ * One STS AssumeRole call, shared by Amazon Bedrock attribution and
  * workspace AWS role run credentials. The caller supplies the AWS identity
  * that signs (normally the deployment's SDK default chain: EC2 instance
- * profile, EKS IRSA/Pod Identity, ECS task role, environment or profile).
+ * profile, EKS IRSA/Pod Identity, ECS task role, environment or profile), or
+ * an Opengeni-signed web identity token for AssumeRoleWithWebIdentity.
  */
 import { createHash, createHmac } from "node:crypto";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
@@ -122,12 +123,16 @@ export type AssumeAwsRoleInput = {
   roleSessionName: string;
   externalId?: string;
   durationSeconds?: number;
-  credentials: AwsCredentialProvider;
-  fetch?: typeof globalThis.fetch;
-  /** Test seam: a mocked STS endpoint. */
-  endpoint?: URL;
-  timeoutMs?: number;
-};
+} & (
+  | { credentials: AwsCredentialProvider; webIdentityToken?: undefined }
+  /** AssumeRoleWithWebIdentity: the token is the proof, so the call is unsigned. */
+  | { webIdentityToken: string; credentials?: undefined }
+) & {
+    fetch?: typeof globalThis.fetch;
+    /** Test seam: a mocked STS endpoint. */
+    endpoint?: URL;
+    timeoutMs?: number;
+  };
 
 export type AssumedAwsRoleCredentials = {
   accessKeyId: string;
@@ -136,31 +141,20 @@ export type AssumedAwsRoleCredentials = {
   expiration?: Date;
 };
 
-export async function assumeAwsRole(input: AssumeAwsRoleInput): Promise<AssumedAwsRoleCredentials> {
-  const url = input.endpoint ?? awsStsEndpoint(input.region);
-  const body = new URLSearchParams({
-    Action: "AssumeRole",
-    Version: "2011-06-15",
-    RoleArn: input.roleArn,
-    RoleSessionName: input.roleSessionName,
-    DurationSeconds: String(input.durationSeconds ?? 3600),
-    ...(input.externalId ? { ExternalId: input.externalId } : {}),
-  }).toString();
-  let identity: AwsCredentials;
-  try {
-    identity = await input.credentials();
-  } catch (error) {
-    throw new AwsStsError(
-      `no AWS credentials to sign with (${error instanceof Error ? error.name : "unknown error"})`,
-      "identity",
-      {},
-      { cause: error },
-    );
-  }
+/** SigV4 headers for one AWS request, signed with `credentials`. */
+export async function signAwsRequest(input: {
+  credentials: AwsCredentials;
+  region: string;
+  service: string;
+  url: URL;
+  headers: Record<string, string>;
+  body: string;
+}): Promise<Record<string, string>> {
+  const { url } = input;
   const signed = await new SignatureV4({
-    credentials: identity,
+    credentials: input.credentials,
     region: input.region,
-    service: "sts",
+    service: input.service,
     sha256: Sha256,
   }).sign({
     method: "POST",
@@ -168,10 +162,49 @@ export async function assumeAwsRole(input: AssumeAwsRoleInput): Promise<AssumedA
     hostname: url.hostname,
     ...(url.port ? { port: Number(url.port) } : {}),
     path: url.pathname,
-    headers: { host: url.host, "content-type": "application/x-www-form-urlencoded" },
-    body,
+    headers: { host: url.host, ...input.headers },
+    body: input.body,
   });
   const { host: _host, ...headers } = signed.headers;
+  return headers;
+}
+
+export async function assumeAwsRole(input: AssumeAwsRoleInput): Promise<AssumedAwsRoleCredentials> {
+  const url = input.endpoint ?? awsStsEndpoint(input.region);
+  const webIdentity = input.webIdentityToken !== undefined;
+  const action = webIdentity ? "AssumeRoleWithWebIdentity" : "AssumeRole";
+  const body = new URLSearchParams({
+    Action: action,
+    Version: "2011-06-15",
+    RoleArn: input.roleArn,
+    RoleSessionName: input.roleSessionName,
+    DurationSeconds: String(input.durationSeconds ?? 3600),
+    ...(webIdentity ? { WebIdentityToken: input.webIdentityToken! } : {}),
+    ...(!webIdentity && input.externalId ? { ExternalId: input.externalId } : {}),
+  }).toString();
+  const contentType = { "content-type": "application/x-www-form-urlencoded" };
+  let headers: Record<string, string> = contentType;
+  if (!webIdentity) {
+    let identity: AwsCredentials;
+    try {
+      identity = await input.credentials!();
+    } catch (error) {
+      throw new AwsStsError(
+        `no AWS credentials to sign with (${error instanceof Error ? error.name : "unknown error"})`,
+        "identity",
+        {},
+        { cause: error },
+      );
+    }
+    headers = await signAwsRequest({
+      credentials: identity,
+      region: input.region,
+      service: "sts",
+      url,
+      headers: contentType,
+      body,
+    });
+  }
   let response: Response;
   let xml: string;
   try {
@@ -198,7 +231,7 @@ export async function assumeAwsRole(input: AssumeAwsRoleInput): Promise<AssumedA
     const code = awsXmlField(xml, "Code");
     const stsMessage = awsXmlField(xml, "Message");
     throw new AwsStsError(
-      `STS refused AssumeRole (${code ?? `HTTP ${response.status}`})`,
+      `STS refused ${action} (${code ?? `HTTP ${response.status}`})`,
       "refused",
       {
         ...(code ? { code } : {}),

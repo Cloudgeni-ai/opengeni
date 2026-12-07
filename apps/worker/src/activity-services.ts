@@ -17,6 +17,7 @@ import {
 import { createNatsEventBus } from "@opengeni/events";
 import { createObservability } from "@opengeni/observability";
 import {
+  cloudSecretStoreFactories,
   createRemoteExternalVaultFactories,
   installComputeAgentPlane,
   resolveCatalogSettings,
@@ -117,6 +118,7 @@ export function createSharedActivityServices(
             ? {
                 ...createRemoteExternalVaultFactories(settings),
                 ...createNativeExternalVaultFactories(settings),
+                ...cloudSecretStoreFactories(db, settings),
               }
             : dependencies.externalVaultProviders,
       };
