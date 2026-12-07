@@ -99,6 +99,18 @@ function menuItems(page: Page): Promise<string[]> {
 }
 
 /**
+ * Clicks Undo on the newest toast. A toast whose Undo was clicked stays in
+ * the page while it leaves, so only toasts still showing count.
+ */
+function undo(page: Page): Promise<void> {
+  return page
+    .locator('[data-sonner-toast]:not([data-removed="true"])')
+    .first()
+    .getByRole("button", { name: "Undo" })
+    .click();
+}
+
+/**
  * Whether the page takes the row's contextmenu event, so no native link menu
  * opens (the desktop app shows its own only for events the page leaves).
  */
@@ -245,7 +257,7 @@ test("Undo brings a removed app back to its place above the routes, and a remove
     await abuse.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Remove from sidebar" }).click();
     await abuse.waitFor({ state: "detached" });
-    await page.getByRole("button", { name: "Undo" }).click();
+    await undo(page);
     await until(page, (order) => order.join() === placed.join());
     await page.waitForFunction(`(${qa})().personal().added.some((e) => e.item.id === "my-abuse")`);
     expect((await personal(page)).options?.navOrder).toEqual(navOrder);
@@ -256,7 +268,7 @@ test("Undo brings a removed app back to its place above the routes, and a remove
     await page.locator('[data-sidebar-entry="capabilities"]').click({ button: "right" });
     await page.getByRole("menuitem", { name: "Remove from sidebar" }).click();
     await page.locator('[data-sidebar-entry="capabilities"]').waitFor({ state: "detached" });
-    await page.getByRole("button", { name: "Undo" }).click();
+    await undo(page);
     await until(page, (order) => order.join() === placed.join());
     await page.waitForFunction(
       `!(${qa})().personal().options?.hiddenNavEntries?.includes("capabilities")`,
@@ -275,7 +287,7 @@ test("Undo brings a removed app back to its place above the routes, and a remove
       );
       return rows.indexOf("meetings") < rows.indexOf("apps");
     });
-    await page.getByRole("button", { name: "Undo" }).click();
+    await undo(page);
     await until(
       page,
       (order) =>
