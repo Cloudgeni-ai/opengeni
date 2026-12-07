@@ -268,9 +268,9 @@ async function writeLeaseFile(path: string, text: string): Promise<void> {
  * down in order, and to each such group whose leader is gone; waits up to ten
  * seconds; then sends SIGKILL to a target still running and to each group
  * that still has members. A guard started from a browser's launch wrapper is
- * itself in that group: it does not watch it and ends it, itself included,
- * last. Its argv never names a browser profile, so profile-use inventories
- * never count it.
+ * itself in that group: it counts only the group's other members, never
+ * sends it SIGTERM, and ends it, itself included, last. Its argv never names
+ * a browser profile, so profile-use inventories never count it.
  */
 export const PROCESS_GUARD_SCRIPT = `date=$1 sleep=$2 ps=$3 poll=$4 grace=$5 lease=$6 record=$7
 shift 7
@@ -337,6 +337,37 @@ expired() {
   case $now in '' | *[!0-9]*) return 1 ;; esac
   [ "$now" -ge "$((limit / 1000))" ]
 }
+populated() {
+  if [ "$1" != "$own" ]; then
+    kill -s 0 -- "-$1" 2>/dev/null
+    return
+  fi
+  # The guard's own group: any member but the guard and what it runs.
+  if [ -r "/proc/$$/stat" ]; then
+    for f in /proc/[0-9]*/stat; do
+      k=\${f#/proc/}
+      k=\${k%/stat}
+      [ "$k" != "$$" ] || continue
+      s=
+      read -r s 2>/dev/null <"$f" || continue
+      s=\${s##*) }
+      set -f
+      set -- $s
+      set +f
+      [ "$#" -ge 3 ] && [ "$1" != Z ] && [ "$2" != "$$" ] && [ "$3" = "$own" ] && return 0
+    done
+    return 1
+  fi
+  m=$(exec "$ps" -A -o pid= -o ppid= -o pgid= 2>/dev/null) || return 0
+  set -f
+  set -- $m
+  set +f
+  while [ "$#" -ge 3 ]; do
+    [ "$1" != "$$" ] && [ "$2" != "$$" ] && [ "$3" = "$own" ] && return 0
+    shift 3
+  done
+  return 1
+}
 occupied() {
   live=
   for q in $groups; do
@@ -347,7 +378,7 @@ occupied() {
         # left. A live process with that PID is another process, so the group
         # with that ID may be another group: stop watching it.
         identify "$q"
-        if [ -z "$b" ] && kill -s 0 -- "-$q" 2>/dev/null; then live="$live $q"; fi
+        if [ -z "$b" ] && populated "$q"; then live="$live $q"; fi
         ;;
     esac
   done
@@ -360,9 +391,9 @@ for p; do
   case $p in '' | *[!0-9]*) continue ;; esac
   identify "$p"
   [ -n "$b" ] || continue
-  eval "born_$p=\\$b lead_$p=\\$g"
+  eval "born_$p=\\$b"
   targets="$targets $p"
-  if [ "$g" = "$p" ] && [ "$g" != "$own" ]; then groups="$groups $p"; fi
+  [ "$g" != "$p" ] || groups="$groups $p"
 done
 misses=0
 while [ -n "$targets$groups" ]; do
@@ -375,7 +406,7 @@ while [ -n "$targets$groups" ]; do
   all=$targets
   for p in $all; do kill -s TERM "$p" 2>/dev/null; done
   for q in $groups; do
-    case " $all " in *" $q "*) ;; *) kill -s TERM -- "-$q" 2>/dev/null ;; esac
+    case " $all $own " in *" $q "*) ;; *) kill -s TERM -- "-$q" 2>/dev/null ;; esac
   done
   i=0
   while [ "$i" -lt 20 ] && [ -n "$targets" ]; do
@@ -385,16 +416,14 @@ while [ -n "$targets$groups" ]; do
   done
   "$sleep" 1
   alive
-  last=
   for p in $all; do
     case " $targets " in *" $p "*) kill -s KILL "$p" 2>/dev/null ;; esac
-    # Started from the launch wrapper, the guard is in its target's group:
-    # it ends that group, itself included, last.
-    eval "g=\\$lead_$p"
-    if [ "$g" = "$p" ] && [ "$g" = "$own" ]; then last=$p; fi
   done
   occupied
-  for q in $groups; do kill -s KILL -- "-$q" 2>/dev/null; done
+  last=
+  for q in $groups; do
+    if [ "$q" = "$own" ]; then last=$q; else kill -s KILL -- "-$q" 2>/dev/null; fi
+  done
   [ -z "$last" ] || kill -s KILL -- "-$last" 2>/dev/null
   exit 0
 done

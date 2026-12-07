@@ -3104,6 +3104,11 @@ export class BrowserSupervisor {
         currentTargets = await driver.listTargets();
       await recordTabIds(driver, runtime.sessionDirectory);
       runtime.driver = driver;
+      // The replacement's lease starts fresh; keep a wait still in progress.
+      await this.leaseWaitHold(
+        runtime.sessionDirectory,
+        waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil),
+      );
       for (const hold of runtime.presence) await this.bindPresence(runtime, hold);
       runtime.controller = this.createController(runtime, driver);
       runtime.lastTargets = currentTargets;

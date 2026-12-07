@@ -420,3 +420,37 @@ guardTest(
   },
   30_000,
 );
+
+guardTest(
+  "a guard in its target's group, as a launch wrapper starts it, still stops a leaderless group",
+  async () => {
+    const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+    for (const tools of await shells()) {
+      const path = await scenario("wrapper");
+      const lease = join(path, "browser-lease");
+      await writeFile(lease, `${Date.now() + 60_000}\n`);
+      const command = processGuardCommand(tools, { leasePath: lease, pids: [] })
+        .map(quote)
+        .join(" ");
+      const wrapper = (rest: string) =>
+        target(`( ${command} "$$" </dev/null >/dev/null 2>&1 & )\n${rest}`);
+
+      // Alone in the group once its target exits, the guard exits too.
+      const alone = wrapper("exec sleep 1000");
+      await Bun.sleep(300);
+      process.kill(alone, "SIGKILL");
+      expect(await groupEndsWithin(alone, 2_000)).toBe(true);
+
+      // The browser crashes; a child it started stays in its group.
+      const pid = wrapper("sleep 1000 &\nexec sleep 1000");
+      await Bun.sleep(300);
+      process.kill(pid, "SIGKILL");
+      expect(await exitsWithin(pid, 2_000)).toBe(true);
+      await Bun.sleep(1_000);
+      expect(groupRunning(pid)).toBe(true);
+      await writeFile(lease, `${Date.now() - 1}\n`);
+      expect(await groupEndsWithin(pid, 5_000)).toBe(true);
+    }
+  },
+  30_000,
+);
