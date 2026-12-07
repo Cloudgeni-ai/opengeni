@@ -1,5 +1,13 @@
 # @opengeni/capabilities
 
+## 6.46.1
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/network@6.46.1
+
 ## 6.46.0
 
 ### Patch Changes
