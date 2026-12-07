@@ -761,7 +761,7 @@ jobs:
         # This exact action revision creates ordinary releases as drafts, uploads
         # every asset, then publishes once. That boundary is required when
         # repository immutable releases are enabled.
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
         with:
           tag_name: agent-v${{ needs.guard.outputs.version }}
           # Manual dispatch may publish after main advances; tag the built commit.
