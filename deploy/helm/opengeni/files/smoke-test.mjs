@@ -15,6 +15,9 @@ const email = env.OPENGENI_SMOKE_EMAIL ?? "";
 const password = env.OPENGENI_SMOKE_PASSWORD ?? "";
 // Deployments without managed sign-in (an access key) use this instead.
 const accessKey = env.OPENGENI_SMOKE_ACCESS_KEY ?? "";
+// The Secret named in smokeTest.existingSecret, if any. Its keys are read as
+// optional, so a missing Secret or key must fail here rather than skip.
+const credentialsSecret = env.OPENGENI_SMOKE_SECRET ?? "";
 const sandboxMode = env.OPENGENI_SMOKE_SANDBOX ?? "auto";
 const sandboxBackend = env.OPENGENI_SANDBOX_BACKEND ?? "";
 const timeoutMs = Number(env.OPENGENI_SMOKE_TIMEOUT_SECONDS ?? "300") * 1000;
@@ -107,6 +110,9 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function runTurn(message, payloadExtra) {
   const deadline = Date.now() + timeoutMs;
+  const remaining = () => deadline - Date.now();
+  // Event and status reads share the turn's deadline.
+  const readTimeout = () => Math.max(1_000, Math.min(30_000, remaining()));
   // Starting a chat on a machine that is still reconnecting after an upgrade
   // can take a minute or more, or be refused while its connection is not yet
   // live, so it shares the turn's time budget.
@@ -145,9 +151,13 @@ async function runTurn(message, payloadExtra) {
   // Read only the events the check needs, page by page, until the turn ends.
   const readEvents = async () => {
     for (let page = 0; page < 50; page += 1) {
+      if (remaining() <= 0) return;
       const events = await request(
         "GET",
         `/v1/workspaces/${state.workspaceId}/sessions/${sessionId}/events?mode=forensic&after=${after}&limit=200&includeTypes=agent.message.completed,agent.toolCall.output,turn.completed,turn.failed,turn.cancelled`,
+        undefined,
+        state.baseUrl,
+        readTimeout(),
       );
       const batch = Array.isArray(events.json) ? events.json : [];
       list = list.concat(batch);
@@ -168,12 +178,15 @@ async function runTurn(message, payloadExtra) {
     const current = await request(
       "GET",
       `/v1/workspaces/${state.workspaceId}/sessions/${sessionId}`,
+      undefined,
+      state.baseUrl,
+      readTimeout(),
     );
     status = current.json?.status;
     // A turn waiting for a person never finishes by itself.
     if (status === "requires_action") break;
     if (ended() && ["idle", "failed", "cancelled"].includes(status)) break;
-    await sleep(2_000);
+    await sleep(Math.min(2_000, Math.max(0, remaining())));
   }
   await readEvents();
   const failure = list.find((event) => /failed|cancelled/u.test(String(event?.type ?? "")));
@@ -273,6 +286,11 @@ const signedIn = await check("sign-in", async () => {
   if (state.authMode !== "managedSession") {
     const headerName = config.json?.auth?.headerName;
     if (headerName && !accessKey) {
+      if (credentialsSecret) {
+        throw new Error(
+          `smokeTest.existingSecret is "${credentialsSecret}", but it has no key accessKey, or the Secret does not exist in namespace ${namespace}. Add the deployment's access key: kubectl -n ${namespace} create secret generic ${credentialsSecret} --from-literal=accessKey='<key>'`,
+        );
+      }
       throw new Skip(
         `auth mode is ${state.authMode}. To also test a model and sandbox, set smokeTest.existingSecret to a Secret with the key accessKey (the deployment's access key)`,
       );
@@ -303,6 +321,12 @@ const signedIn = await check("sign-in", async () => {
     );
   }
   if (!email || !password) {
+    if (credentialsSecret) {
+      const missing = [!email && "email", !password && "password"].filter(Boolean).join(" and ");
+      throw new Error(
+        `smokeTest.existingSecret is "${credentialsSecret}", but it has no key ${missing}, or the Secret does not exist in namespace ${namespace}.`,
+      );
+    }
     throw new Skip(
       "sign-in refuses a wrong password. To also sign in and test a model and sandbox, set smokeTest.existingSecret to a Secret with the keys email and password",
     );

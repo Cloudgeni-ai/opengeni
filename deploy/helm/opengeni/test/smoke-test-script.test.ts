@@ -11,6 +11,9 @@ async function runAgainstFakeApi(options: {
   shortFirstPage: boolean;
   deploymentKey?: string;
   accessKey?: string;
+  secretName?: string;
+  eventDelayMs?: number;
+  timeoutSeconds?: number;
 }) {
   let reply = "";
   const server = Bun.serve({
@@ -41,6 +44,7 @@ async function runAgainstFakeApi(options: {
         return json({ id: "s-1", status: "running" }, {});
       }
       if (url.pathname === "/v1/workspaces/w-1/sessions/s-1/events") {
+        if (options.eventDelayMs) await Bun.sleep(options.eventDelayMs);
         const after = Number(url.searchParams.get("after"));
         const events = [
           { sequence: 5, type: "agent.toolCall.output", payload: { output: "x".repeat(64) } },
@@ -69,8 +73,9 @@ async function runAgainstFakeApi(options: {
         OPENGENI_SMOKE_API_URL: `http://127.0.0.1:${server.port}`,
         OPENGENI_SMOKE_PUBLIC_URL: "",
         OPENGENI_SANDBOX_BACKEND: "none",
-        OPENGENI_SMOKE_TIMEOUT_SECONDS: "20",
+        OPENGENI_SMOKE_TIMEOUT_SECONDS: String(options.timeoutSeconds ?? 20),
         OPENGENI_SMOKE_ACCESS_KEY: options.accessKey ?? "",
+        OPENGENI_SMOKE_SECRET: options.secretName ?? "",
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -106,4 +111,26 @@ test("on an access-key deployment the smoke check uses the key from its Secret",
   expect(withoutKey.stdout).toContain("key accessKey");
   expect(withoutKey.stdout).toContain("SKIP  model");
   expect(withoutKey.exitCode).toBe(0);
+}, 60_000);
+
+test("a configured smoke Secret without its key fails sign-in instead of skipping", async () => {
+  const { stdout, exitCode } = await runAgainstFakeApi({
+    shortFirstPage: false,
+    deploymentKey: "k-123",
+    secretName: "opengeni-smoke-test",
+  });
+  expect(stdout).toContain(
+    'FAIL  sign-in   smokeTest.existingSecret is "opengeni-smoke-test", but it has no key accessKey',
+  );
+  expect(exitCode).toBe(1);
+}, 60_000);
+
+test("reading a turn's events stops at the turn's deadline", async () => {
+  const { stdout, exitCode } = await runAgainstFakeApi({
+    shortFirstPage: false,
+    eventDelayMs: 1_500,
+    timeoutSeconds: 1,
+  });
+  expect(stdout).toContain("FAIL  model");
+  expect(exitCode).toBe(1);
 }, 60_000);

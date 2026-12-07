@@ -61,6 +61,8 @@ spec:
         - name: OPENGENI_SMOKE_NAMESPACE
           value: {{ .Release.Namespace | quote }}
         {{- with .Values.smokeTest.existingSecret }}
+        - name: OPENGENI_SMOKE_SECRET
+          value: {{ . | quote }}
         - name: OPENGENI_SMOKE_EMAIL
           valueFrom:
             secretKeyRef:
