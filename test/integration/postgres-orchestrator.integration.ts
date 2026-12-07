@@ -711,8 +711,12 @@ describe("Postgres orchestrator", () => {
         expect(Date.now() - pausedAt).toBeLessThan(2_000);
         expect(String((reason as { message?: string })?.message ?? reason)).toContain("CANCELLED");
         await handle.result();
-        const cancelStops = stages.filter((entry) => entry.stage === "cancel_to_stop");
-        expect(cancelStops.length).toBeGreaterThan(0);
+        // TRY_CANCEL: the loop stopped observing the turn when it asked for
+        // the cancel, so the run can close before the turn worker records
+        // the cancelled outcome (where cancel_to_stop is observed).
+        await waitFor(() => stages.some((entry) => entry.stage === "cancel_to_stop"), {
+          timeoutMs: 5_000,
+        });
       } finally {
         control.shutdown();
         turns.shutdown();
@@ -1305,13 +1309,18 @@ describe("Postgres orchestrator", () => {
         });
         // The worker dies right after its last renewal (the pickup).
         const diedAt = Date.now();
+        // Its lease ends one turn lease after the pickup statement's own
+        // database time (started_at = now()), which can be well before this
+        // process saw the result on a loaded host.
+        const leaseEndsAt = holder.dead!.startedAtMs! + turnLeaseMs;
         attempts += 1;
         await waitFor(() => recoveredAt.length === 1, { timeoutMs: 15_000, intervalMs: 20 });
         const recoveryMs = recoveredAt[0]! - diedAt;
         console.info(
           `dead turn worker recovered ${recoveryMs} ms after its last renewal (turn lease ${turnLeaseMs} ms, sweep every ${sweepEveryMs} ms)`,
         );
-        expect(recoveryMs).toBeGreaterThanOrEqual(turnLeaseMs - 100);
+        // Never declared lost before its lease ended.
+        expect(recoveredAt[0]!).toBeGreaterThanOrEqual(leaseEndsAt - 100);
         expect(recoveryMs).toBeLessThan(turnLeaseMs + sweepEveryMs + 1_000);
         turns = postgresTestWorker(database, taskQueue, activities, { roles: ["turn"] });
         void turns.run();
@@ -2211,6 +2220,86 @@ describe("Postgres orchestrator", () => {
       );
       // Retained rows keep their payloads: no compaction rewrite.
       expect(left).toEqual({ rows: total / 2, payloads: total / 2 });
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "the purge backlog gauge keeps counting once a sweep that kept up starts failing",
+    async () => {
+      // Review proof (pgorch/review-concurrency, round 3). The status report
+      // counts the purge backlog only while the last sweep left work behind.
+      // A sweep that fails leaves that flag as it was, so once one sweep kept
+      // up and the purge then keeps failing (a statement timeout on a grown
+      // table, a lock), opengeni_orchestrator_purge_backlog reads 0 while
+      // processed turns pile up past retention.
+      const db = database.db;
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const sessionId = crypto.randomUUID();
+      let failPurge = false;
+      const flaky = new Proxy(db, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver) as unknown;
+          if (property === "execute" && typeof value === "function") {
+            return (query: { queryChunks?: unknown[] }) => {
+              const text = JSON.stringify(query?.queryChunks ?? "");
+              if (failPurge && text.includes("delete from orchestrator_turn_dispatches")) {
+                return Promise.reject(new Error("canceling statement due to statement timeout"));
+              }
+              return (value as (q: unknown) => unknown).call(target, query);
+            };
+          }
+          return typeof value === "function" ? (value as Function).bind(target) : value;
+        },
+      }) as typeof db;
+      const backlog: number[] = [];
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async () => ({ kind: "idle" }),
+          markSessionIdle: async () => undefined,
+        },
+        {
+          roles: ["control"],
+          db: flaky,
+          sweepEveryMs: 100,
+          statusEveryMs: 100,
+          observability: {
+            setGauge: ((input: { name: string; value: number }) => {
+              if (input.name === "opengeni_orchestrator_purge_backlog") backlog.push(input.value);
+            }) as never,
+          },
+        },
+      );
+      const run = worker.run();
+      try {
+        // Sweeps that keep up: the report stops counting the backlog.
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        expect(backlog.at(-1)).toBe(0);
+        failPurge = true;
+        await rawRows(
+          db,
+          sql`insert into orchestrator_turn_dispatches (id, attempt_id, session_id, account_id,
+              workspace_id, workflow_id, workflow_run_id, coordinator_epoch, task_queue, state, input,
+              result, queued_at, finished_at, outcome_processed_at)
+            select gen_random_uuid(), gen_random_uuid(), ${sessionId}::uuid, gen_random_uuid(),
+              gen_random_uuid(), 'session-purge-gauge', 'pg:purge-gauge', 1, 'purge-gauge-turns',
+              'completed', '{}'::jsonb, '{}'::jsonb, now() - interval '5 hours',
+              now() - interval '5 hours', now() - interval '4 hours'
+            from generate_series(1, 25) g returning id`,
+        );
+        // The purge now fails every pass: the backlog must show.
+        await waitFor(() => (backlog.at(-1) ?? 0) >= 25, { timeoutMs: 3_000 });
+      } finally {
+        failPurge = false;
+        worker.shutdown();
+        await run;
+        await rawRows(
+          db,
+          sql`delete from orchestrator_turn_dispatches where session_id = ${sessionId}::uuid returning id`,
+        );
+      }
     },
     testTimeoutMs,
   );

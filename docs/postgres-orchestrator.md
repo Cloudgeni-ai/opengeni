@@ -184,7 +184,9 @@ re-exports).
   coordinator turns `lost` into the same `ActivityFailure(TimeoutFailure
   HEARTBEAT)` the workflow handles today, so `recoverDispatch` runs unchanged.
   A sweeper declares turns lost only after its own process had healthy
-  database access (no failed statement) for one full turn lease: after a
+  database access (successful calls with no gap longer than two sweep
+  intervals; one slow statement failing does not reset it) for one full
+  turn lease: after a
   database outage or failover every runner gets a full lease to renew first,
   so an outage longer than the lease does not sweep the fleet. A dead turn
   worker is recovered after its lease expires plus at most one sweep interval:

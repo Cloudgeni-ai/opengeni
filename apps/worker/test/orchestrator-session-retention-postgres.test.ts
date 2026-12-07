@@ -137,4 +137,36 @@ describe("orchestrator session retention", () => {
     expect(await rowExists(deleted)).toBe(false);
     for (const sessionId of scope.sessionIds) expect(await rowExists(sessionId)).toBe(true);
   }, 300_000);
+
+  test("one page across tenants removes only deleted sessions' rows and never another tenant's live row", async () => {
+    if (!client) return;
+    await shared!.admin.unsafe(`delete from ${shared!.schema}.orchestrator_sessions`);
+    const tenantA = await workspaceWithSessions(2);
+    const tenantB = await workspaceWithSessions(2);
+    // A row that names tenant B's live session but claims tenant A's account:
+    // its workspace's real account differs, so it is never proven deleted.
+    const mislabelled = tenantB.sessionIds[1]!;
+    await idleRow(tenantA, tenantA.sessionIds[0]!, 5 * 3600);
+    await idleRow(tenantB, tenantB.sessionIds[0]!, 5 * 3600 + 1);
+    await idleRow(
+      { accountId: tenantA.accountId, workspaceId: tenantB.workspaceId },
+      mislabelled,
+      5 * 3600 + 2,
+    );
+    const deletedA = randomUUID();
+    const deletedB = randomUUID();
+    await idleRow(tenantA, deletedA, 3 * 3600);
+    await idleRow(tenantB, deletedB, 3 * 3600 + 1);
+    // A row of a workspace that no longer exists at all.
+    const goneWorkspace = { accountId: tenantA.accountId, workspaceId: randomUUID() };
+    const orphan = randomUUID();
+    await idleRow(goneWorkspace, orphan, 3 * 3600 + 2);
+    await retentionPass(coordinator());
+    expect(await rowExists(deletedA)).toBe(false);
+    expect(await rowExists(deletedB)).toBe(false);
+    expect(await rowExists(orphan)).toBe(false);
+    expect(await rowExists(tenantA.sessionIds[0]!)).toBe(true);
+    expect(await rowExists(tenantB.sessionIds[0]!)).toBe(true);
+    expect(await rowExists(mislabelled)).toBe(true);
+  }, 300_000);
 });
