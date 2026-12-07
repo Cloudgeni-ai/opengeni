@@ -10,7 +10,8 @@
 # Also leave OPENGENI_TEMPORAL_HOST and OPENGENI_TEMPORAL_API_KEY out of the
 # runtime Secret: with drain auto, a configured Temporal host keeps the
 # Temporal engine running to drain it. Moving an existing release off
-# Temporal follows "Postgres orchestrator" in docs/deployment.md.
+# Temporal follows "Moving an existing release off Temporal" in
+# docs/deployment.md.
 #
 # Turn-worker autoscaling is unchanged: the backlog metric keeps its names and
 # labels and is counted in PostgreSQL.
