@@ -1764,6 +1764,10 @@ jobs:
           terraform -chdir=deploy/terraform/gcp-vm init -backend=false
           terraform -chdir=deploy/terraform/gcp-vm validate
           terraform -chdir=deploy/terraform/gcp-vm test
+          terraform -chdir=deploy/terraform/azure-vm fmt -check -recursive
+          terraform -chdir=deploy/terraform/azure-vm init -backend=false
+          terraform -chdir=deploy/terraform/azure-vm validate
+          terraform -chdir=deploy/terraform/azure-vm test
           bash deploy/bootstrap/tests/test.sh
 
   artifact-runtime:

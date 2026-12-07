@@ -1,0 +1,226 @@
+# Checks with mocked providers: no Azure subscription needed.
+#   terraform test
+mock_provider "azurerm" {
+  mock_resource "azurerm_resource_group" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg" }
+  }
+  mock_resource "azurerm_virtual_network" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.Network/virtualNetworks/opengeni" }
+  }
+  mock_resource "azurerm_subnet" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.Network/virtualNetworks/opengeni/subnets/machines" }
+  }
+  mock_resource "azurerm_network_security_group" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.Network/networkSecurityGroups/opengeni" }
+  }
+  mock_resource "azurerm_application_security_group" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.Network/applicationSecurityGroups/opengeni" }
+  }
+  mock_resource "azurerm_network_interface" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.Network/networkInterfaces/opengeni" }
+  }
+  mock_resource "azurerm_managed_disk" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.Compute/disks/opengeni" }
+  }
+  mock_resource "azurerm_linux_virtual_machine" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.Compute/virtualMachines/opengeni" }
+  }
+  mock_resource "azurerm_storage_container" {
+    defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.Storage/storageAccounts/opengeniabc123/blobServices/default/containers/config" }
+  }
+  mock_resource "azurerm_key_vault_secret" {
+    defaults = {
+      id                      = "https://opengeniabc123.vault.azure.net/secrets/s/0123456789abcdef0123456789abcdef"
+      resource_versionless_id = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.KeyVault/vaults/opengeniabc123/secrets/s"
+    }
+  }
+  mock_data "azurerm_client_config" {
+    defaults = {
+      tenant_id = "00000000-0000-0000-0000-000000000001"
+      object_id = "00000000-0000-0000-0000-000000000002"
+    }
+  }
+  mock_resource "azurerm_public_ip" {
+    defaults = {
+      id         = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.Network/publicIPAddresses/opengeni"
+      ip_address = "198.51.100.7"
+    }
+  }
+  mock_resource "azurerm_storage_account" {
+    defaults = {
+      id                    = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.Storage/storageAccounts/opengeniabc123"
+      primary_blob_endpoint = "https://opengeniabc123.blob.core.windows.net/"
+    }
+  }
+  mock_resource "azurerm_key_vault" {
+    defaults = {
+      id        = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.KeyVault/vaults/opengeniabc123"
+      vault_uri = "https://opengeniabc123.vault.azure.net/"
+    }
+  }
+  mock_resource "azurerm_user_assigned_identity" {
+    defaults = {
+      id           = "/subscriptions/00000000-0000-0000-0000-000000000003/resourceGroups/opengeni-rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/opengeni"
+      client_id    = "11111111-1111-1111-1111-111111111111"
+      principal_id = "22222222-2222-2222-2222-222222222222"
+    }
+  }
+}
+
+mock_provider "time" {}
+mock_provider "random" {}
+mock_provider "tls" {
+  mock_resource "tls_private_key" {
+    defaults = { public_key_openssh = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILb6UOJa+XUmfpgib01Wbs4CuPgNE972w2w8a/Bn/k20" }
+  }
+}
+
+variables {
+  region        = "norwayeast"
+  allowed_cidrs = ["203.0.113.10/32"]
+  host_count    = 2
+  host_bundle   = { path = "tests/plan.tftest.hcl", sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }
+  opengeni_ref  = "9c7a53250764babc178d31eb90f50c14f2d2bd73"
+  images = {
+    opengeni_tag        = "canary"
+    compute_control_tag = "sha-test"
+    sandbox             = "ghcr.io/cloudgeni-ai/opengeni-sandbox@sha256:00"
+    desktop             = "ghcr.io/cloudgeni-ai/opengeni-desktop@sha256:00"
+    host_base           = "docker.io/library/ubuntu:24.04@sha256:00"
+  }
+}
+
+run "each_host_has_its_own_identity_state_disk_and_certificate" {
+  command = apply
+
+  assert {
+    condition     = length(azurerm_user_assigned_identity.host) == 2 && length(azurerm_managed_disk.state) == 2 && length(azurerm_key_vault_secret.host) == 2
+    error_message = "every host needs its own identity, state disk and certificate secret"
+  }
+  assert {
+    condition     = alltrue([for d in azurerm_managed_disk.state : d.storage_account_type == "Premium_LRS"]) && alltrue([for a in azurerm_virtual_machine_data_disk_attachment.host : a.lun == 0])
+    error_message = "sandbox state must live on a managed disk (the temporary disk is wiped on stop)"
+  }
+  assert {
+    condition     = length([for k, a in azurerm_role_assignment.host : k if endswith(k, "/certificate") && a.role_definition_name == "Key Vault Secrets User"]) == 2 && alltrue([for k, a in azurerm_role_assignment.host : a.scope == azurerm_key_vault_secret.host[split("/", k)[0]].resource_versionless_id if endswith(k, "/certificate")])
+    error_message = "each host may read only its own certificate secret"
+  }
+  assert {
+    condition     = length([for a in azurerm_role_assignment.host : a if a.scope == azurerm_key_vault.main.id || a.scope == azurerm_storage_account.main.id]) == 0
+    error_message = "no host gets a vault-wide or account-wide grant"
+  }
+}
+
+run "machines_sync_their_roles_from_the_deployment_container" {
+  command = apply
+
+  assert {
+    condition     = keys(local.user_data) == ["opengeni-host-1", "opengeni-host-2", "stack"]
+    error_message = "one user data per machine"
+  }
+  assert {
+    condition     = azurerm_storage_blob.stack_env[0].name == "stack/opengeni-vm.env" && strcontains(azurerm_storage_blob.stack_env[0].source_content, "export ACCESS_SECRET='access-key'") && strcontains(azurerm_storage_blob.stack_env[0].source_content, "export ARCHIVE='az://archive/fleet'")
+    error_message = "the Opengeni VM's settings name the access-key secret and the archive"
+  }
+  assert {
+    condition     = strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export HOST_NAME='opengeni-host-1'") && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export CERT_SECRET='opengeni-host-1-certificate'") && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export SHARED=''") && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export PUBLIC_IP='198.51.100.7'")
+    error_message = "a host's settings carry its name, its own secret and its public address (blocked for its guests)"
+  }
+  assert {
+    condition     = azurerm_storage_account.main.shared_access_key_enabled == false && azurerm_key_vault.main.rbac_authorization_enabled == true
+    error_message = "storage takes no shared keys and the vault uses RBAC"
+  }
+}
+
+run "one_machine_runs_opengeni_and_its_sandboxes" {
+  command   = apply
+  state_key = "one_machine"
+
+  variables {
+    host_count                 = 0
+    opengeni_vm_runs_sandboxes = true
+    stack_vm_size              = "Standard_D8s_v6"
+  }
+
+  assert {
+    condition     = length(azurerm_linux_virtual_machine.host) == 0 && length(azurerm_virtual_machine_data_disk_attachment.stack) == 1 && keys(azurerm_managed_disk.state) == ["opengeni-vm"]
+    error_message = "one VM with its own state disk"
+  }
+  assert {
+    condition     = strcontains(azurerm_storage_blob.host_env["opengeni-vm"].source_content, "export SHARED='1'") && strcontains(azurerm_storage_blob.host_env["opengeni-vm"].source_content, "export PUBLIC_IP=''") && strcontains(azurerm_storage_blob.host_env["opengeni-vm"].source_content, "export HUGE_PCT='45'")
+    error_message = "the Opengeni VM's host shares the machine and its guests may reach Opengeni's public address"
+  }
+  assert {
+    condition     = azurerm_role_assignment.stack["certificate/opengeni-vm"].role_definition_name == "Key Vault Secrets Officer"
+    error_message = "the Opengeni VM writes its own host's certificate"
+  }
+  assert {
+    condition     = contains(azurerm_network_security_rule.https[0].source_address_prefixes, "198.51.100.7/32")
+    error_message = "its sandboxes reach Opengeni's public names from its own address"
+  }
+}
+
+run "hosts_join_an_existing_control_plane" {
+  command   = apply
+  state_key = "hosts_only"
+
+  variables {
+    allowed_cidrs    = []
+    existing_control = { url = "https://203.0.113.20:8443", dial_cidrs = ["203.0.113.21/32"] }
+  }
+
+  assert {
+    condition     = length(azurerm_linux_virtual_machine.stack) == 0 && length(azurerm_linux_virtual_machine.host) == 2 && output.url == null
+    error_message = "hosts only: no Opengeni VM"
+  }
+  assert {
+    condition     = azurerm_network_security_rule.host_from_control.source_address_prefixes == toset(["203.0.113.21/32"]) && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export ADVERTISE='public'") && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export CONTROL_URL='https://203.0.113.20:8443'")
+    error_message = "compute-control dials the hosts' public addresses from its own"
+  }
+}
+
+run "a_new_model_key_reaches_the_opengeni_vm" {
+  command = apply
+
+  variables {
+    model = { base_url = "https://example.test/v1", name = "m", api_key = "k2" }
+  }
+
+  assert {
+    condition     = strcontains(azurerm_storage_blob.stack_env[0].source_content, "export MODEL_SECRET='model-api-key'") && strcontains(azurerm_storage_blob.stack_env[0].source_content, "export MODEL_SECRET_VERSION='${azurerm_key_vault_secret.model[0].value_wo_version}'")
+    error_message = "the model key's version is part of the Opengeni VM's settings"
+  }
+}
+
+run "refuses_open_access" {
+  command = plan
+
+  variables {
+    allowed_cidrs = ["0.0.0.0/0"]
+  }
+
+  expect_failures = [var.allowed_cidrs]
+}
+
+run "refuses_a_new_zone_after_the_first_apply" {
+  command = plan
+
+  variables {
+    zone = "2"
+  }
+
+  expect_failures = [terraform_data.fixed]
+}
+
+run "refuses_turning_one_machine_into_hosts_only" {
+  command   = plan
+  state_key = "one_machine"
+
+  variables {
+    host_count       = 0
+    allowed_cidrs    = []
+    existing_control = { url = "https://203.0.113.20:8443", dial_cidrs = ["203.0.113.21/32"] }
+  }
+
+  expect_failures = [terraform_data.fixed]
+}
