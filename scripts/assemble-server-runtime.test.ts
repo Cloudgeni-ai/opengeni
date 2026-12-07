@@ -23,6 +23,7 @@ const guardedSource =
 
 test("the API image keeps the model catalog upsert command the ops workflow runs", () => {
   expect(API_RUNTIME_PACKAGE_SCRIPTS).toContain("model-catalog:upsert");
+  expect(API_RUNTIME_PACKAGE_SCRIPTS).toContain("auth:reencrypt-tokens");
   expect(API_RUNTIME_COMMAND_ENTRIES.map(([, path]) => path)).toContain(
     "scripts/upsert-model-catalog.ts",
   );

@@ -68,6 +68,7 @@ import {
 } from "@opengeni/contracts";
 import {
   declaredRejectionReason,
+  delegatedRequestLogAttributes,
   httpRejectionFactsFromEnvelope,
   httpRejectionFactsFromError,
   readRejectionEnvelope,
@@ -1032,16 +1033,26 @@ export function createAppComposition(
   const [currentManagedAuthSecret, ...retiredManagedAuthSecrets] =
     resolveBetterAuthVerificationSecrets(deps.settings);
   if (managedAuth && currentManagedAuthSecret && retiredManagedAuthSecrets.length > 0) {
-    const cookieNames = managedAuth.$context.then((context) =>
-      managedAuthCookieNames(context.authCookies),
+    // A failed Better Auth start fails its own routes; re-signing then stays off.
+    const cookieNames = managedAuth.$context.then(
+      (context) => managedAuthCookieNames(context.authCookies),
+      (error: unknown) => {
+        observability.warn("Better Auth cookie re-signing is off: Better Auth failed to start", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return null;
+      },
     );
     app.use("*", async (c, next) => {
-      resignRetiredManagedAuthCookies(
-        c.req.raw.headers,
-        currentManagedAuthSecret,
-        retiredManagedAuthSecrets,
-        await cookieNames,
-      );
+      const names = await cookieNames;
+      if (names) {
+        resignRetiredManagedAuthCookies(
+          c.req.raw.headers,
+          currentManagedAuthSecret,
+          retiredManagedAuthSecrets,
+          names,
+        );
+      }
       await next();
     });
   }
@@ -1299,6 +1310,10 @@ export function createAppComposition(
                   resolveFirstPartyDelegationVerificationSecrets(deps.settings),
                 )
               : {}),
+            ...(await delegatedRequestLogAttributes(
+              c.req.raw.headers,
+              resolveFirstPartyDelegationVerificationSecrets(deps.settings),
+            )),
           });
         } catch (error) {
           const status = httpStatusForError(error);

@@ -3,9 +3,7 @@
  * secret during a Better Auth secret rotation (docs/deployment.md, "Rotating
  * signing secrets"). Run it inside an API pod after the switch has rolled out:
  *
- *   bun apps/api/dist/process/reencrypt-managed-auth-tokens.js [--check]
- *
- * (from a source checkout: `bun apps/api/src/reencrypt-managed-auth-tokens.ts`).
+ *   bun run auth:reencrypt-tokens [-- --check]
  *
  * `--check` only counts. Exits 1 when a token can't be decrypted or, with
  * `--check`, when any token still needs rewriting.
@@ -13,8 +11,8 @@
 import { dbSearchPath, getSettings } from "@opengeni/config";
 import type { ManagedEmailTransport } from "@opengeni/core";
 import { createDb, type DbClient } from "@opengeni/db";
-import { createManagedAuth } from "./auth/managed-auth";
-import { reencryptManagedAuthTokens } from "./auth/managed-auth-secret-rotation";
+import { createManagedAuth } from "../apps/api/src/auth/managed-auth";
+import { reencryptManagedAuthTokens } from "../apps/api/src/auth/managed-auth-secret-rotation";
 
 const noEmail: ManagedEmailTransport = {
   sender: "none@invalid",
@@ -24,8 +22,10 @@ const noEmail: ManagedEmailTransport = {
   },
 };
 
-async function main(): Promise<void> {
-  const check = process.argv.includes("--check");
+export async function runReencryptManagedAuthTokens(
+  argv: readonly string[] = process.argv,
+): Promise<void> {
+  const check = argv.includes("--check");
   const settings = getSettings();
   const searchPath = dbSearchPath(settings);
   const client: DbClient = createDb(settings.databaseUrl, {
@@ -44,5 +44,7 @@ async function main(): Promise<void> {
   }
 }
 
-await main();
-process.exit();
+if (import.meta.main) {
+  await runReencryptManagedAuthTokens();
+  process.exit();
+}

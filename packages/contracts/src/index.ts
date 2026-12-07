@@ -4910,9 +4910,22 @@ export async function signedDelegatedAccessTokenClaims(
   secrets: VerificationSecrets,
   token: string,
 ): Promise<DelegatedAccessTokenPayload | null> {
-  for (const secret of verificationSecretList(secrets)) {
+  return (await signedDelegatedAccessTokenClaimsWithKey(secrets, token))?.payload ?? null;
+}
+
+/**
+ * {@link signedDelegatedAccessTokenClaims}, also saying which secret verified
+ * the signature: the current one, or one being retired during a rotation.
+ * For request telemetry only; never authority.
+ */
+export async function signedDelegatedAccessTokenClaimsWithKey(
+  secrets: VerificationSecrets,
+  token: string,
+): Promise<{ payload: DelegatedAccessTokenPayload; key: "current" | "previous" } | null> {
+  const list = verificationSecretList(secrets);
+  for (const [index, secret] of list.entries()) {
     const payload = await signedDelegatedAccessTokenPayload(secret, token);
-    if (payload) return payload;
+    if (payload) return { payload, key: index === 0 ? "current" : "previous" };
   }
   return null;
 }

@@ -50,6 +50,8 @@ export type ManagedAuthTokenReencryption = {
   current: number;
   /** Tokens rewritten under the current secret (counted, not written, when checking). */
   reencrypted: number;
+  /** Tokens left alone because they changed (for example a refresh) after being read. */
+  changedMeanwhile: number;
   /** Tokens no configured secret can decrypt, by sign-in identity id. */
   unreadable: string[];
 };
@@ -61,15 +63,21 @@ export type ManagedAuthTokenReencryption = {
  * `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` is still set, and again with
  * `check` to confirm nothing is left. Each write only lands if the token is
  * unchanged since it was read, so a concurrent refresh always wins.
+ * Identities are read in id order by key, so rows added or removed during the
+ * scan never shift it.
  */
 export async function reencryptManagedAuthTokens(
   auth: ManagedAuth,
   options: { check?: boolean; pageSize?: number } = {},
 ): Promise<ManagedAuthTokenReencryption> {
+  const result: ManagedAuthTokenReencryption = {
+    current: 0,
+    reencrypted: 0,
+    changedMeanwhile: 0,
+    unreadable: [],
+  };
   const context = await auth.$context;
-  if (!context.options.account?.encryptOAuthTokens) {
-    return { current: 0, reencrypted: 0, unreadable: [] };
-  }
+  if (!context.options.account?.encryptOAuthTokens) return result;
   const key = context.secretConfig;
   if (typeof key === "string") {
     throw new Error(
@@ -78,16 +86,16 @@ export async function reencryptManagedAuthTokens(
   }
   const currentPrefix = `$ba$${key.currentVersion}$`;
   const pageSize = options.pageSize ?? 200;
-  const result: ManagedAuthTokenReencryption = { current: 0, reencrypted: 0, unreadable: [] };
-  for (let offset = 0; ; offset += pageSize) {
+  for (let lastId: string | undefined; ;) {
     const accounts = await context.adapter.findMany<Record<string, unknown>>({
       model: "account",
+      where: lastId === undefined ? [] : [{ field: "id", operator: "gt", value: lastId }],
       limit: pageSize,
-      offset,
       sortBy: { field: "id", direction: "asc" },
     });
     for (const account of accounts) {
       const id = String(account.id);
+      lastId = id;
       for (const field of ENCRYPTED_TOKEN_FIELDS) {
         const stored = account[field];
         if (typeof stored !== "string" || !looksEncrypted(stored)) continue;
@@ -102,9 +110,11 @@ export async function reencryptManagedAuthTokens(
           result.unreadable.push(id);
           continue;
         }
-        result.reencrypted += 1;
-        if (options.check) continue;
-        await context.adapter.update({
+        if (options.check) {
+          result.reencrypted += 1;
+          continue;
+        }
+        const written = await context.adapter.update({
           model: "account",
           where: [
             { field: "id", value: id },
@@ -112,6 +122,8 @@ export async function reencryptManagedAuthTokens(
           ],
           update: { [field]: await symmetricEncrypt({ key, data: plain }) },
         });
+        if (written) result.reencrypted += 1;
+        else result.changedMeanwhile += 1;
       }
     }
     if (accounts.length < pageSize) return result;

@@ -69,10 +69,28 @@ describe("Better Auth secret rotation", () => {
       { id: "c", accessToken: null, refreshToken: await bare("refresh-c") },
       { id: "d", accessToken: null, refreshToken: "0a1b2c3d" },
     ];
+    const refreshedMeanwhile = await symmetricEncrypt({
+      key: rotating.secretConfig,
+      data: "refreshed-c",
+    });
     let raced = false;
     const adapter = {
-      findMany: async ({ limit, offset }: { limit: number; offset: number }) =>
-        rows.slice(offset, offset + limit).map((row) => ({ ...row })),
+      findMany: async ({
+        where,
+        limit,
+      }: {
+        where: Array<{ field: string; operator: string; value: string }>;
+        limit: number;
+      }) => {
+        const after = where[0]?.value;
+        const page = rows
+          .filter((row) => after === undefined || String(row.id) > after)
+          .slice(0, limit)
+          .map((row) => ({ ...row }));
+        // An identity added during the scan must not shift it.
+        if (after === undefined) rows.unshift({ id: "0", accessToken: null, refreshToken: null });
+        return page;
+      },
       update: async ({
         where,
         update,
@@ -84,7 +102,7 @@ describe("Better Auth secret rotation", () => {
         // Simulate a refresh that lands between the read and the write.
         if (row.id === "c" && !raced) {
           raced = true;
-          row.refreshToken = "$ba$1$refreshed-meanwhile";
+          row.refreshToken = refreshedMeanwhile;
         }
         if (row[where[1]!.field] !== where[1]!.value) return null;
         Object.assign(row, update);
@@ -102,21 +120,31 @@ describe("Better Auth secret rotation", () => {
     expect(await reencryptManagedAuthTokens(auth, { check: true, pageSize: 2 })).toEqual({
       current: 1,
       reencrypted: 3,
+      changedMeanwhile: 0,
       unreadable: ["d"],
     });
     expect(await reencryptManagedAuthTokens(auth, { pageSize: 2 })).toEqual({
       current: 1,
-      reencrypted: 3,
+      reencrypted: 2,
+      changedMeanwhile: 1,
+      unreadable: ["d"],
+    });
+    expect(await reencryptManagedAuthTokens(auth, { check: true, pageSize: 2 })).toEqual({
+      current: 4,
+      reencrypted: 0,
+      changedMeanwhile: 0,
       unreadable: ["d"],
     });
     const after = await contextFor(CURRENT);
     const read = (value: unknown) =>
       symmetricDecrypt({ key: after.secretConfig, data: String(value) });
-    expect(await read(rows[0]!.accessToken)).toBe("access-a");
-    expect(await read(rows[0]!.refreshToken)).toBe("refresh-a");
-    expect(await read(rows[1]!.refreshToken)).toBe("refresh-b");
-    expect(rows[1]!.accessToken).toBe("plain-not-encrypted");
-    expect(rows[2]!.refreshToken).toBe("$ba$1$refreshed-meanwhile");
+    const row = (id: string) => rows.find((candidate) => candidate.id === id)!;
+    expect(await read(row("a").accessToken)).toBe("access-a");
+    expect(await read(row("a").refreshToken)).toBe("refresh-a");
+    expect(await read(row("b").refreshToken)).toBe("refresh-b");
+    expect(row("b").accessToken).toBe("plain-not-encrypted");
+    expect(row("c").refreshToken).toBe(refreshedMeanwhile);
+    expect(await read(row("c").refreshToken)).toBe("refreshed-c");
   });
 
   test("re-encryption refuses to run outside versioned mode", async () => {

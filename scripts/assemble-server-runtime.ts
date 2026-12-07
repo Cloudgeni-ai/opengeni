@@ -139,6 +139,8 @@ export const API_RUNTIME_SCRIPT_COMMANDS = [
   { script: "catalog:import", path: "scripts/import-integrations-catalog.ts" },
   // The opengeni-ops Update Model Catalog workflow.
   { script: "model-catalog:upsert", path: "scripts/upsert-model-catalog.ts" },
+  // Run by hand during a Better Auth secret rotation (docs/deployment.md).
+  { script: "auth:reencrypt-tokens", path: "scripts/reencrypt-managed-auth-tokens.ts" },
 ] as const;
 
 /** Every script kept in the slim API root package.json. */

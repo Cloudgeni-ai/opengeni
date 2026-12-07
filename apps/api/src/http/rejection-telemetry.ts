@@ -3,6 +3,8 @@ import {
   ErrorCode,
   Permission,
   signedDelegatedAccessTokenClaims,
+  signedDelegatedAccessTokenClaimsWithKey,
+  type DelegatedAccessTokenPayload,
   type VerificationSecrets,
 } from "@opengeni/contracts";
 import {
@@ -194,6 +196,60 @@ export type RejectedCallerAttributes = {
   callerCredentialKey?: string;
   callerAgent?: string;
 };
+
+export type DelegatedRequestAttributes = {
+  /** The token's signed principal kind. */
+  delegatedPrincipalKind?: DelegatedAccessTokenPayload["principalKind"];
+  /** Who minted the token, from its subject's prefix (a closed set; never the id). */
+  delegatedMintedBy?: DelegatedTokenMinter;
+  /** `service_initiator` (`ogd2_`), `developer_setup` (`ogd3_`) or `standard` (`ogd_`). */
+  delegatedEnvelope?: "standard" | "service_initiator" | "developer_setup";
+  /** Which delegation secret verified the signature; `none` when none did. */
+  delegatedKey: "current" | "previous" | "none";
+};
+
+const DELEGATED_TOKEN_MINTERS = ["worker", "sandbox", "site", "service", "user"] as const;
+export type DelegatedTokenMinter = (typeof DELEGATED_TOKEN_MINTERS)[number] | "other";
+
+/**
+ * Log facts for a request carrying a delegated bearer (`ogd_`, `ogd2_`,
+ * `ogd3_`), accepted or not: its principal kind, who minted it and which
+ * delegation secret verified it. During a rotation, `delegatedKey: previous`
+ * shows who still sends tokens signed with the retired secret, and when the
+ * retired secret can be dropped. Content-free: no subject, workspace or token
+ * value. Undefined for any other request.
+ */
+export async function delegatedRequestLogAttributes(
+  headers: Headers,
+  delegationSecrets: VerificationSecrets | undefined,
+): Promise<DelegatedRequestAttributes | undefined> {
+  const bearer = BEARER.exec(headers.get("authorization")?.trim() ?? "")?.[1];
+  if (!bearer?.startsWith("ogd")) return undefined;
+  const verified =
+    delegationSecrets && delegationSecrets.length > 0
+      ? await signedDelegatedAccessTokenClaimsWithKey(delegationSecrets, bearer).catch(() => null)
+      : null;
+  if (!verified) return { delegatedKey: "none" };
+  const { payload } = verified;
+  return {
+    delegatedPrincipalKind: payload.principalKind,
+    delegatedMintedBy: delegatedTokenMinter(payload.subjectId),
+    delegatedEnvelope: bearer.startsWith("ogd3_")
+      ? "developer_setup"
+      : bearer.startsWith("ogd2_")
+        ? "service_initiator"
+        : "standard",
+    delegatedKey: verified.key,
+  };
+}
+
+/** Opengeni's own minters name their subject `<minter>:...`; anything else is `other`. */
+export function delegatedTokenMinter(subjectId: string): DelegatedTokenMinter {
+  const prefix = subjectId.split(":", 1)[0];
+  return (DELEGATED_TOKEN_MINTERS as readonly string[]).includes(prefix ?? "")
+    ? (prefix as DelegatedTokenMinter)
+    : "other";
+}
 
 const BEARER = /^Bearer ([^\s]{1,16384})$/;
 const USER_AGENT_PRODUCT =

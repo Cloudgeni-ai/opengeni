@@ -1487,7 +1487,7 @@ running agents keep working. The effects that remain are listed below.
 | --- | --- |
 | `OPENGENI_DELEGATION_SECRET_PREVIOUS` | Delegated access tokens (`ogd_`, `ogd2_`, `ogd3_`), calling-workspace proofs (both the valid and the expired check), interaction frame-proxy grants, artifact catalog cursors, and secret-leak ledger lines written into sandboxes. |
 | `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` | Session and remember-me cookies (re-signed under the current value as each request arrives), session-set CSRF tokens, and stored sign-in (OAuth) tokens. |
-| `OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS` | Signed browser state of round trips in progress: GitHub App setup and install, Codex and SuperGrok sign-in, and Office workbook tickets. Personal GitHub and integration connect returns use `OPENGENI_INTEGRATIONS_STATE_SECRET` instead, which has no previous value. |
+| `OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS` | Signed browser state of round trips in progress: GitHub App setup and install, and Codex and SuperGrok sign-in. Personal GitHub and integration connect returns use `OPENGENI_INTEGRATIONS_STATE_SECRET` instead, which has no previous value. |
 
 Unset, nothing changes. New values are always signed, sealed or encrypted
 with the current secret. While any `_PREVIOUS` value is set, the API logs "a
@@ -1546,11 +1546,21 @@ every API and worker pod to run each one before starting the next:
 3. Unset `_PREVIOUS` once everything signed under the old value has expired:
    one hour for tokens Opengeni mints, and up to 24 hours if an embedding host
    mints delegated tokens with the shared secret itself. For the manifest-state
-   secret, wait 24 hours.
+   secret, wait 24 hours. The API's "HTTP request completed" log records
+   `delegatedKey` (`current`, `previous` or `none`), `delegatedMintedBy` and
+   `delegatedPrincipalKind` for every request with a delegated token, so
+   requests still signed with the old value show who has yet to switch.
 
 Delegated tokens and frame-proxy grants are bearer tokens: anyone holding the
 old value can still mint ones that are accepted until step 3. When the old
 value may be exposed, run step 3 as soon as the wait allows.
+
+When the old value is known or suspected to be leaked, skip the overlap
+instead: make the new value current without `_PREVIOUS` in one rollout. Every
+token, grant, proof and round trip signed with the old value then fails once
+(agent turns and tool calls in flight, delegated tokens embedding hosts hold,
+sign-ins in progress), and live browser and computer controllers re-provision.
+Switch embedding hosts in the same window.
 
 To roll back step 1 or 2, go back to the previous step's settings. After step
 3, undoing it means rotating again.
@@ -1567,8 +1577,8 @@ tokens:
    Better Auth reads sign-in tokens stored before the switch only with it.
 2. Once every API and worker pod runs the switch, re-encrypt stored sign-in
    tokens under the new value from an API pod:
-   `bun apps/api/dist/process/reencrypt-managed-auth-tokens.js`. Then run it
-   with `--check` until it reports nothing left to re-encrypt. Tokens it
+   `bun run auth:reencrypt-tokens`. Then run it
+   with `-- --check` until it reports nothing left to re-encrypt. Tokens it
    reports as unreadable were already unreadable before the rotation; those
    people sign in with that provider again.
 3. After the session lifetime (7 days by default), unset
@@ -1578,7 +1588,14 @@ tokens:
 
 During the switch's rollout, pods still on the old value refuse cookies and
 CSRF tokens that updated pods issued and can't read sign-in tokens they
-stored, so finish the rollout promptly.
+stored, so finish the rollout promptly. A social sign-in started before the
+switch and finished after it fails once, because its short-lived state cookie
+isn't re-signed; the person signs in again.
+
+The old Better Auth value never works alone: session cookies also need a
+session in the database, CSRF tokens the browser's session-set cookie, and
+stored tokens database access. So the overlap is safe even when the old value
+may be exposed.
 
 The switch's release is a rollback floor: older releases can't read the
 versioned tokens it stores, and going back to the old value alone has the same
