@@ -1911,8 +1911,10 @@ export function isProviderUnreachableTransportError(error: unknown): boolean {
   return opaqueConnectionError && !otherCode;
 }
 
+// UND_ERR_CONNECT_TIMEOUT is undici's spelling of a connection that did not
+// open in time (Node's ETIMEDOUT while connecting): nothing was sent.
 const TRANSIENT_TRANSPORT_CODE =
-  /^(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|EPIPE|ENETUNREACH|EHOSTUNREACH|ENETDOWN)$/i;
+  /^(?:ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|EAI_AGAIN|ECONNREFUSED|EPIPE|ENETUNREACH|EHOSTUNREACH|ENETDOWN)$/i;
 
 /**
  * A network fault code anywhere on the Error.cause chain. SDK and runner

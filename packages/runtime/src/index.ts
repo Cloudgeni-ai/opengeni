@@ -10039,6 +10039,11 @@ const MCP_CONNECTIVITY_ERROR_CODES = new Set([
   "ECONNREFUSED",
   "EPIPE",
 ]);
+// Undici's typed transport failures, retried only at the required first-party
+// connect/tools-list boundary: a socket lost mid-request, and a connection
+// that did not open in time (undici's own spelling of ETIMEDOUT while
+// connecting, as when the API is being replaced or briefly overloaded).
+const MCP_SETUP_TRANSPORT_ERROR_CODES = new Set(["UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"]);
 const MCP_REQUEST_TIMEOUT_MESSAGES = new Set([
   "Request timed out",
   "MCP error -32001: Request timed out",
@@ -10063,7 +10068,7 @@ function inspectMcpTransportError(
   complete: boolean;
   hasConnectionClosed: boolean;
   hasConnectivityCode: boolean;
-  hasSetupSocketCode: boolean;
+  hasSetupTransportCode: boolean;
   hasConnectivityMarker: boolean;
   hasTypedError: boolean;
   hasRequestTimeout: boolean;
@@ -10076,7 +10081,7 @@ function inspectMcpTransportError(
   const statuses: number[] = [];
   let hasConnectionClosed = false;
   let hasConnectivityCode = false;
-  let hasSetupSocketCode = false;
+  let hasSetupTransportCode = false;
   let hasConnectivityMarker = false;
   let hasTypedError = false;
   let hasRequestTimeout = false;
@@ -10125,7 +10130,9 @@ function inspectMcpTransportError(
         statuses.push(value);
       }
     }
-    if (code === "UND_ERR_SOCKET") hasSetupSocketCode = true;
+    if (typeof code === "string" && MCP_SETUP_TRANSPORT_ERROR_CODES.has(code)) {
+      hasSetupTransportCode = true;
+    }
     if (typeof code === "string" && MCP_CONNECTIVITY_ERROR_CODES.has(code.toUpperCase())) {
       hasConnectivityCode = true;
     }
@@ -10178,7 +10185,7 @@ function inspectMcpTransportError(
     complete,
     hasConnectionClosed,
     hasConnectivityCode,
-    hasSetupSocketCode,
+    hasSetupTransportCode,
     hasConnectivityMarker,
     hasTypedError,
     hasRequestTimeout,
@@ -10222,11 +10229,12 @@ function isRawMcpTransportConnectivityError(
   if (options.recoverySafeSetup === true && inspection.statuses.includes(404)) {
     return true;
   }
-  // Undici's typed socket loss is safe to recover only during the explicit
-  // first-party initialize/tools-list boundary, never after a tool invocation.
+  // Undici's typed socket loss and connect timeout are safe to recover only
+  // during the explicit first-party initialize/tools-list boundary, never
+  // after a tool invocation.
   if (
     inspection.hasConnectivityCode ||
-    (options.recoverySafeSetup === true && inspection.hasSetupSocketCode)
+    (options.recoverySafeSetup === true && inspection.hasSetupTransportCode)
   ) {
     return true;
   }
@@ -10335,7 +10343,7 @@ function markFirstPartyMcpSetupFailure(error: object, options: McpTransportError
   // be configuration/programming faults, not evidence that our API is down.
   if (
     inspection.hasConnectivityCode ||
-    inspection.hasSetupSocketCode ||
+    inspection.hasSetupTransportCode ||
     inspection.statuses.some((status) => status === 502 || status === 503 || status === 504)
   ) {
     firstPartyMcpSetupFailures.add(error);
