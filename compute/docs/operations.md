@@ -637,7 +637,11 @@ to hosts that offer them; other pools' teams reach none.
   the old host once the new one has registered (admissions took the new
   room, say), the old host goes all the same, and ordinary growth covers
   any more; a group already a host past its maximum is not grown again,
-  that host standing in as the replacement.
+  that host standing in as the replacement. The replacement counts once
+  the group has one more live host than when it asked; one that does not
+  come into service within `--scale-drain-within-s` (it shows as a
+  stalled host) is given up on, and the old host keeps serving and is
+  left be as long.
   A rotation is not taken back when the group would grow, as a shrink's
   drain is: the replacement is already there. A drain that does not
   finish within `--scale-drain-within-s` is taken back, as for a shrink,

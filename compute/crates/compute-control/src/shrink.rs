@@ -328,9 +328,12 @@ pub struct Shrinker {
 /// A host more asked of the group to replace one past its age.
 #[derive(Debug)]
 struct Surge {
-    /// The group's live hosts when it was asked: the replacement is a live
-    /// host not among them, not merely a larger target or no host booting.
-    before: HashSet<String>,
+    /// The host it replaces.
+    name: String,
+    /// How many live hosts the group has once the replacement has come:
+    /// one more than when it was asked, so a host lost and made again
+    /// meanwhile, a larger target, or no host booting is not taken for it.
+    need: u32,
     /// When it was asked.
     at: Instant,
     /// Whether the group took the growth.
@@ -338,9 +341,9 @@ struct Surge {
 }
 
 impl Surge {
-    /// Whether a live host has joined the group since it was asked.
+    /// Whether the group has the live host more it was asked for.
     fn arrived(&self, look: &Look<'_>) -> bool {
-        self.granted && live_names(look).any(|name| !self.before.contains(name))
+        self.granted && live_hosts(look) >= self.need
     }
 }
 
@@ -507,6 +510,19 @@ impl Shrinker {
     /// without it, or else a host more first.
     fn rotation(&mut self, rules: &Shrinking, look: &Look<'_>, capable: bool) -> Option<Step> {
         rules.rotate_after?;
+        if let Some(surge) = self.surge.take_if(|surge| {
+            surge.granted
+                && look.now.duration_since(surge.at) >= rules.drain_within
+                && !surge.arrived(look)
+        }) {
+            // Its host never came, or came and never registered (it then
+            // shows as stalled, as any host that does not). The old host
+            // keeps serving, and is left be for as long.
+            tracing::warn!(host = %surge.name, within = ?rules.drain_within, "the host the group grew by to replace a host did not come into service in time; leaving that host be as long");
+            self.cooling
+                .insert(surge.name, look.now + rules.drain_within);
+            return Some(Step::Hold);
+        }
         let aged = look.aged.iter().find(|aged| {
             !self.cooling.contains_key(&aged.name)
                 && look.members.iter().any(|member| {
@@ -550,18 +566,16 @@ impl Shrinker {
                     .unwrap_or(Step::Hold),
             );
         }
-        if let Some(surge) = self.surge.as_ref().filter(|surge| surge.granted) {
-            if look.now.duration_since(surge.at) < rules.drain_within {
-                // Its host has not registered yet.
-                return Some(Step::Hold);
-            }
-            tracing::warn!(host = %aged.name, within = ?rules.drain_within, "the host the group grew by to replace a host never registered; asking again");
+        if self.surge.as_ref().is_some_and(|surge| surge.granted) {
+            // Its host has not come into service yet.
+            return Some(Step::Hold);
         }
         // The new host counts as a change: the group does not shrink it
         // away before the old one has gone.
         self.changed = Some(look.now);
         self.surge = Some(Surge {
-            before: live_names(look).map(str::to_owned).collect(),
+            name: aged.name.clone(),
+            need: live_hosts(look).saturating_add(1),
             at: look.now,
             granted: false,
         });
@@ -589,10 +603,11 @@ impl Shrinker {
         }
     }
 
-    /// Takes in that the group is already a host past its maximum, which
-    /// only a rotation grows it to (one an earlier leader asked for, say):
-    /// that host, once live, stands in for the replacement of host `name`.
-    pub fn already_replaced(&mut self, name: &str) {
+    /// Takes in that the group is already a host past its maximum
+    /// `max_hosts`, which only a rotation grows it to (one an earlier
+    /// leader asked for, say): that host stands in for the replacement of
+    /// host `name` once the group has that many live hosts.
+    pub fn already_replaced(&mut self, name: &str, max_hosts: u32) {
         let Some(surge) = self.surge.as_mut() else {
             return;
         };
@@ -603,7 +618,7 @@ impl Shrinker {
             );
         }
         surge.granted = true;
-        surge.before.clear();
+        surge.need = max_hosts.saturating_add(1);
     }
 
     /// The member someone else drains that is due to be adopted, if
@@ -947,13 +962,8 @@ fn resumable<'a>(look: &Look<'a>) -> Option<(&'a str, u64)> {
 /// How many of the group's members have a live host, which takes
 /// sandboxes.
 fn live_hosts(look: &Look<'_>) -> u32 {
-    u32::try_from(live_names(look).count()).unwrap_or(u32::MAX)
-}
-
-/// The members of the group not leaving whose hosts have registered and do
-/// not drain.
-fn live_names<'a>(look: &'a Look<'_>) -> impl Iterator<Item = &'a str> {
-    look.members
+    let live = look
+        .members
         .iter()
         .filter(|member| !member.leaving)
         .filter(|member| {
@@ -961,7 +971,8 @@ fn live_names<'a>(look: &'a Look<'_>) -> impl Iterator<Item = &'a str> {
                 .get(&member.name)
                 .is_some_and(|host| !host.draining)
         })
-        .map(|member| member.name.as_str())
+        .count();
+    u32::try_from(live).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]

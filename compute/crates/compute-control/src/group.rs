@@ -555,14 +555,23 @@ impl GcpGroup {
     /// kernel and bundle). Needs only `compute.instances.get`, which
     /// fencing needs too.
     pub async fn made(&self, name: &str) -> anyhow::Result<Option<Made>> {
+        let Some(zone) = self.zone_of(name).await? else {
+            return Ok(None);
+        };
         let token = self.token().await?;
         let response = self
             .http
-            .get(self.instance_url(name))
+            .get(self.instance_url(&zone, name))
             .bearer_auth(token)
             .send()
             .await?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
+            if !matches!(self.location, Location::Zone(_)) {
+                // Not where a regional group's listing put it: located
+                // afresh at the next read, never taken for gone.
+                self.forget_zone(name);
+                anyhow::bail!("{name} is not in {zone}, where the group's listing put it");
+            }
             return Ok(None);
         }
         let made: MadeRead = response.error_for_status()?.json().await?;

@@ -1083,8 +1083,14 @@ fn a_rotation_asks_for_one_replacement_at_most() {
         Step::Drain("h-a".into())
     );
 
-    // A replacement that never registers is asked again after a drain
-    // window.
+    // A host lost and made again under another name meanwhile is no
+    // replacement: the group has no more live hosts than it had.
+    let remade = group(&[
+        ("h-a", 10, Live),
+        ("h-x", 25, Live),
+        ("h-c", 20, Live),
+        ("h-d", 30, Live),
+    ]);
     let mut shrinker = Shrinker::default();
     assert_eq!(
         at_three(&mut shrinker, start, &four),
@@ -1092,16 +1098,8 @@ fn a_rotation_asks_for_one_replacement_at_most() {
     );
     shrinker.replaced("h-a", Ok(()));
     assert_eq!(
-        at_three(
-            &mut shrinker,
-            start + RULES.drain_within.saturating_sub(secs(1)),
-            &four
-        ),
+        at_three(&mut shrinker, start + secs(60), &remade),
         Step::Hold
-    );
-    assert_eq!(
-        at_three(&mut shrinker, start + RULES.drain_within, &four),
-        Step::Replace("h-a".into())
     );
 
     // A group already a host past its maximum (an earlier leader's
@@ -1111,7 +1109,7 @@ fn a_rotation_asks_for_one_replacement_at_most() {
         rotate(&mut shrinker, start, &four, &not_spare),
         Step::Replace("h-a".into())
     );
-    shrinker.already_replaced("h-a");
+    shrinker.already_replaced("h-a", 3);
     assert_eq!(
         rotate(&mut shrinker, start + secs(1), &four, &not_spare),
         Step::Drain("h-a".into())
@@ -1129,6 +1127,54 @@ fn a_rotation_asks_for_one_replacement_at_most() {
         rotate(&mut shrinker, start + secs(30), &three(), &not_spare),
         Step::Replace("h-a".into())
     );
+}
+
+/// A replacement that does not come into service (listed but never
+/// registering, so always coming) is given up on after a drain window:
+/// the old host keeps serving and is left be as long, then asked for again.
+#[test]
+fn a_replacement_that_never_comes_into_service_is_given_up_on() {
+    let start = Instant::now();
+    let four = group(&[
+        ("h-a", 10, Live),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+        ("h-d", 30, Live),
+    ]);
+    let not_spare = [aged("h-a", 1, false)];
+    let at_three = |shrinker: &mut Shrinker, at: Instant, group: &Group| {
+        rotate_with(shrinker, at, ScaleDecision::Hold, group, &not_spare, 0, 3)
+    };
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        at_three(&mut shrinker, start, &four),
+        Step::Replace("h-a".into())
+    );
+    shrinker.replaced("h-a", Ok(()));
+    let stalled = |shrinker: &mut Shrinker, at: Instant| {
+        rotate_with(shrinker, at, ScaleDecision::Hold, &four, &not_spare, 1, 3)
+    };
+    assert_eq!(
+        stalled(
+            &mut shrinker,
+            start + RULES.drain_within.saturating_sub(secs(1))
+        ),
+        Step::Hold
+    );
+    assert_eq!(
+        stalled(&mut shrinker, start + RULES.drain_within),
+        Step::Hold
+    );
+    assert_eq!(
+        at_three(&mut shrinker, start + RULES.drain_within + secs(30), &four),
+        Step::Hold,
+        "left be, not asked for again at once"
+    );
+    assert_eq!(
+        at_three(&mut shrinker, start + RULES.drain_within * 2, &four),
+        Step::Replace("h-a".into())
+    );
+    assert_eq!(shrinker.seen(start).replacements, 1);
 }
 
 /// A rotation waits while the group grows anyway, and while a host of it
