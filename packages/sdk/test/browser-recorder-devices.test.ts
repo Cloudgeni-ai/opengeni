@@ -152,6 +152,15 @@ async function recordMeeting(
   return { recorder, chunks, snapshots };
 }
 
+/**
+ * Puts back a global a test replaced, so later test files in the same process
+ * can still assign their own.
+ */
+function restoreGlobal(name: string, descriptor: PropertyDescriptor | undefined): void {
+  if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+  else Reflect.deleteProperty(globalThis, name);
+}
+
 describe("a microphone that goes away mid-recording", () => {
   test("is opened again and records on in the same track, as a new run", async () => {
     const { recorder, chunks, snapshots } = await recordMeeting();
@@ -295,6 +304,7 @@ describe("a microphone that sends only digital silence", () => {
   let contextState: "running" | "suspended" = "running";
   let clock = 0;
   let nowSpy: ReturnType<typeof spyOn> | null = null;
+  const originalAudioContext = Object.getOwnPropertyDescriptor(globalThis, "AudioContext");
 
   class FakeAudioContext {
     sampleRate = 16_000;
@@ -336,7 +346,7 @@ describe("a microphone that sends only digital silence", () => {
 
   afterEach(() => {
     nowSpy?.mockRestore();
-    Object.defineProperty(globalThis, "AudioContext", { configurable: true, value: undefined });
+    restoreGlobal("AudioContext", originalAudioContext);
   });
 
   /** Let time pass for the recorder's watch, which looks four times a second. */
@@ -448,6 +458,8 @@ describe("a microphone that sends only digital silence", () => {
       close() {}
     }
     const realFetch = globalThis.fetch;
+    const originalWorkletNode = Object.getOwnPropertyDescriptor(globalThis, "AudioWorkletNode");
+    const originalPeerConnection = Object.getOwnPropertyDescriptor(globalThis, "RTCPeerConnection");
     Object.defineProperty(globalThis, "AudioWorkletNode", {
       configurable: true,
       value: FakeWorkletNode,
@@ -501,14 +513,8 @@ describe("a microphone that sends only digital silence", () => {
     } finally {
       globalThis.fetch = realFetch;
       Object.assign(devices, { getUserMedia: open });
-      Object.defineProperty(globalThis, "AudioWorkletNode", {
-        configurable: true,
-        value: undefined,
-      });
-      Object.defineProperty(globalThis, "RTCPeerConnection", {
-        configurable: true,
-        value: undefined,
-      });
+      restoreGlobal("AudioWorkletNode", originalWorkletNode);
+      restoreGlobal("RTCPeerConnection", originalPeerConnection);
     }
   });
 });

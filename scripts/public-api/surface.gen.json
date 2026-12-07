@@ -47206,10 +47206,13 @@
       "verify"
     ],
     "AzureLiveDataChannel": [
+      "addEventListener",
       "asRtcDataChannel",
       "close",
+      "dispatchEvent",
       "drain",
       "readyState",
+      "removeEventListener",
       "send"
     ],
     "BrowserAccountsApiError": [
@@ -47287,6 +47290,11 @@
       "list",
       "open",
       "select"
+    ],
+    "ChannelEventTarget": [
+      "addEventListener",
+      "dispatchEvent",
+      "removeEventListener"
     ],
     "Chat": [
       "conversation",

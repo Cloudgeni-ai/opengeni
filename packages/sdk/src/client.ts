@@ -1,3 +1,4 @@
+import { domException } from "./dom-compat";
 import { version as sdkVersion } from "../package.json";
 import type {
   AiProcessingConsentResponse,
@@ -2856,9 +2857,7 @@ export class OpenGeniClient {
     options: GetSessionOptions = {},
   ): Promise<T> {
     if (options.signal?.aborted) {
-      return Promise.reject(
-        options.signal.reason ?? new DOMException("Request aborted", "AbortError"),
-      );
+      return Promise.reject(options.signal.reason ?? domException("Request aborted", "AbortError"));
     }
     const existing = this.active.get(key);
     if (existing) {
@@ -14686,7 +14685,7 @@ export class OpenGeniClient {
     attempt: ReadAttemptOutcome | null,
   ): Promise<T> {
     if (signal?.aborted) {
-      throw signal.reason ?? new DOMException("Request aborted", "AbortError");
+      throw signal.reason ?? domException("Request aborted", "AbortError");
     }
     const headers = this.headers(correlationId);
     let response: FetchResponse;
@@ -14860,7 +14859,7 @@ function requestAbortSignal(options: OpenGeniRequestOptions): {
     options.signal?.addEventListener("abort", onCallerAbort, { once: true });
   }
   const timer = setTimeout(
-    () => controller.abort(new DOMException("Request timed out", "TimeoutError")),
+    () => controller.abort(domException("Request timed out", "TimeoutError")),
     timeoutMs,
   );
   return {
@@ -14875,12 +14874,12 @@ function requestAbortSignal(options: OpenGeniRequestOptions): {
 async function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return await promise;
   if (signal.aborted) {
-    throw signal.reason ?? new DOMException("Request aborted", "AbortError");
+    throw signal.reason ?? domException("Request aborted", "AbortError");
   }
   return await new Promise<T>((resolve, reject) => {
     const onAbort = () => {
       cleanup();
-      reject(signal.reason ?? new DOMException("Request aborted", "AbortError"));
+      reject(signal.reason ?? domException("Request aborted", "AbortError"));
     };
     const cleanup = () => signal.removeEventListener("abort", onAbort);
     signal.addEventListener("abort", onAbort, { once: true });
