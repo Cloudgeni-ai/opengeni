@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "55707e07164cc851a6326db3d0203d93029771eed011be83c1dcaf8320afc38e"
+      "sha256": "372025c89b2381b293c687a57792e11f69612cd1788f8da41d6d8da9cb7fd90a"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -939,7 +939,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "deployment",
       "step": "Validate Terraform",
-      "sha256": "c1596ea8a7e2cc7649af29b3cb5095fb70c9ed857c41343e2c7bd894b9c4fb50"
+      "sha256": "65adadf841856d12e68b7983dc63cb755fb41fdf7541705c4d44a72a9e78928d"
     },
     {
       "workflow": ".github/workflows/ci.yml",
