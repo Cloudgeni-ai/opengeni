@@ -110,6 +110,14 @@
     "./provider-recovery-clock": {
       "types": "./src/provider-recovery-clock.ts",
       "default": "./src/provider-recovery-clock.ts"
+    },
+    "./orchestrator-jobs": {
+      "types": "./src/orchestrator-jobs.ts",
+      "default": "./src/orchestrator-jobs.ts"
+    },
+    "./orchestrator-schedules": {
+      "types": "./src/orchestrator-schedules.ts",
+      "default": "./src/orchestrator-schedules.ts"
     }
   },
   "publishConfig": {
@@ -137,6 +145,7 @@
     "@opengeni/subscriptions": "workspace:*",
     "@opengeni/xai-subscription": "workspace:*",
     "drizzle-orm": "^0.45.2",
+    "pg-boss": "12.41.0",
     "postgres": "^3.4.7"
   },
   "devDependencies": {

@@ -38,6 +38,10 @@
       "types": "./src/managed-auth-session-sets.ts",
       "default": "./src/managed-auth-session-sets.ts"
     },
+    "./orchestrator-schedules": {
+      "types": "./src/orchestrator/scheduled-task-fires.ts",
+      "default": "./src/orchestrator/scheduled-task-fires.ts"
+    },
     "./transcription-service": {
       "types": "./src/transcription-service/index.ts",
       "default": "./src/transcription-service/index.ts"

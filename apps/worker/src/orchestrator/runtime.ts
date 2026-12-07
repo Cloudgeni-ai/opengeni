@@ -88,7 +88,8 @@ export type OrchestratorWorkerRuntime = {
   /**
    * The worker's workflow signaler: session signals routed by ownership and,
    * when Temporal runs, everything else from `temporal()`. Without Temporal
-   * the non-session starters fail until the Postgres job engine provides them.
+   * the non-session starters fail; the worker overrides them with the job
+   * engine's starters (orchestrator/jobs/worker-jobs.ts).
    */
   createSignaler(temporal: () => Promise<WorkerWorkflowSignaler>): Promise<WorkerWorkflowSignaler>;
   /** Readiness: the coordinator or turn runner is running and healthy. */

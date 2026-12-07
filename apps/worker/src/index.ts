@@ -38,9 +38,9 @@ import {
   Connection,
   isGrpcServiceError,
   ScheduleAlreadyRunning,
+  ScheduleNotFoundError,
   ScheduleOverlapPolicy,
   Client as TemporalClient,
-  WorkflowExecutionAlreadyStartedError,
 } from "@temporalio/client";
 import {
   NativeConnection,
@@ -68,7 +68,7 @@ import type {
   WakeSessionWorkflowSignal,
 } from "./activities/types";
 import { turnTaskQueue } from "./workflows/activities";
-import { rigProviderImageRefreshWorkflowId } from "./activities/rig-provider-image-refresh";
+import { createWorkerWorkflowStarts } from "./workflow-starts";
 import { createTurnTaskQueueStatsClient } from "./turn-task-queue-reader";
 import { installTemporalRuntimeLogging } from "./temporal-runtime-logger";
 // ---- Postgres orchestrator (docs/postgres-orchestrator.md) ----
@@ -148,15 +148,8 @@ import {
   type EditableArtifactPdfConverterHandle,
 } from "./editable-artifact-pdf-converter-service";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
-import {
-  SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
-  SANDBOX_REAPER_V2_WORKFLOW_ID,
-  sandboxLifecycleTaskQueue,
-} from "./sandbox-reaper-contract";
-import {
-  BROWSER_DEADLINE_CHECKPOINT_SWEEP_ID,
-  browserDeadlineCheckpointTaskQueue,
-} from "./browser-deadline-checkpoint-contract";
+import { sandboxLifecycleTaskQueue } from "./sandbox-reaper-contract";
+import { browserDeadlineCheckpointTaskQueue } from "./browser-deadline-checkpoint-contract";
 
 export {
   createHostExportPump,
@@ -648,130 +641,8 @@ export async function createWorkerWorkflowSignaler(
         taskQueue: turnTaskQueue(settings.temporalTaskQueue),
       },
     ) => statsClient.read(readOptions, identity),
-    startSandboxReaperWorkflow: async () => {
-      // Same backend tick, no additional schedule. A bounded independent
-      // inventory cannot prevent the existing per-box drain from starting.
-      const starts = await Promise.allSettled([
-        temporal.workflow.start("sandboxReaperWorkflowV2", {
-          taskQueue: sandboxLifecycleTaskQueue(settings.temporalTaskQueue),
-          workflowId: SANDBOX_REAPER_V2_WORKFLOW_ID,
-          workflowIdReusePolicy: "ALLOW_DUPLICATE",
-          args: [],
-        }),
-        temporal.workflow.start("browserDeadlineCheckpointSweepWorkflow", {
-          taskQueue: browserDeadlineCheckpointTaskQueue(settings.temporalTaskQueue),
-          workflowId: BROWSER_DEADLINE_CHECKPOINT_SWEEP_ID,
-          workflowIdReusePolicy: "ALLOW_DUPLICATE",
-          args: [],
-        }),
-        // Its own workflow type, so the drain workflow's history is unchanged.
-        temporal.workflow.start("sandboxIdleCheckpointSweepWorkflow", {
-          taskQueue: sandboxLifecycleTaskQueue(settings.temporalTaskQueue),
-          workflowId: SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
-          workflowIdReusePolicy: "ALLOW_DUPLICATE",
-          args: [],
-        }),
-      ]);
-      for (const start of starts) {
-        if (
-          start.status === "rejected" &&
-          !(start.reason instanceof WorkflowExecutionAlreadyStartedError)
-        ) {
-          // The other start already settled. Retry the router without losing
-          // ordinary draining or silently omitting the checkpoint sweep.
-          throw start.reason;
-        }
-      }
-      return starts[0].status === "fulfilled" ? "started" : "already_running";
-    },
-    startSessionTitleWorkflow: async ({ accountId, workspaceId, operationId }) => {
-      try {
-        await temporal.workflow.start("sessionTitleWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId: `session-title:${operationId}`,
-          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
-          args: [
-            { accountId, workspaceId, operationId, baseTaskQueue: settings.temporalTaskQueue },
-          ],
-        });
-        return "started";
-      } catch (error) {
-        if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
-        throw error;
-      }
-    },
-    startRecordingWorkflow: async (work) => {
-      const transcript = work.kind === "transcript" && work.versionId !== null;
-      try {
-        await temporal.workflow.start(
-          transcript ? "recordingTranscriptWorkflow" : "recordingDeletionWorkflow",
-          {
-            taskQueue: settings.temporalTaskQueue,
-            workflowId: transcript
-              ? `recording-transcript:${work.versionId}`
-              : `recording-deletion:${work.recordingId}`,
-            workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
-            args: [
-              {
-                accountId: work.accountId,
-                workspaceId: work.workspaceId,
-                recordingId: work.recordingId,
-                ownerSubjectId: work.ownerSubjectId,
-                ...(transcript ? { versionId: work.versionId } : {}),
-              },
-            ],
-          },
-        );
-        return "started";
-      } catch (error) {
-        if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
-        throw error;
-      }
-    },
-    startVideoGenerationWorkflow: async ({ accountId, workspaceId, operationId }) => {
-      try {
-        await temporal.workflow.start("videoGenerationWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId: `video-generation:${operationId}`,
-          // Reject a concurrent or already-completed run, but allow the repair
-          // sweep to restart this exact operation if the workflow itself failed.
-          // Every provider/storage transition remains CAS/idempotency fenced in
-          // Postgres, so recovery never creates a second logical operation.
-          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
-          args: [
-            {
-              accountId,
-              workspaceId,
-              operationId,
-              baseTaskQueue: settings.temporalTaskQueue,
-            },
-          ],
-        });
-        return "started";
-      } catch (error) {
-        if (error instanceof WorkflowExecutionAlreadyStartedError) {
-          return "already_running";
-        }
-        throw error;
-      }
-    },
-    startRigProviderImageRefresh: async ({ workspaceId, versionId, contentHash }) => {
-      try {
-        await temporal.workflow.start("rigVerificationWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId: rigProviderImageRefreshWorkflowId({ versionId, contentHash }),
-          // One automatic attempt per version, content and day. A failed
-          // rebuild is not retried by every following turn; the next day or
-          // an explicit verify tries again.
-          workflowIdReusePolicy: "REJECT_DUPLICATE",
-          args: [{ workspaceId, versionId }],
-        });
-        return "started";
-      } catch (error) {
-        if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
-        throw error;
-      }
-    },
+    // Non-session starts, shared with the Postgres orchestrator's job starter.
+    ...createWorkerWorkflowStarts(settings, temporal.workflow),
     check: async () => {
       await connection.workflowService.getSystemInfo({});
     },
@@ -867,6 +738,36 @@ export async function registerSessionStorageMaintenanceSchedule(
     }
     await connection.close().catch(() => undefined);
     throw error;
+  }
+}
+
+/**
+ * Remove the internal Temporal Schedules once the Postgres orchestrator is
+ * the primary and runs them as crons. Absent is success; running scheduled
+ * workflows finish on the draining Temporal engine.
+ */
+export async function deleteInternalTemporalSchedules(
+  settings: Settings,
+  observability: Observability,
+): Promise<void> {
+  const connection = await Connection.connect(temporalConnectionOptions(settings));
+  try {
+    const temporal = new TemporalClient({ connection, namespace: settings.temporalNamespace });
+    for (const scheduleId of [
+      FILE_UPLOAD_REAPER_SCHEDULE_ID,
+      SESSION_STORAGE_MAINTENANCE_SCHEDULE_ID,
+    ]) {
+      try {
+        await temporal.schedule.getHandle(scheduleId).delete();
+        observability.info("Deleted a Temporal Schedule the Postgres orchestrator now runs", {
+          scheduleId,
+        });
+      } catch (error) {
+        if (!(error instanceof ScheduleNotFoundError)) throw error;
+      }
+    }
+  } finally {
+    await connection.close().catch(() => undefined);
   }
 }
 
@@ -1007,6 +908,25 @@ export async function createOpenGeniWorkerService(
         { ...retryOptions, onRetry },
       );
     }
+    // ---- Postgres orchestrator jobs (docs/postgres-orchestrator.md §2.3) ----
+    // Loaded only when this process runs the Postgres engine; the default
+    // (Temporal-only) path opens and imports nothing here.
+    // The orchestrator runtime resolved the engines, including the cutover marker.
+    const orchestratorEngines = orchestrator?.engines;
+    const postgresJobs = orchestratorEngines
+      ? await (
+          await import("./orchestrator/jobs/worker-jobs")
+        ).openPostgresWorkerJobs({
+          settings,
+          engines: orchestratorEngines,
+          db: options.activityDependencies.db,
+          role: options.role,
+          observability,
+        })
+      : undefined;
+    if (postgresJobs) schedules.push(postgresJobs);
+    const jobStarts = postgresJobs?.primary ? postgresJobs.starts : undefined;
+    // ---- end Postgres orchestrator jobs ----
     const wakeSessionWorkflow =
       options.activityDependencies.wakeSessionWorkflow ?? signaler?.wakeSessionWorkflow;
     const signalSessionAttemptQuiesced =
@@ -1020,17 +940,24 @@ export async function createOpenGeniWorkerService(
       signaler?.signalCodexCapacityWorkflow;
     const startSandboxReaperWorkflow =
       options.activityDependencies.startSandboxReaperWorkflow ??
+      jobStarts?.startSandboxReaperWorkflow ??
       signaler?.startSandboxReaperWorkflow;
     const startVideoGenerationWorkflow =
       options.activityDependencies.startVideoGenerationWorkflow ??
+      jobStarts?.startVideoGenerationWorkflow ??
       signaler?.startVideoGenerationWorkflow;
     const startSessionTitleWorkflow =
-      options.activityDependencies.startSessionTitleWorkflow ?? signaler?.startSessionTitleWorkflow;
+      options.activityDependencies.startSessionTitleWorkflow ??
+      jobStarts?.startSessionTitleWorkflow ??
+      signaler?.startSessionTitleWorkflow;
     const startRecordingWorkflow =
-      options.activityDependencies.startRecordingWorkflow ?? signaler?.startRecordingWorkflow;
+      options.activityDependencies.startRecordingWorkflow ??
+      jobStarts?.startRecordingWorkflow ??
+      signaler?.startRecordingWorkflow;
     // Optional: hosts without a Temporal client simply skip automatic rebuilds.
     const startRigProviderImageRefresh =
       options.activityDependencies.startRigProviderImageRefresh ??
+      jobStarts?.startRigProviderImageRefresh ??
       signaler?.startRigProviderImageRefresh ??
       null;
     if (
@@ -1045,31 +972,37 @@ export async function createOpenGeniWorkerService(
     ) {
       throw new Error("Opengeni worker lifecycle could not resolve its workflow signalers");
     }
+    const workerActivityDependencies: ActivityDependencies = {
+      ...options.activityDependencies,
+      settings,
+      observability,
+      wakeSessionWorkflow,
+      signalSessionAttemptQuiesced,
+      inspectSessionAttemptActivity,
+      signalCodexCapacityWorkflow,
+      startSandboxReaperWorkflow,
+      startVideoGenerationWorkflow,
+      startSessionTitleWorkflow,
+      startRecordingWorkflow,
+      startRigProviderImageRefresh,
+      requestWorkerDrain: () => {
+        if (!cleanupContainment) throw new Error("worker cleanup containment is not initialized");
+        return cleanupContainment.request();
+      },
+    };
     workerBundle = await createOpenGeniWorker({
       role: options.role,
       settings,
       ...(options.activities ? { activities: options.activities } : {}),
       ...(options.workflowBundle ? { workflowBundle: options.workflowBundle } : {}),
       ...(orchestrator ? { orchestrator: orchestrator.worker } : {}),
-      activityDependencies: {
-        ...options.activityDependencies,
-        settings,
-        observability,
-        wakeSessionWorkflow,
-        signalSessionAttemptQuiesced,
-        inspectSessionAttemptActivity,
-        signalCodexCapacityWorkflow,
-        startSandboxReaperWorkflow,
-        startVideoGenerationWorkflow,
-        startSessionTitleWorkflow,
-        startRecordingWorkflow,
-        startRigProviderImageRefresh,
-        requestWorkerDrain: () => {
-          if (!cleanupContainment) throw new Error("worker cleanup containment is not initialized");
-          return cleanupContainment.request();
-        },
-      },
+      activityDependencies: workerActivityDependencies,
     });
+    // Postgres orchestrator jobs run the same activities.
+    await postgresJobs?.run(
+      (options.activities as Record<string, unknown> | undefined) ??
+        (await createDefaultWorkerActivities(options.role, workerActivityDependencies)),
+    );
 
     if (options.role === "turn") {
       if (!signaler) {
@@ -1105,10 +1038,35 @@ export async function createOpenGeniWorkerService(
       });
     }
 
-    // ---- Postgres orchestrator: these start Temporal workflows, so they run only
-    // where Temporal runs (the coordinator pumps the session wake outbox itself). ----
+    // ---- Postgres orchestrator: the Temporal cadences below start Temporal
+    // workflows, so they run only where Temporal runs and is the primary for
+    // new work (the coordinator pumps the session wake outbox itself). With the
+    // Postgres engine, its pg-boss crons and cadences start jobs when it is the
+    // primary (after removing the Temporal Schedules), or are removed so it
+    // only drains. ----
     const temporalRuns = orchestrator?.engines.temporal !== false;
-    if (temporalRuns && workerOwnsInternalSchedules(options.role, options.internalSchedules)) {
+    if (workerOwnsInternalSchedules(options.role, options.internalSchedules) && postgresJobs) {
+      if (postgresJobs.primary && temporalRuns) {
+        await retryStartupDependency(
+          "Temporal schedule removal (internal schedules)",
+          () => deleteInternalTemporalSchedules(settings, observability),
+          { ...retryOptions, onRetry },
+        );
+      }
+      schedules.push(
+        await postgresJobs.startInternalSchedules({
+          observability,
+          ...(options.activityDependencies.documentServices
+            ? { documentServices: options.activityDependencies.documentServices }
+            : {}),
+        }),
+      );
+    }
+    if (
+      temporalRuns &&
+      !postgresJobs?.primary &&
+      workerOwnsInternalSchedules(options.role, options.internalSchedules)
+    ) {
       schedules.push(
         await retryStartupDependency(
           "Temporal schedule (file upload reaper)",
