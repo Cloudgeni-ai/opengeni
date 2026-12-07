@@ -66,6 +66,13 @@ export type TurnDispatchStart = {
   turn: activities.RunAgentTurnInput;
   admissionFence?: activities.FailSessionAttemptInput["admissionFence"];
   admissionWakeRevision?: number;
+  /**
+   * The loop's signal counters when it dispatched. A coordinator that
+   * re-attaches judges signals that landed while the turn ran against these,
+   * as a Temporal run replays them from history. Absent on rows written before
+   * this field existed; those fall back to the counters at re-attach.
+   */
+  baseline?: SessionWakeCounters;
 };
 
 export type TurnOutcome =
@@ -600,15 +607,18 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
     reattach?: AttachedTurn,
   ): Promise<boolean> {
     const { accountId, workspaceId, sessionId } = input;
-    const capacityWaitEntryBaseline = { wakeups: wakeups(), capacityWakeups: capacityWakeups() };
-    const preDispatchRetryWakeBaseline: SessionWakeCounters = {
+    const preDispatchRetryWakeBaseline: SessionWakeCounters = reattach?.baseline ?? {
       wakeups: wakeups(),
       interruptionWakeups: interruptionWakeups(),
       approvalWakeups: approvalWakeups(),
       capacityWakeups: capacityWakeups(),
     };
+    const capacityWaitEntryBaseline = {
+      wakeups: preDispatchRetryWakeBaseline.wakeups,
+      capacityWakeups: preDispatchRetryWakeBaseline.capacityWakeups,
+    };
     const attemptId = reattach?.attemptId ?? randomUUID();
-    let interruptionBaseline = interruptionWakeups();
+    let interruptionBaseline = preDispatchRetryWakeBaseline.interruptionWakeups;
     const workflowId = host.workflowId;
     const dispatchId =
       reattach?.dispatchId ??
@@ -625,6 +635,7 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
         },
         ...(admissionFence ? { admissionFence } : {}),
         ...(admissionWakeRevision !== undefined ? { admissionWakeRevision } : {}),
+        baseline: preDispatchRetryWakeBaseline,
       }));
     let processed = false;
     // The outcome has been acted on: a later claim must not process it again.
