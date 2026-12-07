@@ -468,6 +468,16 @@
   inherits: true;
   initial-value: 180ms;
 }
+@property --og-logo-dark-ink-filter {
+  syntax: "*";
+  inherits: true;
+  initial-value: invert(1);
+}
+@property --og-logo-light-ink-filter {
+  syntax: "*";
+  inherits: true;
+  initial-value: none;
+}
 :where(.og-root),:where(.og-root) *,:where(.og-root)::before,:where(.og-root)::after,:where(.og-root) *::before,:where(.og-root) *::after,:where(.og-root)::backdrop,:where(.og-root) *::backdrop {
   --tw-border-spacing-x: 0;
   --tw-border-spacing-y: 0;
@@ -13436,6 +13446,9 @@
   --og-session-chrome-shadow: 0 4px 16px -10px oklch(0 0 0 / 0.14);
   --og-session-chrome-shadow-open: 0 8px 22px -12px oklch(0 0 0 / 0.18);
   --og-session-chrome-row-hover: var(--og-color-surface-3);
+  --og-logo-dark-ink-filter: none;
+  --og-logo-light-ink-filter: invert(1);
+  --og-logo-ink-plate: var(--og-color-surface-1);
   color-scheme: light;
   --_og-color-scheme: light;
 }
@@ -13475,6 +13488,7 @@
   --_og-session-chrome-radius: var(--og-session-chrome-radius, var(--og-radius-lg));
   --_og-session-chrome-ease: var(--og-session-chrome-ease, var(--og-ease-out));
   --_og-session-chrome-row-hover: var(--og-session-chrome-row-hover, var(--og-color-surface-3));
+  --_og-logo-ink-plate: var(--og-logo-ink-plate, var(--og-color-surface-2));
 }
 :where(.og-root).og-session-capability,:where(.og-root) .og-session-capability {
   width: 100%;
@@ -13519,6 +13533,15 @@
   object-fit: contain;
   padding: 5px;
   box-sizing: border-box;
+}
+img:where(.og-root)[data-og-logo-ink="dark"],:where(.og-root) img[data-og-logo-ink="dark"] {
+  filter: var(--og-logo-dark-ink-filter, none);
+}
+img:where(.og-root)[data-og-logo-ink="light"],:where(.og-root) img[data-og-logo-ink="light"] {
+  filter: var(--og-logo-light-ink-filter, none);
+}
+img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-logo-ink="pending"] {
+  opacity: 0;
 }
 :where(.og-root).og-session-capability-identity,:where(.og-root) .og-session-capability-identity {
   flex: 1;
@@ -15086,6 +15109,15 @@
   padding: 5px;
   box-sizing: border-box;
 }
+img:where(.og-root)[data-og-logo-ink="dark"],:where(.og-root) img[data-og-logo-ink="dark"] {
+  filter: var(--og-logo-dark-ink-filter, none);
+}
+img:where(.og-root)[data-og-logo-ink="light"],:where(.og-root) img[data-og-logo-ink="light"] {
+  filter: var(--og-logo-light-ink-filter, none);
+}
+img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-logo-ink="pending"] {
+  opacity: 0;
+}
 :where(.og-root).og-session-capability-identity,:where(.og-root) .og-session-capability-identity {
   flex: 1;
   min-width: 0;
@@ -16272,6 +16304,18 @@
 }
 :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo):where(.og-root),:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo):has(:where(.og-root)),:where(.og-root) :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo) {
   --og-connection-mark-plate: var(--og-color-fg,#fafafa);
+}
+:where(.og-root).og-connection-logo[data-ink],:where(.og-root) .og-connection-logo[data-ink] {
+  --og-connection-mark-plate: var(--_og-logo-ink-plate);
+}
+:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]):where(.og-root),:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]):has(:where(.og-root)),:where(.og-root) :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]) {
+  --og-connection-mark-plate: var(--og-connection-icon-background, var(--og-color-surface-2,#232323));
+}
+:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img):where(.og-root),:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img):has(:where(.og-root)),:where(.og-root) :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img) {
+  filter: var(--og-logo-dark-ink-filter, invert(1));
+}
+:where(:where([data-og-theme="light"]) .og-connection-logo[data-ink="light"] img):where(.og-root),:where(:where([data-og-theme="light"]) .og-connection-logo[data-ink="light"] img):has(:where(.og-root)),:where(.og-root) :where(:where([data-og-theme="light"]) .og-connection-logo[data-ink="light"] img) {
+  filter: var(--og-logo-light-ink-filter, invert(1));
 }
 :where(:where([data-og-theme="light"]) .og-connection-logo):where(.og-root),:where(:where([data-og-theme="light"]) .og-connection-logo):has(:where(.og-root)),:where(.og-root) :where(:where([data-og-theme="light"]) .og-connection-logo) {
   --og-connection-mark-plate: var(--og-color-surface,#ffffff);
