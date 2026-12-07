@@ -71,6 +71,11 @@ describe("organization API keys never exceed their creator's access", () => {
         productAccessMode: "managed",
         betterAuthSecret: "organization-key-creator-ceiling-secret-32-bytes",
         publicBaseUrl: origin,
+        delegationSecret: "organization-key-creator-ceiling-delegation",
+        sandboxBackend: "none",
+        mcpServers: [
+          { id: "opengeni", name: "Opengeni", url: `${origin}/mcp`, cacheToolsList: false },
+        ],
       }),
       db: client.db,
       bus: new MemoryEventBus(),
@@ -399,5 +404,77 @@ describe("organization API keys never exceed their creator's access", () => {
       }),
     });
     await refusal(chat, "account:admin");
+
+    // Over the workspace MCP endpoint (the tool gateway), the same rule uses
+    // the caller's own authorization: the owner's agent gives a chat
+    // `account:read`, and the admin's agent is refused `account:admin`.
+    await shared.admin`
+      insert into workspace_memberships (
+        account_id, workspace_id, subject_id, subject_label, role, permissions
+      ) values (
+        ${organizationId}, ${team.id}, ${owner.subjectId}, ${owner.email}, 'admin',
+        ${shared.admin.json([...WORKSPACE_ADMIN_ROLE_PERMISSIONS])}
+      ) on conflict (workspace_id, subject_id) do nothing`;
+    const mcpCreateChat = async (headers: Record<string, string>, permissions: string[]) => {
+      const response = await app.request(`/v1/workspaces/${team.id}/mcp`, {
+        method: "POST",
+        headers: {
+          ...headers,
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: {
+            name: "opengeni__session_create",
+            arguments: {
+              initialMessage: "Check the organization.",
+              firstPartyMcpPermissions: permissions,
+            },
+          },
+        }),
+      });
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as {
+        result?: { isError?: boolean; content: Array<{ text: string }> };
+        error?: { message: string };
+      };
+      expect(body.error).toBeUndefined();
+      return { isError: body.result!.isError === true, text: body.result!.content[0]!.text };
+    };
+    const ownerChat = await mcpCreateChat(
+      await ownersAgent(organizationAccessPresetPermissions("full")),
+      ["account:read", "workspace:read", "sessions:read", "goals:manage"],
+    );
+    expect(ownerChat.isError, ownerChat.text).toBe(false);
+    expect(ownerChat.text).toContain('"committed": true');
+    const adminChat = await mcpCreateChat(
+      {
+        authorization: `Bearer ${
+          (
+            (await (
+              await send(browser(admin), "/personal-api-keys", "POST", {
+                name: "Admin's chat agent",
+                access: policy(
+                  [
+                    "account:admin",
+                    "workspace:read",
+                    "sessions:create",
+                    "sessions:read",
+                    "goals:manage",
+                  ],
+                  [team.id],
+                ),
+              })
+            ).json()) as { token: string }
+          ).token
+        }`,
+      },
+      ["account:admin", "workspace:read", "sessions:read", "goals:manage"],
+    );
+    expect(adminChat.isError).toBe(true);
+    expect(adminChat.text).toContain("organization permissions you don't hold");
   }, 120_000);
 });

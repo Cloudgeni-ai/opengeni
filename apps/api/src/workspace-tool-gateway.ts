@@ -315,6 +315,8 @@ export async function prepareWorkspaceToolGateway(
     if (target && (!("identity" in target) || !allowed.some((item) => same(item, target.identity))))
       throw new HTTPException(403, { message: "site_tool_not_authorized" });
     await site.reauthorize();
+    // No organization authority here: a chat or schedule a Site creates gets
+    // no organization powers (none of its agent sets hold any).
     const prepared = await prepareWorkspaceToolGatewayForGrantInternal(
       routeDeps,
       grant,
