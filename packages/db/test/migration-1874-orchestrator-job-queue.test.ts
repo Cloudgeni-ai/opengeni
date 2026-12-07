@@ -161,4 +161,57 @@ describe.skipIf(!realDatabase)("1874 orchestrator job queue", () => {
       await boss.stop({ graceful: false, timeout: 5_000 });
     }
   });
+
+  test("finished jobs are deleted after the queues' 7-day retention; nothing is archived", async () => {
+    // The orchestrator's queues; pg-boss's own cron queue (__pgboss__send-it)
+    // keeps pg-boss's defaults, with the same 7-day deletion.
+    const [queueOptions] = await shared!.admin.unsafe<
+      { deletion: number[]; retention: number[]; every: number[] }[]
+    >(
+      `select array_agg(distinct deletion_seconds) filter (where name = any($1)) as deletion,
+         array_agg(distinct retention_seconds) filter (where name = any($1)) as retention,
+         array_agg(distinct deletion_seconds) as every
+       from ${jobs}.queue`,
+      [[...ORCHESTRATOR_JOB_QUEUE_NAMES]],
+    );
+    expect(queueOptions).toEqual({ deletion: [604_800], retention: [2_592_000], every: [604_800] });
+    // pg-boss 12 has no archive table: retention deletes the rows themselves.
+    const [archive] = await shared!.admin.unsafe<{ archive: string | null }[]>(
+      `select to_regclass('${jobs}.archive')::text as archive`,
+    );
+    expect(archive).toEqual({ archive: null });
+
+    const boss = createOrchestratorPgBoss({
+      db: client!.db,
+      dbSchema: shared!.schema,
+      role: "control",
+    });
+    boss.on("error", () => undefined);
+    await boss.start();
+    try {
+      const queue = ORCHESTRATOR_JOB_QUEUE_NAMES[1]!;
+      const recent = (await boss.send(queue, { probe: "recent" }))!;
+      const old = (await boss.send(queue, { probe: "old" }))!;
+      for (const job of await boss.fetch(queue, { batchSize: 2 })) {
+        await boss.complete(queue, job.id);
+      }
+      // One finished just over the retention ago; the other just now.
+      await shared!.admin.unsafe(
+        `update ${jobs}.job set completed_on = now() - interval '7 days 1 minute' where id = $1`,
+        [old],
+      );
+      // Due for maintenance now (the background supervisor may have claimed it already).
+      await shared!.admin.unsafe(`update ${jobs}.queue set maintain_on = null where name = $1`, [
+        queue,
+      ]);
+      await boss.supervise(queue);
+      const remaining = await shared!.admin.unsafe<{ id: string }[]>(
+        `select id from ${jobs}.job where name = $1 and id in ($2, $3)`,
+        [queue, recent, old],
+      );
+      expect(remaining.map((row) => row.id)).toEqual([recent]);
+    } finally {
+      await boss.stop({ graceful: false, timeout: 5_000 });
+    }
+  });
 });

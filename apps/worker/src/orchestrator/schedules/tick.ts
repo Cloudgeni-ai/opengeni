@@ -9,7 +9,11 @@ import {
   deleteScheduledTaskOrchestration,
   lockScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
-  scheduledTaskOrchestrationRoutinesGranted,
+  SCHEDULED_TASK_ORCHESTRATION_GRANT_CHECK_SQL,
+  SCHEDULED_TASK_ORCHESTRATION_GRANT_MISSING,
+  SCHEDULED_TASK_ORCHESTRATION_GRANT_RECHECK_MS,
+  scheduledTaskOrchestrationGrantProbe,
+  type ScheduledTaskOrchestrationGrantProbe,
   withScheduledTaskScope,
   type ScheduledTaskRef,
 } from "@opengeni/db/orchestrator-schedules";
@@ -146,33 +150,73 @@ async function advanceClaimedTask(
   });
 }
 
-export type ScheduledTaskTickHandle = { close(): Promise<void> };
+export type ScheduledTaskTickHandle = {
+  /**
+   * Whether the tick can claim fires. False while this role may not execute
+   * the claim routine (migration 1875 withholds it until the grant migration).
+   */
+  available(): boolean;
+  close(): Promise<void>;
+};
 
 /**
- * Run the tick every `intervalMs` until closed. Stays idle, and says so once,
- * while the cross-workspace claim routine is withheld from this role
- * (migration 1875 creates it withheld; a later migration grants it).
+ * Run the tick every `intervalMs` until closed. While the cross-workspace
+ * claim routine is withheld from this role (migration 1875 creates it
+ * withheld; the grant migration of the following release grants it), it
+ * fires nothing, checks the grant again every `grantRecheckMs` and logs an
+ * error each time; once granted it starts without a restart.
  */
 export function startScheduledTaskTick(
-  input: ScheduledTaskTickInput & { intervalMs?: number },
+  input: ScheduledTaskTickInput & {
+    intervalMs?: number;
+    grantRecheckMs?: number;
+    grants?: ScheduledTaskOrchestrationGrantProbe;
+    /**
+     * Whether the Temporal engine keeps the schedules while the grant is
+     * withheld (transitional mode). Then the withheld grant is a warning;
+     * without Temporal no schedule can fire and it is an error.
+     */
+    temporalKeepsSchedules?: boolean;
+    /** Called after every grant check (readiness details and metrics). */
+    onAvailability?: (available: boolean) => void;
+    /** A persisting withheld grant is logged again at most this often. */
+    withheldLogIntervalMs?: number;
+  },
 ): ScheduledTaskTickHandle {
   const logger = input.logger ?? console;
   const intervalMs = input.intervalMs ?? SCHEDULED_TASK_TICK_DEFAULTS.intervalMs;
+  const grantRecheckMs = input.grantRecheckMs ?? SCHEDULED_TASK_ORCHESTRATION_GRANT_RECHECK_MS;
+  const grants =
+    input.grants ?? scheduledTaskOrchestrationGrantProbe(input.db, { recheckMs: grantRecheckMs });
   const state = { closed: false };
   let granted = false;
   let reportedWithheld = false;
+  let withheldLoggedAt = Number.NEGATIVE_INFINITY;
+  const withheldLogIntervalMs = input.withheldLogIntervalMs ?? 10 * 60_000;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let wake: (() => void) | null = null;
   const loop = (async () => {
     while (!state.closed) {
       try {
         if (!granted) {
-          granted = await scheduledTaskOrchestrationRoutinesGranted(input.db);
-          if (!granted && !reportedWithheld) {
+          granted = await grants.granted();
+          input.onAvailability?.(granted);
+          if (!granted) {
             reportedWithheld = true;
-            logger.error(
-              "Postgres scheduled tasks are not firing: this database role may not execute opengeni_private.claim_due_scheduled_task_fires_v1 yet",
-            );
+            if (Date.now() - withheldLoggedAt >= withheldLogIntervalMs) {
+              withheldLoggedAt = Date.now();
+              const details = { check: SCHEDULED_TASK_ORCHESTRATION_GRANT_CHECK_SQL };
+              if (input.temporalKeepsSchedules) {
+                logger.warn(
+                  `${SCHEDULED_TASK_ORCHESTRATION_GRANT_MISSING}. Scheduled tasks stay on Temporal until then.`,
+                  details,
+                );
+              } else {
+                logger.error(`${SCHEDULED_TASK_ORCHESTRATION_GRANT_MISSING}.`, details);
+              }
+            }
+          } else if (reportedWithheld) {
+            logger.info("Postgres scheduled tasks fire again: the scheduled-task grant is present");
           }
         }
         if (granted) {
@@ -188,12 +232,13 @@ export function startScheduledTaskTick(
       if (state.closed) break;
       await new Promise<void>((resolve) => {
         wake = resolve;
-        timer = setTimeout(resolve, granted ? intervalMs : Math.max(intervalMs, 60_000));
+        timer = setTimeout(resolve, granted ? intervalMs : Math.max(intervalMs, grantRecheckMs));
       });
       wake = null;
     }
   })();
   return {
+    available: () => granted,
     async close() {
       state.closed = true;
       if (timer) clearTimeout(timer);

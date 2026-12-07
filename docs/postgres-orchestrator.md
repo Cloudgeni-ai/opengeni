@@ -235,8 +235,22 @@ started fire, a short tick claim and an unfinished handover's state.
   lifecycle and cleanup pumps keep calling the same client methods).
 - The claim and the handover listing are SECURITY DEFINER routines created
   without runtime EXECUTE (the previous release's readiness refuses unknown
-  definers it can execute); a later migration grants them, and until then
-  the tick and the sweep log that they are unavailable.
+  definers it can execute); the grant migration of the following release
+  grants them. A schedule never goes to an engine that cannot fire it: while
+  they are withheld (one cached `has_function_privilege` check per process,
+  repeated every minute, so the grant takes effect without a restart):
+  - with Temporal running, the sync keeps schedules on Temporal and moves
+    Postgres-owned ones back, and the sweep moves nothing;
+  - without Temporal, the sync refuses an active schedule with
+    `ScheduledTaskOrchestrationUnavailableError` (HTTP 503, details code
+    `scheduled_task_orchestration_grant_missing`), so the task write is
+    compensated as for any failed sync; paused, manual and deleted tasks
+    still save;
+  - the control worker's tick reports itself on `/readyz` and `/healthz`
+    under `degraded` (readiness stays OK, as for the runtime posture's
+    missing grants), logs the missing grant every 10 minutes (an error
+    without Temporal, a warning with it) and sets
+    `opengeni_orchestrator_scheduled_task_tick_unavailable` to 1.
 
 ## 3. Cutover and rollback
 
@@ -308,9 +322,21 @@ Release note: migration 1875 creates the tick's claim routine and the
 handover listing without runtime EXECUTE (the previous release's readiness
 refuses unknown definers it can execute). A migration in the following
 release grants both to the application roles and removes them from
-`DEFERRED_RUNTIME_PRIVATE_ROUTINES`; until then the tick and the handover
-sweep idle and log that they are unavailable, so `OPENGENI_ORCHESTRATOR=postgres`
-must not be turned on before that release.
+`DEFERRED_RUNTIME_PRIVATE_ROUTINES`. Until then user schedules stay on
+Temporal where it runs, and a Postgres-only install refuses active
+scheduled tasks (§2.4), so Postgres-only installs need the release that
+contains the grant migration. Operators check a database with
+`select has_function_privilege('opengeni_private.claim_due_scheduled_task_fires_v1(integer,integer)', 'EXECUTE')`
+as the application role, or the control worker's `/readyz` `degraded` list.
+
+Job payloads carry workflow inputs only: ids, small enums and timestamps
+(for example a recording's visibility and bundle hash, a sandbox sweep's
+drain plan), the same arguments the Temporal workflows receive today;
+account deletion carries its existing per-request worker ticket, as it does
+on Temporal. Finished jobs are deleted 7 days after they finish
+(`deleteAfterSeconds` 604800 on every queue, run by the control workers'
+pg-boss maintenance every 5 minutes); queued jobs expire after 30 days;
+pg-boss 12 keeps no archive table.
 
 ## 5. Latency signals
 

@@ -309,20 +309,29 @@ async function openOrchestratedSchedules(input: {
   logger?: Pick<Console, "info" | "warn" | "error">;
   sweepIntervalMs?: number;
 }): Promise<{ synchronizer: ScheduledTaskSynchronizer; close: () => Promise<void> }> {
-  const [{ createScheduledTaskSynchronizer }, { createTemporalSchedulePort }, handover] =
-    await Promise.all([
-      import("./scheduled-task-sync"),
-      import("./scheduled-task-temporal-port"),
-      import("./scheduled-task-handover"),
-    ]);
+  const [
+    { createScheduledTaskSynchronizer },
+    { createTemporalSchedulePort },
+    handover,
+    { scheduledTaskOrchestrationGrantProbe },
+  ] = await Promise.all([
+    import("./scheduled-task-sync"),
+    import("./scheduled-task-temporal-port"),
+    import("./scheduled-task-handover"),
+    import("@opengeni/db/orchestrator-schedules"),
+  ]);
   const port =
     input.engines.temporal && input.temporal ? createTemporalSchedulePort(input.temporal) : null;
+  // One grant check for the synchronizer and the sweep: while the tick's
+  // routines are withheld neither hands a schedule to Postgres.
+  const grants = scheduledTaskOrchestrationGrantProbe(input.db);
   const synchronizer = createScheduledTaskSynchronizer({
     engines: input.engines,
     temporalSynchronizer: input.temporal?.synchronizer ?? unavailableTemporalSynchronizer,
     db: input.db,
     jobs: input.jobs,
     temporal: port,
+    grants,
     ...(input.logger ? { logger: input.logger } : {}),
   });
   const sweep =
@@ -333,6 +342,7 @@ async function openOrchestratedSchedules(input: {
           jobs: input.jobs,
           temporal: port,
           primary: input.engines.primary,
+          grants,
           ...(input.logger ? { logger: input.logger } : {}),
           ...(input.sweepIntervalMs !== undefined ? { intervalMs: input.sweepIntervalMs } : {}),
         });

@@ -399,4 +399,51 @@ describe("scheduled task tick", () => {
     await loop.close();
     expect((await firedKeys(subject)).length).toBeGreaterThanOrEqual(2);
   });
+
+  test("while the grant is withheld the tick reports itself unavailable, then fires once granted", async () => {
+    if (!shared || !first || !jobs) return;
+    const scope = await workspace();
+    const subject = await task(scope);
+    await owned(subject, (await dbNow()) - 2 * MINUTE - 1_000);
+    await shared.admin.unsafe(
+      `REVOKE EXECUTE ON FUNCTION ${SCHEDULED_TASK_ORCHESTRATION_ROUTINES.join(", ")} FROM opengeni_app`,
+    );
+    const lines: Array<{ level: string; message: string }> = [];
+    const record = (level: string) => (message?: unknown) =>
+      void lines.push({ level, message: String(message) });
+    const availability: boolean[] = [];
+    const loop = startScheduledTaskTick({
+      db: first.db,
+      jobs,
+      intervalMs: 50,
+      grantRecheckMs: 100,
+      withheldLogIntervalMs: 0,
+      onAvailability: (available) => void availability.push(available),
+      logger: { info: record("info"), warn: record("warn"), error: record("error") },
+    });
+    try {
+      await Bun.sleep(400);
+      expect(loop.available()).toBe(false);
+      expect(availability.length).toBeGreaterThanOrEqual(2);
+      expect(availability.every((available) => !available)).toBe(true);
+      expect(await firedKeys(subject)).toEqual([]);
+      // Postgres-only (no Temporal keeps the schedules): an error naming the migration.
+      const withheld = lines.filter((line) => line.message.includes("grant migration"));
+      expect(withheld.length).toBeGreaterThanOrEqual(2);
+      expect(withheld.every((line) => line.level === "error")).toBe(true);
+    } finally {
+      await shared.admin.unsafe(
+        `GRANT EXECUTE ON FUNCTION ${SCHEDULED_TASK_ORCHESTRATION_ROUTINES.join(", ")} TO opengeni_app`,
+      );
+    }
+    const deadline = Date.now() + 10_000;
+    while ((await firedKeys(subject)).length < 2 && Date.now() < deadline) await Bun.sleep(100);
+    await loop.close();
+    expect(loop.available()).toBe(true);
+    expect(availability.at(-1)).toBe(true);
+    expect((await firedKeys(subject)).length).toBeGreaterThanOrEqual(2);
+    expect(lines.some((line) => line.level === "info" && line.message.includes("fire again"))).toBe(
+      true,
+    );
+  });
 });

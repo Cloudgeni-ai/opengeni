@@ -1214,6 +1214,32 @@ A new install needs no Temporal at all:
 - Local: set `OPENGENI_ORCHESTRATOR=postgres` in `.env`
   ([local development](local-development.md#without-temporal)).
 
+User schedules need the Opengeni release that contains the scheduled-task
+grant migration (the migration after 1875). Migration 1875 creates the
+schedule tick's two database routines without runtime EXECUTE, and the grant
+follows one release later so a rolling deploy never meets a binary that does
+not know them. On a database without the grant:
+
+- A Postgres-only install refuses to save an active scheduled task (HTTP 503,
+  `details.code` `scheduled_task_orchestration_grant_missing`); paused and
+  manual tasks still save. Chats, turns and background jobs are unaffected.
+- With Temporal still configured, schedules stay on Temporal and nothing is
+  refused.
+- The control worker's `/readyz` and `/healthz` stay healthy and list
+  `scheduled_tasks` under `degraded`, it logs the missing grant (an error
+  without Temporal, a warning with it) every 10 minutes, and the
+  `opengeni_orchestrator_scheduled_task_tick_unavailable` gauge reads 1.
+
+To check a database, run as the application role:
+
+```sql
+select has_function_privilege(
+  'opengeni_private.claim_due_scheduled_task_fires_v1(integer,integer)', 'EXECUTE');
+```
+
+Once the grant migration has run, workers and the API pick it up within a
+minute without a restart.
+
 Turn-worker autoscaling is unchanged: the backlog metric keeps its names and
 labels (`temporal_namespace` and `task_queue` keep the built-in values) and is
 counted in PostgreSQL, so the HPA, the queue-demand rules and dashboards keep

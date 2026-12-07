@@ -18,7 +18,11 @@ import {
   listScheduledTaskHandoverCandidates,
   lockScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
-  scheduledTaskOrchestrationRoutinesGranted,
+  SCHEDULED_TASK_ORCHESTRATION_GRANT_CHECK_SQL,
+  SCHEDULED_TASK_ORCHESTRATION_GRANT_MISSING,
+  SCHEDULED_TASK_ORCHESTRATION_GRANT_RECHECK_MS,
+  scheduledTaskOrchestrationGrantProbe,
+  type ScheduledTaskOrchestrationGrantProbe,
   type ScheduledTaskOrchestration,
   type ScheduledTaskOrchestrationBackend,
 } from "@opengeni/db/orchestrator-schedules";
@@ -475,18 +479,26 @@ export async function runScheduledTaskHandoverSweep(
 export type ScheduledTaskHandoverSweepHandle = { close(): Promise<void> };
 
 /**
- * Run the handover sweep every `intervalMs` until closed. Idle, and says so
- * once, while the listing routine is withheld from this role (migration
- * 1875 creates it withheld; a later migration grants it).
+ * Run the handover sweep every `intervalMs` until closed. While the routines
+ * are withheld from this role (migration 1875 creates them withheld; the
+ * grant migration of the following release grants them) it moves nothing,
+ * so schedules stay where they fire, checks the grant again every
+ * `grantRecheckMs`, and once granted starts without a restart.
  */
 export function startScheduledTaskHandoverSweep(
   context: ScheduledTaskHandoverContext & {
     primary: ScheduledTaskOrchestrationBackend;
     intervalMs?: number;
+    grantRecheckMs?: number;
+    grants?: ScheduledTaskOrchestrationGrantProbe;
   },
 ): ScheduledTaskHandoverSweepHandle {
   const logger = context.logger ?? console;
   const intervalMs = context.intervalMs ?? 30_000;
+  const grantRecheckMs = context.grantRecheckMs ?? SCHEDULED_TASK_ORCHESTRATION_GRANT_RECHECK_MS;
+  const grants =
+    context.grants ??
+    scheduledTaskOrchestrationGrantProbe(context.db, { recheckMs: grantRecheckMs });
   const state = { closed: false };
   let granted = false;
   let reportedWithheld = false;
@@ -496,12 +508,18 @@ export function startScheduledTaskHandoverSweep(
     while (!state.closed) {
       try {
         if (!granted) {
-          granted = await scheduledTaskOrchestrationRoutinesGranted(context.db);
+          granted = await grants.granted();
           if (!granted && !reportedWithheld) {
             reportedWithheld = true;
-            logger.error(
-              "Scheduled task handover is not running: this database role may not execute opengeni_private.list_scheduled_task_handover_candidates_v1 yet",
+            // The synchronizer keeps schedules on Temporal when it runs and
+            // refuses active ones without it; the worker's tick logs the
+            // missing grant as an error. This only explains the idle sweep.
+            logger.warn(
+              `Scheduled task handover sweep is idle. ${SCHEDULED_TASK_ORCHESTRATION_GRANT_MISSING}.`,
+              { check: SCHEDULED_TASK_ORCHESTRATION_GRANT_CHECK_SQL },
             );
+          } else if (granted && reportedWithheld) {
+            logger.info("Scheduled task handover sweep runs: the scheduled-task grant is present");
           }
         }
         if (granted) {
@@ -518,7 +536,7 @@ export function startScheduledTaskHandoverSweep(
       if (state.closed) break;
       await new Promise<void>((resolve) => {
         wake = resolve;
-        timer = setTimeout(resolve, intervalMs);
+        timer = setTimeout(resolve, granted ? intervalMs : Math.min(intervalMs, grantRecheckMs));
       });
       wake = null;
     }

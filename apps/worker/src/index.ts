@@ -1122,6 +1122,8 @@ export async function createOpenGeniWorkerService(
         },
         ...(options.http?.readinessTimeoutMs ? { timeoutMs: options.http.readinessTimeoutMs } : {}),
         lifecycle: { role: options.role, state: () => lifecycle?.state() ?? "starting" },
+        // Postgres orchestrator: degraded features (absent with default settings).
+        ...(postgresJobs ? { degraded: () => postgresJobs.degraded() } : {}),
       });
     }
   } catch (error) {

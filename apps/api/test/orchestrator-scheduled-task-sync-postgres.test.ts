@@ -20,6 +20,8 @@ import {
   claimDueScheduledTaskFires,
   databaseClockMs,
   readScheduledTaskOrchestration,
+  SCHEDULED_TASK_ORCHESTRATION_ROUTINES,
+  scheduledTaskOrchestrationGrantProbe,
   scheduledTaskOrchestrationRoutinesGranted,
   withScheduledTaskScope,
 } from "@opengeni/db/orchestrator-schedules";
@@ -27,13 +29,17 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { ScheduledTaskOrchestrationUnavailableError } from "../src/orchestrator/scheduled-task-errors";
 import {
   createScheduledTaskSynchronizer,
   type ScheduledTaskSynchronizer,
 } from "../src/orchestrator/scheduled-task-sync";
+import type { ScheduledTaskTemporalPort } from "../src/orchestrator/scheduled-task-temporal-port";
 
 // The API's schedule synchronizer with the Postgres orchestrator as the only
 // engine, on PostgreSQL with real pg-boss jobs (docs/postgres-orchestrator.md §2.4).
+// The first block runs as after the grant migration that follows 1875; the
+// second with the routines withheld, as on the release that ships 1875.
 
 const SCHEMA = "og_sync";
 const QUEUE = ORCHESTRATOR_JOB_QUEUES.control;
@@ -53,6 +59,8 @@ beforeAll(async () => {
     return;
   }
   client = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
+  // Granted, as the follow-up grant migration does; the withheld block revokes it.
+  await grantRoutines();
   // The API's send-only options, with the two values the base commit sets
   // outside pg-boss 12's limits corrected as W2's later revision does.
   const { warningQueueSize: _warningQueueSize, ...options } = orchestratorPgBossOptions({
@@ -136,6 +144,51 @@ async function rewind(of: ScheduledTask, ms: number) {
     set processed_through = processed_through - ${ms} * interval '1 millisecond',
         spec_updated_at = spec_updated_at - ${ms} * interval '1 millisecond'
     where task_id = ${of.id}::uuid`;
+}
+
+async function grantRoutines() {
+  await shared!.admin.unsafe(
+    `GRANT EXECUTE ON FUNCTION ${SCHEDULED_TASK_ORCHESTRATION_ROUTINES.join(", ")} TO opengeni_app`,
+  );
+}
+
+async function revokeRoutines() {
+  await shared!.admin.unsafe(
+    `REVOKE EXECUTE ON FUNCTION ${SCHEDULED_TASK_ORCHESTRATION_ROUTINES.join(", ")} FROM opengeni_app`,
+  );
+}
+
+/** A Temporal schedule port that records its calls; schedules it holds are `present`. */
+function recordingTemporalPort() {
+  const calls: string[] = [];
+  const present = new Set<string>();
+  const port: ScheduledTaskTemporalPort = {
+    withDeadline: async (_deadline, work) => await work(),
+    upsert: async (subject) => {
+      calls.push(`upsert:${subject.id}`);
+      present.add(subject.temporalScheduleId);
+    },
+    remove: async (scheduleId) => {
+      calls.push(`remove:${scheduleId}`);
+      present.delete(scheduleId);
+    },
+    describe: async (scheduleId) =>
+      present.has(scheduleId)
+        ? {
+            paused: false,
+            note: null,
+            remainingActions: null,
+            runningActions: 0,
+            lastActionScheduledMs: null,
+            nextActionMs: null,
+            createdAtMs: Date.now(),
+            lastUpdatedAtMs: null,
+          }
+        : null,
+    pause: async (scheduleId) => void calls.push(`pause:${scheduleId}`),
+    backfill: async (scheduleId) => void calls.push(`backfill:${scheduleId}`),
+  };
+  return { port, calls, present };
 }
 
 describe("Postgres schedule synchronizer", () => {
@@ -278,17 +331,14 @@ describe("Postgres schedule synchronizer", () => {
     expect(await row(subject)).toBeNull();
   });
 
-  // Review proof (pgorch/review-security): migration 1875 creates the tick's
-  // cross-workspace claim without runtime EXECUTE, yet the synchronizer still
-  // makes the task Postgres-owned. Nothing on this release can then fire it:
-  // the tick only logs once and idles. A schedule the synchronizer hands to
-  // Postgres must be one the tick can claim.
+  // Review proof (pgorch/review-security), on the granted path: a schedule the
+  // synchronizer makes Postgres-owned must be one the tick can claim.
   test("a schedule the synchronizer makes Postgres-owned is one the tick can claim", async () => {
     if (!client) return;
     const created = await task();
     await sync!.sync(created);
     const applied = await row(created);
-    if (applied?.backend !== "postgres") return;
+    expect(applied?.backend).toBe("postgres");
     const claimable = await claimDueScheduledTaskFires(client.db, {
       limit: 1,
       leaseSeconds: 5,
@@ -300,5 +350,148 @@ describe("Postgres schedule synchronizer", () => {
       granted: await scheduledTaskOrchestrationRoutinesGranted(client.db),
       claimable,
     }).toEqual({ granted: true, claimable: true });
+  });
+});
+
+// The release that ships migration 1875 withholds the tick's routines on
+// every database. The synchronizer must never hand a schedule to an engine
+// that cannot fire it: it keeps (or moves back) schedules on Temporal when
+// Temporal runs, refuses active schedules without Temporal, and picks the
+// grant up without a restart.
+describe("Postgres schedule synchronizer while the scheduled-task grant is withheld", () => {
+  test("the review proof holds: nothing the synchronizer makes Postgres-owned is unclaimable", async () => {
+    if (!client) return;
+    await revokeRoutines();
+    try {
+      const grants = scheduledTaskOrchestrationGrantProbe(client.db, { recheckMs: 0 });
+      const { port } = recordingTemporalPort();
+      for (const engines of [
+        { primary: "postgres", temporal: false, postgres: true },
+        { primary: "postgres", temporal: true, postgres: true },
+      ] as const) {
+        const withheld = createScheduledTaskSynchronizer({
+          engines,
+          temporalSynchronizer: unusedTemporal,
+          db: client.db,
+          jobs: jobs!,
+          temporal: engines.temporal ? port : null,
+          grants,
+        });
+        const created = await task();
+        await withheld.sync(created).catch(() => undefined);
+        const applied = await row(created);
+        expect(applied?.backend === "postgres" ? "postgres-owned" : "not postgres-owned").toBe(
+          "not postgres-owned",
+        );
+      }
+    } finally {
+      await grantRoutines();
+    }
+  });
+
+  test("with Temporal running, a schedule stays on Temporal and a Postgres-owned one moves back", async () => {
+    if (!client) return;
+    // Postgres-owned while granted (as on a database a later release had granted).
+    const owned = await task();
+    await sync!.sync(owned);
+    expect((await row(owned))?.backend).toBe("postgres");
+    await revokeRoutines();
+    try {
+      const { port, calls, present } = recordingTemporalPort();
+      const transitional = createScheduledTaskSynchronizer({
+        engines: { primary: "postgres", temporal: true, postgres: true },
+        temporalSynchronizer: unusedTemporal,
+        db: client.db,
+        jobs: jobs!,
+        temporal: port,
+        grants: scheduledTaskOrchestrationGrantProbe(client.db, { recheckMs: 0 }),
+      });
+      const fresh = await task();
+      await transitional.sync(fresh);
+      expect(await row(fresh)).toBeNull();
+      expect(calls).toContain(`upsert:${fresh.id}`);
+      expect(present.has(fresh.temporalScheduleId)).toBe(true);
+
+      await transitional.sync(owned);
+      expect(await row(owned)).toBeNull();
+      expect(present.has(owned.temporalScheduleId)).toBe(true);
+      expect(await fired(fresh)).toEqual([]);
+    } finally {
+      await grantRoutines();
+    }
+  });
+
+  test("without Temporal an active schedule is refused and the task is restored; paused ones save", async () => {
+    if (!client) return;
+    await revokeRoutines();
+    try {
+      const postgresOnly = createScheduledTaskSynchronizer({
+        engines: { primary: "postgres", temporal: false, postgres: true },
+        temporalSynchronizer: unusedTemporal,
+        db: client.db,
+        jobs: jobs!,
+        temporal: null,
+        grants: scheduledTaskOrchestrationGrantProbe(client.db, { recheckMs: 0 }),
+      });
+      const active = await task();
+      const failures: unknown[] = [];
+      await expect(
+        postgresOnly.sync(active, async (_tx, error) => {
+          failures.push(error);
+          return error as Error;
+        }),
+      ).rejects.toBeInstanceOf(ScheduledTaskOrchestrationUnavailableError);
+      expect(failures[0]).toBeInstanceOf(ScheduledTaskOrchestrationUnavailableError);
+      expect(String(failures[0])).toContain("grant migration");
+      expect(await row(active)).toBeNull();
+
+      const paused = await task();
+      await updateScheduledTask(client.db, scope.workspaceId, paused.id, { status: "paused" });
+      await postgresOnly.sync(paused);
+      expect(await row(paused)).toBeNull();
+      const manual = await task({ type: "manual" });
+      await postgresOnly.sync(manual);
+      expect(await row(manual)).toBeNull();
+    } finally {
+      await grantRoutines();
+    }
+  });
+
+  test("the grant migration takes effect without a restart", async () => {
+    if (!client) return;
+    await revokeRoutines();
+    let checks = 0;
+    let clock = 0;
+    const grants = scheduledTaskOrchestrationGrantProbe(client.db, {
+      recheckMs: 60_000,
+      now: () => clock,
+    });
+    const counted = {
+      granted: async () => {
+        checks += 1;
+        return await grants.granted();
+      },
+    };
+    const postgresOnly = createScheduledTaskSynchronizer({
+      engines: { primary: "postgres", temporal: false, postgres: true },
+      temporalSynchronizer: unusedTemporal,
+      db: client.db,
+      jobs: jobs!,
+      temporal: null,
+      grants: counted,
+    });
+    const subject = await task();
+    await expect(postgresOnly.sync(subject)).rejects.toBeInstanceOf(
+      ScheduledTaskOrchestrationUnavailableError,
+    );
+    await grantRoutines();
+    // Within the recheck interval the cached answer stands.
+    await expect(postgresOnly.sync(subject)).rejects.toBeInstanceOf(
+      ScheduledTaskOrchestrationUnavailableError,
+    );
+    clock += 60_000;
+    await postgresOnly.sync(subject);
+    expect((await row(subject))?.backend).toBe("postgres");
+    expect(checks).toBe(3);
   });
 });

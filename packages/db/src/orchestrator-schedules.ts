@@ -335,3 +335,58 @@ export async function scheduledTaskOrchestrationRoutinesGranted(db: Database): P
   );
   return row?.granted === true;
 }
+
+/** Named in logs, readiness details and errors while the routines are withheld. */
+export const SCHEDULED_TASK_ORCHESTRATION_GRANT_MISSING =
+  "Postgres-owned scheduled tasks cannot fire: this database role may not execute " +
+  "opengeni_private.claim_due_scheduled_task_fires_v1 and " +
+  "opengeni_private.list_scheduled_task_handover_candidates_v1. Migration 1875 creates them " +
+  "withheld; the Opengeni release with the follow-up grant migration grants them";
+
+/** What an operator runs, as the application role, to see whether the grant is present. */
+export const SCHEDULED_TASK_ORCHESTRATION_GRANT_CHECK_SQL =
+  "select has_function_privilege('opengeni_private.claim_due_scheduled_task_fires_v1(integer,integer)', 'EXECUTE')";
+
+/** How often a withheld grant is checked again, so the grant migration takes effect without a restart. */
+export const SCHEDULED_TASK_ORCHESTRATION_GRANT_RECHECK_MS = 60_000;
+
+export type ScheduledTaskOrchestrationGrantProbe = {
+  /**
+   * Whether the routines are granted, as of the last check. A granted answer
+   * is final (grants are not revoked at runtime); a withheld answer is
+   * checked again once `recheckMs` has passed. A failed check throws and is
+   * not cached, so a transient database error never moves a schedule.
+   */
+  granted(): Promise<boolean>;
+};
+
+/**
+ * A cached grant check for one process. Synchronizers, the handover sweep
+ * and the tick ask it before every decision that would hand a schedule to
+ * the Postgres engine, so a withheld grant keeps schedules where they can fire.
+ */
+export function scheduledTaskOrchestrationGrantProbe(
+  db: Database,
+  options: { recheckMs?: number; now?: () => number } = {},
+): ScheduledTaskOrchestrationGrantProbe {
+  const recheckMs = options.recheckMs ?? SCHEDULED_TASK_ORCHESTRATION_GRANT_RECHECK_MS;
+  const now = options.now ?? Date.now;
+  let granted = false;
+  let checkedAt = Number.NEGATIVE_INFINITY;
+  let inFlight: Promise<boolean> | null = null;
+  return {
+    async granted() {
+      if (granted || now() - checkedAt < recheckMs) return granted;
+      inFlight ??= scheduledTaskOrchestrationRoutinesGranted(db)
+        .then((answer) => {
+          granted = answer;
+          checkedAt = now();
+          return answer;
+        })
+        .finally(() => {
+          inFlight = null;
+        });
+      return await inFlight;
+    },
+  };
+}
