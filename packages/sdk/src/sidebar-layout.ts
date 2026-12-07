@@ -135,8 +135,8 @@ export type ResolvedSidebarGroup = {
   collapsed: boolean;
   icon?: SidebarItemIcon;
   items: ResolvedSidebarChild[];
-  /** How many of its items this person can't open, so they are left out of `items`. */
-  omitted?: number;
+  /** Whether some of its items are left out of `items` because this person can't open them. */
+  incomplete?: boolean;
 };
 
 export type ResolvedSidebarItem = ResolvedSidebarGroup | ResolvedSidebarChild;

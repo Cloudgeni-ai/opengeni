@@ -206,9 +206,7 @@ function resolveItem(
     collapsed: item.collapsed ?? false,
     ...(item.icon ? { icon: item.icon } : {}),
     items: children,
-    ...(children.length < item.items.length
-      ? { omitted: item.items.length - children.length }
-      : {}),
+    ...(children.length < item.items.length ? { incomplete: true } : {}),
   };
 }
 

@@ -44,7 +44,7 @@ mock.module("sonner", () => ({
 
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { CustomizeRow, appsArchivedFromSidebar, restorable, useSidebarAppArchive } =
+const { CustomizeRow, addBack, appsArchivedFromSidebar, restorable, useSidebarAppArchive } =
   await import("./sidebar-layout-section");
 
 afterAll(() => GlobalRegistrator.unregister());
@@ -171,7 +171,7 @@ test("Undo rebuilds a person's own group with its links, and a list, as the add 
       label: "Team",
       collapsed: false,
       items: [],
-      omitted: 1,
+      incomplete: true,
     }),
   ).toBeNull();
   expect(
@@ -185,4 +185,23 @@ test("Undo rebuilds a person's own group with its links, and a list, as the add 
       apps: [],
     }),
   ).toEqual({ id: "my-recent", type: "live_list", list: "recent_apps", label: "Recent", limit: 5 });
+});
+
+test("Undo puts an item back next to a neighbour that is still there", () => {
+  const app = (id: string) => ({
+    id,
+    origin: "personal" as const,
+    type: "app" as const,
+    appId: "11111111-1111-4111-8111-111111111111",
+    path: null,
+    label: id,
+  });
+  const [a, b, c] = [app("my-a"), app("my-b"), app("my-c")];
+  const undoA = addBack(a, [a, b, c])!;
+  // b was removed after a: a goes back before c.
+  expect(undoA([c])).toMatchObject({ op: "add", item: { id: "my-a" }, beforeId: "my-c" });
+  // Nothing after it is left: after the nearest earlier one, else at the end.
+  expect(addBack(c, [a, b, c])!([a])).toMatchObject({ afterId: "my-a" });
+  expect(undoA([])).not.toHaveProperty("beforeId");
+  expect(undoA([])).not.toHaveProperty("afterId");
 });

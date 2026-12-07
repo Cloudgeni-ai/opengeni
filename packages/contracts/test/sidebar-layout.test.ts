@@ -1031,7 +1031,11 @@ describe("rail entry order", () => {
         { op: "add", item: { id: "a", type: "app", appId: APP_A } },
         { op: "add", item: { id: "b", type: "app", appId: APP_B } },
         { op: "add", item: { id: "c", type: "app", appId: APP_C } },
-        { op: "options", navOrder: ["new_session", "item:a", "item:b", "inbox"] },
+        {
+          op: "options",
+          navOrder: ["new_session", "item:a", "item:b", "inbox"],
+          navSetup: ["agents", "capabilities"],
+        },
       ]),
       ids(),
     );
@@ -1049,6 +1053,11 @@ describe("rail entry order", () => {
     // b stays above Inbox; c and a follow the entries, in the layout's order.
     expect(member.options?.navOrder).toEqual(["new_session", "item:b", "inbox"]);
     expect(workspace.options?.navOrder).toEqual(["new_session", "item:a", "item:b", "inbox"]);
+    // The default's More comes with its order, as the two go together.
+    expect(mergeSidebarOptions(workspace.options, member.options).navSetup).toEqual([
+      "agents",
+      "capabilities",
+    ]);
   });
 
   test("several moves in one request re-anchor as one, against the final order", () => {

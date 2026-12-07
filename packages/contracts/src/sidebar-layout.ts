@@ -1689,12 +1689,21 @@ export function applyPersonalSidebarChanges(
           next.order[SIDEBAR_ROOT_KEY] ?? [],
         );
     } else if (placed.length) {
-      const inherited = own === undefined ? (workspace.options?.navOrder ?? undefined) : undefined;
-      const effective = own ?? inherited;
+      // A person's navOrder and navSetup replace the default's together.
+      const ownPair = own !== undefined || next.options?.navSetup != null;
+      const effective = ownPair ? own : (workspace.options?.navOrder ?? undefined);
       if (namesItems(effective)) {
         const reanchored = reanchorSidebarNavOrder(effective, top, placed);
-        if (own !== undefined || reanchored.join() !== effective.join())
-          next.options = { ...next.options, navOrder: reanchored };
+        if (ownPair) next.options = { ...next.options, navOrder: reanchored };
+        else if (reanchored.join() !== effective.join()) {
+          // The default's order becomes the person's own: its More with it.
+          const navSetup = workspace.options?.navSetup ?? undefined;
+          next.options = {
+            ...next.options,
+            navOrder: reanchored,
+            ...(navSetup ? { navSetup } : {}),
+          };
+        }
       }
     }
     const stored = next.options?.navOrder ?? undefined;
@@ -1810,8 +1819,8 @@ export const ResolvedSidebarGroup = /* @__PURE__ */ defineSchema(() =>
     collapsed: z.boolean(),
     icon: z.string().optional(),
     items: z.array(ResolvedSidebarChild),
-    /** How many of its items this person can't open, so they are left out of `items`. */
-    omitted: z.number().int().min(0).optional(),
+    /** Whether some of its items are left out of `items` because this person can't open them. */
+    incomplete: z.boolean().optional(),
   }),
 );
 export const ResolvedSidebarItem = /* @__PURE__ */ defineSchema(() =>

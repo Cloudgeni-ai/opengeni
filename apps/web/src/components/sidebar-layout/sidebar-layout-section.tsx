@@ -995,7 +995,7 @@ export function restorable(
       case "group": {
         // Only a group that comes back whole: none of its items left out
         // (ones this person can't open) or unknown to this version.
-        if (item.omitted) return null;
+        if (item.incomplete) return null;
         const children = item.items.map((child) => restorable(child));
         if (children.some((child) => child === null)) return null;
         return {
@@ -1026,23 +1026,45 @@ function restoreNavOrder(
   return navOrder ? [{ op: "options", navOrder }] : [];
 }
 
-/** The add change that puts a removed item of a person's own back where it was, or null. */
-function addBack(
+/**
+ * The add change that puts a removed item of a person's own back where it
+ * was, made from the items as they are when Undo is clicked: before the
+ * first of its old next neighbours still there, else after the nearest
+ * earlier one, else at the end of its level (the top level if its group is
+ * gone). Null when it can't come back whole.
+ */
+export function addBack(
   item: ResolvedSidebarItem,
   items: readonly ResolvedSidebarItem[],
-): SidebarLayoutChange | null {
+): ((current: readonly ResolvedSidebarItem[]) => SidebarLayoutChange) | null {
+  const restored = restorable(item);
+  if (!restored) return null;
   const group = items.find(
     (each) => each.type === "group" && each.items.some((child) => child.id === item.id),
   );
-  const level: readonly { id: string }[] =
-    group?.type === "group" ? group.items : (items as readonly { id: string }[]);
-  const next = level[level.findIndex((each) => each.id === item.id) + 1];
-  const place = {
-    ...(group ? { groupId: group.id } : {}),
-    ...(next ? { beforeId: next.id } : {}),
+  const level: readonly { id: string }[] = group?.type === "group" ? group.items : items;
+  const index = level.findIndex((each) => each.id === item.id);
+  const later = level.slice(index + 1).map((each) => each.id);
+  const earlier = level
+    .slice(0, Math.max(index, 0))
+    .map((each) => each.id)
+    .reverse();
+  return (current) => {
+    const into = group && current.find((each) => each.id === group.id && each.type === "group");
+    const ids = new Set(
+      (into?.type === "group" ? into.items : (current as readonly { id: string }[])).map(
+        (each) => each.id,
+      ),
+    );
+    const next = later.find((id) => ids.has(id));
+    const previous = next === undefined ? earlier.find((id) => ids.has(id)) : undefined;
+    return {
+      op: "add",
+      item: restored,
+      ...(into ? { groupId: into.id } : {}),
+      ...(next ? { beforeId: next } : previous ? { afterId: previous } : {}),
+    };
   };
-  const restored = restorable(item);
-  return restored ? { op: "add", item: restored, ...place } : null;
 }
 
 /**
@@ -1055,9 +1077,11 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
   const router = useRouter();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const { layout, options, update, reload } = useSidebarLayout(rail.workspaceId);
-  // The rail's order as it is now, for an Undo clicked later.
+  // The rail's order and the items as they are now, for an Undo clicked later.
   const navOrder = useRef(options?.navOrder ?? null);
   navOrder.current = options?.navOrder ?? null;
+  const latestItems = useRef(layout?.items ?? []);
+  latestItems.current = layout?.items ?? [];
   const archive = useSidebarAppArchive(rail.workspaceId, reload);
   const [openGroups, setOpenGroups] = useState(readOpenGroups);
   // Groups closed while they hold the open page, until the page changes: such
@@ -1090,7 +1114,8 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
     const undo: (() => SidebarLayoutChange[]) | null =
       item.origin === "workspace"
         ? () => [{ op: "show", itemId: item.id }]
-        : add && (() => [add, ...restoreNavOrder(navOrder.current, before, item.id)]);
+        : add &&
+          (() => [add(latestItems.current), ...restoreNavOrder(navOrder.current, before, item.id)]);
     setRemoving((current) => new Set([...current, item.id]));
     void update({ scope: "personal", changes: [{ op: "remove", itemId: item.id }] })
       .then(() =>
