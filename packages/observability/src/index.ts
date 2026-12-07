@@ -456,6 +456,13 @@ const PUBLIC_TELEMETRY_ATTRIBUTE_KEYS = new Set([
   // the request's span budget dropped, and a query's returned row count.
   "opengeni.child_spans_dropped",
   "db.response.returned_rows",
+  // Statement summary on database transaction and savepoint spans (packages/db
+  // database-spans.ts): counts and milliseconds only.
+  "opengeni.db.statements",
+  "opengeni.db.statements_duration_ms",
+  "opengeni.db.slowest_statement_duration_ms",
+  "opengeni.db.first_statement_delay_ms",
+  "opengeni.db.statement_spans_dropped",
   "error.type",
   "error.status_code",
   "method",
@@ -580,6 +587,9 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["db.operation.name", /^[A-Z]{2,16}$/],
   ["db.collection.name", /^[a-z_][a-z0-9_]{0,62}$/],
   ["db.response.status_code", /^[0-9A-Z]{5}$/],
+  // The slowest statement of a transaction or savepoint, by the same shape:
+  // its leading keyword and optional first table or routine name.
+  ["opengeni.db.slowest_statement", /^[A-Z]{2,16}(?: [a-z_][a-z0-9_]{0,62})?$/],
   // Instrumented clients (client-spans.ts): a code-chosen client name and the
   // method called on it.
   ["opengeni.client", /^[a-z][a-z0-9_]{0,31}$/],

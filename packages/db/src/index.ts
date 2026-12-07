@@ -34409,8 +34409,11 @@ async function createSessionInTransaction(
     // parent row lock, so the canonical membership -> session lifecycle cannot
     // form a lock cycle. A committed keyed replay is still resolved below
     // before the mutable enablement check opens a fresh-create capability.
+    // Shared: those writers hold the key exclusively, while creates and other
+    // readers (external request authentication) must not queue behind each
+    // other. Nothing later in this transaction asks for it exclusively (1874).
     await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${input.accountId}`}, 0))`,
+      sql`select pg_advisory_xact_lock_shared(hashtextextended(${`organization-membership:${input.accountId}`}, 0))`,
     );
   }
   const { workspace, deploymentPolicy } = await lockWorkspaceForSessionCreate(
@@ -35152,8 +35155,9 @@ export async function getInitializedSessionCreateReplay(
     input.subjectId,
     async (scopedDb) => {
       if (input.visibility === "user_private") {
+        // The create's membership fence, held shared like the create holds it.
         await scopedDb.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${input.accountId}`}, 0))`,
+          sql`select pg_advisory_xact_lock_shared(hashtextextended(${`organization-membership:${input.accountId}`}, 0))`,
         );
       }
       await lockWorkspaceForSessionCreate(scopedDb, input.workspaceId, input.accountId);
