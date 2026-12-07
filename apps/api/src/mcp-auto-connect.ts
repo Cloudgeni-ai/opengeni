@@ -5,7 +5,6 @@ import {
   AutoConnectSupport,
   CreateMcpTrustedIssuerRequest,
   ID_JAG_CLOCK_SKEW_SECONDS,
-  ID_JAG_GRANT_PROFILE,
   ID_JAG_JWT_TYPE,
   ID_JAG_MAX_ACCEPTED_LIFETIME_SECONDS,
   JWT_BEARER_GRANT_TYPE,
@@ -16,6 +15,8 @@ import {
   MCP_OAUTH_SCOPE,
   McpOAuthTokenResponse,
   McpTrustedIssuer,
+  OrganizationIdentityIssuerKeys,
+  RotateOrganizationIdentityIssuerResponse,
   TestOrganizationConnectorAutoConnectResponse,
   UpdateMcpTrustedIssuerRequest,
   type McpAutoConnectRefusalReason,
@@ -33,10 +34,14 @@ import {
   listMcpTrustedIssuers,
   matchMcpAssertionMember,
   McpTrustedIssuerExistsError,
+  generateOrganizationIdentityKey,
+  identityIssuerBaseUrl,
   nestedPostgresSqlState,
+  organizationIdentityIssuerDocuments,
   organizationIdentityIssuerUrl,
   organizationIdentityJwksUrl,
   recordMcpTrustedIssuerRefusal,
+  rotateOrganizationIdentityIssuerKey,
   redeemMcpAssertion,
   updateMcpTrustedIssuer,
   upsertMcpOAuthMetadataDocumentClient,
@@ -45,11 +50,13 @@ import {
   type McpTrustedIssuerEventRecord,
   type McpTrustedIssuerRecord,
   type McpTrustedIssuerSummary,
+  type OrganizationIdentityIssuerKey,
 } from "@opengeni/db";
 import {
   accountScopedApiKeyWorkspaceAuthority,
   checkOrganizationConnectorAutoConnect,
   connectMemberToOrganizationConnector,
+  publishOrganizationIdentityIssuer,
   requireAccessContext,
   requireAccessGrantAuthorization,
   testOrganizationConnectorAutoConnect,
@@ -662,32 +669,80 @@ export function isOrganizationIdentityIssuerPublicPath(pathname: string): boolea
 function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
   const issuerKey = async (c: Context) => {
     const accountId = (c.req.param("organizationId") ?? "").toLowerCase();
-    if (!ORGANIZATION_ID.test(accountId) || !deps.settings.publicBaseUrl)
+    const issuerBase = identityIssuerBaseUrl(deps.settings);
+    if (!ORGANIZATION_ID.test(accountId) || !issuerBase)
       throw new HTTPException(404, { message: "not found" });
     const key = await getOrganizationIdentityIssuerKey(deps.db, accountId);
     if (!key) throw new HTTPException(404, { message: "not found" });
-    return { accountId, key, publicBaseUrl: deps.settings.publicBaseUrl };
+    return organizationIdentityIssuerDocuments(issuerBase, key);
   };
   const metadata = async (c: Context) => {
-    const { accountId, key, publicBaseUrl } = await issuerKey(c);
+    const { discovery } = await issuerKey(c);
     c.header("cache-control", "public, max-age=300");
-    return c.json({
-      issuer: organizationIdentityIssuerUrl(publicBaseUrl, accountId),
-      jwks_uri: organizationIdentityJwksUrl(publicBaseUrl, accountId),
-      id_token_signing_alg_values_supported: [key.algorithm],
-      authorization_grant_profiles_supported: [ID_JAG_GRANT_PROFILE],
-      subject_types_supported: ["public"],
-      response_types_supported: [],
-    });
+    return c.json(discovery);
   };
   const base = "/v1/organizations/:organizationId/identity";
   app.get(`${base}/.well-known/openid-configuration`, metadata);
   app.get(`${base}/.well-known/oauth-authorization-server`, metadata);
   app.get(`/.well-known/oauth-authorization-server${base}`, metadata);
   app.get(`${base}/jwks.json`, async (c) => {
-    const { key } = await issuerKey(c);
+    const { jwks } = await issuerKey(c);
     c.header("cache-control", "public, max-age=300");
-    return c.json({ keys: [{ ...key.publicJwk, kid: key.keyId, alg: key.algorithm, use: "sig" }] });
+    return c.json(jwks);
+  });
+
+  // Organization admins: rotate the signing key, or publish the documents
+  // again to the static location (docs/credentials.md#private-installs).
+  const state = async (key: OrganizationIdentityIssuerKey) => {
+    const issuerBase = identityIssuerBaseUrl(deps.settings);
+    if (!issuerBase) {
+      throw new HTTPException(409, {
+        message:
+          "This deployment has no public URL (OPENGENI_PUBLIC_BASE_URL or OPENGENI_IDENTITY_ISSUER_URL), so it has no identity issuer.",
+      });
+    }
+    const publication = await publishOrganizationIdentityIssuer(deps.settings, key);
+    return {
+      issuer: organizationIdentityIssuerUrl(issuerBase, key.accountId),
+      jwksUri: organizationIdentityJwksUrl(issuerBase, key.accountId),
+      signingKeyId: key.keyId,
+      nextKeyId: key.nextKeyId,
+      previousKeyId: key.previousKeyId,
+      rotatedAt: key.rotatedAt?.toISOString() ?? null,
+      published: publication.published,
+      message: publication.message,
+    };
+  };
+  const noIssuer = () =>
+    new HTTPException(404, {
+      message:
+        "The organization has no identity issuer yet. Saving a workspace cloud identity or turning auto-connect on creates it.",
+    });
+  app.post(`${base}/rotate`, async (c) => {
+    c.header("cache-control", "private, no-store");
+    const actor = await authorizeAdministration(c, deps, true);
+    const rotated = await administrationResponse(() =>
+      rotateOrganizationIdentityIssuerKey(
+        deps.db,
+        { accountId: actor.accountId },
+        () => generateOrganizationIdentityKey(deps.settings),
+        async () => actor,
+      ),
+    );
+    if (!rotated) throw noIssuer();
+    return c.json(
+      RotateOrganizationIdentityIssuerResponse.parse({
+        ...(await state(rotated.key)),
+        promoted: rotated.promoted,
+      }),
+    );
+  });
+  app.post(`${base}/publish`, async (c) => {
+    c.header("cache-control", "private, no-store");
+    const actor = await authorizeAdministration(c, deps, true);
+    const key = await getOrganizationIdentityIssuerKey(deps.db, actor.accountId);
+    if (!key) throw noIssuer();
+    return c.json(OrganizationIdentityIssuerKeys.parse(await state(key)));
   });
 }
 

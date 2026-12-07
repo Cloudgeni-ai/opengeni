@@ -15,12 +15,15 @@
 --    Existing rows keep `external_id`.
 -- 3. Vaults gain three read-only external sources: awssecretsmanager,
 --    azurekeyvault and gcpsecretmanager.
+-- 4. organization_identity_issuers can rotate its signing key: a next key
+--    is published before it signs, and the previous key stays published.
 --
 -- Rolling: a new FORCE-RLS table with runtime DML only; a new column with a
 -- constant default that the previous release never reads or writes (its
 -- upsert names columns, so new rows still get the default); wider CHECK
 -- constraints and a wider list in link_provider_vault, which the previous
--- release never exercises with the new sources.
+-- release never exercises with the new sources; nullable issuer columns the
+-- previous release neither reads nor writes.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
 
@@ -75,6 +78,14 @@ END $$;
 ALTER TABLE workspace_aws_roles
   ADD COLUMN federation text NOT NULL DEFAULT 'external_id'
   CONSTRAINT workspace_aws_roles_federation_chk CHECK (federation IN ('external_id', 'web_identity'));
+
+ALTER TABLE organization_identity_issuers
+  ADD COLUMN next_key_id text,
+  ADD COLUMN next_public_jwk jsonb,
+  ADD COLUMN next_private_key_encrypted text,
+  ADD COLUMN previous_key_id text,
+  ADD COLUMN previous_public_jwk jsonb,
+  ADD COLUMN rotated_at timestamptz;
 
 -- Cloud secret stores link like any connected provider: a provider vault
 -- reference and a connection.

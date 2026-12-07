@@ -1,6 +1,7 @@
 import type { Settings } from "@opengeni/config";
 import {
   getWorkspaceAwsRole,
+  identityIssuerBaseUrl,
   mintWorkspaceIdentityToken,
   organizationIdentityIssuerUrl,
   workspaceIdentitySubject,
@@ -112,8 +113,9 @@ export async function workspaceAwsRoleResolver(
         sessionId: input.sessionId,
         audience: AWS_WEB_IDENTITY_AUDIENCE,
       }));
-  const issuer = settings.publicBaseUrl
-    ? organizationIdentityIssuerUrl(settings.publicBaseUrl, scope.accountId)
+  const issuerBase = identityIssuerBaseUrl(settings);
+  const issuer = issuerBase
+    ? organizationIdentityIssuerUrl(issuerBase, scope.accountId)
     : undefined;
   return createCloudIdentityResolver<WorkspaceAwsRoleRow>(
     {

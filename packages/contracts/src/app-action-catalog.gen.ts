@@ -8920,6 +8920,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "publishOrganizationIdentityIssuer",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/identity/publish",
+    "request": [],
+    "response": [
+      "OrganizationIdentityIssuerKeys"
+    ]
+  },
+  {
     "id": "publishSandboxFileArtifact",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/artifacts/publish",
@@ -10025,6 +10034,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "secretFields": [
       "response.secret"
+    ]
+  },
+  {
+    "id": "rotateOrganizationIdentityIssuer",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/identity/rotate",
+    "request": [],
+    "response": [
+      "RotateOrganizationIdentityIssuerResponse"
     ]
   },
   {

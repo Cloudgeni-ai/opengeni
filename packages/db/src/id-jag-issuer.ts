@@ -1,5 +1,6 @@
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
 import {
+  ID_JAG_GRANT_PROFILE,
   ID_JAG_JWT_TYPE,
   ID_JAG_LIFETIME_SECONDS,
   JWT_BEARER_GRANT_TYPE,
@@ -40,14 +41,50 @@ const EXCHANGE_TIMEOUT_MS = 10_000;
 /** Assumed token lifetime when the app does not say. */
 const DEFAULT_TOKEN_LIFETIME_SECONDS = 15 * 60;
 
-/** The organization's issuer URL: what an app is told to trust. */
-export function organizationIdentityIssuerUrl(publicBaseUrl: string, accountId: string): string {
-  return `${new URL(publicBaseUrl).origin}/v1/organizations/${accountId.toLowerCase()}/identity`;
+/**
+ * Where the organizations' issuers live: the static location when the
+ * operator publishes the documents there (OPENGENI_IDENTITY_ISSUER_URL),
+ * otherwise this deployment's public origin.
+ */
+export function identityIssuerBaseUrl(
+  settings: Pick<Settings, "publicBaseUrl"> & Partial<Pick<Settings, "identityIssuerUrl">>,
+): string | undefined {
+  if (settings.identityIssuerUrl) return settings.identityIssuerUrl.replace(/\/+$/u, "");
+  return settings.publicBaseUrl ? new URL(settings.publicBaseUrl).origin : undefined;
+}
+
+/** The organization's issuer URL: what an app or cloud is told to trust. */
+export function organizationIdentityIssuerUrl(issuerBaseUrl: string, accountId: string): string {
+  const base = new URL(issuerBaseUrl);
+  return `${base.origin}${base.pathname.replace(/\/+$/u, "")}/v1/organizations/${accountId.toLowerCase()}/identity`;
 }
 
 /** The issuer's public key set URL. */
-export function organizationIdentityJwksUrl(publicBaseUrl: string, accountId: string): string {
-  return `${organizationIdentityIssuerUrl(publicBaseUrl, accountId)}/jwks.json`;
+export function organizationIdentityJwksUrl(issuerBaseUrl: string, accountId: string): string {
+  return `${organizationIdentityIssuerUrl(issuerBaseUrl, accountId)}/jwks.json`;
+}
+
+/**
+ * The issuer's two public documents, served by the API and published to the
+ * static location: its discovery document and every key it publishes.
+ */
+export function organizationIdentityIssuerDocuments(
+  issuerBaseUrl: string,
+  key: OrganizationIdentityIssuerKey,
+): { discovery: Record<string, unknown>; jwks: { keys: Record<string, unknown>[] } } {
+  return {
+    discovery: {
+      issuer: organizationIdentityIssuerUrl(issuerBaseUrl, key.accountId),
+      jwks_uri: organizationIdentityJwksUrl(issuerBaseUrl, key.accountId),
+      id_token_signing_alg_values_supported: [key.algorithm],
+      authorization_grant_profiles_supported: [ID_JAG_GRANT_PROFILE],
+      subject_types_supported: ["public"],
+      response_types_supported: [],
+    },
+    jwks: {
+      keys: key.publishedJwks.map((jwk) => ({ ...jwk, alg: key.algorithm, use: "sig" })),
+    },
+  };
 }
 
 /** A new RS256 signing key, its private half encrypted under the environments key. */
@@ -100,8 +137,8 @@ export async function mintOrganizationIdJag(
   request: IdJagRequest,
   now = new Date(),
 ): Promise<string> {
-  if (!settings.publicBaseUrl)
-    throw new AutoConnectUnavailableError("Opengeni's public URL is not configured");
+  const issuerBase = identityIssuerBaseUrl(settings);
+  if (!issuerBase) throw new AutoConnectUnavailableError("Opengeni's public URL is not configured");
   const key = await getOrganizationIdentityIssuerKey(db, request.accountId);
   if (!key) throw new AutoConnectUnavailableError("Auto-connect is not set up yet");
   const userId = request.subjectId.startsWith("user:")
@@ -117,7 +154,7 @@ export async function mintOrganizationIdJag(
     throw new AutoConnectUnavailableError("Verify your email address to connect automatically");
   const issuedAt = Math.floor(now.getTime() / 1000);
   const payload: Record<string, unknown> = {
-    iss: organizationIdentityIssuerUrl(settings.publicBaseUrl, request.accountId),
+    iss: organizationIdentityIssuerUrl(issuerBase, request.accountId),
     sub: request.subjectId,
     aud: request.audience,
     client_id: request.clientId,
@@ -169,7 +206,8 @@ export async function mintWorkspaceIdentityToken(
   input: { accountId: string; workspaceId: string; sessionId?: string; audience: string },
   now = new Date(),
 ): Promise<{ token: string; expiresAt: Date }> {
-  if (!settings.publicBaseUrl) {
+  const issuerBase = identityIssuerBaseUrl(settings);
+  if (!issuerBase) {
     throw new WorkspaceIdentityUnavailableError(
       "Opengeni's public URL (OPENGENI_PUBLIC_BASE_URL) is not configured, so it has no identity issuer",
     );
@@ -189,7 +227,7 @@ export async function mintWorkspaceIdentityToken(
   const token = signJwt(
     { alg: key.algorithm, typ: "JWT", kid: key.keyId },
     {
-      iss: organizationIdentityIssuerUrl(settings.publicBaseUrl, input.accountId),
+      iss: organizationIdentityIssuerUrl(issuerBase, input.accountId),
       sub: workspaceIdentitySubject(input.workspaceId),
       aud: input.audience,
       jti: randomUUID(),

@@ -10,6 +10,7 @@ import {
   encryptEnvironmentValue,
   ensureOrganizationIdentityIssuerKey,
   exchangeIdJag,
+  identityIssuerBaseUrl,
   generateOrganizationIdentityKey,
   IdJagExchangeError,
   idJagCredentialBundle,
@@ -24,6 +25,7 @@ import {
   type OrganizationConnectorRow,
 } from "@opengeni/db";
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
+import { publishOrganizationIdentityIssuerQuietly } from "./organization-identity-issuer";
 import {
   OAUTH_MAX_RESPONSE_BYTES,
   parseMcpOAuthChallenge,
@@ -149,9 +151,10 @@ export function organizationConnectorAutoConnectView(
   row: Pick<OrganizationConnectorRow, "accountId" | "config">,
 ): OrganizationConnectorAutoConnect | null {
   const stored = storedAutoConnect(row.config);
-  if (!stored || !settings.publicBaseUrl) return null;
+  const issuerBase = identityIssuerBaseUrl(settings);
+  if (!stored || !issuerBase) return null;
   return {
-    issuer: organizationIdentityIssuerUrl(settings.publicBaseUrl, row.accountId),
+    issuer: organizationIdentityIssuerUrl(issuerBase, row.accountId),
     authorizationServer: stored.authorizationServerIssuer,
     clientId: stored.clientId,
     verifiedAt: stored.verifiedAt,
@@ -246,10 +249,11 @@ export async function ensureOrganizationIdentityIssuer(input: {
     () => generateOrganizationIdentityKey(input.settings),
     input.authorize,
   );
-  const publicBaseUrl = input.settings.publicBaseUrl!;
+  const issuerBase = identityIssuerBaseUrl(input.settings)!;
+  await publishOrganizationIdentityIssuerQuietly(input.settings, key);
   return {
-    issuer: organizationIdentityIssuerUrl(publicBaseUrl, input.accountId),
-    jwksUri: organizationIdentityJwksUrl(publicBaseUrl, input.accountId),
+    issuer: organizationIdentityIssuerUrl(issuerBase, input.accountId),
+    jwksUri: organizationIdentityJwksUrl(issuerBase, input.accountId),
     clientId: opengeniClientMetadataDocumentUrl(input.settings)!,
     createdAt: key.createdAt.toISOString(),
   };

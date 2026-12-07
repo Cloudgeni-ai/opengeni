@@ -4350,10 +4350,12 @@ owns the workspace setup, the customer trust policy and failure behavior.
 `1875_workspace_cloud_identities.sql` is rolling: it adds the
 `workspace_cloud_identities` table (Azure and GCP identities), a `federation`
 column on `workspace_aws_roles` whose default keeps existing roles on the
-external ID, and the three cloud secret store vault sources, with their check
-constraints added `NOT VALID`. `1876_validate_cloud_secret_store_vault_sources.sql`
+external ID, nullable next and previous key columns on
+`organization_identity_issuers` for key rotation, and the three cloud secret
+store vault sources, with their check constraints added `NOT VALID`.
+`1876_validate_cloud_secret_store_vault_sources.sql`
 validates those constraints in its own transaction. Older processes never read
-the new table or column and never link the new sources.
+the new table or columns and never link the new sources.
 
 Nothing new is configured: Opengeni signs workspace tokens with the
 organization identity issuer key, so `OPENGENI_PUBLIC_BASE_URL` must be set and
@@ -4366,6 +4368,13 @@ store endpoints (`secretsmanager.<region>.amazonaws.com`,
 roles need neither `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED` nor an AWS identity
 on the worker. [Credentials](credentials.md#cloud-identities) owns the
 customer setup.
+
+An install without a public address sets `OPENGENI_IDENTITY_ISSUER_URL` (API
+and worker) to a public bucket's URL and `OPENGENI_IDENTITY_ISSUER_BUCKET`
+(API) to that bucket, which Opengeni's file storage identity can write; the
+issuer's two documents are then published there and nothing else needs to be
+reachable from outside. See
+[private installs](credentials.md#private-installs-a-static-issuer).
 
 ## Terraform Registry MCP Docs
 

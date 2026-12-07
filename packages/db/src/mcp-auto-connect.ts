@@ -559,7 +559,39 @@ export type OrganizationIdentityIssuerKey = {
   publicJwk: Record<string, unknown>;
   privateKeyEncrypted: string;
   createdAt: Date;
+  /**
+   * Every key the issuer publishes: the signing key, the next key (published
+   * ahead of the rotation that starts using it) and the previous one (still
+   * verifying tokens it signed).
+   */
+  publishedJwks: Record<string, unknown>[];
+  nextKeyId: string | null;
+  previousKeyId: string | null;
+  /** The last rotation; null before the first. */
+  rotatedAt: Date | null;
 };
+
+type IdentityKeyRow = {
+  account_id: string;
+  key_id: string;
+  algorithm: string;
+  public_jwk: unknown;
+  private_key_encrypted: string;
+  created_at: Date | string;
+  next_key_id: string | null;
+  next_public_jwk: unknown;
+  previous_key_id: string | null;
+  previous_public_jwk: unknown;
+  rotated_at: Date | string | null;
+};
+
+const identityKeyColumns = sql`account_id, key_id, algorithm, public_jwk, private_key_encrypted,
+  created_at, next_key_id, next_public_jwk, previous_key_id, previous_public_jwk, rotated_at`;
+
+type NewIdentityKey = Pick<
+  OrganizationIdentityIssuerKey,
+  "keyId" | "algorithm" | "publicJwk" | "privateKeyEncrypted"
+>;
 
 /** The organization's signing key, or null before an admin first turns auto-connect on. */
 export async function getOrganizationIdentityIssuerKey(
@@ -570,16 +602,9 @@ export async function getOrganizationIdentityIssuerKey(
     db,
     { accountId, workspaceId: null },
     async (tx) => {
-      const [row] = await rawRows<{
-        account_id: string;
-        key_id: string;
-        algorithm: string;
-        public_jwk: unknown;
-        private_key_encrypted: string;
-        created_at: Date | string;
-      }>(
+      const [row] = await rawRows<IdentityKeyRow>(
         tx,
-        sql`select account_id, key_id, algorithm, public_jwk, private_key_encrypted, created_at
+        sql`select ${identityKeyColumns}
           from organization_identity_issuers where account_id = ${accountId}::uuid`,
       );
       return row ? mapIdentityKey(row) : null;
@@ -589,47 +614,93 @@ export async function getOrganizationIdentityIssuerKey(
   );
 }
 
-/** Creates the organization's signing key once; a concurrent or repeated call returns the first. */
+/**
+ * Creates the organization's signing key once, with the next key already
+ * published; a concurrent or repeated call returns the first.
+ */
 export async function ensureOrganizationIdentityIssuerKey(
   db: Database,
   scope: { accountId: string },
-  create: () => Pick<
-    OrganizationIdentityIssuerKey,
-    "keyId" | "algorithm" | "publicJwk" | "privateKeyEncrypted"
-  >,
+  create: () => NewIdentityKey,
   authorize: AuthorizeOrganizationConnectorAdministration,
 ): Promise<OrganizationIdentityIssuerKey> {
   const existing = await getOrganizationIdentityIssuerKey(db, scope.accountId);
   if (existing) return existing;
   const key = create();
+  const next = create();
   return await withOrganizationAdministrator(
     db,
     scope.accountId,
     authorize,
     async (tx, subjectId) => {
       await tx.execute(sql`insert into organization_identity_issuers (
-        account_id, key_id, algorithm, public_jwk, private_key_encrypted, created_by_subject_id
+        account_id, key_id, algorithm, public_jwk, private_key_encrypted, created_by_subject_id,
+        next_key_id, next_public_jwk, next_private_key_encrypted
       ) values (
         ${scope.accountId}::uuid, ${key.keyId}, ${key.algorithm},
-        ${JSON.stringify(key.publicJwk)}::jsonb, ${key.privateKeyEncrypted}, ${subjectId}
+        ${JSON.stringify(key.publicJwk)}::jsonb, ${key.privateKeyEncrypted}, ${subjectId},
+        ${next.keyId}, ${JSON.stringify(next.publicJwk)}::jsonb, ${next.privateKeyEncrypted}
       )
       on conflict (account_id) do nothing`);
-      const [row] = await rawRows<{
-        account_id: string;
-        key_id: string;
-        algorithm: string;
-        public_jwk: unknown;
-        private_key_encrypted: string;
-        created_at: Date | string;
-      }>(
+      const [row] = await rawRows<IdentityKeyRow>(
         tx,
-        sql`select account_id, key_id, algorithm, public_jwk, private_key_encrypted, created_at
+        sql`select ${identityKeyColumns}
           from organization_identity_issuers where account_id = ${scope.accountId}::uuid`,
       );
       if (!row) throw new Error("Organization signing key was not saved");
       return mapIdentityKey(row);
     },
   );
+}
+
+/**
+ * Rotates the organization's signing key without a moment where a cloud or
+ * app lacks it: the published next key starts signing, the old signing key
+ * stays published as the previous one, and a new next key is published. A
+ * key from before rotation existed has no next key yet; its first rotation
+ * only publishes one (`promoted: false`). Null when there is no key.
+ */
+export async function rotateOrganizationIdentityIssuerKey(
+  db: Database,
+  scope: { accountId: string },
+  create: () => NewIdentityKey,
+  authorize: AuthorizeOrganizationConnectorAdministration,
+): Promise<{ key: OrganizationIdentityIssuerKey; promoted: boolean } | null> {
+  const next = create();
+  return await withOrganizationAdministrator(db, scope.accountId, authorize, async (tx) => {
+    const [current] = await rawRows<IdentityKeyRow>(
+      tx,
+      sql`select ${identityKeyColumns} from organization_identity_issuers
+        where account_id = ${scope.accountId}::uuid for update`,
+    );
+    if (!current) return null;
+    const promoted = current.next_key_id !== null;
+    const [row] = await rawRows<IdentityKeyRow>(
+      tx,
+      promoted
+        ? sql`update organization_identity_issuers set
+            previous_key_id = key_id,
+            previous_public_jwk = public_jwk,
+            key_id = next_key_id,
+            public_jwk = next_public_jwk,
+            private_key_encrypted = next_private_key_encrypted,
+            next_key_id = ${next.keyId},
+            next_public_jwk = ${JSON.stringify(next.publicJwk)}::jsonb,
+            next_private_key_encrypted = ${next.privateKeyEncrypted},
+            rotated_at = now()
+          where account_id = ${scope.accountId}::uuid
+          returning ${identityKeyColumns}`
+        : sql`update organization_identity_issuers set
+            next_key_id = ${next.keyId},
+            next_public_jwk = ${JSON.stringify(next.publicJwk)}::jsonb,
+            next_private_key_encrypted = ${next.privateKeyEncrypted},
+            rotated_at = now()
+          where account_id = ${scope.accountId}::uuid
+          returning ${identityKeyColumns}`,
+    );
+    if (!row) throw new Error("Organization signing key was not rotated");
+    return { key: mapIdentityKey(row), promoted };
+  });
 }
 
 /* --------------------------------- Helpers --------------------------------- */
@@ -846,14 +917,8 @@ function mapTrust(row: TrustedIssuerRow): McpTrustedIssuerRecord {
   };
 }
 
-function mapIdentityKey(row: {
-  account_id: string;
-  key_id: string;
-  algorithm: string;
-  public_jwk: unknown;
-  private_key_encrypted: string;
-  created_at: Date | string;
-}): OrganizationIdentityIssuerKey {
+function mapIdentityKey(row: IdentityKeyRow): OrganizationIdentityIssuerKey {
+  const jwk = (value: unknown, kid: string) => ({ ...(value as Record<string, unknown>), kid });
   return {
     accountId: row.account_id,
     keyId: row.key_id,
@@ -861,6 +926,18 @@ function mapIdentityKey(row: {
     publicJwk: (row.public_jwk ?? {}) as Record<string, unknown>,
     privateKeyEncrypted: row.private_key_encrypted,
     createdAt: new Date(row.created_at),
+    publishedJwks: [
+      jwk(row.public_jwk ?? {}, row.key_id),
+      ...(row.next_key_id && row.next_public_jwk
+        ? [jwk(row.next_public_jwk, row.next_key_id)]
+        : []),
+      ...(row.previous_key_id && row.previous_public_jwk
+        ? [jwk(row.previous_public_jwk, row.previous_key_id)]
+        : []),
+    ],
+    nextKeyId: row.next_key_id,
+    previousKeyId: row.previous_key_id,
+    rotatedAt: row.rotated_at ? new Date(row.rotated_at) : null,
   };
 }
 

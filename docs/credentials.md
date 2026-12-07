@@ -157,7 +157,7 @@ workspace only:
 
 | | Value |
 |---|---|
-| Issuer | `<OPENGENI_PUBLIC_BASE_URL origin>/v1/organizations/<organization id>/identity` |
+| Issuer | `<OPENGENI_PUBLIC_BASE_URL origin>/v1/organizations/<organization id>/identity`, or under `OPENGENI_IDENTITY_ISSUER_URL` on a [private install](#private-installs-a-static-issuer) |
 | Discovery and keys | `<issuer>/.well-known/openid-configuration`, `<issuer>/jwks.json` (public) |
 | Subject (`sub`) | `workspace:<workspace id>` |
 | Audience (`aud`) | AWS `sts.amazonaws.com`; Azure `api://AzureADTokenExchange`; GCP `//iam.googleapis.com/<workload identity provider>` |
@@ -185,7 +185,9 @@ workload-identity-pools providers update-oidc … --jwk-json-path`), for an
 issuer nobody outside can reach. The same setup works for hosted Opengeni and
 self-hosted installs; a self-hosted install in AWS can also keep using
 [AWS IAM roles](#aws-iam-roles) with an external ID and the worker's own AWS
-identity.
+identity. An install with no public address at all publishes the two
+documents to a public bucket instead:
+[private installs](#private-installs-a-static-issuer).
 
 Commands get each cloud's standard variables and files, delivered and renewed
 like the AWS role keys below (never through the sandbox manifest or a
@@ -282,6 +284,62 @@ accepts another's token, even inside the same organization. Opengeni's own
 platform identities (an instance's managed identity, a GKE service account)
 are never handed to workspaces: one platform identity serves every
 workspace, so a per-workspace subject is the only boundary a cloud can check.
+
+### Private installs: a static issuer
+
+AWS and Azure fetch the issuer's discovery document and keys from the
+internet. An install on a private network publishes those two documents to a
+public bucket (S3, Azure Blob Storage or Google Cloud Storage) and names that
+bucket as its issuer. Only public keys go there; the signing key stays in
+Opengeni's database, encrypted.
+
+1. Create a bucket (or Blob container) that anyone can read, for example
+   `gcloud storage buckets add-iam-policy-binding gs://<bucket>
+   --member=allUsers --role=roles/storage.objectViewer`, an S3 bucket policy
+   allowing `s3:GetObject` to `*`, or a container with blob-level public
+   access. Only the issuer documents go in it.
+2. Give Opengeni's file storage identity (the one `OPENGENI_OBJECT_STORAGE_*`
+   configures; it must be the same backend) permission to write objects in
+   that bucket.
+3. Set, on the API:
+
+   ```bash
+   OPENGENI_IDENTITY_ISSUER_URL=https://storage.googleapis.com/<bucket>   # or https://<bucket>.s3.<region>.amazonaws.com, https://<account>.blob.core.windows.net/<container>
+   OPENGENI_IDENTITY_ISSUER_BUCKET=<bucket or container>
+   ```
+
+   and the same `OPENGENI_IDENTITY_ISSUER_URL` on the worker, which names the
+   issuer in its tokens and messages.
+
+The issuer is then `<OPENGENI_IDENTITY_ISSUER_URL>/v1/organizations/<organization id>/identity`,
+and Opengeni writes `…/jwks.json`, `…/.well-known/openid-configuration` and
+`…/.well-known/oauth-authorization-server` under it whenever a workspace
+cloud identity is saved and whenever the key rotates. `GET …/cloud-identities`
+shows the issuer to trust. If a write fails the save still succeeds and the
+API logs why; `POST /v1/organizations/<id>/identity/publish` (organization
+owners and admins; `publishOrganizationIdentityIssuer` in the SDK) writes the
+documents again and answers with what to fix. Outside apps trusting
+[auto-connect](mcp-surfaces.md) tokens use the same issuer.
+
+Changing `OPENGENI_IDENTITY_ISSUER_URL` changes every organization's issuer,
+so every cloud trust must be updated; set it before the first trust.
+
+### Rotating the signing key
+
+`POST /v1/organizations/<id>/identity/rotate` (organization owners and admins;
+`rotateOrganizationIdentityIssuer` in the SDK) rotates without a moment when a
+cloud lacks a key: the issuer always publishes the next key ahead of time, so
+rotation makes it the signing key, keeps the old one published as the
+previous key (tokens it signed stay valid for their hour), adds a new next
+key and publishes the documents again. An issuer created before rotation
+existed has no next key yet: its first rotation only publishes one
+(`"promoted": false`); rotate again after clouds have refetched the keys.
+
+Clouds and bucket caches keep fetched keys for a while, so leave at least a
+day between rotations: by then every cloud has seen the next key before it
+starts signing. Google Cloud providers that were given uploaded keys
+(`--jwk-json-path`) need the new `jwks.json` uploaded after each rotation and
+before the next one; providers that fetch the issuer need nothing.
 
 ## AWS IAM roles
 

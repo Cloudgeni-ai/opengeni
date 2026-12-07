@@ -710,6 +710,44 @@ export type VerifyWorkspaceCloudIdentityResponse = z.infer<
   typeof VerifyWorkspaceCloudIdentityResponse
 >;
 
+/**
+ * The organization's identity issuer (docs/credentials.md#private-installs):
+ * its keys and whether its documents reached OPENGENI_IDENTITY_ISSUER_BUCKET.
+ */
+export const OrganizationIdentityIssuerKeys = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      issuer: primitives.string,
+      jwksUri: primitives.string,
+      /** The key that signs now. */
+      signingKeyId: primitives.string,
+      /** Published ahead of the next rotation, which makes it the signing key. */
+      nextKeyId: primitives.string.nullable(),
+      /** The key before the last rotation, still published. */
+      previousKeyId: primitives.string.nullable(),
+      rotatedAt: primitives.string.nullable(),
+      /** The documents were written to the static location just now. */
+      published: primitives.boolean,
+      /** Why they were not, and what to fix; null when published or not configured. */
+      message: primitives.string.nullable(),
+    })
+    .strict(),
+);
+export type OrganizationIdentityIssuerKeys = z.infer<typeof OrganizationIdentityIssuerKeys>;
+
+export const RotateOrganizationIdentityIssuerResponse = /* @__PURE__ */ defineSchema(() =>
+  OrganizationIdentityIssuerKeys.extend({
+    /**
+     * The next key now signs. False when the issuer had no next key yet
+     * (created before rotation existed): this rotation only published one.
+     */
+    promoted: primitives.boolean,
+  }).strict(),
+);
+export type RotateOrganizationIdentityIssuerResponse = z.infer<
+  typeof RotateOrganizationIdentityIssuerResponse
+>;
+
 export const OrganizationCredentialProvider = /* @__PURE__ */ defineSchema(() =>
   WorkspaceCredentialProvider.omit({
     workspaceId: true,

@@ -25,6 +25,8 @@ import type {
   PutWorkspaceCloudIdentityAzureRequest,
   PutWorkspaceCloudIdentityGcpRequest,
   VerifyWorkspaceCloudIdentityResponse,
+  OrganizationIdentityIssuerKeys,
+  RotateOrganizationIdentityIssuerResponse,
   RotateWorkspaceCredentialProviderSecretResponse,
   RotateOrganizationCredentialProviderSecretResponse,
   RotateWorkspaceWebhookSecretResponse,
@@ -63,6 +65,8 @@ export type {
   PutWorkspaceCloudIdentityAzureRequest,
   PutWorkspaceCloudIdentityGcpRequest,
   VerifyWorkspaceCloudIdentityResponse,
+  OrganizationIdentityIssuerKeys,
+  RotateOrganizationIdentityIssuerResponse,
   PutWorkspaceCredentialProviderRequest,
   PutWorkspaceCredentialProviderResponse,
   PutOrganizationCredentialProviderRequest,
@@ -434,6 +438,34 @@ export async function verifyWorkspaceCloudIdentity(
   return client.requestJson(
     "POST",
     `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities/${cloud}/verify`,
+    {},
+  );
+}
+
+/**
+ * Rotate the organization's identity signing key: the key published ahead
+ * starts signing, the old one stays published, and the documents are
+ * published again to the static location when one is configured.
+ */
+export async function rotateOrganizationIdentityIssuer(
+  client: Pick<OpenGeniClient, "requestJson">,
+  organizationId: string,
+): Promise<RotateOrganizationIdentityIssuerResponse> {
+  return client.requestJson(
+    "POST",
+    `/v1/organizations/${encodeURIComponent(organizationId)}/identity/rotate`,
+    {},
+  );
+}
+
+/** Write the organization's issuer documents to the static location again. */
+export async function publishOrganizationIdentityIssuer(
+  client: Pick<OpenGeniClient, "requestJson">,
+  organizationId: string,
+): Promise<OrganizationIdentityIssuerKeys> {
+  return client.requestJson(
+    "POST",
+    `/v1/organizations/${encodeURIComponent(organizationId)}/identity/publish`,
     {},
   );
 }

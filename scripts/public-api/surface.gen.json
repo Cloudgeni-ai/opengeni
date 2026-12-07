@@ -1258,6 +1258,28 @@
       ]
     },
     {
+      "method": "POST",
+      "path": "/v1/organizations/:organizationId/identity/publish",
+      "sdk": [
+        "publishOrganizationIdentityIssuer"
+      ],
+      "request": [],
+      "response": [
+        "OrganizationIdentityIssuerKeys"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/organizations/:organizationId/identity/rotate",
+      "sdk": [
+        "rotateOrganizationIdentityIssuer"
+      ],
+      "request": [],
+      "response": [
+        "RotateOrganizationIdentityIssuerResponse"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/v1/organizations/:organizationId/inference-residency",
       "sdk": [
@@ -27169,6 +27191,22 @@
         "$.requestWorkspaceId": "string!"
       }
     },
+    "OrganizationIdentityIssuerKeys": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.issuer": "string!",
+        "$.jwksUri": "string!",
+        "$.message": "string! null",
+        "$.nextKeyId": "string! null",
+        "$.previousKeyId": "string! null",
+        "$.published": "boolean!",
+        "$.rotatedAt": "string! null",
+        "$.signingKeyId": "string!"
+      }
+    },
     "OrganizationInferenceResidency": {
       "io": [
         "output"
@@ -30489,6 +30527,23 @@
         "$": "object",
         "$.provider": "ref(OrganizationCredentialProvider)!",
         "$.secret": "string!"
+      }
+    },
+    "RotateOrganizationIdentityIssuerResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.issuer": "string!",
+        "$.jwksUri": "string!",
+        "$.message": "string! null",
+        "$.nextKeyId": "string! null",
+        "$.previousKeyId": "string! null",
+        "$.promoted": "boolean!",
+        "$.published": "boolean!",
+        "$.rotatedAt": "string! null",
+        "$.signingKeyId": "string!"
       }
     },
     "RotateOrganizationWebhookSecretResponse": {
@@ -43771,8 +43826,10 @@
       "OPENGENI_WEBHOOK_TEST_EVENT_TYPE": "value",
       "OpenGeniSignatureError": "value",
       "OrganizationCredentialProvider": "type",
+      "OrganizationIdentityIssuerKeys": "type",
       "OrganizationWebhook": "type",
       "OrganizationWebhookDelivery": "type",
+      "publishOrganizationIdentityIssuer": "value",
       "putOrganizationCredentialProvider": "value",
       "PutOrganizationCredentialProviderRequest": "type",
       "PutOrganizationCredentialProviderResponse": "type",
@@ -43788,6 +43845,8 @@
       "redeliverOrganizationWebhookDelivery": "value",
       "rotateOrganizationCredentialProviderSecret": "value",
       "RotateOrganizationCredentialProviderSecretResponse": "type",
+      "rotateOrganizationIdentityIssuer": "value",
+      "RotateOrganizationIdentityIssuerResponse": "type",
       "rotateOrganizationWebhookSecret": "value",
       "RotateOrganizationWebhookSecretResponse": "type",
       "rotateWorkspaceCredentialProviderSecret": "value",

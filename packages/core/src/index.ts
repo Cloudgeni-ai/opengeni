@@ -142,6 +142,7 @@ export * from "./domain/organization-connectors";
 export * from "./domain/mcp-auto-connect";
 export * from "./domain/cloud-identities";
 export * from "./domain/cloud-secret-stores";
+export * from "./domain/organization-identity-issuer";
 export * from "./domain/native-mcp-connection-admission";
 export * from "./domain/skill-imports";
 export * from "./domain/skill-search";

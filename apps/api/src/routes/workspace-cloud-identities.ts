@@ -16,6 +16,7 @@ import {
   cloudIdentityFailureMessage,
   gcpIdentitySettings,
   gcpWorkspaceAccessToken,
+  publishOrganizationIdentityIssuerQuietly,
   workspaceCloudIdentityTrust,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -26,6 +27,7 @@ import {
   generateOrganizationIdentityKey,
   getOrganizationIdentityIssuerKey,
   getWorkspaceAwsRole,
+  identityIssuerBaseUrl,
   listWorkspaceCloudIdentities,
   nestedPostgresSqlState,
   organizationIdentityJwksUrl,
@@ -67,13 +69,12 @@ export function registerWorkspaceCloudIdentityRoutes(
       getOrganizationIdentityIssuerKey(deps.db, scope.accountId),
     ]);
     const trust = workspaceCloudIdentityTrust(deps.settings, scope);
+    const issuerBase = identityIssuerBaseUrl(deps.settings);
     const azure = identities.find((row) => row.cloud === "azure");
     const gcp = identities.find((row) => row.cloud === "gcp");
     return GetWorkspaceCloudIdentitiesResponse.parse({
       issuer: trust.issuer,
-      jwksUri: deps.settings.publicBaseUrl
-        ? organizationIdentityJwksUrl(deps.settings.publicBaseUrl, scope.accountId)
-        : null,
+      jwksUri: issuerBase ? organizationIdentityJwksUrl(issuerBase, scope.accountId) : null,
       subject: trust.subject,
       issuerReady: key !== null,
       awsExternalIdEnabled: deps.settings.awsRoleCredentialsEnabled === true,
@@ -110,32 +111,37 @@ export function registerWorkspaceCloudIdentityRoutes(
    * The first save creates the key, which takes an organization admin.
    */
   const requireIssuer = async (c: Context, accountId: string): Promise<void> => {
-    if (!deps.settings.publicBaseUrl) {
+    if (!identityIssuerBaseUrl(deps.settings)) {
       throw new HTTPException(409, {
         message:
-          "This deployment has no public URL (OPENGENI_PUBLIC_BASE_URL), so clouds cannot verify Opengeni's tokens. The operator sets it.",
+          "This deployment has no public URL (OPENGENI_PUBLIC_BASE_URL, or OPENGENI_IDENTITY_ISSUER_URL on a private install), so clouds cannot verify Opengeni's tokens. The operator sets it.",
       });
     }
-    if (await getOrganizationIdentityIssuerKey(deps.db, accountId)) return;
-    try {
-      await ensureOrganizationIdentityIssuerKey(
-        deps.db,
-        { accountId },
-        () => generateOrganizationIdentityKey(deps.settings),
-        () => authorizeOrganizationIntegrationAdministration(c, deps, accountId, true),
-      );
-    } catch (error) {
-      if (
-        (error instanceof HTTPException && (error.status === 401 || error.status === 403)) ||
-        nestedPostgresSqlState(error) === "42501"
-      ) {
-        throw new HTTPException(409, {
-          message:
-            "The organization has no identity issuer key yet. An organization owner or admin saves the first cloud identity, which creates it.",
-        });
+    let key = await getOrganizationIdentityIssuerKey(deps.db, accountId);
+    if (!key) {
+      try {
+        key = await ensureOrganizationIdentityIssuerKey(
+          deps.db,
+          { accountId },
+          () => generateOrganizationIdentityKey(deps.settings),
+          () => authorizeOrganizationIntegrationAdministration(c, deps, accountId, true),
+        );
+      } catch (error) {
+        if (
+          (error instanceof HTTPException && (error.status === 401 || error.status === 403)) ||
+          nestedPostgresSqlState(error) === "42501"
+        ) {
+          throw new HTTPException(409, {
+            message:
+              "The organization has no identity issuer key yet. An organization owner or admin saves the first cloud identity, which creates it.",
+          });
+        }
+        throw error;
       }
-      throw error;
     }
+    // A private install's clouds read the issuer from the static location;
+    // each save publishes it again, so a new bucket fills on the next save.
+    await publishOrganizationIdentityIssuerQuietly(deps.settings, key);
   };
 
   app.get(base, async (c) => {

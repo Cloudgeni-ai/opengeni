@@ -15065,6 +15065,14 @@ export const organizationIdentityIssuers = pgTable("organization_identity_issuer
   privateKeyEncrypted: text("private_key_encrypted").notNull(),
   createdBySubjectId: text("created_by_subject_id").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  // Rotation: the next key is published before it signs; the previous one
+  // stays published while tokens it signed are still valid.
+  nextKeyId: text("next_key_id"),
+  nextPublicJwk: jsonb("next_public_jwk").$type<Record<string, unknown>>(),
+  nextPrivateKeyEncrypted: text("next_private_key_encrypted"),
+  previousKeyId: text("previous_key_id"),
+  previousPublicJwk: jsonb("previous_public_jwk").$type<Record<string, unknown>>(),
+  rotatedAt: timestamp("rotated_at", { withTimezone: true }),
 });
 
 // --- Capabilities platform ---------------------------------------------------

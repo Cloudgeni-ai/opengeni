@@ -2,6 +2,7 @@ import type { Settings } from "@opengeni/config";
 import {
   getWorkspaceAwsRole,
   getWorkspaceCloudIdentity,
+  identityIssuerBaseUrl,
   mintWorkspaceIdentityToken,
   organizationIdentityIssuerUrl,
   WorkspaceIdentityUnavailableError,
@@ -96,13 +97,12 @@ export function cloudIdentityAudience(
 
 /** What a cloud must trust: Opengeni's issuer URL and the workspace's subject. */
 export function workspaceCloudIdentityTrust(
-  settings: Pick<Settings, "publicBaseUrl">,
+  settings: Pick<Settings, "publicBaseUrl"> & Partial<Pick<Settings, "identityIssuerUrl">>,
   scope: { accountId: string; workspaceId: string },
 ): { issuer: string | null; subject: string } {
+  const issuerBase = identityIssuerBaseUrl(settings);
   return {
-    issuer: settings.publicBaseUrl
-      ? organizationIdentityIssuerUrl(settings.publicBaseUrl, scope.accountId)
-      : null,
+    issuer: issuerBase ? organizationIdentityIssuerUrl(issuerBase, scope.accountId) : null,
     subject: workspaceIdentitySubject(scope.workspaceId),
   };
 }
