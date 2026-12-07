@@ -144,8 +144,17 @@ authority=()
 mark installed
 
 # Sharing the machine with k3s: the kubelet counts the huge pages only when
-# it starts, and until then takes the sandboxes' memory for its pods.
-# Restarting k3s leaves the pods running.
+# it starts, and until then takes the sandboxes' memory for its pods. So
+# k3s starts after the huge pages at every boot, and the first install
+# restarts it once (which leaves the pods running).
+if [ -n "${SHARED:-}" ]; then
+  umask 022
+  install -d /etc/systemd/system/k3s.service.d
+  printf '[Unit]\nWants=compute-host-setup.service\nAfter=compute-host-setup.service\n' \
+    >/etc/systemd/system/k3s.service.d/compute-huge-pages.conf
+  systemctl daemon-reload
+  umask 077
+fi
 if [ -n "${SHARED:-}" ] && systemctl is-active -q k3s; then
   pages=$(awk '/HugePages_Total/ {print $2}' /proc/meminfo)
   seen=$(k3s kubectl get nodes -o jsonpath='{.items[0].status.capacity.hugepages-2Mi}' 2>/dev/null) || seen=""
