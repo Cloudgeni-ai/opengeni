@@ -686,6 +686,11 @@ export function OrgSettingsRoute({
                   organizationId={accountId}
                   canManage={canManageOrganizationApiKeys && Boolean(accountId)}
                   memberLevelOnly={!canManageOwnerLevelApiKeys}
+                  creatorGrants={{
+                    organizationId: accountId,
+                    accountGrants: context.accessContext.accountGrants,
+                    workspaceGrants: context.accessContext.workspaceGrants,
+                  }}
                   view={organizationView === "new-key" ? "new-key" : undefined}
                   onViewChange={(view) =>
                     void navigate({

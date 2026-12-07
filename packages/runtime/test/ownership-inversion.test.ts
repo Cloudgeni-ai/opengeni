@@ -16,7 +16,10 @@
 // No DB, no Docker, no network. The lease-driven slice (acquire -> resume ->
 // release) is the DB-backed apps/worker/test/sandbox-resume.integration.ts.
 
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { collectSandboxEnvironment, type Settings } from "@opengeni/config";
+import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { run } from "@openai/agents";
 import { SandboxAgent } from "@openai/agents/sandbox";
@@ -52,8 +55,26 @@ type LiveLocalSession = {
 };
 
 const liveSessions: LiveLocalSession[] = [];
+const temporaryDirectories: string[] = [];
+
+/**
+ * A sandbox environment naming a Codemode bearer file in a fresh temporary
+ * directory. The local backend runs commands on this host, so the test never
+ * lets the bearer default to a shared host path.
+ */
+function codemodeTokenEnvironment(settings: Settings): Record<string, string> {
+  const directory = mkdtempSync(join(tmpdir(), "opengeni-codemode-token-"));
+  temporaryDirectories.push(directory);
+  return {
+    ...collectSandboxEnvironment(settings),
+    OPENGENI_CODEMODE_TOKEN_FILE: join(directory, "codemode-token"),
+  };
+}
 
 afterEach(async () => {
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
   // Drop any still-open live session we created (we own them; the SDK never did).
   for (const s of liveSessions.splice(0)) {
     if (!s.closed) {
@@ -176,8 +197,9 @@ describe("P1.2 ownership inversion — runAgentStream owned branch (unix_local, 
     const liveSession = await client.create({});
     liveSessions.push(liveSession);
     const codemodeSessionId = crypto.randomUUID();
+    const sandboxEnvironment = codemodeTokenEnvironment(settings);
     const tokenFile = codemodeTokenFileForSession(
-      "/workspace/.opengeni/codemode-token",
+      sandboxEnvironment.OPENGENI_CODEMODE_TOKEN_FILE!,
       codemodeSessionId,
     );
     const agent = buildOpenGeniAgent(settings, [], {
@@ -189,11 +211,9 @@ describe("P1.2 ownership inversion — runAgentStream owned branch (unix_local, 
 
     const result = await runAgentStream(agent, "answer", settings, {
       ownedSandbox: { client, session: liveSession },
-      onCodemodeTokenSessionReady: async (session) => {
-        const bytes = await session.readFile?.({
-          path: tokenFile,
-        });
-        observedToken = bytes ? Buffer.from(bytes).toString() : null;
+      sandboxEnvironment,
+      onCodemodeTokenSessionReady: async () => {
+        observedToken = existsSync(tokenFile) ? readFileSync(tokenFile, "utf8") : null;
       },
     });
     for await (const _ of result.toStream()) void _;
@@ -294,8 +314,9 @@ describe("P1.2 ownership inversion — runAgentStream owned branch (unix_local, 
       create: (manifest?: unknown) => Promise<LiveLocalSession>;
     };
     const codemodeSessionId = crypto.randomUUID();
+    const sandboxEnvironment = codemodeTokenEnvironment(settings);
     const tokenFile = codemodeTokenFileForSession(
-      "/workspace/.opengeni/codemode-token",
+      sandboxEnvironment.OPENGENI_CODEMODE_TOKEN_FILE!,
       codemodeSessionId,
     );
     const agent = buildOpenGeniAgent(settings, [], {
@@ -307,11 +328,9 @@ describe("P1.2 ownership inversion — runAgentStream owned branch (unix_local, 
 
     const result = await runAgentStream(agent, "answer", settings, {
       sandboxClient: rawClient,
-      onCodemodeTokenSessionReady: async (session) => {
-        const bytes = await session.readFile?.({
-          path: tokenFile,
-        });
-        observedToken = bytes ? Buffer.from(bytes).toString() : null;
+      sandboxEnvironment,
+      onCodemodeTokenSessionReady: async () => {
+        observedToken = existsSync(tokenFile) ? readFileSync(tokenFile, "utf8") : null;
       },
     });
     for await (const _ of result.toStream()) void _;

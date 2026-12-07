@@ -1,8 +1,155 @@
 import { afterEach, expect, mock, test } from "bun:test";
+import { Server as LegacyServer } from "@modelcontextprotocol/sdk/server/index.js";
+import { WebStandardStreamableHTTPServerTransport as LegacyServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { testSettings } from "@opengeni/testing/settings";
 import { configureRuntimeMetricsHooks, prepareAgentTools } from "../src/index";
 
 afterEach(() => configureRuntimeMetricsHooks(null));
+
+/**
+ * Set up a connector whose MCP server answers `failing` methods (every one by
+ * default) with HTTP `status` (`rpc_error`: HTTP 200 carrying a JSON-RPC
+ * error), then list its tools as a turn does.
+ */
+async function setUpConnector(
+  status: number | "ok" | "rpc_error",
+  credential: {
+    reportMcpSetupFailure: (status: number) => Promise<boolean>;
+    clearMcpSetupFailure?: () => Promise<boolean>;
+  },
+  failing?: string,
+  options: { sessions?: boolean } = {},
+) {
+  // A 2025-era server: the client probes `server/discover`, falls back to
+  // `initialize`, then lists its tools. With sessions, one stateful server.
+  const connect = async () => {
+    const mcp = new LegacyServer(
+      { name: "fixture", version: "1.0.0" },
+      { capabilities: { tools: {} } },
+    );
+    mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
+      tools: [{ name: "echo", description: "Echo.", inputSchema: { type: "object" } }],
+    }));
+    const transport = new LegacyServerTransport({
+      enableJsonResponse: true,
+      ...(options.sessions ? { sessionIdGenerator: () => crypto.randomUUID() } : {}),
+    });
+    await mcp.connect(transport);
+    return transport;
+  };
+  const stateful = options.sessions ? await connect() : null;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      return await (stateful ?? (await connect())).handleRequest(request);
+    },
+  });
+  const network = mock(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const { method, id } = JSON.parse(String(init?.body ?? "{}")) as {
+      method?: string;
+      id?: string | number;
+    };
+    if (status === "rpc_error" && method === failing) {
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32603, message: "Internal error" },
+      });
+    }
+    if (typeof status === "number" && (failing === undefined || method === failing)) {
+      return new Response("unavailable", { status });
+    }
+    return await fetch(`http://127.0.0.1:${server.port}/mcp`, init);
+  });
+  const connectionId = crypto.randomUUID();
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const prepared = await prepareAgentTools(
+      testSettings({
+        integrationsAllowPrivateNetworkTargets: true,
+        mcpServers: [
+          {
+            id: "server",
+            url: "http://127.0.0.1:9/mcp",
+            connectionRef: { providerDomain: "127.0.0.1", kind: "api_key" },
+          },
+        ],
+      }),
+      [{ kind: "mcp", id: "server", optional: true }],
+      {
+        workspaceId: crypto.randomUUID(),
+        mcpFetchImpl: network,
+        resolveCredential: async () => ({
+          status: "ok",
+          connectionId,
+          headers: { Authorization: "Bearer test-only" },
+          ...credential,
+        }),
+      },
+    );
+    try {
+      const tools = await prepared.mcpServers[0]?.listTools().catch(() => null);
+      return { network, tools: tools?.length ?? null };
+    } finally {
+      await prepared.close();
+    }
+  } finally {
+    console.warn = warn;
+    server.stop(true);
+  }
+}
+
+test("a server that answers setup with an error is saved for connection settings", async () => {
+  // Connecting (Opengeni production answered every request 503), or listing.
+  for (const [status, failing] of [
+    [503, undefined],
+    [500, undefined],
+    [403, undefined],
+    [503, "initialize"],
+    [403, "initialize"],
+    [503, "tools/list"],
+    [404, "tools/list"],
+  ] as const) {
+    const reportMcpSetupFailure = mock(async (_status: number) => true);
+    const { network, tools } = await setUpConnector(status, { reportMcpSetupFailure }, failing);
+    expect(network).toHaveBeenCalled();
+    expect(tools ?? 0).toBe(0);
+    // A retried connect may save the same answer again; the write is a no-op.
+    expect(new Set(reportMcpSetupFailure.mock.calls.flat()), `${status} ${failing}`).toEqual(
+      new Set([status]),
+    );
+  }
+  // A 404 within a session only says the session expired.
+  const expired = mock(async (_status: number) => true);
+  await setUpConnector(404, { reportMcpSetupFailure: expired }, "tools/list", { sessions: true });
+  expect(expired).not.toHaveBeenCalled();
+  // 401 renews the sign-in or asks for it; it is no server diagnostic.
+  const reportMcpSetupFailure = mock(async (_status: number) => true);
+  await setUpConnector(401, { reportMcpSetupFailure });
+  expect(reportMcpSetupFailure).not.toHaveBeenCalled();
+});
+
+test("listing the server's tools clears a saved setup diagnostic", async () => {
+  const reportMcpSetupFailure = mock(async (_status: number) => true);
+  const clearMcpSetupFailure = mock(async () => true);
+  const { tools } = await setUpConnector("ok", { reportMcpSetupFailure, clearMcpSetupFailure });
+  expect(tools).toBe(1);
+  expect(reportMcpSetupFailure).not.toHaveBeenCalled();
+  // Only the tool list clears it, not the handshake.
+  expect(clearMcpSetupFailure).toHaveBeenCalledTimes(1);
+  // HTTP 200 alone is not a tool list: a JSON-RPC error keeps the diagnostic.
+  const kept = mock(async () => true);
+  const failed = await setUpConnector(
+    "rpc_error",
+    { reportMcpSetupFailure, clearMcpSetupFailure: kept },
+    "tools/list",
+  );
+  expect(failed.tools ?? 0).toBe(0);
+  expect(kept).not.toHaveBeenCalled();
+});
 
 test("an answer from the address clears a saved destination diagnostic once", async () => {
   const clearMcpDestinationRefusal = mock(async () => true);

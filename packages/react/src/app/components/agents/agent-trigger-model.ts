@@ -448,6 +448,8 @@ export function agentTriggerDraftFromSuggestion(
       instructions: suggestion.instructions,
       schedule: suggestion.schedule,
       triggers: suggestion.triggers,
+      runPerSubject: suggestion.runPerSubject,
+      quietSeconds: suggestion.quietSeconds,
     },
     { sources: options.sources, timeZone: options.timeZone },
   );

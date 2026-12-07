@@ -445,6 +445,8 @@ export const englishMessages = {
   "automations.issue.eventTypesTooMany": "Pick at most {max} events.",
   "automations.issue.instructions": "Describe what the agent should do on each run.",
   "automations.issue.maxRunsPerHour": "Enter a whole number from 1 to {max}.",
+  "automations.issue.quietSeconds":
+    "Enter a whole number of seconds from 0 to {max}, or leave it empty.",
   "automations.issue.mcpOneEvent":
     "An MCP server trigger listens to one event. Add another trigger for more.",
   "automations.issue.nameTooLong": "Keep the name under {max} characters.",
@@ -1327,6 +1329,10 @@ export const englishMessages = {
   "composerTranscriptionControl.insertSavedTranscript": "Insert saved transcript",
   "composerTranscriptionControl.microphoneAccessIsBlockedAllow":
     "Microphone access is blocked. Allow it in site settings, then try again.",
+  "composerTranscriptionControl.microphoneSendsNoSound": "No sound from the microphone.",
+  "composerTranscriptionControl.noSoundFromMicrophone":
+    "No sound came from the microphone. Try again.",
+  "composerTranscriptionControl.noSpeechHeard": "No speech was heard. Try again.",
   "composerTranscriptionControl.pauseAutomaticRetry": "Pause automatic retry",
   "composerTranscriptionControl.recordingIsTooLargeTry":
     "Recording is too large. Try a shorter message.",
@@ -1591,6 +1597,8 @@ export const englishMessages = {
   "connectSetup.connectionSetup": "Connection setup",
   "connectSetup.connectionSetupCouldNotContinue":
     "Connection setup could not continue. Refresh its status before trying again.",
+  "connectSetup.signInAsTheConnectedAccount": "Sign in as {account} to reconnect.",
+  "connectSetup.signInToTheSameAccount": "Sign in with the previously connected account.",
   "connectSetup.continue": "Continue",
   "connectSetup.copyAdminApprovalLink": "Copy approval link",
   "connectSetup.copyMessageForIt": "Copy message for IT",
@@ -1692,6 +1700,10 @@ export const englishMessages = {
   "desktopDictation.host.modelUnavailableInBrief":
     "{workspace} doesn't offer this shortcut's model.",
   "desktopDictation.host.needsCredits": "Voice input needs credits. Your speech is saved.",
+  "desktopDictation.host.noSound": "No sound came from the microphone. Try again.",
+  "desktopDictation.host.noSoundFrom": "No sound came from {microphone}. Try again.",
+  "desktopDictation.host.noSoundYet": "No sound from the microphone",
+  "desktopDictation.host.noSoundYetFrom": "No sound from {microphone}",
   "desktopDictation.host.notAllowed": "Voice input isn't allowed in this workspace.",
   "desktopDictation.host.notInRegion":
     "This model isn't available in your workspace's region. Your speech is saved.",
@@ -2041,10 +2053,12 @@ export const englishMessages = {
   "humanInputDelegation.message": "Let the agent decide: {question}",
   "humanInputDelegation.messageWithMore": "Let the agent decide: {question} (+{more} more)",
   "humanInputForm.back": "Back",
+  "humanInputForm.less": "less",
   "humanInputForm.loadingTheExactSkillFiles": "Loading the exact Skill files…",
   "humanInputForm.loadTheExactSkillFiles": "Load the exact Skill files before saving.",
   "humanInputForm.loadTheExactSkillProposal":
     "Load the exact Skill proposal before approving permanent deletion.",
+  "humanInputForm.more": "more",
   "humanInputForm.next": "Next",
   "humanInputForm.otherAnswerForVisiblelabel": "{other} answer for {visibleLabel}",
   "humanInputForm.permanentlyDeletesThisSkillAnd":
@@ -2123,7 +2137,7 @@ export const englishMessages = {
   "humanInputModel.thisTask2": "This chat",
   "humanInputModel.thisTaskDescription": "Only this chat and the agents it starts can use it.",
   "humanInputModel.thisWorkspace": "this workspace",
-  "humanInputModel.thisWorkspace2": "Whole workspace",
+  "humanInputModel.thisWorkspace2": "Workspace",
   "humanInputModel.thisWorkspaceDescription":
     "Everyone in this workspace and their agents can use it.",
   "humanInputModel.token": "Token",
@@ -4262,7 +4276,7 @@ export const englishMessages = {
     "Only this chat and the agents it starts can use it.",
   "native.timeline.secretFieldModel.undo": "Undo",
   "native.timeline.secretFieldModel.value": "Value",
-  "native.timeline.secretFieldModel.workspace": "Whole workspace",
+  "native.timeline.secretFieldModel.workspace": "Workspace",
   "native.timeline.secretFieldModel.workspaceDescription":
     "Everyone in this workspace and their agents can use it.",
   "native.timeline.secretFieldModel.yourLoginForSite": "Your login for {site}",

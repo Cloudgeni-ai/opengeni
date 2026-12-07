@@ -34,6 +34,10 @@ import {
   unavailableRetainedSessionImage,
   type RetainedImageReceipts,
 } from "../retained-screenshots";
+import {
+  clearEarlierTurnToolOutputs,
+  type EarlierTurnToolOutputPlan,
+} from "../earlier-turn-tool-output";
 import { objectStorageForSandboxDownloads } from "./file-resources";
 import { resolveShellPlacement } from "./shell-placement";
 import type { TurnEventPublisher } from "./model-usage";
@@ -347,12 +351,19 @@ export class TurnMediaArtifacts {
   };
 
   materializeScreenshotHistory = async (
-    history: Array<Record<string, unknown>>,
+    stored: Array<Record<string, unknown>>,
     // Required: every request of a chat, compaction included, must omit the
-    // same images, decided once per turn from the stored rows.
-    options: { historyImagesToOmit: number },
+    // same images and outputs, decided once per turn from the stored rows.
+    options: {
+      historyImagesToOmit: number;
+      earlierTurnToolOutputs: () => EarlierTurnToolOutputPlan;
+    },
   ) => {
-    collectRetainedScreenshotReceipts(history, this.retainedScreenshotReceiptsByCallId);
+    collectRetainedScreenshotReceipts(stored, this.retainedScreenshotReceiptsByCallId);
+    const history =
+      this.deps.getModelRunSettings().earlierTurnToolOutput === "clear"
+        ? clearEarlierTurnToolOutputs(stored, options.earlierTurnToolOutputs())
+        : stored;
     if (!this.modelCanReceiveRetainedSessionImages) return history;
     return await materializeRetainedScreenshotHistory({
       db: this.deps.db,

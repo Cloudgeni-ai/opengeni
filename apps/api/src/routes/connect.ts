@@ -2283,7 +2283,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                     id: reconnect.id,
                     version: reconnect.version,
                     providerId: input.providerId,
-                    label: reconnect.providerDomain,
+                    label: connectionAccountLabel(reconnect, reconnect.providerDomain),
                     ownership: input.ownership,
                     status: "auth_needed" as const,
                   },

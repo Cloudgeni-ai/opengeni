@@ -2984,6 +2984,17 @@ export const CodexCompactionMode = /* @__PURE__ */ defineSchema(() =>
 );
 export type CodexCompactionMode = z.infer<typeof CodexCompactionMode>;
 
+/**
+ * What the model's copy of a chat keeps of earlier turns' tool output:
+ * `keep` (the default) keeps every output; `clear` replaces larger outputs of
+ * earlier turns with a note on how to read them again, at turn starts where
+ * the prompt cache has likely expired. Stored history is never changed.
+ */
+export const EarlierTurnToolOutputMode = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["keep", "clear"]),
+);
+export type EarlierTurnToolOutputMode = z.infer<typeof EarlierTurnToolOutputMode>;
+
 export const SlackReactionEmojiName = /* @__PURE__ */ defineSchema(() => z.literal("genie"));
 export type SlackReactionEmojiName = z.infer<typeof SlackReactionEmojiName>;
 
@@ -3629,6 +3640,10 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       codexCompactionDefault: CodexCompactionMode.optional(),
       // Read leniently; each exact-model preference is resolved independently.
       modelCompactionThresholds: z.unknown().optional(),
+      // Earlier turns' tool output in the model's copy of a chat. Absent or
+      // null follows the deployment default (keep). Read leniently so a value
+      // a newer release wrote never fails the bag.
+      earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional().catch(undefined),
       // Whether agents may expose and invoke the built-in structured human-input
       // tool. Absent preserves the historical enabled behavior.
       agentHumanInputEnabled: primitives.optionalBoolean,
@@ -3759,6 +3774,23 @@ export function resolveWorkspaceCodexCompactionDefault(settings: unknown): Codex
   return parsed.data.codexCompactionDefault ?? "remote_v2";
 }
 
+/**
+ * The workspace's choice for earlier turns' tool output, or `fallback` (the
+ * deployment default) when unset, null or unreadable.
+ */
+export function resolveWorkspaceEarlierTurnToolOutput(
+  settings: unknown,
+  fallback: EarlierTurnToolOutputMode,
+): EarlierTurnToolOutputMode {
+  // Read only this field, so an unreadable unrelated setting never changes it.
+  const value =
+    settings && typeof settings === "object" && !Array.isArray(settings)
+      ? (settings as Record<string, unknown>).earlierTurnToolOutput
+      : undefined;
+  const parsed = EarlierTurnToolOutputMode.safeParse(value);
+  return parsed.success ? parsed.data : fallback;
+}
+
 /** Whether agents may request structured human input (enabled when unset). */
 export function resolveWorkspaceAgentHumanInputEnabled(settings: unknown): boolean {
   const parsed = WorkspaceSettingsSchema.safeParse(settings ?? {});
@@ -3857,6 +3889,8 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       maxNestedAgentDepth: NestedAgentDepthValue.nullable().optional(),
       codexCompactionDefault: CodexCompactionMode.optional(),
       modelCompactionThresholds: WorkspaceModelCompactionThresholdsPatch.optional(),
+      // null returns the workspace to the deployment default.
+      earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional(),
       agentHumanInputEnabled: primitives.optionalBoolean,
       // null returns the workspace to the deployment default.
       codeSearchEnabled: z.boolean().nullable().optional(),
@@ -5036,16 +5070,26 @@ export async function signCallingWorkspaceProof(
   return `${callingWorkspaceProofPrefix}${bytesToBase64Url(token)}`;
 }
 
-/** The calling workspace, or null when the proof is malformed, forged or expired. */
-export async function verifyCallingWorkspaceProof(
+/**
+ * What a calling-workspace proof is under `secret`: `valid`; `expired` or
+ * `unreadable` when it opens under this secret but is too old or carries a
+ * payload this version doesn't accept (so this secret's holder signed it);
+ * `foreign` when it doesn't open (malformed, forged or another secret).
+ */
+export type CallingWorkspaceProofOutcome =
+  | { status: "valid"; proof: CallingWorkspaceProof }
+  | { status: "expired" | "unreadable" | "foreign" };
+
+export async function openCallingWorkspaceProof(
   secret: string,
   proof: string,
   nowSeconds = Math.floor(Date.now() / 1000),
-): Promise<CallingWorkspaceProof | null> {
-  if (!proof.startsWith(callingWorkspaceProofPrefix) || proof.length > 2_048) return null;
+): Promise<CallingWorkspaceProofOutcome> {
+  const foreign = { status: "foreign" } as const;
+  if (!proof.startsWith(callingWorkspaceProofPrefix) || proof.length > 2_048) return foreign;
   const token = base64UrlToBytes(proof.slice(callingWorkspaceProofPrefix.length));
   // A 12-byte nonce and at least the 16-byte authentication tag.
-  if (!token || token.length < 12 + 16) return null;
+  if (!token || token.length < 12 + 16) return foreign;
   let opened: ArrayBuffer;
   try {
     opened = await crypto.subtle.decrypt(
@@ -5059,17 +5103,31 @@ export async function verifyCallingWorkspaceProof(
     );
   } catch {
     // Forged, altered or under another secret: the tag check failed.
-    return null;
+    return foreign;
   }
   let decoded: unknown;
   try {
     decoded = JSON.parse(new TextDecoder().decode(opened));
   } catch {
-    return null;
+    return { status: "unreadable" };
   }
   const payload = CallingWorkspaceProofPayload.safeParse(decoded);
-  if (!payload.success || payload.data.exp < nowSeconds) return null;
-  return { accountId: payload.data.accountId, workspaceId: payload.data.workspaceId };
+  if (!payload.success) return { status: "unreadable" };
+  if (payload.data.exp < nowSeconds) return { status: "expired" };
+  return {
+    status: "valid",
+    proof: { accountId: payload.data.accountId, workspaceId: payload.data.workspaceId },
+  };
+}
+
+/** The calling workspace, or null when the proof is malformed, forged or expired. */
+export async function verifyCallingWorkspaceProof(
+  secret: string,
+  proof: string,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<CallingWorkspaceProof | null> {
+  const outcome = await openCallingWorkspaceProof(secret, proof, nowSeconds);
+  return outcome.status === "valid" ? outcome.proof : null;
 }
 
 // --- Enrollment bearer credential (bring-your-own-compute M5) ---
@@ -15909,6 +15967,50 @@ export const MCP_DESTINATION_CONNECTION_ERRORS = {
     "This deployment could not find the connector’s address the last time it tried. It is tried again each time the connector is used, so it works again once the address can be found.",
 } as const;
 
+const MCP_SETUP_CONNECTION_REASONS = {
+  refused: "the server refused the request",
+  forbidden: "the server refused access",
+  noEndpoint: "the server has no MCP endpoint at this address",
+  limited: "the server is limiting requests",
+  failed: "the server had a problem",
+} as const;
+
+/**
+ * The safe diagnostic MCP setup records on an active connection when the
+ * connector's server answered connecting or listing its tools with an HTTP
+ * error (other than 401, which renews or asks for sign-in), shown in
+ * connection settings. Only the status is kept, never the server's text. The
+ * connection stays active, every later setup tries again, and the next setup
+ * that lists its tools clears it.
+ */
+export function mcpSetupConnectionError(status: number): string {
+  const reason =
+    status === 403
+      ? MCP_SETUP_CONNECTION_REASONS.forbidden
+      : status === 404 || status === 405 || status === 406 || status === 410 || status === 415
+        ? MCP_SETUP_CONNECTION_REASONS.noEndpoint
+        : status === 429
+          ? MCP_SETUP_CONNECTION_REASONS.limited
+          : status >= 500
+            ? MCP_SETUP_CONNECTION_REASONS.failed
+            : MCP_SETUP_CONNECTION_REASONS.refused;
+  return `Couldn’t load its tools: ${reason} (HTTP ${status}).`;
+}
+
+/**
+ * Whether a connection's last error is a diagnostic `mcpSetupConnectionError`
+ * saved. Any known reason with any status counts, so text saved before a
+ * status moved to another reason is still shown and cleared; other text never
+ * is.
+ */
+export function isMcpSetupConnectionError(text: string | null | undefined): text is string {
+  const match = text ? /^Couldn’t load its tools: (.+) \(HTTP [1-5]\d\d\)\.$/u.exec(text) : null;
+  return (
+    match !== null &&
+    (Object.values(MCP_SETUP_CONNECTION_REASONS) as readonly string[]).includes(match[1]!)
+  );
+}
+
 export const ConnectionStatus = /* @__PURE__ */ defineSchema(() =>
   z.enum(["active", "needs_reauth", "revoked", "error"]),
 );
@@ -17232,6 +17334,8 @@ export const ApiIntegrationInstallationSummary = /* @__PURE__ */ defineSchema(()
       connected: primitives.boolean,
       requiresConnection: primitives.boolean,
       connectionId: primitives.nullableUuid,
+      /** A revoked binding is not a candidate for implicit account repair. */
+      connectionRevoked: z.literal(true).optional(),
       /** When the bound connection was last used, so a client can pick which account to reconnect. */
       connectionLastUsedAt: primitives.nullableString.optional(),
       ownership: z.enum(["workspace", "personal", "none"]),
