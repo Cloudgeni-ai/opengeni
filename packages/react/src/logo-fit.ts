@@ -12,29 +12,53 @@
  * asset without CORS) is treated as a mark, which is always legible.
  * Framework-neutral, so every surface (app, embedded connect, native web)
  * shares one decision and one cache.
+ *
+ * The same reading also tells a one-colour mark (a black or a white glyph on
+ * a transparent background, like most favicons) from a coloured one. A
+ * one-colour mark has no colour of its own to keep, so it takes the theme's
+ * ink (see `img[data-og-logo-ink]` in styles/session-capability.css) instead
+ * of vanishing into a tile of its own colour. Coloured marks are never
+ * touched.
  */
 
 export type LogoFit = "cover" | "contain";
+
+/** A one-colour mark's ink; coloured logos and app icons have none. */
+export type LogoInk = "dark" | "light";
 
 const SAMPLE = 32;
 const OPAQUE_ALPHA = 250;
 const SQUARE_TOLERANCE = 0.1;
 const CACHE_LIMIT = 2_000;
+/** Pixels at least this opaque are the mark itself, not its soft edge. */
+const INK_ALPHA = 128;
+/** Fewer drawn pixels than this is too little to judge. */
+const INK_MIN_PIXELS = 8;
+/** Brightest channel of a dark ink, darkest channel of a light one (0-255). */
+const DARK_INK_MAX = 96;
+const LIGHT_INK_MIN = 200;
+/** Channel spread a grey may have before it counts as a colour. */
+const GREY_SPREAD = 32;
 
-const fits = new Map<string, LogoFit>();
+const fits = new Map<string, { fit: LogoFit; ink: LogoInk | null }>();
 
 /** The fit measured earlier for this exact `src`, if any. */
 export function cachedLogoFit(src: string): LogoFit | undefined {
-  return fits.get(src);
+  return fits.get(src)?.fit;
 }
 
-function remember(src: string, fit: LogoFit): LogoFit {
+/** The ink measured earlier for this exact `src`: undefined until measured, null for none. */
+export function cachedLogoInk(src: string): LogoInk | null | undefined {
+  return fits.get(src)?.ink;
+}
+
+function remember(src: string, fit: LogoFit, ink: LogoInk | null = null) {
   if (fits.size >= CACHE_LIMIT) {
     const oldest = fits.keys().next().value;
     if (oldest !== undefined) fits.delete(oldest);
   }
-  fits.set(src, fit);
-  return fit;
+  fits.set(src, { fit, ink });
+  return { fit, ink };
 }
 
 /** The pixels the decision reads: RGBA of a `SAMPLE`×`SAMPLE` scaled copy. */
@@ -67,10 +91,38 @@ export function logoFitFromPixels(
 }
 
 /**
- * Measures a loaded image and caches the result under `src`. Never throws:
- * an unreadable image (tainted canvas, no 2D context) is a mark.
+ * "dark" when every drawn pixel is a dark grey, "light" when every one is a
+ * light grey, otherwise null (a coloured or two-tone logo, or too little to
+ * judge). Only meaningful for a transparent mark; an app icon brings its own
+ * background.
  */
-export function measureLogoFit(src: string, image: HTMLImageElement): LogoFit {
+export function logoInkFromPixels(pixels: LogoPixels): LogoInk | null {
+  const { data } = pixels;
+  let drawn = 0;
+  let dark = true;
+  let light = true;
+  for (let index = 0; index < pixels.width * pixels.height * 4; index += 4) {
+    if ((data[index + 3] ?? 0) < INK_ALPHA) continue;
+    const rgb = [data[index] ?? 0, data[index + 1] ?? 0, data[index + 2] ?? 0];
+    const high = Math.max(...rgb);
+    const low = Math.min(...rgb);
+    if (high - low > GREY_SPREAD) return null;
+    dark &&= high <= DARK_INK_MAX;
+    light &&= low >= LIGHT_INK_MIN;
+    drawn += 1;
+  }
+  return drawn < INK_MIN_PIXELS ? null : dark ? "dark" : light ? "light" : null;
+}
+
+/**
+ * Measures a loaded image's fit and, for a transparent mark, its ink, cached
+ * under `src`. Never throws: an unreadable image (tainted canvas, no 2D
+ * context) is a mark with no ink.
+ */
+export function measureLogo(
+  src: string,
+  image: HTMLImageElement,
+): { fit: LogoFit; ink: LogoInk | null } {
   const known = fits.get(src);
   if (known) return known;
   try {
@@ -81,7 +133,8 @@ export function measureLogoFit(src: string, image: HTMLImageElement): LogoFit {
     if (!context) return remember(src, "contain");
     context.drawImage(image, 0, 0, SAMPLE, SAMPLE);
     const pixels = context.getImageData(0, 0, SAMPLE, SAMPLE);
-    return remember(src, logoFitFromPixels(image.naturalWidth, image.naturalHeight, pixels));
+    const fit = logoFitFromPixels(image.naturalWidth, image.naturalHeight, pixels);
+    return remember(src, fit, fit === "contain" ? logoInkFromPixels(pixels) : null);
   } catch {
     return remember(src, "contain");
   }

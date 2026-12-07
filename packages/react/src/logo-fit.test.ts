@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 
-import { cachedLogoFit, logoFitFromPixels, measureLogoFit } from "./logo-fit";
+import {
+  cachedLogoFit,
+  cachedLogoInk,
+  logoFitFromPixels,
+  logoInkFromPixels,
+  measureLogo,
+} from "./logo-fit";
 
 const SIZE = 32;
 
@@ -54,7 +60,7 @@ describe("logoFitFromPixels", () => {
   });
 });
 
-describe("measureLogoFit", () => {
+describe("measureLogo", () => {
   test("an image the canvas cannot read is a mark, and the answer is cached", () => {
     const tainted = {
       naturalWidth: 64,
@@ -70,7 +76,7 @@ describe("measureLogoFit", () => {
         }),
       },
     } as unknown as HTMLImageElement;
-    expect(measureLogoFit("https://cdn.example.test/logo.png", tainted)).toBe("contain");
+    expect(measureLogo("https://cdn.example.test/logo.png", tainted).fit).toBe("contain");
     expect(cachedLogoFit("https://cdn.example.test/logo.png")).toBe("contain");
   });
 
@@ -88,7 +94,67 @@ describe("measureLogoFit", () => {
         }),
       },
     } as unknown as HTMLImageElement;
-    expect(measureLogoFit("/v1/catalog-assets/icon.png", image)).toBe("cover");
+    expect(measureLogo("/v1/catalog-assets/icon.png", image).fit).toBe("cover");
     expect(cachedLogoFit("/v1/catalog-assets/icon.png")).toBe("cover");
+  });
+});
+
+/** A centred transparent mark drawn in one RGB colour. */
+function glyph(rgb: readonly [number, number, number]) {
+  const data = pixels((x, y) => x > 8 && x < SIZE - 9 && y > 8 && y < SIZE - 9);
+  for (let index = 0; index < data.data.length; index += 4) {
+    data.data[index] = rgb[0];
+    data.data[index + 1] = rgb[1];
+    data.data[index + 2] = rgb[2];
+  }
+  return data;
+}
+
+describe("logoInkFromPixels", () => {
+  test("a black or near-black mark is dark ink, a white one light", () => {
+    expect(logoInkFromPixels(glyph([17, 17, 17]))).toBe("dark");
+    expect(logoInkFromPixels(glyph([36, 41, 47]))).toBe("dark");
+    expect(logoInkFromPixels(glyph([250, 250, 250]))).toBe("light");
+  });
+
+  test("a coloured or mid-grey mark keeps its own colours", () => {
+    expect(logoInkFromPixels(glyph([66, 133, 244]))).toBeNull();
+    expect(logoInkFromPixels(glyph([128, 128, 128]))).toBeNull();
+  });
+
+  test("a two-tone mark has no single ink", () => {
+    const twoTone = glyph([0, 0, 0]);
+    twoTone.data[(16 * SIZE + 16) * 4] = 255;
+    twoTone.data[(16 * SIZE + 16) * 4 + 1] = 255;
+    twoTone.data[(16 * SIZE + 16) * 4 + 2] = 255;
+    expect(logoInkFromPixels(twoTone)).toBeNull();
+  });
+
+  test("nothing drawn is nothing to judge", () => {
+    expect(logoInkFromPixels(pixels(() => false))).toBeNull();
+  });
+
+  test("only a transparent mark gets an ink; an app icon brings its own background", () => {
+    const image = (data: ReturnType<typeof pixels>) =>
+      ({
+        naturalWidth: 64,
+        naturalHeight: 64,
+        ownerDocument: {
+          createElement: () => ({
+            getContext: () => ({ drawImage: () => undefined, getImageData: () => data }),
+          }),
+        },
+      }) as unknown as HTMLImageElement;
+    expect(measureLogo("/favicon.ico", image(glyph([17, 17, 17])))).toEqual({
+      fit: "contain",
+      ink: "dark",
+    });
+    expect(cachedLogoInk("/favicon.ico")).toBe("dark");
+    const blackIcon = pixels(() => true);
+    expect(measureLogo("/black-app-icon.png", image(blackIcon))).toEqual({
+      fit: "cover",
+      ink: null,
+    });
+    expect(cachedLogoInk("/never-measured.png")).toBeUndefined();
   });
 });

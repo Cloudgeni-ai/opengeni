@@ -8,7 +8,7 @@ import {
 } from "react";
 
 import { cn } from "../lib/cn";
-import { cachedLogoFit, measureLogoFit, type LogoFit } from "../logo-fit";
+import { cachedLogoFit, cachedLogoInk, measureLogo, type LogoFit, type LogoInk } from "../logo-fit";
 import { displayImageSrc } from "../lib/content-hosting";
 
 /* ----------------------------------------------------------------------------
@@ -188,15 +188,20 @@ function LogoImage({
   fallback: ReactNode;
 }) {
   const [failed, setFailed] = useState(false);
-  const [measured, setMeasured] = useState<LogoFit | undefined>(() =>
-    fit === "auto" ? cachedLogoFit(src) : undefined,
+  const [measured, setMeasured] = useState<{ fit: LogoFit; ink: LogoInk | null } | undefined>(
+    () => {
+      const cached = cachedLogoFit(src);
+      return cached ? { fit: cached, ink: cachedLogoInk(src) ?? null } : undefined;
+    },
   );
-  const resolved = fit === "auto" ? measured : fit;
+  const resolved = fit === "auto" ? measured?.fit : fit;
+  // A one-colour mark takes the theme's ink on the tile instead of a light plate.
+  const ink = resolved === "contain" ? (measured?.ink ?? undefined) : undefined;
   // An image already decoded before hydration never fires onLoad again.
   const measureIfLoaded = useCallback(
     (image: HTMLImageElement | null) => {
-      if (fit !== "auto" || !image || !image.complete || image.naturalWidth === 0) return;
-      setMeasured((current) => current ?? measureLogoFit(src, image));
+      if (fit === "cover" || !image || !image.complete || image.naturalWidth === 0) return;
+      setMeasured((current) => current ?? measureLogo(src, image));
     },
     [fit, src],
   );
@@ -206,7 +211,10 @@ function LogoImage({
   return (
     <span
       data-fit={resolved ?? "pending"}
-      className={cn("grid size-full place-items-center", resolved === "contain" && LIGHT_PLATE)}
+      className={cn(
+        "grid size-full place-items-center",
+        resolved === "contain" && (ink ? INK_PLATE : LIGHT_PLATE),
+      )}
     >
       <img
         ref={measureIfLoaded}
@@ -216,6 +224,7 @@ function LogoImage({
         loading="lazy"
         decoding="async"
         draggable={false}
+        data-og-logo-ink={ink}
         onLoad={(event) => measureIfLoaded(event.currentTarget)}
         onError={() => setFailed(true)}
         className={cn(
@@ -231,3 +240,5 @@ function LogoImage({
 
 /** Brand marks are drawn for light backgrounds; give them one in both themes. */
 const LIGHT_PLATE = "bg-surface dark:bg-fg";
+/** A one-colour mark turns with the theme, so it sits on the tile itself in dark. */
+const INK_PLATE = "bg-surface dark:bg-transparent";

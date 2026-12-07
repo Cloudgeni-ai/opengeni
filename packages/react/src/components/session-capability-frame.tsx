@@ -18,6 +18,7 @@ import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { usePortalTokenStyle } from "../lib/use-portal-token-style";
 import { useOpenGeniText } from "../messages/runtime";
 import { displayImageSrc } from "../lib/content-hosting";
+import { useLogoInk } from "../use-logo-ink";
 
 const DialogContainedPortal = containedPortal(Dialog.Portal);
 
@@ -114,6 +115,7 @@ function Mark({
 }) {
   const [failed, setFailed] = useState<string | null>(null);
   const Icon = icon ? MARK_ICONS[icon] : null;
+  const { ink, measure } = useLogoInk(src);
   return (
     <span
       className="og-session-capability-logo"
@@ -122,11 +124,14 @@ function Mark({
     >
       {src && failed !== src ? (
         <img
+          ref={measure}
           src={displayImageSrc(src)}
           alt=""
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
+          data-og-logo-ink={ink}
+          onLoad={(event) => measure(event.currentTarget)}
           onError={() => setFailed(src)}
         />
       ) : Icon ? (
