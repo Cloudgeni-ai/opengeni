@@ -1556,11 +1556,16 @@ old value can still mint ones that are accepted until step 3. When the old
 value may be exposed, run step 3 as soon as the wait allows.
 
 When the old value is known or suspected to be leaked, skip the overlap
-instead: make the new value current without `_PREVIOUS` in one rollout. Every
-token, grant, proof and round trip signed with the old value then fails once
-(agent turns and tool calls in flight, delegated tokens embedding hosts hold,
-sign-ins in progress), and live browser and computer controllers re-provision.
-Switch embedding hosts in the same window.
+instead: make the new value current without `_PREVIOUS` in one rollout, and
+finish that rollout promptly. Until every pod runs it, old and new pods refuse
+each other's tokens, so agent turns and tool calls keep failing during the
+rollout; afterwards everything signed with the old value fails once (delegated
+tokens embedding hosts hold, sign-ins in progress), and live browser and
+computer controllers re-provision. Switch embedding hosts in the same window.
+For the delegation secret, give `OPENGENI_ENROLLMENT_SIGNING_SECRET` and
+`OPENGENI_STREAM_TOKEN_SECRET` new values in the same rollout too, whether
+they are unset (falling back to the delegation secret) or set to its old
+value; every Connected Machine then enrolls again.
 
 To roll back step 1 or 2, go back to the previous step's settings. After step
 3, undoing it means rotating again.

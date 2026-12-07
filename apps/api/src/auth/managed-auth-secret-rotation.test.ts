@@ -67,7 +67,7 @@ describe("Better Auth secret rotation", () => {
         refreshToken: await symmetricEncrypt({ key: rotating.secretConfig, data: "refresh-b" }),
       },
       { id: "c", accessToken: null, refreshToken: await bare("refresh-c") },
-      { id: "d", accessToken: null, refreshToken: "0a1b2c3d" },
+      { id: "d", accessToken: "a0b1c2d3", refreshToken: "0a1b2c3d" },
     ];
     const refreshedMeanwhile = await symmetricEncrypt({
       key: rotating.secretConfig,

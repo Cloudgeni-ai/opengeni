@@ -1038,7 +1038,7 @@ export function createAppComposition(
       (context) => managedAuthCookieNames(context.authCookies),
       (error: unknown) => {
         observability.warn("Better Auth cookie re-signing is off: Better Auth failed to start", {
-          error: error instanceof Error ? error.message : String(error),
+          error: error instanceof Error ? error.name : "unknown",
         });
         return null;
       },

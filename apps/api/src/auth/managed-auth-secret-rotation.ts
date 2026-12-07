@@ -107,7 +107,8 @@ export async function reencryptManagedAuthTokens(
         try {
           plain = await symmetricDecrypt({ key, data: stored });
         } catch {
-          result.unreadable.push(id);
+          // Listed once per identity, even when both of its tokens are unreadable.
+          if (result.unreadable.at(-1) !== id) result.unreadable.push(id);
           continue;
         }
         if (options.check) {
