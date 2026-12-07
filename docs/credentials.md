@@ -317,10 +317,12 @@ and session duration; a missing region, a missing worker identity or an
 unreachable STS endpoint are named as such. The chat shows a generic
 credential card; the agent relays the details. The turn continues without AWS
 keys, and Opengeni tries again after 30 seconds, backing off to every five
-minutes. A failed renewal keeps the current keys while they are valid and
-retries with backoff, without holding back the renewal of other run
-credentials. Keys are only kept for the same role and external ID: after the
-role changes, commands get the new role's keys or none.
+minutes. A failed renewal keeps the current keys until one minute before they
+expire and retries with backoff; then they are withdrawn with the notice, so
+commands never see expired keys. The workspace credential provider and the
+AWS role renew on their own schedules, so a failure of one never holds back
+the other. Keys are only kept for the same role settings: after the role
+changes, commands get the new role's keys or none.
 
 To check the setup, start a chat in the workspace and ask the agent to run
 `aws sts get-caller-identity`: it prints the role's assumed-role ARN.

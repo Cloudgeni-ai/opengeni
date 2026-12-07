@@ -10,16 +10,18 @@ import {
   type AwsCredentialProvider,
 } from "@opengeni/runtime";
 import {
-  RUN_CREDENTIAL_EXPIRY_LEAD_MS,
+  nextRunCredentialRenewalDelay,
   RUN_CREDENTIAL_MAX_RETRY_MS,
   RUN_CREDENTIAL_MIN_REFRESH_MS,
 } from "./run-credential-renewal";
 
 /**
- * `retryAt` comes with a failure that left no usable keys: when to try STS
- * again, so the renewal loop does not wait its default interval.
+ * `renewAt` (with keys or a failure notice): when to call this resolver
+ * again. It is the renewal schedule, separate from the keys' real expiry.
  */
-export type WorkspaceAwsRoleResolution = RunCredentialsResolution & { retryAt?: string };
+export type WorkspaceAwsRoleResolution = RunCredentialsResolution & { renewAt?: string };
+
+type Echo = { accountId: string; workspaceId: string; sessionId: string };
 
 export type WorkspaceAwsRoleResolver = (
   input: RunCredentialsRequest,
@@ -42,6 +44,10 @@ const MAX_STS_MESSAGE_CHARS = 800;
 // Without usable keys the next attempt comes no sooner than this, so a turn's
 // setup never retries STS straight away.
 const NO_KEYS_MIN_RETRY_MS = 30_000;
+// Kept keys are withdrawn this long before they expire. The renewal timer's
+// 5-second floor and STS's own timeouts fit within it, so commands never see
+// expired keys.
+const KEEP_MARGIN_MS = 60_000;
 // Run-credential notices carry at most 2,048 bytes per field.
 const MAX_NOTICE_BYTES = 2_000;
 
@@ -164,51 +170,109 @@ export async function workspaceAwsRoleResolver(
     known = null;
   }
   const now = deps.now ?? Date.now;
-  // The last keys STS issued and the role and external ID they belong to. A
-  // failed renewal of the same role keeps them while they are valid and
-  // retries on its own backoff, so it never holds back the renewal of other
-  // run credentials. Another role or external ID never gets them.
-  let lastIssued: {
-    roleArn: string;
-    externalId: string;
+  // The last keys STS issued and the role settings they belong to. A failed
+  // renewal of the same settings keeps them until shortly before they expire;
+  // other settings never get them.
+  let issued: {
+    settings: string;
     environment: Record<string, string>;
     expiresAt: Date;
   } | null = null;
+  // The last STS outcome and when to call STS next. Until then a renewal
+  // only re-reads the role, so a change, disable or removal applies at once
+  // without calling STS more often than the keys need.
+  let settled: { settings: string; dueAt: number; result: WorkspaceAwsRoleResolution } | null =
+    null;
   let retryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
-  const nextRetryAt = (at: number, minimumMs = 0): Date => {
+  const backoff = (minimumMs = 0): number => {
     const delayMs = Math.max(retryMs, minimumMs);
     retryMs = Math.min(retryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
-    // The renewal loop runs one expiry lead before the expiry it is given.
-    return new Date(at + RUN_CREDENTIAL_EXPIRY_LEAD_MS + delayMs);
+    return delayMs;
+  };
+  const usable = (at: number) =>
+    issued !== null && issued.expiresAt.getTime() - at > KEEP_MARGIN_MS;
+  const kept = (echo: Echo, at: number): WorkspaceAwsRoleResolution => {
+    const renewAt = Math.min(at + backoff(), issued!.expiresAt.getTime() - KEEP_MARGIN_MS);
+    return {
+      status: "ok",
+      ...echo,
+      environment: issued!.environment,
+      expiresAt: issued!.expiresAt.toISOString(),
+      renewAt: new Date(renewAt).toISOString(),
+    };
+  };
+  const noKeys = (
+    echo: Echo,
+    at: number,
+    message: string,
+    roleArn: string | undefined,
+  ): WorkspaceAwsRoleResolution => {
+    issued = null;
+    return {
+      status: "auth_needed",
+      ...echo,
+      renewAt: new Date(at + backoff(NO_KEYS_MIN_RETRY_MS)).toISOString(),
+      authNeeded: [
+        {
+          reason: "refresh_failed",
+          providerDomain: "aws.amazon.com",
+          ...(roleArn ? { resource: bounded(roleArn) } : {}),
+          message: bounded(message),
+        },
+      ],
+    };
   };
   return async (input) => {
-    const echo = {
+    const echo: Echo = {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
     };
-    let region: string | undefined;
-    let readFailed = true;
+    let row: WorkspaceAwsRoleRow | null;
     try {
-      // Changing, disabling or removing the role applies at the next renewal.
-      const row = await getRole(db, scope);
-      readFailed = false;
-      known = row;
-      if (!row?.enabled) {
-        lastIssued = null;
-        retryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
-        return { status: "not_applicable", ...echo };
-      }
-      if (
-        lastIssued &&
-        (lastIssued.roleArn !== row.roleArn || lastIssued.externalId !== row.externalId)
-      ) {
-        lastIssued = null;
-      }
-      region = stsRegion(row, deps);
-      const durationSeconds = row.durationSeconds ?? DEFAULT_DURATION_SECONDS;
+      row = await getRole(db, scope);
+    } catch (error) {
+      // Keys of the last role read stay while usable; the read is retried.
+      const at = now();
+      if (input.purpose === "renewal" && usable(at)) return kept(echo, at);
+      return noKeys(
+        echo,
+        at,
+        `Opengeni could not read the workspace's AWS role settings (${error instanceof Error ? error.name : "unknown error"}). It tries again shortly.`,
+        known?.roleArn,
+      );
+    }
+    known = row;
+    if (!row?.enabled) {
+      issued = null;
+      settled = null;
+      retryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
+      return { status: "not_applicable", ...echo };
+    }
+    const roleSettings = JSON.stringify([
+      row.roleArn,
+      row.externalId,
+      row.region,
+      row.durationSeconds,
+    ]);
+    if (issued && issued.settings !== roleSettings) issued = null;
+    const at = now();
+    if (
+      input.purpose === "renewal" &&
+      settled?.settings === roleSettings &&
+      settled.dueAt - at > RUN_CREDENTIAL_MIN_REFRESH_MS &&
+      (settled.result.status !== "ok" || usable(at))
+    ) {
+      return { ...settled.result, ...echo };
+    }
+    const remember = (result: WorkspaceAwsRoleResolution): WorkspaceAwsRoleResolution => {
+      settled = { settings: roleSettings, dueAt: Date.parse(result.renewAt!), result };
+      return result;
+    };
+    const region = stsRegion(row, deps);
+    const durationSeconds = row.durationSeconds ?? DEFAULT_DURATION_SECONDS;
+    try {
       if (!region || !isAwsRegionName(region)) throw new AwsRegionError(region);
-      const issuedAt = now();
       const credentials = await assumeAwsRole({
         region,
         roleArn: row.roleArn,
@@ -219,54 +283,39 @@ export async function workspaceAwsRoleResolver(
         endpoint: deps.stsEndpoint ?? stsEndpointOverride() ?? awsStsEndpoint(region),
         ...(deps.fetch ? { fetch: deps.fetch } : {}),
       });
-      const expiresAt = credentials.expiration ?? new Date(issuedAt + durationSeconds * 1000);
-      if (expiresAt.getTime() <= now()) throw new Error("STS returned expired credentials");
+      const issuedAt = now();
+      const expiresAt = credentials.expiration ?? new Date(at + durationSeconds * 1000);
+      if (expiresAt.getTime() - issuedAt <= KEEP_MARGIN_MS) {
+        throw new Error("STS returned credentials that expire at once");
+      }
       const environment = {
         AWS_ACCESS_KEY_ID: credentials.accessKeyId,
         AWS_SECRET_ACCESS_KEY: credentials.secretAccessKey,
         AWS_SESSION_TOKEN: credentials.sessionToken,
         ...(row.region ? { AWS_REGION: row.region, AWS_DEFAULT_REGION: row.region } : {}),
       };
-      lastIssued = { roleArn: row.roleArn, externalId: row.externalId, environment, expiresAt };
+      issued = { settings: roleSettings, environment, expiresAt };
       retryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
-      return { status: "ok", ...echo, environment, expiresAt: expiresAt.toISOString() };
-    } catch (error) {
-      const at = now();
-      if (input.purpose === "renewal" && lastIssued && lastIssued.expiresAt.getTime() > at) {
-        // Keys of the role still configured (or of the last one read, when
-        // the read failed) stay while valid. The retry comes no later than
-        // their real expiry, which withdraws them and tells the person.
-        const retryAt = Math.min(
-          nextRetryAt(at).getTime(),
-          lastIssued.expiresAt.getTime() + RUN_CREDENTIAL_EXPIRY_LEAD_MS,
-        );
-        return {
-          status: "ok",
-          ...echo,
-          environment: lastIssued.environment,
-          expiresAt: new Date(retryAt).toISOString(),
-        };
-      }
-      // No usable keys: never block the turn. The agent and the person see
-      // why, and STS is tried again on the backoff.
-      lastIssued = null;
-      return {
-        status: "auth_needed",
+      const renewAt = Math.min(
+        issuedAt + nextRunCredentialRenewalDelay(expiresAt, issuedAt),
+        expiresAt.getTime() - KEEP_MARGIN_MS,
+      );
+      return remember({
+        status: "ok",
         ...echo,
-        retryAt: nextRetryAt(at, NO_KEYS_MIN_RETRY_MS).toISOString(),
-        authNeeded: [
-          {
-            reason: "refresh_failed",
-            providerDomain: "aws.amazon.com",
-            ...(known ? { resource: bounded(known.roleArn) } : {}),
-            message: bounded(
-              readFailed || !known
-                ? `Opengeni could not read the workspace's AWS role settings (${error instanceof Error ? error.name : "unknown error"}). It tries again shortly.`
-                : awsRoleFailureMessage(known, region, error),
-            ),
-          },
-        ],
-      };
+        environment,
+        expiresAt: expiresAt.toISOString(),
+        renewAt: new Date(renewAt).toISOString(),
+      });
+    } catch (error) {
+      const failedAt = now();
+      // Keys of the same settings stay while usable and STS is retried on
+      // the backoff. No usable keys never blocks the turn: the agent and the
+      // person see why.
+      if (input.purpose === "renewal" && usable(failedAt)) return remember(kept(echo, failedAt));
+      return remember(
+        noKeys(echo, failedAt, awsRoleFailureMessage(row, region, error), row.roleArn),
+      );
     }
   };
 }

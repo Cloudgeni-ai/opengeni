@@ -31,6 +31,10 @@ export type RunCredentialRenewalOptions = {
 export function runCredentialRenewalExpiry(
   material: NormalizedRunCredentialMaterial | null,
 ): Date | null {
+  // A resolver that schedules its own renewal wakes the loop at renewAt.
+  if (material?.renewAt) {
+    return new Date(material.renewAt.getTime() + RUN_CREDENTIAL_EXPIRY_LEAD_MS);
+  }
   const expiries = [
     ...(material?.expiresAt ? [material.expiresAt.getTime()] : []),
     ...(material?.mcp ?? []).flatMap((entry) =>
