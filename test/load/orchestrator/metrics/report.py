@@ -152,4 +152,19 @@ if conns:
         key = f"{r['datname']}/{r['application_name']}"
         agg[key] = agg.get(key, 0) + int(r["count"])
     P(f"Connections under load ({sum(agg.values())} client backends) by database/application: " + ", ".join(f"{k}={v}" for k, v in sorted(agg.items(), key=lambda x: -x[1])))
+
+waits = tsv("waits.tsv")
+if waits:
+    samples = len({r["at"] for r in waits})
+    agg = {}
+    for r in waits:
+        key = (r["usename"], r["wait_type"], r["wait_event"])
+        agg.setdefault(key, []).append(int(r["count"]))
+    P("")
+    P(f"Active Postgres sessions by wait event ({samples} samples during the run; mean and max sessions per sample):")
+    P("")
+    P("| user | wait type | wait event | mean | max |")
+    P("|---|---|---|---|---|")
+    for (u, t, e), v in sorted(agg.items(), key=lambda kv: -sum(kv[1]))[:12]:
+        P(f"| {u} | {t} | {e} | {sum(v) / samples:.1f} | {max(v)} |")
 print("\n".join(out))

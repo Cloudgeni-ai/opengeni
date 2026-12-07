@@ -20,6 +20,9 @@ while :; do
   if [ ! -d "$out/sql-mid" ] && [ "$(date +%s)" -ge "$mid_at" ] && [ "$(date +%s)" -lt $(( from_epoch + duration )) ]; then
     "$HERE/metrics/collect.sh" snapshot "$out" mid || true # connections under load
   fi
+  if [ "$(date +%s)" -lt $(( from_epoch + duration )) ]; then
+    "$HERE/metrics/collect.sh" waits "$out" || true # what Postgres sessions wait on, every loop
+  fi
   done_count=$(kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c "grep -l '\"k\":\"end\"' /data/$name.*.ndjson 2>/dev/null | wc -l" || echo 0)
   [ "$done_count" -ge "$procs" ] && break
   [ "$(date +%s)" -gt "$deadline" ] && { log "shards did not finish in time; collecting what exists"; break; }

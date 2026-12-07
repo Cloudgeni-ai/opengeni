@@ -15,7 +15,8 @@
 #   cancel-cross-node    stop (pause) turns via the API while they run on worker pods on other nodes
 #
 # Env: PROBE_SESSIONS (60), PROBE_TURN_SECONDS (60), PROBE_SECONDS (240), WARM_SECONDS (75), DROP_SECONDS (60),
-#      STORM_SESSIONS (500), TIMER_SESSIONS (300).
+#      STORM_SESSIONS (500), TIMER_SESSIONS (300), TENANTS (0; N > 0 spreads probe sessions over
+#      N organizations from deploy/tenants.sh).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -42,7 +43,9 @@ from_iso=$(utc_now); from_epoch=$(date +%s)
 run_id="$name-$from_epoch" # unique per run: client idempotency keys and the loadRun tag derive from it
 
 start_probe() { # start_probe <loadgen subcommand and args...>
-  kubectl -n "$ns_lt" exec loadgen -- sh -c "BUN_CONFIG_MAX_HTTP_REQUESTS=4096 nohup bun /data/loadgen.ts $* > /data/$name.0.ndjson 2> /data/$name.0.log &"
+  local tenant_args=""
+  [ "${TENANTS:-0}" -gt 0 ] && tenant_args="--tenants /secret/tenants.json --tenant-count $TENANTS"
+  kubectl -n "$ns_lt" exec loadgen -- sh -c "BUN_CONFIG_MAX_HTTP_REQUESTS=4096 nohup bun /data/loadgen.ts $* $tenant_args > /data/$name.0.ndjson 2> /data/$name.0.log &"
 }
 probe_args=(--name "$name" --run-id "$run_id" --sessions "$PROBE_SESSIONS" --duration "$PROBE_SECONDS" --ramp 20
   --ttfb-ms 500 --stream-ms $(( PROBE_TURN_SECONDS * 1000 )) --chunks "$PROBE_TURN_SECONDS" --think-ms 2000

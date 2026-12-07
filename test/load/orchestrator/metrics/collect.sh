@@ -5,6 +5,7 @@
 #   collect.sh azure <outdir> <fromISO> <toISO> Azure Monitor metrics for the flexible server
 #   collect.sh prom <outdir> <fromEpoch> <toEpoch> pod CPU/memory and app metrics from the in-cluster Prometheus
 #   collect.sh accounting <outdir> <runName>    lost / double turns for sessions tagged metadata.loadRun
+#   collect.sh waits <outdir>                   append one sample of what active Postgres sessions wait on
 #
 # Everything is read-only against the test environment. Output: JSON/TSV files in <outdir>.
 set -euo pipefail
@@ -39,6 +40,20 @@ snapshot() {
               from pg_stat_database where datname in ('opengeni','temporal','temporal_visibility')" > "$f/databases.tsv"
   q postgres "select pg_database_size('opengeni') opengeni_bytes, pg_database_size('temporal') temporal_bytes, pg_database_size('temporal_visibility') visibility_bytes" > "$f/sizes.tsv"
   log "sql snapshot $label → $f"
+}
+
+# One sample of active client backends by wait event (CPU = not waiting), plus
+# commits queued on the database-wide NOTIFY commit lock (pg_database object 0,
+# taken at commit by every transaction that called pg_notify). Appends to waits.tsv.
+waits() {
+  local f="$outdir/waits.tsv"
+  [ -f "$f" ] || printf 'at\tusename\twait_type\twait_event\tcount\n' > "$f"
+  psql_tools -d postgres -X -q -A -t -F $'\t' -c "
+    select to_char(now() at time zone 'utc','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), usename, coalesce(wait_event_type,'CPU'), coalesce(wait_event,'running'), count(*)
+      from pg_stat_activity where backend_type = 'client backend' and state = 'active' and pid <> pg_backend_pid() group by 2,3,4
+    union all
+    select to_char(now() at time zone 'utc','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), '*', 'Lock', 'notify_commit_queue', count(*)
+      from pg_locks where locktype = 'object' and classid = 'pg_database'::regclass and objid = 0 and not granted" >> "$f"
 }
 
 azure() {
@@ -150,5 +165,6 @@ case "$cmd" in
   azure) azure "$@" ;;
   prom) prom "$@" ;;
   accounting) accounting "$@" ;;
+  waits) waits ;;
   *) echo "unknown command $cmd" >&2; exit 2 ;;
 esac
