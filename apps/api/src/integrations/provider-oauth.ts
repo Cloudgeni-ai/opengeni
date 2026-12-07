@@ -62,6 +62,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { connectSetupPermission, requireConnectOwnerAuthority } from "@opengeni/core";
 import {
+  consentScopesForDefinitions,
   microsoftAdminConsentUrl,
   microsoftAuthorizationNotGranted,
 } from "./microsoft-admin-consent";
@@ -240,10 +241,23 @@ export async function startApiIntegrationProviderOAuth(
     });
   }
   assertConnectionOwnershipAllowedForPrincipal(ownership, input.personalOwnershipAllowed);
-  const authorizeScopes = uniqueStrings([
-    ...(existing?.grantedScopes ?? []),
-    ...definition.authentication.scopes,
-  ]);
+  // Ask for what the integrations on this account need now (the requested one
+  // plus those already bound to a reconnected account, while still offered),
+  // never for the account's historical grants: the administrator approval link
+  // covers exactly the offered set, so a grant it never approved would send the
+  // person back to "Need admin approval". Microsoft and Google tokens still
+  // report every scope the account keeps (incremental consent).
+  const policy = await readOrganizationIntegrationPolicyForServing(deps.db, {
+    accountId: input.accountId,
+  });
+  const boundDefinitionIds = new Set(existingMetadata?.authorizedDefinitionIds ?? []);
+  const authorizeScopes = consentScopesForDefinitions(
+    providerConsentDefinitions(
+      deps.settings,
+      { workspaceId: input.workspaceId, policy },
+      definition,
+    ).filter((other) => other.id === definition.id || boundDefinitionIds.has(other.id)),
+  );
   const client = providerClientForDefinition(deps.settings, definition);
   const verifier = randomBytes(48).toString("base64url");
   const key = requireEnvironmentEncryption(deps.settings);
@@ -486,6 +500,13 @@ export async function completeApiIntegrationProviderOAuth(
       : null;
     if (existingMetadata && existingMetadata.providerPrincipalId !== identity.principalId) {
       throw new ProviderOAuthCallbackError("account_mismatch");
+    }
+    // A sign-in asks only for what the account's services need now, and a
+    // narrower request revokes nothing: Microsoft and Google report every scope
+    // the account still holds. A token that reports none keeps the account's
+    // earlier recorded grants alongside the requested ones.
+    if (token.scopes.length === 0 && existing) {
+      grantedScopes = uniqueStrings([...existing.grantedScopes, ...grantedScopes]);
     }
     let refreshToken = token.refreshToken;
     if (!refreshToken && existing) {
@@ -769,15 +790,50 @@ function configuredClientId(settings: Settings, definition: IntegrationDefinitio
 }
 
 /**
- * The link an organization's administrator opens once to approve every
- * Microsoft service this workspace offers through the same app (Outlook Mail
- * and Calendar together), so a person adding another later needs no second
- * approval. Offered means what the workspace's Connect catalog lists: rolled
+ * The services one consent for `definition` covers: the requested service and
+ * every other service of the same provider this workspace offers through the
+ * same app. Offered means what the workspace's Connect catalog lists: rolled
  * out to the workspace, signed in through the same app and callback, and
  * allowed by the organization's integration policy. The requested service is
- * always included. Services the workspace does not offer are left out, so IT is
- * not asked for OneDrive or SharePoint access to approve mail. Null for other
- * providers or without a configured client.
+ * always included. Both the administrator approval link (all of them) and a
+ * person's sign-in (the requested service plus those already bound to the
+ * account) are cut from this one set, so a sign-in never asks for a permission
+ * the approval link left out.
+ */
+export function providerConsentDefinitions(
+  settings: Settings,
+  offer: { workspaceId: string; policy: OrganizationIntegrationPolicy },
+  definition: IntegrationDefinition,
+): IntegrationDefinition[] {
+  const clientId = configuredClientId(settings, definition);
+  const redirectPath = providerOAuthCallbackPath(definition);
+  const allowed = (definitionId: string) =>
+    offer.policy.mode === "unrestricted" ||
+    offer.policy.allowedIntegrationKeys.includes(
+      integrationKeyForConnectProvider(definitionId) ?? "",
+    );
+  const siblings = CORE_INTEGRATION_DEFINITIONS.filter(
+    (other) =>
+      other.id !== definition.id &&
+      clientId !== null &&
+      other.provider.id === definition.provider.id &&
+      other.provider.domain === definition.provider.domain &&
+      providerOAuthCallbackPath(other) === redirectPath &&
+      integrationAvailable(settings, offer.workspaceId, other.id) &&
+      allowed(other.id) &&
+      configuredClientId(settings, other) === clientId,
+  );
+  return [definition, ...siblings];
+}
+
+/**
+ * The link an organization's administrator opens once to approve every
+ * Microsoft service this workspace offers through the same app
+ * (`providerConsentDefinitions`: Outlook Mail and Calendar together), so a
+ * person adding another later needs no second approval. Services the workspace
+ * does not offer are left out, so IT is not asked for OneDrive or SharePoint
+ * access to approve mail. Null for other providers or without a configured
+ * client.
  */
 export function microsoftOrganizationApprovalUrl(
   settings: Settings,
@@ -788,24 +844,10 @@ export function microsoftOrganizationApprovalUrl(
   if (definition.provider.id !== "microsoft") return null;
   const clientId = configuredClientId(settings, definition);
   if (!clientId) return null;
-  const redirectPath = providerOAuthCallbackPath(definition);
-  const allowed = (definitionId: string) =>
-    offer.policy.mode === "unrestricted" ||
-    offer.policy.allowedIntegrationKeys.includes(
-      integrationKeyForConnectProvider(definitionId) ?? "",
-    );
   return microsoftAdminConsentUrl({
     clientId,
-    redirectUri: `${apiBaseUrl}${redirectPath}`,
-    definitions: CORE_INTEGRATION_DEFINITIONS.filter(
-      (other) =>
-        other.id === definition.id ||
-        (other.provider.id === "microsoft" &&
-          providerOAuthCallbackPath(other) === redirectPath &&
-          integrationAvailable(settings, offer.workspaceId, other.id) &&
-          allowed(other.id) &&
-          configuredClientId(settings, other) === clientId),
-    ),
+    redirectUri: `${apiBaseUrl}${providerOAuthCallbackPath(definition)}`,
+    definitions: providerConsentDefinitions(settings, offer, definition),
   });
 }
 

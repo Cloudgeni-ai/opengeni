@@ -30,6 +30,7 @@ import {
   type DbClient,
 } from "@opengeni/db";
 import { migrate } from "@opengeni/db/migrate";
+import { updateOrganizationIntegrationPolicy } from "@opengeni/db/organization-integration-policy";
 import { createSignedState, readSignedState } from "@opengeni/github";
 import { resolveOAuthStateReference } from "../src/integrations/oauth-state-reference";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -905,7 +906,7 @@ describe("API Integration provider OAuth", () => {
     expect(fixture.tokenRequests).toHaveLength(1);
   }, 60_000);
 
-  test("unions Microsoft scopes on reconnect, preserves refresh tokens, and rejects account switch", async () => {
+  test("a reconnect for another service asks for the account's bound services too, preserves refresh tokens, and rejects account switch", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();
     const fixture = providerFixture();
@@ -1276,8 +1277,8 @@ describe("API Integration provider OAuth", () => {
       expect(response.status, await response.clone().text()).toBe(200);
       return (await response.json()) as { id: string; nextAction: { url: string } };
     };
-    // The account already holds every permission Microsoft reports for it,
-    // which a reconnect asks for again.
+    // The account holds many permissions Microsoft reports for it; a reconnect
+    // asks only for what Outlook Mail needs.
     const heldScopes = [
       "User.Read",
       "Mail.ReadWrite",
@@ -1312,9 +1313,9 @@ describe("API Integration provider OAuth", () => {
     fixture.microsoftPlans.push({ scopes: heldScopes, refreshToken: "microsoft-refresh-token-2" });
     const reconnect = await begin(account!.id);
     const url = new URL(reconnect.nextAction.url);
-    expect(url.searchParams.get("scope")!.split(" ")).toEqual(
-      expect.arrayContaining(["offline_access", ...heldScopes]),
-    );
+    expect(url.searchParams.get("scope")!.split(" ")).toEqual([
+      ...MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.authentication.scopes,
+    ]);
     // Providers refuse a long sign-in URL; Microsoft rejects a long query
     // string (AADSTS90015). The query stays well under 2 KB.
     expect(url.search.length).toBeLessThan(2048);
@@ -1344,6 +1345,133 @@ describe("API Integration provider OAuth", () => {
       status: "active",
     });
     expect(fixture.tokenRequests).toHaveLength(2);
+  }, 60_000);
+
+  test("a reconnect asks for no permission the organization approval link leaves out, and for no stale grant", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const app = testApp(fixture);
+    const headers = {
+      authorization: await bearer(workspace),
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    const begin = async (providerId: string, reconnectAccountId?: string) => {
+      const response = await app.request(
+        `/v1/workspaces/${workspace.workspaceId}/connect/attempts`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            providerId,
+            ownership: "personal",
+            returnUrl: "https://host.example/finish",
+            idempotencyKey: crypto.randomUUID(),
+            ...(reconnectAccountId ? { reconnectAccountId } : {}),
+          }),
+        },
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      const attempt = (await response.json()) as {
+        nextAction: { url: string; organizationApprovalUrl?: string };
+      };
+      const signIn = new URL(attempt.nextAction.url);
+      return {
+        state: signIn.searchParams.get("state")!,
+        signInScopes: signIn.searchParams.get("scope")!.split(" "),
+        // What the administrator approves, as the card shows it.
+        approvedScopes: new URL(attempt.nextAction.organizationApprovalUrl!).searchParams
+          .get("scope")!
+          .split(" ")
+          .map((scope) => scope.replace("https://graph.microsoft.com/", "")),
+      };
+    };
+    // Sign-in only: an administrator's approval never covers these.
+    const signInOnly = new Set(["openid", "profile", "email", "offline_access"]);
+    const graphScopes = (scopes: string[]) => scopes.filter((scope) => !signInOnly.has(scope));
+    const accountRow = async () =>
+      (await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId))[0]!;
+    // Permissions the account picked up over time from services this
+    // workspace no longer offers or the account never bound.
+    const stale = [
+      "Contacts.ReadWrite",
+      "People.Read",
+      "Files.ReadWrite.All",
+      "Sites.ReadWrite.All",
+      "User.ReadBasic.All",
+    ];
+    const mail = MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.authentication.scopes;
+    const calendar = MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.authentication.scopes;
+    const held = [
+      ...new Set(
+        [...mail, ...calendar, ...stale, "openid", "profile", "email"].filter(
+          (scope) => scope !== "offline_access",
+        ),
+      ),
+    ];
+
+    fixture.microsoftPlans.push({ scopes: held, refreshToken: "microsoft-refresh-token" });
+    const first = await begin(MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id);
+    expect(
+      graphScopes(first.signInScopes).every((scope) => first.approvedScopes.includes(scope)),
+    ).toBe(true);
+    await callback(fixture, first.state);
+    const account = await accountRow();
+    expect(account.grantedScopes).toEqual(expect.arrayContaining(stale));
+
+    // Reconnecting Outlook Mail asks for Outlook Mail alone, all of it inside
+    // the approval link, none of the account's stale grants.
+    fixture.microsoftPlans.push({ scopes: held });
+    const reconnect = await begin(MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id, account.id);
+    expect(reconnect.signInScopes).toEqual([...mail]);
+    for (const scope of graphScopes(reconnect.signInScopes))
+      expect(reconnect.approvedScopes).toContain(scope);
+    for (const scope of stale) expect(reconnect.signInScopes).not.toContain(scope);
+    expect(
+      new URL((await callback(fixture, reconnect.state)).headers.get("location")!).toString(),
+    ).toBe("https://host.example/finish");
+    // Microsoft's token still reports everything the account holds, so the
+    // narrower request takes nothing from the account's other services.
+    const reconnected = await accountRow();
+    expect(reconnected.id).toBe(account.id);
+    expect(reconnected.grantedScopes).toEqual(expect.arrayContaining(held));
+
+    // Once Calendar is bound to the account too, a reconnect keeps both
+    // working, still inside the approval link.
+    fixture.microsoftPlans.push({ scopes: held });
+    const addCalendar = await begin(
+      MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.id,
+      account.id,
+    );
+    await callback(fixture, addCalendar.state);
+    fixture.microsoftPlans.push({ scopes: held });
+    const both = await begin(MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id, account.id);
+    expect([...both.signInScopes].sort()).toEqual([...new Set([...mail, ...calendar])].sort());
+    for (const scope of graphScopes(both.signInScopes))
+      expect(both.approvedScopes).toContain(scope);
+
+    // When the organization stops offering Calendar, neither the approval
+    // link nor the sign-in asks for it any longer.
+    const keyId = crypto.randomUUID();
+    await shared!
+      .admin`insert into api_keys (id, account_id, name, credential_kind, prefix, key_hash, permissions)
+      values (${keyId}, ${workspace.accountId}, 'Policy fixture', 'organization', 'test', ${crypto.randomUUID()}, '["workspace:admin"]'::jsonb)`;
+    await updateOrganizationIntegrationPolicy(
+      client.db,
+      { accountId: workspace.accountId },
+      {
+        mode: "restricted",
+        allowedIntegrationKeys: [MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id],
+        expectedRevision: 0,
+        operationId: crypto.randomUUID(),
+      },
+      async () => ({ accountId: workspace.accountId, subjectId: `api_key:${keyId}` }),
+    );
+    const mailOnly = await begin(MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id, account.id);
+    expect(mailOnly.signInScopes).toEqual([...mail]);
+    expect([...mailOnly.approvedScopes].sort()).toEqual(graphScopes([...mail]).sort());
   }, 60_000);
 
   test("a legacy in-flight state cannot land a personal owner through the callback", async () => {
