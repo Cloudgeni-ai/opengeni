@@ -3,6 +3,7 @@ import {
   ORCHESTRATOR_CANCEL_CHANNEL,
   ORCHESTRATOR_DISPATCH_CHANNEL,
   pickupOrchestratorTurnDispatch,
+  readOrchestratorTurnDispatch,
   renewOrchestratorTurnDispatchLeases,
   type Database,
   type OrchestratorNotification,
@@ -199,7 +200,8 @@ export class PostgresTurnRunner {
     }
     if (event.type !== "notification") return;
     if (event.channel === ORCHESTRATOR_CANCEL_CHANNEL && event.id) {
-      this.running.get(event.id)?.execution.cancel("CANCELLED");
+      const turn = this.running.get(event.id);
+      if (turn) void this.confirmCancel(turn);
       return;
     }
     if (
@@ -208,6 +210,20 @@ export class PostgresTurnRunner {
       event.taskQueue === this.config.taskQueue
     ) {
       this.kick();
+    }
+  }
+
+  /**
+   * A NOTIFY is only a hint: any role that can connect to the database can
+   * send one. Cancel only a turn whose dispatch row asks for it, as the lease
+   * renewal does.
+   */
+  private async confirmCancel(turn: RunningTurn): Promise<void> {
+    try {
+      const row = await readOrchestratorTurnDispatch(this.config.db, turn.row.id);
+      if (row?.cancelRequested) turn.execution.cancel("CANCELLED");
+    } catch (error) {
+      this.recordError("Postgres turn cancel check failed", error);
     }
   }
 
