@@ -73,7 +73,10 @@ export type OrchestratorWorkerHook = {
   /** Temporal activities with the cutover peek fence (both engines only). */
   fenceTemporalActivities<T extends object>(activities: T): T;
   /** The Postgres engine's run target for this role, sharing turn admission. */
-  runTarget(input: { activities: object; admission?: TurnAdmissionPort | null }): WorkerRunTarget & {
+  runTarget(input: {
+    activities: object;
+    admission?: TurnAdmissionPort | null;
+  }): WorkerRunTarget & {
     requestDrain(): void;
   };
   /** Turn queue identity reported when no Temporal worker runs. */
@@ -210,7 +213,9 @@ export async function createOrchestratorWorkerRuntime(input: {
     turnQueueIdentity: { temporalNamespace: settings.temporalNamespace, taskQueue: turnQueue },
     inertConnection: inertTemporalConnection(),
     fenceTemporalActivities: (activities) =>
-      transitional ? fenceTemporalSessionActivities(activities, { db, taskQueue: baseQueue }) : activities,
+      transitional
+        ? fenceTemporalSessionActivities(activities, { db, taskQueue: baseQueue })
+        : activities,
     runTarget: ({ activities, admission }) => {
       let release: () => void = () => undefined;
       const stopped = new Promise<void>((resolve) => {
@@ -290,7 +295,12 @@ export async function createOrchestratorWorkerRuntime(input: {
         taskQueue: baseQueue,
         engines,
         ...(temporal && port
-          ? { temporal: { port, inspectSessionAttemptActivity: temporal.inspectSessionAttemptActivity } }
+          ? {
+              temporal: {
+                port,
+                inspectSessionAttemptActivity: temporal.inspectSessionAttemptActivity,
+              },
+            }
           : {}),
       });
       const getTurnTaskQueueStats: WorkerWorkflowSignaler["getTurnTaskQueueStats"] = async (
@@ -317,12 +327,14 @@ export async function createOrchestratorWorkerRuntime(input: {
         signalCodexCapacityWorkflow: sessions.signalCodexCapacityWorkflow,
         getTurnTaskQueueStats,
         startSandboxReaperWorkflow:
-          temporal?.startSandboxReaperWorkflow ?? unavailableWithoutTemporal("startSandboxReaperWorkflow"),
+          temporal?.startSandboxReaperWorkflow ??
+          unavailableWithoutTemporal("startSandboxReaperWorkflow"),
         startVideoGenerationWorkflow:
           temporal?.startVideoGenerationWorkflow ??
           unavailableWithoutTemporal("startVideoGenerationWorkflow"),
         startSessionTitleWorkflow:
-          temporal?.startSessionTitleWorkflow ?? unavailableWithoutTemporal("startSessionTitleWorkflow"),
+          temporal?.startSessionTitleWorkflow ??
+          unavailableWithoutTemporal("startSessionTitleWorkflow"),
         startRecordingWorkflow:
           temporal?.startRecordingWorkflow ?? unavailableWithoutTemporal("startRecordingWorkflow"),
         startRigProviderImageRefresh:

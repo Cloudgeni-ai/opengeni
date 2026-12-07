@@ -247,7 +247,9 @@ export async function signalOrchestratorSession(
     proof?: OrchestratorQuiescenceProof;
     start: boolean;
   },
-): Promise<{ delivered: true; epoch: number } | { delivered: false; backend: OrchestratorBackend | null }> {
+): Promise<
+  { delivered: true; epoch: number } | { delivered: false; backend: OrchestratorBackend | null }
+> {
   const column = {
     userMessage: "wake_seq",
     queueChanged: "wake_seq",
@@ -868,7 +870,8 @@ export async function orchestratorTurnBacklog(
   );
   return {
     queued: Number(row?.queued ?? 0),
-    oldestQueuedAgeMs: row?.oldest_ms === null || row?.oldest_ms === undefined ? null : Number(row.oldest_ms),
+    oldestQueuedAgeMs:
+      row?.oldest_ms === null || row?.oldest_ms === undefined ? null : Number(row.oldest_ms),
   };
 }
 

@@ -134,9 +134,7 @@ export function createOrchestratorActivityExecution(
   // Same as the SDK: an activity that never awaits `cancelled` must not raise
   // an unhandled rejection.
   cancelled.catch(() => undefined);
-  const ContextConstructor = Context as unknown as new (
-    ...args: unknown[]
-  ) => Context;
+  const ContextConstructor = Context as unknown as new (...args: unknown[]) => Context;
   const context = new ContextConstructor(
     info,
     cancelled,

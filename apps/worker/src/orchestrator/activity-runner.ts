@@ -118,7 +118,9 @@ export async function runControlActivity<T>(
               ? ApplicationFailure.create({ message: error.message, type: "TimeoutFailure" })
               : ApplicationFailure.create({
                   message: encoded?.message ?? String(error),
-                  ...(encoded?.kind === "application" && encoded.type ? { type: encoded.type } : {}),
+                  ...(encoded?.kind === "application" && encoded.type
+                    ? { type: encoded.type }
+                    : {}),
                   nonRetryable: false,
                 });
         throw new ActivityFailure(

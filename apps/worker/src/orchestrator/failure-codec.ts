@@ -81,11 +81,12 @@ function encodeCause(error: unknown, depth: number): EncodedFailure {
       timeoutType: error.timeoutType as "HEARTBEAT",
     };
   }
-  const record = typeof error === "object" && error !== null ? (error as Record<string, unknown>) : null;
+  const record =
+    typeof error === "object" && error !== null ? (error as Record<string, unknown>) : null;
   const message = (record && String(record.message)) || String(error);
   const constructorName =
     record && typeof (record.constructor as { name?: unknown } | undefined)?.name === "string"
-      ? ((record.constructor as { name: string }).name)
+      ? (record.constructor as { name: string }).name
       : typeof record?.name === "string"
         ? (record.name as string)
         : null;

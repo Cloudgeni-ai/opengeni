@@ -78,7 +78,12 @@ export type PostgresSessionCoordinatorOptions = {
    * A run ended with a workflow-level failure (Temporal: the execution
    * failed). Diagnostics and tests; the run is already closed.
    */
-  onRunFailed?: (run: { sessionId: string; workflowId: string; runId: string; error: unknown }) => void;
+  onRunFailed?: (run: {
+    sessionId: string;
+    workflowId: string;
+    runId: string;
+    error: unknown;
+  }) => void;
   wakeOutboxPollMs?: number;
   random?: () => number;
   /** Test-only ceiling for capacity-wake jitter (the workflow input of the same name). */
@@ -322,9 +327,17 @@ export class PostgresSessionCoordinator {
     if (row.nextWakeAtMs !== null) {
       const signalMadeDue = row.lastSignalAtMs !== null && row.lastSignalAtMs >= row.nextWakeAtMs;
       if (signalMadeDue) {
-        observeOrchestratorStage(this.config.observability, "wake_to_loop", row.nowMs - row.lastSignalAtMs!);
+        observeOrchestratorStage(
+          this.config.observability,
+          "wake_to_loop",
+          row.nowMs - row.lastSignalAtMs!,
+        );
       } else {
-        observeOrchestratorStage(this.config.observability, "timer_lateness", row.nowMs - row.nextWakeAtMs);
+        observeOrchestratorStage(
+          this.config.observability,
+          "timer_lateness",
+          row.nowMs - row.nextWakeAtMs,
+        );
       }
     }
     if (row.accountId === null) {
@@ -454,11 +467,7 @@ export class PostgresSessionCoordinator {
   // Counters
 
   private applyRow(state: LoopState, row: OrchestratorSessionRow): void {
-    if (
-      row.epoch !== state.epoch ||
-      row.leaseOwner !== this.owner ||
-      row.backend !== "postgres"
-    ) {
+    if (row.epoch !== state.epoch || row.leaseOwner !== this.owner || row.backend !== "postgres") {
       this.stopLoop(state, "lease lost");
       return;
     }
@@ -467,7 +476,11 @@ export class PostgresSessionCoordinator {
     if (changed) {
       state.lastWakeObservedAtMs = Date.now();
       if (row.lastSignalAtMs !== null) {
-        observeOrchestratorStage(this.config.observability, "wake_to_loop", row.nowMs - row.lastSignalAtMs);
+        observeOrchestratorStage(
+          this.config.observability,
+          "wake_to_loop",
+          row.nowMs - row.lastSignalAtMs,
+        );
       }
     }
     this.evaluateWaiters(state);
@@ -592,7 +605,8 @@ export class PostgresSessionCoordinator {
 
   private pumpWakeOutbox(): Promise<void> {
     const dispatch = this.activities.dispatchSessionWorkflowWakes;
-    if (!dispatch || this.stopping || this.config.wakeOutboxPump === false) return Promise.resolve();
+    if (!dispatch || this.stopping || this.config.wakeOutboxPump === false)
+      return Promise.resolve();
     if (this.outboxRunning) {
       this.outboxAgain = true;
       return this.outboxRunning;
@@ -819,7 +833,11 @@ export class PostgresSessionCoordinator {
       options?.signal?.addEventListener("abort", onAbort, { once: true });
       if (dueAtMs !== undefined) {
         timer = setTimeout(() => {
-          observeOrchestratorStage(this.config.observability, "timer_lateness", Date.now() - dueAtMs);
+          observeOrchestratorStage(
+            this.config.observability,
+            "timer_lateness",
+            Date.now() - dueAtMs,
+          );
           // A lost NOTIFY must not turn a delivered signal into a timeout:
           // re-read the counters before answering.
           void this.scheduleRefresh(state).then(() => {
@@ -852,6 +870,12 @@ function turnOutcome(row: OrchestratorTurnDispatchRow): TurnOutcome {
   if (row.state === "lost") return { kind: "failure", error: lostTurnActivityFailure(row.id) };
   const failure = isEncodedFailure(row.failure)
     ? row.failure
-    : { kind: "application" as const, message: "Activity task failed", type: null, nonRetryable: false, details: [] };
+    : {
+        kind: "application" as const,
+        message: "Activity task failed",
+        type: null,
+        nonRetryable: false,
+        details: [],
+      };
   return { kind: "failure", error: decodeTurnActivityFailure(failure, { activityId: row.id }) };
 }

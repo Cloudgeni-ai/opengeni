@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isCancellation } from "@temporalio/workflow";
-import type {
-  OrchestratorQuiescenceProof,
-  OrchestratorSessionCounters,
-} from "@opengeni/db";
+import type { OrchestratorQuiescenceProof, OrchestratorSessionCounters } from "@opengeni/db";
 import type * as activities from "../activities";
 import type { PeekSessionWorkInput } from "../activities/types";
 
@@ -91,7 +88,11 @@ export type SessionLoopHost = {
   counters(): OrchestratorSessionCounters;
   pendingProofs(): OrchestratorQuiescenceProof[];
   /** Resolve true when `predicate` holds, false at the timeout. */
-  wait(predicate: () => boolean, timeoutMs: number | undefined, options?: WaitOptions): Promise<boolean>;
+  wait(
+    predicate: () => boolean,
+    timeoutMs: number | undefined,
+    options?: WaitOptions,
+  ): Promise<boolean>;
   control<T>(name: ControlActivityName, input: unknown): Promise<T>;
   /** Fenced peek: `{ kind: "deleted" }` once this loop no longer owns the session. */
   peek(input: PeekSessionWorkInput): Promise<PeekSessionWorkResult>;
@@ -302,7 +303,9 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
       // dispatch.
       const turn = attached;
       attached = undefined;
-      if (!(await runTurn(turn.turn.trigger, turn.admissionFence, turn.admissionWakeRevision, turn))) {
+      if (
+        !(await runTurn(turn.turn.trigger, turn.admissionFence, turn.admissionWakeRevision, turn))
+      ) {
         if (signalVersion() !== closeSignalVersion) continue;
         if (await close()) return;
       }
@@ -653,7 +656,9 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
         await host.wait(() => interruptionWakeups() !== interruptionBaseline, 250);
       }
       const observedOutcome =
-        interruptionWakeups() !== interruptionBaseline ? ({ kind: "control" } as const) : racedOutcome;
+        interruptionWakeups() !== interruptionBaseline
+          ? ({ kind: "control" } as const)
+          : racedOutcome;
       if (observedOutcome.kind !== "control") {
         outcome = observedOutcome;
         break;

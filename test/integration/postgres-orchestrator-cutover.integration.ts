@@ -35,7 +35,8 @@ import {
 // turn at the same time, and no queued turn is lost or run twice.
 
 const testTimeoutMs = 120_000;
-const workflowDefinitionsPath = new URL("../../apps/worker/src/workflows.ts", import.meta.url).pathname;
+const workflowDefinitionsPath = new URL("../../apps/worker/src/workflows.ts", import.meta.url)
+  .pathname;
 
 type Item = { item: string; engine: OrchestratorBackend };
 
@@ -45,7 +46,14 @@ function sharedSessions(options: { turnMs?: () => number } = {}) {
   const active = new Map<string, number>();
   const ran: Array<Item & { sessionId: string }> = [];
   const started: Array<Item & { sessionId: string }> = [];
-  const timeline: Array<{ sessionId: string; item: string; engine: OrchestratorBackend; runId: string; phase: "start" | "end"; at: number }> = [];
+  const timeline: Array<{
+    sessionId: string;
+    item: string;
+    engine: OrchestratorBackend;
+    runId: string;
+    phase: "start" | "end";
+    at: number;
+  }> = [];
   const gates = new Map<string, Promise<void>>();
   let overlap = 0;
   let approvals = new Map<string, string>();
@@ -57,10 +65,15 @@ function sharedSessions(options: { turnMs?: () => number } = {}) {
   const activities = {
     peekSessionWork: async (input: { sessionId: string }) => {
       if (approvals.get(input.sessionId) === "waiting") {
-        return { kind: "approval-wait", humanInputRequestId: "request-1", expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
+        return {
+          kind: "approval-wait",
+          humanInputRequestId: "request-1",
+          expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        };
       }
       const approved = approvals.get(input.sessionId);
-      if (approved && approved !== "done") return { kind: "approval-pending", triggerEventId: approved };
+      if (approved && approved !== "done")
+        return { kind: "approval-pending", triggerEventId: approved };
       return queue(input.sessionId).length > 0 ? { kind: "runnable" } : { kind: "idle" };
     },
     markSessionIdle: async () => undefined,
@@ -76,7 +89,9 @@ function sharedSessions(options: { turnMs?: () => number } = {}) {
       workflowRunId: string;
       trigger: { kind: string };
     }) => {
-      const engine: OrchestratorBackend = input.workflowRunId.startsWith("pg:") ? "postgres" : "temporal";
+      const engine: OrchestratorBackend = input.workflowRunId.startsWith("pg:")
+        ? "postgres"
+        : "temporal";
       const count = (active.get(input.sessionId) ?? 0) + 1;
       active.set(input.sessionId, count);
       if (count > 1) overlap += 1;
@@ -89,12 +104,26 @@ function sharedSessions(options: { turnMs?: () => number } = {}) {
         const item = queue(input.sessionId)[0];
         if (!item) return { status: "unclaimed", reason: "no-work" };
         started.push({ sessionId: input.sessionId, item, engine });
-        timeline.push({ sessionId: input.sessionId, item, engine, runId: input.workflowRunId, phase: "start", at: Date.now() });
+        timeline.push({
+          sessionId: input.sessionId,
+          item,
+          engine,
+          runId: input.workflowRunId,
+          phase: "start",
+          at: Date.now(),
+        });
         await gates.get(item);
         await new Promise((resolve) => setTimeout(resolve, options.turnMs?.() ?? 20));
         queue(input.sessionId).shift();
         ran.push({ sessionId: input.sessionId, item, engine });
-        timeline.push({ sessionId: input.sessionId, item, engine, runId: input.workflowRunId, phase: "end", at: Date.now() });
+        timeline.push({
+          sessionId: input.sessionId,
+          item,
+          engine,
+          runId: input.workflowRunId,
+          phase: "end",
+          at: Date.now(),
+        });
         return { status: "idle", turnId: item, attemptId: input.attemptId };
       } finally {
         active.set(input.sessionId, (active.get(input.sessionId) ?? 1) - 1);
@@ -185,7 +214,9 @@ describe("Postgres orchestrator cutover", () => {
         }).tuner,
       }),
     ]);
-    const postgres = postgresTestWorker(database, taskQueue, shared.activities, { parkAfterMs: 500 });
+    const postgres = postgresTestWorker(database, taskQueue, shared.activities, {
+      parkAfterMs: 500,
+    });
     const runs = [temporalControl.run(), temporalTurns.run(), postgres.run()];
     const port = createTemporalSessionSignalPort(temporal);
     const router = (primary: OrchestratorBackend) =>
@@ -222,7 +253,13 @@ describe("Postgres orchestrator cutover", () => {
     temporal.workflow.start("sessionWorkflow", {
       taskQueue: target.taskQueue,
       workflowId: target.workflowId,
-      args: [{ accountId: target.accountId, workspaceId: target.workspaceId, sessionId: target.sessionId }],
+      args: [
+        {
+          accountId: target.accountId,
+          workspaceId: target.workspaceId,
+          sessionId: target.sessionId,
+        },
+      ],
     });
 
   const temporalRunning = async (workflowId: string) => {
@@ -256,7 +293,9 @@ describe("Postgres orchestrator cutover", () => {
         const first = await startTemporal(target);
         await waitFor(() => shared.started.some((entry) => entry.item === "t1"));
         shared.queue(target.sessionId).push("t2");
-        expect(await router.deliver(target, { kind: "userMessage", eventId: "e2" })).toBe("temporal");
+        expect(await router.deliver(target, { kind: "userMessage", eventId: "e2" })).toBe(
+          "temporal",
+        );
         release();
         await first.result();
         expect(shared.ran.map((entry) => [entry.item, entry.engine])).toEqual([
@@ -266,10 +305,18 @@ describe("Postgres orchestrator cutover", () => {
         expect(await dispatchCount(target.sessionId)).toBe(0);
         // The Temporal run closed: the next wake flips the owner and Postgres runs it.
         shared.queue(target.sessionId).push("t3");
-        expect(await router.deliver(target, { kind: "userMessage", eventId: "e3" })).toBe("postgres");
+        expect(await router.deliver(target, { kind: "userMessage", eventId: "e3" })).toBe(
+          "postgres",
+        );
         await waitFor(() => shared.ran.some((entry) => entry.item === "t3"));
-        expect(shared.ran.at(-1)).toEqual({ sessionId: target.sessionId, item: "t3", engine: "postgres" });
-        expect((await readOrchestratorSession(database.db, target.sessionId))?.backend).toBe("postgres");
+        expect(shared.ran.at(-1)).toEqual({
+          sessionId: target.sessionId,
+          item: "t3",
+          engine: "postgres",
+        });
+        expect((await readOrchestratorSession(database.db, target.sessionId))?.backend).toBe(
+          "postgres",
+        );
         expect(shared.overlap).toBe(0);
       } finally {
         await env.stop();
@@ -288,7 +335,9 @@ describe("Postgres orchestrator cutover", () => {
         const target = session(taskQueue);
         // No Temporal history: the first wake creates the Postgres row.
         shared.queue(target.sessionId).push("t1");
-        expect(await env.router("postgres").deliver(target, { kind: "queueChanged" })).toBe("postgres");
+        expect(await env.router("postgres").deliver(target, { kind: "queueChanged" })).toBe(
+          "postgres",
+        );
         await waitFor(() => shared.ran.length === 1);
         await waitFor(async () => {
           const row = await readOrchestratorSession(database.db, target.sessionId);
@@ -301,7 +350,13 @@ describe("Postgres orchestrator cutover", () => {
           taskQueue,
           workflowId: target.workflowId,
           workflowIdReusePolicy: "ALLOW_DUPLICATE",
-          args: [{ accountId: target.accountId, workspaceId: target.workspaceId, sessionId: target.sessionId }],
+          args: [
+            {
+              accountId: target.accountId,
+              workspaceId: target.workspaceId,
+              sessionId: target.sessionId,
+            },
+          ],
           signal: "userMessage",
           signalArgs: ["e2"],
         });
@@ -326,16 +381,18 @@ describe("Postgres orchestrator cutover", () => {
       try {
         const target = session(taskQueue);
         shared.queue(target.sessionId).push("t1");
-        expect(await env.router("postgres").deliver(target, { kind: "queueChanged" })).toBe("postgres");
+        expect(await env.router("postgres").deliver(target, { kind: "queueChanged" })).toBe(
+          "postgres",
+        );
         await waitFor(() => shared.ran.length === 1);
         await waitFor(async () => {
           const row = await readOrchestratorSession(database.db, target.sessionId);
           return row?.leaseOwner === null && row.nextWakeAtMs === null;
         });
         shared.queue(target.sessionId).push("t2");
-        expect(await env.router("temporal").deliver(target, { kind: "userMessage", eventId: "e2" })).toBe(
-          "temporal",
-        );
+        expect(
+          await env.router("temporal").deliver(target, { kind: "userMessage", eventId: "e2" }),
+        ).toBe("temporal");
         await waitFor(() => shared.ran.length === 2);
         expect(shared.ran.map((entry) => entry.engine)).toEqual(["postgres", "temporal"]);
         const row = await readOrchestratorSession(database.db, target.sessionId);
@@ -362,7 +419,11 @@ describe("Postgres orchestrator cutover", () => {
         // A Temporal run waiting for an approval: no wake would move it.
         shared.setApproval(target.sessionId, "waiting");
         const waiting = await startTemporal(target);
-        await waitFor(async () => (await readOrchestratorSession(database.db, target.sessionId))?.temporalSeenAtMs != null);
+        await waitFor(
+          async () =>
+            (await readOrchestratorSession(database.db, target.sessionId))?.temporalSeenAtMs !=
+            null,
+        );
         const sweep = (primary: OrchestratorBackend) =>
           runOrchestratorMigrationSweep({
             db: database.db,
@@ -373,18 +434,28 @@ describe("Postgres orchestrator cutover", () => {
             limit: 50,
           });
         // Visibility can lag the start; sweep until the handover is requested.
-        await waitFor(async () => (await sweep("postgres")).handoversRequested > 0 ||
-          (await readOrchestratorSession(database.db, target.sessionId))?.handoverRequested === true,
+        await waitFor(
+          async () =>
+            (await sweep("postgres")).handoversRequested > 0 ||
+            (await readOrchestratorSession(database.db, target.sessionId))?.handoverRequested ===
+              true,
         );
         await waiting.result();
         // The denied Temporal run moved the session to Postgres itself; a
         // later sweep has nothing left to flip.
-        expect((await readOrchestratorSession(database.db, target.sessionId))?.backend).toBe("postgres");
+        expect((await readOrchestratorSession(database.db, target.sessionId))?.backend).toBe(
+          "postgres",
+        );
         expect((await sweep("postgres")).flipped).toBe(0);
         // The coordinator re-derives the wait from the database and parks it.
         await waitFor(async () => {
           const row = await readOrchestratorSession(database.db, target.sessionId);
-          return row?.backend === "postgres" && row.epoch > 1 && row.leaseOwner === null && row.nextWakeAtMs !== null;
+          return (
+            row?.backend === "postgres" &&
+            row.epoch > 1 &&
+            row.leaseOwner === null &&
+            row.nextWakeAtMs !== null
+          );
         });
         expect(await temporalRunning(target.workflowId)).toBe(false);
         // Rollback: the parked Postgres loop moves back to a Temporal run.
@@ -394,10 +465,14 @@ describe("Postgres orchestrator cutover", () => {
         // The approval now resumes on Temporal.
         shared.setApproval(target.sessionId, "approval-event");
         expect(
-          await env.router("temporal").deliver(target, { kind: "approvalDecision", eventId: "approval-event" }),
+          await env
+            .router("temporal")
+            .deliver(target, { kind: "approvalDecision", eventId: "approval-event" }),
         ).toBe("temporal");
         await temporal.workflow.getHandle(target.workflowId).result();
-        expect(shared.ran).toEqual([{ sessionId: target.sessionId, item: "approval", engine: "temporal" }]);
+        expect(shared.ran).toEqual([
+          { sessionId: target.sessionId, item: "approval", engine: "temporal" },
+        ]);
         expect(shared.overlap).toBe(0);
       } finally {
         await env.stop();
@@ -424,7 +499,9 @@ describe("Postgres orchestrator cutover", () => {
           await startTemporal(target);
         }
         const wakes = Array.from({ length: 60 }, (_, index) => async () => {
-          await new Promise((resolve) => setTimeout(resolve, Math.floor(Math.random() * 40) + index * 15));
+          await new Promise((resolve) =>
+            setTimeout(resolve, Math.floor(Math.random() * 40) + index * 15),
+          );
           const target = targets[Math.floor(Math.random() * targets.length)]!;
           shared.queue(target.sessionId).push(`${target.sessionId}:${pushed++}`);
           const router = routers[Math.floor(Math.random() * routers.length)]!;
@@ -446,9 +523,12 @@ describe("Postgres orchestrator cutover", () => {
           await env.router("postgres").deliver(target, { kind: "queueChanged" });
         }
         try {
-          await waitFor(() => targets.every((target) => shared.queue(target.sessionId).length === 0), {
-            timeoutMs: 60_000,
-          });
+          await waitFor(
+            () => targets.every((target) => shared.queue(target.sessionId).length === 0),
+            {
+              timeoutMs: 60_000,
+            },
+          );
         } catch (error) {
           const stuck = [];
           for (const target of targets) {
@@ -459,7 +539,9 @@ describe("Postgres orchestrator cutover", () => {
               temporalRunning: await temporalRunning(target.workflowId),
             });
           }
-          throw new Error(`sessions did not drain: ${JSON.stringify(stuck, null, 2)}`, { cause: error });
+          throw new Error(`sessions did not drain: ${JSON.stringify(stuck, null, 2)}`, {
+            cause: error,
+          });
         }
         const seen = new Set<string>();
         const repeated = new Set<string>();
@@ -468,7 +550,8 @@ describe("Postgres orchestrator cutover", () => {
           seen.add(entry.item);
         }
         if (shared.overlap > 0 || repeated.size > 0) {
-          const affected = repeated.size > 0 ? repeated : new Set(targets.map((target) => target.sessionId));
+          const affected =
+            repeated.size > 0 ? repeated : new Set(targets.map((target) => target.sessionId));
           throw new Error(
             `overlap ${shared.overlap}; timeline: ${JSON.stringify(
               shared.timeline.filter((entry) => affected.has(entry.sessionId)),
@@ -479,7 +562,9 @@ describe("Postgres orchestrator cutover", () => {
         }
         expect(shared.ran).toHaveLength(pushed);
         expect(new Set(shared.ran.map((entry) => entry.item)).size).toBe(pushed);
-        expect(new Set(shared.ran.map((entry) => entry.engine))).toEqual(new Set(["temporal", "postgres"]));
+        expect(new Set(shared.ran.map((entry) => entry.engine))).toEqual(
+          new Set(["temporal", "postgres"]),
+        );
         expect(shared.overlap).toBe(0);
       } finally {
         await env.stop();

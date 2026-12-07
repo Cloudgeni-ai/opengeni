@@ -128,7 +128,10 @@ export function createOrchestratorSessionRouter(input: {
               (await orchestratorSessionHasUnprocessedDispatch(db, target.sessionId)));
           if (engines.primary === "postgres" || loopOpen) {
             if (engines.primary === "postgres" && row?.handoverRequested) {
-              await withdrawOrchestratorSessionHandover(db, { sessionId: target.sessionId, backend: "postgres" });
+              await withdrawOrchestratorSessionHandover(db, {
+                sessionId: target.sessionId,
+                backend: "postgres",
+              });
             }
             const delivered = await signalPostgres(target, signal);
             if (delivered.delivered) return "postgres";
@@ -143,7 +146,10 @@ export function createOrchestratorSessionRouter(input: {
         }
         if (engines.primary === "temporal") {
           if (row?.handoverRequested) {
-            await withdrawOrchestratorSessionHandover(db, { sessionId: target.sessionId, backend: "temporal" });
+            await withdrawOrchestratorSessionHandover(db, {
+              sessionId: target.sessionId,
+              backend: "temporal",
+            });
           }
           await temporal!.signalWithStart(target, signal);
           return "temporal";

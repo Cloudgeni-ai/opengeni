@@ -43,7 +43,9 @@ export type OrchestratorTestDatabase = {
   close: () => Promise<void>;
 };
 
-export async function acquireOrchestratorTestDatabase(label: string): Promise<OrchestratorTestDatabase> {
+export async function acquireOrchestratorTestDatabase(
+  label: string,
+): Promise<OrchestratorTestDatabase> {
   const shared = await acquireSharedTestDatabase(label);
   if (!shared) throw new Error("the Postgres orchestrator tests need a real PostgreSQL database");
   const client = createDb(shared.appUrl, { max: 20 });
@@ -72,7 +74,10 @@ const failedRuns: Array<{ workflowId: string; error: unknown }> = [];
  * The orchestrator view of a database a suite already owns (its own migrated
  * test database): the suite's pool plus LISTEN connections opened on demand.
  */
-export function orchestratorTestDatabaseAt(databaseUrl: string, db: Database): OrchestratorTestDatabase {
+export function orchestratorTestDatabaseAt(
+  databaseUrl: string,
+  db: Database,
+): OrchestratorTestDatabase {
   const sources: OrchestratorNotificationSource[] = [];
   return {
     db,
@@ -245,7 +250,10 @@ export async function orchestratorResultsWithin(
     timer = setTimeout(() => resolve("timeout"), timeoutMs);
   });
   try {
-    const outcome = await Promise.race([Promise.all(handles.map((handle) => handle.result())), timedOut]);
+    const outcome = await Promise.race([
+      Promise.all(handles.map((handle) => handle.result())),
+      timedOut,
+    ]);
     if (outcome !== "timeout") return;
   } finally {
     clearTimeout(timer);
@@ -278,7 +286,10 @@ export async function orchestratorResultsWithin(
  * loop closed (Temporal: the workflow completed); a loop failure rejects it.
  */
 export function postgresSessionClient(db: Database, options: { resultPollMs?: number } = {}) {
-  const identities = new Map<string, { accountId: string; workspaceId: string; sessionId: string; taskQueue: string }>();
+  const identities = new Map<
+    string,
+    { accountId: string; workspaceId: string; sessionId: string; taskQueue: string }
+  >();
   const send = async (
     workflowId: string,
     name: string,
@@ -292,7 +303,9 @@ export function postgresSessionClient(db: Database, options: { resultPollMs?: nu
       ...identity,
       workflowId,
       kind,
-      ...(kind === "sessionAttemptQuiesced" ? { proof: args[0] as OrchestratorQuiescenceProof } : {}),
+      ...(kind === "sessionAttemptQuiesced"
+        ? { proof: args[0] as OrchestratorQuiescenceProof }
+        : {}),
       start,
     });
     return delivered.delivered;
@@ -304,34 +317,39 @@ export function postgresSessionClient(db: Database, options: { resultPollMs?: nu
     if (!row) return "pg:none";
     return `pg-epoch:${row.leaseLive ? row.epoch : row.epoch + 1}`;
   };
-  const failuresOf = (workflowId: string) => failedRuns.filter((run) => run.workflowId === workflowId);
+  const failuresOf = (workflowId: string) =>
+    failedRuns.filter((run) => run.workflowId === workflowId);
   const handle = (
     workflowId: string,
     firstExecutionRunId?: string,
     failuresBefore = failuresOf(workflowId).length,
   ) => {
     return {
-    workflowId,
-    firstExecutionRunId,
-    signal: async (name: string, ...args: unknown[]) => {
-      if (!(await send(workflowId, name, args, false))) {
-        throw new WorkflowNotFoundError("workflow not found", workflowId, undefined);
-      }
-    },
-    result: async () => {
-      for (;;) {
-        const failures = failuresOf(workflowId);
-        if (failures.length > failuresBefore) {
-          throw new Error("Workflow execution failed", { cause: failures.at(-1)?.error });
+      workflowId,
+      firstExecutionRunId,
+      signal: async (name: string, ...args: unknown[]) => {
+        if (!(await send(workflowId, name, args, false))) {
+          throw new WorkflowNotFoundError("workflow not found", workflowId, undefined);
         }
-        if (await postgresSessionClosed(db, workflowId)) return undefined;
-        await new Promise((resolve) => setTimeout(resolve, options.resultPollMs ?? 100));
-      }
-    },
+      },
+      result: async () => {
+        for (;;) {
+          const failures = failuresOf(workflowId);
+          if (failures.length > failuresBefore) {
+            throw new Error("Workflow execution failed", { cause: failures.at(-1)?.error });
+          }
+          if (await postgresSessionClosed(db, workflowId)) return undefined;
+          await new Promise((resolve) => setTimeout(resolve, options.resultPollMs ?? 100));
+        }
+      },
     };
   };
   const register = (start: StartOptions) => {
-    const input = (start.args?.[0] ?? {}) as { accountId?: string; workspaceId?: string; sessionId?: string };
+    const input = (start.args?.[0] ?? {}) as {
+      accountId?: string;
+      workspaceId?: string;
+      sessionId?: string;
+    };
     if (!input.accountId || !input.workspaceId || !input.sessionId) {
       throw new Error("sessionWorkflow input needs accountId, workspaceId and sessionId");
     }
@@ -359,7 +377,8 @@ export function postgresSessionClient(db: Database, options: { resultPollMs?: nu
         return handle(start.workflowId, await runIdAfter(start.workflowId), before);
       },
       getHandle: (workflowId: string, runId?: string) => {
-        if (runId !== undefined) throw new Error("the Postgres orchestrator keeps no per-run handles");
+        if (runId !== undefined)
+          throw new Error("the Postgres orchestrator keeps no per-run handles");
         return handle(workflowId);
       },
     },

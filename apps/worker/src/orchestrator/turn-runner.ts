@@ -371,7 +371,9 @@ export class PostgresTurnRunner {
           return {
             id: turn.row.id,
             heartbeat,
-            ...(turn.heartbeatDetails !== undefined ? { heartbeatDetails: turn.heartbeatDetails } : {}),
+            ...(turn.heartbeatDetails !== undefined
+              ? { heartbeatDetails: turn.heartbeatDetails }
+              : {}),
           };
         }),
       });
