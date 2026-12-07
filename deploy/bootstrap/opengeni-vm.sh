@@ -1,5 +1,7 @@
-# The Opengeni machine, as root from the sync timer (after the variables
-# above). Idempotent: run it again to finish an interrupted install.
+# The Opengeni VM, on any cloud, as root from the sync timer (after the
+# variables above, from templates/opengeni-vm.env.tftpl, and with the cloud
+# adapter at /etc/opengeni/cloud.sh). Idempotent: run it again to finish an
+# interrupted install.
 # Steps: tools, the hosts' authority and each host's first certificate,
 # k3s, Secrets, the chart (single-node profile + compute-control), Caddy.
 # REFRESH=1 (the sync timer, when nothing changed) only refreshes the hosts'
@@ -13,13 +15,7 @@ install -d -m 700 /root/stack
 exec >>/var/log/opengeni-stack-init.log 2>&1
 log() { printf '[stack %s] %s\n' "$(date -u +%T)" "$*"; }
 mark() { echo "$1 $(date +%s)" >>/var/log/opengeni-init.times; }
-
-# Cloud hooks (AWS). A file /etc/opengeni/hooks.sh may replace them.
-secret_get() { aws secretsmanager get-secret-value --region "$REGION" --secret-id "$1" --query SecretString --output text; }
-secret_put() { aws secretsmanager put-secret-value --region "$REGION" --secret-id "$1" --secret-string "file://$2" >/dev/null; }
-cloud_tools() { command -v aws >/dev/null || snap install aws-cli --classic >/dev/null; }
-online() { curl -sS -o /dev/null --max-time 5 https://github.com; }
-[ -f /etc/opengeni/hooks.sh ] && . /etc/opengeni/hooks.sh
+. /etc/opengeni/cloud.sh
 
 HELM_VERSION=v3.22.1
 HELM_SHA256=896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
@@ -38,7 +34,7 @@ ha=/root/stack/ha sec=/root/stack/secrets
 issue_certificates() {
   docker image inspect "$CC_IMAGE" >/dev/null 2>&1 || docker pull -q "$CC_IMAGE" >/dev/null
   install -d -m 700 "$ha"
-  [ -s "$ha/a/ca.key" ] || docker run --rm --user 0 -v "$ha:/w" "$CC_IMAGE" new-host-authority --out /w/a >/dev/null
+  [ -s "$ha/a/ca.key" ] || docker run --rm --network none --user 0 -v "$ha:/w" "$CC_IMAGE" new-host-authority --out /w/a >/dev/null
   local pair name secret w
   for pair in $HOST_SECRETS; do
     name=${pair%%=*} secret=${pair#*=}
@@ -52,7 +48,7 @@ issue_certificates() {
     log "first certificate for $name"
     openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$w/host.key" \
       -subj "/CN=$name" -out "$w/host.csr" 2>/dev/null
-    docker run --rm --user 0 -v "$ha:/w" "$CC_IMAGE" issue-host-certificate --name "$name" \
+    docker run --rm --network none --user 0 -v "$ha:/w" "$CC_IMAGE" issue-host-certificate --name "$name" \
       --csr "/w/$(basename "$w")/host.csr" --authority /w/a >"$w/host.pem"
     jq -n --rawfile ca "$ha/a/ca.crt" --rawfile key "$w/host.key" --rawfile cert "$w/host.pem" \
       '{ca: $ca, key: $key, cert: $cert}' >"$w/handoff.json"
@@ -71,8 +67,13 @@ log tools
 # The public address is attached just after launch; until then there is no
 # way out.
 for _ in $(seq 60); do online 2>/dev/null && break; sleep 5; done
-apt-get update -qq
-apt-get install -y -qq docker.io jq curl openssl caddy >/dev/null
+# Docker only runs one-shot tools here, with no network. Left to itself it
+# sets the kernel's FORWARD policy to DROP, which would cut off the
+# sandboxes of a host on this machine.
+install -d /etc/docker
+[ -s /etc/docker/daemon.json ] || echo '{"iptables": false, "ip6tables": false, "bridge": "none"}' >/etc/docker/daemon.json
+apt-get -o DPkg::Lock::Timeout=600 update -qq
+apt-get -o DPkg::Lock::Timeout=600 install -y -qq docker.io jq curl openssl caddy >/dev/null
 systemctl enable --now docker
 cloud_tools
 if ! caddy version 2>/dev/null | grep -q "^v$CADDY_VERSION "; then
@@ -132,7 +133,7 @@ if [ ! -s "$sec/access-key" ]; then
 fi
 [ "$(secret_get "$ACCESS_SECRET" 2>/dev/null)" = "$(cat "$sec/access-key")" ] || secret_put "$ACCESS_SECRET" "$sec/access-key"
 if [ ! -s "$sec/nats-seed" ]; then
-  docker run --rm natsio/nats-box:0.20.0 nk -gen account -pubout >"$sec/nats-keys"
+  docker run --rm --network none natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295 nk -gen account -pubout >"$sec/nats-keys"
   sed -n 1p "$sec/nats-keys" >"$sec/nats-seed"
   sed -n 2p "$sec/nats-keys" >"$sec/nats-public"
   rm -f "$sec/nats-keys"
@@ -218,10 +219,11 @@ mark secrets
 log "chart values"
 # Bedrock and workspace AWS roles use the instance role from the api and
 # worker pods (IMDSv2, hop limit 2), in AWS_REGION unless set otherwise.
+# The adapter's cloud_env reaches the app and compute-control (archives).
 jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$nats" --arg ogtag "$OG_TAG" \
   --arg cctag "$CC_TAG" --arg archive "$ARCHIVE" --arg hosturl "https://$STACK_IP:$HOSTS_PORT" \
   --arg sandbox "$SANDBOX_IMAGE" --arg desktop "$DESKTOP_IMAGE" --argjson port "$HOSTS_PORT" \
-  --arg region "$REGION" --arg murl "$MODEL_URL" --arg mname "$MODEL_NAME" \
+  --argjson cloud "$(cloud_env)" --arg murl "$MODEL_URL" --arg mname "$MODEL_NAME" \
   --arg bregion "$BEDROCK_REGION" --arg bmodel "$BEDROCK_MODEL" --arg bmodels "$BEDROCK_MODELS" \
   --arg roles "$AGENT_ROLES" --arg rsum "$runtime_sum" '
   def img($r): {repository: $r, tag: $ogtag, pullPolicy: "IfNotPresent"};
@@ -251,7 +253,7 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
       OPENGENI_OPENAI_PROVIDER: "openai", OPENGENI_OPENAI_BASE_URL: $murl, OPENGENI_OPENAI_MODEL: $mname,
       OPENGENI_OPENAI_ALLOWED_MODELS: $mname, OPENGENI_OPENAI_RESPONSES_WEBSOCKET_ENABLED: "false"
     } else {} end)
-    + (if $region != "" then {AWS_REGION: $region, AWS_DEFAULT_REGION: $region} else {} end)
+    + $cloud
     + (if $bmodel != "" then {
       OPENGENI_BEDROCK_REGION: $bregion, OPENGENI_OPENAI_MODEL: "bedrock/\($bmodel)",
       OPENGENI_OPENAI_ALLOWED_MODELS: "bedrock/\($bmodel)"
@@ -267,7 +269,7 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
       archive: $archive,
       imageSources: {opengeni: $sandbox, "opengeni-desktop": $desktop},
       hostsService: {type: "NodePort", nodePort: $port},
-      extraEnv: (if $region != "" then [{name: "AWS_REGION", value: $region}, {name: "AWS_DEFAULT_REGION", value: $region}] else [] end)
+      extraEnv: ($cloud | to_entries | map({name: .key, value: .value}))
     }
   }' >/root/stack/values.json
 [ -s /etc/opengeni/values-extra.json ] &&

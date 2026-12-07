@@ -1,6 +1,7 @@
-# Opengeni on AWS virtual machines (pilot)
+# Opengeni on AWS virtual machines
 
-Two kinds of plain EC2 machines, no Kubernetes service to run:
+Plain EC2 machines, no Kubernetes service to run (the `vm` platform; see
+[../../README.md](../../README.md) for choosing a layout):
 
 - **The stack**: one instance running k3s with the Helm chart (the
   single-node profile when the chosen commit has it) and compute-control,
@@ -8,19 +9,15 @@ Two kinds of plain EC2 machines, no Kubernetes service to run:
 - **Compute hosts**: instances launched with nested virtualization (C8i,
   M8i, R8i) running the compute host agent; sandboxes are Firecracker
   microVMs. Archives go to an S3 bucket through the hosts' instance roles.
+- **Or one machine for both**: `opengeni_vm_runs_sandboxes = true` with
+  `host_count = 0` makes the stack a compute host too (a nested-virt type
+  such as `m8i.2xlarge`, and a state volume). `opengeni_vm_huge_pages_percent`
+  (default 45) is the memory its sandboxes get; Opengeni keeps the rest.
 
-This is the `vm` platform of the planned per-cloud layout: a cloud base
-(network, bucket, identities), then a control plane (`vm`: this k3s
-machine; `kubernetes`: `deploy/terraform/aws` EKS plus the same chart), then
-compute hosts (`vm`: instances or a group; `kubernetes`: a nested-virt node
-group running the host agent). Only `vm` exists here.
-
-## When to pick which
-
-- **VMs** (this module): you don't already run Kubernetes, or you are a small
-  team. Two machines, one apply.
-- **Kubernetes**: you already operate EKS and want high availability of the
-  control plane. Same chart, plus a nested-virt node group for hosts.
+Every machine runs the cloud-neutral scripts in
+[deploy/bootstrap](../../bootstrap) with the AWS adapter
+(`bootstrap/cloud/aws.sh`); this module only adds the AWS resources around
+them.
 
 ## What you need
 
@@ -46,10 +43,11 @@ eval "$(terraform output -raw access_key_command)"   # the access key
 ```
 
 The web app asks for the access key once; API clients send it as
-`x-opengeni-access-key`. The stack logs to
+`x-opengeni-access-key`. Each machine's sync logs to
+`/var/log/opengeni-sync.log`, the stack's install to
 `/var/log/opengeni-stack-init.log`, each host to
-`/var/log/compute-host-init.log`, and both to `/var/log/opengeni-sync.log`;
-`/var/log/opengeni-init.times` has the timestamps. `terraform destroy`
+`/var/log/compute-host-init.log`; `/var/log/opengeni-init.times` has the
+timestamps. `terraform destroy`
 removes everything, including the bucket and the secrets.
 `terraform output shell_commands` gives a shell on each machine through
 Session Manager (install the aws CLI's Session Manager plugin); SSH is
@@ -58,7 +56,8 @@ opened only when you set `ssh_public_key`.
 ## Changing settings
 
 Edit `terraform.tfvars` and apply again. Machines are not replaced: a timer
-on each fetches its configuration from the bucket (`stack/`, `hosts/`)
+on each fetches its configuration from the bucket (`stack/`, `hosts/`,
+`bootstrap/`)
 every 5 minutes and, when it changed, runs its install again in place
 (`sudo systemctl start opengeni-sync` does it at once). The stack's disk
 keeps its data; a host installs a new bundle beside the old one and its
@@ -67,8 +66,9 @@ sandboxes keep running. A failed install is retried the same way. Raising
 new `ssh_public_key` applies to machines created after it.
 The zone is chosen at the first apply and kept, so a new
 `host_instance_type` must be offered in that zone; the plan says so if not.
-`region`, `vpc_cidr`, `name_prefix`, `host_state_disk_gb` and whether
-`existing_control` is set are fixed after the first apply: a change would
+`region`, `vpc_cidr`, `name_prefix`, `host_state_disk_gb`,
+`opengeni_vm_runs_sandboxes` and whether `existing_control` is set are fixed
+after the first apply: a change would
 replace the network, the bucket or the stack and lose its data, or would not
 reach existing hosts, so the plan refuses it. To change one, set the old
 values back, `terraform destroy`, then apply with the new ones. Moving the
@@ -89,7 +89,9 @@ expiry, so a host replaced later still gets a valid one.
 The api, worker and compute-control pods use the stack's instance role
 through IMDSv2: the stack allows hop limit 2 (AWS's setting for
 containers), while hosts keep hop limit 1 so no sandbox can get a host's
-role. No AWS keys are stored.
+role. On a stack that runs sandboxes, the host agent drops guest traffic to
+link-local addresses (the metadata service included) and the IPv6 metadata
+endpoint is off. No AWS keys are stored.
 
 - **Bedrock:** `bedrock = { default_model = "eu.anthropic.claude-opus-5-5" }`
   turns on Opengeni's Bedrock provider in `region` and lets the role call

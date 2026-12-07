@@ -96,11 +96,16 @@ run "stack_takes_config_from_the_bucket_and_is_never_replaced" {
   command = apply
 
   assert {
+    condition     = length(aws_instance.stack[0].ebs_block_device) == 0 && length(aws_instance.stack[0].cpu_options) == 0 && strcontains(local.user_data["stack"], "export CONFIG='stack/opengeni-vm.env bootstrap/opengeni-vm.sh'\n")
+    error_message = "a stack that runs no sandboxes has no state volume and no nested virtualization"
+  }
+
+  assert {
     condition     = aws_instance.stack[0].user_data_replace_on_change != true
     error_message = "changing settings must not replace the stack machine"
   }
   assert {
-    condition     = aws_s3_object.stack_env[0].key == "stack/stack.env" && strcontains(aws_s3_object.stack_env[0].content, "export ACCESS_SECRET=") && aws_s3_object.stack_init[0].key == "stack/stack-init.sh"
+    condition     = aws_s3_object.stack_env[0].key == "stack/opengeni-vm.env" && strcontains(aws_s3_object.stack_env[0].content, "export ACCESS_SECRET=") && aws_s3_object.opengeni_vm_script[0].key == "bootstrap/opengeni-vm.sh"
     error_message = "the stack's configuration and install script are delivered through the bucket"
   }
   assert {
@@ -121,7 +126,7 @@ run "hosts_upgrade_in_place_from_the_bucket" {
     error_message = "a new bundle or setting must not replace a host (its sandboxes keep running)"
   }
   assert {
-    condition     = [for o in aws_s3_object.host_env : o.key] == ["hosts/opengeni-host-1.env", "hosts/opengeni-host-2.env"] && strcontains(aws_s3_object.host_env[0].content, "export HOST_NAME='opengeni-host-1'") && aws_s3_object.host_init.key == "hosts/host-init.sh"
+    condition     = [for o in aws_s3_object.host_env : o.key] == ["hosts/opengeni-host-1.env", "hosts/opengeni-host-2.env"] && strcontains(aws_s3_object.host_env[0].content, "export HOST_NAME='opengeni-host-1'") && aws_s3_object.sandbox_host_script.key == "bootstrap/sandbox-host.sh"
     error_message = "each host's settings and the install script are delivered through the bucket"
   }
   assert {
@@ -251,8 +256,30 @@ run "refuses_a_host_type_not_offered_in_the_zone" {
     target = data.aws_ec2_instance_type_offerings.host
     values = { locations = ["eu-west-1a"] }
   }
+  override_data {
+    target = data.aws_ec2_instance_type_offerings.stack
+    values = { locations = ["eu-west-1a", "eu-west-1b"] }
+  }
 
   expect_failures = [aws_instance.host]
+}
+
+run "the_zone_offers_both_machine_types" {
+  command = plan
+
+  override_data {
+    target = data.aws_ec2_instance_type_offerings.host
+    values = { locations = ["eu-west-1a", "eu-west-1b"] }
+  }
+  override_data {
+    target = data.aws_ec2_instance_type_offerings.stack
+    values = { locations = ["eu-west-1b"] }
+  }
+
+  assert {
+    condition     = local.zone == "eu-west-1b"
+    error_message = "the zone must offer the stack type as well as the host type"
+  }
 }
 
 run "refuses_a_new_vpc_range_after_the_first_apply" {
@@ -384,4 +411,103 @@ run "refuses_a_stack_without_images" {
   }
 
   expect_failures = [aws_instance.stack]
+}
+
+run "one_machine_runs_opengeni_and_its_sandboxes" {
+  command   = apply
+  state_key = "one_vm"
+
+  variables {
+    host_count                 = 0
+    opengeni_vm_runs_sandboxes = true
+    stack_instance_type        = "m8i.2xlarge"
+  }
+
+  assert {
+    condition     = length(aws_instance.host) == 0 && aws_instance.stack[0].cpu_options[0].nested_virtualization == "enabled" && one(aws_instance.stack[0].ebs_block_device).volume_size == 100
+    error_message = "the stack machine gets nested virtualization and a state volume"
+  }
+  assert {
+    condition     = aws_instance.stack[0].metadata_options[0].http_protocol_ipv6 == "disabled"
+    error_message = "the machine that runs sandboxes has no IPv6 metadata endpoint"
+  }
+  assert {
+    condition     = aws_s3_object.vm_host_env[0].key == "hosts/opengeni-vm.env" && strcontains(aws_s3_object.vm_host_env[0].content, "export PUBLIC_IP=''") && strcontains(aws_s3_object.vm_host_env[0].content, "export HUGE_PCT='45'") && strcontains(aws_s3_object.vm_host_env[0].content, "export CONTROL_URL='https://10.80.0.10:30843'")
+    error_message = "its own host joins the local compute-control, keeps Opengeni's public address reachable and leaves memory to Opengeni"
+  }
+  assert {
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export HOST_SECRETS='opengeni-vm=${aws_secretsmanager_secret.vm_host[0].arn}'")
+    error_message = "the stack issues its own host's first certificate"
+  }
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if try(s.Sid, "") == "OwnHost" && contains(s.Resource, "${aws_s3_bucket.main.arn}/hosts/opengeni-vm.env")]) == 1
+    error_message = "the stack role reads its own host's settings, script and bundle"
+  }
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.stack_https_from_itself[0].cidr_ipv4 == "198.51.100.7/32"
+    error_message = "sandboxes reach Opengeni's public names from the machine's own address"
+  }
+  assert {
+    condition     = output.host_names == ["opengeni-vm"]
+    error_message = "the one host is the stack machine"
+  }
+}
+
+run "the_user_data_installs_the_adapter_and_both_roles" {
+  command   = apply
+  state_key = "one_vm"
+
+  variables {
+    host_count                 = 1
+    opengeni_vm_runs_sandboxes = true
+    stack_instance_type        = "m8i.2xlarge"
+  }
+
+  assert {
+    condition     = strcontains(local.user_data["stack"], "export CONFIG='stack/opengeni-vm.env bootstrap/opengeni-vm.sh,hosts/opengeni-vm.env bootstrap/sandbox-host.sh'") && strcontains(local.user_data["opengeni-host-1"], "export CONFIG='hosts/opengeni-host-1.env bootstrap/sandbox-host.sh'")
+    error_message = "the stack machine applies both roles; a separate host only its own"
+  }
+  assert {
+    condition     = alltrue([for u in values(local.user_data) : strcontains(u, "cat >/etc/opengeni/cloud.sh <<'OPENGENI_CLOUD'\n# Cloud adapter: AWS.") && strcontains(u, "export BUCKET='") && strcontains(u, "export REGION='eu-west-1'")])
+    error_message = "every machine gets the AWS adapter and its bucket and region"
+  }
+  assert {
+    condition     = length(aws_instance.host) == 1 && output.host_names == ["opengeni-host-1", "opengeni-vm"]
+    error_message = "the stack machine can run sandboxes next to separate hosts"
+  }
+}
+
+run "refuses_a_stack_with_nowhere_to_run_sandboxes" {
+  command = plan
+
+  variables {
+    host_count = 0
+  }
+
+  expect_failures = [aws_instance.stack]
+}
+
+run "refuses_sandboxes_on_a_stack_it_does_not_create" {
+  command = plan
+
+  variables {
+    opengeni_vm_runs_sandboxes = true
+    allowed_cidrs              = []
+    opengeni_ref               = ""
+    existing_control           = { url = "https://control.example.com:30843", dial_cidrs = ["192.0.2.10/32"] }
+  }
+
+  expect_failures = [var.opengeni_vm_runs_sandboxes]
+}
+
+run "refuses_too_much_of_the_stack_for_sandboxes" {
+  command   = plan
+  state_key = "one_vm"
+
+  variables {
+    opengeni_vm_runs_sandboxes     = true
+    opengeni_vm_huge_pages_percent = 85
+  }
+
+  expect_failures = [var.opengeni_vm_huge_pages_percent]
 }

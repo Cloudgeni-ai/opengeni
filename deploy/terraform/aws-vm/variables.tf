@@ -75,7 +75,7 @@ variable "vpc_cidr" {
 }
 
 variable "stack_instance_type" {
-  description = "The Opengeni machine: k3s with the chart's single-node profile and compute-control."
+  description = "The Opengeni machine: k3s with the chart's single-node profile and compute-control (and the compute host with opengeni_vm_runs_sandboxes)."
   type        = string
   default     = "m7i.xlarge"
 }
@@ -87,9 +87,36 @@ variable "stack_disk_gb" {
 }
 
 variable "host_count" {
-  description = "Compute sandbox hosts. Each is a fixed instance with its own name and first certificate; compute-control cannot grow an AWS group yet."
+  description = "Separate compute sandbox hosts. Each is a fixed instance with its own name and first certificate; compute-control cannot grow an AWS group yet. 0 with opengeni_vm_runs_sandboxes for one machine."
   type        = number
   default     = 1
+
+  validation {
+    condition     = var.host_count >= 0 && floor(var.host_count) == var.host_count
+    error_message = "host_count must be a whole number, 0 or more."
+  }
+}
+
+variable "opengeni_vm_runs_sandboxes" {
+  description = "One machine for everything: the stack machine also runs the compute host, with its own state volume (host_state_disk_gb). stack_instance_type must then offer nested virtualization, like host_instance_type (m8i.2xlarge: 8 vCPU, 32 GiB). Fixed after the first apply."
+  type        = bool
+  default     = false
+
+  validation {
+    condition     = !var.opengeni_vm_runs_sandboxes || var.existing_control == null
+    error_message = "opengeni_vm_runs_sandboxes needs the stack machine, which existing_control does not create."
+  }
+}
+
+variable "opengeni_vm_huge_pages_percent" {
+  description = "With opengeni_vm_runs_sandboxes: share of the stack machine's memory reserved as huge pages for sandboxes; the rest stays with Opengeni (k3s, Postgres, Temporal, the app)."
+  type        = number
+  default     = 45
+
+  validation {
+    condition     = var.opengeni_vm_huge_pages_percent >= 10 && var.opengeni_vm_huge_pages_percent <= 70
+    error_message = "opengeni_vm_huge_pages_percent must be between 10 and 70: Opengeni needs the rest."
+  }
 }
 
 variable "host_instance_type" {

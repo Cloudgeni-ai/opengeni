@@ -1,14 +1,18 @@
 # The Opengeni machine: k3s with the chart's single-node profile and
 # compute-control. It makes the hosts' authority itself (its key never
 # leaves this machine) and issues each host's first certificate with
-# `compute-control issue-host-certificate`. Absent with existing_control.
+# `compute-control issue-host-certificate`. With opengeni_vm_runs_sandboxes
+# it is a compute host too: nested virtualization, a state volume and the
+# sandbox-host role next to its own. Absent with existing_control.
 
 data "aws_caller_identity" "current" {}
 
 data "aws_partition" "current" {}
 
 locals {
-  stack_count    = local.stack ? 1 : 0
+  stack_count = local.stack ? 1 : 0
+  # Every host's first-certificate secret, which the stack fills.
+  host_secrets   = merge(zipmap(local.host_names, aws_secretsmanager_secret.host[*].arn), local.vm_host == null ? {} : { (local.vm_host) = aws_secretsmanager_secret.vm_host[0].arn })
   domain         = !local.stack ? "" : var.domain != "" ? var.domain : "${replace(aws_eip.stack[0].public_ip, ".", "-")}.sslip.io"
   admin_cidrs    = !local.stack ? [] : concat(var.allowed_cidrs, [var.vpc_cidr, "${aws_eip.stack[0].public_ip}/32"], [for ip in aws_eip.host : "${ip.public_ip}/32"])
   bedrock_region = var.bedrock == null ? "" : coalesce(var.bedrock.region, var.region)
@@ -60,7 +64,7 @@ resource "aws_vpc_security_group_ingress_rule" "stack_https" {
 }
 
 # Sandboxes reach the stack's public names (files, relay) from their host's
-# address.
+# address (the stack's own when it runs sandboxes).
 resource "aws_vpc_security_group_ingress_rule" "stack_https_from_host_addresses" {
   count             = local.stack ? var.host_count : 0
   security_group_id = aws_security_group.stack[0].id
@@ -68,6 +72,15 @@ resource "aws_vpc_security_group_ingress_rule" "stack_https_from_host_addresses"
   from_port         = 443
   to_port           = 443
   cidr_ipv4         = "${aws_eip.host[count.index].public_ip}/32"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "stack_https_from_itself" {
+  count             = local.vm_host == null ? 0 : 1
+  security_group_id = aws_security_group.stack[0].id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = "${aws_eip.stack[0].public_ip}/32"
 }
 
 # Hosts reach the agent link (443, by the stack's private address) and
@@ -121,17 +134,16 @@ resource "aws_secretsmanager_secret" "access_key" {
 resource "aws_s3_object" "stack_env" {
   count  = local.stack_count
   bucket = aws_s3_bucket.main.id
-  key    = "stack/stack.env"
-  content = templatefile("${path.module}/stack-env.tftpl", {
-    region        = var.region
-    bucket        = aws_s3_bucket.main.id
+  key    = "stack/opengeni-vm.env"
+  content = templatefile("${local.bootstrap}/templates/opengeni-vm.env.tftpl", {
+    archive       = local.archive
     domain        = local.domain
     stack_ip      = local.stack_ip
     hosts_port    = local.hosts_port
     admin_cidrs   = join(" ", local.admin_cidrs)
     opengeni_ref  = var.opengeni_ref
     images        = var.images
-    host_secrets  = join(" ", [for i, name in local.host_names : "${name}=${aws_secretsmanager_secret.host[i].arn}"])
+    host_secrets  = join(" ", [for name, arn in local.host_secrets : "${name}=${arn}"])
     access_secret = aws_secretsmanager_secret.access_key[0].arn
     model_secret  = var.model == null ? "" : aws_secretsmanager_secret.model[0].arn
     # A new key version changes this file, so the stack applies it.
@@ -145,12 +157,20 @@ resource "aws_s3_object" "stack_env" {
   })
 }
 
-resource "aws_s3_object" "stack_init" {
+resource "aws_s3_object" "opengeni_vm_script" {
   count  = local.stack_count
   bucket = aws_s3_bucket.main.id
-  key    = "stack/stack-init.sh"
-  source = "${path.module}/stack-init.sh"
-  etag   = filemd5("${path.module}/stack-init.sh")
+  key    = "bootstrap/opengeni-vm.sh"
+  source = "${local.bootstrap}/opengeni-vm.sh"
+  etag   = filemd5("${local.bootstrap}/opengeni-vm.sh")
+}
+
+# The stack machine's own host settings, when it runs sandboxes.
+resource "aws_s3_object" "vm_host_env" {
+  count   = local.vm_host == null ? 0 : 1
+  bucket  = aws_s3_bucket.main.id
+  key     = "hosts/${local.vm_host}.env"
+  content = templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.vm_host], { secret = aws_secretsmanager_secret.vm_host[0].arn }))
 }
 
 resource "aws_iam_role" "stack" {
@@ -167,8 +187,10 @@ resource "aws_iam_role_policy" "stack" {
     Statement = concat(
       local.archive_statements,
       [local.session_statement],
-      [{ Sid = "StackConfig", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/stack/*"] }],
-      [{ Sid = "HostCertificates", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = aws_secretsmanager_secret.host[*].arn }],
+      [{ Sid = "StackConfig", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/stack/*", "${aws_s3_bucket.main.arn}/bootstrap/opengeni-vm.sh"] }],
+      [{ Sid = "HostCertificates", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = values(local.host_secrets) }],
+      # Its own compute host: the bundle, its settings and script.
+      local.vm_host == null ? [] : [{ Sid = "OwnHost", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/${local.bundle_key}", "${aws_s3_bucket.main.arn}/hosts/${local.vm_host}.env", "${aws_s3_bucket.main.arn}/bootstrap/sandbox-host.sh"] }],
       [{ Sid = "AccessKey", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = aws_secretsmanager_secret.access_key[*].arn }],
       [for s in aws_secretsmanager_secret.model : { Sid = "Model", Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [s.arn] }],
       # Claude on Bedrock with this role (the app's pods reach it through
@@ -209,18 +231,36 @@ resource "aws_instance" "stack" {
 
   # Pods (api, worker, compute-control) reach the instance role through one
   # more hop; AWS recommends hop limit 2 for containers with IMDSv2.
+  # Its sandboxes never get a token: compute-host drops guest traffic to
+  # link-local addresses (169.254.0.0/16) whatever the hop limit.
   metadata_options {
     http_tokens                 = "required"
     http_put_response_hop_limit = 2
+    http_protocol_ipv6          = "disabled"
   }
 
-  # A small, stable bootstrap: it installs the sync timer, which fetches
-  # stack/stack.env and stack/stack-init.sh from the bucket and applies them.
-  user_data_base64 = base64gzip(join("\n", [
-    "#!/bin/bash",
-    "export REGION='${var.region}' BUCKET='${aws_s3_bucket.main.id}' CONFIG='stack/stack.env stack/stack-init.sh'",
-    file("${path.module}/sync.sh"),
-  ]))
+  # Its own compute host: nested virtualization and a state volume.
+  dynamic "cpu_options" {
+    for_each = local.vm_host != null && !strcontains(var.stack_instance_type, ".metal") ? [1] : []
+    content {
+      nested_virtualization = "enabled"
+    }
+  }
+
+  dynamic "ebs_block_device" {
+    for_each = local.vm_host == null ? [] : [1]
+    content {
+      device_name = "/dev/sdf"
+      volume_size = var.host_state_disk_gb
+      volume_type = "gp3"
+      encrypted   = true
+    }
+  }
+
+  # A small, stable bootstrap: it installs the sync timer, which fetches the
+  # stack's settings and opengeni-vm.sh (and its own host's, when it runs
+  # sandboxes) from the bucket and applies them.
+  user_data_base64 = base64gzip(local.user_data["stack"])
 
   tags = { Name = "${var.name_prefix}-stack" }
 
@@ -237,9 +277,13 @@ resource "aws_instance" "stack" {
       condition     = var.model == null || var.bedrock == null
       error_message = "Set model or bedrock, not both."
     }
+    precondition {
+      condition     = var.opengeni_vm_runs_sandboxes || var.host_count > 0
+      error_message = "Sandboxes need somewhere to run: set host_count to at least 1, or opengeni_vm_runs_sandboxes = true for one machine."
+    }
   }
 
-  depends_on = [aws_route_table_association.main, aws_s3_object.stack_env, aws_s3_object.stack_init]
+  depends_on = [aws_route_table_association.main, aws_s3_object.stack_env, aws_s3_object.opengeni_vm_script, aws_s3_object.vm_host_env, aws_s3_object.sandbox_host_script, aws_s3_object.bundle]
 }
 
 resource "aws_eip_association" "stack" {

@@ -4,8 +4,12 @@
 #   Encrypt certificates;
 # - compute hosts (this file): instances with nested virtualization running
 #   the compute host agent (Firecracker sandboxes), archiving to S3.
-# With existing_control there is no stack: the hosts join a compute-control
-# that runs elsewhere (for example in EKS through the Helm chart).
+# With opengeni_vm_runs_sandboxes the stack machine is a compute host too
+# (one machine for everything). With existing_control there is no stack:
+# the hosts join a compute-control that runs elsewhere (for example in EKS
+# through the Helm chart).
+# Every machine runs the cloud-neutral scripts in deploy/bootstrap with the
+# AWS adapter (bootstrap/cloud/aws.sh).
 # Each host's first certificate reaches it through a Secrets Manager secret
 # only that host can read, filled by the stack (or by the operator with
 # existing_control); no private key passes through Terraform state.
@@ -28,6 +32,15 @@ data "aws_ec2_instance_type_offerings" "host" {
   }
 }
 
+data "aws_ec2_instance_type_offerings" "stack" {
+  location_type = "availability-zone"
+
+  filter {
+    name   = "instance-type"
+    values = [var.stack_instance_type]
+  }
+}
+
 data "aws_ami" "ubuntu" {
   most_recent = true
   owners      = ["099720109477"] # Canonical
@@ -40,16 +53,49 @@ data "aws_ami" "ubuntu" {
 
 locals {
   stack      = var.existing_control == null
-  fixed      = { region = var.region, vpc_cidr = var.vpc_cidr, name_prefix = var.name_prefix, hosts_only = !local.stack, host_state_disk_gb = var.host_state_disk_gb }
-  zone       = try(sort(tolist(setintersection(data.aws_availability_zones.available.names, data.aws_ec2_instance_type_offerings.host.locations)))[0], null)
+  fixed      = { region = var.region, vpc_cidr = var.vpc_cidr, name_prefix = var.name_prefix, hosts_only = !local.stack, host_state_disk_gb = var.host_state_disk_gb, opengeni_vm_runs_sandboxes = var.opengeni_vm_runs_sandboxes }
+  bootstrap  = "${path.module}/../../bootstrap"
+  zone       = try(sort(tolist(setintersection(data.aws_availability_zones.available.names, data.aws_ec2_instance_type_offerings.host.locations, local.stack ? data.aws_ec2_instance_type_offerings.stack.locations : data.aws_availability_zones.available.names)))[0], null)
   stack_ip   = cidrhost(aws_subnet.main.cidr_block, 10)
   hosts_port = 30843
   host_names = [for i in range(var.host_count) : "${var.name_prefix}-host-${i + 1}"]
+  # The stack machine's own compute host, when it runs sandboxes.
+  vm_host    = local.stack && var.opengeni_vm_runs_sandboxes ? "${var.name_prefix}-vm" : null
   bundle_key = "bundles/${basename(var.host_bundle.path)}"
   ami        = var.ami_id != "" ? var.ami_id : data.aws_ami.ubuntu.id
   key_name   = var.ssh_public_key == "" ? null : aws_key_pair.main[0].key_name
   # The hosts connect here; compute-control dials them back on 7443.
   control_url = local.stack ? "https://${local.stack_ip}:${local.hosts_port}" : var.existing_control.url
+  archive     = "s3://${aws_s3_bucket.main.id}/fleet"
+  # Each machine's cloud-init: the adapter and sync.sh, which applies the
+  # machine's roles (bucket keys of its settings and script) on a timer.
+  user_data = { for name, config in merge(
+    { for name in local.host_names : name => "hosts/${name}.env bootstrap/sandbox-host.sh" },
+    local.stack ? { stack = join(",", compact(["stack/opengeni-vm.env bootstrap/opengeni-vm.sh", local.vm_host == null ? "" : "hosts/${local.vm_host}.env bootstrap/sandbox-host.sh"])) } : {},
+    ) : name => templatefile("${local.bootstrap}/templates/user-data.tftpl", {
+      settings = { REGION = var.region, BUCKET = aws_s3_bucket.main.id }
+      config   = config
+      cloud    = file("${local.bootstrap}/cloud/aws.sh")
+      sync     = file("${local.bootstrap}/sync.sh")
+  }) }
+  # A host's settings (templates/sandbox-host.env.tftpl). Behind the stack,
+  # the agent link is reached at the stack's private address and
+  # compute-control dials the private one.
+  host_env = { for name in concat(local.host_names, compact([local.vm_host])) : name => {
+    archive       = local.archive
+    bundle_key    = local.bundle_key
+    bundle_sha256 = var.host_bundle.sha256
+    name          = name
+    control_url   = local.control_url
+    # Guests may not reach their own host's public address; on the stack
+    # machine that is Opengeni's, which they need.
+    public_ip  = lookup(zipmap(local.host_names, aws_eip.host[*].public_ip), name, "")
+    advertise  = local.stack ? "private" : "public"
+    stack_ip   = local.stack ? local.stack_ip : ""
+    app_host   = local.stack ? "opengeni.${local.domain}" : ""
+    base_image = var.images.host_base
+    huge_pct   = name == local.vm_host ? var.opengeni_vm_huge_pages_percent : var.huge_pages_percent
+  } }
 }
 
 # Network: one public subnet; every machine has its own public address.
@@ -89,7 +135,7 @@ resource "aws_subnet" "main" {
   lifecycle {
     precondition {
       condition     = local.zone != null
-      error_message = "No zone of ${var.region} offers ${var.host_instance_type}; pick another region or host type."
+      error_message = "No zone of ${var.region} offers ${local.stack ? "both ${var.host_instance_type} and ${var.stack_instance_type}" : var.host_instance_type}; pick another region or instance type."
     }
     # The zone is chosen at the first apply and kept: a new zone would
     # replace the subnet and with it the stack machine and its data.
@@ -192,6 +238,12 @@ resource "aws_secretsmanager_secret" "host" {
   recovery_window_in_days = 0
 }
 
+resource "aws_secretsmanager_secret" "vm_host" {
+  count                   = local.vm_host == null ? 0 : 1
+  name_prefix             = "${local.vm_host}-certificate-"
+  recovery_window_in_days = 0
+}
+
 data "aws_iam_policy_document" "ec2" {
   statement {
     actions = ["sts:AssumeRole"]
@@ -235,7 +287,7 @@ resource "aws_iam_role_policy" "host" {
     Version = "2012-10-17"
     Statement = concat(local.archive_statements, [local.session_statement], [
       { Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/${local.bundle_key}"] },
-      { Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/hosts/${local.host_names[count.index]}.env", "${aws_s3_bucket.main.arn}/hosts/host-init.sh"] },
+      { Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/hosts/${local.host_names[count.index]}.env", "${aws_s3_bucket.main.arn}/bootstrap/sandbox-host.sh"] },
       { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [aws_secretsmanager_secret.host[count.index].arn] },
     ])
   })
@@ -245,33 +297,17 @@ resource "aws_iam_role_policy" "host" {
 # timer: a new bundle or setting is installed in place (sandboxes keep
 # running), never by replacing the host.
 resource "aws_s3_object" "host_env" {
-  count  = var.host_count
-  bucket = aws_s3_bucket.main.id
-  key    = "hosts/${local.host_names[count.index]}.env"
-  content = templatefile("${path.module}/host-env.tftpl", {
-    region        = var.region
-    bucket        = aws_s3_bucket.main.id
-    bundle_key    = local.bundle_key
-    bundle_sha256 = var.host_bundle.sha256
-    name          = local.host_names[count.index]
-    secret        = aws_secretsmanager_secret.host[count.index].arn
-    control_url   = local.control_url
-    public_ip     = aws_eip.host[count.index].public_ip
-    # Behind the stack, the agent link is reached at the stack's private
-    # address and compute-control dials the private one.
-    advertise  = local.stack ? "private" : "public"
-    stack_ip   = local.stack ? local.stack_ip : ""
-    app_host   = local.stack ? "opengeni.${local.domain}" : ""
-    base_image = var.images.host_base
-    huge_pct   = var.huge_pages_percent
-  })
+  count   = var.host_count
+  bucket  = aws_s3_bucket.main.id
+  key     = "hosts/${local.host_names[count.index]}.env"
+  content = templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.host_names[count.index]], { secret = aws_secretsmanager_secret.host[count.index].arn }))
 }
 
-resource "aws_s3_object" "host_init" {
+resource "aws_s3_object" "sandbox_host_script" {
   bucket = aws_s3_bucket.main.id
-  key    = "hosts/host-init.sh"
-  source = "${path.module}/host-init.sh"
-  etag   = filemd5("${path.module}/host-init.sh")
+  key    = "bootstrap/sandbox-host.sh"
+  source = "${local.bootstrap}/sandbox-host.sh"
+  etag   = filemd5("${local.bootstrap}/sandbox-host.sh")
 }
 
 resource "aws_iam_instance_profile" "host" {
@@ -318,12 +354,8 @@ resource "aws_instance" "host" {
   }
 
   # A small, stable bootstrap: it installs the sync timer, which fetches
-  # this host's settings and host-init.sh from the bucket and applies them.
-  user_data_base64 = base64gzip(join("\n", [
-    "#!/bin/bash",
-    "export REGION='${var.region}' BUCKET='${aws_s3_bucket.main.id}' CONFIG='hosts/${local.host_names[count.index]}.env hosts/host-init.sh'",
-    file("${path.module}/sync.sh"),
-  ]))
+  # this host's settings and sandbox-host.sh from the bucket and applies them.
+  user_data_base64 = base64gzip(local.user_data[local.host_names[count.index]])
 
   tags = { Name = local.host_names[count.index] }
 
@@ -336,7 +368,7 @@ resource "aws_instance" "host" {
     }
   }
 
-  depends_on = [aws_route_table_association.main, aws_s3_object.bundle, aws_s3_object.host_env, aws_s3_object.host_init]
+  depends_on = [aws_route_table_association.main, aws_s3_object.bundle, aws_s3_object.host_env, aws_s3_object.sandbox_host_script]
 }
 
 resource "aws_eip_association" "host" {

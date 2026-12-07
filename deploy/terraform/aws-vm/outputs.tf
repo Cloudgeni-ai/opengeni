@@ -18,7 +18,8 @@ output "access_key_command" {
 }
 
 output "host_names" {
-  value = local.host_names
+  description = "Every compute host: the separate hosts, then the stack machine's own (<prefix>-vm) when it runs sandboxes."
+  value       = concat(local.host_names, compact([local.vm_host]))
 }
 
 output "shell_commands" {
@@ -35,12 +36,12 @@ output "host_public_ips" {
 
 output "archive" {
   description = "Set compute-control's archive (computeControl.archive) to this."
-  value       = "s3://${aws_s3_bucket.main.id}/fleet"
+  value       = local.archive
 }
 
 output "host_certificate_secrets" {
   description = "Each host's first-certificate secret. With existing_control, put {ca, key, cert} JSON in each (README)."
-  value       = zipmap(local.host_names, aws_secretsmanager_secret.host[*].arn)
+  value       = local.host_secrets
 }
 
 output "control_archive_policy" {
@@ -50,5 +51,5 @@ output "control_archive_policy" {
 
 output "progress" {
   description = "Where each machine logs its install."
-  value       = "stack: /var/log/opengeni-stack-init.log; hosts: /var/log/compute-host-init.log"
+  value       = "sync: /var/log/opengeni-sync.log; Opengeni: /var/log/opengeni-stack-init.log; hosts: /var/log/compute-host-init.log"
 }

@@ -1,0 +1,109 @@
+# Setting up a self-hosted Opengeni
+
+This is the runbook for whoever sets Opengeni up for a customer, a person
+or a coding agent (agents: read [AGENTS.md](AGENTS.md) too). Ask the
+questions, pick the layout from the answers, then follow that layout's
+steps. The Helm chart and its settings are described in
+`docs/self-hosting.md` and `docs/deployment.md`; this page decides which
+infrastructure carries them.
+
+## The three layers
+
+| Layer | `vm` platform | `kubernetes` platform |
+| --- | --- | --- |
+| Cloud base: network, bucket, secrets, identities | in `terraform/<cloud>-vm` | in `terraform/<cloud>` |
+| Control plane: the Helm chart, compute-control | k3s on one VM (`terraform/<cloud>-vm`) | EKS, GKE or AKS (`terraform/<cloud>`), or the customer's cluster |
+| Sandboxes: Firecracker microVMs on compute hosts | on the same VM, or separate host VMs (`terraform/<cloud>-vm`) | host VMs next to the cluster (`terraform/<cloud>-vm` with `existing_control`) |
+
+Every machine, on every cloud, runs the same scripts from
+[bootstrap/](bootstrap): `opengeni-vm.sh` (the Opengeni VM) and
+`sandbox-host.sh` (a compute host), applied by `sync.sh`, with a small
+cloud adapter (`bootstrap/cloud/<cloud>.sh`). The Terraform roots only add
+each cloud's resources around them.
+
+| Cloud | `vm` | `kubernetes` substrate | Hosts for a cluster |
+| --- | --- | --- | --- |
+| AWS | `terraform/aws-vm` | `terraform/aws` (EKS) | `terraform/aws-vm` with `existing_control` |
+| GCP | `terraform/gcp-vm` | `terraform/gcp` (GKE) | `terraform/gcp-vm` with `existing_control`, or `terraform/gcp-compute` (a group compute-control grows) |
+| Azure | `terraform/azure-vm` | `terraform/azure` (AKS) | `terraform/azure-vm` with `existing_control` |
+
+`terraform/gcp-vm` and `terraform/azure-vm` are being added; until they
+land, use the AWS root's layout as the reference. A nested-virtualization
+node pool that runs compute hosts inside the cluster is not packaged yet.
+
+## Questions to ask
+
+1. **Which cloud?** AWS, GCP or Azure. Anything else (another cloud, on
+   premises): the chart on their Kubernetes or a k3s machine, with compute
+   hosts installed by hand from `bootstrap/` (see its README) on Linux
+   machines with KVM.
+2. **Do they run Kubernetes?**
+   - No, or a small team: the `vm` platform.
+   - They operate EKS, GKE or AKS and want the control plane highly
+     available: the `kubernetes` platform. Use their cluster if they have
+     one (the chart only), otherwise `terraform/<cloud>`.
+3. **How many people and agents at once?** Small (a team, a few agents
+   awake at a time): one machine (`opengeni_vm_runs_sandboxes = true`,
+   `host_count = 0`, an 8 vCPU / 32 GiB nested-virt type). Larger: the
+   Opengeni VM plus separate hosts; each 8 vCPU / 32 GiB host holds about
+   6 awake and 30 sleeping sandboxes. Add hosts with `host_count`.
+4. **Existing Postgres or object storage?** The `vm` platform keeps
+   Postgres, Temporal and file storage on the Opengeni VM's disk: snapshot
+   it. For managed Postgres or storage, use the `kubernetes` platform's
+   `postgres.mode = "managed"` and the cloud's object storage. Sandbox
+   archives always go to the cloud's own bucket.
+5. **How do people sign in?** An access key behind `allowed_cidrs` (the
+   `vm` roots' default: one shared identity, fine for a pilot), or personal
+   accounts with an email allowlist, Microsoft Entra ID or Google (the
+   chart's self-host profile, `docs/self-hosting.md`).
+6. **Which model provider?** Claude on Amazon Bedrock through the machine's
+   role (`bedrock`, AWS), an OpenAI-compatible endpoint and key (`model`),
+   or none at install and connect one in Settings.
+7. **Must agents reach private systems** (a database, internal APIs)? Give
+   the hosts exact destinations with the host agent's `--reach` (every
+   sandbox on that host may then reach them). Per-workspace choice is not
+   available yet. Agents acting in their AWS accounts: `agent_role_arns`.
+8. **Which address?** Their own DNS name (`domain`, records pointing at the
+   Opengeni VM) or `<ip>.sslip.io`; and who may reach it (`allowed_cidrs`).
+
+## Steps per layout
+
+**`vm`, one or more machines** (`terraform/<cloud>-vm`):
+
+1. Get the compute host bundle and its SHA-256 from the compute release
+   workflow, and the Opengeni commit and image tags that match
+   (`terraform.tfvars.example`).
+2. Fill `terraform.tfvars` from the answers; keep keys out of the file
+   (`TF_VAR_model='{...}'`). Use a remote state backend for anything kept.
+3. `terraform init && terraform apply`. About 10 minutes later
+   `terraform output url` answers; the access key comes from
+   `terraform output access_key_command`.
+4. Verify (below).
+
+**`kubernetes`, a new cluster** (`terraform/<cloud>`): apply the root, install
+the chart as `docs/self-hosting.md` and `docs/deployment.md` say with
+`computeControl.enabled`, then add sandbox hosts as below.
+
+**`kubernetes`, the customer's cluster:** the chart only, with
+`computeControl.enabled`; then sandbox hosts:
+
+1. Expose compute-control's hosts port over TCP pass-through
+   (`computeControl.hostsService`, for example a network load balancer).
+2. Apply `terraform/<cloud>-vm` with `existing_control` (its URL and the
+   addresses compute-control dials from). It creates the hosts, the
+   archive bucket and each host's certificate secret, and prints the
+   archive policy for compute-control's workload identity.
+3. Issue each host's first certificate into its secret (the root's README
+   has the commands).
+
+## Verify
+
+- `curl https://<url>/healthz` answers, over a valid certificate.
+- compute-control lists every host as live (`GET /v1/hosts`).
+- An agent turn runs a command in a sandbox, for example "run `uname -a`
+  and tell me the kernel": the answer names a Firecracker guest kernel.
+- With the chart's self-host profile, `helm test` runs the smoke checks.
+
+Upgrades: change the tfvars (commit, images, bundle) and apply; machines
+re-apply in place within 5 minutes and are never replaced. `terraform
+destroy` removes everything a root created.

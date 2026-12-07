@@ -1,8 +1,10 @@
-# A compute sandbox host, as root from the sync timer (after the variables
-# above): fetches the bundle, takes the first certificate the stack (or the
-# operator) put in its secret, and installs the host agent on its state
-# volume. Idempotent; a new bundle is installed in place and running
-# sandboxes keep running.
+# A compute sandbox host, on any cloud, as root from the sync timer (after
+# the variables above, from templates/sandbox-host.env.tftpl, and with the
+# cloud adapter at /etc/opengeni/cloud.sh): fetches the bundle, takes the
+# first certificate the Opengeni VM (or the operator) put in its secret, and
+# installs the host agent on its state volume. Idempotent; a new bundle is
+# installed in place and running sandboxes keep running. It may share its
+# machine with the Opengeni VM.
 set -euo pipefail
 # Nothing to refresh on a host.
 [ -z "${REFRESH:-}" ] || exit 0
@@ -14,26 +16,13 @@ exec >>/var/log/compute-host-init.log 2>&1
 log() { printf '[host %s] %s\n' "$(date -u +%T)" "$*"; }
 mark() { echo "$1 $(date +%s)" >>/var/log/opengeni-init.times; }
 mark start
+. /etc/opengeni/cloud.sh
 
-# Cloud hooks (AWS). A file /etc/opengeni/hooks.sh may replace them.
-imds() {
-  local token
-  token=$(curl -fsS -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token)
-  curl -fsS -H "X-aws-ec2-metadata-token: $token" "http://169.254.169.254/latest/meta-data/$1"
-}
-private_ip() { imds local-ipv4; }
-zone() { imds placement/availability-zone; }
-online() { curl -sS -o /dev/null --max-time 5 "https://s3.$REGION.amazonaws.com"; }
-fetch_bundle() { aws s3 cp --only-show-errors --region "$REGION" "$BUNDLE_URL" "$1"; }
-secret_get() { aws secretsmanager get-secret-value --region "$REGION" --secret-id "$1" --query SecretString --output text; }
-cloud_tools() { command -v aws >/dev/null || snap install aws-cli --classic >/dev/null; }
-store_env() { printf 'AWS_REGION=%s\nAWS_DEFAULT_REGION=%s\n' "$REGION" "$REGION"; }
-[ -f /etc/opengeni/hooks.sh ] && . /etc/opengeni/hooks.sh
-
-# The public address is attached just after launch; until then there is no
-# way out.
+# A public address may be attached just after launch; until then there is
+# no way out.
 for _ in $(seq 60); do online 2>/dev/null && break; sleep 5; done
-apt-get install -y -qq jq >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq jq >/dev/null; }
+apt() { apt-get -o DPkg::Lock::Timeout=600 "$@"; }
+apt install -y -qq jq >/dev/null 2>&1 || { apt update -qq && apt install -y -qq jq >/dev/null; }
 cloud_tools
 [ -c /dev/kvm ] || { log "no /dev/kvm: launch the instance with nested virtualization"; exit 1; }
 
@@ -41,7 +30,7 @@ log bundle
 bundle=/opt/compute-bundle/$BUNDLE_SHA256
 if [ ! -x "$bundle/install.sh" ]; then
   w=$(mktemp -d)
-  fetch_bundle "$w/bundle.tar.gz"
+  blob_get "$BUNDLE_KEY" "$w/bundle.tar.gz"
   echo "$BUNDLE_SHA256  $w/bundle.tar.gz" | sha256sum -c --quiet -
   mkdir -p "$bundle.part" && tar -xzf "$w/bundle.tar.gz" -C "$bundle.part" --strip-components=1
   (cd "$bundle.part" && sha256sum -c --quiet --strict SHA256SUMS)
@@ -49,8 +38,8 @@ if [ ! -x "$bundle/install.sh" ]; then
 fi
 mark bundle
 
-# Behind the stack, the agent link is served on the stack's public name;
-# reach it privately.
+# Behind an Opengeni VM, the agent link is served on its public name; reach
+# it privately.
 if [ -n "$APP_HOST" ]; then
   grep -q " $APP_HOST\$" /etc/hosts || echo "$STACK_IP $APP_HOST" >>/etc/hosts
 fi
@@ -107,7 +96,7 @@ COMPUTE_STORE=$ARCHIVE
 COMPUTE_BASE_IMAGE_REF=$BASE_IMAGE
 COMPUTE_HUGE_PAGES=$huge
 COMPUTE_HOST_ARGS="$args"
-$(store_env)
+$(cloud_env | jq -r 'to_entries[] | "\(.key)=\(.value)"')
 EOF
 log "installing $(cat "$bundle/VERSION" 2>/dev/null) as $HOST_NAME"
 authority=()
