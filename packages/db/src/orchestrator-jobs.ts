@@ -63,8 +63,7 @@ export function orchestratorStepJobOptions(policy: OrchestratorStepPolicy, extra
         ? UNLIMITED_JOB_RETRIES
         : Math.max(0, policy.maximumAttempts - 1 + extraAttempts),
     retryDelay: initial,
-    retryBackoff: maximum > initial,
-    retryDelayMax: maximum,
+    ...(maximum > initial ? { retryBackoff: true, retryDelayMax: maximum } : { retryBackoff: false }),
     expireInSeconds: Math.ceil(policy.startToCloseSeconds) + EXPIRY_GRACE_SECONDS,
     ...(policy.heartbeatSeconds !== undefined
       ? { heartbeatSeconds: Math.max(10, Math.ceil(policy.heartbeatSeconds)) }
@@ -324,7 +323,7 @@ export function orchestratorJobsDatabase(db: Database): PgBossDb {
   return {
     async executeSql(text: string, values?: unknown[]) {
       if ((values?.length ?? 0) > 0 || !MULTI_STATEMENT_SCRIPT.test(text)) {
-        return await parameterised.executeSql(text, values);
+        return await parameterised.executeSql(text, values?.map(jsonParameter));
       }
       if (client && typeof (client as PostgresJsClient).reserve === "function") {
         const reserved = await (client as PostgresJsClient).reserve();
@@ -349,6 +348,20 @@ export function orchestratorJobsDatabase(db: Database): PgBossDb {
   };
 }
 
+/** pg-boss leaves a few json parameters (schedule data/options) to node-postgres's object encoding. */
+function jsonParameter(value: unknown): unknown {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    value instanceof Date ||
+    value instanceof Uint8Array
+  ) {
+    return value;
+  }
+  return JSON.stringify(value);
+}
+
 function flattenRows(result: unknown): unknown[] {
   if (!Array.isArray(result)) {
     const rows = (result as { rows?: unknown[] } | null)?.rows;
@@ -362,7 +375,11 @@ function flattenRows(result: unknown): unknown[] {
 
 /** pg-boss on a transaction handle, for sends that commit with other writes. */
 export function orchestratorJobsTransaction(tx: Database): PgBossDb {
-  return fromDrizzle(tx as never, sql as never);
+  const parameterised = fromDrizzle(tx as never, sql as never);
+  return {
+    executeSql: async (text: string, values?: unknown[]) =>
+      await parameterised.executeSql(text, values?.map(jsonParameter)),
+  };
 }
 
 export type OrchestratorJobsRole = "api" | "control" | "turn";
@@ -391,14 +408,15 @@ export function orchestratorPgBossOptions(input: {
     monitorIntervalSeconds: 600,
     queueCacheIntervalSeconds: 60,
     clockMonitorIntervalSeconds: 600,
-    cronMonitorIntervalSeconds: 60,
+    cronMonitorIntervalSeconds: 30,
+    // Job dependencies (flows) are unused; their resolver only runs where supervise is on.
+    flowIntervalSeconds: 60,
     persistQueueStats: false,
     persistWarnings: false,
     reindex: false,
     monitorVacuum: false,
     registerInstance: false,
     useListenNotify: false,
-    warningQueueSize: 0,
   } as ConstructorOptions;
 }
 
