@@ -2522,7 +2522,7 @@ function sandboxEgressPolicyEngineNote(contract: DeploymentContract): string {
     case "deploy/terraform/azure":
       return "The Azure Terraform root installs no network policy engine unless aks.network_policy is set, and AKS without one ignores NetworkPolicy. Set it when creating the cluster; on an existing cluster AKS reimages every node pool at once to install it, so plan that as maintenance.";
     case "deploy/terraform/aws":
-      return "The AWS Terraform root does not turn on network policy in the Amazon VPC CNI, and EKS without it ignores NetworkPolicy. Enable it on the vpc-cni add-on or install another policy engine.";
+      return "The AWS Terraform root does not turn on network policy in the Amazon VPC CNI, and EKS without it ignores NetworkPolicy. Enable it on the vpc-cni add-on in strict mode (NETWORK_POLICY_ENFORCING_MODE=strict, after adding policies for everything else the cluster runs, CoreDNS included), or install another policy engine that enforces from Pod startup: in the default standard mode a new sandbox Pod allows all traffic until its rules are programmed. See https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html.";
     case "deploy/terraform/gcp":
       return "The Google Cloud Terraform root creates the GKE cluster without network policy enforcement or Dataplane V2, and GKE without either ignores NetworkPolicy. Enable one of them.";
     default:

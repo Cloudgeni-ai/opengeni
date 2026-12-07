@@ -166,6 +166,8 @@ describe("OpenSandbox stack plan applies the sandbox egress policy by default", 
     expect(note("azure-managed")).toContain("aks.network_policy");
     expect(note("azure-managed")).toContain("reimages every node pool at once");
     expect(note("aws-managed")).toContain("Amazon VPC CNI");
+    // Standard mode lets a new Pod run before its rules exist.
+    expect(note("aws-managed")).toContain("NETWORK_POLICY_ENFORCING_MODE=strict");
     expect(note("gcp-managed")).toContain("Dataplane V2");
     // A cluster the plan does not create: it cannot know the network plugin.
     for (const profile of ["azure-existing-services", "local-kubernetes"] as const) {

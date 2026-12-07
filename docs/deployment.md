@@ -3972,9 +3972,9 @@ IPv6 egress outside the cluster and the IPv6 metadata addresses
 (`fd00:ec2::254` on AWS, `fd20:ce::254` on Google Cloud) are unreachable with
 it. To give them IPv6 egress, add a second policy with
 `ipBlock: { cidr: "::/0", except: ["fd00:ec2::254/128", "fd20:ce::254/128"] }`
-and run the probe below again. Never add it on a cluster whose policy engine
-runs IPv4 only: on such a Cilium cluster `::/0` selects all external traffic,
-and the IPv4 metadata address is reachable again.
+and run the IPv4 and IPv6 probes below again. Never add it on a cluster whose
+policy engine runs IPv4 only: on such a Cilium cluster `::/0` selects all
+external traffic, and the IPv4 metadata address is reachable again.
 
 **The policy protects nothing unless the cluster enforces `NetworkPolicy`,** and
 the shipped Terraform roots do not turn that on:
@@ -3983,10 +3983,25 @@ the shipped Terraform roots do not turn that on:
 | ------- | -------- |
 | AKS from `deploy/terraform/azure`, default settings | **No.** Azure CNI runs without a policy engine. Set `aks.network_policy` (see `deploy/terraform/azure/README.md`). On an existing cluster AKS installs the engine by reimaging every node pool at once. |
 | AKS with Calico, Azure Network Policy Manager, or Azure CNI Powered by Cilium | Yes |
-| EKS from `deploy/terraform/aws` | **No**, until network policy is enabled on the Amazon VPC CNI add-on or another engine is installed |
+| EKS from `deploy/terraform/aws` | **No**, until network policy is enabled on the Amazon VPC CNI add-on in strict mode, or another engine that enforces from Pod startup is installed. The VPC CNI's default standard mode is not enough: see below. |
 | GKE from `deploy/terraform/gcp` | **No**, until network policy enforcement or Dataplane V2 is enabled. That root already runs the GKE metadata server (`GKE_METADATA`), which keeps the node service account's credentials from Pods. |
 | k3s from `scripts/operator/bootstrap-opensandbox-k3s.sh` | Yes, through the controller k3s embeds (off only with `--disable-network-policy`) |
 | Other Kubernetes | With Calico, Cilium, Antrea, kube-router or another engine. Flannel alone enforces nothing. |
+
+On EKS, the Amazon VPC CNI starts each new Pod with all traffic allowed in its
+default `standard` enforcing mode and programs the Pod's rules afterwards. A
+sandbox could reach the metadata endpoint, or accept connections from another
+sandbox, in that window, and applying the policies before the Helm install does
+not close it. Treat these policies as a sandbox boundary on EKS only with
+fail-closed startup: set `NETWORK_POLICY_ENFORCING_MODE=strict` on the VPC CNI
+(the `aws-node` container), so new Pods start with all traffic denied until
+their policies apply, or use another engine that enforces from Pod startup.
+Strict mode applies to every new Pod in the cluster, not only sandboxes, so
+first add policies that admit everything else needs, CoreDNS included. See
+[AWS: policy enforcement at Pod startup](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html#cni-network-policy-configure-policy).
+A passing probe below does not show that window is closed, because the probe
+Pod's rules may already be in place when it sends its first request; check the
+enforcing mode on the cluster itself.
 
 The stack plan repeats the row that applies under its notes. An object that
 exists says nothing about enforcement, so prove it on the live cluster with a
@@ -4005,15 +4020,32 @@ Enforced looks like `metadata: http 000` (the request timed out) with
 included, means the endpoint answered and the policy is not enforced. Run it
 again after changing the network plugin, the policy engine or the policy.
 
+That probe tests IPv4 only. On a dual-stack cluster, also test your provider's
+IPv6 metadata address from a Pod in the sandbox namespace, together with an
+IPv6 control in the same run. On EKS:
+
+```bash
+kubectl -n opensandbox run metadata-probe-v6 --rm -i --restart=Never \
+  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- sh -c '
+    curl -6 -s -m 5 -o /dev/null -w "metadata6: http %{http_code}\n" \
+      "http://[fd00:ec2::254]/latest/meta-data/"
+    curl -6 -s -m 10 -o /dev/null -w "internet6: http %{http_code}\n" https://example.com/'
+```
+
+On Google Cloud, probe `http://[fd20:ce::254]/computeMetadata/v1/` with
+`-H "Metadata-Flavor: Google"`. IPv6 is verified only when `metadata6` is
+`000` and `internet6` is `200`. When the control fails too, the Pod has no
+IPv6 path this run can test, so treat IPv6 as unverified, not as protected.
+
 `bun run deployment:opensandbox-verify-cluster -- --expect-metadata-egress-denied`
 adds a check of the objects themselves: it reads every `NetworkPolicy` in the
 namespace and fails when, taken together, they would let a sandbox Pod reach
 one of the addresses above (no policy, or a second policy whose allows reopen
 them). It also fails on any IPv6 `ipBlock`, the dual-stack policy above
 included, because it cannot tell from the objects whether the engine applies
-that block to IPv4 too; on such a cluster rely on the probe. It cannot see
-whether the cluster enforces policies, so it complements the probe and does
-not replace it. The verifier reads `NetworkPolicy` objects, and the
+that block to IPv4 too; on such a cluster rely on the IPv4 and IPv6 probes. It
+cannot see whether the cluster enforces policies, so it complements the probes
+and does not replace them. The verifier reads `NetworkPolicy` objects, and the
 cluster-scoped sandbox `Namespace` for the ingress check, only when one of
 these flags asks for them, so a credential limited to the two OpenSandbox
 namespaces still runs the other checks.
@@ -4195,21 +4227,39 @@ Other changes that need a source added:
 - A different release name or namespace for the OpenSandbox chart changes the
   labels and namespace this policy matches.
 
-Prove it on the live cluster with a running sandbox Pod and a probe Pod in the
-sandbox namespace:
+Prove it on the live cluster against one explicit sandbox Pod. First start a
+session that runs a command, and open the terminal or desktop view if your
+sandboxes use them, to confirm that the lifecycle server and the gateway still
+get through. Keep that session running and pick its Pod: the newest Pod in the
+list, if nothing else is starting, and it must show `true` under `READY`. A
+pending, terminating or idle Pool Pod is not a valid target.
 
 ```bash
-target=$(kubectl -n opensandbox get pods -o jsonpath='{.items[0].status.podIP}')
+kubectl -n opensandbox get pods --sort-by=.metadata.creationTimestamp \
+  -o custom-columns='NAME:.metadata.name,READY:.status.containerStatuses[*].ready,NODE:.spec.nodeName'
+pod=<the session's Pod>
+kubectl -n opensandbox wait --for=condition=Ready "pod/$pod" --timeout=60s
+target=$(kubectl -n opensandbox get pod "$pod" -o jsonpath='{.status.podIP}')
+node=$(kubectl -n opensandbox get pod "$pod" -o jsonpath='{.spec.nodeName}')
+
+# Control from an allowed source: the Pod's own node, which NetworkPolicy
+# always admits. kubectl leaves a node-debugger-* Pod behind; delete it after.
+kubectl debug "node/$node" -q -i --image="$OPENGENI_OPENSANDBOX_IMAGE" -- \
+  curl -s -m 5 -o /dev/null -w "execd from node: http %{http_code}\n" "http://$target:44772/"
+
+# Denied source: another Pod in the sandbox namespace.
 kubectl -n opensandbox run ingress-probe --rm -i --restart=Never \
   --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- \
   curl -s -m 5 -o /dev/null -w "execd: http %{http_code}\n" "http://$target:44772/"
 ```
 
-Enforced looks like `execd: http 000` (the request timed out). Any other
-status, an error status included, means the probe reached execd. Then start a
-session that runs a command, and open the terminal or desktop view if your
-sandboxes use them, to confirm that the lifecycle server and the gateway still
-get through.
+Read the control first. `execd from node` must show a status other than
+`000`, an error status included, which proves the target is listening and
+reachable. If it shows `000`, the target is not listening or not reachable, and
+the second line proves nothing: pick a Ready sandbox Pod and run both again.
+With a good control, enforced looks like `execd: http 000` (the request timed
+out). Any other status, an error status included, means the probe reached
+execd.
 
 `bun run deployment:opensandbox-verify-cluster -- --expect-sandbox-ingress-isolated`
 checks the objects: it reads every `NetworkPolicy` in the namespace and the
