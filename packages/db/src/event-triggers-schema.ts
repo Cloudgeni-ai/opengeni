@@ -210,7 +210,7 @@ export const scheduledTaskEventSettings = pgTable("scheduled_task_event_settings
   dispatchDueAt: timestamp("dispatch_due_at", { withTimezone: true }),
   throttledSince: timestamp("throttled_since", { withTimezone: true }),
   throttleNotified: boolean("throttle_notified").notNull().default(false),
-  // Migration 1715: one run per subject, and a quiet period before each run.
+  // Migration 1873: one run per subject, and a quiet period before each run.
   runPerSubject: boolean("run_per_subject").notNull().default(false),
   quietSeconds: integer("quiet_seconds"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

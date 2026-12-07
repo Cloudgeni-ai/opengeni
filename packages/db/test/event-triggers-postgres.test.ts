@@ -111,7 +111,12 @@ type Space = Awaited<ReturnType<typeof workspace>>;
 /** An automation; `owner` makes it a person's (runs then need that person's authority). */
 async function task(
   space: Space,
-  options: { owner?: string; schedule?: unknown; agentId?: string } = {},
+  options: {
+    owner?: string;
+    schedule?: unknown;
+    agentId?: string;
+    runMode?: "new_session_per_run" | "reusable_session";
+  } = {},
 ) {
   return createScheduledTask(client.db, {
     accountId: space.accountId,
@@ -121,7 +126,7 @@ async function task(
     status: "active",
     schedule: options.schedule ?? { type: "manual" },
     temporalScheduleId: `schedule-${crypto.randomUUID()}`,
-    runMode: "new_session_per_run",
+    runMode: options.runMode ?? "new_session_per_run",
     overlapPolicy: "buffer_one",
     agentConfig: {
       prompt: "Look at what happened",
@@ -1120,13 +1125,14 @@ describe("dispatch", () => {
   });
 });
 
-describe("one run per subject, after a quiet period (migration 1715)", () => {
+describe("one run per subject, after a quiet period (migration 1873)", () => {
   async function armed(
     space: Space,
     policy: { runPerSubject?: boolean; quietSeconds?: number | null; maxRunsPerHour?: number },
+    runMode?: "new_session_per_run" | "reusable_session",
   ) {
     const source = await webhookSource(space);
-    const automation = await task(space);
+    const automation = await task(space, runMode ? { runMode } : {});
     const events = await setScheduledTaskEvents(client.db, {
       ...space,
       taskId: automation.id,
@@ -1329,6 +1335,46 @@ describe("one run per subject, after a quiet period (migration 1715)", () => {
     expect(after.start).toHaveLength(1);
     expect(await subjectsOf(space, after.start[0]!.id)).toEqual([["acme/api#1", "synchronize"]]);
     expect((await settings(space, automation.id))?.dispatch_due_at).toBeNull();
+  });
+
+  test("an automation that continues one chat never holds a subject for that chat", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space, { runPerSubject: true }, "reusable_session");
+    await deliver(space, source.id, [event("opened", { subject: "acme/api#1" })]);
+    const [first] = (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id))
+      .start;
+    await markEventOccurrenceStarted(client.db, space.workspaceId, first!.id);
+    // The kept chat is working on pull request 1.
+    const eventRun = await run(automation, "event", eventOccurrenceProducerKey(first!.id));
+    const session = await createSession(client.db, {
+      accountId: space.accountId,
+      workspaceId: space.workspaceId,
+      initialMessage: "Review it",
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      visibility: "workspace_shared",
+      subjectId: space.subjectId,
+      createdBy: { kind: "subject", subjectId: space.subjectId },
+    } as Parameters<typeof createSession>[1]);
+    await force(async (tx) => {
+      await tx`update scheduled_task_runs set status = 'dispatched', session_id = ${session.id}
+        where id = ${eventRun.id}`;
+      await tx`update sessions set status = 'running' where id = ${session.id}`;
+    });
+    // Pushes to both pull requests still start their runs; the overlap
+    // policy decides what the working chat does with them.
+    await deliver(space, source.id, [
+      event("synchronize", { subject: "acme/api#1", occurredAt: new Date(Date.now() - 2_000) }),
+      event("synchronize", { subject: "acme/api#2", occurredAt: new Date(Date.now() - 1_000) }),
+    ]);
+    await makeDue(space, automation.id);
+    const next = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(next.start).toHaveLength(2);
+    expect(await inboxStatuses(space, automation.id)).toEqual(["batched", "batched", "batched"]);
   });
 
   test("a chat that never settles holds its subject for at most two hours", async () => {

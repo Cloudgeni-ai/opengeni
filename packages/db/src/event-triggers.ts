@@ -1929,7 +1929,9 @@ export function eventRunGroups(
   const bySubject = new Map<string, PendingInboxEvent[]>();
   for (const entry of pending) {
     const key = policy.runPerSubject ? (entry.event.subject ?? "") : "";
-    bySubject.set(key, [...(bySubject.get(key) ?? []), entry]);
+    const entries = bySubject.get(key);
+    if (entries) entries.push(entry);
+    else bySubject.set(key, [entry]);
   }
   const groups = [...bySubject].map(([key, entries]) => {
     const arrivals = entries.map((entry) => entry.inbox.createdAt.getTime());
@@ -1959,7 +1961,11 @@ export function eventRunGroups(
  * The subjects among `subjects` whose previous run of this automation has
  * not settled: its run is still being started, or its chat is still working.
  * A chat the dispatcher's workspace scope can't read (an Only me chat) counts
- * as settled, so its subject runs as it would without the policy.
+ * as settled, so its subject runs as it would without the policy. The
+ * subject comes from the carried events themselves, not the run history's
+ * summary, which leaves it out for another person's private source.
+ * Only for a new chat per run: a kept chat works on every subject, and the
+ * automation's overlap policy already decides what happens while it works.
  */
 async function busyEventSubjects(
   tx: Database,
@@ -1968,9 +1974,10 @@ async function busyEventSubjects(
   if (input.subjects.length === 0) return new Set();
   const rows = await rawRows<{ subject: string }>(
     tx,
-    sql`select distinct summary ->> 'subject' as subject
+    sql`select distinct event.subject as subject
       from scheduled_task_event_occurrences occurrence
-      cross join lateral jsonb_array_elements(occurrence.events) summary
+      cross join lateral unnest(occurrence.event_ids) carried(event_id)
+      join inbound_events event on event.id = carried.event_id
       left join scheduled_task_runs run
         on run.workspace_id = occurrence.workspace_id
         and run.producer_key = 'scheduled-task-event:' || occurrence.id::text
@@ -1979,7 +1986,7 @@ async function busyEventSubjects(
       where occurrence.workspace_id = ${input.workspaceId}
         and occurrence.task_id = ${input.taskId}
         and occurrence.created_at > now() - make_interval(secs => ${EVENT_SUBJECT_BUSY_HOLD_MS / 1000})
-        and summary ->> 'subject' in (${sql.join(
+        and event.subject in (${sql.join(
           input.subjects.map((subject) => sql`${subject}`),
           sql`, `,
         )})
@@ -2349,11 +2356,14 @@ export async function claimEventTriggerDispatch(
         runPerSubject: facts.run_per_subject && !facts.once,
         quietSeconds: facts.quiet_seconds,
       });
-      const busy = await busyEventSubjects(tx, {
-        workspaceId,
-        taskId,
-        subjects: groups.flatMap((group) => (group.subject === null ? [] : [group.subject])),
-      });
+      const busy =
+        facts.task_run_mode === "new_session_per_run"
+          ? await busyEventSubjects(tx, {
+              workspaceId,
+              taskId,
+              subjects: groups.flatMap((group) => (group.subject === null ? [] : [group.subject])),
+            })
+          : new Set<string>();
       const ready = groups.filter(
         (group) => group.readyAtMs <= nowMs && !(group.subject !== null && busy.has(group.subject)),
       );
@@ -2386,7 +2396,8 @@ export async function claimEventTriggerDispatch(
       const startable = ready.slice(0, allowed);
       if (startable.length < ready.length) {
         // The storm guard: the groups past the hour's allowance wait in the
-        // inbox and arrive together in the next allowed run.
+        // inbox for the next allowed run (each its own run when runs are
+        // per subject, otherwise all together).
         const oldest = facts.oldest_recent_occurrence_at
           ? asDate(facts.oldest_recent_occurrence_at)
           : new Date();

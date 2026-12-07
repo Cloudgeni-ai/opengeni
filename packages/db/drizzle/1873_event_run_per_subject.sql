@@ -1,4 +1,5 @@
 -- deployment-mode: rolling
+-- online-safety-exception: constraint-validation: the check is on a column added in this same statement, so every existing row holds NULL and passes, and scheduled_task_event_settings holds one row per automation.
 -- An automation's event run policy can start one run per subject (a pull
 -- request, an issue, a thread) and wait for a quiet period before it does,
 -- so a burst of pushes to one pull request becomes one review, while events

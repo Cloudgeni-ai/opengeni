@@ -73,7 +73,7 @@ MCP source the trigger also holds the subscription arguments the server's
    - *Batching*: the dispatcher waits about 3 seconds after the first pending
      event so a burst (a push with many commits, a bulk edit) becomes one run.
      Every pending event goes into that run's occurrence, oldest first.
-   - *Per subject* (`runPerSubject`, migration 1715): pending events are split
+   - *Per subject* (`runPerSubject`, migration 1873): pending events are split
      by their subject (a pull request, an issue, a thread) and each subject
      becomes its own run, ordered by its first event's arrival. A subject's
      next run waits while its previous run of the same automation is still
