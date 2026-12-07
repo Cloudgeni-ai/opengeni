@@ -118,14 +118,21 @@ for pid, *_ in windows:
 tasks = [r for r in loadgen if r.get("k") == "interval_task"]
 if tasks:
     ids = ",".join(f"'{t['taskId']}'" for t in tasks)
-    runs = psql("opengeni", f"""select task_id, extract(epoch from scheduled_at) nominal, extract(epoch from fired_at) fired, status
+    # scheduled_task_runs.scheduled_at is NULL for interval fires on both backends; the
+    # producer key ends with the nominal time (`<schedule id>-workflow-<RFC 3339 nominal>`),
+    # the same idempotency key both engines use, so it identifies the nominal fire exactly.
+    runs = psql("opengeni", f"""select task_id, extract(epoch from coalesce(scheduled_at,
+                                  (substring(producer_key from '-workflow-([0-9TZ:-]+)$'))::timestamptz)) nominal,
+                                  extract(epoch from fired_at) fired, status
                                 from scheduled_task_runs where task_id in ({ids}) and trigger_type <> 'manual'""")
     every = tasks[0]["everySeconds"]
     start = tasks[0]["startAt"] / 1000
     end_at = windows[-1][2] if windows else start
     per = {}
+    unmatched = 0
     for r in runs:
         if not r["nominal"]:
+            unmatched += 1
             continue
         per.setdefault((r["task_id"], round(float(r["nominal"]))), []).append(r)
     sched = {}
@@ -143,8 +150,9 @@ if tasks:
                 s["doubled"] += len(got) > 1
                 s["delays"].append((float(got[0]["fired"]) - n) * 1000)
             n += every
-    P(f"\nScheduled tasks: {len(tasks)} tasks every {every} s; runs per nominal fire time (DB `scheduled_task_runs`):\n")
-    P("| Phase | nominal fires | fired | missed | doubled | fire delay p50 / p95 / max ms |")
+    P(f"\nScheduled tasks: {len(tasks)} tasks every {every} s; runs per nominal fire time (DB `scheduled_task_runs`, "
+      "nominal time from the producer key; fire delay = `fired_at` - nominal; phase = phase at the nominal time):\n")
+    P("| Phase | nominal fires | fired | missed | doubled | fire delay p50 / p95 / p99 / max ms |")
     P("|---|---|---|---|---|---|")
     for pid, *_ in windows:
         s = sched.get(pid)
@@ -152,7 +160,9 @@ if tasks:
             continue
         d = sorted(s["delays"])
         q = lambda f: round(d[min(len(d) - 1, int(f * len(d)))]) if d else "–"
-        P(f"| {pid} | {s['nominal']} | {s['fired']} | {s['missed']} | {s['doubled']} | {q(0.5)} / {q(0.95)} / {round(d[-1]) if d else '–'} |")
+        P(f"| {pid} | {s['nominal']} | {s['fired']} | {s['missed']} | {s['doubled']} | {q(0.5)} / {q(0.95)} / {q(0.99)} / {round(d[-1]) if d else '–'} |")
+    if unmatched:
+        P(f"\nRuns without a nominal time: {unmatched}")
     extra = [k for k in per if k[1] < start - 1]
     if extra:
         P(f"\nRuns before the first nominal time: {len(extra)}")
@@ -180,13 +190,41 @@ if jstats:
     for (p, name), st in sorted(jstats.items()):
         P(f"| {p} | {name} | {', '.join(f'{k}={v}' for k, v in sorted(st.items()))} |")
 
-# Readiness / restarts
+# Readiness / restarts. Events are cumulative across snapshots (and each event carries a
+# count), so attribute each occurrence to the phase of its last timestamp and keep the
+# highest count seen per event across snapshots.
 try:
+    occ = {}
     for f in sorted(os.listdir(out)):
         if f.startswith("events-") and f.endswith(".json"):
             items = json.load(open(os.path.join(out, f))).get("items", [])
-            rel = [e for e in items if e.get("reason") in ("Unhealthy", "BackOff", "Failed", "FailedScheduling") and e.get("involvedObject", {}).get("namespace") == "opengeni"]
-            if rel:
-                P(f"\nWarnings recorded after phase {f[7:-5]}: " + "; ".join(sorted({f"{e['reason']} {e['involvedObject']['name'].rsplit('-', 2)[0]} x{e.get('count', 1)}" for e in rel})))
+            for e in items:
+                if e.get("reason") not in ("Unhealthy", "BackOff", "Failed", "FailedScheduling", "Killing") or e.get("involvedObject", {}).get("namespace") != "opengeni":
+                    continue
+                uid = e.get("metadata", {}).get("uid") or e.get("metadata", {}).get("name")
+                first = e.get("firstTimestamp") or e.get("eventTime") or e.get("metadata", {}).get("creationTimestamp")
+                last = e.get("lastTimestamp") or e.get("eventTime") or first
+                prev = occ.get(uid)
+                cnt = e.get("count") or (e.get("series") or {}).get("count") or 1
+                if not prev or cnt > prev["count"]:
+                    occ[uid] = dict(reason=e["reason"], obj=e["involvedObject"]["name"].rsplit("-", 2)[0], first=first, last=last,
+                                    count=cnt, msg=(e.get("message") or "")[:120])
+    if occ:
+        P("\nPod warnings in namespace `opengeni` (Kubernetes events; first/last seen; `Killing` is the normal rollout stop):\n")
+        P("| Phase (first seen) | Phase (last seen) | reason | workload | count | message |")
+        P("|---|---|---|---|---|---|")
+        for o in sorted(occ.values(), key=lambda o: o["first"] or ""):
+            pf = phase_of(ts(o["first"])) if o["first"] else "?"
+            pl = phase_of(ts(o["last"])) if o["last"] else "?"
+            if o["reason"] == "Killing":
+                continue
+            P(f"| {pf} | {pl} | {o['reason']} | {o['obj']} | {o['count']} | {o['msg'].replace('|', '/')} |")
+        kills = {}
+        for o in occ.values():
+            if o["reason"] == "Killing" and o["first"]:
+                kills.setdefault(phase_of(ts(o["first"])), 0)
+                kills[phase_of(ts(o["first"]))] += 1
+        if kills:
+            P("\nPods stopped by rollouts per phase: " + ", ".join(f"{k}={v}" for k, v in sorted(kills.items())))
 except Exception as exc:  # noqa: BLE001
     P(f"\n(events unreadable: {exc})")

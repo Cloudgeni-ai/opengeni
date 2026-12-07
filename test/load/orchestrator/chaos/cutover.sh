@@ -151,7 +151,8 @@ if run_phase f2; then
   sleep "$SETTLE"
 fi
 phase end "stop load"
-kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c 'for p in $(ls /proc | grep -E "^[0-9]+$"); do tr "\0" " " < /proc/$p/cmdline 2>/dev/null | grep -a -q "loadgen.ts run --name '"$name"'" && kill $p; done; true'
+# Match only the bun process (cmdline starts with "bun"), never this shell.
+kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c 'for p in $(ls /proc | grep -E "^[0-9]+$"); do [ "$p" = "$$" ] && continue; tr "\0" " " < /proc/$p/cmdline 2>/dev/null | grep -a -q "^bun /data/loadgen.ts run --name '"$name"' " && kill $p; done; true' || true
 sleep 60
 # Pause the every-minute tasks through the API (owning engine sees it).
 kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c "bun /data/loadgen.ts pause-tasks --tenants /secret/tenants.json /data/$name.0.ndjson" >> "$out/pause-tasks.log" 2>&1 || true

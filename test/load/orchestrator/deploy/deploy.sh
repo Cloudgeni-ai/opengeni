@@ -139,8 +139,10 @@ if [ "${SKIP_PLATFORM:-0}" != 1 ]; then
     kubectl apply -f deploy/stacks/official-temporal-namespace-job.yaml >/dev/null
     kubectl -n "$PLATFORM_NAMESPACE" wait --for=condition=complete job/opengeni-temporal-register-default-namespace --timeout=300s >/dev/null
   else
-    log "Temporal disabled for this deployment (postgres-only)"
-    helm uninstall opengeni-temporal --namespace "$PLATFORM_NAMESPACE" --ignore-not-found >/dev/null 2>&1 || true
+    # docs/deployment.md step 5: drop the Temporal host from the app first,
+    # then remove the server (after the opengeni upgrade below).
+    log "Temporal disabled for this deployment (postgres-only); the server is removed after the app upgrade"
+    UNINSTALL_TEMPORAL=1
   fi
   # NetworkPolicies for the platform namespace are applied per the plan; AKS
   # here runs without a policy engine, so they are inert (documented).
@@ -166,4 +168,8 @@ fi
 log "opengeni upgrade (migrations hook, then workloads)"
 helm upgrade --install opengeni deploy/helm/opengeni --namespace "$APP_NAMESPACE" "${values[@]}" --wait --timeout 20m >/dev/null
 kubectl -n "$APP_NAMESPACE" get deploy -o wide
+if [ "${UNINSTALL_TEMPORAL:-0}" = 1 ]; then
+  log "uninstalling the official Temporal chart (its databases stay for a rollback)"
+  helm uninstall opengeni-temporal --namespace "$PLATFORM_NAMESPACE" --ignore-not-found >/dev/null 2>&1 || true
+fi
 log "deployed IMAGE_TAG=$IMAGE_TAG OPENGENI_ORCHESTRATOR=$ORCH TEMPORAL_ENABLED=$TEMPORAL_ENABLED"
