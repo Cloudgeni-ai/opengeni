@@ -1682,6 +1682,8 @@ import {
 export {
   createDb,
   sessionListChangesFor,
+  databaseListenConnectionFor,
+  type DatabaseListenConnection,
   databasePoolOptions,
   databaseReconnectBackoffSeconds,
   DEFAULT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS,

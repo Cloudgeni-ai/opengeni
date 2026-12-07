@@ -5,6 +5,9 @@ import type {
   OrchestratorSessionCounters,
 } from "@opengeni/db";
 import type * as activities from "../activities";
+import type { PeekSessionWorkInput } from "../activities/types";
+
+type PeekSessionWorkResult = Awaited<ReturnType<typeof activities.peekSessionWork>>;
 import {
   boundPreClaimContractSkew,
   cancelledAttemptRecoveryMayContinue,
@@ -91,7 +94,7 @@ export type SessionLoopHost = {
   wait(predicate: () => boolean, timeoutMs: number | undefined, options?: WaitOptions): Promise<boolean>;
   control<T>(name: ControlActivityName, input: unknown): Promise<T>;
   /** Fenced peek: `{ kind: "deleted" }` once this loop no longer owns the session. */
-  peek(input: activities.PeekSessionWorkInput): Promise<activities.PeekSessionWorkResult>;
+  peek(input: PeekSessionWorkInput): Promise<PeekSessionWorkResult>;
   maybeContinueGoal(input: unknown): Promise<activities.MaybeContinueGoalResult>;
   turn: {
     dispatch(start: TurnDispatchStart): Promise<string>;

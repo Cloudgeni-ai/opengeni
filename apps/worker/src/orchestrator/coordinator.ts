@@ -318,6 +318,18 @@ export class PostgresSessionCoordinator {
         observeOrchestratorStage(this.config.observability, "timer_lateness", row.nowMs - row.nextWakeAtMs);
       }
     }
+    if (row.accountId === null) {
+      // Unreachable: a Postgres-owned row always records its account (check
+      // constraint). Leave it for an operator rather than guess.
+      this.recordError("Postgres orchestrator claimed a session without an account", row.sessionId);
+      await abandonOrchestratorSessionLease(this.db, {
+        sessionId: row.sessionId,
+        epoch: row.epoch,
+        owner: this.owner,
+        delayMs: 60_000,
+      }).catch(() => undefined);
+      return;
+    }
     let attached: AttachedTurn | undefined;
     try {
       const pending = await findUnprocessedOrchestratorTurnDispatch(this.db, row.sessionId);
@@ -593,7 +605,7 @@ export class PostgresSessionCoordinator {
       this.wait(state, predicate, timeoutMs, options);
     return {
       input: {
-        accountId: row.accountId,
+        accountId: row.accountId!,
         workspaceId: row.workspaceId,
         sessionId: row.sessionId,
         ...(this.config.capacityWakeJitterMaxMs !== undefined
@@ -716,7 +728,8 @@ export class PostgresSessionCoordinator {
     if (options?.signal?.aborted) return false;
     if (timeoutMs !== undefined && timeoutMs <= 0) return false;
     if (options?.park && (timeoutMs === undefined || timeoutMs > this.options.parkAfterMs)) {
-      const deadline = timeoutMs === undefined ? null : Date.now() + timeoutMs;
+      // No deadline: parked until the next signal ('infinity' is never due by time).
+      const deadline = timeoutMs === undefined ? Number.POSITIVE_INFINITY : Date.now() + timeoutMs;
       // A failed compare-and-set means a signal landed: re-read and decide
       // again. Bounded, then wait in memory (the renewal keeps the counters fresh).
       for (let attempt = 0; attempt < 5; attempt += 1) {

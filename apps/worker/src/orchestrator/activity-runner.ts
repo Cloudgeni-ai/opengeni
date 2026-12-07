@@ -1,10 +1,10 @@
-import { ActivityFailure, ApplicationFailure, RetryState } from "@temporalio/workflow";
+import { ActivityFailure, ApplicationFailure } from "@temporalio/workflow";
 import {
   createOrchestratorActivityExecution,
   runInOrchestratorActivityContext,
   type OrchestratorActivityIdentity,
 } from "./activity-context";
-import { encodeActivityFailure } from "./failure-codec";
+import { encodeActivityFailure, RetryState } from "./failure-codec";
 
 /**
  * Runs the session loop's control activities in-process, with the retry and
@@ -118,7 +118,7 @@ export async function runControlActivity<T>(
               ? ApplicationFailure.create({ message: error.message, type: "TimeoutFailure" })
               : ApplicationFailure.create({
                   message: encoded?.message ?? String(error),
-                  type: encoded?.kind === "application" ? (encoded.type ?? undefined) : undefined,
+                  ...(encoded?.kind === "application" && encoded.type ? { type: encoded.type } : {}),
                   nonRetryable: false,
                 });
         throw new ActivityFailure(

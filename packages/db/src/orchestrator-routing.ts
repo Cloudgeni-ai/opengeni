@@ -5,6 +5,7 @@ import {
   orchestratorDatabaseNowMs,
   orchestratorSessionHasUnprocessedDispatch,
   readOrchestratorSession,
+  settleOrchestratorTemporalStart,
   signalOrchestratorSession,
   type OrchestratorBackend,
   type OrchestratorQuiescenceProof,
@@ -133,6 +134,7 @@ export function createOrchestratorSessionRouter(input: {
           }
           if (await flipOrchestratorSessionToTemporal(db, { sessionId: target.sessionId })) {
             await temporal!.signalWithStart(target, signal);
+            await settleOrchestratorTemporalStart(db, { sessionId: target.sessionId });
             return "temporal";
           }
           continue;

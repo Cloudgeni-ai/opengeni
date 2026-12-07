@@ -2,9 +2,16 @@ import {
   ActivityFailure,
   ApplicationFailure,
   CancelledFailure,
-  RetryState,
   TimeoutFailure,
 } from "@temporalio/workflow";
+
+/** `RetryState` values (the enum lives in @temporalio/common, not a direct dependency). */
+export const RetryState = {
+  NON_RETRYABLE_FAILURE: "NON_RETRYABLE_FAILURE",
+  TIMEOUT: "TIMEOUT",
+  MAXIMUM_ATTEMPTS_REACHED: "MAXIMUM_ATTEMPTS_REACHED",
+  CANCEL_REQUESTED: "CANCEL_REQUESTED",
+} as const satisfies Record<string, ActivityFailure["retryState"]>;
 
 /**
  * Activity failures cross processes as JSON in the dispatch row. The session
@@ -101,7 +108,10 @@ export function encodeActivityFailure(
   // not carried; a CancelledFailure with no cancel request is reported as an
   // ApplicationFailure of type "CancelledFailure".
   const flat = encodeCause(error, MAX_CAUSE_DEPTH);
-  if (flat.kind === "application") return { ...flat, cause: undefined } as EncodedFailure;
+  if (flat.kind === "application") {
+    const { cause: _cause, ...withoutCause } = flat;
+    return withoutCause;
+  }
   return {
     kind: "application",
     message: flat.message,

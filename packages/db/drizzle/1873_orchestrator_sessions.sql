@@ -39,7 +39,9 @@ SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE orchestrator_sessions (
   session_id uuid PRIMARY KEY,
-  account_id uuid NOT NULL,
+  -- Unknown to a Temporal run's peek fence (its input carries only the
+  -- workspace and session); required before the Postgres engine owns the row.
+  account_id uuid,
   workspace_id uuid NOT NULL,
   workflow_id text NOT NULL CHECK (octet_length(workflow_id) BETWEEN 1 AND 512),
   task_queue text NOT NULL CHECK (octet_length(task_queue) BETWEEN 1 AND 255),
@@ -62,7 +64,8 @@ CREATE TABLE orchestrator_sessions (
   last_signal_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT orchestrator_sessions_lease_shape CHECK ((lease_owner IS NULL) = (lease_expires_at IS NULL))
+  CONSTRAINT orchestrator_sessions_lease_shape CHECK ((lease_owner IS NULL) = (lease_expires_at IS NULL)),
+  CONSTRAINT orchestrator_sessions_postgres_account CHECK (backend = 'temporal' OR account_id IS NOT NULL)
 ) WITH (
   fillfactor = 70,
   autovacuum_vacuum_scale_factor = 0.02,

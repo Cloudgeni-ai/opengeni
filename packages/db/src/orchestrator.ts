@@ -57,7 +57,8 @@ export type OrchestratorQuiescenceProof = {
 
 export type OrchestratorSessionRow = {
   sessionId: string;
-  accountId: string;
+  /** Null only on a Temporal-owned row recorded by its peek fence. */
+  accountId: string | null;
   workspaceId: string;
   workflowId: string;
   taskQueue: string;
@@ -79,7 +80,7 @@ export type OrchestratorSessionRow = {
 
 type SessionSqlRow = {
   session_id: string;
-  account_id: string;
+  account_id: string | null;
   workspace_id: string;
   workflow_id: string;
   task_queue: string;
@@ -383,6 +384,10 @@ export async function releaseOrchestratorSession(
     epoch: number;
     owner: string;
     counters: OrchestratorSessionCounters;
+    /**
+     * The durable timer: a deadline, `Infinity` for a loop parked until its
+     * next signal ('infinity', never due by time), or null once the loop closed.
+     */
     nextWakeAtMs: number | null;
     holdUntilMs?: number | null;
     /** Remove the row (the session was deleted). */
@@ -397,7 +402,9 @@ export async function releaseOrchestratorSession(
   const nextWake =
     input.nextWakeAtMs === null
       ? sql`null`
-      : sql`to_timestamp(${input.nextWakeAtMs}::float8 / 1000)`;
+      : input.nextWakeAtMs === Number.POSITIVE_INFINITY
+        ? sql`'infinity'::timestamptz`
+        : sql`to_timestamp(${input.nextWakeAtMs}::float8 / 1000)`;
   const holdUntil =
     input.holdUntilMs === undefined || input.holdUntilMs === null
       ? sql`null`
@@ -874,21 +881,37 @@ export async function orchestratorCutoverMarkerExists(db: Database): Promise<boo
  */
 export async function orchestratorTemporalPeekFence(
   db: Database,
-  input: OrchestratorSessionIdentity,
+  input: Omit<OrchestratorSessionIdentity, "accountId"> & { accountId?: string },
 ): Promise<boolean> {
   const [row] = await rawRows<{ allowed: boolean }>(
     db,
     sql`with up as (
       insert into orchestrator_sessions as o (session_id, account_id, workspace_id, workflow_id,
         task_queue, backend, temporal_seen_at)
-      values (${input.sessionId}::uuid, ${input.accountId}::uuid, ${input.workspaceId}::uuid,
+      values (${input.sessionId}::uuid, ${input.accountId ?? null}::uuid, ${input.workspaceId}::uuid,
         ${input.workflowId}, ${input.taskQueue}, 'temporal', now())
-      on conflict (session_id) do update set temporal_seen_at = now()
+      on conflict (session_id) do update set temporal_seen_at = now(),
+        account_id = coalesce(o.account_id, excluded.account_id)
         where o.backend = 'temporal'
       returning backend, handover_requested_at)
     select coalesce((select backend = 'temporal' and handover_requested_at is null from up), false) as allowed`,
   );
-  return row?.allowed === true;
+  if (row?.allowed === true) return true;
+  // Postgres owns the session. Whatever woke this Temporal run (for example
+  // an older release that still signals Temporal) is passed on as a wake, so
+  // ending the Temporal run never drops it.
+  await rawRows(
+    db,
+    sql`with up as (
+      update orchestrator_sessions set wake_seq = wake_seq + 1, next_wake_at = now(),
+        last_signal_at = now(), hold_until = null, updated_at = now()
+      where session_id = ${input.sessionId}::uuid and backend = 'postgres'
+      returning session_id, task_queue)
+    select up.session_id, pg_notify(${ORCHESTRATOR_WAKE_CHANNEL}, json_build_object(
+      'schema', current_schema(), 'sessionId', up.session_id, 'taskQueue', up.task_queue)::text)
+    from up`,
+  );
+  return false;
 }
 
 /** Database clock, for the Temporal not-found check that precedes a flip. */
@@ -918,6 +941,8 @@ export async function flipOrchestratorSessionToPostgres(
       values (${input.sessionId}::uuid, ${input.accountId}::uuid, ${input.workspaceId}::uuid,
         ${input.workflowId}, ${input.taskQueue}, 'postgres', 1, now(), now())
       on conflict (session_id) do update set backend = 'postgres', epoch = o.epoch + 1,
+        account_id = excluded.account_id, workspace_id = excluded.workspace_id,
+        workflow_id = excluded.workflow_id,
         lease_owner = null, lease_expires_at = null, next_wake_at = now(), last_signal_at = now(),
         handover_requested_at = null, hold_until = null, task_queue = excluded.task_queue,
         updated_at = now()
@@ -933,7 +958,10 @@ export async function flipOrchestratorSessionToPostgres(
 
 /**
  * Flip a Postgres-owned session to Temporal (rollback) once its loop closed:
- * no live lease, no unprocessed turn dispatch and no unpersisted proof.
+ * no live lease, no unprocessed turn dispatch and no unpersisted proof. The
+ * flipped row keeps `next_wake_at` set as "a Temporal start is owed" until
+ * `settleOrchestratorTemporalStart`, so a crash between the flip and the
+ * signal-with-start is repaired by the migration sweep.
  */
 export async function flipOrchestratorSessionToTemporal(
   db: Database,
@@ -942,7 +970,7 @@ export async function flipOrchestratorSessionToTemporal(
   const rows = await rawRows<{ session_id: string }>(
     db,
     sql`update orchestrator_sessions o set backend = 'temporal', epoch = o.epoch + 1,
-      lease_owner = null, lease_expires_at = null, next_wake_at = null, hold_until = null,
+      lease_owner = null, lease_expires_at = null, next_wake_at = now(), hold_until = null,
       handover_requested_at = null, temporal_seen_at = null, updated_at = now()
     where o.session_id = ${input.sessionId}::uuid and o.backend = 'postgres'
       and (o.lease_owner is null or o.lease_expires_at < now())
@@ -952,6 +980,35 @@ export async function flipOrchestratorSessionToTemporal(
     returning o.session_id`,
   );
   return rows.length > 0;
+}
+
+/** The Temporal run owed after a flip to Temporal was started. */
+export async function settleOrchestratorTemporalStart(
+  db: Database,
+  input: { sessionId: string },
+): Promise<void> {
+  await rawRows(
+    db,
+    sql`update orchestrator_sessions set next_wake_at = null, updated_at = now()
+      where session_id = ${input.sessionId}::uuid and backend = 'temporal'
+        and next_wake_at is not null
+      returning session_id`,
+  );
+}
+
+/** Temporal-owned sessions whose Temporal start is still owed (rollback sweep). */
+export async function listOwedOrchestratorTemporalStarts(
+  db: Database,
+  input: { limit: number; olderThanMs: number },
+): Promise<OrchestratorSessionRow[]> {
+  const rows = await rawRows<SessionSqlRow>(
+    db,
+    sql`select ${SESSION_COLUMNS} from orchestrator_sessions s
+      where s.backend = 'temporal' and s.next_wake_at is not null
+        and s.next_wake_at < now() - make_interval(secs => ${input.olderThanMs}::float8 / 1000)
+      order by s.next_wake_at limit ${input.limit}`,
+  );
+  return rows.map(sessionRow);
 }
 
 /**
@@ -972,6 +1029,7 @@ export async function requestOrchestratorSessionHandover(
         ${input.workflowId}, ${input.taskQueue}, ${input.backend}, now())
       on conflict (session_id) do update set
         handover_requested_at = coalesce(o.handover_requested_at, now()),
+        account_id = coalesce(o.account_id, excluded.account_id),
         interruption_seq = o.interruption_seq + case when o.backend = 'postgres' then 1 else 0 end,
         next_wake_at = case when o.backend = 'postgres' and o.lease_owner is not null
           then now() else o.next_wake_at end,

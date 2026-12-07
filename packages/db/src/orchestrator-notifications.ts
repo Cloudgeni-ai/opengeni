@@ -86,16 +86,15 @@ export function createOrchestratorNotificationSource(
           return;
         }
         if (parsed.schema !== schema) return;
-        const text = (key: string) =>
-          typeof parsed[key] === "string" ? (parsed[key] as string) : undefined;
-        emit({
+        const notification: Extract<OrchestratorNotification, { type: "notification" }> = {
           type: "notification",
           channel: channel as OrchestratorChannel,
-          ...(text("sessionId") ? { sessionId: text("sessionId") } : {}),
-          ...(text("id") ? { id: text("id") } : {}),
-          ...(text("taskQueue") ? { taskQueue: text("taskQueue") } : {}),
-          ...(text("state") ? { state: text("state") } : {}),
-        });
+        };
+        for (const key of ["sessionId", "id", "taskQueue", "state"] as const) {
+          const value = parsed[key];
+          if (typeof value === "string") notification[key] = value;
+        }
+        emit(notification);
       },
     };
     driver = postgres(databaseUrl, connectionOptions);

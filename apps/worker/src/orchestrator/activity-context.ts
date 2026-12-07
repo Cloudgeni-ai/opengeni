@@ -1,5 +1,8 @@
 import { asyncLocalStorage, CancelledFailure, Context, type Info } from "@temporalio/activity";
-import type { Logger, MetricMeter } from "@temporalio/common";
+
+// Derived from Context: @temporalio/common is not a direct dependency of this app.
+type Logger = Context["log"];
+type MetricMeter = Context["metricMeter"];
 
 /**
  * Runs existing activity functions outside a Temporal worker.
