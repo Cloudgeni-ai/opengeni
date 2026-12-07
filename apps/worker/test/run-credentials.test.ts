@@ -33,6 +33,26 @@ describe("host-owned run credential request", () => {
     expect(result).toBeNull();
   });
 
+  test("Connected Machines never get the workspace's cloud identity either", async () => {
+    const result = await bindRunCredentialResolver({
+      effectiveTools: [],
+      db: {} as never,
+      accountId: "account",
+      workspaceId: "workspace",
+      session: {} as Session,
+      turn: {} as SessionTurn,
+      attemptId: "attempt",
+      effectiveSandboxBackend: "selfhosted",
+      cloudIdentity: { provider: "aws", roleArn: "arn:aws:iam::1:role/r", externalId: "x" },
+      cloudIdentityDeps: {
+        awsCredentials: async () => {
+          throw new Error("must not use the worker's cloud identity");
+        },
+      },
+    });
+    expect(result).toBeNull();
+  });
+
   test("carries frozen authority, lineage, backend and OS", () => {
     const session = {
       id: "00000000-0000-4000-8000-000000000001",

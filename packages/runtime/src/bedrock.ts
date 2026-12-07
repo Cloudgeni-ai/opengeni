@@ -12,8 +12,7 @@
  * session name, which AWS CUR 2.0 records as the request's IAM principal.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, createHmac } from "node:crypto";
-import { defaultProvider } from "@aws-sdk/credential-provider-node";
+import { createHash } from "node:crypto";
 import { SignatureV4 } from "@smithy/signature-v4";
 import {
   bedrockChatModelProfile,
@@ -25,45 +24,20 @@ import {
   type Settings,
 } from "@opengeni/config";
 import { BEDROCK_INJECTED_CACHE_HEADER } from "./model-provider-request-policy";
-
-interface AwsCredentials {
-  accessKeyId: string;
-  secretAccessKey: string;
-  sessionToken?: string;
-  expiration?: Date;
-}
-type CredentialProvider = () => Promise<AwsCredentials>;
-
-type SourceData = string | ArrayBuffer | ArrayBufferView;
-const bytes = (data: SourceData): string | Uint8Array =>
-  typeof data === "string"
-    ? data
-    : ArrayBuffer.isView(data)
-      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-      : new Uint8Array(data);
-
-/** SHA-256 / HMAC-SHA-256 for the SigV4 signer, from node:crypto. */
-class Sha256 {
-  private hash;
-  constructor(private readonly secret?: SourceData) {
-    this.hash = secret ? createHmac("sha256", bytes(secret)) : createHash("sha256");
-  }
-  update(data: SourceData): void {
-    this.hash.update(bytes(data));
-  }
-  async digest(): Promise<Uint8Array> {
-    return new Uint8Array(this.hash.digest());
-  }
-  reset(): void {
-    this.hash = this.secret ? createHmac("sha256", bytes(this.secret)) : createHash("sha256");
-  }
-}
+import {
+  assumeAwsRole,
+  AwsAssumeRoleError,
+  defaultAwsCredentials,
+  redactAccountIds,
+  Sha256,
+  type AwsCredentialProvider as CredentialProvider,
+  type AwsCredentials,
+} from "./aws-sts";
 
 let baseCredentials: CredentialProvider | undefined;
 /** The process's AWS identity; the SDK provider memoizes and refreshes it. */
 function deploymentCredentials(): CredentialProvider {
-  baseCredentials ??= defaultProvider() as CredentialProvider;
-  return baseCredentials;
+  return baseCredentials ?? defaultAwsCredentials();
 }
 
 /** Test seam: replace the AWS identity (undefined restores the default chain). */
@@ -125,20 +99,10 @@ export function bedrockSessionName(subjectId: string): string {
 
 const SESSION_LIMIT = 2_000;
 const REFRESH_MARGIN_MS = 5 * 60_000;
-const STS_TIMEOUT_MS = 10_000;
 const attributedSessions = new Map<
   string,
   { credentials?: AwsCredentials; pending?: Promise<AwsCredentials> }
 >();
-
-function xmlField(xml: string, name: string): string | undefined {
-  return new RegExp(`<${name}>([^<]*)</${name}>`, "u").exec(xml)?.[1];
-}
-
-/** Keep AWS account ids out of messages people see in a chat. */
-function redactAccountIds(text: string): string {
-  return text.replace(/(?<![\d])\d{12}(?![\d])/gu, "<account>");
-}
 
 async function assumeRole(
   region: string,
@@ -146,58 +110,24 @@ async function assumeRole(
   sessionName: string,
   fetchImpl: typeof globalThis.fetch,
 ): Promise<AwsCredentials> {
-  const url = new URL(`https://sts.${region}.amazonaws.com/`);
-  const body = new URLSearchParams({
-    Action: "AssumeRole",
-    Version: "2011-06-15",
-    RoleArn: roleArn,
-    RoleSessionName: sessionName,
-    DurationSeconds: "3600",
-  }).toString();
-  const signed = await new SignatureV4({
-    credentials: deploymentIdentity,
-    region,
-    service: "sts",
-    sha256: Sha256,
-  }).sign({
-    method: "POST",
-    protocol: "https:",
-    hostname: url.hostname,
-    path: "/",
-    headers: { host: url.host, "content-type": "application/x-www-form-urlencoded" },
-    body,
-  });
-  const { host: _host, ...headers } = signed.headers;
-  let response: Response;
-  let xml: string;
   try {
-    response = await fetchImpl(url, {
-      method: "POST",
-      headers,
-      body,
-      signal: AbortSignal.timeout(STS_TIMEOUT_MS),
+    return await assumeAwsRole({
+      region,
+      roleArn,
+      sessionName,
+      credentials: deploymentIdentity,
+      fetch: fetchImpl,
     });
-    xml = await response.text();
   } catch (error) {
+    if (!(error instanceof AwsAssumeRoleError)) throw error;
+    const role = redactAccountIds(roleArn);
     throw new Error(
-      `Amazon Bedrock attribution could not reach STS in ${region} to assume ${redactAccountIds(roleArn)} (${error instanceof Error ? error.name : "network error"}).`,
+      error.unreachable
+        ? `Amazon Bedrock attribution could not reach STS in ${region} to assume ${role} (${error.cause instanceof Error ? error.cause.name : "network error"}).`
+        : `Amazon Bedrock attribution could not assume ${role} (${error.code}). Check the role's trust policy (docs/amazon-bedrock.md).`,
       { cause: error },
     );
   }
-  const accessKeyId = xmlField(xml, "AccessKeyId");
-  const secretAccessKey = xmlField(xml, "SecretAccessKey");
-  const sessionToken = xmlField(xml, "SessionToken");
-  const expiration = xmlField(xml, "Expiration");
-  if (!response.ok || !accessKeyId || !secretAccessKey || !sessionToken)
-    throw new Error(
-      `Amazon Bedrock attribution could not assume ${redactAccountIds(roleArn)} (${xmlField(xml, "Code") ?? `HTTP ${response.status}`}). Check the role's trust policy (docs/amazon-bedrock.md).`,
-    );
-  return {
-    accessKeyId,
-    secretAccessKey,
-    sessionToken,
-    ...(expiration ? { expiration: new Date(expiration) } : {}),
-  };
 }
 
 /** The credentials one request signs with: the person's role session, or the deployment's. */

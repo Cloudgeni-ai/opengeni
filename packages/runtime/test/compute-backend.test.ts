@@ -696,6 +696,26 @@ describe("compute sandbox client", () => {
     expect("disk_mib" in plainBody).toBe(false);
   });
 
+  test("create asks to reach the offers the workspace selected, and none when unset", async () => {
+    const reaching = setup();
+    await reaching.client.create(undefined, {
+      opengeniCreateIdentity: { ...identity, reach: ["previews", "api", "previews"] },
+    });
+    const reachingBody = reaching.control.requests.find(
+      (r) => r.method === "POST" && r.path === "/v1/sandboxes",
+    )!.body as Record<string, unknown>;
+    expect(reachingBody.reach).toEqual(["api", "previews"]);
+
+    const plain = setup();
+    await plain.client.create(undefined, {
+      opengeniCreateIdentity: { ...identity, reach: [] },
+    });
+    const plainBody = plain.control.requests.find(
+      (r) => r.method === "POST" && r.path === "/v1/sandboxes",
+    )!.body as Record<string, unknown>;
+    expect("reach" in plainBody).toBe(false);
+  });
+
   test("create boots a verified environment template instead of the image", async () => {
     const { control, client } = setup({ template: "tpl-env" });
     control.templates.set("tpl-env", { id: "tpl-env", image: "captured-env", source: "sbx-0" });

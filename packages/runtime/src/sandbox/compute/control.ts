@@ -110,6 +110,8 @@ export type ComputeCreateRequest = {
   cpu_request_millis?: number;
   /** How long its disk is in MiB, where longer than its image's. */
   disk_mib?: number;
+  /** Offers it may reach besides the internet, by name; none when omitted. */
+  reach?: string[];
   metadata: Record<string, string>;
   init: {
     env_vars: Record<string, string>;

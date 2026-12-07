@@ -98,6 +98,13 @@ export interface ComputeCreateIdentity {
   accountId: string;
   workspaceId: string;
   sandboxGroupId: string;
+  /**
+   * Named private destinations hosts offer (`compute-host --offer`) that
+   * this workspace's sandboxes may reach, as the workspace selected them
+   * (docs/design/compute-private-reach.md). The control service still
+   * refuses one the deployment's team was not given (`--team-reach`).
+   */
+  reach?: readonly string[];
 }
 
 /** The persisted provider state of one compute box. */
@@ -1562,6 +1569,7 @@ export class ComputeSandboxClient {
         ? { cpu_request_millis: this.options.cpuRequestMillis }
         : {}),
       ...(this.options.diskMib !== undefined ? { disk_mib: this.options.diskMib } : {}),
+      ...(identity.reach?.length ? { reach: [...new Set(identity.reach)].sort() } : {}),
       metadata: {
         [COMPUTE_METADATA.gateway]: this.options.gateway,
         [COMPUTE_METADATA.workspaceId]: identity.workspaceId,

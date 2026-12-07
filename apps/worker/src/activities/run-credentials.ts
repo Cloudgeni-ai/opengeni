@@ -10,8 +10,12 @@ import type {
 import type { Settings } from "@opengeni/config";
 import { getSessionRootId, type Database } from "@opengeni/db";
 import {
+  cloudIdentityRunCredentials,
   normalizeRunCredentialsResolution,
   selectedSessionRemoteMcpTargets,
+  withCloudIdentity,
+  type CloudIdentity,
+  type CloudIdentityDeps,
   type NormalizedRunCredentialMaterial,
 } from "@opengeni/runtime";
 import { workspaceCredentialProviderResolver } from "./workspace-credential-provider";
@@ -32,6 +36,15 @@ export type RunCredentialResolutionContext = {
   localMcpServerIds?: readonly string[];
   /** Exact execution selection, resolved once at the turn policy boundary. */
   effectiveTools: readonly ToolRef[];
+  /**
+   * The workspace's native cloud identity
+   * (docs/design/native-cloud-identity.md): the worker takes on this role
+   * with its own cloud identity and delivers the short-lived result with the
+   * run credentials. Null or omitted: none.
+   */
+  cloudIdentity?: CloudIdentity | null;
+  /** Test seam for the worker's own cloud identity and STS transport. */
+  cloudIdentityDeps?: CloudIdentityDeps;
 };
 
 export type BoundRunCredentialResolver = {
@@ -132,11 +145,19 @@ export async function bindRunCredentialResolver(
         },
       )
     : null;
-  const resolver =
+  const hostResolver =
     workspaceResolver ??
     (input.effectiveSandboxBackend === "none"
       ? undefined
       : input.connectionCredentials?.runCredentials);
+  // Without a sandbox there is nothing to deliver cloud credentials to.
+  const resolver =
+    input.cloudIdentity && input.effectiveSandboxBackend !== "none"
+      ? withCloudIdentity(
+          hostResolver,
+          cloudIdentityRunCredentials(input.cloudIdentity, input.cloudIdentityDeps),
+        )
+      : hostResolver;
   if (!resolver) return null;
   const rootSessionId = await getSessionRootId(input.db, input.workspaceId, input.session.id);
   if (!rootSessionId) {

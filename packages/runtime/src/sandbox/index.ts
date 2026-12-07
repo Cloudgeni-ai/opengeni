@@ -433,6 +433,16 @@ export {
 // Host-owned rotating run credentials. Material lives outside the persisted
 // workspace/manifest and is activated atomically per session generation.
 export {
+  CLOUD_IDENTITY_WORKSPACE_TAG,
+  cloudIdentityRunCredentials,
+  mergeRunCredentialResolutions,
+  withCloudIdentity,
+  type AwsAssumeRoleIdentity,
+  type CloudIdentity,
+  type CloudIdentityDeps,
+  type RunCredentialSource,
+} from "./cloud-identity";
+export {
   RunCredentialValidationError,
   normalizeRunCredentialsResolution,
   runCredentialRoot,
