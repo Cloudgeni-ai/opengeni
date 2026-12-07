@@ -107,6 +107,12 @@ The plan lists the resources, dependencies, required secrets, and the deploy, ve
 
 Outside local development, `configured` mode needs either `OPENGENI_DELEGATION_SECRET` (delegated tokens) or `OPENGENI_AUTH_REQUIRED=true` with `OPENGENI_ACCESS_KEY` (a shared key sent as `x-opengeni-access-key`). The shared key is a simple perimeter, not per-tenant access control. See the [security boundary](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#security-boundary).
 
+### One organization for your staff
+
+In `managed` mode each person who signs in sets up their own organization unless they were invited. For a deployment used only by your company, set `OPENGENI_DEFAULT_ORGANIZATION_ID` to your organization's id: everyone who signs in with a verified email joins it as a member and skips organization setup. A pending invitation keeps its role, and people an admin suspended or removed are not added back. Optionally set `OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS` (for example `example.com`) so only those email domains join.
+
+This adds everyone who can sign in, so first limit sign-in to your staff, for example with a Google OAuth client of type Internal or `OPENGENI_ALLOWED_USER_EMAILS`. Every new account logs `Managed account created` with the organization it landed in. See [one organization for everyone who signs in](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#one-organization-for-everyone-who-signs-in).
+
 ## Credit coupons
 
 With Stripe billing enabled, customers redeem promotion codes in the console. You create and manage the codes in your own Stripe account. Scoped offers redeem their fixed credit amount through a $0 checkout; customers buy additional credits separately. Plan checkout also takes a code, but only one whose Stripe coupon is restricted to that plan's product; see [subscription promotion codes](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/subscription-plans.md#promotion-codes). Set `OPENGENI_WEB_BASE_URL` if the console and API use different origins.

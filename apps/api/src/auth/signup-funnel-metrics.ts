@@ -28,6 +28,20 @@ export const AUTH_FUNNEL_METHODS = [
 export type AuthFunnelMethod = (typeof AUTH_FUNNEL_METHODS)[number];
 export const ORGANIZATION_SETUP_OUTCOMES = ["created", "failed", "rate_limited"] as const;
 export type OrganizationSetupOutcome = (typeof ORGANIZATION_SETUP_OUTCOMES)[number];
+/**
+ * How a managed account landed in an organization. `onboarding` is a new
+ * account that has none yet: it sets one up, or accepts an invitation, next.
+ */
+export const ACCOUNT_PLACEMENT_VIAS = [
+  "default_organization",
+  "invitation",
+  "entra_sso",
+  "self_created",
+  "onboarding",
+] as const;
+export type AccountPlacementVia = (typeof ACCOUNT_PLACEMENT_VIAS)[number];
+export const ACCOUNT_PLACEMENT_EVENTS = ["account_created", "organization_joined"] as const;
+export type AccountPlacementEvent = (typeof ACCOUNT_PLACEMENT_EVENTS)[number];
 
 const AUTH_EVENTS_METRIC = {
   name: "opengeni_auth_events_total",
@@ -40,6 +54,10 @@ const ORGANIZATION_SETUP_METRIC = {
 const SIGNUP_ACQUISITION_METRIC = {
   name: "opengeni_signup_acquisition_total",
   help: "New managed users by normalized first-touch acquisition source.",
+} as const;
+const ACCOUNT_PLACEMENT_METRIC = {
+  name: "opengeni_managed_account_placements_total",
+  help: "New managed accounts, and accounts joining an organization, by closed event and how they landed.",
 } as const;
 
 /** The only observability surface funnel telemetry uses. */
@@ -99,6 +117,12 @@ export function registerSignupFunnelMetricBaselines(
     baseline(ORGANIZATION_SETUP_METRIC, { outcome });
   }
   for (const source of SIGNUP_ACQUISITION_SOURCES) baseline(SIGNUP_ACQUISITION_METRIC, { source });
+  for (const event of ACCOUNT_PLACEMENT_EVENTS) {
+    for (const via of ACCOUNT_PLACEMENT_VIAS) {
+      if (event === "organization_joined" && via === "onboarding") continue;
+      baseline(ACCOUNT_PLACEMENT_METRIC, { event, via });
+    }
+  }
 }
 
 export function createSignupFunnelMetrics(
@@ -149,6 +173,49 @@ export function recordOrganizationSetupOutcome(
     observability?.incrementCounter({ ...ORGANIZATION_SETUP_METRIC, labels: { outcome } });
   } catch {
     // Telemetry must never change the setup response.
+  }
+}
+
+/**
+ * The one log line per managed account creation, and per organization an
+ * account joins afterwards, so an operator can see every account and where
+ * it landed (docs/deployment.md, "One organization for everyone who signs
+ * in"). Ids only: never an email address or name. Never throws.
+ */
+export function recordManagedAccountPlacement(
+  observability: Pick<Observability, "incrementCounter" | "info"> | undefined,
+  input:
+    | {
+        event: "account_created";
+        authUserId: string;
+        organizationId: string | null;
+        via: AccountPlacementVia;
+      }
+    | {
+        event: "organization_joined";
+        authUserId: string;
+        organizationId: string;
+        via: Exclude<AccountPlacementVia, "onboarding">;
+      },
+): void {
+  if (!observability) return;
+  try {
+    observability.info(
+      input.event === "account_created"
+        ? "Managed account created"
+        : "Managed account joined an organization",
+      {
+        managedAuthUserId: input.authUserId,
+        placementOrganizationId: input.organizationId ?? "none",
+        placementVia: input.via,
+      },
+    );
+    observability.incrementCounter({
+      ...ACCOUNT_PLACEMENT_METRIC,
+      labels: { event: input.event, via: input.via },
+    });
+  } catch {
+    // Telemetry must never change sign-in or setup.
   }
 }
 

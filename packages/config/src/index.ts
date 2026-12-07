@@ -2703,6 +2703,33 @@ const SettingsSchema = z.object({
     .array(z.email().transform((email) => email.toLowerCase()))
     .min(1)
     .optional(),
+  // Single-organization self-hosted deployments (docs/deployment.md, "One
+  // organization for everyone who signs in"): every person who signs in with a
+  // verified email (in the listed domains, when set) joins this organization
+  // as a member instead of creating their own. Unset keeps ordinary
+  // organization onboarding.
+  defaultOrganizationId: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u,
+      "OPENGENI_DEFAULT_ORGANIZATION_ID must be an organization id (a UUID)",
+    )
+    .optional(),
+  defaultOrganizationEmailDomains: z
+    .array(
+      z
+        .string()
+        .trim()
+        .toLowerCase()
+        .regex(
+          /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u,
+          "OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS entries must be email domains such as example.com",
+        ),
+    )
+    .min(1)
+    .optional(),
   managedAuthSessionSetMode: z.enum(["legacy", "dual", "broker"]).default("legacy"),
   // Owners and admins confirm admin changes in a browser session confirmed
   // with a passkey (CASA 3.3.1). Off by default; production sets required.
@@ -7332,6 +7359,14 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
       source.OPENGENI_ALLOWED_USER_EMAILS === undefined
         ? undefined
         : source.OPENGENI_ALLOWED_USER_EMAILS.split(",").map((email) => email.trim()),
+    defaultOrganizationId: optional("OPENGENI_DEFAULT_ORGANIZATION_ID"),
+    // Set but empty is refused rather than read as "every domain".
+    defaultOrganizationEmailDomains:
+      source.OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS === undefined
+        ? undefined
+        : source.OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS.split(",").map((domain) =>
+            domain.trim(),
+          ),
     managedAuthSessionSetMode: optional("OPENGENI_MANAGED_AUTH_SESSION_SET_MODE"),
     adminPasskeyStepUp: optional("OPENGENI_ADMIN_PASSKEY_STEP_UP"),
     aiProcessingConsentProviders: optional("OPENGENI_AI_PROCESSING_CONSENT_PROVIDERS")
@@ -14638,6 +14673,16 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
   if (settings.goalIdleBackoffMs.some((delayMs) => delayMs > settings.goalIdleBackoffMaxMs)) {
     throw new Error(
       `OPENGENI_GOAL_IDLE_BACKOFF_MS entries must not exceed OPENGENI_GOAL_IDLE_BACKOFF_MAX_MS (${settings.goalIdleBackoffMaxMs})`,
+    );
+  }
+  if (settings.defaultOrganizationEmailDomains && !settings.defaultOrganizationId) {
+    throw new Error(
+      "OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS requires OPENGENI_DEFAULT_ORGANIZATION_ID",
+    );
+  }
+  if (settings.defaultOrganizationId && settings.productAccessMode !== "managed") {
+    throw new Error(
+      "OPENGENI_DEFAULT_ORGANIZATION_ID requires OPENGENI_PRODUCT_ACCESS_MODE=managed",
     );
   }
   validateRecordingTranscriptionSettings(settings);

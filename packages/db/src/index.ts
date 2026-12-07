@@ -1590,6 +1590,7 @@ export * from "./runtime-posture";
 export * from "./ai-processing-consent";
 export * from "./appearance-preferences";
 export * from "./entra-sso";
+export * from "./organization-auto-join";
 export * from "./capability-integrations";
 export * from "./integration-bindings";
 import { IntegrationChangeRequiresAdminError } from "./integration-bindings";

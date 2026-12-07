@@ -1,0 +1,4 @@
+---
+---
+
+Self-hosted managed deployments can put everyone who signs in into one organization: set `OPENGENI_DEFAULT_ORGANIZATION_ID` and every sign-in with a verified email (optionally only in `OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS`) joins it as a member and skips organization onboarding, instead of owning an organization of its own. A pending invitation keeps its role, and people an admin suspended or removed are not added back. It joins through the same admin invitation and acceptance as Entra SSO, now one shared helper; Entra SSO also no longer replaces an invitation an admin sent to the person's email before they had an account. Every managed account creation logs `Managed account created` with the organization it landed in and how (ids only), with the counter `opengeni_managed_account_placements_total`. Unset, nothing changes.
