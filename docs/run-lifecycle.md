@@ -4593,7 +4593,8 @@ whose host may hold viewers without reporting interaction.
 - Over-limit drain. The reaper counts the boxes still warm per workspace
   (`OPENGENI_SANDBOX_MAX_VIEWER_ONLY_BOXES_PER_WORKSPACE`) and per
   organization across its workspaces (the plan tier's
-  `viewerOnlyBoxesPerOrganization`) and, over either limit, drains the least
+  `viewerOnlyBoxesPerOrganization`, or `pro`'s for a Free or plan-less
+  organization that has paid) and, over either limit, drains the least
   recently active boxes, but only boxes nobody has used for at least five
   minutes; a box in active use is never evicted, and admission keeps new
   boxes within the limits.

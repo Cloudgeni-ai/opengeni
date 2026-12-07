@@ -326,7 +326,7 @@ import {
   resolveScheduledTaskPreflightModel,
   workflowIdForSession,
 } from "@opengeni/core";
-import type { ApiRouteDeps } from "@opengeni/core";
+import type { AccessGrantAuthorization, ApiRouteDeps } from "@opengeni/core";
 import {
   githubBindingStatus,
   listWorkspaceGitHubInstallationBindings,
@@ -765,6 +765,12 @@ export type McpServerOptions = {
    * either way.
    */
   nangoReplacedSocialProviders?: ReadonlySet<string> | undefined;
+  /**
+   * The caller's resolved authorization, set by the routes. First-party tools
+   * use it only to prove organization powers that a chat or schedule they
+   * create gives its agent; absent, such powers are refused.
+   */
+  organizationAuthority?: AccessGrantAuthorization | undefined;
 };
 
 /**
@@ -1969,6 +1975,7 @@ export function buildOpenGeniMcpServer(
     json,
     // Chats in other workspaces: only while this session has full access.
     appActions?.fullAccess === true ? sessionAdminReach : null,
+    options.organizationAuthority,
   );
 
   registerProjectTools(server, deps, grant, can, json);
@@ -2702,6 +2709,7 @@ export function buildOpenGeniMcpServer(
           toolsProvided: scheduledTaskToolsProvided(args),
           sessionAuthorization: deps.sessionAuthorization,
           authorizationSurface: "first_party_mcp",
+          organizationAuthority: options.organizationAuthority,
           eventSourceFetch: deps.eventSourceFetch,
           githubPersonalFetch: deps.githubPersonalFetch,
         });
@@ -2847,6 +2855,7 @@ export function buildOpenGeniMcpServer(
           toolsProvided: false,
           sessionAuthorization: deps.sessionAuthorization,
           authorizationSurface: "first_party_mcp",
+          organizationAuthority: options.organizationAuthority,
           eventSourceFetch: deps.eventSourceFetch,
           githubPersonalFetch: deps.githubPersonalFetch,
         });
@@ -6257,6 +6266,8 @@ function registerWorkspaceOrchestrationTools(
   // Set only while this session has full access: how its session tools reach
   // a chat in another workspace.
   sessionAdminReach: SessionAdminReach | null = null,
+  // Proves organization powers a created chat gives its agent (see McpServerOptions).
+  organizationAuthority?: AccessGrantAuthorization,
 ): void {
   // A chat's canonical link, from the deployment's web base URL and this
   // workspace, so agents never build one themselves; null when none is set.
@@ -7513,6 +7524,7 @@ function registerWorkspaceOrchestrationTools(
               ...(delegatedFirstPartyAdditions.length
                 ? { firstPartyMcpToolAdditions: delegatedFirstPartyAdditions }
                 : {}),
+              ...(organizationAuthority ? { organizationAuthority } : {}),
             },
           );
           return json(

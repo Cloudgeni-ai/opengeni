@@ -56,6 +56,7 @@ export default defineConfig({
     "src/organization-user-setup.ts",
     "src/realtime.ts",
     "src/recordings.ts",
+    "src/recording-silence.ts",
     "src/editable-artifacts.ts",
     "src/editable-artifacts-worker.ts",
     "src/interaction.ts",

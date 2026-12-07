@@ -826,16 +826,25 @@ Otherwise, or when the request or `settings.recordings.diarizer` says
 ### Opengeni's speaker diarization
 
 `apps/worker/speakers` is a small Rust executable, `opengeni-speakers`, that
-runs two open ONNX models through ONNX Runtime: pyannote segmentation 3.0
-(MIT) finds who speaks when inside 10 second windows, and 3D-Speaker CAM++
-"common advanced" (Apache-2.0), trained on about 200,000 speakers, turns each
-window's speakers into voice vectors: a fingerprint of the voice itself,
-independent of what is said. Vectors are clustered with average linkage at
-a cosine distance of 0.55, small clusters are folded into the nearest large
-one, and every frame takes the speakers its window found. The worker image
-ships the executable
-in `/opt/opengeni/speakers` with both models and their licenses, pinned by
-checksum. Elsewhere, set `OPENGENI_RECORDING_SPEAKERS_BINARY_PATH` and
+runs open ONNX models through ONNX Runtime. pyannote segmentation 3.0 (MIT)
+finds who speaks when inside 10 second windows. WeSpeaker ResNet34-LM
+(VoxCeleb, CC-BY-4.0) turns each window's speakers into voice vectors, and
+VBx (Landini et al., 2022) clusters them with the PLDA trained for that
+model by BUT Speech@FIT, the recipe pyannote community-1 uses (CC-BY-4.0):
+an average-linkage cut at a cosine distance of 0.7 starts the clusters,
+and a probabilistic model of voices drops the clusters that a neighbouring
+voice explains as well (Fa 0.1, Fb 0.8). Every frame takes the speakers
+its window found. Each final speaker then gets its voice vector, the one
+that recognises the person in later recordings, from 3D-Speaker CAM++
+"common advanced" (Apache-2.0, about 200,000 speakers) over up to two
+minutes of their speech alone: that model tells voices apart best on our
+phone and laptop meetings (below), and voiceprints stay in its space. The
+worker image ships the executable in `/opt/opengeni/speakers` with the
+models, the PLDA and their licenses, pinned by checksum. Without
+`diarization-embedding.onnx` and the PLDA (`xvec_transform.npz`,
+`plda.npz`) in the models directory, the executable clusters CAM++ vectors
+with an average-linkage cut at 0.55 as before. Elsewhere, set
+`OPENGENI_RECORDING_SPEAKERS_BINARY_PATH` and
 `OPENGENI_RECORDING_SPEAKER_MODELS_DIR`; without them only the model's own
 diarization is available.
 
@@ -867,11 +876,12 @@ If it fails, the transcript keeps the model's speakers and the worker logs a
 warning. The transcript version records `diarization: "ours"` when it was
 used.
 
-Measured on seven AMI meetings (headset mix, 2.5 hours, scored with no
-collar and overlapping speech included), the diarization error rate is
-about 18 percent, which is in the same range as pyannote 3.1. It uses about
-3 CPU minutes per hour of audio, so an hour of meeting takes about 30
-seconds on 8 cores.
+With the earlier CAM++ cut, measured on seven AMI meetings (headset mix,
+2.5 hours, scored with no collar and overlapping speech included), the
+diarization error rate was about 18 percent, in the same range as pyannote
+3.1, at about 3 CPU minutes per hour of audio. With VBx it takes about 7 CPU
+minutes per hour, so an hour of meeting takes about a minute on 8 cores;
+most of it is scanned while the meeting is still being recorded.
 
 The voice model was chosen on real Norwegian meetings recorded on a phone
 and a laptop, with ElevenLabs Scribe v2 and MAI-Transcribe-2 diarization as
@@ -895,6 +905,34 @@ longer gets a fourth. On AMI the two models score the same (16.4 percent
 either way over eight meetings), and voices across meetings stay as
 distinct (the same person 0.83 median, different people at most 0.46).
 NeMo TitaNet takes other features and is not supported.
+
+A fixed cosine cut decides how many voices a recording has, and where the
+right cut lies moved from meeting to meeting: on a four-hour in-room
+meeting with two people, a cut of 0.55 found four speakers (24 percent of
+words on the wrong one) and 0.6 found two (11 percent), while on another
+meeting 0.6 merged two people. VBx with the PLDA settles the number per
+recording instead. Scored on six tracks of four real meetings (one remote
+call, three in a room) against ElevenLabs Scribe v2's speakers, word by
+word and weighted by letters, with the same labelling the worker uses:
+
+| Track | Cut at 0.55 (CAM++) | VBx (ResNet34-LM + PLDA) |
+|---|---|---|
+| Remote call, microphone (1 person) | 1.0 % | 1.0 % |
+| Remote call, computer audio (3 people) | 9.8 % | 8.6 % |
+| In a room, 4 people (a) | 8.8 % | 6.8 % |
+| In a room, 4 people (b) | 19.7 % | 11.8 % |
+| In a room, 4 people (c) | 26.7 % | 21.4 % |
+| In a room, computer audio (1 person) | 0 % | 0 % |
+| Four hours in a room, 2 people (held out) | 23.7 % | 11.3 % |
+| Mean | 12.8 % | 8.7 % |
+
+The settings were chosen on the first six tracks and checked on the
+four-hour meeting. On the six, a start of 0.6 or 0.7 with Fa 0.1 scores
+best (8.3 percent); 0.8 merges people. With a start of 0.7, Fa 0.07 to 0.1
+keeps the long meeting at two speakers, while 0.12 splits one voice again
+(30 percent), so the margin there is narrow. The in-room meetings with
+four people now find three or four. The ResNet34 vectors cost about 1.8 times the CPU of
+CAM++, about 7 CPU minutes per hour of audio.
 
 It runs on 4 threads unless the worker sets `threads` (fewer on a smaller
 machine). More threads finish little sooner but cost much more: a

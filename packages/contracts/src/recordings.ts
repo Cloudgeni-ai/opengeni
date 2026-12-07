@@ -700,6 +700,12 @@ export const RecordingClientTimings = /* @__PURE__ */ defineSchema(() => {
       transcriptWaitMs: duration.optional(),
       stopToTranscriptMs: duration.optional(),
       stopToComposerMs: duration.optional(),
+      /**
+       * The microphone sent no sound at all up to Stop (it is muted, or the
+       * system never connected it). Lets an empty transcript be told apart
+       * from one where speech went unheard.
+       */
+      microphoneSilent: z.boolean().optional(),
     })
     .strict();
 });

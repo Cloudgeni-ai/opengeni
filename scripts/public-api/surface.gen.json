@@ -13435,6 +13435,7 @@
         "$.connected": "boolean!",
         "$.connectionId": "string! null",
         "$.connectionLastUsedAt": "string? null",
+        "$.connectionRevoked": "const?=[\"true\"]",
         "$.contentSha256": "string!",
         "$.definitionId": "string!",
         "$.definitionProvenance": "ref(IntegrationDefinitionProvenance)!",
@@ -29157,6 +29158,7 @@
       "shape": {
         "$": "object",
         "$.finalizeMs": "number?",
+        "$.microphoneSilent": "boolean?",
         "$.purpose": "ref(RecordingCapturePurpose)!",
         "$.stopToComposerMs": "number?",
         "$.stopToLastPutMs": "number?",
@@ -29837,6 +29839,7 @@
         "$.id": "string!",
         "$.label": "string!",
         "$.origin": "ref(ConnectionOwnership)!",
+        "$.renamed": "boolean?",
         "$.type": "const!=[\"\\\"agent\\\"\"]"
       }
     },
@@ -29852,6 +29855,7 @@
         "$.label": "string!",
         "$.origin": "ref(ConnectionOwnership)!",
         "$.path": "string! null",
+        "$.renamed": "boolean?",
         "$.type": "const!=[\"\\\"app\\\"\"]"
       }
     },
@@ -29890,6 +29894,7 @@
         "$.collapsed": "boolean!",
         "$.icon": "string?",
         "$.id": "string!",
+        "$.incomplete": "boolean?",
         "$.items": "array!",
         "$.items[]": "ref(ResolvedSidebarChild)",
         "$.label": "string!",
@@ -43101,6 +43106,13 @@
     "@opengeni/sdk/realtime-websocket-transport": {
       "createRealtimeWebsocketTransportStarter": "value"
     },
+    "@opengeni/sdk/recording-silence": {
+      "MicrophoneSilence": "type",
+      "microphoneSilenceWatch": "value",
+      "SILENT_MICROPHONE_AFTER_MS": "value",
+      "SILENT_MICROPHONE_LEVEL": "value",
+      "SILENT_MICROPHONE_REOPENS": "value"
+    },
     "@opengeni/sdk/recordings": {
       "audioFileCreatedAt": "value",
       "audioFileDurationMilliseconds": "value",
@@ -43132,6 +43144,8 @@
       "LiveWebSocket": "type",
       "LiveWebSocketConstructor": "type",
       "localRecordingsOf": "value",
+      "MicrophoneSilence": "type",
+      "microphoneSilenceWatch": "value",
       "OpenGeniRecordingsClient": "value",
       "OpenGeniRecordingsTransport": "type",
       "preferredRecordingMimeType": "value",
@@ -43152,6 +43166,9 @@
       "RecordingUploadStatus": "type",
       "resamplePcm16": "value",
       "sha256Hex": "value",
+      "SILENT_MICROPHONE_AFTER_MS": "value",
+      "SILENT_MICROPHONE_LEVEL": "value",
+      "SILENT_MICROPHONE_REOPENS": "value",
       "StoredRecording": "type",
       "StoredRecordingChunk": "type",
       "SystemAudioCapture": "type",
@@ -47277,10 +47294,13 @@
       "verify"
     ],
     "AzureLiveDataChannel": [
+      "addEventListener",
       "asRtcDataChannel",
       "close",
+      "dispatchEvent",
       "drain",
       "readyState",
+      "removeEventListener",
       "send"
     ],
     "BrowserAccountsApiError": [
@@ -47358,6 +47378,11 @@
       "list",
       "open",
       "select"
+    ],
+    "ChannelEventTarget": [
+      "addEventListener",
+      "dispatchEvent",
+      "removeEventListener"
     ],
     "Chat": [
       "conversation",

@@ -5,6 +5,7 @@ import {
   applyWorkspaceSidebarChanges,
   mergeSidebarOptions,
   SIDEBAR_LAYOUT_VERSION,
+  sidebarNavItemId,
   type SidebarLayoutChange,
   type SidebarLayoutOptions,
   type StoredSidebarItem,
@@ -112,7 +113,9 @@ const idWords = (id: string) =>
     .join(" › ");
 
 /** The sidebar options a change can set, as a person reads them; the rest aren't shown. */
-const SIDEBAR_OPTION_WORDS: Readonly<Record<string, (value: unknown) => unknown>> = {
+const SIDEBAR_OPTION_WORDS: Readonly<
+  Record<string, (value: unknown, names: ReadonlyMap<string, string>) => unknown>
+> = {
   // Coded values ("sessions") read in words where changes are worded.
   appsPlacement: (value) => value,
   sessionsShowApps: (value) => value,
@@ -120,9 +123,15 @@ const SIDEBAR_OPTION_WORDS: Readonly<Record<string, (value: unknown) => unknown>
     Array.isArray(value)
       ? value.map((id) => (typeof id === "string" ? (NAV_ENTRY_WORDS[id] ?? idWords(id)) : id))
       : value,
-  navOrder: (value) =>
+  // Sidebar items placed among the entries (`item:<id>`) read by their names.
+  navOrder: (value, names) =>
     Array.isArray(value)
-      ? value.map((id) => (typeof id === "string" ? (NAV_ENTRY_WORDS[id] ?? idWords(id)) : id))
+      ? value.map((id) => {
+          if (typeof id !== "string") return id;
+          const item = sidebarNavItemId(id);
+          if (item === null) return NAV_ENTRY_WORDS[id] ?? idWords(id);
+          return names.get(item) ?? idWords(item);
+        })
       : "Default",
   navSetup: (value) =>
     Array.isArray(value)
@@ -254,12 +263,19 @@ function sidebarDerive(scope: "personal" | "workspace") {
         scope === "personal" &&
         !defaults &&
         (ownNext as Record<string, unknown>)[key] === undefined;
+      // The items' names, for items navOrder places among the entries.
+      const names = new Map<string, string>();
+      for (const list of [record.items, own.items])
+        if (Array.isArray(list))
+          for (const item of list)
+            if (plainObject(item) && typeof item.id === "string")
+              names.set(item.id, sidebarItemName(item));
       for (const [key, words] of Object.entries(SIDEBAR_OPTION_WORDS)) {
         const set = (options: SidebarLayoutOptions) =>
           JSON.stringify((options as Record<string, unknown>)[key]);
         if (set(ownNow) === set(ownNext)) continue;
-        const now = words(nowInEffect[key]);
-        const then = setBack(key) ? "Default" : words(nextInEffect[key]);
+        const now = words(nowInEffect[key], names);
+        const then = setBack(key) ? "Default" : words(nextInEffect[key], names);
         if (JSON.stringify(now) === JSON.stringify(then)) continue;
         before[key] = now;
         after[key] = then;

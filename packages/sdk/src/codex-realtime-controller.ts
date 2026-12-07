@@ -1,3 +1,4 @@
+import { domException } from "./dom-compat";
 import {
   CODEX_REALTIME_V3_MAX_EVENT_BYTES,
   CODEX_REALTIME_V3_PENDING_MAX_BYTES,
@@ -762,10 +763,10 @@ export function createCodexRealtimeController(
   };
 
   const closeBrowserResources = (releaseMedia = true): void => {
-    preparation?.abort.abort(new DOMException("Realtime preparation retired", "AbortError"));
+    preparation?.abort.abort(domException("Realtime preparation retired", "AbortError"));
     preparation = null;
     stopTimers();
-    pendingAbort?.abort(new DOMException("Codex realtime browser owner closed", "AbortError"));
+    pendingAbort?.abort(domException("Codex realtime browser owner closed", "AbortError"));
     pendingAbort = null;
     pendingGeneration = null;
     closeActive();
@@ -837,7 +838,7 @@ export function createCodexRealtimeController(
       });
       if (closed || stopping || signal.aborted) {
         acquired.getTracks().forEach((track) => track.stop());
-        throw signal.reason ?? new DOMException("Aborted", "AbortError");
+        throw signal.reason ?? domException("Aborted", "AbortError");
       }
       microphone = acquired;
       for (const track of acquired.getAudioTracks()) track.enabled = !state.inputMuted;
@@ -1228,7 +1229,7 @@ export function createCodexRealtimeController(
       const renewedMode = state.mode;
       if (!renewedMode || renewedMode.state !== "active") return;
       if (closed || stopping || owner !== record) {
-        throw new DOMException("Realtime connection generation was retired", "AbortError");
+        throw domException("Realtime connection generation was retired", "AbortError");
       }
       currentMode = renewedMode;
     }
@@ -1289,7 +1290,7 @@ export function createCodexRealtimeController(
         await active.bridge.flush().catch(() => undefined);
       }
       if (closed || stopping || abort.signal.aborted || pendingGeneration !== targetGeneration) {
-        throw abort.signal.reason ?? new DOMException("Aborted", "AbortError");
+        throw abort.signal.reason ?? domException("Aborted", "AbortError");
       }
       const localPreparation = preparation;
       const [media, prepared] = await Promise.all([
@@ -1302,7 +1303,7 @@ export function createCodexRealtimeController(
           : undefined,
       ]);
       if (closed || stopping || abort.signal.aborted || pendingGeneration !== targetGeneration) {
-        throw abort.signal.reason ?? new DOMException("Aborted", "AbortError");
+        throw abort.signal.reason ?? domException("Aborted", "AbortError");
       }
       if (preparation === localPreparation) preparation = null;
       const operationId = randomUUID();
@@ -1366,7 +1367,7 @@ export function createCodexRealtimeController(
         if (!ring) throw new Error("Incoming call preparation was retired");
         const expiry = Date.parse(currentMode.leaseExpiresAt) - Date.now();
         negotiationTimer = scheduleTimeout(
-          () => abort.abort(new DOMException("Incoming call expired", "AbortError")),
+          () => abort.abort(domException("Incoming call expired", "AbortError")),
           Math.max(0, expiry),
         );
         // No bridge exists yet, so neither context nor delivery acknowledgments
@@ -1393,7 +1394,7 @@ export function createCodexRealtimeController(
               reason: "browser_unload",
             })
             .catch(() => undefined);
-          throw abort.signal.reason ?? new DOMException("Incoming call was retired", "AbortError");
+          throw abort.signal.reason ?? domException("Incoming call was retired", "AbortError");
         }
         currentMode = accepted.mode;
         publish({ mode: currentMode });
@@ -1416,7 +1417,7 @@ export function createCodexRealtimeController(
             ),
           );
         }
-        throw abort.signal.reason ?? new DOMException("Aborted", "AbortError");
+        throw abort.signal.reason ?? domException("Aborted", "AbortError");
       }
       const activated = await options.client.activateCodexRealtimeConnection(
         options.workspaceId,
@@ -1455,7 +1456,7 @@ export function createCodexRealtimeController(
             ),
           );
         }
-        throw abort.signal.reason ?? new DOMException("Aborted", "AbortError");
+        throw abort.signal.reason ?? domException("Aborted", "AbortError");
       }
       clearNegotiationTimer();
       const previous = active;
@@ -1755,7 +1756,7 @@ export function createCodexRealtimeController(
     try {
       await begin(record, false);
     } catch (error) {
-      microphoneWarmup.abort(new DOMException("Realtime startup failed", "AbortError"));
+      microphoneWarmup.abort(domException("Realtime startup failed", "AbortError"));
       closeBrowserResources(false);
       const refusal = codexRealtimeRefusal(error);
       const failedMode = state.mode as SessionRealtimeMode | null;
@@ -1789,7 +1790,7 @@ export function createCodexRealtimeController(
       throw error;
     } finally {
       // A start that ended without connecting must not finish acquiring later.
-      if (!active) microphoneWarmup.abort(new DOMException("Realtime startup ended", "AbortError"));
+      if (!active) microphoneWarmup.abort(domException("Realtime startup ended", "AbortError"));
     }
   };
 
@@ -1987,7 +1988,7 @@ export function createCodexRealtimeController(
         error: null,
       });
       stopTimers();
-      pendingAbort?.abort(new DOMException("Realtime stopped", "AbortError"));
+      pendingAbort?.abort(domException("Realtime stopped", "AbortError"));
       pendingGeneration = null;
       const retiredTask = connectionTask;
       connectionTask = null;
@@ -2332,7 +2333,7 @@ function defaultRandomUUID(): string {
 
 function waitForDataChannelOpen(events: RTCDataChannel, signal: AbortSignal): Promise<void> {
   if (signal.aborted) {
-    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    return Promise.reject(signal.reason ?? domException("Aborted", "AbortError"));
   }
   if (events.readyState === "open") return Promise.resolve();
   if (events.readyState === "closing" || events.readyState === "closed") {
@@ -2359,7 +2360,7 @@ function waitForDataChannelOpen(events: RTCDataChannel, signal: AbortSignal): Pr
     };
     const onAbort = (): void => {
       cleanup();
-      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      reject(signal.reason ?? domException("Aborted", "AbortError"));
     };
     events.addEventListener("open", onOpen, { once: true });
     events.addEventListener("close", onClose, { once: true });
@@ -2399,10 +2400,10 @@ function stringValue(value: unknown): string | null {
 
 /** Reject when `signal` aborts without cancelling the shared `promise`. */
 async function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+  if (signal.aborted) throw signal.reason ?? domException("Aborted", "AbortError");
   let onAbort: (() => void) | undefined;
   const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    onAbort = () => reject(signal.reason ?? domException("Aborted", "AbortError"));
     signal.addEventListener("abort", onAbort, { once: true });
   });
   try {

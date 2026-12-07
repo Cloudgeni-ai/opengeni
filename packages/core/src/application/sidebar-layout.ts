@@ -142,6 +142,7 @@ function resolveChild(item: MergedSidebarChild, view: AppView): ResolvedSidebarC
         appId: app.appId,
         path: item.path ?? null,
         label: item.label ?? app.title,
+        ...(item.label ? { renamed: true } : {}),
         ...(item.icon ? { icon: item.icon } : {}),
       };
     }
@@ -163,6 +164,7 @@ function resolveChild(item: MergedSidebarChild, view: AppView): ResolvedSidebarC
         type: "agent",
         agentId: agent.agentId,
         label: item.label ?? agent.name,
+        ...(item.label ? { renamed: true } : {}),
         avatar: agentAvatar(agent),
       };
     }
@@ -204,6 +206,7 @@ function resolveItem(
     collapsed: item.collapsed ?? false,
     ...(item.icon ? { icon: item.icon } : {}),
     items: children,
+    ...(children.length < item.items.length ? { incomplete: true } : {}),
   };
 }
 

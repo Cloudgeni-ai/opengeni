@@ -11102,6 +11102,8 @@ export type ApiIntegrationInstallationSummary = {
   connected: boolean;
   requiresConnection: boolean;
   connectionId: string | null;
+  /** True when the bound connection was revoked. */
+  connectionRevoked?: true;
   /** When the bound connection was last used, or null when never or unbound. */
   connectionLastUsedAt?: string | null;
   ownership: "workspace" | "personal" | "none";

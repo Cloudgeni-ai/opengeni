@@ -2542,6 +2542,7 @@ export function createAppComposition(
         const mcp = buildOpenGeniMcpServer(mcpDeps, grant, {
           requestOrigin: new URL(c.req.url).origin,
           slackBotAvailable,
+          organizationAuthority: authorization,
           nangoReplacedSocialProviders: nangoReplacedSocialProviders(
             await nangoBackendsFor(routeDeps.db, routeDeps.settings),
           ),

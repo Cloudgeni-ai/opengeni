@@ -24,6 +24,8 @@ import {
   credentialHeadersHaveSecretReferences,
   isVaultCredentialConnection,
   MCP_DESTINATION_CONNECTION_ERRORS,
+  isMcpSetupConnectionError,
+  mcpSetupConnectionError,
 } from "@opengeni/contracts";
 import {
   isNangoConnectionCredential,
@@ -175,6 +177,19 @@ export type ResolveConnectionCredentialResult =
        * Present only while one is saved, so a healthy connection writes nothing.
        */
       clearMcpDestinationRefusal?: () => Promise<boolean>;
+      /**
+       * Record that the connector's server answered MCP setup with this HTTP
+       * error status, on the exact native credential version that was used.
+       * A diagnostic only: the connection stays active and keeps its version.
+       * Resolves false, writing nothing, when the same diagnostic is already
+       * saved or the connection changed since.
+       */
+      reportMcpSetupFailure?: (status: number) => Promise<boolean>;
+      /**
+       * Clear a saved setup diagnostic once setup listed the server's tools.
+       * Present only while one is saved, so a healthy connection writes nothing.
+       */
+      clearMcpSetupFailure?: () => Promise<boolean>;
       /** Actual provider grants; never inferred from requested connection scopes. */
       grantedScopes?: string[];
       /** Metadata-only owner attribution from the immediate pre-use fence. */
@@ -537,6 +552,17 @@ export type ConnectionBrokerDeps = {
     connectionId: string,
     subjectId?: string | null,
   ) => Promise<void>;
+  /**
+   * Save or clear a diagnostic on the exact active connection version, without
+   * changing its version. Absent: MCP setup diagnostics aren't recorded.
+   */
+  recordDiagnostic?: (
+    db: Database,
+    workspaceId: string,
+    lastError: string | null,
+    guard: ConnectionStatusGuard,
+    replacing?: string | null,
+  ) => Promise<boolean>;
   refresh: typeof refreshOAuthConnectionCredential;
   /** Test/adapter seam; standalone defaults to the database-backed refresh lock. */
   withRefreshLock?: typeof withConnectionRefreshLock;
@@ -833,12 +859,20 @@ export function buildConnectionTokenResolver(
     const savedDestinationError = Object.values<string>(MCP_DESTINATION_CONNECTION_ERRORS).find(
       (message) => message === cred.lastError,
     );
-    const recordDestinationDiagnostic = (lastError: string | null) =>
-      deps.setStatus(db, cred.workspaceId, "active", lastError, {
+    // The row as this resolve last wrote it. Destination writes stay guarded
+    // by the version read (one write per resolve), but clearing one bumps the
+    // version, so a setup diagnostic the same request saves after it (the
+    // address answered, but with an error) targets the new version.
+    let current = { version: cred.version, lastError: cred.lastError ?? null };
+    const recordDestinationDiagnostic = async (lastError: string | null) => {
+      const written = await deps.setStatus(db, cred.workspaceId, "active", lastError, {
         id: cred.id,
         version: cred.version,
         subjectId: cred.subjectId,
       });
+      if (written) current = { version: cred.version + 1, lastError };
+      return written;
+    };
     const destinationDiagnostics =
       recordUsage && inputCredentialTarget === "mcp" && connectionUseAttribution
         ? {
@@ -853,6 +887,36 @@ export function buildConnectionTokenResolver(
               : {}),
           }
         : {};
+    // The server answered setup with an error: a fact about the server, so
+    // the connection stays as it is, with its version, and is tried again.
+    const recordDiagnostic = deps.recordDiagnostic;
+    const savedSetupError = isMcpSetupConnectionError(cred.lastError);
+    const recordSetupDiagnostic = async (lastError: string | null) => {
+      const written = await recordDiagnostic!(
+        db,
+        cred.workspaceId,
+        lastError,
+        { id: cred.id, version: current.version, subjectId: cred.subjectId },
+        // Only over what was read, so a concurrent answer isn't lost.
+        current.lastError,
+      );
+      if (written) current = { ...current, lastError };
+      return written;
+    };
+    const setupDiagnostics =
+      recordDiagnostic &&
+      recordUsage &&
+      inputCredentialTarget === "mcp" &&
+      connectionUseAttribution &&
+      cred.status === "active"
+        ? {
+            reportMcpSetupFailure: async (status: number) =>
+              mcpSetupConnectionError(status) === current.lastError
+                ? false
+                : await recordSetupDiagnostic(mcpSetupConnectionError(status)),
+            ...(savedSetupError ? { clearMcpSetupFailure: () => recordSetupDiagnostic(null) } : {}),
+          }
+        : {};
     return {
       status: "ok",
       headers,
@@ -860,6 +924,7 @@ export function buildConnectionTokenResolver(
       connectionId: cred.id,
       connectionVersion: cred.version,
       ...destinationDiagnostics,
+      ...setupDiagnostics,
       // Reviewed bridges gate each tool on the provider's actual OAuth grants.
       ...(cred.providerDomain.toLowerCase() === "slack.com"
         ? { grantedScopes: normalizeSlackScopes(cred.grantedScopes) }

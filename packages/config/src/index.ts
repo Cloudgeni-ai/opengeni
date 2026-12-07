@@ -190,7 +190,7 @@ export const DEFAULT_MANAGED_EMAIL_FROM = "Opengeni <auth@mail.opengeni.ai>";
  * SPEAKER_MODELS_ARTIFACT_REFERENCE, the Helm values and `.env.example`.
  */
 export const DEFAULT_RECORDING_SPEAKER_MODELS_ARTIFACT =
-  "ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:9d8f699f5f2183c524ee612be496d7645551a241d468c9abfef489953b61556e";
+  "ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:d189f43ead668a08e7ad4121ed4ef55194a0436430247030f6349140bce798c7";
 
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const registryId = /^[A-Za-z0-9_-]+$/;
@@ -13524,7 +13524,9 @@ export type SandboxPlanLimit = {
  * self-serve organization
  * younger than the `new` tier's `organizationsYoungerThanMs`, and `embedded`
  * for an organization a host provisioned (its own external source is not a
- * signup one). A tier absent from the table is unbounded.
+ * signup one). A tier absent from the table is unbounded. A Free, young Free
+ * or plan-less organization that bought credit or had a paid subscription is
+ * bounded by the `pro` entry instead of its own (sandboxPlanLimitTier).
  *
  * What `none` means depends on OPENGENI_SUBSCRIPTION_PLANS_ENABLED. With
  * subscription plans on, subscription maintenance enrolls every organization
@@ -13600,6 +13602,7 @@ export const DEFAULT_SANDBOX_PLAN_LIMITS: SandboxPlanLimits = {
     viewerOnlyBoxesPerMember: 1,
     ...UNPAID_SANDBOX_BOUNDS,
   },
+  // Also an unpaid-tier organization that has paid (sandboxPlanLimitTier).
   pro: {
     viewerOnlyBoxesPerOrganization: 10,
     viewerOnlyBoxesPerMember: 3,
@@ -13854,10 +13857,58 @@ export function sandboxPlanTierUnpaid(
   return tier !== "none" || options.subscriptionPlansEnabled !== false;
 }
 
-/** Plan-limit fields that bound only organizations that have never paid. An
- * unpaid-tier organization that bought credit or had a paid subscription
- * (`paidHistory`) is a paying customer: it keeps its tier's viewer-only and
- * running-box limits but none of these. */
+/** The plan tier whose sandbox limits a paying customer on an unpaid tier
+ * gets (see sandboxPlanLimitTier). */
+export const SANDBOX_PAID_HISTORY_PLAN_TIER = "pro";
+
+/** The unpaid tiers a paying customer can be on. `restricted` is not one:
+ * paid history lifts the restriction itself (resolveSandboxPlanStanding). */
+const SANDBOX_PAID_HISTORY_RAISED_TIERS: readonly string[] = ["free", "new", "none"];
+
+/**
+ * The tier whose plan limits bound an organization with this standing: its
+ * own tier, except that an organization on a bounded unpaid tier (Free, a
+ * young Free or no plan row yet) that bought credit or had a paid
+ * subscription (`paidHistory`) is a paying customer and gets the limits of a
+ * paid plan (SANDBOX_PAID_HISTORY_PLAN_TIER) instead of the unpaid bounds.
+ * A tier the table leaves unbounded (for example `none` without subscription
+ * plans) stays unbounded, and `none` on a deployment without subscription
+ * plans keeps its own limits: there it is every organization's ordinary
+ * tier, not an unpaid one (sandboxPlanTierUnpaid). Its plan tier itself is
+ * unchanged.
+ */
+export function sandboxPlanLimitTier(
+  limits: SandboxPlanLimits,
+  standing: { tier: string; paidHistory?: boolean | undefined },
+  options: { subscriptionPlansEnabled?: boolean | undefined } = {},
+): string {
+  return standing.paidHistory === true &&
+    SANDBOX_PAID_HISTORY_RAISED_TIERS.includes(standing.tier) &&
+    sandboxPlanTierUnpaid(standing.tier, options) &&
+    Object.hasOwn(limits, standing.tier)
+    ? SANDBOX_PAID_HISTORY_PLAN_TIER
+    : standing.tier;
+}
+
+/** The plan limits that bound an organization with this standing (see
+ * sandboxPlanLimitTier). A tier absent from the table is unbounded. An
+ * organization that has paid never gets the unpaid-only fields
+ * (paidSandboxPlanLimit), even from a paid plan an operator gave them: lease
+ * admission does not meter or check those for it, so the reaper must not
+ * enforce them either. */
+export function sandboxPlanLimitForStanding(
+  limits: SandboxPlanLimits,
+  standing: { tier: string; paidHistory?: boolean | undefined },
+  options: { subscriptionPlansEnabled?: boolean | undefined } = {},
+): SandboxPlanLimit {
+  const tier = sandboxPlanLimitTier(limits, standing, options);
+  const limit = Object.hasOwn(limits, tier) ? (limits[tier] ?? {}) : {};
+  return standing.paidHistory === true ? paidSandboxPlanLimit(limit) : limit;
+}
+
+/** Plan-limit fields that bound only an organization that has not paid:
+ * one that has gets none of them, whatever its plan's limits say
+ * (sandboxPlanLimitForStanding). */
 export const UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS = [
   "runningBoxesPerPerson",
   "boxSecondsPerOrganizationPerDay",
@@ -13866,7 +13917,7 @@ export const UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS = [
   "cardTrialBoxSeconds",
 ] as const satisfies readonly (keyof SandboxPlanLimit)[];
 
-/** `limit` for an organization that has paid: without the unpaid-only bounds. */
+/** `limit` without UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS. */
 export function paidSandboxPlanLimit(limit: SandboxPlanLimit): SandboxPlanLimit {
   if (!UNPAID_ONLY_SANDBOX_PLAN_LIMIT_FIELDS.some((field) => limit[field] !== undefined)) {
     return limit;

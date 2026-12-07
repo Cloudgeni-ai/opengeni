@@ -442,13 +442,18 @@ import {
   type UpdateOrganizationApiKeyRequest,
 } from "@opengeni/contracts";
 import {
+  OrganizationApiKeyChangedError,
   organizationApiKeyAllowsWorkspace,
   organizationApiKeyPolicyProjection,
   readOrganizationApiKeyWorkspaceScopes,
   replaceOrganizationApiKeyWorkspaceScope,
+  sameOrganizationKeyAccess,
   validateOrganizationApiKeyWorkspaceScope,
 } from "./organization-api-key-access";
-export { OrganizationApiKeyWorkspaceScopeError } from "./organization-api-key-access";
+export {
+  OrganizationApiKeyChangedError,
+  OrganizationApiKeyWorkspaceScopeError,
+} from "./organization-api-key-access";
 export * from "./personal-api-keys";
 export * from "./account-deletion";
 export * from "./organization-privacy-preferences";
@@ -459,6 +464,7 @@ import {
   effectiveKeyPermissions,
   insertOrganizationServiceAccount,
   lockOrganizationServiceAccount,
+  OrganizationServiceAccountNotFoundError,
   OrganizationServiceAccountRoleError,
   permissionsBeyondServiceAccountRole,
   serviceAccountsForKeys,
@@ -1199,7 +1205,7 @@ import {
 } from "@opengeni/contracts";
 import {
   environmentsEncryptionKeyBytes,
-  paidSandboxPlanLimit,
+  sandboxPlanLimitForStanding,
   sandboxPlanTierUnpaid,
   UNPAID_SANDBOX_PLAN_TIERS,
   SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS,
@@ -5644,26 +5650,60 @@ export async function updateOrganizationApiKey(
   accountId: string,
   keyId: string,
   input: UpdateOrganizationApiKeyRequest,
+  options: {
+    /**
+     * The access the caller checked the change against. If the key's access
+     * changed since, this change is refused instead of applied on top
+     * (OrganizationApiKeyChangedError). Renames don't count.
+     */
+    expectedAccess?: Pick<ApiKey, "permissions" | "permissionMode" | "workspaceScope">;
+    /**
+     * The caller manages only keys held by member service accounts: a holder
+     * made an admin since refuses the change (OrganizationApiKeyChangedError).
+     */
+    memberHolderOnly?: boolean;
+  } = {},
 ): Promise<ApiKey | null> {
   return withRlsContext(db, { accountId, workspaceId: null }, async (tx) => {
-    const [prior] = await tx
-      .select()
-      .from(schema.apiKeys)
-      .where(
-        and(
-          eq(schema.apiKeys.accountId, accountId),
-          eq(schema.apiKeys.id, keyId),
-          isNull(schema.apiKeys.workspaceId),
-          eq(schema.apiKeys.credentialKind, "organization"),
-        ),
-      )
-      .for("update");
-    if (!prior) return null;
+    const keyMatch = and(
+      eq(schema.apiKeys.accountId, accountId),
+      eq(schema.apiKeys.id, keyId),
+      isNull(schema.apiKeys.workspaceId),
+      eq(schema.apiKeys.credentialKind, "organization"),
+    );
     const policy = input.policy ? normalizeOrganizationAccessPolicy(input.policy) : undefined;
+    // The holder first, then the key: the order service account changes lock
+    // them in. A key's holder never changes.
+    const [held] = await tx
+      .select({ serviceAccountId: schema.apiKeys.serviceAccountId })
+      .from(schema.apiKeys)
+      .where(keyMatch);
+    if (!held) return null;
+    const holder =
+      held.serviceAccountId && (policy || options.memberHolderOnly)
+        ? await lockOrganizationServiceAccount(tx, accountId, held.serviceAccountId).catch(
+            (error: unknown) => {
+              // A deleted holder can't have become an admin; its keys are revoked.
+              if (!policy && error instanceof OrganizationServiceAccountNotFoundError) return null;
+              throw error;
+            },
+          )
+        : null;
+    const [prior] = await tx.select().from(schema.apiKeys).where(keyMatch).for("update");
+    if (!prior) return null;
+    if (options.expectedAccess) {
+      const current = mapApiKey(
+        prior,
+        (await readOrganizationApiKeyWorkspaceScopes(tx, [prior])).get(prior.id),
+      );
+      if (!sameOrganizationKeyAccess(current, options.expectedAccess))
+        throw new OrganizationApiKeyChangedError();
+    }
     if (policy)
       await validateOrganizationApiKeyWorkspaceScope(tx, accountId, policy.workspaceScope);
-    if (policy && prior.serviceAccountId) {
-      const holder = await lockOrganizationServiceAccount(tx, accountId, prior.serviceAccountId);
+    if (options.memberHolderOnly && holder?.role === "admin")
+      throw new OrganizationApiKeyChangedError();
+    if (policy && holder) {
       const beyond = permissionsBeyondServiceAccountRole(holder.role, policy.permissions);
       if (beyond.length > 0) throw new OrganizationServiceAccountRoleError(beyond);
     }
@@ -14665,23 +14705,45 @@ export async function persistProviderOAuthConnection(
         ) {
           return null;
         }
+        const sameAccount = [
+          eq(schema.connections.workspaceId, input.workspaceId),
+          exactOwner,
+          eq(schema.connections.providerDomain, input.providerDomain),
+          eq(schema.connections.kind, "oauth2"),
+          sql`${schema.connections.metadata} ->> 'credentialRole' = ${input.credentialRole}`,
+          sql`${schema.connections.metadata} ->> 'providerFamily' = ${input.providerFamily}`,
+          sql`${schema.connections.metadata} ->> 'providerPrincipalId' = ${input.providerPrincipalId}`,
+        ];
+        // Reconnecting a row that was revoked while another live row holds the
+        // same account (a duplicate from before one live row per account)
+        // continues on that live row, as a new sign-in does: reactivating the
+        // revoked row would collide with it.
+        const live =
+          requested?.status === "revoked"
+            ? (
+                await tx
+                  .select(connectionMetadataColumns)
+                  .from(schema.connections)
+                  .where(
+                    and(
+                      ...sameAccount,
+                      ne(schema.connections.status, "revoked"),
+                      ne(schema.connections.id, requested.id),
+                    ),
+                  )
+                  .orderBy(desc(schema.connections.updatedAt), desc(schema.connections.id))
+                  .for("update")
+                  .limit(1)
+              )[0]
+            : undefined;
         const existing =
+          live ??
           requested ??
           (
             await tx
               .select(connectionMetadataColumns)
               .from(schema.connections)
-              .where(
-                and(
-                  eq(schema.connections.workspaceId, input.workspaceId),
-                  exactOwner,
-                  eq(schema.connections.providerDomain, input.providerDomain),
-                  eq(schema.connections.kind, "oauth2"),
-                  sql`${schema.connections.metadata} ->> 'credentialRole' = ${input.credentialRole}`,
-                  sql`${schema.connections.metadata} ->> 'providerFamily' = ${input.providerFamily}`,
-                  sql`${schema.connections.metadata} ->> 'providerPrincipalId' = ${input.providerPrincipalId}`,
-                ),
-              )
+              .where(and(...sameAccount))
               // A live row first: reactivating a revoked duplicate would
               // collide with the live row that holds the account.
               .orderBy(
@@ -19545,6 +19607,43 @@ export async function recordConnectionUsed(
           connectionExactSubject(subjectId),
         ),
       );
+  });
+}
+
+/**
+ * Save or clear a diagnostic on an active connection, such as a server that
+ * answered MCP setup with an error. It describes the server, not the
+ * credential: the version stays, so nothing holding the connection is
+ * invalidated. Writes only to the exact version that was read, still active,
+ * and only a change; false otherwise.
+ */
+export async function recordConnectionDiagnostic(
+  db: Database,
+  workspaceId: string,
+  lastError: string | null,
+  guard: { id: string; version: number; subjectId?: string | null },
+  /** Write only while the saved value is still this one (the value read). */
+  replacing?: string | null,
+): Promise<boolean> {
+  return await withConnectionSubjectRls(db, workspaceId, guard.subjectId, async (scopedDb) => {
+    const updated = await scopedDb
+      .update(schema.connections)
+      .set({ lastError })
+      .where(
+        and(
+          eq(schema.connections.workspaceId, workspaceId),
+          eq(schema.connections.id, guard.id),
+          eq(schema.connections.version, guard.version),
+          eq(schema.connections.status, "active"),
+          sql`${schema.connections.lastError} is distinct from ${lastError}`,
+          ...(replacing === undefined
+            ? []
+            : [sql`${schema.connections.lastError} is not distinct from ${replacing}`]),
+          connectionExactSubject(guard.subjectId),
+        ),
+      )
+      .returning({ id: schema.connections.id });
+    return updated.length > 0;
   });
 }
 
@@ -33590,6 +33689,16 @@ export type SessionCreateInput = {
    * copies no compatibility record for it.
    */
   archivedImport?: true;
+  /**
+   * `beforeCreateCommit` reauthorizes under the organization membership
+   * lifecycle lock, which reauthorization holds exclusively (external
+   * continuation authority). The create then takes that lock exclusively
+   * before any workspace or session lock, whatever its visibility, so the
+   * callback never upgrades a shared hold: two creates each holding it shared
+   * and then waiting to upgrade would deadlock. Other creates hold it shared
+   * (private and Site creates) or not at all.
+   */
+  organizationMembershipFence?: "exclusive";
   /** Trusted, transaction-local linkage run after the exact session row and
    * MCP metadata exist but before either can commit. It must perform database
    * work only; throwing rolls the complete create/replay transaction back. */
@@ -34303,7 +34412,13 @@ async function createSessionInTransaction(
   );
   const createIdempotencyKey = input.createIdempotencyKey ?? null;
   const createRequestedVisibility = input.visibility ?? "workspace_shared";
-  if (createRequestedVisibility === "user_private" || sessionMetadata._opengeniSiteOrigin) {
+  if (input.organizationMembershipFence === "exclusive") {
+    // Reauthorization in beforeCreateCommit takes this lock exclusively; take
+    // it that way first, ahead of every workspace and session lock.
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${input.accountId}`}, 0))`,
+    );
+  } else if (createRequestedVisibility === "user_private" || sessionMetadata._opengeniSiteOrigin) {
     // Private creation later proves the owner's live organization membership
     // and, for a fresh top-level organization session, reads the mutable
     // owner/admin enablement setting. Serialize both checks with organization
@@ -34311,8 +34426,12 @@ async function createSessionInTransaction(
     // parent row lock, so the canonical membership -> session lifecycle cannot
     // form a lock cycle. A committed keyed replay is still resolved below
     // before the mutable enablement check opens a fresh-create capability.
+    // Shared: those writers hold the key exclusively, while creates and other
+    // readers (external request authentication) must not queue behind each
+    // other. Nothing later in this transaction asks for it exclusively (1874);
+    // a create whose callback reauthorizes exclusively says so above.
     await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${input.accountId}`}, 0))`,
+      sql`select pg_advisory_xact_lock_shared(hashtextextended(${`organization-membership:${input.accountId}`}, 0))`,
     );
   }
   const { workspace, deploymentPolicy } = await lockWorkspaceForSessionCreate(
@@ -35054,8 +35173,9 @@ export async function getInitializedSessionCreateReplay(
     input.subjectId,
     async (scopedDb) => {
       if (input.visibility === "user_private") {
+        // The create's membership fence, held shared like the create holds it.
         await scopedDb.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${input.accountId}`}, 0))`,
+          sql`select pg_advisory_xact_lock_shared(hashtextextended(${`organization-membership:${input.accountId}`}, 0))`,
         );
       }
       await lockWorkspaceForSessionCreate(scopedDb, input.workspaceId, input.accountId);
@@ -51991,7 +52111,7 @@ export async function resolveSandboxComputeStanding(
     // subscription plans a plan-less organization is unbounded, but the
     // promotion decisions of its people still apply.
     const restrictable = UNPAID_SANDBOX_PLAN_TIERS.includes(standing.tier) && !standing.paidHistory;
-    const limit = sandboxPlanLimitFor(input.limits, standing.tier);
+    const limit = sandboxPlanLimitForStanding(input.limits, standing, plans);
     const needsSeconds =
       bounded &&
       (limit.boxSecondsPerOrganizationPerDay !== undefined ||
@@ -54114,23 +54234,26 @@ async function acquireLeaseOnce(
         // The standing read before this transaction carries the tier (and any
         // linked restriction); without one (no plan limits, or its read
         // failed) the tier is read here.
-        const planTier =
+        const planStanding: Pick<SandboxPlanStanding, "tier" | "paidHistory"> | null =
           standing !== null
-            ? standing.tier
+            ? standing
             : input.sandboxPlanLimits || (input.viewerOnlyBoxLimit ?? 0) > 0
-              ? await resolveSandboxPlanTier(tx, accountId, input.sandboxPlanLimits)
+              ? await resolveSandboxPlanStanding(tx, accountId, input.sandboxPlanLimits)
               : null;
+        const planTier = planStanding?.tier ?? null;
         const viewerOnlyBoxLimit =
           planTier !== null && sandboxPlanTierExemptFromViewerOnlyBounds(planTier)
             ? 0
             : (input.viewerOnlyBoxLimit ?? 0);
         // An unpaid-tier organization that bought credit or paid for a plan
-        // is a paying customer: none of the unpaid-only bounds apply.
-        const tierLimit =
-          input.sandboxPlanLimits && planTier !== null
-            ? sandboxPlanLimitFor(input.sandboxPlanLimits, planTier)
+        // is a paying customer: it gets a paid plan's limits, not the unpaid
+        // bounds (sandboxPlanLimitTier).
+        const planLimit =
+          input.sandboxPlanLimits && planStanding !== null
+            ? sandboxPlanLimitForStanding(input.sandboxPlanLimits, planStanding, {
+                subscriptionPlansEnabled: input.subscriptionPlansEnabled,
+              })
             : {};
-        const planLimit = standing?.paidHistory ? paidSandboxPlanLimit(tierLimit) : tierLimit;
         // Free-compute bounds shared by every holder kind (docs/deployment.md,
         // "Free compute bounds"). A closed tier (running limit 0) or a spent
         // daily box-time budget refuses every holder, including a join, a
@@ -54724,7 +54847,7 @@ async function acquireLeaseOnce(
           return {
             role,
             ...(planTier !== null ? { sandboxPlanTier: planTier } : {}),
-            ...(standing?.paidHistory ? { sandboxPaidHistory: true } : {}),
+            ...(planStanding?.paidHistory ? { sandboxPaidHistory: true } : {}),
             lease: {
               ...mapLeaseRow(updated),
               historicalRecoveryAuthorized:
@@ -104338,6 +104461,7 @@ function connectionBrokerDeps(): ConnectionBrokerDeps {
     recordRefresh: recordConnectionTokenRefresh,
     setStatus: setConnectionStatus,
     recordUsed: recordConnectionUsed,
+    recordDiagnostic: recordConnectionDiagnostic,
     refresh: refreshOAuthConnectionCredentialCore,
     findGrantReauthSiblings: oauthGrantReauthSiblings,
     encrypt: encryptEnvironmentValue,
