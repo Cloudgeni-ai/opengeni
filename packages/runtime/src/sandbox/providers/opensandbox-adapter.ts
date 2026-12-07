@@ -1385,12 +1385,14 @@ export class OpenSandboxSession {
   }
 
   /** Rename the uploaded temporary file into place. Returns the move's error
-   * when execd refused it, which leaves the temporary file where it was, and
-   * null once the file is in place. A failed move whose temporary file is gone
-   * was committed by execd with its response lost: it counts as done when a
-   * file of the uploaded size is at `target`, and throws otherwise. The
-   * target is never removed here, so a lost response cannot delete the file
-   * it just put in place. */
+   * when it failed with the temporary file still in place and a file already
+   * at `target`, the only case in which execd refuses a rename, and null once
+   * the file is in place. A failed move with nothing at `target` throws, so a
+   * request that never reached execd cannot lead the caller to delete a file.
+   * A failed move whose temporary file is gone was committed by execd with
+   * its response lost: it counts as done when a file of the uploaded size is
+   * at `target`, and throws otherwise. The target is never removed here, so a
+   * lost response cannot delete the file it just put in place. */
   private async moveSecretFile(
     provider: ProviderSandbox,
     partial: string,
@@ -1401,8 +1403,11 @@ export class OpenSandboxSession {
       await provider.files.moveFiles([{ src: partial, dest: target }]);
       return null;
     } catch (error) {
-      if (await fileInfoOrNull(provider, partial)) return error;
       const placed = await fileInfoOrNull(provider, target);
+      if (await fileInfoOrNull(provider, partial)) {
+        if (placed?.type === "file") return error;
+        throw error;
+      }
       if (placed?.type === "file" && placed.size === size) return null;
       throw error;
     }

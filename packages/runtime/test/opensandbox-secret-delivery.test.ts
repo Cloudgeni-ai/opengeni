@@ -100,6 +100,9 @@ class HostExecd {
   /** Commit the next renames, then answer them with a provider error, as
    * when a proxy drops execd's response. */
   loseMoveResponses = 0;
+  /** Fail the next renames before execd handles them, as when a proxy
+   * rejects the request. */
+  failMovesBeforeCommit = 0;
   private executions = 0;
   private readonly server = Bun.serve({
     hostname: "127.0.0.1",
@@ -212,6 +215,10 @@ class HostExecd {
         return Response.json({});
       }
       if (route === "POST /files/mv") {
+        if (this.failMovesBeforeCommit > 0) {
+          this.failMovesBeforeCommit -= 1;
+          return this.failure(502, "upstream connection refused");
+        }
         for (const item of JSON.parse(text) as Array<{ src: string; dest: string }>) {
           if (!existsSync(this.host(item.src))) return this.failure(404, "source path not found");
           if (existsSync(this.host(item.dest))) {
@@ -280,8 +287,8 @@ class HostExecd {
           stderr: "pipe",
         });
         const [stdout, stderr, exitCode] = await Promise.all([
-          new Response(child.stdout).text().then((text) => this.toBox(text)),
-          new Response(child.stderr).text().then((text) => this.toBox(text)),
+          new Response(child.stdout).text().then((output) => this.toBox(output)),
+          new Response(child.stderr).text().then((output) => this.toBox(output)),
           child.exited,
         ]);
         const event = (value: Record<string, unknown>) =>
@@ -755,6 +762,42 @@ describe("the OpenSandbox secret file write", () => {
     const uploads = h.execd.uploads.length;
     await h.session.writeSecretFile({ path, content: encode("fake-value-two") });
     expect(h.execd.uploads.length).toBe(uploads);
+  }, 60_000);
+
+  test("a rename that fails before execd handles it deletes no delivered file", async () => {
+    const h = await harness();
+    const path = `${h.scopeDir}/file`;
+    const encode = (text: string) => new TextEncoder().encode(text);
+    const deletedPaths = () =>
+      h.execd.requests
+        .filter((request) => request.method === "DELETE")
+        .flatMap((request) =>
+          new URL(request.url, "http://execd.test").searchParams.getAll("path"),
+        );
+
+    // First delivery, nothing at the target: the failure surfaces, only the
+    // temporary file is removed, and no target delete is sent.
+    h.execd.failMovesBeforeCommit = 1;
+    await expect(
+      h.session.writeSecretFile({ path, content: encode("fake-value-one") }),
+    ).rejects.toThrow();
+    expect(h.execd.failMovesBeforeCommit).toBe(0);
+    expect(deletedPaths()).not.toContain(path);
+    expect(readdirSync(h.host(h.scopeDir))).toEqual([]);
+
+    // The next delivery lands.
+    await h.session.writeSecretFile({ path, content: encode("fake-value-one") });
+    expect(readFileSync(h.host(path), "utf8")).toBe("fake-value-one");
+
+    // A file removed underneath a delivery (the attempt ended) and a rename
+    // that fails before execd handles it: still no delete of the target.
+    rmSync(h.host(path));
+    h.execd.failMovesBeforeCommit = 1;
+    await expect(
+      h.session.writeSecretFile({ path, content: encode("fake-value-two") }),
+    ).rejects.toThrow();
+    expect(deletedPaths()).not.toContain(path);
+    expect(readdirSync(h.host(h.scopeDir))).toEqual([]);
   }, 60_000);
 
   test("remembers secretfiles it delivered, never a per-command env file", async () => {
