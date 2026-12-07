@@ -4086,7 +4086,15 @@ async function createSessionForRequestInFileScope(
     });
   }
   requireExplicitPermissionDelegation(grant, firstPartyMcpPermissions ?? []);
-  requireAgentOrganizationPermissionsHeld(authorization, grant, firstPartyMcpPermissions ?? []);
+  // A child keeps what its parent's agent literally holds (that was checked
+  // when the parent got it); anything else needs the caller's own grant.
+  requireAgentOrganizationPermissionsHeld(
+    authorization,
+    grant,
+    (firstPartyMcpPermissions ?? []).filter(
+      (permission) => !parentFirstPartyMcpPermissions?.includes(permission),
+    ),
+  );
   for (const permission of firstPartyMcpPermissions ?? []) {
     if (!hasPermission(grant.permissions, permission)) {
       throw new HTTPException(403, {
@@ -6189,11 +6197,6 @@ export async function updateSessionToolPolicy(
       requestedFirstPartyMcpPermissions,
     );
     requireExplicitPermissionDelegation(grant, requestedFirstPartyMcpPermissions);
-    requireAgentOrganizationPermissionsHeld(
-      authorization,
-      grant,
-      requestedFirstPartyMcpPermissions,
-    );
     for (const permission of requestedFirstPartyMcpPermissions) {
       if (!hasPermission(grant.permissions, permission)) {
         throw new HTTPException(403, {
@@ -6537,6 +6540,16 @@ export async function updateSessionToolPolicy(
       const currentFirstPartyMcpPermissions = [
         ...(session.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS),
       ];
+      // What the chat already holds may stay; an organization power it gains
+      // needs the caller's own organization grant.
+      if (requestedFirstPartyMcpPermissions)
+        requireAgentOrganizationPermissionsHeld(
+          authorization,
+          grant,
+          requestedFirstPartyMcpPermissions.filter(
+            (permission) => !currentFirstPartyMcpPermissions.includes(permission),
+          ),
+        );
       if (requestedFirstPartyMcpPermissions && session.parentSessionId) {
         const parent = await context.getLockedSession(session.parentSessionId);
         if (!parent) {

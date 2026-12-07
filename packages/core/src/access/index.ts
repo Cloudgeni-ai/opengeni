@@ -255,11 +255,13 @@ export function requireExplicitPermissionDelegation(
 }
 
 /**
- * Organization powers in a chat's agent permissions. The agent's token reads
- * its permissions as an organization grant too, so whoever sets them must hold
- * each organization power in their own organization grant, the rule for
- * workspace keys: a Workspace admin role never covers them. A child chat's
- * creator is its parent's agent, which holds exactly what its own creator gave.
+ * Organization powers a chat's agent gains. The agent's token reads its
+ * permissions as an organization grant too, so whoever gives one must hold it
+ * in their own organization grant (or `account:admin`), the rule for
+ * workspace keys: a Workspace admin role never covers them. Callers pass only
+ * what the chat gains: what it, or a child's parent, already holds literally
+ * was checked when it was given. Without a matching authorization nothing is
+ * held, so such a caller gives none.
  */
 export function requireAgentOrganizationPermissionsHeld(
   authorization: AccessGrantAuthorization | undefined,
@@ -1290,9 +1292,10 @@ export function holdsOrganizationAdministration(
 
 /**
  * Whether the organization's owner acts here: signed in as themselves, or
- * through their own personal key or connected agent, whatever its setting.
- * Only the resolvers' own contexts count, so a role claimed elsewhere (an
- * agent's token, a key) never does.
+ * through their own personal key or connected agent. It says nothing about
+ * that agent's access setting (`delegatedHumanAccessSetting`), which still
+ * limits it. Only the resolvers' own contexts count, so a role claimed
+ * elsewhere (an agent's token, a key) never does.
  */
 export function holdsOrganizationOwnership(
   context: AccessContext,
