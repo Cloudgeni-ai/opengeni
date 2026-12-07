@@ -238,6 +238,98 @@ describe("Amazon Bedrock Chat Completions route", () => {
     expect(calls.some((call) => call.headers.has("x-opengeni-bedrock-injected-cache"))).toBe(false);
   });
 
+  // A strict tool with `unions` nullable parameters, one of them nested.
+  const strictTool = (name: string, unions: number) => ({
+    type: "function" as const,
+    name,
+    description: name,
+    strict: true,
+    parameters: {
+      type: "object" as const,
+      properties: {
+        nested: {
+          type: "object",
+          properties: { value: { type: ["string", "null"] } },
+          required: ["value"],
+          additionalProperties: false,
+        },
+        ...Object.fromEntries(
+          Array.from({ length: unions - 1 }, (_, index) => [
+            `field${index}`,
+            { anyOf: [{ type: "string" }, { type: "null" }] },
+          ]),
+        ),
+      },
+      required: ["nested", ...Array.from({ length: unions - 1 }, (_, index) => `field${index}`)],
+      additionalProperties: false,
+    },
+  });
+  const strictFlags = (call: Call) => call.body.tools.map((tool: any) => tool.function.strict);
+
+  test("tools past Bedrock's strict limits are sent non-strict, in order and the same way each time", async () => {
+    const { calls, fetch } = recorder(
+      () => Response.json(completion()),
+      () => Response.json(completion()),
+      () => Response.json(completion()),
+    );
+    const model = ergoModel(chatProvider(), fetch);
+    // 6 + 6 + 6 unions exceed 16: the third tool is relaxed, the small fourth still fits.
+    const unionHeavy = [
+      strictTool("a", 6),
+      strictTool("b", 6),
+      strictTool("c", 6),
+      strictTool("d", 2),
+    ];
+    await getOrCreateTrace(() => model.getResponse(request({ tools: unionHeavy as any })));
+    await getOrCreateTrace(() =>
+      model.getResponse(request({ input: "Again", tools: unionHeavy as any })),
+    );
+    expect(calls.map(strictFlags)).toEqual([
+      [true, true, false, true],
+      [true, true, false, true],
+    ]);
+    // Relaxed tools keep their schema.
+    expect(calls[0]!.body.tools[2].function.parameters).toEqual(unionHeavy[2]!.parameters);
+    // At most 20 strict tools.
+    const many = Array.from({ length: 22 }, (_, index) => ({
+      ...strictTool(`t${index}`, 1),
+      parameters: {
+        type: "object" as const,
+        properties: { q: { type: "string" } },
+        required: ["q"],
+        additionalProperties: false,
+      },
+    }));
+    await getOrCreateTrace(() => model.getResponse(request({ tools: many as any })));
+    expect(strictFlags(calls[2]!)).toEqual([
+      ...Array.from({ length: 20 }, () => true),
+      false,
+      false,
+    ]);
+  });
+
+  test("a refusal naming the strict tools is retried once with none strict", async () => {
+    const refusal = () =>
+      Response.json(
+        {
+          error: {
+            message:
+              "Too many union-typed parameters across strict tools: a request allows at most 8, this one has 9",
+            type: "invalid_request_error",
+            code: "validation_error",
+          },
+        },
+        { status: 400 },
+      );
+    const { calls, fetch } = recorder(refusal, () => Response.json(completion()));
+    const model = ergoModel(chatProvider(), fetch);
+    const result = await getOrCreateTrace(() =>
+      model.getResponse(request({ tools: [strictTool("a", 9)] as any })),
+    );
+    expect(result.output.length).toBeGreaterThan(0);
+    expect(calls.map(strictFlags)).toEqual([[true], [false]]);
+  });
+
   test("a refusal of the cache fields themselves steps back to none within the same request", async () => {
     const refusal = () =>
       Response.json(

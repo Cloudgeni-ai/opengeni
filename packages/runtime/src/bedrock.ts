@@ -508,10 +508,65 @@ function withoutCacheBreakpoints(body: Json, level: "system" | "none"): boolean 
 }
 
 /**
+ * Bedrock's Chat Completions route refuses a request with more than 20
+ * strict tools, or more than 16 union-typed parameters (`anyOf`/`oneOf` or a
+ * list of types, at any depth) across its strict tools.
+ */
+const STRICT_TOOL_LIMIT = 20;
+const STRICT_UNION_LIMIT = 16;
+
+/** Union-typed schema nodes, counted at any depth (`$defs` included, once). */
+function unionCount(schema: unknown): number {
+  if (Array.isArray(schema)) return schema.reduce((sum: number, item) => sum + unionCount(item), 0);
+  if (!schema || typeof schema !== "object") return 0;
+  const node = schema as Json;
+  const own =
+    Array.isArray(node.anyOf) ||
+    Array.isArray(node.oneOf) ||
+    (Array.isArray(node.type) && node.type.length > 1)
+      ? 1
+      : 0;
+  let nested = 0;
+  for (const [key, value] of Object.entries(node))
+    if (key !== "enum" && key !== "const" && key !== "default" && key !== "examples")
+      nested += unionCount(value);
+  return own + nested;
+}
+
+/**
+ * Keep tools strict, in order, while they fit Bedrock's limits; send the rest
+ * with `strict: false` and the same schema. Deterministic for a tool list, so
+ * the request prefix stays cacheable. `all` relaxes every tool.
+ */
+function fitStrictTools(body: Json, all = false): boolean {
+  if (!Array.isArray(body.tools)) return false;
+  let changed = false;
+  let tools = 0;
+  let unions = 0;
+  for (const tool of body.tools as Json[]) {
+    const fn = tool?.function as Json | undefined;
+    if (fn?.strict !== true) continue;
+    const count = all ? Infinity : unionCount(fn.parameters);
+    if (tools + 1 <= STRICT_TOOL_LIMIT && unions + count <= STRICT_UNION_LIMIT) {
+      tools += 1;
+      unions += count;
+      continue;
+    }
+    fn.strict = false;
+    changed = true;
+  }
+  return changed;
+}
+
+/**
  * The fetch the OpenAI client uses on Bedrock's Chat Completions route:
  * drops the SDK's placeholder credential and signs each request with SigV4,
  * using the same identity (and per-person attribution role) as the Messages
  * route. SigV4 signs the body's hash, so the body is read whole first.
+ *
+ * Tools past Bedrock's strict-tool limits are sent non-strict (see
+ * {@link fitStrictTools}); if Bedrock still refuses the strict tools, the same
+ * request is retried with none strict.
  *
  * If Bedrock refuses a request because of the cache fields Opengeni added,
  * the same request steps back, first to only the system prompt's
@@ -569,11 +624,25 @@ export function bedrockChatFetch(
     if (remembered && Date.now() - remembered.at > BETA_RETRY_MS)
       refusedCacheBreakpoints.delete(key);
     const fallback = injected ? refusedCacheBreakpoints.get(key)?.level : undefined;
+    const fitted = parsed ? fitStrictTools(parsed) : false;
     let body =
-      parsed && fallback && withoutCacheBreakpoints(parsed, fallback)
+      parsed && ((fallback && withoutCacheBreakpoints(parsed, fallback)) || fitted)
         ? JSON.stringify(parsed)
         : text;
-    const response = await send(url, init, body);
+    let response = await send(url, init, body);
+    if (!response.ok && parsed && response.status === 400) {
+      const error = await response.text();
+      if (/strict tools/iu.test(error) && fitStrictTools(parsed, true)) {
+        body = JSON.stringify(parsed);
+        response = await send(url, init, body);
+      } else {
+        response = new Response(error, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        });
+      }
+    }
     if (response.ok) return openAIShaped(response);
     const error = await response.text();
     const refusesCache = (status: number, message: string) =>

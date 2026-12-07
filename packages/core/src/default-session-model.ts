@@ -1,6 +1,7 @@
 import {
   canonicalizeConfiguredModelId,
   CLAUDE_CONNECTION_KINDS,
+  resolveModelProviderForTurn,
   type ClaudeConnectionCatalog,
   type ConfiguredModel,
   type Settings,
@@ -92,6 +93,21 @@ export function clampReasoningEffortForConfiguredModel(
   const ceiling = REASONING_EFFORT_ORDER.indexOf(preferred);
   const below = options.filter((effort) => REASONING_EFFORT_ORDER.indexOf(effort) <= ceiling);
   return below.at(-1) ?? defaultReasoningEffortForConfiguredModel(model, fallback);
+}
+
+/**
+ * Fit an effort nobody chose for this model (the deployment default, or one
+ * inherited from a parent turn) to what the model supports, the way the web
+ * picker does. An effort a caller chose explicitly is never passed through
+ * this: a model that cannot run it refuses it.
+ */
+export function fitInheritedReasoningEffort(
+  settings: Settings,
+  modelId: string,
+  effort: ReasoningEffort,
+): ReasoningEffort {
+  const model = resolveModelProviderForTurn(settings, modelId)?.model;
+  return model ? clampReasoningEffortForConfiguredModel(model, effort, effort) : effort;
 }
 
 function findSelection(
@@ -240,7 +256,15 @@ export function selectDefaultSessionModel(input: DefaultSessionModelInput): Defa
     if (credits) return credits;
   }
   if (deployment && isWorkspaceModelAdmissible(deployment)) {
-    return { model: deployment.model.id, reasoningEffort: fallbackEffort, source: "deployment" };
+    return {
+      model: deployment.model.id,
+      reasoningEffort: clampReasoningEffortForConfiguredModel(
+        deployment.model,
+        fallbackEffort,
+        fallbackEffort,
+      ),
+      source: "deployment",
+    };
   }
   const fallback = input.selections.find(isWorkspaceModelAdmissible);
   return fallback

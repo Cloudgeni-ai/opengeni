@@ -31,6 +31,7 @@ import {
 import {
   clampReasoningEffortForConfiguredModel,
   creditsDefaultSessionModel,
+  fitInheritedReasoningEffort,
   loadWorkspaceClaudeSubscriptionReadiness,
   resolveDefaultSessionModel,
   resolveDefaultSessionModelForSelections,
@@ -178,9 +179,10 @@ function decide(
 describe("default model precedence", () => {
   test("neither a subscription nor credits keeps the free deployment default", () => {
     const settings = hostedSettings();
+    // The deployment effort (high) fitted to what the free model offers.
     expect(decide(settings)).toEqual({
       model: DEFAULT_OPENROUTER_MODEL_ID,
-      reasoningEffort: settings.openaiReasoningEffort,
+      reasoningEffort: "medium",
       source: "deployment",
     });
   });
@@ -237,6 +239,30 @@ describe("default model precedence", () => {
       reasoningEffort: "high",
       source: "subscription",
     });
+  });
+
+  test("the deployment effort is fitted to a deployment default model that cannot run it", () => {
+    // Sonnet 4.6 offers low to max; the deployment-wide default is xhigh.
+    const settings = testSettings({
+      bedrockRegion: "eu-north-1",
+      openaiModel: "bedrock/eu.anthropic.claude-sonnet-4-6",
+      openaiAllowedModels: "bedrock/eu.anthropic.claude-sonnet-4-6",
+      openaiReasoningEffort: "xhigh",
+    });
+    expect(decide(settings)).toEqual({
+      model: "bedrock/eu.anthropic.claude-sonnet-4-6",
+      reasoningEffort: "high",
+      source: "deployment",
+    });
+    // Sessions and schedules that name the model but no effort fit it the same way.
+    expect(
+      fitInheritedReasoningEffort(settings, "bedrock/eu.anthropic.claude-sonnet-4-6", "xhigh"),
+    ).toBe("high");
+    expect(
+      fitInheritedReasoningEffort(settings, "bedrock/eu.anthropic.claude-sonnet-4-6", "max"),
+    ).toBe("max");
+    // A model the catalog cannot resolve keeps the effort; admission refuses it.
+    expect(fitInheritedReasoningEffort(settings, "not-configured", "xhigh")).toBe("xhigh");
   });
 
   test("a connected SuperGrok subscription is used when it is the only one", () => {
@@ -936,7 +962,7 @@ describe("server-side default model resolution", () => {
     await spendCredits(grant, 10_000_000);
     expect(await resolveDefaultSessionModel(db, settings, context)).toEqual({
       model: DEFAULT_OPENROUTER_MODEL_ID,
-      reasoningEffort: settings.openaiReasoningEffort,
+      reasoningEffort: "medium",
       source: "deployment",
     });
     // Usage that settles after the balance ran out leaves it negative.
@@ -1054,7 +1080,8 @@ describe("server-side default model resolution", () => {
     await addCredits(grant);
     const retried = await createSessionForRequest(deps, grant, grant.workspaceId, request);
     expect(retried.model).toBe(DEFAULT_OPENROUTER_MODEL_ID);
-    expect(retried.reasoningEffort).toBe(settings.openaiReasoningEffort);
+    // The deployment effort fitted to the free model.
+    expect(retried.reasoningEffort).toBe("medium");
     // A fresh create without a key resolves again.
     const fresh = await createSessionForRequest(deps, grant, grant.workspaceId, {
       ...request,
