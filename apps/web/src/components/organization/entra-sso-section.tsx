@@ -65,6 +65,10 @@ export const ENTRA_SSO_RETURN_MESSAGES: Record<string, { ok: boolean; text: stri
     ok: false,
     text: "Sign in to Opengeni as an owner or admin of this organization, then connect again.",
   },
+  sso_not_offered: {
+    ok: false,
+    text: "Single sign-on is no longer offered to this organization, so the tenant wasn't connected.",
+  },
 };
 
 function path(organizationId: string): string {

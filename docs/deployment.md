@@ -1638,8 +1638,13 @@ What the setting does not do:
   single sign-on. A tenant connected earlier that no longer matches stays
   connected until an admin disconnects it; nobody can sign in through it. Its
   admins can turn its SSO or Require SSO off, remove domains or disconnect it,
-  but not turn either on or add domains, so the restriction cannot lock its
-  domains out.
+  but not turn either on or add domains. Require SSO that is already on stays
+  on, though, and still keeps its domains from password and other sign-in.
+  Before applying the tenant restriction, turn off Require SSO for any tenant
+  the new setting will exclude and verify that a covered user can sign in
+  another way. Otherwise covered users other than the emergency owner cannot
+  sign back in until an owner turns off Require SSO or the restriction is
+  reverted.
 
 It is not a secret: with Helm, set it under `config`. The chart also accepts
 it in the runtime Secret with the other Microsoft settings; set it in one
@@ -1662,8 +1667,11 @@ access and no migration, and it changes nothing about billing, seats or
 credits. Each organization's owner or admin still connects their own tenant,
 and only an owner can turn on **Require SSO**. Setting it back to
 `enterprise_plan` hides the settings from organizations that are not
-connected; an organization that is already connected keeps its settings, can
-turn SSO off or disconnect, and its people keep signing in.
+connected, and a connection an admin started before the change is not saved
+when they come back from Microsoft. An organization that is already connected
+keeps its settings and its people keep signing in; its admins can turn SSO or
+Require SSO off, remove domains or disconnect, but not turn either on or add
+domains.
 
 The setting only decides who may connect. Microsoft sign-in itself must be
 configured as above, and SSO sign-ins follow

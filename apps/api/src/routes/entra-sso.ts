@@ -95,7 +95,8 @@ type ConnectError =
   | "domains_unavailable"
   | "tenant_in_use"
   | "require_sso_on"
-  | "not_organization_admin";
+  | "not_organization_admin"
+  | "sso_not_offered";
 
 function hmac(secret: string, label: string, value: string): Buffer {
   return createHmac("sha256", secret).update(`${label}:${value}`).digest();
@@ -326,21 +327,23 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
     });
     const current = await getEntraSsoConnection(deps.db, accountId);
     const turningOn = request.requireSso === true && !current?.requireSso;
+    // Turning SSO or Require SSO on, or adding a domain to SSO that is on (or
+    // turned on by this change). Turning them off and removing domains are not.
+    const addsDomains = Boolean(
+      request.domains?.some((domain) => !current?.domains.includes(domain.trim().toLowerCase())),
+    );
+    const widens =
+      (request.enabled === true && !current?.enabled) ||
+      turningOn ||
+      (Boolean(request.enabled ?? current?.enabled) && addsDomains);
     // A deployment restricted to another Microsoft tenant signs nobody in from
     // this one (the restriction can come after connecting), so SSO for it could
-    // only lock its domains out. Turning it on or widening it is refused for
-    // everyone; turning it off, narrowing it and disconnecting stay available.
+    // only lock its domains out. Widening it is refused for everyone; turning it
+    // off, narrowing it and disconnecting stay available.
     if (
       current &&
-      !microsoftTenantAllowed(deps.settings.managedAuthMicrosoftTenantId, current.tenantId) &&
-      ((request.enabled === true && !current.enabled) ||
-        turningOn ||
-        ((request.enabled ?? current.enabled) &&
-          Boolean(
-            request.domains?.some(
-              (domain) => !current.domains.includes(domain.trim().toLowerCase()),
-            ),
-          )))
+      widens &&
+      !microsoftTenantAllowed(deps.settings.managedAuthMicrosoftTenantId, current.tenantId)
     ) {
       throw new ApiHttpError(422, {
         code: "validation_failed",
@@ -355,14 +358,10 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
     let emergencyOwnerSubjectId: string | undefined;
     if (turningOn || current?.requireSso) requireOwner(context, accountId, subjectId);
     if (turningOn) emergencyOwnerSubjectId = subjectId;
-    // Turning SSO on needs it offered to the organization; turning it off never does.
-    if (
-      (request.enabled === true && !current?.enabled) ||
-      turningOn ||
-      (request.domains && current?.enabled)
-    ) {
-      requireOffered(await offeredTo(accountId));
-    }
+    // Widening SSO needs it offered to the organization; turning it off and
+    // removing domains never do, so an organization it stopped being offered
+    // to can still release its domains.
+    if (widens) requireOffered(await offeredTo(accountId));
     try {
       const result = await updateEntraSsoConnection(deps.db, accountId, {
         expectedRevision: request.expectedRevision,
@@ -422,6 +421,9 @@ export function registerEntraSsoRoutes(app: Hono, deps: ApiRouteDeps): void {
     } catch {
       return back(state, "not_organization_admin");
     }
+    // SSO may have stopped being offered to the organization since connecting
+    // started; a fresh Connect would be refused, so this one is too.
+    if (!(await offeredTo(state.organizationId))) return back(state, "sso_not_offered");
     const signInApp = credentials();
     const error = c.req.query("error");
     if (error) return back(state, error === "access_denied" ? "cancelled" : "consent_failed");

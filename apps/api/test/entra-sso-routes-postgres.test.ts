@@ -302,3 +302,89 @@ describe("An existing connection to a tenant the deployment no longer accepts (P
     expect(await (await restricted.get()).json()).toMatchObject({ connection: null });
   });
 });
+
+describe("A deployment that stops offering SSO to every organization (PostgreSQL)", () => {
+  test("a connected organization without a plan can still remove domains and turn SSO off", async () => {
+    // Connected and turned on while every organization was offered SSO.
+    const org = await organization();
+    const covered = `${crypto.randomUUID().slice(0, 8)}.example`;
+    const kept = `${crypto.randomUUID().slice(0, 8)}.example`;
+    const added = `${crypto.randomUUID().slice(0, 8)}.example`;
+    await saveEntraSsoConnection(client.db, {
+      accountId: org.accountId,
+      tenantId: crypto.randomUUID(),
+      tenantName: null,
+      verifiedDomains: [covered, kept, added],
+      connectedBySubjectId: "user:entra-sso-routes-connector",
+      connectedByLabel: null,
+    });
+    const open = deployment({ entraSsoAvailability: "all_organizations" }, org);
+    const revisionOf = async (routes: ReturnType<typeof deployment>) =>
+      ((await (await routes.get()).json()) as { connection: { revision: number } }).connection
+        .revision;
+    expect(
+      (
+        await open.update({
+          expectedRevision: await revisionOf(open),
+          domains: [covered, kept],
+          enabled: true,
+        })
+      ).status,
+    ).toBe(200);
+
+    // The operator goes back to the plan gate; this organization has no plan row.
+    const gated = deployment({}, org);
+    const widened = await gated.update({
+      expectedRevision: await revisionOf(gated),
+      domains: [covered, kept, added],
+    });
+    expect(widened.status).toBe(403);
+    expect(await widened.text()).toContain("Enterprise plan");
+
+    const narrowed = await gated.update({
+      expectedRevision: await revisionOf(gated),
+      domains: [kept],
+    });
+    expect(narrowed.status).toBe(200);
+    // Saving the same list again is not a widening either.
+    const unchanged = await gated.update({
+      expectedRevision: await revisionOf(gated),
+      domains: [kept.toUpperCase()],
+    });
+    expect(unchanged.status).toBe(200);
+    expect(
+      (await gated.update({ expectedRevision: await revisionOf(gated), domains: [] })).status,
+    ).toBe(200);
+    expect(
+      (await gated.update({ expectedRevision: await revisionOf(gated), enabled: false })).status,
+    ).toBe(200);
+    const on = await gated.update({ expectedRevision: await revisionOf(gated), enabled: true });
+    expect(on.status).toBe(403);
+    expect(await (await gated.get()).json()).toMatchObject({
+      connection: { domains: [], enabled: false },
+    });
+  });
+
+  test("connecting started while SSO was offered does not finish after it stops", async () => {
+    const org = await organization();
+    const open = deployment({ entraSsoAvailability: "all_organizations" }, org);
+    const started = (await (await open.connect()).json()) as { url: string };
+    const consentState = new URL(started.url).searchParams.get("state")!;
+    const consented = await open.consented(otherTenant);
+    const verifyState = new URL(consented.headers.get("location")!).searchParams.get("state")!;
+
+    // The operator goes back to the plan gate before Microsoft sends the admin back.
+    const gated = deployment({}, org);
+    for (const query of [
+      `admin_consent=True&tenant=${otherTenant}&state=${encodeURIComponent(consentState)}`,
+      `code=authorization-code&state=${encodeURIComponent(verifyState)}`,
+    ]) {
+      const back = await gated.callback(query);
+      expect(back.status).toBe(303);
+      const location = new URL(back.headers.get("location")!);
+      expect(location.origin).toBe(publicBaseUrl);
+      expect(location.searchParams.get("entra_sso")).toBe("sso_not_offered");
+    }
+    expect(await (await gated.get()).json()).toEqual({ available: false, connection: null });
+  });
+});

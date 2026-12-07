@@ -17,7 +17,9 @@ any other, at consent and again before the verification sign-in is redeemed.
 An organization connected earlier to a tenant the setting now excludes keeps
 its connection, but the settings route refuses turning SSO or Require SSO on
 or adding domains for it; turning them off, removing domains and
-disconnecting stay available. See
+disconnecting stay available. Require SSO already on for such a tenant stays
+on and keeps holding its domains, so operators turn it off before restricting.
+See
 [Restrict sign-in to one Microsoft tenant](deployment.md#restrict-sign-in-to-one-microsoft-tenant).
 
 - The app authenticates with a certificate (RS256 client assertion with an
@@ -58,7 +60,10 @@ It is a setting rather than a plan assignment because a plan row is plan
 state: it puts the organization under the catalog's seat and credit rules and
 shows a plan in billing ([subscription-plans.md](subscription-plans.md)),
 which a deployment without billing has no use for. A connected organization
-keeps seeing the page so it can turn SSO off or disconnect.
+keeps seeing the page when SSO stops being offered to it: turning SSO or
+Require SSO on and adding domains need it offered, while turning them off,
+removing domains and disconnecting do not. The connect callback checks the
+offer again, so a connection started before it was withdrawn is not saved.
 
 Connecting (`apps/api/src/routes/entra-sso.ts`) is admin consent followed by an
 authorization-code sign-in (PKCE, nonce) in exactly that tenant. The signer
