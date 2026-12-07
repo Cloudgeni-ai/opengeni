@@ -133,7 +133,7 @@ try:
 except Exception:
     res=[]
 for r in res:
-    print(f"{r[\"metric\"].get(\"stage\",\"?\")}\t{qn}\t{r[\"value\"][1]}")' "$qn" >> "$outdir/orchestrator-stages.tsv" || true
+    print("\t".join([r.get("metric", {}).get("stage", "?"), qn, r["value"][1]]))' "$qn" >> "$outdir/orchestrator-stages.tsv" || true
   done
 }
 
