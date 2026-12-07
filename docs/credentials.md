@@ -168,8 +168,8 @@ to every agent turn in the workspace on a managed sandbox, whoever or whatever
 started it (members, schedules, event triggers), and any command in the turn
 can read them; scope the role's permissions to what every such turn may do.
 Turns on a Connected Machine do not get them. The AWS CLI is not preinstalled
-in the sandbox image; an agent installs it (`pip install awscli`) or uses an
-SDK.
+in the sandbox image; an agent installs it (for example
+`python3 -m venv .awscli && .awscli/bin/pip install awscli`) or uses an SDK.
 
 ### 1. Operator: turn it on and give the worker an identity
 

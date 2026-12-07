@@ -110,8 +110,10 @@ export function awsRoleFailureMessage(
     return `${prefix}: AWS STS in ${region} could not be reached (${error.cause instanceof Error ? error.cause.name : "network error"}).`;
   }
   const code = error.details.code ?? `HTTP ${error.details.status ?? "error"}`;
-  const detail = error.details.stsMessage
-    ? ` AWS says: ${redactOtherAccountIds(error.details.stsMessage.slice(0, MAX_STS_MESSAGE_CHARS), row.roleArn)}`
+  // STS messages often end without a full stop, right before the hint.
+  const said = error.details.stsMessage?.slice(0, MAX_STS_MESSAGE_CHARS).trim();
+  const detail = said
+    ? ` AWS says: ${redactOtherAccountIds(said, row.roleArn)}${/[.!?]$/u.test(said) ? "" : "."}`
     : "";
   const hint =
     code === "AccessDenied"

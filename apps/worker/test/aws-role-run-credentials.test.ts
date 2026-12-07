@@ -236,6 +236,8 @@ describe("workspace AWS role run credentials", () => {
       // The deployment's account id stays out of notices; the role's own may show.
       expect(notice.message).not.toContain("999988887777");
       expect(notice.message).toContain(ROLE_ARN);
+      // STS's own sentence ends before the hint starts.
+      expect(notice.message).toContain(`${ROLE_ARN}. Check that the role's trust policy`);
       expect(notice.message).toContain(`sts:ExternalId = "${EXTERNAL_ID}"`);
       // Renewal with no keys to keep still delivers the host's credentials.
       const renewal = await resolver!.resolve({ purpose: "renewal", forceRefresh: true });
