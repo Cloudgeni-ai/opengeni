@@ -354,7 +354,12 @@ before anything switches to it); downloads Firecracker, its jailer and the guest
 kernel that `pins.env` names, checking each SHA-256; mounts the state
 volume at `/var/lib/compute` the first time and records its filesystem
 UUID, in `/etc/compute/state-volume.uuid` and on the volume itself
-(`.compute-state-volume`); builds the base image from `COMPUTE_BASE_IMAGE_REF`; and
+(`.compute-state-volume`); builds the base image from `COMPUTE_BASE_IMAGE_REF`
+(on a host that has none yet, such as a new one, only once its agent is up:
+pulling and unpacking the image takes most of a new host's install, so the
+host joins its fleet first and creates sandboxes of stored images
+meanwhile, while the agent answers a create that names no image as a full
+host does, which the control service places on another host); and
 installs three units:
 
 - `compute-host-setup.service` applies the kernel settings at every boot:
@@ -377,7 +382,7 @@ installs three units:
   An upgrade hands it over to the new release's guard (below);
 - `compute-host.service`, the agent, which checks before every start that
   the mounted state volume is the recorded one and that its certificate,
-  Firecracker, kernel and base image are there (`check-host`), and runs
+  Firecracker and kernel are there (`check-host`), and runs
   with `KillMode=process` so a restart leaves its VMs running. Each start
   records what it uses (`agent-inputs`: the release, `installed.env`,
   `host.env`, `ca.pem`, the base image and the unit as systemd loaded it)
