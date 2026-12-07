@@ -63,6 +63,17 @@ resource "aws_vpc_security_group_ingress_rule" "stack_https" {
   cidr_ipv4         = each.value
 }
 
+# Everyone may fetch the organization identity documents; Caddy still
+# refuses every other path from outside allowed_cidrs.
+resource "aws_vpc_security_group_ingress_rule" "stack_https_public" {
+  count             = local.stack && var.public_identity_documents ? 1 : 0
+  security_group_id = aws_security_group.stack[0].id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = "0.0.0.0/0"
+}
+
 # Sandboxes reach the stack's public names (files, relay) from their host's
 # address (the stack's own when it runs sandboxes).
 resource "aws_vpc_security_group_ingress_rule" "stack_https_from_host_addresses" {
@@ -187,7 +198,7 @@ resource "aws_iam_role_policy" "stack" {
     Statement = concat(
       local.archive_statements,
       [local.session_statement],
-      [{ Sid = "StackConfig", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/stack/*", "${aws_s3_bucket.main.arn}/bootstrap/opengeni-vm.sh"] }],
+      [{ Sid = "StackConfig", Effect = "Allow", Action = ["s3:GetObject"], Resource = concat(["${aws_s3_bucket.main.arn}/stack/*", "${aws_s3_bucket.main.arn}/bootstrap/opengeni-vm.sh"], local.runner_objects) }],
       [{ Sid = "HostCertificates", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = values(local.host_secrets) }],
       # Its own compute host: the bundle, its settings and script.
       local.vm_host == null ? [] : [{ Sid = "OwnHost", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/${local.bundle_key}", "${aws_s3_bucket.main.arn}/hosts/${local.vm_host}.env", "${aws_s3_bucket.main.arn}/bootstrap/sandbox-host.sh"] }],
@@ -283,7 +294,7 @@ resource "aws_instance" "stack" {
     }
   }
 
-  depends_on = [aws_route_table_association.main, aws_s3_object.stack_env, aws_s3_object.opengeni_vm_script, aws_s3_object.vm_host_env, aws_s3_object.sandbox_host_script, aws_s3_object.bundle]
+  depends_on = [aws_route_table_association.main, aws_s3_object.stack_env, aws_s3_object.opengeni_vm_script, aws_s3_object.vm_host_env, aws_s3_object.sandbox_host_script, aws_s3_object.bundle, aws_s3_object.runner]
 }
 
 resource "aws_eip_association" "stack" {

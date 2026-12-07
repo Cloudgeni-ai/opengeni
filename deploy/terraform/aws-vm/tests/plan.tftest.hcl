@@ -451,6 +451,43 @@ run "one_machine_runs_opengeni_and_its_sandboxes" {
     condition     = output.host_names == ["opengeni-vm"]
     error_message = "the one host is the stack machine"
   }
+  assert {
+    condition     = local.zone == "eu-west-1b" && length(aws_vpc_security_group_ingress_rule.stack_https_public) == 0
+    error_message = "one machine is placed by its own type alone, and HTTPS stays limited to allowed_cidrs by default"
+  }
+}
+
+run "one_machine_ignores_the_unused_host_type" {
+  command   = plan
+  state_key = "one_vm"
+
+  variables {
+    host_count                 = 0
+    opengeni_vm_runs_sandboxes = true
+  }
+
+  override_data {
+    target = data.aws_ec2_instance_type_offerings.host
+    values = { locations = [] }
+  }
+
+  assert {
+    condition     = local.zone == "eu-west-1b"
+    error_message = "with no separate hosts, the host type does not limit the zone"
+  }
+}
+
+run "identity_documents_can_be_public" {
+  command = plan
+
+  variables {
+    public_identity_documents = true
+  }
+
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.stack_https_public[0].cidr_ipv4 == "0.0.0.0/0" && aws_vpc_security_group_ingress_rule.stack_https_public[0].from_port == 443
+    error_message = "public identity documents open HTTPS to everyone (Caddy limits the paths)"
+  }
 }
 
 run "the_user_data_installs_the_adapter_and_both_roles" {
@@ -468,8 +505,12 @@ run "the_user_data_installs_the_adapter_and_both_roles" {
     error_message = "the stack machine applies both roles; a separate host only its own"
   }
   assert {
-    condition     = alltrue([for u in values(local.user_data) : strcontains(u, "cat >/etc/opengeni/cloud.sh <<'OPENGENI_CLOUD'\n# Cloud adapter: AWS.") && strcontains(u, "export BUCKET='") && strcontains(u, "export REGION='eu-west-1'")])
+    condition     = alltrue([for u in values(local.user_data) : strcontains(u, "cat >/etc/opengeni/cloud.sh <<'OPENGENI_CLOUD'\n# Cloud adapter: AWS.") && strcontains(u, "export BUCKET='") && strcontains(u, "export CLOUD='aws'") && strcontains(u, "export REGION='eu-west-1'")])
     error_message = "every machine gets the AWS adapter and its bucket and region"
+  }
+  assert {
+    condition     = jsonencode(sort([for o in aws_s3_object.runner : o.key])) == jsonencode(["bootstrap/cloud/aws.sh", "bootstrap/sync.sh"]) && alltrue([for p in concat([aws_iam_role_policy.stack[0].policy], aws_iam_role_policy.host[*].policy) : strcontains(p, "/bootstrap/sync.sh") && strcontains(p, "/bootstrap/cloud/aws.sh")])
+    error_message = "every machine can fetch the current runner and adapter from the bucket"
   }
   assert {
     condition     = length(aws_instance.host) == 1 && output.host_names == ["opengeni-host-1", "opengeni-vm"]

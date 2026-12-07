@@ -69,16 +69,12 @@ if [ ! -L "$etc/certificate" ]; then
 fi
 mark certificate
 
-# The state volume: the one disk that is neither the boot disk nor in use.
-root_disk=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" | head -1)
+# The state volume, on the first install: the data disk the adapter names.
 state=""
 if [ ! -s "$etc/state-volume.uuid" ]; then
-  for d in $(lsblk -dpno NAME,TYPE | awk '$2 == "disk" {print $1}'); do
-    [ "$(basename "$d")" = "$root_disk" ] && continue
-    [ -n "$(lsblk -no MOUNTPOINTS "$d" | tr -d '[:space:]')" ] && continue
-    state=$d
-  done
-  [ -n "$state" ] || { log "no free disk for the state volume"; exit 1; }
+  state=$(state_disk)
+  [ -n "$state" ] || { log "no data disk for the state volume"; exit 1; }
+  [ -z "$(lsblk -no MOUNTPOINTS "$state" | tr -d '[:space:]')" ] || { log "$state is in use; not formatting it"; exit 1; }
 fi
 
 address=$(private_ip)

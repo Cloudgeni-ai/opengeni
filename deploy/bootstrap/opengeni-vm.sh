@@ -5,7 +5,7 @@
 # Steps: tools, the hosts' authority and each host's first certificate,
 # k3s, Secrets, the chart (single-node profile + compute-control), Caddy.
 # REFRESH=1 (the sync timer, when nothing changed) only refreshes the hosts'
-# first certificates.
+# first certificates, unless the access key changed in its secret.
 set -euo pipefail
 # One run at a time: a second run waits for the first.
 exec 9>/run/opengeni-stack-init.lock
@@ -59,7 +59,9 @@ issue_certificates() {
 
 if [ -n "${REFRESH:-}" ]; then
   issue_certificates
-  exit 0
+  key=$(secret_get "$ACCESS_SECRET" 2>/dev/null || true)
+  [ -n "$key" ] && [ "$key" != "$(cat "$sec/access-key" 2>/dev/null)" ] || exit 0
+  log "the access key changed in its secret"
 fi
 
 mark start
@@ -133,12 +135,19 @@ for n in postgres app-db compute-db delegation stream relay enrollment nats-cont
 [ -s "$sec/garage-key-id" ] || echo "GK$(openssl rand -hex 16)" >"$sec/garage-key-id"
 for n in garage-secret garage-rpc; do gen "$n"; done
 [ -s "$sec/link.pem" ] || openssl genpkey -algorithm ed25519 -out "$sec/link.pem" 2>/dev/null
-# The deployment access key: kept in its secret so the operator can read it.
-if [ ! -s "$sec/access-key" ]; then
-  secret_get "$ACCESS_SECRET" 2>/dev/null | tr -d '\n' >"$sec/access-key" || true
+# The deployment access key lives in its secret: a new install generates
+# it, and a value the operator puts there replaces it (the app restarts).
+key=$(secret_get "$ACCESS_SECRET" 2>/dev/null || true)
+rotated=""
+if [ -n "$key" ]; then
+  if [ "$key" != "$(cat "$sec/access-key" 2>/dev/null)" ]; then
+    [ -s "$sec/access-key" ] && rotated=1
+    printf %s "$key" >"$sec/access-key"
+  fi
+else
   [ -s "$sec/access-key" ] || openssl rand -hex 32 | tr -d '\n' >"$sec/access-key"
+  secret_put "$ACCESS_SECRET" "$sec/access-key"
 fi
-[ "$(secret_get "$ACCESS_SECRET" 2>/dev/null)" = "$(cat "$sec/access-key")" ] || secret_put "$ACCESS_SECRET" "$sec/access-key"
 if [ ! -s "$sec/nats-seed" ]; then
   docker run --rm --network none natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295 nk -gen account -pubout >"$sec/nats-keys"
   sed -n 1p "$sec/nats-keys" >"$sec/nats-seed"
@@ -279,15 +288,19 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
       extraEnv: ($cloud | to_entries | map({name: .key, value: .value}))
     }
   }' >/root/stack/values.json
-[ -s /etc/opengeni/values-extra.json ] &&
-  jq -s '.[0] * .[1]' /root/stack/values.json /etc/opengeni/values-extra.json >/root/stack/values.merged.json &&
-  mv /root/stack/values.merged.json /root/stack/values.json
 
 log "helm upgrade --install"
 chart=/root/stack/src/deploy/helm/opengeni
 profile=()
 [ -s "$chart/values.single-node.example.yaml" ] && profile=(-f "$chart/values.single-node.example.yaml")
+# A run cut off during an upgrade (a reboot, the timeout) leaves the release
+# pending, which refuses every later upgrade: go back to the last good one.
+case "$(helm status "$release" -n "$ns" -o json 2>/dev/null | jq -r .info.status)" in
+  pending-install) log "an interrupted first install; starting it again"; helm uninstall "$release" -n "$ns" --wait ;;
+  pending-*) log "an interrupted upgrade; rolling back first"; helm rollback "$release" -n "$ns" --wait --timeout 15m ;;
+esac
 helm upgrade --install "$release" "$chart" -n "$ns" "${profile[@]}" -f /root/stack/values.json --timeout 25m
+[ -z "$rotated" ] || k rollout restart deploy
 for d in $(k get deploy -o name); do k rollout status "$d" --timeout 15m; done
 mark chart
 
@@ -297,7 +310,7 @@ port() { k get svc "$1" -o jsonpath="{.spec.ports[?(@.name==\"$2\")].port}"; }
 cat >/etc/caddy/Caddyfile <<EOF
 $app {
 	@link path /v1/compute/agent-link /v1/compute/agent-link/*
-	@identity path /v1/organizations/*/identity/.well-known/openid-configuration /v1/organizations/*/identity/jwks.json
+	@identity path /v1/organizations/*/identity/.well-known/openid-configuration /v1/organizations/*/identity/.well-known/oauth-authorization-server /v1/organizations/*/identity/jwks.json /.well-known/oauth-authorization-server/v1/organizations/*/identity
 	@outside not remote_ip $ADMIN_CIDRS
 	@api path /v1/* /healthz /install.sh /agent/* /.well-known/*
 	route {

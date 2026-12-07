@@ -1,7 +1,7 @@
 # Every machine's bootstrap and sync, on every cloud. It needs
-# /etc/opengeni/settings.env (BUCKET, the adapter's own settings such as
-# REGION, and CONFIG) and /etc/opengeni/cloud.sh (the cloud adapter,
-# cloud/*.sh). CONFIG lists the machine's roles, comma-separated, each as
+# /etc/opengeni/settings.env (BUCKET, CLOUD, the adapter's own settings such
+# as REGION, and CONFIG) and /etc/opengeni/cloud.sh (the cloud adapter,
+# cloud/$CLOUD.sh). CONFIG lists the machine's roles, comma-separated, each as
 # the bucket keys of its environment file and its install script: one role
 # (opengeni-vm.sh or sandbox-host.sh) on most machines, both on a single
 # machine that runs Opengeni and its sandboxes.
@@ -11,10 +11,12 @@
 # machine, and a host's sandboxes keep running while its agent is upgraded.
 # When nothing changed the install runs with REFRESH=1 (the Opengeni VM then
 # refreshes the hosts' first certificates; a host does nothing). Roles run
-# one after another, in CONFIG's order.
+# one after another, in CONFIG's order. This runner and the adapter come
+# from the bucket too (bootstrap/sync.sh, bootstrap/cloud/$CLOUD.sh), so
+# they change with the role scripts.
 set -euo pipefail
-self=/usr/local/sbin/opengeni-sync
 # Fixed on a machine; tests/test.sh points them at a scratch directory.
+self=${OPENGENI_SELF:-/usr/local/sbin/opengeni-sync}
 etc=${OPENGENI_ETC:-/etc/opengeni} run=${OPENGENI_RUN:-/run} log=${OPENGENI_LOG:-/var/log/opengeni-sync.log}
 . "$etc/settings.env"
 if [ "$0" != "$self" ]; then
@@ -55,6 +57,20 @@ exec >>"$log" 2>&1
 # no way out.
 for _ in $(seq 60); do online 2>/dev/null && break; sleep 5; done
 cloud_tools
+
+# A changed runner or adapter is installed, and the run starts again with it.
+if blob_get bootstrap/sync.sh "$run/opengeni-sync.new" && blob_get "bootstrap/cloud/$CLOUD.sh" "$run/opengeni-cloud.new"; then
+  fresh=""
+  cmp -s "$run/opengeni-cloud.new" "$etc/cloud.sh" || { install -m 0644 "$run/opengeni-cloud.new" "$etc/cloud.sh"; fresh=1; }
+  cmp -s "$run/opengeni-sync.new" "$self" || { install -m 0755 "$run/opengeni-sync.new" "$self"; fresh=1; }
+  rm -f "$run/opengeni-sync.new" "$run/opengeni-cloud.new"
+  if [ -n "$fresh" ]; then
+    printf '[sync %s] updated the runner or the adapter; starting again\n' "$(date -u +%T)"
+    exec bash "$self"
+  fi
+else
+  printf '[sync %s] cannot fetch the runner and the adapter; keeping these\n' "$(date -u +%T)"
+fi
 
 failed=0
 IFS=, read -ra roles <<<"$CONFIG"

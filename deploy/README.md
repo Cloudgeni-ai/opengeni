@@ -54,8 +54,9 @@ node pool that runs compute hosts inside the cluster is not packaged yet.
    archives always go to the cloud's own bucket.
 5. **How do people sign in?** An access key behind `allowed_cidrs` (the
    `vm` roots' default, fine for a pilot), or personal accounts: see
-   `docs/self-hosting.md` (sign-in, email, Microsoft Entra ID).
-6. **Which model provider?** See `docs/self-hosting.md` (models). On AWS
+   `docs/self-hosting.md#email` and
+   `docs/self-hosting.md#sign-in-with-microsoft--entra-id`.
+6. **Which model provider?** See `docs/self-hosting.md#models`. On AWS
    the `vm` root can grant the machine's role Bedrock (`bedrock`).
 7. **Must agents reach private systems** (a database, internal APIs)? Give
    the hosts exact destinations with the host agent's `--reach` (every
@@ -63,8 +64,10 @@ node pool that runs compute hosts inside the cluster is not packaged yet.
    available yet. Agents acting in the customer's cloud accounts or secret
    stores: `docs/credentials.md` (Cloud identities) and
    `docs/external-vaults.md` (Cloud secret stores); on AWS the `vm` root
-   grants the roles in `agent_role_arns`. Keep 443 reachable for the
-   clouds that fetch Opengeni's identity documents.
+   grants the roles in `agent_role_arns`. Federated identities need the
+   identity documents public (`public_identity_documents` on the `vm`
+   roots; on a cluster, the ingress must serve
+   `/v1/organizations/*/identity/*` to everyone).
 8. **Which address?** Their own DNS name (`domain`, records pointing at the
    Opengeni VM) or `<ip>.sslip.io`; and who may reach it (`allowed_cidrs`).
 
@@ -83,11 +86,12 @@ node pool that runs compute hosts inside the cluster is not packaged yet.
 4. Verify (below).
 
 **`kubernetes`, a new cluster** (`terraform/<cloud>`): apply the root, install
-the chart as `docs/self-hosting.md` and `docs/deployment.md` say with
-`computeControl.enabled`, then add sandbox hosts ([Compute hosts](#compute-hosts)).
+the chart as `docs/self-hosting.md#install-on-an-existing-kubernetes-cluster`
+says with `computeControl.enabled`, then add sandbox hosts
+([Compute hosts](#compute-hosts)).
 
-**`kubernetes`, the customer's cluster:** the chart only, with
-`computeControl.enabled`; then sandbox hosts ([Compute hosts](#compute-hosts)).
+**`kubernetes`, the customer's cluster:** the chart only, the same way; then
+sandbox hosts ([Compute hosts](#compute-hosts)).
 
 ## Compute hosts
 
@@ -123,11 +127,22 @@ install a host by hand as [bootstrap/README.md](bootstrap/README.md) says.
 ## Verify
 
 - `curl https://<url>/healthz` answers, over a valid certificate.
-- compute-control lists every host as live (`GET /v1/hosts`).
+- compute-control lists every host as live. On the Opengeni VM:
+
+  ```sh
+  sudo kubectl -n opengeni port-forward svc/og-opengeni-compute-control 9000 >/dev/null &
+  svc=og-opengeni-compute-control.opengeni.svc
+  sudo curl -s --cacert /root/stack/secrets/api-ca.pem --resolve "$svc:9000:127.0.0.1" \
+    -H "X-API-Key: $(sudo cat /root/stack/secrets/compute-operator-key)" "https://$svc:9000/v1/hosts" | jq
+  ```
+
 - An agent turn runs a command in a sandbox, for example "run `uname -a`
   and tell me the kernel": the answer names a Firecracker guest kernel.
-- With the chart's self-host profile, `helm test` runs the smoke checks.
+- With the chart's self-host profile, `helm test` runs the smoke checks
+  (`docs/self-hosting.md#check-that-it-works`).
 
 Upgrades: change the tfvars (commit, images, bundle) and apply; machines
 re-apply in place within 5 minutes and are never replaced. `terraform
-destroy` removes everything a root created.
+destroy` removes everything a root created. Chart upgrades, backups and
+troubleshooting: `docs/self-hosting.md#upgrade-and-roll-back`,
+`#back-up` and `#troubleshooting`.

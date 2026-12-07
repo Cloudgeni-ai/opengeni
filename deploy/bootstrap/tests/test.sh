@@ -11,7 +11,7 @@ for f in "$here"/*.sh "$here"/cloud/*.sh "$here"/tests/*.sh; do
 done
 
 # The adapter contract (README.md): these functions and no others.
-contract="blob_get cloud_env cloud_tools online private_ip secret_get secret_put zone"
+contract="blob_get cloud_env cloud_tools online private_ip secret_get secret_put state_disk zone"
 for f in "$here"/cloud/*.sh; do
   defined=$(env -i bash -c '. "$1"; declare -F | awk "{print \$3}"' _ "$f" | grep -vx imds | sort | xargs)
   [ "$defined" = "$contract" ] || fail "$(basename "$f") defines [$defined], want [$contract] (helpers other than imds belong inside a contract function)"
@@ -21,24 +21,27 @@ done
 # local directory.
 w=$(mktemp -d)
 trap 'rm -rf "$w"' EXIT
-mkdir -p "$w/etc" "$w/bucket/bootstrap" "$w/bucket/stack" "$w/bucket/hosts"
+mkdir -p "$w/etc" "$w/bucket/bootstrap/cloud" "$w/bucket/stack" "$w/bucket/hosts"
 cat >"$w/etc/cloud.sh" <<EOF
 online() { :; }
 cloud_tools() { :; }
 blob_get() { cp "$w/bucket/\$1" "\$2"; }
 EOF
+cp "$w/etc/cloud.sh" "$w/bucket/bootstrap/cloud/test.sh"
+cp "$here/sync.sh" "$w/bucket/bootstrap/sync.sh"
+cp "$here/sync.sh" "$w/opengeni-sync"
 for role in opengeni-vm sandbox-host; do
   cat >"$w/bucket/bootstrap/$role.sh" <<EOF
 [ -e "$w/fail-$role" ] && exit 3
 echo "$role \${SETTING:-} \${REFRESH:-apply}" >>"$w/runs"
 EOF
 done
-echo "export CONFIG='stack/vm.env bootstrap/opengeni-vm.sh,hosts/vm.env bootstrap/sandbox-host.sh'" >"$w/etc/settings.env"
+echo "export CLOUD=test CONFIG='stack/vm.env bootstrap/opengeni-vm.sh,hosts/vm.env bootstrap/sandbox-host.sh'" >"$w/etc/settings.env"
 echo "export SETTING=a" >"$w/bucket/stack/vm.env"
 echo "export SETTING=b" >"$w/bucket/hosts/vm.env"
 sync() {
-  OPENGENI_ETC=$w/etc OPENGENI_RUN=$w OPENGENI_LOG=$w/log \
-    bash -c "$(cat "$here/sync.sh")" /usr/local/sbin/opengeni-sync
+  OPENGENI_SELF=$w/opengeni-sync OPENGENI_ETC=$w/etc OPENGENI_RUN=$w OPENGENI_LOG=$w/log \
+    bash "$w/opengeni-sync"
 }
 runs() { cat "$w/runs" 2>/dev/null | xargs; : >"$w/runs"; }
 
@@ -57,4 +60,17 @@ if sync; then fail "a failed role fails the sync"; fi
 rm "$w/fail-opengeni-vm"
 sync || fail "sync after the failure"
 [ "$(runs)" = "opengeni-vm d apply sandbox-host e 1" ] || fail "a failed role is applied again on the next sync"
+
+# A new runner and adapter in the bucket replace the machine's, and the run
+# starts again with them: the roles still run once.
+echo "adapter_version() { echo 2; }" >>"$w/bucket/bootstrap/cloud/test.sh"
+{ head -1 "$here/sync.sh"; echo 'echo ran >>"$OPENGENI_RUN/new-runner"'; tail -n +2 "$here/sync.sh"; } >"$w/bucket/bootstrap/sync.sh"
+sync || fail "sync with a new runner and adapter"
+cmp -s "$w/etc/cloud.sh" "$w/bucket/bootstrap/cloud/test.sh" || fail "the new adapter is installed"
+cmp -s "$w/opengeni-sync" "$w/bucket/bootstrap/sync.sh" || fail "the new runner is installed"
+[ "$(cat "$w/new-runner" 2>/dev/null)" = ran ] || fail "the run starts again, once, with the new runner"
+[ "$(runs)" = "opengeni-vm d 1 sandbox-host e 1" ] || fail "the roles run once after the restart"
+rm "$w/bucket/bootstrap/sync.sh"
+sync || fail "a missing runner in the bucket keeps the machine's"
+[ "$(runs)" = "opengeni-vm d 1 sandbox-host e 1" ] || fail "the roles still run without the bucket's runner"
 echo "bootstrap tests passed"

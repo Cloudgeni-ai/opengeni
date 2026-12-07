@@ -27,6 +27,14 @@ secret_put() { aws secretsmanager put-secret-value --region "$REGION" --secret-i
 private_ip() { imds local-ipv4; }
 zone() { imds placement/availability-zone; }
 
+# The disk for a compute host's state: an attached EBS volume that is not
+# the boot disk, never an instance-store disk (a stop wipes those).
+state_disk() {
+  local root
+  root=/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE /)" | head -1)
+  lsblk -dpno NAME,MODEL | awk -v root="$root" '$1 != root && /Amazon Elastic Block Store/ { print $1 }' | head -1
+}
+
 # Environment, as a JSON object, for what reaches the cloud with the
 # machine's identity: the host agent and compute-control (archives) and the
 # app (Bedrock, workspace AWS roles).

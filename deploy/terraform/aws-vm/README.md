@@ -151,21 +151,24 @@ No stack machine, model or Opengeni image is created then; `host_bundle` and
    rm host.key handoff.json
    ```
 
-   It lasts 7 days: a host launched or replaced later needs a new one (it
-   waits up to 30 minutes for a valid certificate, then rerun its script).
+   It lasts 7 days: a host launched or replaced later needs a new one. A
+   host waits up to 30 minutes for a valid certificate, then its sync tries
+   again every 5 minutes (`sudo systemctl start opengeni-sync` at once).
 
 Hosts then reach compute-control over the internet (mutual TLS); placing them
 in the cluster's VPC instead is not supported by this module yet.
 
 ## Limits
 
-- Local access mode behind one access key: whoever has the key is the one
-  built-in person. `allowed_cidrs` limits who reaches the URL at all;
-  per-person sign-in needs further configuration (email delivery, sign-in
-  providers).
+- One access key: whoever has the key is the one built-in person.
+  `allowed_cidrs` limits who reaches the URL at all; per-person sign-in
+  needs further configuration (email delivery, sign-in providers). To
+  rotate the key, put a new value in its secret; within 5 minutes the
+  machine applies it and restarts the app.
 - Hosts are fixed instances; compute-control can grow only a GCP managed
   instance group today, so add hosts by raising `host_count`.
 - The stack is one machine: no failover, and its disk holds Postgres,
-  Temporal and Garage. Snapshot it or use RDS for anything that matters.
+  Temporal and Garage. Snapshot it; for managed Postgres and storage use
+  the `kubernetes` platform.
 - Certificates for `<address>.sslip.io` come from Let's Encrypt over port 80
   open to the internet; set `domain` to use your own DNS name.

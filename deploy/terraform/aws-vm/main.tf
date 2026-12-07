@@ -52,10 +52,14 @@ data "aws_ami" "ubuntu" {
 }
 
 locals {
-  stack      = var.existing_control == null
-  fixed      = { region = var.region, vpc_cidr = var.vpc_cidr, name_prefix = var.name_prefix, hosts_only = !local.stack, host_state_disk_gb = var.host_state_disk_gb, opengeni_vm_runs_sandboxes = var.opengeni_vm_runs_sandboxes }
-  bootstrap  = "${path.module}/../../bootstrap"
-  zone       = try(sort(tolist(setintersection(data.aws_availability_zones.available.names, data.aws_ec2_instance_type_offerings.host.locations, local.stack ? data.aws_ec2_instance_type_offerings.stack.locations : data.aws_availability_zones.available.names)))[0], null)
+  stack     = var.existing_control == null
+  fixed     = { region = var.region, vpc_cidr = var.vpc_cidr, name_prefix = var.name_prefix, hosts_only = !local.stack, host_state_disk_gb = var.host_state_disk_gb, opengeni_vm_runs_sandboxes = var.opengeni_vm_runs_sandboxes }
+  bootstrap = "${path.module}/../../bootstrap"
+  zone = try(sort(tolist(setintersection(
+    data.aws_availability_zones.available.names,
+    var.host_count > 0 ? data.aws_ec2_instance_type_offerings.host.locations : data.aws_availability_zones.available.names,
+    local.stack ? data.aws_ec2_instance_type_offerings.stack.locations : data.aws_availability_zones.available.names,
+  )))[0], null)
   stack_ip   = cidrhost(aws_subnet.main.cidr_block, 10)
   hosts_port = 30843
   host_names = [for i in range(var.host_count) : "${var.name_prefix}-host-${i + 1}"]
@@ -67,13 +71,17 @@ locals {
   # The hosts connect here; compute-control dials them back on 7443.
   control_url = local.stack ? "https://${local.stack_ip}:${local.hosts_port}" : var.existing_control.url
   archive     = "s3://${aws_s3_bucket.main.id}/fleet"
+  # Every machine reads the runner and the adapter (sync.sh keeps itself
+  # current from them).
+  runner_objects = [for key in ["sync.sh", "cloud/aws.sh"] : "${aws_s3_bucket.main.arn}/bootstrap/${key}"]
   # Each machine's cloud-init: the adapter and sync.sh, which applies the
-  # machine's roles (bucket keys of its settings and script) on a timer.
+  # machine's roles (bucket keys of its settings and script) on a timer and
+  # keeps itself and the adapter current from the bucket.
   user_data = { for name, config in merge(
     { for name in local.host_names : name => "hosts/${name}.env bootstrap/sandbox-host.sh" },
     local.stack ? { stack = join(",", compact(["stack/opengeni-vm.env bootstrap/opengeni-vm.sh", local.vm_host == null ? "" : "hosts/${local.vm_host}.env bootstrap/sandbox-host.sh"])) } : {},
     ) : name => templatefile("${local.bootstrap}/templates/user-data.tftpl", {
-      settings = { REGION = var.region, BUCKET = aws_s3_bucket.main.id }
+      settings = { CLOUD = "aws", REGION = var.region, BUCKET = aws_s3_bucket.main.id }
       config   = config
       cloud    = file("${local.bootstrap}/cloud/aws.sh")
       sync     = file("${local.bootstrap}/sync.sh")
@@ -291,7 +299,7 @@ resource "aws_iam_role_policy" "host" {
     Version = "2012-10-17"
     Statement = concat(local.archive_statements, [local.session_statement], [
       { Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/${local.bundle_key}"] },
-      { Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/hosts/${local.host_names[count.index]}.env", "${aws_s3_bucket.main.arn}/bootstrap/sandbox-host.sh"] },
+      { Effect = "Allow", Action = ["s3:GetObject"], Resource = concat(["${aws_s3_bucket.main.arn}/hosts/${local.host_names[count.index]}.env", "${aws_s3_bucket.main.arn}/bootstrap/sandbox-host.sh"], local.runner_objects) },
       { Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [aws_secretsmanager_secret.host[count.index].arn] },
     ])
   })
@@ -312,6 +320,16 @@ resource "aws_s3_object" "sandbox_host_script" {
   key    = "bootstrap/sandbox-host.sh"
   source = "${local.bootstrap}/sandbox-host.sh"
   etag   = filemd5("${local.bootstrap}/sandbox-host.sh")
+}
+
+# Every machine's runner and adapter; sync.sh replaces its own copies with
+# these.
+resource "aws_s3_object" "runner" {
+  for_each = toset(["sync.sh", "cloud/aws.sh"])
+  bucket   = aws_s3_bucket.main.id
+  key      = "bootstrap/${each.value}"
+  source   = "${local.bootstrap}/${each.value}"
+  etag     = filemd5("${local.bootstrap}/${each.value}")
 }
 
 resource "aws_iam_instance_profile" "host" {
@@ -372,7 +390,7 @@ resource "aws_instance" "host" {
     }
   }
 
-  depends_on = [aws_route_table_association.main, aws_s3_object.bundle, aws_s3_object.host_env, aws_s3_object.sandbox_host_script]
+  depends_on = [aws_route_table_association.main, aws_s3_object.bundle, aws_s3_object.host_env, aws_s3_object.sandbox_host_script, aws_s3_object.runner]
 }
 
 resource "aws_eip_association" "host" {

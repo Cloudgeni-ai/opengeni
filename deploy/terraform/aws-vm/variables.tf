@@ -21,7 +21,7 @@ variable "tags" {
 }
 
 variable "allowed_cidrs" {
-  description = "Addresses that may open Opengeni (HTTPS) and SSH. Opengeni runs in local access mode here: anyone who reaches it acts as its one built-in person, so keep this to your own network. May be empty with existing_control (then it only opens SSH)."
+  description = "Addresses that may open Opengeni (HTTPS, with the access key) and SSH. May be empty with existing_control (then it only opens SSH)."
   type        = list(string)
   default     = []
 
@@ -29,6 +29,12 @@ variable "allowed_cidrs" {
     condition     = (length(var.allowed_cidrs) > 0 || var.existing_control != null) && !contains(var.allowed_cidrs, "0.0.0.0/0")
     error_message = "allowed_cidrs must list your own addresses; 0.0.0.0/0 is refused."
   }
+}
+
+variable "public_identity_documents" {
+  description = "Open HTTPS to everyone for the organization identity documents only (OpenID configuration and keys), so AWS and Microsoft Entra ID can trust workspace identities Opengeni issues (docs/credentials.md, Cloud identities). Every other path still answers only allowed_cidrs."
+  type        = bool
+  default     = false
 }
 
 variable "existing_control" {

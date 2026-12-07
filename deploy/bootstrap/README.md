@@ -6,7 +6,7 @@ install them through cloud-init; they also work by hand.
 
 | File | What it does |
 | --- | --- |
-| `sync.sh` | Installs itself with a timer. Every 5 minutes it fetches each of the machine's roles (its settings and its script) from the deployment's bucket and runs the script again when either changed. Roles run in order; a failed one is retried on the next run. |
+| `sync.sh` | Installs itself with a timer. Every 5 minutes it updates itself and the adapter from the bucket, fetches each of the machine's roles (its settings and its script) and runs the script again when either changed. Roles run in order; a failed one is retried on the next run. |
 | `opengeni-vm.sh` | The Opengeni VM: k3s, the Helm chart's single-node profile with compute-control, Caddy with Let's Encrypt, and each compute host's first certificate (its authority's key stays on this machine). |
 | `sandbox-host.sh` | A compute host: fetches and checks the host bundle, takes its first certificate from its secret, and installs the host agent on a state disk. A new bundle is installed in place; sandboxes keep running. |
 | `cloud/<cloud>.sh` | The cloud adapter, the only cloud-specific part. |
@@ -19,8 +19,9 @@ bootstrap/sandbox-host.sh'`).
 ## The cloud adapter
 
 Each `cloud/<cloud>.sh` defines exactly these functions (checked by
-`tests/test.sh`), using the settings the user data exports (`BUCKET`, and
-the adapter's own, such as `REGION`):
+`tests/test.sh`), using the settings the user data exports (`BUCKET`,
+`CLOUD`, and the adapter's own, such as `REGION`). The bucket holds it
+as `bootstrap/cloud/<cloud>.sh`, next to `bootstrap/sync.sh`.
 
 | Function | Does |
 | --- | --- |
@@ -30,6 +31,7 @@ the adapter's own, such as `REGION`):
 | `secret_get NAME` | Prints a hand-off secret: the access key, the model key, a host's first certificate. |
 | `secret_put NAME FILE` | Replaces a hand-off secret's value. |
 | `private_ip`, `zone` | The machine's private address and zone, from the metadata service. |
+| `state_disk` | The device of a compute host's data disk: a persistent attached disk, never the boot disk or a temporary local one. |
 | `cloud_env` | A JSON object of environment for what reaches the cloud with the machine's identity: the host agent and compute-control (archives) and the app. |
 
 Archives are addressed by URL (`s3://`, `gs://`, `az://`); the host agent
@@ -43,10 +45,12 @@ files are `templates/*.env.tftpl` with the values filled in):
 ```bash
 install -d /etc/opengeni
 cp cloud/aws.sh /etc/opengeni/cloud.sh
-printf '%s\n' "export REGION='eu-west-1' BUCKET='my-bucket'" \
+printf '%s\n' "export CLOUD=aws REGION='eu-west-1' BUCKET='my-bucket'" \
   "export CONFIG='stack/opengeni-vm.env bootstrap/opengeni-vm.sh'" >/etc/opengeni/settings.env
 bash sync.sh   # installs the timer and starts the first run
 ```
+
+The bucket also needs `bootstrap/sync.sh` and `bootstrap/cloud/aws.sh`.
 
 Logs: `/var/log/opengeni-sync.log`, `/var/log/opengeni-stack-init.log`,
 `/var/log/compute-host-init.log`.
