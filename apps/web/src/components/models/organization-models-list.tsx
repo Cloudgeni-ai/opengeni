@@ -873,7 +873,7 @@ export function OrganizationModelsList({
       {organizationDefaults && organizationId ? (
         <Section
           title="Voice"
-          description="Connect ElevenLabs once for every workspace, and choose how each voice model sounds and listens. A workspace can choose its own."
+          description="Voice models are only used in voice chat. Connect ElevenLabs once for every workspace, and choose how each voice model sounds and listens. A workspace can choose its own."
         >
           <OrganizationElevenLabsVoiceConnection
             organizationId={organizationId}

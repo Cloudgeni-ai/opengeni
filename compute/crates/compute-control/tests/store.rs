@@ -956,6 +956,88 @@ async fn the_leaders_drain_is_noted_with_when_it_began() {
     each(leader_drained, leader_drained).await;
 }
 
+async fn taken_back_slow<S: Store>(store: S) {
+    let name = name();
+    let (host, _) = registered(&store, &register(&name, random(), Vec::new())).await;
+    assert!(
+        store
+            .drain_to_remove(host, now_ms() - 6 * 3_600_000)
+            .await
+            .unwrap()
+    );
+    let at = now_ms();
+    assert!(store.take_back_slow(host, at).await.unwrap());
+    let row = row_of(&store, host).await;
+    assert_eq!(
+        (row.state, row.leader_drained_ms, row.taken_back_ms),
+        (HostState::Live, None, Some(at))
+    );
+    back_after_a_fence(&store, &name, host).await;
+    let row = row_of(&store, host).await;
+    assert_eq!(
+        (row.state, row.taken_back_ms),
+        (HostState::Live, Some(at)),
+        "outlasting its host going away and coming back"
+    );
+
+    // The leader draining it again ends the mark.
+    let later = now_ms();
+    assert!(store.drain_to_remove(host, later).await.unwrap());
+    let row = row_of(&store, host).await;
+    assert_eq!(
+        (row.state, row.leader_drained_ms, row.taken_back_ms),
+        (HostState::Draining, Some(later), None)
+    );
+
+    // So does an operator's drain, or undrain of the host taken back.
+    assert!(store.take_back_slow(host, at).await.unwrap());
+    assert!(
+        store
+            .set_state(host, HostState::Live, HostState::Draining)
+            .await
+            .unwrap()
+    );
+    let row = row_of(&store, host).await;
+    assert_eq!(
+        (row.state, row.leader_drained_ms, row.taken_back_ms),
+        (HostState::Draining, None, None)
+    );
+    assert!(
+        store
+            .set_state(host, HostState::Draining, HostState::Live)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store.take_back_slow(host, at).await.unwrap(),
+        "live already, noted now"
+    );
+    assert!(
+        !store.take_back_slow(host, at).await.unwrap(),
+        "noted already"
+    );
+    assert!(
+        store
+            .set_state(host, HostState::Draining, HostState::Live)
+            .await
+            .unwrap(),
+        "the mark mended away"
+    );
+    assert_eq!(row_of(&store, host).await.taken_back_ms, None);
+
+    let unknown = HostId((1 << 62) + random() % 1000);
+    assert!(!store.take_back_slow(unknown, at).await.unwrap());
+}
+
+/// The store notes that the leader took a host back because its
+/// sandboxes did not leave its drain in time, and when, so the next
+/// leader leaves it be as long; it outlasts the host going away and
+/// coming back, and anyone's drain or undrain ends it.
+#[tokio::test]
+async fn a_host_taken_back_as_too_slow_to_drain_is_noted_with_when() {
+    each(taken_back_slow, taken_back_slow).await;
+}
+
 /// Moves `host` from `from` to `to` as a build from before the drain mark
 /// did.
 async fn moved_by_an_older_build(

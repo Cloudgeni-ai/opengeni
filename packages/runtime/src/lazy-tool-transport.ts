@@ -1,4 +1,5 @@
 import { rememberPreparedModelRequest } from "./prepared-compaction-request";
+import { agentToolView } from "./agent-tool-view";
 import {
   tool as agentTool,
   toolSearchTool,
@@ -922,6 +923,8 @@ export class LazyToolRuntime {
     toolName: string,
   ) => ((args: Record<string, unknown>) => Promise<readonly string[]>) | undefined;
   private readonly functionTools = new Map<string, Tool>();
+  /** Function tools the current response's native tool search returned, by name. */
+  private readonly issuedTools = new Map<string, Tool>();
   private readonly searchableToolNames = new Set<string>();
   private readonly originalToolLoaders = new WeakMap<
     object,
@@ -1198,6 +1201,8 @@ export class LazyToolRuntime {
       throw new Error("Lazy tool search lost the agent's exact tool loader");
     }
     const preparedTools = await loader(runContext);
+    this.refresh(preparedTools);
+    this.preparedToolsLoaded = true;
     const availableFunctionsByName = new Map(
       availableTools.filter(isFunctionTool).map((tool) => [tool.name, tool] as const),
     );
@@ -1205,12 +1210,39 @@ export class LazyToolRuntime {
     // tools that did not exist when the first request began. Returning a newly
     // materialized duplicate for an existing routing key is correctly rejected
     // by the SDK as an authority/identity collision.
-    const tools = preparedTools.map((tool) =>
-      isFunctionTool(tool) ? (availableFunctionsByName.get(tool.name) ?? tool) : tool,
-    );
-    this.refresh(tools);
-    this.preparedToolsLoaded = true;
-    return tools;
+    // A new tool is the agent's own view of it (agentToolView): the object
+    // getAllTools would list and the missing-tool resolver binds, so it runs
+    // with the agent's tool wrappers and a call to it in the same response
+    // resolves to this same object.
+    return preparedTools.map((tool) => {
+      if (!isFunctionTool(tool)) return tool;
+      const issued = availableFunctionsByName.get(tool.name) ?? agentToolView(agent, tool);
+      this.issuedTools.set(tool.name, issued);
+      return issued;
+    });
+  }
+
+  /** A new model response starts: earlier search results no longer bind calls. */
+  beginModelResponse(): void {
+    this.issuedTools.clear();
+  }
+
+  /**
+   * The object this response's tool search already handed the runner for the
+   * tool's name, when it differs from the one a call resolved to. The runner
+   * stops the turn when one name maps to two objects in a step; both come from
+   * the same authorized catalog, so the search result is kept and the name
+   * is logged.
+   */
+  issuedToolFor<T extends Tool>(tool: T): T {
+    if (!isFunctionTool(tool)) return tool;
+    const issued = this.issuedTools.get(tool.name);
+    if (!issued || issued === tool) return tool;
+    console.warn("[tool-search] a call and a tool search resolved one tool to two objects", {
+      event: "tool_search_identity_conflict",
+      toolName: tool.name.slice(0, 256),
+    });
+    return issued as T;
   }
 
   refresh(tools: Tool[]): void {
@@ -3472,6 +3504,7 @@ class LazyToolModel implements Model {
   ) {}
 
   async getResponse(request: ModelRequest): Promise<ModelResponse> {
+    this.runtime.beginModelResponse();
     const opening = await this.openingToolLoad(request);
     if (opening) return opening;
     await beforeModelRequest("model_entry");
@@ -3490,6 +3523,7 @@ class LazyToolModel implements Model {
   }
 
   async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
+    this.runtime.beginModelResponse();
     const opening = await this.openingToolLoad(request);
     if (opening) {
       yield {

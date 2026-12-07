@@ -1,4 +1,7 @@
-import type { AccessGrant } from "@opengeni/contracts";
+import {
+  ArtifactExportFormat as EditableArtifactExportFormat,
+  type AccessGrant,
+} from "@opengeni/contracts";
 import { EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES } from "@opengeni/contracts/editable-artifacts";
 import {
   EDITABLE_ARTIFACT_READ_BATCH_LIMIT,
@@ -210,6 +213,11 @@ const EditableArtifactResult = z
     visibility: Visibility,
     /** The viewer owns it, so they can share it or limit it to themselves. */
     ownedByViewer: z.boolean(),
+    /**
+     * File formats a download of this artifact can produce on this
+     * deployment. Empty when it can't be downloaded; absent from older servers.
+     */
+    exportFormats: z.array(EditableArtifactExportFormat).max(6).optional(),
   })
   .strict();
 
@@ -414,6 +422,7 @@ export function registerEditableArtifactRoutes(
         artifact,
         scope,
         projectEditableArtifactAudience(stored.get(artifact.id), viewer),
+        editableArtifactExportFormats(deps, artifact),
       ),
     );
   };
@@ -684,6 +693,7 @@ export function registerEditableArtifactRoutes(
         artifact,
         scope,
         projectEditableArtifactAudience(changed, editableArtifactAudienceViewer(grant)),
+        editableArtifactExportFormats(deps, artifact),
       ),
       200,
     );
@@ -1006,6 +1016,26 @@ function requireEditableArtifactExports(
   return deps.editableArtifactExports;
 }
 
+/**
+ * What a download of this artifact can produce here: nothing when this
+ * deployment has no materializer or the artifact is archived, otherwise the
+ * formats the verified materializer serves for its type. Undefined when a
+ * custom export profile only decides per request.
+ */
+export function editableArtifactExportFormats(
+  deps: EditableArtifactRouteDependencies,
+  artifact: Pick<EditableArtifact, "modality" | "lifecycle">,
+): readonly EditableArtifactExportFormat[] | undefined {
+  if (
+    artifact.lifecycle !== "active" ||
+    !deps.settings.artifactMaterializerDeployed ||
+    !deps.editableArtifactExports
+  ) {
+    return [];
+  }
+  return deps.editableArtifactExports.supportedFormats(artifact.modality);
+}
+
 function requireEditableArtifactOfficeImports(
   deps: EditableArtifactRouteDependencies,
 ): EditableArtifactOfficeImportPort {
@@ -1019,6 +1049,7 @@ function projectArtifact(
   artifact: EditableArtifact,
   expectedScope: EditableArtifactRouteScope,
   audience: Readonly<{ visibility: "private" | "workspace"; ownedByViewer: boolean }>,
+  exportFormats: readonly EditableArtifactExportFormat[] | undefined,
 ): z.infer<typeof EditableArtifactResult> {
   if (
     artifact.scope.accountId !== expectedScope.accountId ||
@@ -1037,6 +1068,7 @@ function projectArtifact(
     updatedAt: artifact.updatedAt,
     visibility: audience.visibility,
     ownedByViewer: audience.ownedByViewer,
+    ...(exportFormats ? { exportFormats: [...exportFormats] } : {}),
   });
   if (!parsed.success) throw new Error("Editable artifact application returned invalid metadata");
   return parsed.data;

@@ -1431,10 +1431,35 @@ export const RecordingNote = /* @__PURE__ */ defineSchema(() =>
 );
 export type RecordingNote = z.infer<typeof RecordingNote>;
 
+/**
+ * The built-in summary chat that writes a meeting's `notes`: still writing,
+ * finished (it may have found nothing worth noting) or failed.
+ */
+export const RECORDING_NOTES_CHAT_STATES = ["writing", "finished", "failed"] as const;
+
+/** What writes a meeting's notes automatically, for the meeting's page. */
+export const RecordingNotesSummary = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The workspace writes notes once a transcript is ready (`autoSummary` not turned off). */
+    automatic: z.boolean(),
+    /** The newest built-in summary chat of this meeting you can see; null before one starts. */
+    chat: z
+      .object({
+        sessionId: z.string().uuid(),
+        state: z.enum(RECORDING_NOTES_CHAT_STATES),
+        startedAt: z.string(),
+      })
+      .nullable(),
+  }),
+);
+export type RecordingNotesSummary = z.infer<typeof RecordingNotesSummary>;
+
 export const ListRecordingNotesResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     /** The notes saved so far; a kind nobody has written yet is absent. */
     notes: z.array(RecordingNote),
+    /** The built-in summary's progress. Absent from servers older than this field. */
+    summary: RecordingNotesSummary.optional(),
   }),
 );
 export type ListRecordingNotesResponse = z.infer<typeof ListRecordingNotesResponse>;

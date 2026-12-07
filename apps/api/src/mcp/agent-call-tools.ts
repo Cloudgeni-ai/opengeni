@@ -105,7 +105,7 @@ export function registerAgentCallTools(input: RegisterAgentCallToolsInput): void
         "Only for something that cannot wait and needs them live: an outage or emergency, a decision blocking urgent work, or when they asked you to call. Everything else goes through notify_user.",
         "reason: a few words shown on the ring screen and in the chat, saying why you call ('Production is down', 'Need a yes on the refund').",
         "It rings for up to 40 seconds and returns answered, declined or missed. Answered means they are on the line: end your turn, and the call carries on in this chat. A missed call leaves them a missed-call notice with your reason. Every call interrupts them, so before calling again weigh how urgent it is and whether they asked you to call.",
-        "It only rings phones where the person turned agent calls on; otherwise you get placed: false with why. recipient (optional): call another member of this workspace instead, by email or name, which works only if they let teammates' agents call them.",
+        "It only rings phones where the person turned agent calls on; otherwise you get placed: false with why. recipient (optional): call another member of this workspace instead, by person id, email or name, which works only if they let teammates' agents call them.",
       ].join(" "),
       inputSchema: {
         reason: z.string().trim().min(1).max(AGENT_CALL_REASON_MAX_CHARS),
@@ -116,7 +116,7 @@ export function registerAgentCallTools(input: RegisterAgentCallToolsInput): void
           .max(320)
           .optional()
           .describe(
-            "Another workspace member to call, by email or name. Omit to call the person you work for.",
+            "Another workspace member to call, by person id, email or name. Omit to call the person you work for.",
           ),
       },
     },

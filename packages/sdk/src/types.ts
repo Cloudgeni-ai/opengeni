@@ -5596,6 +5596,11 @@ export type WorkspaceModelAccessPolicy = {
    * whichever allowlist applies. Absent from older servers; treat as true.
    */
   allowCreditModels?: boolean | undefined;
+  /**
+   * Whether this deployment bills Opengeni credits. When false nothing spends
+   * credits, so the switch blocks nothing. Absent from older servers.
+   */
+  creditBilling?: boolean | undefined;
 };
 
 /**
@@ -12749,6 +12754,12 @@ export type VaultPolicy = { mode: "all" } | { mode: "selected"; vaultIds: string
 
 export type WorkspaceAgentDefaults = {
   capabilities?: AgentCapabilities | undefined;
+  /**
+   * @deprecated Accepted but ignored: new chats no longer take a workspace
+   * agent identity. Put standing guidance in workspace instructions, and give a
+   * distinct agent its own identity through Agents or the per-chat
+   * `agent.identity`.
+   */
   identity?: string | null | undefined;
   renderer?: AgentRenderer | undefined;
 };

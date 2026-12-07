@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   SiteDataAccessMode,
+  SiteDataBadgeRuleToolInput,
   SiteDataCollectionDefinitionRequest,
   SiteDataFileScope,
   SiteDataImportRequest,
@@ -106,8 +107,8 @@ export function registerSiteDataTools(
     {
       description:
         'Create, update or delete a collection of JSON records for an app. Pages read and write it with site.data. Access modes: shared (viewers read and write every record), shared_read (viewers read; only managers write, e.g. a dashboard fed by a schedule), per_viewer (each viewer sees only their own records; managers see all unless privateRecords), append_only (viewers add and read their own, e.g. a form). Change the access mode only while the collection is empty. Set action to "delete" with confirm: true to delete the collection and its records. To fill a collection from a connected tool for everyone (no viewer needs their own connection), save a data sync with app_sync_save; to take in another service\'s events, save an app webhook with app_webhook_save.',
-      inputSchema: contractToolInput(
-        z4.object({
+      inputSchema: (() => {
+        const shape = {
           siteId: SiteIdInput,
           name: CollectionInput,
           action: z4
@@ -117,8 +118,13 @@ export function registerSiteDataTools(
           ...SiteDataCollectionDefinitionRequest.shape,
           accessMode: SiteDataAccessMode.optional().describe("Required for upsert."),
           confirm: z4.boolean().optional().describe("Must be true to delete."),
-        }),
-      ),
+        };
+        // The published badge schema stays compact; the full rule validates calls.
+        return contractToolInput(
+          z4.object({ ...shape, badge: SiteDataBadgeRuleToolInput }),
+          z4.object(shape),
+        );
+      })(),
     },
     call(
       async (args: {
@@ -131,6 +137,7 @@ export function registerSiteDataTools(
         jsonSchema?: Record<string, unknown> | null | undefined;
         indexedFields?: string[] | undefined;
         uniqueFields?: string[][] | undefined;
+        badge?: z4.input<typeof SiteDataBadgeRuleToolInput>;
         confirm?: boolean | undefined;
       }) => {
         if (args.action === "delete") {
@@ -149,6 +156,10 @@ export function registerSiteDataTools(
           ...(args.jsonSchema === undefined ? {} : { jsonSchema: args.jsonSchema }),
           ...(args.indexedFields ? { indexedFields: args.indexedFields } : {}),
           ...(args.uniqueFields ? { uniqueFields: args.uniqueFields } : {}),
+          // contractToolInput already validated it as a full SiteDataBadgeRule.
+          ...(args.badge === undefined
+            ? {}
+            : { badge: args.badge as SiteDataCollectionDefinitionRequest["badge"] }),
         });
       },
     ),

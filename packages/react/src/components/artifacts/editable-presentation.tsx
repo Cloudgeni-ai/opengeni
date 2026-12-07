@@ -81,6 +81,8 @@ export type EditablePresentationArtifactSurfaceProps = Omit<
   onCommit?: PresentationCommitHandler | undefined;
   /** Host-authenticated PPTX export; omitted for hosts without export support. */
   download?: EditableArtifactDownload | undefined;
+  /** Host-authenticated PDF export, offered beside PPTX; omitted where PDF isn't served. */
+  downloadPdf?: EditableArtifactDownload | undefined;
   /**
    * `slides` shows the deck to look through, one slide at a time and swiped
    * (the phone app's viewer); read-only, without the editor's tools. Default
@@ -123,6 +125,7 @@ function EditablePresentationArtifactSurfaceSession({
   onCommit,
   onCommandError,
   download,
+  downloadPdf,
   actions: actionsProp,
   display = "editor",
   ...surfaceProps
@@ -337,6 +340,7 @@ function EditablePresentationArtifactSurfaceSession({
         session={session}
         title={title}
         download={download}
+        pdf={downloadPdf}
         format="pptx"
       />
     </>

@@ -102,6 +102,11 @@ export function withBedrockCaller<T>(subjectId: string | null | undefined, fn: (
   return subjectId ? callers.run({ subjectId }, fn) : callers.exit(fn);
 }
 
+/** The person Bedrock requests made here are attributed to, if any. */
+export function currentBedrockCaller(): string | null {
+  return callers.getStore()?.subjectId ?? null;
+}
+
 /**
  * The STS session name for a person: `og-` and their stable user id (other
  * characters than STS allows become `-`), or a digest of it when it is too

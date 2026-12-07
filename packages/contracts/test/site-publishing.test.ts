@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  isClusterLocalServiceHostname,
   matchSiteOperation,
   parseSiteHostname,
   siteGatewayCanonicalString,
@@ -133,4 +134,26 @@ test("gateway canonical string is stable", () => {
   ).toBe(
     "OGSG1\nPOST\nteam-4k9x.opengeni.site\n/v1/site-runtime/sessions?x=1\n1700000000\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n\nv1\n203.0.113.9\n",
   );
+});
+
+describe("cluster-local Service hostnames", () => {
+  test("accept <service>.<namespace>.svc names only", () => {
+    for (const name of [
+      "opengeni-app-runtime.opengeni.svc",
+      "api.default.svc.cluster.local",
+      "API.Default.SVC.",
+    ])
+      expect(isClusterLocalServiceHostname(name)).toBe(true);
+    for (const name of [
+      "svc",
+      "api.svc",
+      "a.b.c.svc",
+      "api.opengeni.svc.example.com",
+      "api.opengeni.svc.cluster.local.evil.test",
+      "localhost",
+      "10.0.0.1",
+      "-api.opengeni.svc",
+    ])
+      expect(isClusterLocalServiceHostname(name)).toBe(false);
+  });
 });

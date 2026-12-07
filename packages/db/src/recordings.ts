@@ -11,6 +11,7 @@ import {
   type RecordingPerson,
   type RecordingNote,
   type RecordingNoteKind,
+  type RecordingNotesSummary,
   type RecordingSpeaker,
   type RecordingTrack,
   type RecordingTranscriptionOptions,
@@ -252,6 +253,15 @@ export function recordingTitleSourceOutranks(
   current: RecordingTitleSource,
 ): boolean {
   return TITLE_SOURCE_RANK[next] > TITLE_SOURCE_RANK[current];
+}
+
+/**
+ * Whether a person or a calendar event named the meeting. The default title,
+ * an app's and the conversation's are guesses that a better name replaces, and
+ * so is a title whose source isn't known.
+ */
+export function recordingTitleSourceIsChosen(source: RecordingTitleSource | undefined): boolean {
+  return source !== undefined && TITLE_SOURCE_RANK[source] >= TITLE_SOURCE_RANK.calendar;
 }
 
 /**
@@ -4278,6 +4288,64 @@ export const MEETING_SUMMARY_POLICY_ROLE = "meeting_summary";
 export const MEETING_SUMMARY_RECORDING_METADATA_KEY = "meetingSummaryRecordingId";
 export const MEETING_SUMMARY_TOOLS = ["meeting_read", "meeting_notes_save"] as const;
 
+/** Session states in which a summary chat is still on its way to writing the notes. */
+const SUMMARY_WRITING_STATUSES = new Set(["queued", "running", "recovering", "waiting_capacity"]);
+const SUMMARY_FAILED_STATUSES = new Set(["failed", "cancelled"]);
+
+/**
+ * What the built-in summary is doing for a meeting, for its page: whether the
+ * workspace writes notes automatically, and the newest summary chat of this
+ * meeting the reader can see, with whether it is still writing, has finished
+ * or failed. A finished chat may have written nothing (it found nothing worth
+ * noting). Read only for the meeting's page; agents read notes, not this.
+ */
+export async function meetingSummaryStatus(
+  db: Database,
+  input: RecordingActor & { recordingId: string },
+): Promise<RecordingNotesSummary> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [workspace] = await tx
+      .select({ settings: schema.workspaces.settings })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, input.workspaceId));
+    const settings = workspace?.settings as { recordings?: { autoSummary?: unknown } } | undefined;
+    const [session] = await tx
+      .select({
+        id: schema.sessions.id,
+        status: schema.sessions.status,
+        createdAt: schema.sessions.createdAt,
+      })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, input.workspaceId),
+          eq(schema.sessions.createdByKind, "service"),
+          eq(schema.sessions.createdBySubjectId, MEETING_SUMMARY_SUBJECT_ID),
+          eq(schema.sessions.policyRole, MEETING_SUMMARY_POLICY_ROLE),
+          sql`${schema.sessions.metadata} ->> ${MEETING_SUMMARY_RECORDING_METADATA_KEY} = ${input.recordingId}`,
+          isNull(schema.sessions.parentSessionId),
+          isNull(schema.sessions.archivedAt),
+        ),
+      )
+      .orderBy(desc(schema.sessions.createdAt))
+      .limit(1);
+    return {
+      automatic: settings?.recordings?.autoSummary !== false,
+      chat: session
+        ? {
+            sessionId: session.id,
+            state: SUMMARY_WRITING_STATUSES.has(session.status)
+              ? "writing"
+              : SUMMARY_FAILED_STATUSES.has(session.status)
+                ? "failed"
+                : "finished",
+            startedAt: session.createdAt.toISOString(),
+          }
+        : null,
+    };
+  });
+}
+
 /**
  * The built-in summary chats of a meeting that nobody has written in and that
  * are not archived yet. A deleted meeting's summary chat has nothing left to
@@ -4575,6 +4643,33 @@ export async function listRecordingPeople(
       rows.filter((row) => row.voiceConsent).map((row) => row.id),
     );
     return rows.map((row) => personView(row, learned.get(row.id)));
+  });
+}
+
+/**
+ * The people in the workspace's speaker directory whose name is exactly
+ * `name`, ignoring case, surrounding spaces and runs of spaces. At most two
+ * ids come back: enough to tell one person from namesakes.
+ */
+export async function recordingPeopleNamed(
+  db: Database,
+  input: RecordingActor & { name: string },
+): Promise<string[]> {
+  const name = input.name.replace(/\s+/gu, " ").trim();
+  if (!name) return [];
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const rows = await tx
+      .select({ id: schema.recordingPeople.id })
+      .from(schema.recordingPeople)
+      .where(
+        and(
+          eq(schema.recordingPeople.workspaceId, input.workspaceId),
+          sql`lower(btrim(regexp_replace(${schema.recordingPeople.displayName}, '\\s+', ' ', 'g'))) = lower(${name})`,
+        ),
+      )
+      .orderBy(asc(schema.recordingPeople.id))
+      .limit(2);
+    return rows.map((row) => row.id);
   });
 }
 

@@ -103,7 +103,8 @@ export function MeetingAsk({
           size="icon-sm"
           disabled={!trimmed || asking}
           aria-label={msg("meetings.ask.send")}
-          className="absolute top-1/2 right-1.5 size-8 -translate-y-1/2 rounded-[10px] pointer-coarse:size-9"
+          // Filled only once there is a question to send; empty, it's a quiet arrow, not a grey block.
+          className="absolute top-1/2 right-1.5 size-8 -translate-y-1/2 rounded-[10px] disabled:border-transparent disabled:bg-transparent disabled:text-fg-subtle disabled:opacity-100 pointer-coarse:size-9"
         >
           {asking ? (
             <LoaderCircleIcon

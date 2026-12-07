@@ -26,6 +26,7 @@ import {
 } from "@opengeni/db";
 import { requireSessionEventDurableFanoutCapability, type EventBus } from "@opengeni/events";
 import type { ActivityServices, WakeSessionWorkflowSignal } from "./types";
+import { resolveWorkerShutdownTiming } from "../worker-shutdown";
 import { errorMessage } from "@opengeni/contracts/values";
 
 export type NotifyServices = {
@@ -290,6 +291,8 @@ export async function reconcileAutomaticSessionTitleFanout(
   svc: NotifyServices,
   limit = 100,
   overrides: ReconcileAutomaticSessionTitleFanoutOverrides = {},
+  /** Called before each delivery; may throw to stop a cancelled attempt. */
+  progress: (stage: string) => void = () => undefined,
 ): Promise<{ claimed: number; delivered: number; failed: number }> {
   requireSessionEventDurableFanoutCapability(svc.bus);
   const claim = overrides.claimAutomaticSessionTitleFanout ?? claimAutomaticSessionTitleFanout;
@@ -305,6 +308,8 @@ export async function reconcileAutomaticSessionTitleFanout(
     for (;;) {
       const row = queue.shift();
       if (!row) return;
+      // Outside the per-row catch, so a cancelled attempt stops here.
+      progress("title-fanout");
       try {
         if (svc.bus.isConnected?.() === false) {
           throw new Error("session event bus is disconnected");
@@ -356,7 +361,7 @@ export type WorkflowWakeReconciliationResult = {
  * stand between an already committed wake and its delivery.
  */
 export async function repairMissedSessionWorkflowWakes(
-  svc: Pick<NotifyServices, "db" | "observability">,
+  svc: Pick<NotifyServices, "db" | "observability" | "settings">,
   limit = 100,
   overrides: RepairSessionWorkflowWakeOverrides = {},
 ): Promise<void> {
@@ -384,6 +389,11 @@ export async function repairMissedSessionWorkflowWakes(
       svc.db,
       limit,
       quiescenceRepairCursors.get(svc.db) ?? null,
+      // The same deadline the reconciliation applies to a dead worker's requests.
+      {
+        workerProcessExitDeadlineMs: resolveWorkerShutdownTiming("turn", svc.settings)
+          .processExitDeadlineMs,
+      },
     );
     if (quiescenceInventory.cursor) {
       quiescenceRepairCursors.set(svc.db, quiescenceInventory.cursor);

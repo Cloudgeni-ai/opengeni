@@ -64,6 +64,7 @@ import {
   listRecordingNotes,
   listRecordingPeople,
   listRecordingsWithOwnElsewhere,
+  meetingSummaryStatus,
   ownRecordingHome,
   ownMeetingsReaching,
   ownRecordingWorkspaces,
@@ -1663,9 +1664,10 @@ export function registerRecordingRoutes(
   app.get(`${base}/:recordingId/notes`, async (c) => {
     const actor = await actorFor(c, "sessions:read");
     const recordingId = recordingIdParam(c);
-    return c.json({
-      notes: await guard(() => listRecordingNotes(db, { ...actor, recordingId })),
-    });
+    // The summary first: a chat read as finished has saved its notes before the notes are read.
+    const summary = await guard(() => meetingSummaryStatus(db, { ...actor, recordingId }));
+    const notes = await guard(() => listRecordingNotes(db, { ...actor, recordingId }));
+    return c.json({ notes, summary });
   });
 
   app.put(`${base}/:recordingId/notes/:kind`, async (c) => {

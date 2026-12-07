@@ -8,6 +8,12 @@ export const ArtifactCatalogKind = /* @__PURE__ */ defineSchema(() =>
 );
 export type ArtifactCatalogKind = z.infer<typeof ArtifactCatalogKind>;
 
+/** A file format an editable artifact can be downloaded as. */
+export const ArtifactExportFormat = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["xlsx", "docx", "pptx", "pdf", "png", "webp"]),
+);
+export type ArtifactExportFormat = z.infer<typeof ArtifactExportFormat>;
+
 /** Metadata only: native domain IDs, never content, storage keys or credentials. */
 export const ArtifactCatalogItem = /* @__PURE__ */ defineSchema(() =>
   z
@@ -30,6 +36,12 @@ export const ArtifactCatalogItem = /* @__PURE__ */ defineSchema(() =>
        * so they can share or limit it.
        */
       ownedByViewer: primitives.optionalBoolean,
+      /**
+       * Documents, spreadsheets and presentations: the file formats a download
+       * can produce on this deployment. Empty when it can't be downloaded;
+       * absent from older servers.
+       */
+      exportFormats: z.array(ArtifactExportFormat).max(6).optional(),
       sourceSessionId: primitives.optionalUuid,
       versionId: z.string().min(1).max(128).optional(),
       file: RetainedArtifactReferenceSchema.optional(),

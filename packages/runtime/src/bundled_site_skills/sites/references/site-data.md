@@ -6,10 +6,11 @@ Every published app can keep persistent JSON records and files in the workspace.
 Data belongs to the app, not a version: it survives new versions and
 rollbacks. An archived app keeps its data but its page cannot reach it. Read
 on load, and use `site.data.onChange` (or `collection.onChange`) to read again
-when another viewer, agent or schedule changes data: it hints which
-collections changed (null means "anything"), never the records. Hints are
-best effort, so keep a refresh button or a slow timer where missing one would
-matter.
+when another viewer, agent or schedule changes data. The listener gets one
+object, `{ collections, seq }`: `collections` is an array of the changed
+collection names, or `null` when anything may have changed, so reload
+everything then. It never carries the records. Hints are best effort, so keep
+a refresh button or a slow timer where missing one would matter.
 
 `onChange` runs only while someone has the app open. Anything that must
 happen whether or not the page is open (start a chat with an agent for each
@@ -54,6 +55,12 @@ On an app published to the public, anonymous guests reach a collection only
 through its `guestAccess` rule, set with `app_data_define_collection`:
 `none` (default), `read`, `append` (add and read their own) or `own` (add,
 read, change and delete their own). Grant guests the least the page needs.
+
+To show a badge on the app's sidebar row, give a collection a `badge`:
+`{count: {where: [...]}}` counts matching records that need the person (the
+`list` filters, without `$now`, `$owner: "me"`, `$version` or `$updatedAt`), and `dot: true` marks
+changes since they last opened the app. The server counts only what each
+person can read, so badges stay current while the app is closed.
 
 In the app, use the same client:
 

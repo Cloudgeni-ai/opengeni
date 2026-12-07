@@ -526,6 +526,7 @@ export async function settingsWithModelProviderCredentials(
      * read failed) they are read here.
      */
     preparedInputs?: Promise<ModelProviderExecutionInputs>;
+    recheckExhaustedAnthropicKeys?: boolean;
   },
 ): Promise<Settings> {
   const { accountId, workspaceId, productModelId } = input;
@@ -541,6 +542,7 @@ export async function settingsWithModelProviderCredentials(
   const inputs = {
     claudeSubscriptionEnabled: xaiSettings.claudeSubscriptionEnabled,
     loadOrganizationCredentials: environmentsEncryptionKeyBytes(xaiSettings) !== null,
+    ...(input.recheckExhaustedAnthropicKeys ? { recheckExhaustedAnthropicKeys: true } : {}),
   };
   const early = input.preparedInputs
     ? await input.preparedInputs.then(
@@ -548,7 +550,9 @@ export async function settingsWithModelProviderCredentials(
           read.accountId === accountId &&
           read.workspaceId === workspaceId &&
           read.claudeSubscriptionEnabled === inputs.claudeSubscriptionEnabled &&
-          read.loadOrganizationCredentials === inputs.loadOrganizationCredentials
+          read.loadOrganizationCredentials === inputs.loadOrganizationCredentials &&
+          (read.recheckExhaustedAnthropicKeys ?? false) ===
+            (inputs.recheckExhaustedAnthropicKeys ?? false)
             ? read
             : null,
         () => null,

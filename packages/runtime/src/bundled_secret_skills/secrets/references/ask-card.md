@@ -43,7 +43,7 @@ Fill the remaining question and request fields as the tool schema requires.
 | `fieldKind` | `concealed` (default), `totp` (a seed or `otpauth://` URI), `text` |
 | `itemType` | `login` (default), `api_key` (field `value`), `note`, `card` (field `number` or `security code`), `identity` (field such as `national ID number`), `ssh_key` (field `private key`; the user pastes a key, and the public key and fingerprint are saved with it). To make a new key pair, use `secret_save` with `generateKey` instead |
 | `username` | for logins: `{prompt, value?}`; `value` pre-fills a known username |
-| `website` | the sign-in URL; helps the user's password manager fill the card |
+| `website` | the sign-in URL; the card names its site so the user knows whose login to enter |
 | `looksLike` | a hint such as `sk-...` or `6 digits` |
 | `pattern` | a regex for a soft client-side warning |
 | `saveTo` | `user` (Only me, default), `task` (throwaway), `workspace` (team keys) |
@@ -77,3 +77,11 @@ You never receive the value. Use the reference immediately (for example type
 it into the login form). If the user skips or declines, do not ask again in
 chat: continue down the ladder (another login method, account creation when
 allowed) or report exactly what is blocked.
+
+## When the answered login fails
+
+If the site rejects the username or password the user just gave, ask once
+more with the same `item` and `saveTo`, and say in `prompt` what the site
+said. The new answer replaces the value in that item (the old one stays as
+`#previous`). A new item name would leave the wrong login saved next to the
+right one.

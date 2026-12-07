@@ -583,6 +583,17 @@ describe("requests left by a crashed worker", () => {
     expect((await orphanRow(fixture)).provider_outcome).toBe("rejected");
   }, 60_000);
 
+  test("a request a completed turn could not settle is handled the same way", async () => {
+    // A finished turn has no replacement attempt; before, its open request
+    // refused the drain until the provider deadline.
+    const fixture = await crashedAttemptFixture({ outcome: "completed" });
+    const { result, persisted, probes } = await drain(fixture);
+    expect(probes).toEqual([]);
+    expect(persisted).toEqual([true]);
+    expect(result.status).toBe("terminated");
+    expect((await orphanRow(fixture)).provider_outcome).toBe("rejected");
+  }, 60_000);
+
   test("a tar-style capture keeps an orphaned request as a blocker", async () => {
     // A file-by-file read of the running box could publish torn state as the
     // complete final archive; only point-in-time captures run around it.

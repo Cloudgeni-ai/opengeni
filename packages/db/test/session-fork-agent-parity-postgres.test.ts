@@ -35,6 +35,7 @@ const COPIED = [
   "instructions",
   "policy_role",
   "skills",
+  "skill_set_digest",
   "tools",
   "tool_policy",
   "first_party_mcp_tools",

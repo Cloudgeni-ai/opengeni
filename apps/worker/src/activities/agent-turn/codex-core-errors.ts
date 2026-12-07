@@ -48,6 +48,14 @@ export type SubscriptionCoreCodexFailurePayload = {
    */
   refusals?: number;
   maxRefusals?: number;
+  /**
+   * How an automatic goal continuation recovers (`turnFailureRecoveryHint`):
+   * `automatic` when the next placement decides afresh (paced retries that
+   * count toward the backstop), `wait` when the turn only waited (paced
+   * retries that don't count), `user` when a person must act (the goal
+   * pauses). Absent falls back to the payload's `recovery`/`resetsAt`.
+   */
+  recoveryHint?: "user" | "automatic" | "wait";
   /** Combined model/provider changes and refusals, not a refusal count. */
   failoverSteps?: number;
   maxFailoverSteps?: number;
@@ -119,6 +127,7 @@ export function subscriptionCoreFailoverExhaustedFailure(
       error: `${displayName} accounts refused this turn too many times in a row. Send a new message after checking the accounts' health or capacity.`,
       code: "subscription_failover_exhausted",
       retryable: false,
+      recoveryHint: "automatic",
       refusals,
       maxRefusals,
     },
@@ -136,6 +145,7 @@ export function subscriptionCoreServingFailoverExhaustedFailure(
         "Model accounts reached this turn's failover limit. Send a new message after checking the accounts' health or capacity.",
       code: "subscription_failover_exhausted",
       retryable: false,
+      recoveryHint: "automatic",
       failoverSteps: steps,
       maxFailoverSteps: limit,
     },
@@ -161,6 +171,11 @@ export function subscriptionCoreCapacityFailure(
         subscriptionCapacityWaitReasonText(reason, displayName, account)!,
       code: "subscription_capacity_unavailable",
       retryable: false,
+      // A wait that needs action (a disabled or ineligible pinned account, a
+      // model not allowed) does not pass by itself, not even at a reset. Any
+      // other only waited for capacity, which is not a failure of the goal's
+      // work.
+      recoveryHint: subscriptionCapacityWaitNeedsAction(reason) ? "user" : "wait",
       waitReason: reason,
       ...(earliestResetAt ? { resetsAt: earliestResetAt.toISOString() } : {}),
     },
@@ -251,6 +266,8 @@ export function subscriptionCoreLeaseBusyExhaustedFailure(
       error: `A previous attempt of this turn kept holding its ${displayName} account, so the turn stopped. Send a new message to try again.`,
       code: "subscription_lease_busy",
       retryable: false,
+      // It only waited for its own older attempt's lease.
+      recoveryHint: "wait",
     },
     displayName,
   );
@@ -284,6 +301,9 @@ export function subscriptionCoreAccountRefusedFailure(
       error: REFUSAL_COPY(displayName)[refusal],
       code: "subscription_account_refused",
       retryable: false,
+      // The refusal is recorded against the leased account; the next
+      // placement can serve the turn on another one.
+      recoveryHint: "automatic",
       refusal,
     },
     displayName,
@@ -293,33 +313,19 @@ export function subscriptionCoreAccountRefusedFailure(
 /**
  * Placement found no usable account whose plan includes the model. Unlike a
  * refusal from a leased account, it is not a capacity reset and repeats on
- * every later placement until a person changes the model or accounts. The
- * class is in-process only.
+ * every later placement until a person changes the model or accounts, so it
+ * carries no recovery hint: its `recovery: "user_message"` pauses a goal.
  */
-export class SubscriptionCoreCodexPlanBlockedError extends SubscriptionCoreCodexTurnError {
-  constructor(readonly modelId: string) {
-    super({
-      error: `None of the Codex subscriptions available to this turn can run ${productLabelForModelId(modelId)}. Choose another model or connect a subscription whose plan includes it.`,
-      code: "subscription_account_refused",
-      retryable: false,
-      refusal: "entitlement",
-      model: modelId,
-    });
-  }
-}
-
 export function subscriptionCoreCodexPlanBlockedFailure(
   modelId: string,
-): SubscriptionCoreCodexPlanBlockedError {
-  return new SubscriptionCoreCodexPlanBlockedError(modelId);
-}
-
-/**
- * The goal pause reason for a goal whose continuation hit the plan block.
- * New input never resumes that pause, so it names Resume as the last step.
- */
-export function subscriptionCoreCodexPlanBlockedGoalRationale(modelId: string): string {
-  return `None of the Codex subscriptions available to this goal can run ${productLabelForModelId(modelId)}. Choose another model or connect a subscription whose plan includes it, then resume the goal.`;
+): SubscriptionCoreCodexTurnError {
+  return new SubscriptionCoreCodexTurnError({
+    error: `None of the Codex subscriptions available to this turn can run ${productLabelForModelId(modelId)}. Choose another model or connect a subscription whose plan includes it.`,
+    code: "subscription_account_refused",
+    retryable: false,
+    refusal: "entitlement",
+    model: modelId,
+  });
 }
 
 /** A Codex consumer that has not moved to the core yet (PR 2) must not read legacy tables. */

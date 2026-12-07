@@ -5,7 +5,6 @@ import {
   unsupportedProtocolValueFailure,
 } from "./protocol-value-failure";
 import { recordSessionUsageLimitEvent } from "@opengeni/core";
-import { MODEL_PLAN_GOAL_PAUSED_REASON } from "@opengeni/contracts";
 import { reportSessionPersistenceFailure } from "./persistence-diagnostic";
 import { shouldFallbackModelSocket } from "./persistent-transport-recovery";
 import {
@@ -24,6 +23,7 @@ import {
   SubscriptionCoreCodexLeaseLostError,
   readSessionTurnToolProgressRecoveryState,
   isSessionCompactionRequested,
+  getSession,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import {
@@ -58,10 +58,8 @@ import type {
 } from "../types";
 import { CodexCredentialLeaseLostError, createTurnCredentialLeases } from "./credential-leases";
 import {
-  SubscriptionCoreCodexPlanBlockedError,
   SubscriptionCoreCodexTurnError,
   subscriptionCoreAccountRefusedFailure,
-  subscriptionCoreCodexPlanBlockedGoalRationale,
   subscriptionCoreLeaseBusyChain,
   subscriptionCoreLeaseBusyDelayMs,
   subscriptionCoreLeaseBusyExhaustedFailure,
@@ -135,6 +133,8 @@ import {
   turnRecoveryCauseForCode,
 } from "./provider-recovery-metrics";
 import { errorMessage } from "@opengeni/contracts/values";
+import { API_KEY_CAPACITY_WAIT_BINDING } from "../subscription-core-codex-waits";
+import { parkProviderCapacityTurn } from "./subscription-core-capacity";
 
 export type TurnFailureDeps = {
   error: unknown;
@@ -1117,18 +1117,10 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   ) {
     await flushRuntimeBatcher();
     await historySink.reconcileConversationTruth();
-    // Placement refused the model on every usable account (the plan block),
-    // so every later automatic continuation would be refused the same way
-    // until a person changes the model or accounts: the goal pauses once
-    // instead. A refusal from the leased account mid-turn is recorded against
-    // that account, and the next placement decides afresh (another account,
-    // a capacity wait, or this plan block), so it keeps today's handling. The
-    // database applies the pause only to the goal's latest continuation; a
-    // person's own message fails as before and leaves the goal alone.
-    const planBlockedModelId =
-      coreTurnFailure === error && error instanceof SubscriptionCoreCodexPlanBlockedError
-        ? error.modelId
-        : null;
+    // An automatic goal continuation pauses its goal when this failure needs
+    // a person (no `recoveryHint`, such as the plan block); failures that can
+    // recover by themselves carry `recoveryHint: "automatic"` and keep the
+    // goal's paced continuation (see `turnFailureRecoveryHint`).
     if (
       !(await eventing.settle!({
         events: [
@@ -1141,14 +1133,6 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         turnStatus: "failed",
         sessionStatus: "idle",
         activeTurnId: null,
-        ...(planBlockedModelId
-          ? {
-              goalContinuationFailurePause: {
-                reason: MODEL_PLAN_GOAL_PAUSED_REASON,
-                rationale: subscriptionCoreCodexPlanBlockedGoalRationale(planBlockedModelId),
-              },
-            }
-          : {}),
       }))
     ) {
       return claimedResult({ status: "cancelled" });
@@ -1473,6 +1457,41 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   // for every core provider: a lane's answered request is complete regardless
   // of who serves it.
   const placedCore = coreClaude ?? coreCodex ?? coreXai;
+  if (
+    !placedCore &&
+    !billingState.isCodexTurn &&
+    !billingState.isClaudeTurn &&
+    !billingState.isXaiTurn &&
+    !coreRequestOutcomeUnknown &&
+    failure.code === "provider_quota_exhausted" &&
+    failure.quotaScope === "credits" &&
+    attempt.turnId &&
+    eventing.publish &&
+    eventing.settle &&
+    eventing.turnStartedPublished &&
+    attempt.triggerType !== "session.context.compaction.requested"
+  ) {
+    // A definitive refusal did not run this model step. Save the already
+    // completed prefix; the capacity waiter retries the same accepted turn,
+    // never a new turn synthesized from the pending inbox.
+    await flushRuntimeBatcher();
+    await historySink.reconcileConversationTruth({ requireDurable: true });
+    const session = await getSession(db, input.workspaceId, input.sessionId);
+    if (session) {
+      const parked = await parkProviderCapacityTurn(
+        {
+          ...deps,
+          eventing: { settle: eventing.settle },
+          session,
+          signalCodexCapacityWorkflow: deps.signalCodexCapacityWorkflow,
+        },
+        { reason: "api_key_credits_exhausted", earliestResetAt: null, healthRetryAt: null },
+        API_KEY_CAPACITY_WAIT_BINDING,
+        failure,
+      );
+      return parked.exit;
+    }
+  }
   if (
     placedCore &&
     attempt.turnId &&

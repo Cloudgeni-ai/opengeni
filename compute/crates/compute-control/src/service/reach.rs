@@ -383,7 +383,7 @@ impl<S: Store> Service<S> {
 
     /// What placing `row`'s sandbox asks of a host, as [`Self::adopt`]
     /// places it.
-    fn placing(&self, row: &SandboxRow) -> Demand {
+    pub(super) fn placing(&self, row: &SandboxRow) -> Demand {
         let prefer = row
             .class
             .as_deref()
@@ -535,7 +535,8 @@ impl<S: Store> Service<S> {
     }
 
     /// Sends the adopt `row`'s current owner epoch names to `target` and
-    /// applies the answer; `None` if no answer came.
+    /// applies the answer; `None` if no answer came. One the host refused
+    /// outright comes back with no owner ([`Self::settle`]).
     pub(super) async fn send_adopt(
         &self,
         row: &SandboxRow,

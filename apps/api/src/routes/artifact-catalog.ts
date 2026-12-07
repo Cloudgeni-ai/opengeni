@@ -54,6 +54,7 @@ import {
 } from "../editable-artifact-audience";
 import {
   editableArtifactActorForGrant,
+  editableArtifactExportFormats,
   editableArtifactHttpError,
   isInvisibleListCandidate,
   type EditableArtifactRouteDependencies,
@@ -570,6 +571,7 @@ async function projectCandidate(
         artifact.modality !== row.kind
       )
         throw new Error("Artifact application returned mismatched catalog metadata");
+      const exportFormats = editableArtifactExportFormats(deps, artifact);
       return {
         ...item,
         title: artifact.title,
@@ -584,6 +586,7 @@ async function projectCandidate(
           },
           editableArtifactAudienceViewer(grant),
         ),
+        ...(exportFormats ? { exportFormats: [...exportFormats] } : {}),
       };
     } catch (error) {
       if (isInvisibleListCandidate(error)) return null;

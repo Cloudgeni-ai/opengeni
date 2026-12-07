@@ -26,8 +26,10 @@ import {
 } from "@opengeni/runtime";
 import {
   codeSearchDeploymentPolicy,
+  modelSpendsCredits,
   policyChargesCreditsForModel,
   settingsWithResolvedModelContext,
+  workspaceCreditSwitchAllows,
   type Settings,
 } from "@opengeni/config";
 import { projectReasoningConfigurations, supportsReasoningConfiguration } from "@opengeni/codex";
@@ -66,7 +68,6 @@ import { assertTurnModelInferenceResidency } from "./inference-residency-gate";
 import {
   evaluateWorkspaceModelPolicy,
   resolveWorkspaceAgentHumanInputEnabled,
-  resolveWorkspaceDefaultAgentIdentity,
   type MediaGenerationResult,
 } from "@opengeni/contracts";
 import { codeSearchEnabledForTurn } from "@opengeni/contracts/code-search";
@@ -125,9 +126,10 @@ export type GovernanceModelOk = {
   codeSearchEnabled: boolean;
   workspaceAgentInstructions: string | null | undefined;
   /**
-   * Modular composer identity tier: the explicit workspace default identity,
-   * else the frozen legacy persona without `{{core}}`. Never dropped by
-   * instruction policies (only read for sessions with an agent configuration).
+   * Modular composer identity tier, as this chat pinned it on its first turn.
+   * The workspace agent identity is retired, so only a chat that started
+   * before the retirement still carries one (only read for sessions with an
+   * agent configuration).
    */
   workspaceAgentIdentity: string | null;
   workspaceGovernance: ReturnType<typeof renderWorkspaceGovernanceContext>;
@@ -269,6 +271,8 @@ export async function prepareGovernanceAndModel(
       : Promise.resolve(null),
     Promise.all([
       getWorkspace(db, input.workspaceId),
+      // The organization profile is retired and never reaches the model; the
+      // turn's context-selection receipt still records its snapshot.
       getOrCreateCompanyProfileSnapshot(db, governanceClaims),
       getOrCreateWorkspaceInstructionPolicySnapshot(db, governanceClaims),
       preferenceSnapshotForTurn(
@@ -351,13 +355,12 @@ export async function prepareGovernanceAndModel(
   const contextSelection = await contextSelectionRead;
   // The system prompt is built from the persona this chat pinned on its first
   // turn; a later edit arrives as a note in the governance item below, so the
-  // prompt's start (and its provider cache) never changes mid-chat.
+  // prompt's start (and its provider cache) never changes mid-chat. The
+  // workspace agent identity is retired (its text moved into the workspace
+  // instructions), so no chat takes a custom identity from the workspace any
+  // more: a chat pinned with one keeps its prompt and gets the change note once.
   const currentPersona = {
-    identity:
-      resolveWorkspaceDefaultAgentIdentity(
-        workspace.settings,
-        contextSelection.legacyWorkspaceInstructions,
-      ).identity || null,
+    identity: null,
     template: hasActiveWorkspaceInstructionPolicy(instructionPolicySnapshot)
       ? null
       : contextSelection.legacyWorkspaceInstructions || null,
@@ -372,25 +375,21 @@ export async function prepareGovernanceAndModel(
   const workspaceAgentIdentity = pinnedPersona.identity;
   const promptPersonaChangeNote = renderPromptPersonaChangeNote({
     agentComposition: Boolean(session.agent),
+    sessionIdentity: session.agent?.identity,
     pinned: pinnedPersona,
     current: currentPersona,
   });
   const memoryPromptMode = contextSelection.receipt.memoryPromptMode;
   assertWorkspaceHumanInputAllowed(agentHumanInputEnabled, "resume", humanInputResume !== null);
-  const companyProfileIncluded = contextSelection.receipt.companyProfileIncluded;
   const renderedGovernance = renderWorkspaceGovernanceContext(
     {
       // Learning settings only steer an agent that can save Knowledge,
       // instructions or Skills; a configured agent without those is not told them.
       ...(agentCanLearn(session.agent) ? { learningPolicy: deps.learningPolicy } : {}),
-      companyProfile: companyProfileSnapshot,
       instructionPolicy: instructionPolicySnapshot,
       preferences: preferenceSnapshot,
     },
-    {
-      includeCompanyProfile: companyProfileIncluded,
-      sharedSkillReader: true,
-    },
+    { sharedSkillReader: true },
   );
   // The person this turn works for (a worker's turn carries the person who
   // started its chat) brings their own instructions; nobody else's apply. The
@@ -418,8 +417,7 @@ export async function prepareGovernanceAndModel(
       instructionPolicy: instructionPolicySnapshot,
       workspaceAgentInstructions,
       preferences: preferenceSnapshot,
-      companyProfile: companyProfileSnapshot,
-      companyProfileIncluded,
+      companyProfileSnapshotId: companyProfileSnapshot.id,
       workspaceMemory,
       skillActivations: [],
       skillCatalogText,
@@ -582,7 +580,7 @@ export async function prepareGovernanceAndModel(
         // The same cost class the claim bills (`chargesOpenGeniCredits`):
         // the resolved definition when present, else the frozen product id.
         chargesCredits: resolvedModel
-          ? resolvedModel.configured.cost === "credits"
+          ? modelSpendsCredits(capabilitySettings, resolvedModel.configured)
           : policyChargesCreditsForModel(capabilitySettings, turnExecutionPolicy.productModelId),
       });
       if (!verdict.allowed) {
@@ -640,7 +638,10 @@ export async function prepareGovernanceAndModel(
       workspaceGovernance,
       personalInstructions,
       structuredWorkspacePolicyActive,
-      workspaceCreditModelsAllowed: workspaceModelPolicy?.allowCreditModels !== false,
+      workspaceCreditModelsAllowed: workspaceCreditSwitchAllows(
+        capabilitySettings,
+        workspaceModelPolicy?.allowCreditModels,
+      ),
       hostedToolsBillCredits,
       workspaceMemory,
       buildCompanyBrainContributionReceiptFor,

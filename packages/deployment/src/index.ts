@@ -2005,14 +2005,18 @@ function helmApplicationDrainCommands(input: {
   env: Record<string, string | undefined>;
 }): string[] {
   const wait = helmApplicationDrainWaitCommand(input.namespace, input.release);
-  const needsBootstrapRevision =
-    input.contract.database.mode === "inCluster" ||
-    input.contract.temporal.mode === "inCluster" ||
-    input.contract.nats.mode === "inCluster" ||
-    input.contract.objectStorage.mode === "inCluster";
-  if (!needsBootstrapRevision) return [];
+  // Every first install gets a revision without the application. The schema
+  // Job is post-install (it needs the chart's ServiceAccount and, with
+  // in-cluster dependencies, a running Postgres), so a first `helm install
+  // --wait` of the full application waits for API/workers that cannot become
+  // ready before that Job runs. The second command is then an upgrade whose
+  // pre-upgrade Job migrates before the application starts. Later deploys skip
+  // this: the release already exists. Only a successful, empty release listing
+  // proves that; `helm status` also fails on timeouts and expired credentials,
+  // and draining a live release on such an error would be an outage. A failed
+  // listing stops the plan instead.
   return [
-    `if ! helm status ${input.release} --namespace ${input.namespace} >/dev/null 2>&1; then ${input.drainUpgradeCommand} && ${wait}; fi`,
+    `existing_release="$(helm list --namespace ${input.namespace} --all --short --filter '^${input.release}$')" && if [ -z "$existing_release" ]; then ${input.drainUpgradeCommand} && ${wait}; fi`,
   ];
 }
 

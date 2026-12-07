@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { readdir, readFile } from "node:fs/promises";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -631,101 +630,82 @@ test("a held claim admits only the transaction that opened it, and only its tabl
   }
 }, 60_000);
 
-test("the claim policies bind only the owner and the migrations replay without change", async () => {
-  const catalog = async () => ({
-    policies: [
-      ...(await shared.admin<{ table: string; policy: string; command: string; roles: string[] }[]>`
-        select c.relname as table, p.polname as policy, p.polcmd::text as command,
-          array(select pg_get_userbyid(role) from unnest(p.polroles) role order by 1) as roles
-        from pg_policy p join pg_class c on c.oid = p.polrelid
-        where c.relnamespace = ${shared.schema}::regnamespace
-          and p.polname = any(${POLICIES.map(([, policy]) => policy)})
-        order by 1, 2`),
-    ],
-    check: (
-      await shared.admin<{ definition: string }[]>`
-        select pg_get_constraintdef(oid) as definition from pg_constraint
-        where conname = 'maintenance_claim_capabilities_operation_check'`
-    )[0]!.definition,
-    routines: [
-      ...(await shared.admin<
-        { name: string; owner: string; definer: boolean; config: string[]; body: string }[]
-      >`
-        select proname as name, pg_get_userbyid(proowner) as owner, prosecdef as definer,
-          proconfig as config, prosrc as body
-        from pg_proc where pronamespace = 'opengeni_private'::regnamespace
-          and proname = any(${ROUTINES})
-        order by 1`),
-    ],
-    grants: [
-      ...(await shared.admin<{ name: string; runtime: boolean; public: boolean }[]>`
-        select proname as name,
-          has_function_privilege('opengeni_app', oid, 'execute') as runtime,
-          exists (
-            select from aclexplode(proacl) acl
-            where acl.grantee = 0 and acl.privilege_type = 'EXECUTE'
-          ) as public
-        from pg_proc where pronamespace = 'opengeni_private'::regnamespace
-          and proname = any(${ROUTINES})
-        order by 1`),
-    ],
-    // row_security_active is true for the owner exactly when it lacks
-    // BYPASSRLS only if every table it checks is forced and owner-owned.
-    tables: [
-      ...(await shared.admin<{ table: string; forced: boolean; owner: string }[]>`
-        select relname as table, relforcerowsecurity as forced,
-          pg_get_userbyid(relowner) as owner
-        from pg_class where relnamespace = ${shared.schema}::regnamespace
-          and relname = any(${TABLES})
-        order by 1`),
-    ],
-  });
-  const before = await catalog();
-  expect(before.policies.map(({ table, policy }) => [table, policy])).toEqual(
-    POLICIES.map(([table, policy]) => [table, policy]),
-  );
-  for (const policy of before.policies) {
-    expect(policy.roles).toEqual([shared.ownerRole]);
-    const command = policy.policy.slice(policy.policy.lastIndexOf("_") + 1);
-    expect(policy.command).toBe({ select: "r", update: "w" }[command]!);
-  }
-  expect(before.check).toContain("'slack_delivery'::text");
-  // The operations already allowed stay allowed.
-  for (const operation of ["wakes", "titles", "schedule_cleanup", "slack_inbox"]) {
-    expect(before.check).toContain(`'${operation}'::text`);
-  }
-  expect(before.routines).toHaveLength(3);
-  for (const routine of before.routines) {
-    expect(routine).toMatchObject({
-      owner: shared.ownerRole,
-      definer: true,
-      config: ["search_path=pg_catalog"],
+test("the claim's grants and the owner-only policies that test them are in place", async () => {
+  // The maintenance_claim_* migrations replaced the per-operation policies (1717-1721) with a grant per
+  // table and command, tested by one owner-only policy per table and command.
+  const policies = await shared.admin<
+    { table: string; policy: string; command: string; roles: string[]; permissive: boolean }[]
+  >`
+    select c.relname as table, p.polname as policy, p.polcmd::text as command,
+      array(select pg_get_userbyid(role) from unnest(p.polroles) role order by 1) as roles,
+      p.polpermissive as permissive
+    from pg_policy p join pg_class c on c.oid = p.polrelid
+    where c.relnamespace = ${shared.schema}::regnamespace
+      and c.relname = any(${TABLES})
+      and (starts_with(p.polname, 'zz_maintenance_claim_')
+        or p.polname = any(${POLICIES.map(([, policy]) => policy)}))`;
+  const grants = await shared.admin<{ capability: string }[]>`
+    select capability from opengeni_private.maintenance_claim_grants
+    where operation = 'slack_delivery'`;
+  const commands: Record<string, string> = { select: "r", update: "w" };
+  for (const [table, policy] of POLICIES) {
+    const command = policy.slice(policy.lastIndexOf("_") + 1);
+    expect(grants).toContainEqual({ capability: `${command}:${shared.schema}.${table}` });
+    expect(policies).toContainEqual({
+      table,
+      policy: `zz_maintenance_claim_${command}`,
+      command: commands[command]!,
+      roles: [shared.ownerRole],
+      permissive: true,
     });
   }
+  // As before, the claim does not pass the restrictive session visibility
+  // policies: the delivery worker sets no subject, so they admit every chat.
+  expect(grants).not.toContainEqual({ capability: `visibility:${shared.schema}.sessions` });
+  for (const policy of policies) {
+    expect(policy.policy).toStartWith("zz_maintenance_claim_");
+    expect(policy.roles).toEqual([shared.ownerRole]);
+  }
+  const routines = await shared.admin<
+    {
+      name: string;
+      owner: string;
+      definer: boolean;
+      config: string[];
+      runtime: boolean;
+      public: boolean;
+    }[]
+  >`
+    select proname as name, pg_get_userbyid(proowner) as owner, prosecdef as definer,
+      proconfig as config,
+      has_function_privilege('opengeni_app', oid, 'execute') as runtime,
+      exists (
+        select from aclexplode(proacl) acl
+        where acl.grantee = 0 and acl.privilege_type = 'EXECUTE'
+      ) as public
+    from pg_proc where pronamespace = 'opengeni_private'::regnamespace
+      and proname = any(${ROUTINES})
+    order by 1`;
   // Runtime EXECUTE is kept and PUBLIC still has none.
-  expect(before.grants).toEqual(ROUTINES.map((name) => ({ name, runtime: true, public: false })));
-  expect(before.tables).toHaveLength(TABLES.length);
-  for (const table of before.tables) {
+  expect([...routines]).toEqual(
+    ROUTINES.map((name) => ({
+      name,
+      owner: shared.ownerRole,
+      definer: true,
+      config: ["search_path=pg_catalog, pg_temp"],
+      runtime: true,
+      public: false,
+    })),
+  );
+  // row_security_active is true for the owner exactly when it lacks
+  // BYPASSRLS only if every table it checks is forced and owner-owned.
+  const tables = await shared.admin<{ table: string; forced: boolean; owner: string }[]>`
+    select relname as table, relforcerowsecurity as forced,
+      pg_get_userbyid(relowner) as owner
+    from pg_class where relnamespace = ${shared.schema}::regnamespace
+      and relname = any(${TABLES})`;
+  expect(tables).toHaveLength(TABLES.length);
+  for (const table of tables) {
     expect(table).toEqual({ table: table.table, forced: true, owner: shared.ownerRole });
   }
-
-  const directory = new URL("../drizzle/", import.meta.url);
-  const files = (await readdir(directory))
-    .filter((name) => /^(171[7-9]|172[01])_.*\.sql$/.test(name))
-    .sort();
-  expect(files).toHaveLength(5);
-  const owner = postgres(shared.ownerUrl, {
-    max: 1,
-    onnotice: () => undefined,
-    connection: { search_path: shared.schema },
-  });
-  try {
-    for (let replay = 0; replay < 2; replay++) {
-      for (const file of files)
-        await owner.unsafe(await readFile(new URL(file, directory), "utf8"));
-    }
-  } finally {
-    await owner.end();
-  }
-  expect(await catalog()).toEqual(before);
 }, 60_000);

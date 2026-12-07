@@ -45,6 +45,14 @@ test("server images set the per-release version only after their heavy, stable l
   expect(worker.indexOf("COPY --link --from=speakers-build /out-models/ /")).toBeLessThan(
     worker.indexOf("ARG OPENGENI_SERVER_VERSION"),
   );
+  // The baked agents travel in a layer of their own, so a bake reused for
+  // unchanged agent inputs (scripts/bake-agent.sh) is the same blob.
+  const api = stage(dockerfile, "api");
+  const agents = "COPY --link --from=api-build --chown=1000:1000 /app/.release/agent-bake/ /app/\n";
+  expect(api.indexOf(agents)).toBeGreaterThan(api.indexOf("/app/.release/server-runtime/api/"));
+  expect(api.indexOf(agents)).toBeLessThan(api.indexOf("ARG OPENGENI_SERVER_VERSION"));
+  const assembly = await read("scripts/assemble-server-runtime.ts");
+  expect(assembly).toContain("await separateBakedAgents(root, destination);");
   // Every builder's dependency install is reused across versions too.
   const source = stage(dockerfile, "source-base");
   expect(source.indexOf("bun install --frozen-lockfile")).toBeGreaterThan(0);
@@ -86,6 +94,69 @@ test("Bun, the speaker models and Lightpanda are byte-reproducible --link layers
       "sha256sum -c /usr/local/share/opengeni/browserd-SHA256SUMS",
     );
   }
+});
+
+function runs(body: string): string[] {
+  return body.match(/^RUN\b(?:[^\n]*\\\n)*[^\n]*/gmu) ?? [];
+}
+
+// A build that re-runs apt (every uncached release build, and a CI build that
+// misses its cache) gives the same system-package layer bytes for the same
+// package versions, so nodes do not pull hundreds of MB again per release.
+test("server image system packages are byte-reproducible layers", async () => {
+  const dockerfile = await read("docker/opengeni.Dockerfile");
+  expect(stage(dockerfile, "system-layer-normalizer")).toContain(
+    "COPY docker/normalize-system-layer.sh /normalize-system-layer.sh\n",
+  );
+  for (const name of ["worker", "api", "artifact-materializer"]) {
+    const body = stage(dockerfile, name);
+    const installs = runs(body).filter((run) => run.includes("apt-get install"));
+    expect(installs, name).toHaveLength(1);
+    const install = installs[0]!;
+    // The start time is taken before the RUN changes anything, and the
+    // normalization is its last command.
+    expect(install, name).toStartWith(
+      'RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \\\n  started="$(date +%s)" \\\n',
+    );
+    expect(install, name).toEndWith('&& sh /mnt/normalize-system-layer.sh "$started"');
+    // No other RUN before the version adds a layer of its own.
+    const version = body.indexOf("ARG OPENGENI_SERVER_VERSION\n");
+    expect(runs(body.slice(0, version)), name).toEqual([install]);
+  }
+  const normalize = await read("docker/normalize-system-layer.sh");
+  expect(normalize).toContain(
+    'find /var/log -xdev -type f -newermt "$since" -exec truncate -s 0 {} +',
+  );
+  expect(normalize).toContain("rm -f /var/cache/ldconfig/aux-cache");
+  expect(normalize).toContain('-o -newermt "$since" -exec touch -h -d @0 {} +');
+  // Font caches record their directories' time stamps: rebuilt after the
+  // stamps change, so fontconfig still finds them current.
+  expect(normalize.indexOf("fc-cache -f")).toBeGreaterThan(normalize.indexOf('\nstamp "$@"\n'));
+});
+
+// The installed npm packages change only with the lockfile; the rest of the
+// runtime (bundles, workspace packages) changes with every commit.
+test("API and worker images carry their npm packages in their own reproducible layer", async () => {
+  const dockerfile = await read("docker/opengeni.Dockerfile");
+  for (const role of ["worker", "api"]) {
+    expect(stage(dockerfile, `${role}-build`), role).toContain(
+      `RUN sh docker/split-runtime-packages.sh /app/.release/server-runtime/${role} /out/runtime-packages\n`,
+    );
+    const body = stage(dockerfile, role);
+    const packages = body.indexOf(`COPY --link --from=${role}-build /out/runtime-packages/ /\n`);
+    expect(packages, role).toBeGreaterThan(0);
+    expect(packages, role).toBeLessThan(
+      body.indexOf(
+        `COPY --from=${role}-build --chown=bun:bun /app/.release/server-runtime/${role}/ /app/`,
+      ),
+    );
+  }
+  const split = await read("docker/split-runtime-packages.sh");
+  expect(split).toContain('install -d -o root -g root -m 0755 "$out/app"');
+  expect(split).toContain('install -d -o bun -g bun -m 0755 "$out/app/node_modules"');
+  expect(split).toContain('mv "$runtime/node_modules/.bun" "$out/app/node_modules/.bun"');
+  expect(split).toContain('chown -R -h bun:bun "$out/app/node_modules/.bun"');
+  expect(split).toContain('find "$out" -exec touch -h -d @0 {} +');
 });
 
 test("the headless sandbox leaves out only never-loaded files and keeps software WebGL", async () => {
