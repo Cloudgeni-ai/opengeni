@@ -25,7 +25,10 @@ import {
   type OrganizationConnectorRow,
 } from "@opengeni/db";
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
-import { publishOrganizationIdentityIssuerQuietly } from "./organization-identity-issuer";
+import {
+  identityIssuerServedLive,
+  publishOrganizationIdentityIssuerQuietly,
+} from "./organization-identity-issuer";
 import {
   OAUTH_MAX_RESPONSE_BYTES,
   parseMcpOAuthChallenge,
@@ -248,7 +251,7 @@ export async function ensureOrganizationIdentityIssuer(input: {
     { accountId: input.accountId },
     () => generateOrganizationIdentityKey(input.settings),
     input.authorize,
-    { nextPublished: !input.settings.identityIssuerBucket },
+    { nextPublished: identityIssuerServedLive(input.settings) },
   );
   const issuerBase = identityIssuerBaseUrl(input.settings)!;
   await publishOrganizationIdentityIssuerQuietly(input.settings, key);

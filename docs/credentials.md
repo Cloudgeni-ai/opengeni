@@ -346,10 +346,13 @@ existed has no next key yet: its first rotation only publishes one
 Clouds and bucket caches keep fetched keys for a while, so the next key
 starts signing only a day after it was published: a rotate before then
 answers 409 with the time to rotate after, so a repeated or retried rotate
-never signs with a key a cloud has not fetched. On a private install the
-next key counts as published once it has been written to the static
-location; rotate writes the current keys first and refuses if that write
-fails. Google Cloud providers that were given uploaded keys
+never signs with a key a cloud has not fetched. With
+`OPENGENI_IDENTITY_ISSUER_URL`, the next key counts as published once the
+public `jwks.json` there lists it: rotate checks that copy first, writes the
+current keys when Opengeni has the bucket (refusing if the write fails),
+and starts the day again if the copy had lost the next key. Without a
+bucket the operator copies the documents, and rotate says which key is
+missing until they do. Google Cloud providers that were given uploaded keys
 (`--jwk-json-path`) need the new `jwks.json` uploaded after each rotation and
 before the next one; providers that fetch the issuer need nothing.
 

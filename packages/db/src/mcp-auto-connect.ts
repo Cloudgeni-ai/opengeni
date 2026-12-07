@@ -741,20 +741,22 @@ export async function rotateOrganizationIdentityIssuerKey(
 
 /**
  * Records that the next key reached the static location clouds read; the
- * first successful write starts the rotation spacing. A key that has since
- * changed is left alone.
+ * first successful write starts the rotation spacing, and `restart` starts
+ * it again (the location had lost the key). A key that has since changed is
+ * left alone.
  */
 export async function markOrganizationIdentityNextKeyPublished(
   db: Database,
   scope: { accountId: string },
   nextKeyId: string,
   authorize: AuthorizeOrganizationConnectorAdministration,
+  options: { restart?: boolean } = {},
 ): Promise<OrganizationIdentityIssuerKey | null> {
   return await withOrganizationAdministrator(db, scope.accountId, authorize, async (tx) => {
     const [row] = await rawRows<IdentityKeyRow>(
       tx,
       sql`update organization_identity_issuers
-        set next_published_at = coalesce(next_published_at, now())
+        set next_published_at = ${options.restart ? sql`now()` : sql`coalesce(next_published_at, now())`}
         where account_id = ${scope.accountId}::uuid and next_key_id = ${nextKeyId}
         returning ${identityKeyColumns}`,
     );

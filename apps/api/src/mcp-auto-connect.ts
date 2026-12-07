@@ -33,6 +33,7 @@ import {
   IDENTITY_KEY_ROTATION_SPACING_HOURS,
   listMcpTrustedIssuerEvents,
   listMcpTrustedIssuers,
+  markOrganizationIdentityNextKeyPublished,
   matchMcpAssertionMember,
   McpTrustedIssuerExistsError,
   generateOrganizationIdentityKey,
@@ -57,6 +58,9 @@ import {
   accountScopedApiKeyWorkspaceAuthority,
   checkOrganizationConnectorAutoConnect,
   connectMemberToOrganizationConnector,
+  identityIssuerListsKey,
+  identityIssuerServedLive,
+  publishOrganizationIdentityIssuer,
   publishOrganizationIdentityIssuerAndRecord,
   requireAccessContext,
   requireAccessGrantAuthorization,
@@ -731,22 +735,45 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
     c.header("cache-control", "private, no-store");
     const actor = await authorizeAdministration(c, deps, true, true);
     const authorize = async () => actor;
-    const bucket = Boolean(deps.settings.identityIssuerBucket);
-    if (bucket) {
-      // A private install's clouds read the static location: write the
-      // current keys first, so the next key is there before it signs.
+    const servedLive = identityIssuerServedLive(deps.settings);
+    if (!servedLive) {
+      // Clouds read a static copy: the next key must be in it before it
+      // signs. Check what they see first, then write the current keys.
       const current = await getOrganizationIdentityIssuerKey(deps.db, actor.accountId);
       if (!current) throw noIssuer();
       if (current.nextKeyId) {
-        const publication = await administrationResponse(() =>
-          publishOrganizationIdentityIssuerAndRecord(deps.db, deps.settings, current, authorize),
+        const nextKeyId = current.nextKeyId;
+        const jwksUri = organizationIdentityJwksUrl(
+          identityIssuerBaseUrl(deps.settings)!,
+          actor.accountId,
         );
-        if (!publication.published) {
+        const listed = await identityIssuerListsKey(deps.settings, actor.accountId, nextKeyId);
+        if (deps.settings.identityIssuerBucket) {
+          const publication = await publishOrganizationIdentityIssuer(deps.settings, current);
+          if (!publication.published) {
+            throw new HTTPException(409, {
+              message:
+                `Not rotated: the next key must be published first. ${publication.message ?? ""}`.trim(),
+            });
+          }
+        } else if (listed !== true) {
           throw new HTTPException(409, {
             message:
-              `Not rotated: the next key must be published first. ${publication.message ?? ""}`.trim(),
+              listed === false
+                ? `Not rotated: ${jwksUri} does not list the next key ${nextKeyId} yet. Copy the issuer documents there (GET this deployment's own …/identity/jwks.json and …/.well-known/openid-configuration), then rotate a day later.`
+                : `Not rotated: Opengeni could not read ${jwksUri} to check that it lists the next key ${nextKeyId}. Make it reachable, then rotate again.`,
           });
         }
+        // A copy that had lost the next key restarts its day.
+        await administrationResponse(() =>
+          markOrganizationIdentityNextKeyPublished(
+            deps.db,
+            { accountId: actor.accountId },
+            nextKeyId,
+            authorize,
+            { restart: listed === false },
+          ),
+        );
       }
     }
     const rotated = await administrationResponse(() =>
@@ -755,7 +782,7 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
         { accountId: actor.accountId },
         () => generateOrganizationIdentityKey(deps.settings),
         authorize,
-        { nextPublished: !bucket },
+        { nextPublished: servedLive },
       ),
     );
     if (!rotated) throw noIssuer();

@@ -3,6 +3,7 @@ import {
   identityIssuerBaseUrl,
   markOrganizationIdentityNextKeyPublished,
   organizationIdentityIssuerDocuments,
+  organizationIdentityJwksUrl,
   type AuthorizeOrganizationConnectorAdministration,
   type Database,
   type OrganizationIdentityIssuerKey,
@@ -80,6 +81,42 @@ export async function publishOrganizationIdentityIssuer(
       published: false,
       message: `Opengeni could not write the issuer documents to ${bucket} (${said.slice(0, 300)}). Give Opengeni's storage identity write access to that bucket, then publish again.`,
     };
+  }
+}
+
+/**
+ * Whether this deployment serves the issuer itself, so a key is visible to
+ * clouds the moment it exists. With OPENGENI_IDENTITY_ISSUER_URL, clouds
+ * read a static copy that Opengeni or the operator writes.
+ */
+export function identityIssuerServedLive(settings: Settings): boolean {
+  return !settings.identityIssuerUrl;
+}
+
+/**
+ * Whether the public keys clouds read at the issuer URL list `keyId`: what a
+ * cloud sees, through any cache in front of it. Null when they can't be read.
+ */
+export async function identityIssuerListsKey(
+  settings: Settings,
+  accountId: string,
+  keyId: string,
+): Promise<boolean | null> {
+  const base = identityIssuerBaseUrl(settings);
+  if (!base) return null;
+  try {
+    const response = await fetch(organizationIdentityJwksUrl(base, accountId), {
+      signal: AbortSignal.timeout(10_000),
+      redirect: "follow",
+    });
+    if (response.status === 403 || response.status === 404) return false;
+    if (!response.ok) return null;
+    const text = await response.text();
+    if (text.length > 256_000) return null;
+    const body = JSON.parse(text) as { keys?: { kid?: unknown }[] };
+    return Array.isArray(body.keys) && body.keys.some((key) => key?.kid === keyId);
+  } catch {
+    return null;
   }
 }
 

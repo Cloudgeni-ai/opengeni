@@ -18,6 +18,7 @@ import {
   cloudIdentityFailureMessage,
   gcpIdentitySettings,
   gcpWorkspaceAccessToken,
+  identityIssuerServedLive,
   publishOrganizationIdentityIssuerAndRecord,
   publishOrganizationIdentityIssuerQuietly,
   workspaceCloudIdentityTrust,
@@ -188,7 +189,7 @@ export function registerWorkspaceCloudIdentityRoutes(
           { accountId },
           () => generateOrganizationIdentityKey(deps.settings),
           authorize,
-          { nextPublished: !deps.settings.identityIssuerBucket },
+          { nextPublished: identityIssuerServedLive(deps.settings) },
         );
       } catch (error) {
         if (

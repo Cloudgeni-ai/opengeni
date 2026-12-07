@@ -478,23 +478,23 @@ const pausedTurnsOn = (record: Record<string, unknown>, sent: Record<string, unk
 const CLOUD_IDENTITY_OPTIONAL: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   aws: { region: "region", durationSeconds: "durationSeconds" },
   azure: { subscriptionId: "subscriptionId" },
-  gcp: { serviceAccountEmail: "serviceAccountEmail" },
+  gcp: { serviceAccountEmail: "serviceAccountEmail", projectId: "projectId" },
 };
 
 const READ_OVERRIDES: Readonly<Record<string, AppActionReadOverride>> = {
   // Each cloud's identity is one record of the read. PUT writes the whole
   // identity, like the AWS role below.
   putWorkspaceCloudIdentity: (_body, path) => {
-    const fields =
-      typeof path.cloud === "string" && Object.hasOwn(CLOUD_IDENTITY_OPTIONAL, path.cloud)
-        ? CLOUD_IDENTITY_OPTIONAL[path.cloud]
-        : undefined;
-    return fields
-      ? {
-          action: "getWorkspaceCloudIdentities",
-          read: { at: path.cloud as string, fields, replacesAll: true, derive: pausedTurnsOn },
-        }
+    const cloud = typeof path.cloud === "string" ? path.cloud : "";
+    const fields = Object.hasOwn(CLOUD_IDENTITY_OPTIONAL, cloud)
+      ? CLOUD_IDENTITY_OPTIONAL[cloud]
       : undefined;
+    return {
+      action: "getWorkspaceCloudIdentities",
+      read: fields
+        ? { at: cloud, fields, replacesAll: true, derive: pausedTurnsOn }
+        : { at: cloud },
+    };
   },
   // Settings are read with the workspace; these merge one level down.
   updateWorkspaceSettings: () => ({
