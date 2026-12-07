@@ -99,7 +99,7 @@ Run these on the VM, as a user that can use `sudo`.
 3. Download the chart. It contains the profiles used below.
 
    ```bash
-   read -rp "Opengeni release version (for example 0.23.26): " OPENGENI_VERSION
+   printf 'Opengeni release version (for example 0.23.26): '; read -r OPENGENI_VERSION
    helm pull oci://ghcr.io/cloudgeni-ai/charts/opengeni/opengeni \
      --version "$OPENGENI_VERSION" --untar --untardir "opengeni-$OPENGENI_VERSION"
    ```
@@ -434,6 +434,7 @@ On a cloud VM, scheduled disk snapshots cover Postgres and files together.
 | Symptom | Fix |
 | --- | --- |
 | The install stops with a message naming a setting | Set that setting in `my-values.yaml` and run the install again. |
+| The install failed at the `opengeni-generated-secrets` hook | `kubectl -n opengeni logs job/opengeni-generated-secrets` shows why. Fix it and run the install again; a successful run removes the hook's temporary access. If you give up instead, remove it: `kubectl -n opengeni delete serviceaccount,role,rolebinding opengeni-generated-secrets`. |
 | The browser warns about the certificate | `kubectl -n opengeni describe certificate`. Let's Encrypt needs the DNS record to point at the machine and port 80 to be open. |
 | Pods keep restarting long after the install | `kubectl -n opengeni get pods`, then `kubectl -n opengeni logs <pod>`. A setting error in the log names the variable to fix. |
 | Sign-up says the address is not allowed | Add it to `OPENGENI_ALLOWED_USER_EMAILS` and run the install again. |

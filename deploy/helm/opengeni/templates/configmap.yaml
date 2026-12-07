@@ -18,8 +18,11 @@ data:
   {{- fail "config.OPENGENI_ALLOWED_USER_EMAILS is empty. List the email addresses that may sign up, separated by commas, for example \"you@example.com,colleague@example.com\" (or set selfHost.openSignup: true to let anyone with the address sign up)" }}
   {{- end }}
   {{- $desktopImageRef := include "opengeni.desktopImageRef" . -}}
+  {{- /* With selfHost.openSignup an empty allowlist means "no allowlist": the
+  API refuses an empty value, so it is left out. */}}
+  {{- $openSignup := and $selfHost.enabled $selfHost.openSignup (not (trim (toString (index .Values.config "OPENGENI_ALLOWED_USER_EMAILS" | default "")))) }}
   {{- range $key, $value := .Values.config }}
-  {{- if or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef) }}
+  {{- if and (or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef)) (or (ne $key "OPENGENI_ALLOWED_USER_EMAILS") (not $openSignup)) }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
   {{- end }}

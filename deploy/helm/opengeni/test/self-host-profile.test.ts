@@ -218,9 +218,10 @@ describe("self-host profile", () => {
       "--set",
       "selfHost.openSignup=true",
     ]);
-    expect(find(manifests, "ConfigMap", "t-opengeni-config").data!.OPENGENI_PUBLIC_BASE_URL).toBe(
-      "https://opengeni.example.com",
-    );
+    const config = find(manifests, "ConfigMap", "t-opengeni-config").data!;
+    expect(config.OPENGENI_PUBLIC_BASE_URL).toBe("https://opengeni.example.com");
+    // The API refuses an empty allowlist, so open sign-up leaves it out.
+    expect(config).not.toHaveProperty("OPENGENI_ALLOWED_USER_EMAILS");
   });
 
   test("publicUrl without the Ingress derives no routed service URLs", async () => {
