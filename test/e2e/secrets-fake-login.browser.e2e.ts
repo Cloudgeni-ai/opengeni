@@ -169,6 +169,7 @@ let site: FakeLoginServer;
 let supervisor: BrowserSupervisor;
 let browserd: BrowserControlServer;
 let rootDirectory: string;
+let socketRootDirectory: string;
 const adminToken = `admin.${"a".repeat(48)}`;
 /** Every browserd response body, to prove no plaintext came back. */
 const responses: string[] = [];
@@ -220,6 +221,7 @@ class ProductBrowser {
   readonly controlToken = `control.${randomUUID().replaceAll("-", "")}${"c".repeat(20)}`;
   readonly viewToken = `view.${randomUUID().replaceAll("-", "")}${"v".repeat(20)}`;
   targetId = "";
+  ended = false;
   readonly sideMapSizes: number[] = [];
 
   static async open(url: string): Promise<ProductBrowser> {
@@ -368,9 +370,19 @@ class ProductBrowser {
     );
   }
 
+  /** Ends the session as the API does: an admin lifecycle request bound to
+   * its controller generation. The state stays on disk for the journal scan;
+   * the browser itself stops. */
   async end(): Promise<void> {
-    const response = await browserdRequest("POST", `${this.base}/end`, this.controlToken, {});
-    await response.text();
+    if (this.ended) return;
+    await data<{ ended: boolean }>(
+      await browserdRequest("POST", `${this.base}/end`, adminToken, {
+        controllerGeneration: this.controllerGeneration,
+        removeState: false,
+      }),
+      "end browser session",
+    );
+    this.ended = true;
     await passkeys.release(this.browserSessionId);
   }
 }
@@ -477,9 +489,10 @@ describe(`fake-login flows through browserd with secret references (${mode})`, (
       log: () => {},
     });
     rootDirectory = mkdtempSync("/tmp/ogb-w4-fake-login-");
+    socketRootDirectory = mkdtempSync("/tmp/ogs-w4-");
     supervisor = await BrowserSupervisor.open({
       rootDirectory: join(rootDirectory, "state"),
-      socketRootDirectory: mkdtempSync("/tmp/ogs-w4-"),
+      socketRootDirectory,
     });
     browserd = BrowserControlServer.start({ supervisor, adminToken, port: 0 });
   }, 60_000);
@@ -496,6 +509,7 @@ describe(`fake-login flows through browserd with secret references (${mode})`, (
     if (rootDirectory && process.env.FAKE_LOGIN_KEEP_ROOT !== "1") {
       rmSync(rootDirectory, { recursive: true, force: true });
     }
+    if (socketRootDirectory) rmSync(socketRootDirectory, { recursive: true, force: true });
   });
 
   test("password login with a reference; the password field keeps its value out of the reply and the value arrives exactly", async () => {
@@ -877,4 +891,41 @@ describe(`fake-login flows through browserd with secret references (${mode})`, (
     expect(hits).toEqual([]);
     expect(codeHits).toEqual([]);
   });
+
+  // A session that is never really ended is handed off live when the
+  // supervisor closes, and nothing adopts it once the root is deleted: every
+  // run used to leave its 12 Chromes running on the machine. Runs last: it
+  // ends every browser the tests above opened (none when run on its own).
+  test.skipIf(process.platform !== "linux")(
+    "every browser this file opened has stopped once its session ended",
+    async () => {
+      await Promise.all(opened.map(async (browser) => await browser.end()));
+      // Chrome's helper processes exit just after its main process.
+      const deadline = Date.now() + 10_000;
+      while (browserProcessesUnder(rootDirectory).length > 0 && Date.now() < deadline) {
+        await new Promise((done) => setTimeout(done, 100));
+      }
+      expect(browserProcessesUnder(rootDirectory)).toEqual([]);
+    },
+    60_000,
+  );
 });
+
+/** Live processes whose command line names a profile under `root`. */
+function browserProcessesUnder(root: string): number[] {
+  const marker = `--user-data-dir=${root}/`;
+  const pids: number[] = [];
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/u.test(entry)) continue;
+    let commandLine: string;
+    try {
+      commandLine = readFileSync(`/proc/${entry}/cmdline`, "latin1");
+    } catch {
+      continue;
+    }
+    if (commandLine.split("\0").some((argument) => argument.startsWith(marker))) {
+      pids.push(Number(entry));
+    }
+  }
+  return pids;
+}
