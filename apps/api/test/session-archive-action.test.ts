@@ -607,6 +607,28 @@ describe("archiving a chat whose sub-chats are in use", () => {
     expect(await archivedAt(worker)).not.toBeNull();
   });
 
+  test("a failed sub-chat's goal does not hold Archive back: it reads as paused", async () => {
+    if (!available) return;
+    const chat = await freshChat("idle");
+    const worker = await subChat(chat, "Failed worker");
+    await finishedTurn(chat, worker, "agent");
+    await createSessionGoal(db, {
+      accountId: chat.accountId,
+      workspaceId: chat.workspaceId,
+      sessionId: worker,
+      text: "Keep going",
+      createdBy: "api",
+    });
+    // The worker's last turn failed and stopped it; the goal row stays active.
+    await admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`update sessions set status = 'failed' where id = ${worker}`;
+    });
+    const archived = await archive(chat, await bearer(chat, OWNER));
+    expect(archived.archived).toBe(true);
+    expect(await archivedAt(worker)).not.toBeNull();
+  });
+
   test("a running sub-chat holds Archive back", async () => {
     if (!available) return;
     const chat = await freshChat("idle");

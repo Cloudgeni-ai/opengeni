@@ -1,5 +1,69 @@
 # @opengeni/core
 
+## 6.45.1
+
+### Patch Changes
+
+- a4005ea: Turns in Rig sessions with a ready Modal image start faster. Choosing that image needs the Modal workspace behind the configured credential, which every such turn looked up again with a new Modal client before its session settings could load. Each worker and API process now looks it up once per credential and environment, within 3 seconds, and remembers a failed or timed-out lookup for 30 seconds (turns then use the plain image and setup, as before), as the compute backend already does. Snapshot deletion, adoption and lease checks still ask Modal every time.
+- Updated dependencies [a4005ea]
+- Updated dependencies [56810e5]
+- Updated dependencies [33058b9]
+  - @opengeni/runtime@6.45.1
+  - @opengeni/contracts@6.45.1
+  - @opengeni/config@6.45.1
+  - @opengeni/capabilities@6.45.1
+  - @opengeni/codex@6.45.1
+  - @opengeni/db@6.45.1
+  - @opengeni/documents@6.45.1
+  - @opengeni/events@6.45.1
+  - @opengeni/observability@6.45.1
+  - @opengeni/storage@6.45.1
+  - @opengeni/tool-gateway@6.45.1
+  - @opengeni/vaults@6.45.1
+  - @opengeni/network@6.45.1
+  - @opengeni/xai-subscription@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- 19ffd5f: Models that use the deployment's own identity, Amazon Bedrock (AWS IAM) and Azure OpenAI with an AD token, workload identity or managed identity, are now ready and selectable in the workspace model catalog and the model picker. Before, nothing ever marked their credential ready, so the catalog reported `credential_not_ready` and the composer showed "Connect a model". The credential is still acquired for each request, so a broken identity fails the turn with the provider's error instead of hiding the models.
+
+  A deployment whose only models are on Amazon Bedrock can now run turns: the worker no longer needs an `OPENAI_API_KEY` to set up a Bedrock model, and the Bedrock provider's SDK client never sends a credential of its own. When Opengeni cannot get AWS credentials, the turn fails with "Amazon Bedrock could not get AWS credentials for this deployment (<AWS error name>)" instead of the AWS SDK's raw message; the full error stays in the logs.
+
+  `@opengeni/core` and `@opengeni/api-router` no longer export `ModelCredentialReadinessObservation`, and `MODEL_CREDENTIAL_READINESS_OBSERVATION_MAX_AGE_MS` is renamed `MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS`. The workspace model selection input drops `credentialReadinessObservations` (nothing supplied it) and renames `credentialReadinessMaxAgeMs` to `observationMaxAgeMs`, which governs provider-health observations. These are server-internal; the public API and SDK are unchanged.
+
+- 1809c7c: A model server on the same computer works with locally run Opengeni without other setup. The single-machine and local Kubernetes profiles accept `http` and private, LAN and localhost OpenAI-compatible model endpoints, through the new `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS`, which covers model endpoints only (other integrations keep their own setting) and keeps link-local and cloud metadata addresses refused. When Opengeni runs in a container, a loopback model URL (`localhost`, `127.0.0.1`, `::1`) is tried in the container first and, when nothing answers there, dialed at the computer it runs on, keeping its URL and `Host` header: at `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` (a hostname or IP; the single-machine profile sets the node's IP), or at `host.docker.internal` (Podman: `host.containers.internal`) where it resolves. Opengeni's own ports go straight to the computer, so a model server on 8000 is not shadowed by the API. A model server inside the container or sharing its network keeps working as before. If nothing answers on the computer either, connecting says to check the server runs and listens on more than the computer's own localhost. `@opengeni/network` adds `modelEndpointFetch`, `modelEndpointPrivateNetworkAllowed`, `modelEndpointLocalhostReroute` and `LocalhostRerouteUnreachableError`. Hosted deployments are unchanged and stay public-HTTPS-only.
+- 46ff2f1: The **PR reviewer** template lays its review summary out in short, spaced parts instead of a block of prose: a verdict heading with the counts that are above zero, at most two sentences on the change, a **Before merge** checklist of what only a person can do, a table of open findings, and a collapsed **What I checked** block. A clean diff that waits on a person now reads "Needs a decision" rather than "Changes needed" with zero findings. Agents already created from the template keep their instructions.
+- Updated dependencies [e98213e]
+- Updated dependencies [d0a2a24]
+- Updated dependencies [d57265a]
+- Updated dependencies [9995fdc]
+- Updated dependencies [b507368]
+- Updated dependencies [19ffd5f]
+- Updated dependencies [031606f]
+- Updated dependencies [88756d7]
+- Updated dependencies [1aa2a72]
+- Updated dependencies [1809c7c]
+- Updated dependencies [f62bc67]
+- Updated dependencies [465f69d]
+- Updated dependencies [462f8fb]
+- Updated dependencies [37cfd0b]
+  - @opengeni/config@6.45.0
+  - @opengeni/runtime@6.45.0
+  - @opengeni/db@6.45.0
+  - @opengeni/network@6.45.0
+  - @opengeni/contracts@6.45.0
+  - @opengeni/documents@6.45.0
+  - @opengeni/storage@6.45.0
+  - @opengeni/events@6.45.0
+  - @opengeni/capabilities@6.45.0
+  - @opengeni/codex@6.45.0
+  - @opengeni/xai-subscription@6.45.0
+  - @opengeni/observability@6.45.0
+  - @opengeni/tool-gateway@6.45.0
+  - @opengeni/vaults@6.45.0
+
 ## 6.44.0
 
 ### Minor Changes

@@ -27,12 +27,13 @@
 //! this one goes on with the drain as its own. The host is taken back
 //! (undrained) as soon as the group would grow, or if its sandboxes have
 //! not all left within [`Shrinking::drain_within`] (then it is not drained
-//! again for as long): once no drain pass is under way, and never once its
-//! deletion was asked for. A take-back that fails is asked again until it
-//! holds. A host someone else drains, such as an operator, is theirs: it
-//! is removed only with [`Shrinking::adopt_after`], once it has drained
-//! that long, never taken back, and left draining if its sandboxes do not
-//! leave in time.
+//! again for as long, which the store notes too, so a leader after this
+//! one leaves it be as well): once no drain pass is under way, and never
+//! once its deletion was asked for. A take-back that fails is asked again
+//! until it holds. A host someone else drains, such as an operator, is
+//! theirs: it is removed only with [`Shrinking::adopt_after`], once it has
+//! drained that long, never taken back, and left draining if its sandboxes
+//! do not leave in time.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -237,6 +238,16 @@ impl Shrinker {
             .is_some_and(|outgoing| outgoing.name == name && outgoing.ours)
     }
 
+    /// Whether host `name` is to be taken back because its sandboxes did
+    /// not leave in time, which the store notes so that a leader after
+    /// this one leaves it be as long ([`GroupHost::taken_back_ms`]).
+    #[must_use]
+    pub fn slow(&self, name: &str) -> bool {
+        self.outgoing
+            .as_ref()
+            .is_some_and(|outgoing| outgoing.name == name && outgoing.way == Way::Back(Back::Slow))
+    }
+
     /// What it is doing at `now`, for the metrics.
     #[must_use]
     pub fn seen(&self, now: Instant) -> ShrinkSeen {
@@ -283,6 +294,7 @@ impl Shrinker {
                 }
             }
         }
+        self.remember_taken_back(rules, look);
         self.cooling.retain(|_, until| *until > now);
         let capable = self.capable(look);
         if let Some(step) = self.outgoing_step(rules, look, capable) {
@@ -374,6 +386,29 @@ impl Shrinker {
             }
         }
         due
+    }
+
+    /// Leaves be, as long as one it took back itself, each member the store
+    /// says a leader took back as too slow to drain within the last
+    /// [`Shrinking::drain_within`]: one before this leadership, perhaps.
+    fn remember_taken_back(&mut self, rules: &Shrinking, look: &Look<'_>) {
+        let within = u64::try_from(rules.drain_within.as_millis()).unwrap_or(u64::MAX);
+        for member in look.members {
+            let Some(at_ms) = look
+                .hosts
+                .get(&member.name)
+                .and_then(|host| host.taken_back_ms)
+            else {
+                continue;
+            };
+            let left_ms = at_ms.saturating_add(within).saturating_sub(look.now_ms);
+            if left_ms > 0 && !self.cooling.contains_key(&member.name) {
+                self.cooling.insert(
+                    member.name.clone(),
+                    look.now + Duration::from_millis(left_ms),
+                );
+            }
+        }
     }
 
     /// The live host to drain: the most memory free without ending any VM

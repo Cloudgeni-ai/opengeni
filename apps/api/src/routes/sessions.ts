@@ -18,6 +18,7 @@ import { UnsupportedLatencyModeError } from "@opengeni/config";
 import { searchSessionMessagesForSubject, SessionMessageSearchCursorError } from "@opengeni/db";
 import { listWorkspaceBackgroundCommandsForSubject } from "@opengeni/db";
 import { isVaultError, vaultErrorFromDatabase } from "@opengeni/db";
+import { GoalStoppedWithFailedChatError } from "@opengeni/db";
 import { listSessionEventSlices } from "@opengeni/db/session-event-slices";
 import * as sessionPreviewSchema from "@opengeni/db/schema";
 import { and, eq, sql } from "drizzle-orm";
@@ -27,7 +28,12 @@ import {
   ModelPolicyRefusedError,
   ModelUnavailableError,
 } from "@opengeni/contracts";
-import { ContinueAfterCapabilitySetupRequest, connectionCardNoticeKey } from "@opengeni/contracts";
+import {
+  ContinueAfterCapabilitySetupRequest,
+  GOAL_SESSION_FAILED_RATIONALE,
+  goalStoppedWithFailedChat,
+  connectionCardNoticeKey,
+} from "@opengeni/contracts";
 import {
   connectionCardWithdrawals,
   type ConnectionCardWithdrawalKey,
@@ -4078,6 +4084,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       return c.json((await getSessionGoalWithContinuation(db, workspaceId, sessionId)) ?? goal);
     }
     // Resume: only valid from paused; resets counters and re-arms the loop.
+    // A goal whose chat a failure stopped (an active one reads as paused)
+    // continues only when a message revives the chat.
+    if (
+      goalStoppedWithFailedChat(existing, (await getSession(db, workspaceId, sessionId))?.status)
+    ) {
+      throw new HTTPException(409, { message: GOAL_SESSION_FAILED_RATIONALE });
+    }
     if (existing.status !== "paused") {
       throw new HTTPException(409, {
         message: `session goal is ${existing.status}; only paused goals can be resumed`,
@@ -4100,7 +4113,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ),
         event: { type: "goal.resumed", actor: "api" },
       },
-    );
+    ).catch((error: unknown) => {
+      // A failure stopped the chat after the check above: same answer.
+      if (error instanceof GoalStoppedWithFailedChatError) {
+        throw new HTTPException(409, { message: error.message, cause: error });
+      }
+      throw error;
+    });
     // `changed` guards the racing-PATCH case: both requests can pass the
     // status pre-check, but only the transition winner emits and wakes.
     if (changed) {

@@ -16,6 +16,15 @@ type PackageManifest = {
 
 export type RuntimeLibc = "glibc" | "musl";
 
+export type RuntimeDependencyOptions = {
+  libc?: RuntimeLibc;
+  /** Per package, declared dependencies the runtime never loads: they and
+   * anything only they reach stay out of the closure. */
+  unloadedDependencies?: Readonly<Record<string, readonly string[]>>;
+  /** Per package, files the runtime never loads (paths relative to the package). */
+  unloadedFiles?: Readonly<Record<string, (path: string) => boolean>>;
+};
+
 /** The C library of the machine assembling the closure. Server images assemble
  * their closure in a stage of the same Debian family and CPU they ship, so the
  * builder's libc is the image's libc. Each libc is detected positively: a
@@ -51,7 +60,7 @@ export async function copyRuntimeDependencies(
   destination: string,
   importer: string,
   packages: readonly string[],
-  options: { libc?: RuntimeLibc } = {},
+  options: RuntimeDependencyOptions = {},
 ): Promise<string[]> {
   root = resolve(root);
   destination = resolve(destination);
@@ -112,6 +121,7 @@ export async function copyRuntimeDependencies(
       if (manifest.name === "@temporalio/core-bridge" && !nativeRelease) {
         throw new Error("Temporal native loader did not select a prebuilt runtime target");
       }
+      const unloadedFile = options.unloadedFiles?.[manifest.name];
       await mkdir(dirname(target), { recursive: true });
       await cp(physical, target, {
         recursive: true,
@@ -119,6 +129,7 @@ export async function copyRuntimeDependencies(
         filter: (source) => {
           const parts = relative(physical, source).split(sep);
           if (parts.some((part) => part.startsWith(".bun-tag-"))) return false;
+          if (unloadedFile && parts[0] && unloadedFile(parts.join("/"))) return false;
           if (isPublishedPackageName(manifest.name) && parts.length > 0 && parts[0]) {
             // Workspace links point at checkouts rather than packed packages.
             // Preserve the published runtime files, not tests or build inputs.
@@ -144,10 +155,13 @@ export async function copyRuntimeDependencies(
           ].includes(parts[0]!);
         },
       });
+      const unloaded = new Set(options.unloadedDependencies?.[manifest.name] ?? []);
       for (const dependency of Object.keys(manifest.dependencies ?? {})) {
+        if (unloaded.has(dependency)) continue;
         await visit(dependency, physical, dependency in (manifest.optionalDependencies ?? {}));
       }
       for (const dependency of Object.keys(manifest.optionalDependencies ?? {})) {
+        if (unloaded.has(dependency)) continue;
         await visit(dependency, physical, true);
       }
       for (const dependency of Object.keys(manifest.peerDependencies ?? {})) {

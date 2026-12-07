@@ -336,14 +336,12 @@ describe("settings rail", () => {
     try {
       // Models shows a member their own Personal workspace's model settings.
       expect(linkLabels(view.section("organization"))).toEqual([
-        // General shows a member the organization's identity, read-only.
-        "General",
-        // People lists everyone by name only.
+        // People lists everyone by name only; General (renaming) is for admins.
         "People",
         "Models",
       ]);
-      // The organization and its people, then what it provides.
-      expect(view.section("organization")!.querySelectorAll("ul")).toHaveLength(2);
+      // A member's two pages stay one group.
+      expect(view.section("organization")!.querySelectorAll("ul")).toHaveLength(1);
       // Every member connects their own coding agents; those and Security & data sit under Advanced.
       await act(async () => view.section("advanced")!.querySelector("button")!.click());
       expect(linkLabels(view.section("advanced"))).toEqual(
@@ -460,7 +458,7 @@ describe("settings rail", () => {
     acmeRole = "member";
     const view = await renderShell({ kind: "organization", section: "workspaces" });
     try {
-      expect(view.rail().querySelector('a[aria-current="page"]')?.textContent).toBe("General");
+      expect(view.rail().querySelector('a[aria-current="page"]')?.textContent).toBe("People");
     } finally {
       await view.unmount();
     }

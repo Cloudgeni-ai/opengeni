@@ -191,6 +191,47 @@ describe("Bedrock provider", () => {
     );
   });
 
+  test("an allowed list naming Bedrock models bounds what discovery offers", () => {
+    setBedrockDiscoveredModels([
+      { upstreamModelId: "eu.anthropic.claude-opus-5-5" },
+      { upstreamModelId: "eu.anthropic.claude-sonnet-5-5" },
+      { upstreamModelId: "global.anthropic.claude-opus-5-5" },
+      { upstreamModelId: "global.amazon.ergo-1.0" },
+      { upstreamModelId: APP, baseUpstreamModelId: "eu.anthropic.claude-opus-5-5", name: "team-a" },
+      {
+        upstreamModelId: `${APP}x`,
+        baseUpstreamModelId: "eu.anthropic.claude-opus-5-5",
+        name: "team-b",
+      },
+    ]);
+    const value = testSettings({
+      bedrockRegion: "eu-west-1",
+      openaiApiKey: undefined,
+      openaiModel: "bedrock/eu.anthropic.claude-opus-5-5",
+      openaiAllowedModels:
+        "bedrock/eu.anthropic.claude-opus-5-5,bedrock/application-inference-profile/a1b2c3",
+    });
+    const offered = configuredModels(value)
+      .filter((model) => model.providerId.startsWith("bedrock"))
+      .map((model) => [model.id, model.label]);
+    expect(offered).toEqual([
+      ["bedrock/eu.anthropic.claude-opus-5-5", "Claude Opus 5.5 (EU)"],
+      ["bedrock/application-inference-profile/a1b2c3", "team-a (Claude Opus 5.5)"],
+    ]);
+    // OPENGENI_BEDROCK_MODELS is the operator's own list, so it is still offered.
+    expect(
+      configuredModels({ ...value, bedrockModels: "eu.anthropic.claude-sonnet-5-5" })
+        .filter((model) => model.providerId === "bedrock")
+        .map((model) => model.id),
+    ).toContain("bedrock/eu.anthropic.claude-sonnet-5-5");
+    // Without Bedrock models in the allowed list, discovery offers everything.
+    expect(
+      configuredModels(testSettings({ bedrockRegion: "eu-west-1" })).filter((model) =>
+        model.providerId.startsWith("bedrock"),
+      ),
+    ).toHaveLength(6);
+  });
+
   test("a bedrock/ default model works without listing it", () => {
     const value = testSettings({
       bedrockRegion: "eu-west-1",

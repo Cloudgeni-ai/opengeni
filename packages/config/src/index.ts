@@ -60,7 +60,12 @@ export {
   promotionalCreditScope,
 } from "./credit-promotions";
 import { isRetiredNativeAtlassianTool } from "@opengeni/contracts/atlassian-native-retirement";
+import { isClusterLocalServiceHostname } from "@opengeni/contracts/cluster-local";
 import { modelLogoUrl } from "@opengeni/contracts/model-display";
+import {
+  normalizePersonalGitHubScopes,
+  personalGitHubTokenScopesAccepted,
+} from "@opengeni/contracts/personal-github";
 import {
   directModelConnectionSpec,
   isDirectModelProviderId,
@@ -179,6 +184,13 @@ export const DEFAULT_MODEL_STREAM_PROGRESS_TIMEOUT_MS = 600_000;
  * in that account, or Resend refuses every send (the API warns at startup).
  */
 export const DEFAULT_MANAGED_EMAIL_FROM = "Opengeni <auth@mail.opengeni.ai>";
+/**
+ * The speaker models the release workflows publish (docs/recordings.md),
+ * pinned by manifest digest. A test keeps it equal to the worker's
+ * SPEAKER_MODELS_ARTIFACT_REFERENCE, the Helm values and `.env.example`.
+ */
+export const DEFAULT_RECORDING_SPEAKER_MODELS_ARTIFACT =
+  "ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:9d8f699f5f2183c524ee612be496d7645551a241d468c9abfef489953b61556e";
 
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const registryId = /^[A-Za-z0-9_-]+$/;
@@ -759,6 +771,11 @@ const SettingsSchema = z.object({
   // tools leave the first-party ceiling. Helm sets this from
   // artifactMaterializer.enabled.
   artifactMaterializerDeployed: EnvBoolean.default(false),
+  // Deployment fact: control workers convert the materializer's DOCX/PPTX
+  // exports to PDF (they need its database login and LibreOffice). PDF export
+  // is offered only with this and artifactMaterializerDeployed. Helm sets it
+  // from artifactMaterializer.enabled and worker.enabled.
+  artifactPdfConversionDeployed: EnvBoolean.default(false),
   // sandbox workspace scoped stream-token HMAC secret (sandbox contract §C.3 / stream-token availability contract).
   // When unset, the API falls back to `delegationSecret` (the same HMAC envelope
   // family, `ogs_` vs `ogd_` prefix). REQUIRED-WHEN-DESKTOP, but the absence of
@@ -1272,6 +1289,23 @@ const SettingsSchema = z.object({
    */
   recordingSpeakersBinaryPath: z.string().trim().min(1).max(1024).optional(),
   recordingSpeakerModelsDir: z.string().trim().min(1).max(1024).optional(),
+  /**
+   * The pinned speaker models as an OCI artifact, by digest. A control
+   * worker whose models directory lacks them fetches this in the background,
+   * checks every file against its pinned sha256 and uses the copy once
+   * complete; the image's baked copy is preferred. `none` turns fetching off;
+   * the worker skips, and warns once about, a value that is not a digest
+   * reference (kept lenient so a typo never stops other services booting).
+   * Defaults to the artifact the release workflows publish; equal to
+   * SPEAKER_MODELS_ARTIFACT_REFERENCE in apps/worker/src/speaker-models/artifact.ts.
+   */
+  recordingSpeakerModelsArtifact: z
+    .string()
+    .trim()
+    .max(512)
+    .default(DEFAULT_RECORDING_SPEAKER_MODELS_ARTIFACT),
+  /** Where fetched copies are kept; defaults to `<tmpdir>/opengeni-speaker-models`. */
+  recordingSpeakerModelsCacheDir: z.string().trim().min(1).max(1024).optional(),
   /**
    * Place a text-only model's words on the audio ourselves (forced alignment
    * with `alignment.onnx` from the speaker models directory), so models
@@ -2369,7 +2403,8 @@ const SettingsSchema = z.object({
   sitesLiveEnabled: EnvBoolean.default(false),
   // App server code (docs/app-server-code.md): run an app version's server
   // code in a Cloudflare Dynamic Worker the gateway loads (its LOADER
-  // binding). Also needs the gateway's internal origin and secret.
+  // binding), or self-hosted on the app runtime's runner. Also needs the
+  // gateway's internal origin and secret.
   sitesServerCodeEnabled: EnvBoolean.default(false),
   sitesGatewayInternalOrigin: z
     .string()
@@ -2379,8 +2414,14 @@ const SettingsSchema = z.object({
       if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
         return false;
       if (url.protocol === "https:") return true;
-      return url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
-    }, "must be an https origin (http only on loopback)")
+      // Plain HTTP on loopback, or on the self-hosted app runtime's
+      // cluster-local Service name (docs/self-hosted-app-runtime.md).
+      return (
+        url.protocol === "http:" &&
+        (["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
+          isClusterLocalServiceHostname(url.hostname))
+      );
+    }, "must be an https origin (http only on loopback or a cluster-local <service>.<namespace>.svc name)")
     .optional(),
   // Site SQL storage per Site; defaults to the 5 GiB hard ceiling.
   sitesSqlFreeStorageBytes: z.coerce
@@ -2571,6 +2612,12 @@ const SettingsSchema = z.object({
   githubPersonalAllRepositoriesEnabled: EnvBoolean.default(false),
   githubPersonalOauthClientId: z.string().optional(),
   githubPersonalOauthClientSecret: z.string().optional(),
+  /**
+   * The scopes every Your GitHub connect asks for, space- or comma-separated:
+   * `repo`, plus `workflow` so pushes as the person may change
+   * `.github/workflows`. Only those two are allowed (`personalGitHubOAuthScopes`).
+   */
+  githubPersonalOauthScopes: z.string().default("repo workflow"),
   githubAppSlug: z.string().optional(),
   githubWebhookSecret: z.string().optional(),
   githubAppPrivateKey: z.string().optional(),
@@ -2822,6 +2869,15 @@ const SettingsSchema = z.object({
         headers: z.record(z.string(), z.string()).optional(),
         connectionRef: McpServerConnectionRefSchema.optional(),
         operationRecovery: McpOperationRecoverySchema.optional(),
+        /**
+         * Set where a server the customer attached (a session's API
+         * `mcpServers`, a workspace, organization or plugin connector) enters
+         * the run's settings. Attribution only: its metrics and failed turns
+         * count as the customer's, not Opengeni's, unless it is reached
+         * through our connection broker (`connectionRef`), which stays ours.
+         * Never an access decision; absent means a server Opengeni runs.
+         */
+        origin: z.literal("customer").optional(),
       }),
     )
     .default([]),
@@ -2982,6 +3038,31 @@ export function personalGitHubOAuthCallbackUrl(publicBaseUrl: string | undefined
   const origin = canonicalPublicOrigin(publicBaseUrl);
   return origin ? `${origin}/v1/integrations/github-personal/oauth/callback` : null;
 }
+
+/**
+ * The scopes a Your GitHub connect asks for by default, sorted
+ * (`OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES`, default `repo workflow`). Null
+ * when the setting names anything but `repo` and the opt-in scopes, or
+ * leaves out `repo`.
+ */
+export function personalGitHubOAuthScopes(
+  settings: Pick<Settings, "githubPersonalOauthScopes">,
+): string[] | null {
+  const scopes = normalizePersonalGitHubScopes([settings.githubPersonalOauthScopes ?? ""]);
+  return personalGitHubTokenScopesAccepted(scopes) ? scopes : null;
+}
+
+/**
+ * Whether this deployment asks for, and so offers, `workflow`: the setting is
+ * the ceiling for the reconnect link and push hint.
+ */
+export function personalGitHubOffersWorkflowScope(
+  settings: Pick<Settings, "githubPersonalOauthScopes">,
+): boolean {
+  return personalGitHubOAuthScopes(settings)?.includes("workflow") ?? false;
+}
+
+let warnedPersonalGitHubOAuthScopes = false;
 
 /** Declarative voice-input transcription provider ids. */
 export type VoiceInputProviderId =
@@ -3642,7 +3723,44 @@ export function safeResolveVoiceInputPricing(
 export function voiceInputCreditBillingActive(
   settings: Pick<Settings, "billingMode" | "usageLimitsMode">,
 ): boolean {
+  return creditBillingActive(settings);
+}
+
+/**
+ * Whether this deployment keeps Opengeni credit balances and debits them
+ * (Stripe billing or managed usage limits). Without it nothing spends
+ * credits, so a workspace's credit switch blocks nothing.
+ */
+export function creditBillingActive(
+  settings: Pick<Settings, "billingMode" | "usageLimitsMode">,
+): boolean {
   return settings.billingMode === "stripe" || settings.usageLimitsMode === "managed";
+}
+
+/**
+ * Whether a workspace's "Use Opengeni credits" switch lets work spend credits:
+ * a saved `allowCreditModels: false` blocks only where credits are billed.
+ * Every credit-funded path (models, images, video, web search) reads this one
+ * value, so a switch the settings page hides never blocks anything.
+ */
+export function workspaceCreditSwitchAllows(
+  settings: Pick<Settings, "billingMode" | "usageLimitsMode">,
+  allowCreditModels: boolean | null | undefined,
+): boolean {
+  return allowCreditModels !== false || !creditBillingActive(settings);
+}
+
+/**
+ * Whether new work on this configured model spends Opengeni credits here:
+ * the `chargesCredits` the workspace credit switch evaluates. A model the
+ * deployment pays for keeps its `credits` cost class (payer labels, App
+ * agents for outsiders), but spends nothing where credits are not billed.
+ */
+export function modelSpendsCredits(
+  settings: Pick<Settings, "billingMode" | "usageLimitsMode">,
+  model: Pick<ConfiguredModel, "cost">,
+): boolean {
+  return model.cost === "credits" && creditBillingActive(settings);
 }
 
 /** Provider-reported transcription usage, normalized. Never client-reported. */
@@ -6588,6 +6706,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     defaultFirstPartyMcpTools: optional("OPENGENI_DEFAULT_FIRST_PARTY_MCP_TOOLS"),
     allowedFirstPartyMcpTools: optional("OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS"),
     artifactMaterializerDeployed: optional("OPENGENI_ARTIFACT_MATERIALIZER_DEPLOYED"),
+    artifactPdfConversionDeployed: optional("OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED"),
     streamTokenSecret: optional("OPENGENI_STREAM_TOKEN_SECRET"),
     streamControlEnabled: optional("OPENGENI_STREAM_CONTROL_ENABLED"),
     ogtoolPackageSpec: optional("OPENGENI_OGTOOL_PACKAGE_SPEC"),
@@ -6726,6 +6845,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     voiceInputFfmpegPath: optional("OPENGENI_VOICE_INPUT_FFMPEG_PATH"),
     recordingSpeakersBinaryPath: optional("OPENGENI_RECORDING_SPEAKERS_BINARY_PATH"),
     recordingSpeakerModelsDir: optional("OPENGENI_RECORDING_SPEAKER_MODELS_DIR"),
+    recordingSpeakerModelsArtifact: optional("OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT"),
+    recordingSpeakerModelsCacheDir: optional("OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR"),
     recordingWordAlignment: optional("OPENGENI_RECORDING_WORD_ALIGNMENT"),
     recordingAzureSpeechEndpoint: optional("OPENGENI_RECORDING_AZURE_SPEECH_ENDPOINT"),
     recordingAzureSpeechApiKey: optional("OPENGENI_RECORDING_AZURE_SPEECH_API_KEY"),
@@ -7177,6 +7298,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     githubPersonalOauthClientId: optional("OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID"),
     githubPersonalOauthClientSecret: optional("OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET"),
+    githubPersonalOauthScopes: optional("OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES"),
     githubAppSlug: optional("OPENGENI_GITHUB_APP_SLUG"),
     githubWebhookSecret: optional("OPENGENI_GITHUB_WEBHOOK_SECRET"),
     githubAppPrivateKey: optional("OPENGENI_GITHUB_APP_PRIVATE_KEY"),
@@ -8044,6 +8166,36 @@ function legacyModelCapabilities(
   });
 }
 
+/**
+ * A model on a customer's own OpenAI or Azure OpenAI route. Its model or
+ * deployment name is arbitrary, so nothing is inferred from it: the model
+ * takes the reviewed capabilities of the catalogue model it is priced as
+ * (an Azure deployment's base model). A reviewed GPT model brings image
+ * input, JSON-schema output and reasoning-effort control, which the Responses
+ * wire sends natively as `input_image`, `text.format` and `reasoning.effort`,
+ * as for the deployment's own GPT models. Without a basis, with an explicit
+ * rate instead, or with a basis outside the reviewed families, the
+ * conservative text-only declaration stays (reasoning control only where the
+ * route declares it, as an organization Azure deployment does).
+ */
+function directOpenAIModelCapabilities(
+  settings: Settings,
+  input: { reasoningEffort: boolean; price: ConnectedModelListPrice },
+): ModelCapabilitiesV1 {
+  const basis = connectedModelListPriceFields(input.price).listPricingModelId;
+  const reviewed = Boolean(basis && isReviewedGptVisionModel(basis));
+  const capabilities = legacyModelCapabilities(settings, {
+    reasoningEffort: input.reasoningEffort || reviewed,
+    hostedWebSearch: false,
+  });
+  if (!reviewed) return capabilities;
+  return normalizeCapabilities({
+    ...capabilities,
+    inputModalities: ["text", "image"],
+    structuredOutput: { upstream: "supported", runnable: true },
+  });
+}
+
 export function gatewayRequestPolicyForUpstreamModel(
   upstreamModelId: string,
   models: readonly GatewayCatalogModel[] = defaultGatewayCatalogModels(),
@@ -8190,6 +8342,14 @@ function gatewayRegistryProvider(
     };
   });
   if (scoped) {
+    // An organization custom id that names a configured deployment route
+    // inherits that reviewed definition (capabilities and limits), as an
+    // organization Opper id does; the workspace rail already lists those
+    // routes as curated products. Any other id keeps the conservative
+    // declaration.
+    const configuredByUpstream = new Map(
+      configuredGatewayCatalogModels(settings).map((model) => [model.upstreamModelId, model]),
+    );
     for (const custom of input.customModels ?? []) {
       const productId = `${workspace ? WORKSPACE_GATEWAY_MODEL_ID_PREFIX : ORGANIZATION_GATEWAY_MODEL_ID_PREFIX}${custom.upstreamModelId}`;
       // Deployment membership wins over an older or concurrently-created
@@ -8199,18 +8359,23 @@ function gatewayRegistryProvider(
       if (upstreamIds.has(custom.upstreamModelId) || productIds.has(productId)) continue;
       upstreamIds.add(custom.upstreamModelId);
       productIds.add(productId);
+      const reviewed = configuredByUpstream.get(custom.upstreamModelId);
       models.push({
         id: productId,
         upstreamModelId: custom.upstreamModelId,
-        label: custom.label?.trim() || custom.upstreamModelId,
+        label: custom.label?.trim() || reviewed?.label || custom.upstreamModelId,
+        ...(reviewed?.shortLabel && !custom.label?.trim()
+          ? { shortLabel: reviewed.shortLabel }
+          : {}),
+        ...(reviewed?.logoUrl ? { logoUrl: reviewed.logoUrl } : {}),
         capabilities: gatewayModelCapabilities(settings, {
-          implicitCaching: false,
-          vision: false,
-          inputFileMediaTypes: [],
+          implicitCaching: reviewed?.implicitCaching ?? false,
+          vision: reviewed?.vision ?? false,
+          inputFileMediaTypes: reviewed?.inputFileMediaTypes ?? [],
         }),
-        contextWindowTokens: 1_000_000,
-        effectiveContextWindowTokens: 900_000,
-        autoCompactTokenLimit: 850_000,
+        contextWindowTokens: reviewed?.contextWindowTokens ?? 1_000_000,
+        effectiveContextWindowTokens: reviewed?.effectiveContextWindowTokens ?? 900_000,
+        autoCompactTokenLimit: reviewed?.autoCompactTokenLimit ?? 850_000,
         toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
       });
     }
@@ -8298,18 +8463,38 @@ function openRouterRegistryProvider(
     };
   });
   if (scoped) {
+    // As for AI Gateway above: an organization custom id that names a
+    // configured route inherits that reviewed definition.
+    const configuredByUpstream = new Map(
+      configuredOpenRouterCatalogModels(settings).map((model) => [model.upstreamModelId, model]),
+    );
     for (const custom of input.customModels ?? []) {
       const productId = `${workspace ? WORKSPACE_OPENROUTER_MODEL_ID_PREFIX : ORGANIZATION_OPENROUTER_MODEL_ID_PREFIX}${custom.upstreamModelId}`;
       if (upstreamIds.has(custom.upstreamModelId) || productIds.has(productId)) continue;
       upstreamIds.add(custom.upstreamModelId);
       productIds.add(productId);
+      const reviewed = configuredByUpstream.get(custom.upstreamModelId);
       models.push({
         id: productId,
         upstreamModelId: custom.upstreamModelId,
         aliases: [],
-        label: custom.label?.trim() || custom.upstreamModelId,
-        capabilities: openRouterCustomModelCapabilities(settings),
-        toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
+        label: custom.label?.trim() || reviewed?.label || custom.upstreamModelId,
+        ...(reviewed?.shortLabel && !custom.label?.trim()
+          ? { shortLabel: reviewed.shortLabel }
+          : {}),
+        ...(reviewed?.logoUrl ? { logoUrl: reviewed.logoUrl } : {}),
+        capabilities: reviewed?.capabilities ?? openRouterCustomModelCapabilities(settings),
+        ...(reviewed?.contextWindowTokens === undefined
+          ? {}
+          : { contextWindowTokens: reviewed.contextWindowTokens }),
+        ...(reviewed?.effectiveContextWindowTokens === undefined
+          ? {}
+          : { effectiveContextWindowTokens: reviewed.effectiveContextWindowTokens }),
+        ...(reviewed?.autoCompactTokenLimit === undefined
+          ? {}
+          : { autoCompactTokenLimit: reviewed.autoCompactTokenLimit }),
+        toolOutputTruncationTokens:
+          reviewed?.toolOutputTruncationTokens ?? settings.modelToolOutputTruncationTokens,
       });
     }
   }
@@ -8603,6 +8788,9 @@ export function bedrockModelPricing(upstreamModelId: string): ModelPricingSchedu
  * Completions for the other reviewed models (`BEDROCK_CHAT_MODELS`). Their
  * models are the configured ids, the ids the account offers (discovery) and
  * a `bedrock/` default model, each priced and placed from its profile.
+ * When OPENGENI_OPENAI_ALLOWED_MODELS names a `bedrock/` model, it bounds
+ * what discovery adds: only discovered models it names are offered, and
+ * discovery otherwise only supplies application profile names and bases.
  */
 function bedrockRegistryProviders(settings: Settings): InternalRegistryProvider[] {
   const region = settings.bedrockRegion;
@@ -8621,10 +8809,22 @@ function bedrockRegistryProviders(settings: Settings): InternalRegistryProvider[
     names.set(id, undefined);
   }
   setBedrockConfiguredApplicationProfiles(configuredBases);
-  for (const model of bedrockDiscoveredModels())
+  const allowed = splitCsv(settings.openaiAllowedModels);
+  const allowedBedrock = new Set(
+    [settings.openaiModel, ...allowed].filter((id) => id.startsWith(BEDROCK_MODEL_ID_PREFIX)),
+  );
+  const discoveryBounded = allowed.some((id) => id.startsWith(BEDROCK_MODEL_ID_PREFIX));
+  for (const model of bedrockDiscoveredModels()) {
+    if (
+      discoveryBounded &&
+      !names.has(model.upstreamModelId) &&
+      !allowedBedrock.has(bedrockProductModelId(model.upstreamModelId))
+    )
+      continue;
     if (!names.get(model.upstreamModelId)) names.set(model.upstreamModelId, model.name);
+  }
   // A default or allowed `bedrock/<profile id>` model works without listing it.
-  for (const id of [settings.openaiModel, ...splitCsv(settings.openaiAllowedModels)]) {
+  for (const id of allowedBedrock) {
     const upstream = id.startsWith(BEDROCK_MODEL_ID_PREFIX)
       ? id.slice(BEDROCK_MODEL_ID_PREFIX.length)
       : "";
@@ -8846,9 +9046,9 @@ export function withDirectModelProviders(
           id: spec.modelId,
           upstreamModelId: spec.model,
           label: spec.model,
-          capabilities: legacyModelCapabilities(settings, {
+          capabilities: directOpenAIModelCapabilities(settings, {
             reasoningEffort: false,
-            hostedWebSearch: false,
+            price: workspaceModelKeyListPriceFields(connection.listPrice),
           }),
           toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
           ...connectedModelListPriceFields(workspaceModelKeyListPriceFields(connection.listPrice)),
@@ -9060,9 +9260,10 @@ export function organizationDirectModelIdPrefix(provider: OrganizationDirectMode
 /**
  * One organization-owned OpenAI or Azure OpenAI route with its curated models.
  * A custom model's `upstreamModelId` is the exact OpenAI model or Azure
- * deployment name. Capabilities match the workspace direct routes: Responses
- * with ordinary function tools only, no reasoning control or hosted web search
- * inferred for an arbitrary model or deployment name.
+ * deployment name. Capabilities match the workspace direct routes (see
+ * `directOpenAIModelCapabilities`): Responses with ordinary function tools,
+ * image input and structured output only from a reviewed price basis, and no
+ * hosted web search inferred for an arbitrary model or deployment name.
  */
 function organizationDirectRegistryProvider(
   settings: Settings,
@@ -9104,9 +9305,9 @@ function organizationDirectRegistryProvider(
       upstreamModelId: model.upstreamModelId,
       aliases: [],
       label: model.label?.trim() || model.upstreamModelId,
-      capabilities: legacyModelCapabilities(settings, {
+      capabilities: directOpenAIModelCapabilities(settings, {
         reasoningEffort: provider === "azure_openai",
-        hostedWebSearch: false,
+        price: model,
       }),
       toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
       ...connectedModelListPriceFields(model),
@@ -10988,8 +11189,9 @@ const NON_CREDIT_POLICY_PROVIDER_IDS = new Set<string>([
 
 /**
  * Whether a model id spends Opengeni credits, for the workspace model
- * policy's credit switch. MUST agree with the cost the worker bills
- * (`ConfiguredModel.cost === "credits"`):
+ * policy's credit switch. Never where the deployment bills no credits
+ * (`creditBillingActive`). Otherwise it MUST agree with the cost the worker
+ * bills (`ConfiguredModel.cost === "credits"`):
  *   - a configured model → its own cost class;
  *   - `codex/…`, `xai…/`, and workspace/organization connection ids → never;
  *   - anything else → the legacy built-in fallback, which the deployment pays
@@ -10998,6 +11200,7 @@ const NON_CREDIT_POLICY_PROVIDER_IDS = new Set<string>([
  *     that turned credits off.
  */
 export function policyChargesCreditsForModel(settings: Settings, modelId: string): boolean {
+  if (!creditBillingActive(settings)) return false;
   const canonicalModelId = canonicalizeConfiguredModelId(settings, modelId);
   const configured = configuredModels(settings).find((model) => model.id === canonicalModelId);
   if (configured) return configured.cost === "credits";
@@ -14650,6 +14853,13 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
     if (!personalGitHubOAuthCallbackUrl(settings.publicBaseUrl)) {
       throw new Error(
         "OPENGENI_PUBLIC_BASE_URL must be a credential-free origin without a path, query, or fragment when personal GitHub OAuth is enabled",
+      );
+    }
+    // Lenient: an invalid value falls back to `repo` alone at use.
+    if (!personalGitHubOAuthScopes(settings) && !warnedPersonalGitHubOAuthScopes) {
+      warnedPersonalGitHubOAuthScopes = true;
+      console.warn(
+        "OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES must include repo and may add only workflow; Your GitHub asks for repo alone",
       );
     }
     if (

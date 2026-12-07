@@ -128,7 +128,13 @@ import { MeetingAsk, type MeetingAskRequest, type MeetingAskResult } from "./mee
 import { meetingMentionResolver } from "./meeting-mentions";
 import { useAnnounceMeetingOnScreen } from "./meeting-on-screen";
 import { useUiEventTarget } from "../app/lib/ui-events";
-import { MeetingNotepad, MeetingNotesSection, MeetingSummary } from "./meeting-notes";
+import {
+  MeetingNotepad,
+  MeetingNotesSection,
+  MeetingSummary,
+  meetingNotesComing,
+  type MeetingNotesTranscript,
+} from "./meeting-notes";
 import { useMeetingRecorder, type MeetingRecorder } from "./recorder-context";
 import { MeetingsOverlayScope } from "./overlay-scope";
 import { StickyBarEdge, useStuckToTop } from "./sticky-bar-edge";
@@ -969,8 +975,25 @@ function RerunNotice({
 type MeetingTab = "summary" | "transcript" | "notepad";
 
 /** Summary when there are written notes to read, else Transcript. */
-export function openingMeetingTab(notes: RecordingNote | null): MeetingTab {
-  return notes?.body.trim() ? "summary" : "transcript";
+/**
+ * Summary when the meeting has written notes, or its notes chat is writing
+ * them now, so the reader waits where they will appear. Else Transcript, where
+ * a meeting still being recorded or transcribed shows its live text.
+ */
+export function openingMeetingTab(notes: RecordingNote | null, notesComing = false): MeetingTab {
+  return notes?.body.trim() || notesComing ? "summary" : "transcript";
+}
+
+/** The transcript a meeting's notes are written from: on its way, ready with lines, or neither. */
+function notesTranscriptOf(recording: Recording): MeetingNotesTranscript {
+  const phase = meetingPhase(recording);
+  if (phase.kind === "uploading" || phase.kind === "transcribing") return "pending";
+  return phase.kind === "ready" && phase.version.segmentCount > 0 ? "ready" : "none";
+}
+
+function transcriptReadyAtOf(recording: Recording): string | null {
+  const phase = meetingPhase(recording);
+  return phase.kind === "ready" ? phase.version.completedAt : null;
 }
 
 /** One of the host's own lines about a meeting, such as its project. */
@@ -1123,12 +1146,20 @@ function MeetingDetailPageForRecording({
     const again = window.setTimeout(() => void refreshMeeting(), 3_000);
     return () => window.clearTimeout(again);
   }, [notes.loading, notesRevision, awaitingName, refreshMeeting]);
-  // Summary when the meeting has written notes, else Transcript: decided once
-  // the notes load, so notes written later don't move the reader.
+  // Summary when the meeting has written notes or they are being written, else
+  // Transcript: decided once the meeting and its notes load, so notes written
+  // later don't move the reader.
   const [openingTab, setOpeningTab] = useState<MeetingTab | null>(null);
   const [chosenTab, setChosenTab] = useState<MeetingTab | null>(null);
-  if (openingTab === null && !notes.loading) {
-    setOpeningTab(openingMeetingTab(notes.notes));
+  const notesTranscript = recording ? notesTranscriptOf(recording) : "none";
+  const transcriptReadyAt = recording ? transcriptReadyAtOf(recording) : null;
+  const notesComing = meetingNotesComing({
+    transcript: notesTranscript,
+    transcriptReadyAt,
+    summary: notes.summary,
+  });
+  if (openingTab === null && !notes.loading && recording) {
+    setOpeningTab(openingMeetingTab(notes.notes, notesComing && notesTranscript === "ready"));
   }
   const tab = chosenTab ?? openingTab;
   // The ⌘K menu's "Ask about this meeting": the Ask field shows on Summary and
@@ -1522,7 +1553,8 @@ function MeetingDetailPageForRecording({
   // preview. Once it stops (and everywhere else), Summary · Transcript · Notepad,
   // with this recorder's live text in Transcript until the transcript is ready.
   const tabbed = !capturingHere;
-  const askable = Boolean(onAsk);
+  // Asking needs something said to ask about.
+  const askable = Boolean(onAsk) && notesTranscript === "ready";
   const segments = transcript.segments;
   const speakerLabels = [...slots.keys()];
   const activeSegment = sources.length > 0 ? activeSegmentIndex(segments, position) : null;
@@ -1731,7 +1763,22 @@ function MeetingDetailPageForRecording({
             value={tab}
             onValueChange={setChosenTab}
             options={[
-              { value: "summary", label: msg("meetings.detailPage.summary") },
+              {
+                value: "summary",
+                label:
+                  notesComing && notesTranscript === "ready" && !notes.notes?.body.trim() ? (
+                    // The notes chat is writing them: the tab says so from any tab.
+                    <span className="inline-flex items-center gap-1.5">
+                      {msg("meetings.detailPage.summary")}
+                      <LoaderCircleIcon
+                        aria-label={msg("meetings.notes.writing")}
+                        className="size-3.5 animate-spin text-fg-muted motion-reduce:animate-none"
+                      />
+                    </span>
+                  ) : (
+                    msg("meetings.detailPage.summary")
+                  ),
+              },
               { value: "transcript", label: msg("meetings.detailPage.transcript") },
               { value: "notepad", label: msg("meetings.notes.notepad") },
             ]}
@@ -2096,6 +2143,8 @@ function MeetingDetailPageForRecording({
                       onOpenChat={readOnly ? undefined : onOpenChat}
                       mentions={mentions}
                       readOnly={readOnly}
+                      transcript={notesTranscript}
+                      transcriptReadyAt={transcriptReadyAt}
                     />
                   </DetailSection>
                 </div>

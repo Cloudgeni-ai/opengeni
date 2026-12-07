@@ -4,7 +4,7 @@
 // older parked runs never finish and pile up, slowing every scan of active
 // runs. Cancel parked runs that are clearly superseded; keep the approval gate.
 import { errorMessage } from "@opengeni/contracts/values";
-import { retryingFetch, type RetryOptions } from "./batch-receipt";
+import { RETRY_DELAYS_MS, type RetryOptions } from "./batch-receipt";
 
 export type ParkedRun = {
   id: number;
@@ -14,6 +14,8 @@ export type ParkedRun = {
   pendingEnvironments: string[];
   /** Jobs that are not completed and not waiting for review. */
   activeJobs: number;
+  /** Its state stayed unreadable, so it counts as active and is kept. */
+  unreadable?: boolean;
 };
 
 export const KEEP_NEWEST = 5;
@@ -50,10 +52,12 @@ export type QueuedRun = {
   runAttempt: number;
   /** When this attempt was requested; later than createdAt for a re-run. */
   runStartedAt: string;
-  /** Jobs past queued/waiting; Infinity when the job page is incomplete. */
+  /** Jobs past queued/waiting; Infinity when the job page is incomplete or unreadable. */
   startedJobs: number;
   /** A Version PR merge: releases may need its exact-SHA receipt. */
   versionMerge: boolean;
+  /** Its job list stayed unreadable, so it counts as started and is kept. */
+  unreadable?: boolean;
 };
 
 export const KEEP_RERUN_YOUNGER_THAN_MS = 6 * 60 * 60 * 1000;
@@ -170,8 +174,10 @@ export function retryableMainRun(runs: MainRun[]): number | null {
 
 /**
  * The pass's GitHub API call. A read retries a network error, a timeout, a 5xx
- * or a 429 like the batch receipt does, so one gateway error does not end the
- * whole pass; a mutation is sent exactly once.
+ * or a 429 like the batch receipt does, and also a reset or timeout while its
+ * body downloads (a heavy run's job list), so one gateway error does not end
+ * the whole pass. All of these share one attempt budget, so mixed failures
+ * cost at most the same tries and waits; a mutation is sent exactly once.
  */
 export function cadenceApi(
   repo: string,
@@ -189,16 +195,117 @@ export function cadenceApi(
         "x-github-api-version": "2022-11-28",
       },
     };
-    const res = await retryingFetch(
-      fetcher,
-      `https://api.github.com/repos/${repo}/${path}`,
-      request,
-      30_000,
-      method === "GET" ? retry : { ...retry, delaysMs: [] },
-    );
-    if (!res.ok && res.status !== 202) throw new Error(`${method} ${path}: ${res.status}`);
-    return res.status === 202 || res.status === 204 ? null : res.json();
+    const delaysMs = method === "GET" ? (retry.delaysMs ?? RETRY_DELAYS_MS) : [];
+    const sleep = retry.sleep ?? ((ms: number) => Bun.sleep(ms));
+    for (let attempt = 0; ; attempt++) {
+      const last = attempt >= delaysMs.length;
+      let res: Response | null = null;
+      try {
+        // The timeout also bounds the body download.
+        res = await fetcher(`https://api.github.com/repos/${repo}/${path}`, {
+          ...request,
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch (error) {
+        if (last) throw error;
+      }
+      if (res && (last || (res.status < 500 && res.status !== 429))) {
+        if (!res.ok && res.status !== 202) throw new Error(`${method} ${path}: ${res.status}`);
+        if (res.status === 202 || res.status === 204) return null;
+        try {
+          return await res.json();
+        } catch (error) {
+          if (last) throw error;
+        }
+      } else await res?.body?.cancel().catch(() => {}); // a reset body still gets its retry
+      await sleep(delaysMs[attempt]!);
+    }
   };
+}
+
+type Api = (path: string, init?: RequestInit) => Promise<unknown>;
+type ListedRun = {
+  id: number;
+  head_sha: string;
+  created_at: string;
+  run_attempt: number;
+  run_started_at: string;
+  head_commit?: { message?: string } | null;
+};
+
+/**
+ * Reads one run's state, or null when GitHub still fails after the read's
+ * retries. A heavy re-run's job list can 502 or reset for hours; one such run
+ * must not end the pass (and its main CI cadence) for every other run.
+ * The warning annotation keeps a pass where many runs are unreadable visible.
+ */
+async function readRun<T>(
+  id: number,
+  kind: "parked" | "queued",
+  read: () => Promise<T>,
+): Promise<T | null> {
+  try {
+    return await read();
+  } catch (error) {
+    console.log(`::warning::${kind} run ${id} unreadable, kept: ${errorMessage(error)}`);
+    return null;
+  }
+}
+
+/** A parked run's state; an unreadable run counts as active, so it is never cancelled. */
+export async function inspectParkedRun(api: Api, run: ListedRun): Promise<ParkedRun> {
+  const state = await readRun(run.id, "parked", async () => {
+    const pending = (await api(`actions/runs/${run.id}/pending_deployments`)) as {
+      environment: { name: string };
+    }[];
+    const jobs = (await api(`actions/runs/${run.id}/jobs?filter=latest&per_page=100`)) as {
+      total_count: number;
+      jobs: { status: string }[];
+    };
+    // An incomplete job page could hide a running job: treat it as active.
+    const active =
+      jobs.total_count > jobs.jobs.length
+        ? 1
+        : jobs.jobs.filter((j) => j.status !== "completed" && j.status !== "waiting").length;
+    return { pendingEnvironments: pending.map((p) => p.environment.name), activeJobs: active };
+  });
+  return {
+    id: run.id,
+    headSha: run.head_sha,
+    createdAt: run.created_at,
+    pendingEnvironments: state?.pendingEnvironments ?? [],
+    activeJobs: state?.activeJobs ?? 1,
+    ...(state ? {} : { unreadable: true }),
+  };
+}
+
+/** A queued run's state; an unreadable run counts as started, so it is never cancelled. */
+export async function inspectQueuedRun(api: Api, run: ListedRun): Promise<QueuedRun> {
+  const jobs = await readRun(
+    run.id,
+    "queued",
+    async () =>
+      (await api(`actions/runs/${run.id}/jobs?filter=latest&per_page=100`)) as {
+        total_count: number;
+        jobs: Job[];
+      },
+  );
+  return {
+    id: run.id,
+    headSha: run.head_sha,
+    createdAt: run.created_at,
+    runAttempt: run.run_attempt,
+    runStartedAt: run.run_started_at,
+    startedJobs: jobs ? startedJobCount(jobs) : Infinity,
+    versionMerge: isVersionMerge(run.head_commit?.message),
+    ...(jobs ? {} : { unreadable: true }),
+  };
+}
+
+/** "; N unreadable, kept" when some runs' state could not be read. */
+function unreadableNote(runs: { unreadable?: boolean }[]): string {
+  const count = runs.filter((r) => r.unreadable).length;
+  return count ? `; ${count} unreadable, kept` : "";
 }
 
 async function main() {
@@ -222,38 +329,19 @@ async function main() {
     api(`actions/workflows/ci.yml/runs?branch=main&event=push&${query}`) as Promise<{
       workflow_runs: CiRun[];
     }>;
-  const inspect = async (run: { id: number; head_sha: string; created_at: string }) => {
-    const pending = (await api(`actions/runs/${run.id}/pending_deployments`)) as {
-      environment: { name: string };
-    }[];
-    const jobs = (await api(`actions/runs/${run.id}/jobs?filter=latest&per_page=100`)) as {
-      total_count: number;
-      jobs: { status: string }[];
-    };
-    // An incomplete job page could hide a running job: treat it as active.
-    const active =
-      jobs.total_count > jobs.jobs.length
-        ? 1
-        : jobs.jobs.filter((j) => j.status !== "completed" && j.status !== "waiting").length;
-    return {
-      id: run.id,
-      headSha: run.head_sha,
-      createdAt: run.created_at,
-      pendingEnvironments: pending.map((p) => p.environment.name),
-      activeJobs: active,
-    } satisfies ParkedRun;
-  };
   const runs: ParkedRun[] = [];
   for (let page = 1; page <= 10; page++) {
     const data = await ciRuns(`status=waiting&per_page=100&page=${page}`);
     for (let i = 0; i < data.workflow_runs.length; i += 8) {
       const chunk = data.workflow_runs.slice(i, i + 8);
-      runs.push(...(await Promise.all(chunk.map(inspect))));
+      runs.push(...(await Promise.all(chunk.map((r) => inspectParkedRun(api, r)))));
     }
     if (data.workflow_runs.length < 100) break;
   }
   const parked = supersededParkedRuns(runs, mainSha, Date.now());
-  console.log(`${runs.length} parked main CI runs; ${parked.length} superseded`);
+  console.log(
+    `${runs.length} parked main CI runs; ${parked.length} superseded${unreadableNote(runs)}`,
+  );
 
   const newest = (await ciRuns("per_page=1")).workflow_runs[0];
   const listed: CiRun[] = [];
@@ -266,29 +354,14 @@ async function main() {
   const queued: QueuedRun[] = [];
   for (let i = 0; i < listed.length; i += 8) {
     const chunk = listed.slice(i, i + 8);
-    queued.push(
-      ...(await Promise.all(
-        chunk.map(async (r) => ({
-          id: r.id,
-          headSha: r.head_sha,
-          createdAt: r.created_at,
-          runAttempt: r.run_attempt,
-          runStartedAt: r.run_started_at,
-          startedJobs: startedJobCount(
-            (await api(`actions/runs/${r.id}/jobs?filter=latest&per_page=100`)) as {
-              total_count: number;
-              jobs: Job[];
-            },
-          ),
-          versionMerge: isVersionMerge(r.head_commit?.message),
-        })),
-      )),
-    );
+    queued.push(...(await Promise.all(chunk.map((r) => inspectQueuedRun(api, r)))));
   }
   const notStarted = newest
     ? supersededQueuedRuns(queued, newest.created_at, mainSha, Date.now())
     : [];
-  console.log(`${queued.length} queued main CI runs; ${notStarted.length} superseded`);
+  console.log(
+    `${queued.length} queued main CI runs; ${notStarted.length} superseded${unreadableNote(queued)}`,
+  );
 
   // One failed cancel (already finished, raced) must not stop the rest.
   let failed = 0;

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { useRef } from "react";
 import {
+  HTML_FRAME_HOST_DOCUMENT,
   HTML_FRAME_HOST_MESSAGE,
   HTML_FRAME_HOST_SANDBOX,
   HTML_FRAME_HOST_VERSION,
@@ -183,4 +184,76 @@ test("sends the HTML once, only to its own opaque-origin frame, and reports its 
   expect(loaded).toBe(1);
   expect(hook.result.current.onFrameLoad()).toBe(true);
   await hook.unmount();
+});
+
+test("sends the HTML again when the browser re-creates the frame, never to a page in the same window", async () => {
+  // Moving an iframe in the DOM (a list reordering around it) makes the
+  // browser load the frame host again in a new window. That loader must get
+  // the HTML, or the frame stays on the empty frame host page.
+  const posted: Array<{ to: string; message: unknown }> = [];
+  const frameWindow = (name: string) => ({
+    postMessage: (message: unknown) => posted.push({ to: name, message }),
+  });
+  let current = frameWindow("first");
+  let loaded = 0;
+  const hook = await renderHook(() => {
+    const frameRef = useRef({
+      get contentWindow() {
+        return current;
+      },
+    } as unknown as HTMLIFrameElement);
+    return useHtmlFrameHost({
+      frameRef,
+      enabled: true,
+      html: "<p>agent</p>",
+      mode: "interactive",
+      onLoaded: () => {
+        loaded += 1;
+      },
+    });
+  }, undefined);
+  const send = (type: string) =>
+    actRun(() => {
+      const event = new MessageEvent("message", {
+        data: { type, version: HTML_FRAME_HOST_VERSION },
+        origin: "null",
+      });
+      Object.defineProperty(event, "source", { value: current });
+      window.dispatchEvent(event);
+    });
+  const renders = () => posted.map((entry) => entry.to);
+
+  await send(HTML_FRAME_HOST_MESSAGE.ready);
+  await send(HTML_FRAME_HOST_MESSAGE.loaded);
+  expect(renders()).toEqual(["first"]);
+  expect(loaded).toBe(1);
+  // A later load in the same window is the HTML navigating, as before.
+  expect(hook.result.current.onFrameLoad()).toBe(true);
+
+  // Moved: a new window loads the frame host, its load event first.
+  current = frameWindow("second");
+  expect(hook.result.current.onFrameLoad()).toBe(false);
+  expect(hook.result.current.phaseRef.current).toBe("loader");
+  await send(HTML_FRAME_HOST_MESSAGE.ready);
+  expect(renders()).toEqual(["first", "second"]);
+  // The page it shows can still never get the HTML a second time.
+  await send(HTML_FRAME_HOST_MESSAGE.ready);
+  expect(renders()).toEqual(["first", "second"]);
+  await send(HTML_FRAME_HOST_MESSAGE.loaded);
+  expect(loaded).toBe(2);
+
+  // Moved again, and this time the loader's ready arrives before its load.
+  current = frameWindow("third");
+  await send(HTML_FRAME_HOST_MESSAGE.ready);
+  expect(renders()).toEqual(["first", "second", "third"]);
+  expect(hook.result.current.onFrameLoad()).toBe(false);
+  await send(HTML_FRAME_HOST_MESSAGE.loaded);
+  expect(loaded).toBe(3);
+  await hook.unmount();
+});
+
+test("the frame host page takes either color scheme, so it never paints an opaque sheet", () => {
+  // A document whose color scheme differs from its iframe element's is
+  // painted on an opaque canvas: white in a dark console.
+  expect(HTML_FRAME_HOST_DOCUMENT).toContain('<meta name="color-scheme" content="light dark">');
 });

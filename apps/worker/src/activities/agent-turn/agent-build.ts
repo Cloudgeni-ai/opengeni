@@ -25,6 +25,7 @@ import {
   type ConnectorActionPolicyHooks,
   modelToolTextBudgetBytes,
   type ModelToolResultStore,
+  promptSandboxBackend,
   type RepositorySkillsIndex,
   type SandboxFileDownload,
   type TurnSandboxCommandSession,
@@ -50,6 +51,8 @@ import { createVideoGenerationToolAdapter } from "../video-generation-availabili
 import { rigProviderImageContentSourceImage } from "@opengeni/core";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
 import { recordTurnStartupPhase } from "../../observability-metrics";
+import { waitForTurnOperation } from "./sandbox-provision";
+import { publishStartupProgress } from "./model-usage";
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
@@ -165,6 +168,7 @@ export type BuildTurnAgentDeps = {
   workspaceAgentInstructions: GovernanceModelOk["workspaceAgentInstructions"];
   workspaceAgentIdentity: GovernanceModelOk["workspaceAgentIdentity"];
   workspaceGovernance: GovernanceModelOk["workspaceGovernance"];
+  personalInstructions: GovernanceModelOk["personalInstructions"];
   structuredWorkspacePolicyActive: GovernanceModelOk["structuredWorkspacePolicyActive"];
   workspaceCreditModelsAllowed: GovernanceModelOk["workspaceCreditModelsAllowed"];
   hostedToolsBillCredits: GovernanceModelOk["hostedToolsBillCredits"];
@@ -208,6 +212,8 @@ export type BuildTurnAgentDeps = {
   /** The repository skill index would prepare the workspace before the model. */
   deferRepositorySkillIndex: boolean;
   postToolPreparationStartedAt: number;
+  /** When set, the "tools" startup step is still open and settles at the eager list join. */
+  toolsStepStartedAt?: number | null;
   codexContext: CodexRequestContext | null;
 };
 
@@ -247,6 +253,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     workspaceAgentInstructions,
     workspaceAgentIdentity,
     workspaceGovernance,
+    personalInstructions,
     structuredWorkspacePolicyActive,
     workspaceMemory,
     rigVersion,
@@ -276,6 +283,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     groupBoxBackend,
     postToolPreparationStartedAt,
     codexContext,
+    toolsStepStartedAt,
   } = deps;
   const preparedTools = eventing.preparedTools!;
   // Durable recovery truth is read for every attempt, including reconstruction
@@ -747,9 +755,16 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       // say there are none); an earlier non-empty index is still replaced.
       omitEmptyCatalog: session.agent != null && deps.skillCatalog.length === 0,
       governance: workspaceGovernance ?? null,
+      // The person's own instructions, in their own item after governance
+      // (which wins on conflict); another person starting a turn adds a short item.
+      personalInstructions,
       layout: workspaceFilesystemLayout(eventing.modelRunSettings, runtimeResources, {
         ...workspacePlacement,
+        homeSandboxBackend: runSettings.sandboxBackend,
         ...(session.agent ? { renderer: session.agent.renderer } : {}),
+        ...(activeSandboxBackend !== "selfhosted" && sandboxGitCredentialBindings
+          ? { gitCredentialBindings: sandboxGitCredentialBindings }
+          : {}),
       }),
     },
   );
@@ -867,7 +882,13 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
   // Prompt text only: the repositories module names the person's login for
   // repositories mounted as them in a managed sandbox. Best effort and never
   // an authority; a failed read only drops the login from that turn's prompt.
-  const promptBackend = activeSandboxBackend ?? groupBoxBackend;
+  // It follows the kind of compute the system prompt describes, so a move to
+  // another machine neither adds nor drops it.
+  const promptBackend = promptSandboxBackend(
+    eventing.modelRunSettings,
+    activeSandboxBackend,
+    runSettings.sandboxBackend,
+  );
   const personalGitHubLogin =
     session.agent &&
     promptBackend !== "selfhosted" &&
@@ -879,6 +900,42 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
     )
       ? await personalGitHubLoginForTurn(db, turn.personalConnectionDelegations)
       : undefined;
+  // The eager MCP tool lists ran alongside the reads and writes above. Join
+  // them here, before the Agent exists, so the first request carries exactly
+  // the same tools and a required server's failure still fails the turn
+  // before any model call.
+  if (preparedTools.eagerToolsListed) {
+    const toolListJoinStartedAt = performance.now();
+    let toolListJoinOutcome: "completed" | "failed" = "completed";
+    try {
+      await waitForTurnOperation(preparedTools.eagerToolsListed, cancellationSignal, undefined);
+    } catch (error) {
+      toolListJoinOutcome = "failed";
+      throw error;
+    } finally {
+      recordTurnStartupPhase(observability, {
+        phase: "tool_list_join",
+        provider: turnExecutionPolicy.providerId,
+        backend: activeSandboxBackend ?? groupBoxBackend,
+        outcome: toolListJoinOutcome,
+        durationSeconds: (performance.now() - toolListJoinStartedAt) / 1_000,
+      });
+      if (toolsStepStartedAt != null) {
+        await publishStartupProgress(eventing, [
+          {
+            type:
+              toolListJoinOutcome === "completed"
+                ? "turn.startup.phase.completed"
+                : "turn.startup.phase.failed",
+            payload: {
+              phase: "tools",
+              durationMs: Math.max(0, Math.round(performance.now() - toolsStepStartedAt)),
+            },
+          },
+        ]);
+      }
+    }
+  }
   const agent = (() => {
     const agentConstructionStartedAt = performance.now();
     let agentConstructionOutcome: "completed" | "failed" = "completed";
@@ -886,6 +943,9 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       // Approval policy must use the same accepted account identities as tool
       // preparation. Keep the separately resolved model/sandbox settings intact.
       return runtime.buildAgent({ ...eventing.modelRunSettings, mcpServers }, runtimeResources, {
+        // The session's durable backend: the route rewrites the settings'
+        // backend, and the system prompt must not follow it (promptSandboxBackend).
+        homeSandboxBackend: runSettings.sandboxBackend,
         ...(linkedToolAuthority
           ? {
               authorizeAttemptExecution: async () => {

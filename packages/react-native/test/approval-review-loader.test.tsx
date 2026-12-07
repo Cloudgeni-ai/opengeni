@@ -246,12 +246,13 @@ describe("ApprovalStrip loadReview", () => {
     expect(decided).toEqual(["call-move:approve"]);
   });
 
-  test("while the review loads, the card keeps today's title and holds Approve; Reject still works", async () => {
+  test("while the review loads, the card shows what the call says and holds Approve; Decline still works", async () => {
     const decided: string[] = [];
     const pending = deferred<ToolActionReview>();
     mounted = await renderComponent(strip(() => pending.promise, [approval], decided));
     expect(text()).toContain("Move Card");
-    expect(text()).not.toContain("crd_7Q2x9");
+    // Only what the call itself says, until the host's review arrives.
+    expect(text()).toContain("crd_7Q2x9");
     expect(
       mounted.container.querySelector('[data-role="progressbar"]')?.getAttribute("aria-label"),
     ).toBe("Loading action details…");
@@ -262,7 +263,7 @@ describe("ApprovalStrip loadReview", () => {
     expect(mounted.container.querySelector('[data-role="progressbar"]')).toBeNull();
     expect(text()).toContain("Move “Fix the login page” to Done?");
     expect(button("Move card")?.disabled).toBe(false);
-    await act(async () => button("Reject")!.click());
+    await act(async () => button("Decline")!.click());
     expect(decided).toEqual(["call-move:reject"]);
   });
 
@@ -340,7 +341,7 @@ describe("ApprovalStrip loadReview", () => {
     expect(calls).toBe(2);
   });
 
-  test("a review only its account's owner may approve offers Reject alone and says who decides", async () => {
+  test("a review only its account's owner may approve offers Decline alone and says who decides", async () => {
     mounted = await renderComponent(
       strip(async () =>
         hostReview({
@@ -352,7 +353,7 @@ describe("ApprovalStrip loadReview", () => {
     );
     await flush();
     expect(button("Move card")).toBeUndefined();
-    expect(button("Reject")?.disabled).toBe(false);
+    expect(button("Decline")?.disabled).toBe(false);
     expect(text()).toContain("Sam");
   });
 

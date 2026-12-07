@@ -1,3 +1,4 @@
+import { agentToolViewResolver } from "../src/agent-tool-view";
 import { describe, expect, test } from "bun:test";
 import { RunContext, tool } from "@openai/agents";
 import { z } from "zod";
@@ -9,7 +10,6 @@ import {
   createRepeatedToolCallGuard,
   guardRepeatedToolCall,
   installRepeatedToolCallGuard,
-  repeatGuardedToolResolver,
 } from "../src/repeated-tool-call-guard";
 
 function clock() {
@@ -253,7 +253,7 @@ describe("repeated tool call guard", () => {
     installRepeatedToolCallGuard(agent);
     const [first] = await agent.getAllTools(new RunContext());
     const [cloned] = await agent.clone({}).getAllTools(new RunContext());
-    const resolve = repeatGuardedToolResolver(agent, async () => facts);
+    const resolve = agentToolViewResolver(agent, async () => facts);
     const bound = await resolve!({});
     const tools = [first!, cloned!, bound!];
     const outputs: unknown[] = [];

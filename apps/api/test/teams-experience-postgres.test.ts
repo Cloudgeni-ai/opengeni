@@ -172,6 +172,18 @@ function cardActions(activity: Record<string, unknown>): unknown[] {
     | undefined;
   return attachments?.[0]?.content.actions ?? [];
 }
+/** A card's visible text: its text blocks and facts, in order. */
+function cardText(activity: Record<string, unknown>): string {
+  const attachments = activity.attachments as
+    | Array<{ content: { body?: Array<{ text?: string; facts?: Array<{ title: string }> }> } }>
+    | undefined;
+  return (attachments?.[0]?.content.body ?? [])
+    .map((item) => item.text ?? (item.facts ?? []).map((fact) => fact.title).join("\n"))
+    .join("\n\n");
+}
+/** The titles of the welcome card's buttons. */
+const actionTitles = (activity: Record<string, unknown>) =>
+  (cardActions(activity) as Array<{ title: string }>).map((action) => action.title);
 
 test("unmentioned channel messages are kept as context and follow edits and deletions, without starting work", async () => {
   const f = await fixture();
@@ -247,10 +259,10 @@ test("installing the bot for yourself sends one welcome; unlinked people get a b
   expect(await f.handle(install(f.actor))).toEqual({ status: 200 });
   expect(f.calls).toHaveLength(1);
   expect(f.calls[0]!.conversationId).toBe(`a:${f.actor}`);
-  expect(f.calls[0]!.activity.text).toContain("**Welcome to Opengeni**");
-  expect(f.calls[0]!.activity.text).toContain("Send a message to start a task.");
-  expect(f.calls[0]!.activity.textFormat).toBe("markdown");
-  expect(cardActions(f.calls[0]!.activity)).toEqual([]);
+  expect(f.calls[0]!.activity.summary).toBe("Welcome to Opengeni. Send a message to start a task.");
+  expect(cardText(f.calls[0]!.activity)).toStartWith("Welcome to Opengeni\n\n");
+  expect(cardText(f.calls[0]!.activity)).toContain("Send a message to start a task.");
+  expect(actionTitles(f.calls[0]!.activity)).toEqual(["Get started", "Help"]);
 
   // A redelivered install isn't welcomed twice.
   await f.handle(install(f.actor));
@@ -259,17 +271,16 @@ test("installing the bot for yourself sends one welcome; unlinked people get a b
   const stranger = crypto.randomUUID();
   await f.handle(install(stranger));
   expect(f.calls).toHaveLength(2);
-  expect(f.calls[1]!.activity.text).toContain("Link your Opengeni account to start.");
+  expect(cardText(f.calls[1]!.activity)).toContain("Link your Opengeni account to start.");
   // The welcome carries no identity proof, which would expire before a late
   // click; its button sends "link" as the person, who then gets a fresh one.
   expect(JSON.stringify(f.calls[1])).not.toContain("teams_link");
-  expect(cardActions(f.calls[1]!.activity)).toEqual([
-    {
-      type: "Action.Submit",
-      title: "Link account",
-      data: { msteams: { type: "imBack", value: "link" } },
-    },
-  ]);
+  expect(cardActions(f.calls[1]!.activity)[0]).toEqual({
+    type: "Action.Submit",
+    title: "Link account",
+    data: { msteams: { type: "imBack", value: "link" } },
+  });
+  expect(actionTitles(f.calls[1]!.activity)).toEqual(["Link account", "Get started", "Help"]);
   await f.handle(f.message("link", stranger));
   expect(f.calls).toHaveLength(3);
   const [action] = cardActions(f.calls[2]!.activity) as Array<{ type: string; url: string }>;
@@ -348,7 +359,14 @@ test("in an organization that hasn't connected Opengeni, installs and messages g
     ...chat,
   });
   expect(f.calls).toHaveLength(1);
-  expect(f.calls[0]!.activity.text).toContain("Your organization hasn't connected Opengeni yet.");
+  expect(cardText(f.calls[0]!.activity)).toContain(
+    "Your organization hasn't connected Opengeni yet.",
+  );
+  expect(actionTitles(f.calls[0]!.activity)).toEqual([
+    "Connect your organization",
+    "Get started",
+    "Help",
+  ]);
   expect(verifyTeamsProof("test", connectAction(0))).toMatchObject({
     purpose: "setup",
     tenantId: other,
@@ -424,13 +442,15 @@ test("a personal Microsoft account is told a work or school account is needed, o
   await f.handle(f.message("hello", person, chat));
   await f.handle(f.message("help", person, chat));
   await f.handle(f.message("unlink", person, chat));
-  expect(f.calls.map((call) => call.activity.text)).toEqual([
-    TEAMS_WORK_ACCOUNT_TEXT,
+  // Installing gets the welcome card with the notice and only Help (no setup).
+  expect(cardText(f.calls[0]!.activity)).toContain(TEAMS_WORK_ACCOUNT_TEXT);
+  expect(actionTitles(f.calls[0]!.activity)).toEqual(["Help"]);
+  expect(f.calls.slice(1).map((call) => call.activity.text)).toEqual([
     TEAMS_WORK_ACCOUNT_TEXT,
     expect.stringContaining(TEAMS_WORK_ACCOUNT_TEXT),
     `Your Teams account isn't linked to Opengeni.\n\n${TEAMS_WORK_ACCOUNT_TEXT}`,
   ]);
-  for (const call of f.calls) expect(cardActions(call.activity)).toEqual([]);
+  for (const call of f.calls.slice(1)) expect(cardActions(call.activity)).toEqual([]);
   expect(f.outcomes).toEqual([
     "work_account_notice_sent",
     "work_account_notice_sent",
@@ -501,11 +521,12 @@ test("an install Teams redelivers to another replica is welcomed once, and a car
   expect(await replicaC(install)).toEqual({ status: 200 });
   expect(f.calls).toHaveLength(1);
 
-  // Linked person: a text-only welcome, also once across replicas.
-  expect(await replicaB(personalInstall(f, f.actor))).toEqual({ status: 200 });
-  expect(await f.handle(personalInstall(f, f.actor))).toEqual({ status: 200 });
+  // Linked person: a welcome without a Link account button, also once across replicas.
+  const linked = personalInstall(f, f.actor);
+  expect(await replicaB(linked)).toEqual({ status: 200 });
+  expect(await f.handle(linked)).toEqual({ status: 200 });
   expect(f.calls).toHaveLength(2);
-  expect(cardActions(f.calls[1]!.activity)).toEqual([]);
+  expect(actionTitles(f.calls[1]!.activity)).toEqual(["Get started", "Help"]);
 
   // Deliveries that arrive together still welcome once.
   const concurrent = crypto.randomUUID();
@@ -566,20 +587,23 @@ test("in an organization that hasn't connected Opengeni, a redelivered install g
   expect(await replicaA(install)).toEqual({ status: 200 });
   expect(await replicaB(install)).toEqual({ status: 200 });
   expect(f.calls).toHaveLength(1);
-  expect(f.calls[0]!.activity.text).toStartWith(
+  expect(f.calls[0]!.activity.summary).toStartWith(
     "Welcome to Opengeni Assistant. Your organization hasn't connected Opengeni yet.",
   );
+  expect(cardText(f.calls[0]!.activity)).toStartWith("Welcome to Opengeni Assistant\n\n");
   // Throttled: Teams is asked to redeliver. The throttled card keeps its
   // count, so a person flooding their own chat can't retry without limit, and
-  // the redelivery gets the short welcome.
+  // the redelivery is sent from the reminders' budget: the same welcome card.
   const throttled = personalInstall(f, crypto.randomUUID(), other);
   f.failures.push(Object.assign(new Error("throttled"), { response: { status: 429 } }));
   expect(await replicaA(throttled)).toEqual({ status: 503 });
   expect(await replicaA(throttled)).toEqual({ status: 200 });
   expect(f.calls).toHaveLength(2);
-  expect(f.calls[1]!.activity.text).toBe(
-    `Welcome to Opengeni Assistant. ${TEAMS_CONNECT_REMINDER_TEXT}`,
-  );
+  expect(actionTitles(f.calls[1]!.activity)).toEqual([
+    "Connect your organization",
+    "Get started",
+    "Help",
+  ]);
   expect(f.outcomes).toEqual([
     "connect_link_sent",
     "welcome_duplicate",
@@ -615,20 +639,33 @@ test("a welcome Teams refuses is given back for a later delivery, one that may h
   expect(await replicaB(timedOut)).toEqual({ status: 200 });
   expect(f.calls).toHaveLength(1);
 
-  // Once the claim window has passed, installing again welcomes again.
-  const scope = createHash("sha256").update(`${f.tenant}\na:${person}`).digest("hex");
+  // Removing and adding the app again is a new install event: it is welcomed
+  // again at once, without waiting for the claim window.
+  expect(await replicaB(personalInstall(f, person))).toEqual({ status: 200 });
+  expect(f.calls).toHaveLength(2);
+  // An install event without an id is claimed for its chat for the window.
+  const { id: _id, ...unnamed } = personalInstall(f, crypto.randomUUID());
+  expect(await f.handle(unnamed)).toEqual({ status: 200 });
+  expect(await replicaB(unnamed)).toEqual({ status: 200 });
+  expect(f.calls).toHaveLength(3);
+  const scope = createHash("sha256")
+    .update(`${f.tenant}\n${unnamed.conversation.id}`)
+    .digest("hex");
   const aged = await shared.admin`
     update teams_bot_welcomes set claimed_at = now() - interval '11 minutes'
     where scope_hash = ${scope}`;
   expect(aged.count).toBe(1);
-  expect(await replicaB(personalInstall(f, person))).toEqual({ status: 200 });
-  expect(f.calls).toHaveLength(2);
+  expect(await replicaB(unnamed)).toEqual({ status: 200 });
+  expect(f.calls).toHaveLength(4);
   expect(f.outcomes).toEqual([
     "welcome_failed",
     "welcome_failed",
     "welcome_sent",
     "welcome_duplicate",
     "welcome_failed",
+    "welcome_duplicate",
+    "welcome_sent",
+    "welcome_sent",
     "welcome_duplicate",
     "welcome_sent",
   ]);

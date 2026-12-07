@@ -35,7 +35,7 @@
 //! up on until one succeeds. A host outside any group has only its own
 //! deadline, the guard and the watchdog to stop it (ADR 18).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -836,12 +836,12 @@ impl<S: Store> Sizing<S> {
         let busy = self.shrinking.is_some();
         match step {
             Step::TakeBack(name) if !busy => {
-                let taken = self
-                    .service
-                    .undrain(&name)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string());
+                let taken = if self.shrinker.slow(&name) {
+                    self.service.take_back_slow(&name).await
+                } else {
+                    self.service.undrain(&name).await
+                };
+                let taken = taken.map(|_| ()).map_err(|error| error.to_string());
                 let held = taken.is_ok();
                 self.shrinker.taken_back(&name, taken);
                 return held;
@@ -969,8 +969,26 @@ async fn scale<S: Store>(
             .shrinking
             .is_some()
             .then(|| sizing.shrinker.seen(Instant::now())),
+        leaving: leaving(&members, &hosts),
+        every: scaling.every,
     };
     Ok((prefix, seen))
+}
+
+/// The names of the group's registered `hosts` whose instance `members`
+/// lists as being deleted or abandoned, or does not list at all: hosts on
+/// their way out of the group, whose renewals stopping is no sign of a
+/// host cut off once they are drained and own no sandbox.
+fn leaving(members: &[Member], hosts: &HashMap<String, GroupHost>) -> BTreeSet<String> {
+    hosts
+        .keys()
+        .filter(|name| {
+            !members
+                .iter()
+                .any(|member| member.name == **name && !member.leaving)
+        })
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]

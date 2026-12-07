@@ -2424,6 +2424,9 @@ export function settingsWithMcpCapabilityServers(
             : {}),
           ...(headers && headers !== "unavailable" ? { headers } : {}),
           ...(server.connectionRef ? { connectionRef: server.connectionRef } : {}),
+          // Attached by the customer, not run by Opengeni (metrics and failure
+          // attribution only; the runtime keeps our own bridges and servers ours).
+          origin: "customer" as const,
         },
       ];
     });

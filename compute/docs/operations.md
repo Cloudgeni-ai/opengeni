@@ -552,7 +552,10 @@ to hosts that offer them; other pools' teams reach none.
   its sandboxes have not all left within `--scale-drain-within-s` (six
   hours; it then leaves that host be as long), but never while a drain
   pass runs or once its removal was asked for. The store notes the
-  leader's drain, so a new leader goes on with it. A host of the group
+  leader's drain, so a new leader goes on with it, and when it took a
+  host back as too slow, so a new leader leaves that host be too. With
+  the chart, `computeControl.scaling.shrinkAfterSeconds` sets
+  `--scale-shrink-after-s`. A host of the group
   that you drain yourself (or drain again while the leader drains it)
   is yours: the leader removes it only with
   `--scale-adopt-drained-after-s` set (off by default). The leader logs
@@ -591,7 +594,13 @@ to hosts that offer them; other pools' teams reach none.
   deleting the host recovers it from its latest archive. A host from
   before this option ignores it and leaves those sandboxes `left`.
   `POST /v1/sandboxes/<id>/move` takes
-  `"awake": true` too. `POST /v1/hosts/<name>/undrain` takes the host
+  `"awake": true` too. A move to a named host that refuses it as full
+  answers `no_capacity` and leaves the sandbox with no owner, for its next
+  wake to place where there is room; while that host reports nothing new,
+  another move there of one like it fails before its owner hands it off.
+  A drain also clears a sandbox its host owns but never took (an adopt
+  that never landed), once no adopt can still land there.
+  `POST /v1/hosts/<name>/undrain` takes the host
   back. A drained host stays drained until then, even if it is given up
   on meanwhile (its lease lapsed, or it was fenced) and registers again:
   it comes back draining, so a host on its way out never takes new
@@ -675,7 +684,12 @@ to hosts that offer them; other pools' teams reach none.
   fence keeps failing is not given up on and stays `live` with a growing
   `compute_fleet_host_renewal_age_seconds`: alert on that, or on
   `compute_control_give_up_failures_total`, and fence it by hand (stop
-  the machine).
+  the machine). A drained host that owns no sandbox and whose instance
+  its group is deleting or abandoning (or no longer lists), such as one
+  the leader removes, reports no renewal age: its renewals stop as its
+  machine shuts down, as planned. That holds only while the leader's
+  looks at the group confirm it: after a failed look, or six looks (at
+  least a minute) without one, the host's age is reported again.
 
 ## Keys and certificates
 

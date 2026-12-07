@@ -1413,6 +1413,15 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         },
       );
       if (admissionDenial) {
+        if (admissionDenial === "account_denied") {
+          // Skipped, never failed: the task keeps its status and runs again
+          // as soon as the decision is reversed.
+          return await refuseAdmission(
+            "account_denied",
+            true,
+            "the organization is denied after a review",
+          );
+        }
         if (admissionDenial === "subscription_api_unavailable") {
           return await refuseAdmission(
             "scheduled_model_unavailable",

@@ -1,7 +1,16 @@
 import { isDirectModelProviderId } from "@opengeni/contracts";
 
-/** Bounded operational attribution, never an authorization or retry decision. */
-export type FailureOrigin = "none" | "platform" | "customer_provider" | "customer_plan";
+/**
+ * Bounded operational attribution, never an authorization or retry decision.
+ * `customer_tool_server`: a required tool (MCP) server the customer attached,
+ * not one Opengeni runs, could not be set up (see MCP_SERVER_ORIGINS).
+ */
+export type FailureOrigin =
+  | "none"
+  | "platform"
+  | "customer_provider"
+  | "customer_plan"
+  | "customer_tool_server";
 
 const CUSTOMER_PROVIDER_CODES = new Set([
   "provider_quota_exhausted",

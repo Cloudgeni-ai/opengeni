@@ -1,5 +1,30 @@
 # @opengeni/react-native
 
+## 6.45.1
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/react@6.45.1
+  - @opengeni/sdk@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- dfa26a7: A host-defined model level can now always run Ultrafast: `ModelLevel.ultrafast: "always"`. Such a level runs Ultrafast whenever the catalog says its model can, and runs at standard speed when it can't. It looks like any plain level, with no hold gesture, hint, «Turn on Ultrafast» action, cost or Ultrafast mark. Picking it sets Ultrafast on web and React Native, and so does a new chat that starts on it. A chat on its model and effort shows as that level at either speed. `ultrafast: true` keeps the press-and-hold behaviour. `ModelLevelState` gains `latencyMode`, the speed picking the level runs.
+- fa97b86: Secret ask cards now always say when the answer will be saved somewhere other than where the agent asked. When the person picks another Save to target, the web and native cards show "The agent suggested Only me. This will be saved to this workspace instead." (new message key `humanInputModel.agentSuggestedSaveTo`, web override `secretSaveToChanged`, native `saveToChanged`). The "You can't save to …" note now also shows when only one target is allowed (it was silent there on both cards, and missing entirely on native) and names the target the person actually picked. New `secretSaveToChange` and `secretSaveToChangeText` in `@opengeni/react/timeline-model` give both cards the same rule and wording.
+- Updated dependencies [e2a6007]
+- Updated dependencies [9995fdc]
+- Updated dependencies [dfa26a7]
+- Updated dependencies [f62bc67]
+- Updated dependencies [fa97b86]
+- Updated dependencies [dec699c]
+  - @opengeni/sdk@6.45.0
+  - @opengeni/react@6.45.0
+  - @opengeni/contracts@6.45.0
+
 ## 6.44.0
 
 ### Minor Changes

@@ -827,7 +827,8 @@ export function createMeetingsFixture(
     },
     listRecordingModels: async () => await delay(models),
     listRecordingNotes: async (_workspaceId: string, id: string) =>
-      await delay({ notes: notes.get(id) ?? [] }),
+      // Notes are written automatically; the fixture's notes are already written, so no chat runs.
+      await delay({ notes: notes.get(id) ?? [], summary: { automatic: true, chat: null } }),
     saveRecordingNote: async (
       _workspaceId: string,
       id: string,

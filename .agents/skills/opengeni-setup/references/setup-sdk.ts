@@ -85,12 +85,18 @@ export async function ensureProductWorkspace(
 }
 
 // Optional: workspace defaults for sessions created without an `agent`. The
-// proxy's createSession hook already sets the agent per session.
+// proxy's createSession hook already sets the agent per session. Workspace
+// defaults carry capabilities only: a workspace identity is deprecated and
+// ignored, so the identity stays in each session's `agent`.
+const workspaceAgentDefaults = { capabilities: "none" as const };
+
 export async function configureAgent(og: OpenGeniClient, workspaceId: string) {
   const before = await og.getWorkspace(workspaceId);
   // Read/merge desired settings in a real migration; don't write on every chat.
-  if (JSON.stringify(before.settings.sessionAgentDefaults) !== JSON.stringify(productAgent)) {
-    await og.updateWorkspaceSettings(workspaceId, { sessionAgentDefaults: productAgent });
+  if (
+    JSON.stringify(before.settings.sessionAgentDefaults) !== JSON.stringify(workspaceAgentDefaults)
+  ) {
+    await og.updateWorkspaceSettings(workspaceId, { sessionAgentDefaults: workspaceAgentDefaults });
   }
   const verified = await og.getWorkspace(workspaceId);
   return { defaults: verified.settings.sessionAgentDefaults };

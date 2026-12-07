@@ -4,6 +4,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
   KnowledgeEntryListRequest,
   KnowledgeEntrySaveRequest,
+  SiteDataBadgeRuleToolInput,
   SiteDataCollectionDefinitionRequest,
   SiteDataQueryRequest,
   SiteDataWriteRequest,
@@ -206,6 +207,10 @@ const AppFileInput = z
     base64: z.string().optional().describe("Binary files (images, fonts) as base64."),
   })
   .strict();
+// The defineSiteDataCollection action validates the full badge rule.
+const AppCollectionInput = SiteDataCollectionDefinitionRequest.extend({
+  badge: SiteDataBadgeRuleToolInput,
+});
 export const AppSaveInput = z
   .object({
     appId: appId()
@@ -248,7 +253,7 @@ export const AppSaveInput = z
       "Workspace tools the app calls (serverId and toolName from tools_search).",
     ),
     collections: z
-      .record(z.string().min(1).max(64), SiteDataCollectionDefinitionRequest)
+      .record(z.string().min(1).max(64), AppCollectionInput)
       .optional()
       .describe("App data collections to define or change, by name, with their rules."),
     rollbackTo: z
@@ -1622,7 +1627,7 @@ async function defineCollections(
   context: OrganizationActionContext,
   workspaceId: string,
   artifactId: string,
-  collections: Record<string, z.output<typeof SiteDataCollectionDefinitionRequest>>,
+  collections: Record<string, z.output<typeof AppCollectionInput>>,
 ) {
   const outcomes: Array<{ name: string; ok: boolean; error?: string }> = [];
   for (const [name, definition] of Object.entries(collections)) {

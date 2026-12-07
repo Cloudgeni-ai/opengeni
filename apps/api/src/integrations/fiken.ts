@@ -1,5 +1,6 @@
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
 import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 import { safeReturnPath } from "./oauth-return-path";
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
@@ -1129,7 +1130,7 @@ export async function startFikenOAuth(
     throw new HTTPException(422, { message: "connectionId is not a Fiken connection" });
   }
   const baseUrl = integrationBaseUrl(deps.settings.publicBaseUrl, input.requestUrl);
-  const state = createSignedState(requireIntegrationsStateSecret(deps.settings), {
+  const fullState = createSignedState(requireIntegrationsStateSecret(deps.settings), {
     kind: FIKEN_OAUTH_STATE_KIND,
     // Signed record that a live principal was checked; the callback has no
     // principal of its own and enforces exactly this decision.
@@ -1147,6 +1148,15 @@ export async function startFikenOAuth(
         }
       : {}),
     ...(existing ? { connectionId: existing.id, connectionVersion: existing.version } : {}),
+  });
+  // Only a short signed reference goes to the provider (oauth-state-reference.ts).
+  const state = await referenceOAuthState(deps.db, deps.settings, {
+    flow: "fiken",
+    state: fullState,
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    connectAttemptId: input.connectAttemptId,
   });
   const authorizationUrl = new URL(FIKEN_AUTHORIZE_URL);
   authorizationUrl.searchParams.set("response_type", "code");
@@ -1173,8 +1183,11 @@ export async function completeFikenOAuthCallback(
   let state: FikenOAuthState | null = null;
   let exactReturnUrl: string | undefined;
   let operation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
+  // What `state` stands for; Fiken itself only ever sees `input.state`.
+  let fullState = input.state;
   try {
-    state = readFikenOAuthState(input.state, deps.settings);
+    fullState = await resolveOAuthStateReference(deps.db, deps.settings, input.state);
+    state = readFikenOAuthState(fullState, deps.settings);
     if (state.connectAttemptId) {
       const stored = await getConnectAttempt(deps.db, state, state.connectAttemptId);
       if (stored.attempt.providerId !== "fiken-oauth" || stored.attempt.ownership !== "workspace")
@@ -1379,7 +1392,7 @@ export async function completeFikenOAuthCallback(
     // was unusable: say whether it expired instead of suggesting a token.
     const failure = state
       ? null
-      : oauthStateFailureReturn(deps.settings, input.state, {
+      : oauthStateFailureReturn(deps.settings, fullState, {
           providerError: input.error,
         });
     return {

@@ -28,6 +28,8 @@ import {
   SITE_DRAG_TYPE,
 } from "@opengeni/react/app/components/rail/site-session-group-heading";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
+import { CountBadge, countBadgeAriaLabel } from "@opengeni/react/app/components/rail/count-badge";
+import { useAppBadge } from "@opengeni/react/app/lib/app-badges";
 import { SessionAvatar } from "@opengeni/react/app/components/session/session-avatar";
 import { cn } from "@opengeni/react/app/lib/utils";
 import {
@@ -182,6 +184,13 @@ function RowMenu({ item, actions }: { item: ResolvedSidebarItem; actions: RowAct
           <DropdownMenuItem onSelect={() => actions.archive?.(item.appId, item.label)}>
             Archive
           </DropdownMenuItem>
+        ) : null}
+        {item.type === "app" ? (
+          <AppBadgeMuteItem
+            workspaceId={rail.workspaceId}
+            appId={item.appId}
+            separated={!(actions.canChange || actions.archive)}
+          />
         ) : null}
         {actions.canChange || (item.type === "app" && actions.archive) ? (
           <DropdownMenuSeparator />
@@ -484,6 +493,12 @@ function AppRow({
   const rail = useRail();
   const location = appPageLocation(path);
   const active = appRowActive(pathname, workspaceId, appId, location.splat);
+  // The app is open on any of its pages, or in its Site view.
+  const badge = useAppBadge(workspaceId, appId, {
+    active:
+      pathname.startsWith(appPagePathname(workspaceId, appId)) ||
+      pathname.startsWith(`/workspaces/${workspaceId}/sites/${appId}`),
+  });
   return (
     <div className="relative">
       <Link
@@ -491,15 +506,52 @@ function AppRow({
         params={{ workspaceId, appId, _splat: location.splat }}
         search={location.at ? { at: location.at } : {}}
         data-active={active ? "true" : undefined}
+        aria-label={badge ? countBadgeAriaLabel(label, badge.count, badge.dot) : undefined}
         className={cn(ROW, menu && "pr-8", indent && "pl-4")}
         onClick={() => rail.setDrawerOpen(false)}
         draggable={false}
       >
         <SidebarIcon name={icon} fallback={AppWindowIcon} />
         <span className="min-w-0 flex-1 truncate">{label}</span>
+        {badge ? <CountBadge count={badge.count} dot={badge.dot} /> : null}
       </Link>
       {menu}
     </div>
+  );
+}
+
+/**
+ * Mute or unmute an app's sidebar badge, for this person only. Shown only
+ * for an app with badge rules; `separated` adds the separator the menu would
+ * otherwise lack before Customize sidebar.
+ */
+function AppBadgeMuteItem({
+  workspaceId,
+  appId,
+  separated,
+}: {
+  workspaceId: string;
+  appId: string;
+  separated: boolean;
+}) {
+  const badge = useAppBadge(workspaceId, appId);
+  if (!badge) return null;
+  return (
+    <>
+      <DropdownMenuItem
+        data-app-badge-mute={appId}
+        onSelect={() =>
+          void badge.setMuted(!badge.muted).catch((error: unknown) =>
+            toast.error(badge.muted ? "Couldn't unmute the badge." : "Couldn't mute the badge.", {
+              description: userErrorText(error),
+            }),
+          )
+        }
+      >
+        {badge.muted ? "Unmute badge" : "Mute badge"}
+      </DropdownMenuItem>
+      {separated ? <DropdownMenuSeparator /> : null}
+    </>
   );
 }
 

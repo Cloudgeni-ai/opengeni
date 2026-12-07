@@ -577,6 +577,51 @@ describe("computeControl", () => {
     ).toBe(false);
   });
 
+  test("passes how long the group must have plenty before it shrinks only when set", async () => {
+    const group = "projects/p/zones/z/instanceGroupManagers/hosts";
+    const args = async (scaling: Record<string, unknown>) =>
+      find(
+        await render({
+          ...enabled,
+          computeControl: {
+            ...enabled.computeControl,
+            gcpGroup: group,
+            scaling: { hostMemoryMib: 26_438, ...scaling },
+          },
+        }),
+        "Deployment",
+        "cc-opengeni-compute-control",
+      ).spec.template.spec.containers[0].args as string[];
+
+    // Unset, the service's own default holds: the arguments are as before.
+    const unset = await args({});
+    expect(unset.filter((arg) => arg.startsWith("--scale-"))).toEqual([
+      "--scale-host-memory-mib=26438",
+      "--scale-min=1",
+      "--scale-max=10",
+    ]);
+    expect(await args({ shrinkAfterSeconds: null })).toEqual(unset);
+
+    expect(await args({ shrinkAfterSeconds: 7200 })).toContain("--scale-shrink-after-s=7200");
+    expect(await args({ shrinkAfterSeconds: "900" })).toContain("--scale-shrink-after-s=900");
+    expect(await args({ shrinkAfterSeconds: 0 })).toContain("--scale-shrink-after-s=0");
+
+    for (const wrong of [-1, 1.5, "half an hour"]) {
+      const refused = await helmTemplate({
+        ...enabled,
+        computeControl: {
+          ...enabled.computeControl,
+          gcpGroup: group,
+          scaling: { hostMemoryMib: 26_438, shrinkAfterSeconds: wrong },
+        },
+      });
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr).toContain(
+        "computeControl.scaling.shrinkAfterSeconds must be a whole number of seconds",
+      );
+    }
+  });
+
   test("serves its metrics to the scraper only, and passes its hosts' on when asked", async () => {
     const monitoring = {
       namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "observability" } },

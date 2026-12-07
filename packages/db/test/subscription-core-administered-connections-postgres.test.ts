@@ -383,6 +383,9 @@ describe("the owner-only routines' predicates (0735)", () => {
   // subscription-shared-personal-choice-postgres.test.ts exercises it.
   // 1286 drops the credential target's per-account cutover lookup with the
   // retired switch table; the provider registry check stays.
+  // 1724 lets acceptance freeze an Only me meeting summary's owner entry for
+  // that chat's own owner; apps/worker/test/meeting-summary-postgres.test.ts
+  // exercises it.
   // Every other authorization clause remains byte-identical to its prior body.
   const expectedBodies: Record<string, string> = {
     "opengeni_private.begin_subscription_core_owned_connection_refresh(text, uuid, uuid, text, uuid)":
@@ -400,7 +403,7 @@ describe("the owner-only routines' predicates (0735)", () => {
     "opengeni_private.record_subscription_core_owned_connection_quota(text, uuid, uuid, text, uuid, bigint, bigint, jsonb, timestamp with time zone)":
       "dadb5ac909e2986a96f665f317f3c41f576e3b38c2b2ca4216162d12ffd86b2f",
     "opengeni_private.subscription_core_acceptance_authority_v2(text, uuid, uuid, uuid, text)":
-      "c6ae52371a10f9a2aef86cb78a44203350a16f2ea1b7db0996281f89f2a47748",
+      "ff908125d3316c6ff0927cefa05727bc48e4e08191d18d102d1d21acc2ef7c02",
     "opengeni_subscription_internal.subscription_core_connection_target(text, uuid, uuid, uuid, uuid, uuid, text, bigint)":
       "99f67769b704d8b94aca68c24ff526f7c103ac983680b133b97850059fd16ca4",
   };

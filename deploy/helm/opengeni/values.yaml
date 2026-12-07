@@ -14,6 +14,16 @@ backup:
     digest: ""
     pullPolicy: IfNotPresent
 
+# A `helm upgrade` fails instead of deleting this release's running in-cluster
+# Postgres, Temporal, NATS, Garage or MinIO, for example when the profile
+# values file used at install was left out. Name components here to remove
+# them on purpose (their PersistentVolumeClaims are kept), for example
+# [postgres] after moving to managed PostgreSQL. Offline renders (helm
+# template, Argo CD) can't see the cluster and skip the check.
+upgradeGuard:
+  enabled: true
+  allowRemoval: []
+
 global:
   # Default to the public GHCR images so a vanilla `helm install` pulls the
   # released Opengeni images with no extra config. Per-cloud example values
@@ -98,6 +108,10 @@ config:
   # Comma-separated exact hosts, optionally host:port, allowed to resolve privately.
   # Example: "admin-api.example.com:443,auth.example.com:8443". No wildcards or URLs.
   OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS: ""
+  # Must equal the source commit the web image was built from (its
+  # OPENGENI_DEPLOYMENT_REVISION build argument); otherwise every open tab
+  # reloads once after each deploy. Packaged release and canary charts set
+  # this to their source commit; "dev" is only the unpackaged-checkout default.
   OPENGENI_DEPLOYMENT_REVISION: dev
   OPENGENI_API_HOST: 0.0.0.0
   OPENGENI_API_PORT: "8000"
@@ -186,6 +200,11 @@ config:
   OPENGENI_OBJECT_STORAGE_FORCE_PATH_STYLE: "true"
   OPENGENI_SANDBOX_BACKEND: modal
   OPENGENI_SANDBOX_PREPARATION_PROFILES: none
+  # The pinned recording speaker models as an OCI artifact, by digest. A
+  # control worker whose image has no baked copy fetches it in the
+  # background and checks every file against its pinned sha256; turn workers
+  # never fetch. Point it at a mirror for air-gapped clusters, or set `none`.
+  OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT: ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:9d8f699f5f2183c524ee612be496d7645551a241d468c9abfef489953b61556e
 
 # Digest-pinned Modal Computer/Browser box. Defaults to Opengeni's public image
 # and overwrites config.OPENGENI_MODAL_IMAGE_REF. Override it with another image
@@ -375,6 +394,8 @@ worker:
     tag: ""
     digest: ""
     pullPolicy: IfNotPresent
+  # Replaces the image entrypoint, including its tini init that reaps exited
+  # LibreOffice helpers; start a custom command with /usr/bin/tini -- to keep it.
   command: []
   containerPort: 8001
   control:
@@ -511,13 +532,24 @@ worker:
       periodSeconds: 20
       timeoutSeconds: 2
       failureThreshold: 3
+    # The worker listens only once Postgres, NATS and Temporal answer. A
+    # startup probe keeps liveness from killing it while it waits for them.
+    startup:
+      enabled: false
+      path: /healthz
+      periodSeconds: 5
+      failureThreshold: 30
   service:
     type: ClusterIP
     port: 8001
 
 # Native, isolated Office-file materialization. This is a distinct workload,
 # database identity, executable, and image; it never runs inside turn/control
-# workers. Its selected credentials Secret must provide
+# workers. PDF export of documents and presentations converts its DOCX/PPTX on
+# the control workers with their LibreOffice; they settle those PDF jobs with
+# the same database login, which the chart projects into them while this is
+# enabled (OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED follows enabled and
+# worker.enabled). Its selected credentials Secret must provide
 # OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_URL for the dedicated
 # opengeni_artifact_materializer login. Only that URL and the selected optional
 # object-storage credential keys are projected; ordinary application secrets are
@@ -1074,6 +1106,9 @@ postgres:
 temporal:
   enabled: false
   priorityClassName: ""
+  # The pod waits for Postgres, then runs the image's
+  # `/etc/temporal/entrypoint.sh autosetup`; a replacement image must be
+  # temporalio/auto-setup compatible.
   image:
     repository: temporalio/auto-setup
     tag: "1.28"
@@ -1430,6 +1465,121 @@ sessionArchive:
   enabled: true
   idleDays: 30
 
+# Self-hosted app runtime: Site SQL, live hints and app server code without
+# Cloudflare (docs/self-hosted-app-runtime.md). The Sites gateway runs on
+# open-source workerd, one replica with the Site databases on a volume; app
+# server code runs in a separate runner pod with no secrets and no network but
+# the gateway. Off by default. When enabled the chart also sets the API's
+# OPENGENI_SITES_* settings (unless set in config); the runtime Secret must
+# hold OPENGENI_SITES_GATEWAY_SECRET (32+ characters), and ingress.hosts must
+# route og.<sitesDomain> (with TLS) to service `app-runtime`.
+appRuntime:
+  enabled: false
+  # The Sites domain, for example sites.example.com. Apps open from
+  # og.<sitesDomain> in the console; publishing to <name>.<sitesDomain> also
+  # needs a wildcard host and certificate routed to the gateway.
+  sitesDomain: ""
+  # The console's https origin. Defaults to config.OPENGENI_PUBLIC_BASE_URL.
+  appOrigin: ""
+  image:
+    repository: opengeni-app-runtime
+    # Empty tag resolves to the chart appVersion via the opengeni.image helper.
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    # Don't walk every Site database file on each start.
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+  gateway:
+    # Restart workerd when it stops answering this long (a query that never
+    # ends), 5 to 120. Every app's Site SQL and live hints wait meanwhile.
+    stallSeconds: 30
+    # The ingress controller's client address header (ingress-nginx and Traefik set x-real-ip).
+    clientIpHeader: x-real-ip
+    persistence:
+      size: 5Gi
+      storageClassName: ""
+      existingClaim: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 96Mi
+      limits:
+        memory: 512Mi
+    podAnnotations: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+  serverCode:
+    enabled: true
+    replicaCount: 1
+    autoscaling:
+      enabled: false
+      minReplicas: 1
+      maxReplicas: 3
+      # Average CPU per runner to scale at: workerd runs code on one thread.
+      targetCPUAverageValue: 600m
+    # Restart the runner when app code holds its thread this long (code may use 5 s of CPU per run).
+    stallSeconds: 7
+    # How app server code is isolated from the node, beyond workerd's V8
+    # isolates (docs/self-hosted-app-runtime.md):
+    # - userNamespace: the runner runs in a pod user namespace (hostUsers:
+    #   false). Needs Kubernetes 1.33+, containerd 2 or CRI-O and a kernel
+    #   with idmapped mounts (for example Ubuntu 24.04 nodes); the runner
+    #   refuses to start when the pod is not in a user namespace.
+    # - runtimeClass: the runner runs under runtimeClassName (gVisor or Kata).
+    # - none: no isolation beyond workerd. Only for clusters where everyone
+    #   who can write apps is trusted.
+    isolation: userNamespace
+    # A sandboxed runtime for the runner, for example gvisor or kata. When
+    # set, it is used in place of the user namespace.
+    runtimeClassName: ""
+    # The token the gateway sends the runner with each run. By default the
+    # chart creates a Secret (<release>-app-runtime-runner-token) and keeps
+    # it across upgrades. That needs the cluster at render time: with helm
+    # template, Argo CD or other offline renders the token would change on
+    # every render (and restart both pods), so there name your own Secret
+    # with key `token` (existingSecret, preferred: it keeps the token out of
+    # values files), or give the token as `value` (32 characters or more).
+    runnerToken:
+      existingSecret: ""
+      value: ""
+    # A second layer under workerd's own no-network: the runner may reach
+    # only the gateway and DNS. Needs a CNI that enforces NetworkPolicy.
+    networkPolicy:
+      enabled: true
+      # Where the runner may resolve names (the gateway's Service name).
+      dnsEgress:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+    resources:
+      requests:
+        cpu: 50m
+        memory: 96Mi
+      # No CPU limit: throttling would make the stall restart fire on
+      # ordinary runs. App code may allocate up to 55% of the memory limit;
+      # the supervisor restarts workerd at 45%, after its runs finish.
+      limits:
+        memory: 512Mi
+    podAnnotations: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+
 # Bring-your-own-compute (selfhosted SandboxBackend) NON-SECRET wiring threaded
 # into the api/worker configmap. The SECRET values live in the runtime secret
 # (see the DEPLOY NOTES / secret keys below). Disabled by default so existing
@@ -1597,11 +1747,16 @@ computeControl:
   # How the service grows gcpGroup. hostMemoryMib, the memory a new host
   # offers sandboxes (the Terraform module's host_memory_mib output), is
   # required with gcpGroup; min and max bound the group's size. Other
-  # --scale-* flags go in extraArgs.
+  # shrinkAfterSeconds is how long the group must have more spare than it
+  # needs, and since it last grew or lost a host, before the leader drains
+  # a host to remove it (--scale-shrink-after-s; 0 never shrinks it). Unset,
+  # the service's default of 30 minutes holds. Other --scale-* flags go in
+  # extraArgs.
   scaling:
     hostMemoryMib: 0
     min: 1
     max: 10
+    shrinkAfterSeconds: null
   # The E2B-compatible front door (compute/docs/adr/0019): E2B's REST API and
   # the sandboxes' envd behind it, on a port of its own of the pods and of
   # the API Service. Clients name a sandbox with E2b-Sandbox-Id and
@@ -1861,6 +2016,12 @@ observability:
     # the slowest single observation, so one slow write on a quiet deployment
     # would page.
     sessionEventMinSamples: 100
+    # Automation ramp alerts (warning, never page): the last hour's automation
+    # runs or automation model spend must exceed ratio x the deployment's own
+    # trailing 24h hourly average AND the absolute floor.
+    automationRampRatio: 3
+    automationRunsRampMinPerHour: 20
+    automationCostRampMinUsdPerHour: 5
     # An API pod whose event loop is blocked longer than this cannot answer
     # anything, including its own health checks. Requests that hang that long
     # are usually cut off by a probe restart before they complete, so they

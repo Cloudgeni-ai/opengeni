@@ -1,5 +1,6 @@
 export * from "./model-inference";
 export * from "./ai-processing-consent";
+export type * from "./appearance";
 export type * from "./decision-types";
 export * from "./billing-credit-notifications";
 export * from "./account-deletion";
@@ -266,6 +267,8 @@ export * from "./secret-totp";
 export * from "./credential-profiles";
 
 export {
+  AppBadge,
+  AppBadgesResponse,
   CreateWorkspaceArtifactRequest,
   DuplicateWorkspaceArtifactRequest,
   PublishWorkspaceArtifactVersionRequest,
@@ -1455,6 +1458,10 @@ export const RETIRED_AGENT_LEARNING_TOOL_NAMES = [
   "preference_propose",
   "remember",
   "remember_confirm",
+  // The organization profile (identity and mission) is retired; workspace
+  // instructions carry standing guidance instead.
+  "company_profile_propose",
+  "company_profile_confirm",
 ] as const satisfies readonly FirstPartyMcpToolName[];
 const retiredLearningTools = new Set<FirstPartyMcpToolName>(RETIRED_AGENT_LEARNING_TOOL_NAMES);
 
@@ -3685,10 +3692,12 @@ export function resolveWorkspaceAgentDefaults(settings: unknown): WorkspaceAgent
 }
 
 /**
- * The workspace default agent identity as the settings page shows it: an
- * explicit default identity, else the legacy white-label persona
- * (`agentInstructions`) with the CORE placeholder removed. Legacy personas stay
- * live at compose time; only explicit defaults are frozen into new sessions.
+ * The workspace default agent identity as the settings page used to show it:
+ * an explicit default identity, else the legacy white-label persona
+ * (`agentInstructions`) with the CORE placeholder removed.
+ *
+ * @deprecated The workspace agent identity is retired. Opengeni no longer
+ * applies it to new chats; standing guidance belongs in workspace instructions.
  */
 export function resolveWorkspaceDefaultAgentIdentity(
   settings: unknown,
@@ -3855,7 +3864,8 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       slackOrchestrationNotices: WorkspaceSlackOrchestrationNoticeSettings.optional(),
       defaultSandboxImage: WorkspaceDefaultSandboxImage.nullable().optional(),
       defaultExecutionTarget: WorkspaceDefaultExecutionTarget.nullable().optional(),
-      // Agent defaults for new sessions; null clears them.
+      // Agent defaults for new sessions; null clears them. Their `identity`
+      // is accepted but ignored (retired).
       sessionAgentDefaults: WorkspaceAgentDefaults.nullable().optional(),
       // False blocks every model billed in Opengeni credits in this workspace.
       allowCreditModels: primitives.optionalBoolean,
@@ -3918,6 +3928,12 @@ export const WorkspaceModelPolicyResponse = /* @__PURE__ */ defineSchema(() =>
      * including credit models added later.
      */
     allowCreditModels: primitives.boolean,
+    /**
+     * Whether this deployment bills Opengeni credits. When false nothing
+     * spends credits, so the switch blocks nothing and clients hide it.
+     * Omitted by older servers.
+     */
+    creditBilling: primitives.optionalBoolean,
   }),
 );
 export type WorkspaceModelPolicyResponse = z.infer<typeof WorkspaceModelPolicyResponse>;
@@ -4841,9 +4857,9 @@ export async function verifyDelegatedAccessToken(
 
 /**
  * The claims of a delegated access token whose signature, prefix and shape
- * verify, whatever its expiry. It names who sent a refused token (request
- * telemetry) and is never authority: only `verifyDelegatedAccessToken` admits
- * a token.
+ * verify (after dropping tool and permission names this build doesn't know),
+ * whatever its expiry. It names who sent a refused token (request telemetry)
+ * and is never authority: only `verifyDelegatedAccessToken` admits a token.
  */
 export async function signedDelegatedAccessTokenClaims(
   secret: string,
@@ -4886,7 +4902,7 @@ async function signedDelegatedAccessTokenPayload(
   } catch {
     return null;
   }
-  const payload = DelegatedAccessTokenPayload.safeParse(decoded);
+  const payload = DelegatedAccessTokenPayload.safeParse(withoutUnknownSignedVocabulary(decoded));
   if (!payload.success) {
     return null;
   }
@@ -4905,6 +4921,46 @@ async function signedDelegatedAccessTokenPayload(
   return payload.data;
 }
 
+/**
+ * Rolling deploys run a newer minter (turn worker) beside older verifiers (API
+ * pods). A release that adds a first-party tool name or permission otherwise
+ * makes every older verifier reject the newer worker's whole token, so turns
+ * fail their first-party MCP connect until the rollout ends. Both lists only
+ * narrow authority here: a permission this build does not know grants nothing
+ * in it, and a tool it does not know is not served by it. After the HMAC check,
+ * drop just those unknown string values. A present tool list stays present (an
+ * absent list must never widen to the default catalog), a token left with no
+ * known permission is still refused, and every other claim parses strictly.
+ * Minting and the shared schema keep rejecting unknown values.
+ */
+function withoutUnknownSignedVocabulary(decoded: unknown): unknown {
+  if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) return decoded;
+  const claims = decoded as Record<string, unknown>;
+  const knownStrings = (value: unknown, known: (entry: string) => boolean): unknown =>
+    Array.isArray(value)
+      ? value.filter((entry) => typeof entry !== "string" || known(entry))
+      : value;
+  return {
+    ...claims,
+    ...("permissions" in claims
+      ? {
+          permissions: knownStrings(
+            claims["permissions"],
+            (entry) => Permission.safeParse(entry).success,
+          ),
+        }
+      : {}),
+    ...("firstPartyMcpTools" in claims
+      ? {
+          firstPartyMcpTools: knownStrings(
+            claims["firstPartyMcpTools"],
+            (entry) => FirstPartyMcpToolName.safeParse(entry).success,
+          ),
+        }
+      : {}),
+  };
+}
+
 // --- Calling-workspace proof (EU-only content flow) ---
 //
 // When an agent in an Opengeni workspace calls Opengeni's own MCP endpoints as
@@ -4916,6 +4972,9 @@ async function signedDelegatedAccessTokenPayload(
 // nothing: it only lets the endpoint refuse.
 export const OPENGENI_CALLING_WORKSPACE_HEADER = "x-opengeni-calling-workspace" as const;
 const callingWorkspaceProofPrefix = "ogcw_";
+// Strict on purpose: the worker mints this proof and older API pods verify it
+// during a rollout, so a new claim must ship in two releases (verifiers that
+// accept it first, minters that send it next) or old pods refuse the call.
 const CallingWorkspaceProofPayload = z
   .object({
     accountId: z.string().min(1),
@@ -9523,6 +9582,16 @@ export const SessionGoalPausedReason = /* @__PURE__ */ defineSchema(() =>
     "allowance",
     /** The task's root usage limit is reached; raising it never resumes automatically. */
     "session_usage_limit",
+    /**
+     * Legacy (#8488): an automatic continuation's model was refused by every
+     * usable account's plan. New pauses for that failure use `continuation_failed`;
+     * existing rows keep this value.
+     */
+    "model_plan",
+    /** An automatic continuation failed in a way that needs a person (its recovery hint). */
+    "continuation_failed",
+    /** The goal's last `GOAL_CONTINUATION_FAILURE_LIMIT` automatic continuations all failed. */
+    "continuation_failure_limit",
   ]),
 );
 export type SessionGoalPausedReason = z.infer<typeof SessionGoalPausedReason>;
@@ -9559,12 +9628,14 @@ export const SessionGoalContinuationReason = /* @__PURE__ */ defineSchema(() =>
 export type SessionGoalContinuationReason = z.infer<typeof SessionGoalContinuationReason>;
 
 /**
- * Why a paused goal became active again. `api` is the operator PATCH; the
- * system resumes only a `max_auto_continuations` pause, and only because new
- * external input arrived: a child result, scheduled occurrence, media result,
- * Agent message, Agent Steer, or human/API Send/Steer. The cap is pacing,
- * never user intent, so a `user_pause`/`api`/`agent`/`limits` pause is never
- * auto-resumed.
+ * Why a paused goal became active again. `api` is the operator PATCH. The
+ * system resumes a `max_auto_continuations` pause when any new external input
+ * arrives (a child result, scheduled occurrence, media result, Agent message,
+ * Agent Steer, or human/API Send/Steer), and a failed-continuation pause
+ * (`continuation_failed`, `continuation_failure_limit`, legacy `model_plan`)
+ * only when a person or Agent directs the session (Send/Steer, Agent message
+ * or Steer). The cap and failures are not user intent; a
+ * `user_pause`/`api`/`agent`/`limits` pause is never auto-resumed.
  */
 export const SessionGoalResumedReason = /* @__PURE__ */ defineSchema(() =>
   z.enum(["api", "external_input"]),
@@ -9617,6 +9688,174 @@ export type GoalAdmissionPausedReason =
   | "usage_policy"
   | "allowance"
   | "session_usage_limit";
+
+/**
+ * Legacy pause reason (#8488) for an automatic continuation refused because no
+ * usable model account's plan includes its model. That failure now pauses with
+ * `continuation_failed` like every failure that needs a person; existing rows
+ * keep this value and resume like it.
+ */
+export const MODEL_PLAN_GOAL_PAUSED_REASON = "model_plan" as const;
+
+/** Pause reason for an automatic continuation whose failure needs a person. */
+export const CONTINUATION_FAILED_GOAL_PAUSED_REASON = "continuation_failed" as const;
+/** Pause reason for a run of failed automatic continuations (the backstop). */
+export const CONTINUATION_FAILURE_LIMIT_GOAL_PAUSED_REASON = "continuation_failure_limit" as const;
+/** Consecutive failed automatic continuations that pause a goal, whatever their code. */
+export const GOAL_CONTINUATION_FAILURE_LIMIT = 5;
+
+/** Pause reasons a person's or Agent's directed message resumes (see `SessionGoalResumedReason`). */
+export const GOAL_CONTINUATION_FAILURE_PAUSED_REASONS: readonly string[] = [
+  CONTINUATION_FAILED_GOAL_PAUSED_REASON,
+  CONTINUATION_FAILURE_LIMIT_GOAL_PAUSED_REASON,
+  MODEL_PLAN_GOAL_PAUSED_REASON,
+];
+
+/**
+ * What a failed turn needs to recover, stamped on `turn.failed` as
+ * `recoveryHint`: `user` (a person must act; an automatic goal continuation
+ * pauses), `reset` (it recovers by itself at `resetsAt`), `automatic` (it
+ * may recover by itself; the goal keeps its paced continuation), or `wait`
+ * (the turn only waited for model capacity or an account lease and gave up;
+ * the goal keeps its paced continuation and the turn does not count toward
+ * `GOAL_CONTINUATION_FAILURE_LIMIT`).
+ */
+export type TurnFailureRecoveryHint = "user" | "reset" | "automatic" | "wait";
+
+const TURN_FAILURE_RECOVERY_HINTS: readonly TurnFailureRecoveryHint[] = [
+  "user",
+  "reset",
+  "automatic",
+  "wait",
+];
+
+export function isTurnFailureRecoveryHint(value: unknown): value is TurnFailureRecoveryHint {
+  return TURN_FAILURE_RECOVERY_HINTS.includes(value as TurnFailureRecoveryHint);
+}
+
+/** A `turn.failed` `resetsAt` as a date, or null when absent or not an ISO time. */
+export function turnFailureResetsAt(payload: unknown): Date | null {
+  const value =
+    payload !== null && typeof payload === "object"
+      ? (payload as { resetsAt?: unknown }).resetsAt
+      : undefined;
+  if (typeof value !== "string") return null;
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? new Date(time) : null;
+}
+
+/**
+ * The recovery a `turn.failed` payload needs. A failure that stopped the
+ * session needs a person. Otherwise an explicit `recoveryHint` from the
+ * failure's producer wins, then a known reset time, then the long-standing
+ * `recovery: "user_message"` marker; anything else may recover by itself.
+ */
+export function turnFailureRecoveryHint(
+  payload: unknown,
+  options: { sessionFailed: boolean },
+): TurnFailureRecoveryHint {
+  if (options.sessionFailed) return "user";
+  const record =
+    payload !== null && typeof payload === "object"
+      ? (payload as { recoveryHint?: unknown; recovery?: unknown })
+      : {};
+  if (isTurnFailureRecoveryHint(record.recoveryHint)) return record.recoveryHint;
+  if (turnFailureResetsAt(payload)) return "reset";
+  return record.recovery === "user_message" ? "user" : "automatic";
+}
+
+const GOAL_CONTINUATION_FAILED_SESSION_RATIONALE =
+  "The goal's last automatic turn failed and stopped the chat. Send a message to continue.";
+const GOAL_CONTINUATION_FAILED_RATIONALE =
+  "The goal's last automatic turn failed. Send a message or resume the goal to continue.";
+const GOAL_CONTINUATION_FAILED_SUFFIX =
+  " The goal is paused until you send a message or resume it.";
+
+/**
+ * The rationale a goal shows when its continuation's failure needs a person:
+ * the failure's own copy, then how the paused goal continues (failure copy
+ * describes the turn, not the goal), within the rationale byte limit.
+ */
+export function goalContinuationFailedRationale(
+  payload: unknown,
+  options: { sessionFailed: boolean },
+): string {
+  if (options.sessionFailed) return GOAL_CONTINUATION_FAILED_SESSION_RATIONALE;
+  const error =
+    payload !== null && typeof payload === "object"
+      ? (payload as { error?: unknown }).error
+      : undefined;
+  const raw = typeof error === "string" ? error : "";
+  // A trailing diagnostic envelope (` ({...json})`, as compaction failures
+  // carry) is for operators; the rationale keeps the sentence before it.
+  const envelope = raw.indexOf(" ({");
+  const sentence = (envelope >= 0 ? raw.slice(0, envelope) : raw).trim();
+  if (!sentence) return GOAL_CONTINUATION_FAILED_RATIONALE;
+  const copy = `${sentence[0]!.toUpperCase()}${sentence.slice(1)}${/[.!?…]$/.test(sentence) ? "" : "."}`;
+  const suffixBytes = sessionGoalUtf8Bytes(GOAL_CONTINUATION_FAILED_SUFFIX);
+  if (sessionGoalUtf8Bytes(copy) + suffixBytes <= SESSION_GOAL_RATIONALE_MAX_BYTES) {
+    return `${copy}${GOAL_CONTINUATION_FAILED_SUFFIX}`;
+  }
+  // One pass: keep whole code points up to the budget left for the ellipsis.
+  const budget = SESSION_GOAL_RATIONALE_MAX_BYTES - sessionGoalUtf8Bytes("…") - suffixBytes;
+  let bounded = "";
+  let bytes = 0;
+  for (const point of copy) {
+    const size = sessionGoalUtf8Bytes(point);
+    if (bytes + size > budget) break;
+    bounded += point;
+    bytes += size;
+  }
+  return `${bounded.trimEnd()}…${GOAL_CONTINUATION_FAILED_SUFFIX}`;
+}
+
+/** The rationale a goal shows when the failure backstop pauses it. */
+export const GOAL_CONTINUATION_FAILURE_LIMIT_RATIONALE = `The goal's last ${GOAL_CONTINUATION_FAILURE_LIMIT} automatic turns failed. Send a message or resume the goal to continue.`;
+
+/**
+ * The rationale a goal shows while its chat is stopped by a failure. Reads
+ * project it for active goals whose failure did not pause them.
+ */
+export const GOAL_SESSION_FAILED_RATIONALE =
+  "The chat stopped after a failed turn. Send a message to continue.";
+
+/**
+ * How reads show a goal whose chat a failure stopped. An active goal there
+ * cannot continue until someone sends a message, so it reads as paused
+ * (`continuation_failed`). New failed continuations pause the goal when they
+ * settle; this covers goals that stopped before that and failures settled
+ * outside the turn settlement (a pre-claim failure, exhausted worker
+ * re-dispatch, or a person's own failed turn). The stored row is unchanged:
+ * the next message revives the chat and the goal continues.
+ * Only the fields the record already has are replaced.
+ */
+export function projectGoalStoppedBySessionFailure<
+  T extends { status: string; pausedReason?: string | null; rationale?: string | null },
+>(goal: T, sessionStatus: string): T {
+  if (goal.status !== "active" || sessionStatus !== "failed") return goal;
+  return {
+    ...goal,
+    status: "paused",
+    ...("pausedReason" in goal ? { pausedReason: CONTINUATION_FAILED_GOAL_PAUSED_REASON } : {}),
+    ...("rationale" in goal ? { rationale: GOAL_SESSION_FAILED_RATIONALE } : {}),
+  };
+}
+
+/**
+ * Whether a failure stopped this goal's chat, so goal Resume cannot continue
+ * it: only a message (or Retry) revives the chat. Covers an active goal
+ * (read as paused) and one its failed continuation paused.
+ */
+export function goalStoppedWithFailedChat(
+  goal: { status: string; pausedReason?: string | null },
+  sessionStatus: string | null | undefined,
+): boolean {
+  return (
+    sessionStatus === "failed" &&
+    (goal.status === "active" ||
+      (goal.status === "paused" && goal.pausedReason === CONTINUATION_FAILED_GOAL_PAUSED_REASON))
+  );
+}
 
 export const SessionGoal = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -12001,7 +12240,7 @@ export const ChildWaitingCapacityPayload = /* @__PURE__ */ defineSchema(() =>
       type: z.literal("child_waiting_capacity"),
       childSessionId: primitives.uuid,
       childTurnId: primitives.uuid,
-      provider: z.enum(["codex", "xai", "claude"]),
+      provider: z.enum(["codex", "xai", "claude", "api_key"]),
       nextCheckAt: primitives.nullableString,
       /** When capacity is expected back; null when nothing says. Absent from older rows. */
       resetsAt: primitives.nullableString.optional(),
@@ -24949,6 +25188,8 @@ export * from "./mcp-catalog-limits";
 export * from "./slack-rest-mcp";
 export * from "./skill-catalog-context";
 export * from "./workspace-governance-context";
+export * from "./personal-instructions";
+export * from "./personal-instructions-context";
 export * from "./workspace-filesystem-context";
 export * from "./agent-instructions-context";
 export * from "./repository-skills-context";

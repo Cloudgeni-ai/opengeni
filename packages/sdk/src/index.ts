@@ -633,6 +633,17 @@ export type {
   UpdateEditableArtifactVisibilityRequest,
 } from "./editable-artifact-resources";
 export {
+  EDITABLE_ARTIFACT_EXPORT_DEADLINE_MS,
+  EDITABLE_ARTIFACT_PDF_EXPORT_DEADLINE_MS,
+  EDITABLE_ARTIFACT_OFFICE_FORMAT,
+  exportEditableArtifact,
+} from "./editable-artifact-export";
+export type {
+  EditableArtifactExport,
+  EditableArtifactExportClient,
+  ExportEditableArtifactOptions,
+} from "./editable-artifact-export";
+export {
   OpenGeniApiContractMismatchError,
   OpenGeniApiError,
   OpenGeniSetupError,
@@ -833,6 +844,7 @@ export { streamWorkspaceInteractionRevisions } from "./interaction-revision-stre
 export type { WorkspaceInteractionRevisionStreamTransport } from "./interaction-revision-stream";
 export { parseWorkspaceLiveEvent, streamWorkspaceLiveEvents } from "./workspace-live-stream";
 export type {
+  WorkspaceAppBadgesChangedEvent,
   WorkspaceDraftsChangedEvent,
   WorkspaceLiveEvent,
   WorkspaceSessionListEvent,
@@ -840,6 +852,8 @@ export type {
   WorkspaceLiveStreamTransport,
 } from "./workspace-live-stream";
 export type {
+  AppBadge,
+  AppBadgesResponse,
   CreateWorkspaceArtifactRequest,
   DuplicateWorkspaceArtifactRequest,
   PublishWorkspaceArtifactVersionRequest,
@@ -991,6 +1005,7 @@ export type {
   SkillWriteReceipt,
   SkillPublicationReceipt,
   SkillSourceReleaseReceipt,
+  SaveOrganizationSkillRequest,
   SaveWorkspaceSkillRequest,
   RemoveWorkspaceSkillRequest,
   ApplyWorkspaceSkillRevisionRequest,
@@ -1116,6 +1131,8 @@ export type {
   OrganizationAdministrationMember,
   OrganizationAdministrationMemberWorkspaceAccess,
   OrganizationAdministrationOverview,
+  OrganizationProductUser,
+  ListOrganizationProductUsersResponse,
   OrganizationApiKeyAccess,
   OrganizationAccessPreset,
   OrganizationWorkspaceScope,
@@ -2055,6 +2072,10 @@ export type {
   WorkspaceSettings,
   WorkspaceDefaultExecutionTarget,
   MemberDefaultExecutionTarget,
+  PersonalInstructionChange,
+  PersonalInstructionHistory,
+  PersonalInstructionRevision,
+  PersonalInstructions,
   WorkspaceVideoGenerationSettings,
   WorkspaceVoiceInputSettings,
   VoiceInputProviderId,

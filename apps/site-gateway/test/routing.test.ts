@@ -163,4 +163,27 @@ describe("configuration", () => {
       "http://127.0.0.1:8000",
     );
   });
+
+  test("self-hosted, the API may be plain HTTP on its cluster-local Service name only", () => {
+    const inCluster = "http://opengeni-api.opengeni.svc:8000";
+    expect(() => gatewayConfig({ ...base, API_ORIGIN: inCluster })).toThrow(GatewayConfigError);
+    const config = gatewayConfig({ ...base, ENVIRONMENT: "self-hosted", API_ORIGIN: inCluster });
+    expect(config).toMatchObject({
+      apiOrigin: inCluster,
+      selfHosted: true,
+      development: false,
+      clientIpHeader: "cf-connecting-ip",
+    });
+    for (const env of [
+      { ...base, ENVIRONMENT: "self-hosted", API_ORIGIN: "http://api.example.test" },
+      { ...base, ENVIRONMENT: "self-hosted", APP_ORIGIN: "http://web.opengeni.svc" },
+      { ...base, ENVIRONMENT: "self-hosted", CLIENT_IP_HEADER: "x real ip" },
+    ])
+      expect(() => gatewayConfig(env)).toThrow(GatewayConfigError);
+    expect(
+      gatewayConfig({ ...base, ENVIRONMENT: "self-hosted", CLIENT_IP_HEADER: "X-Real-IP" })
+        .clientIpHeader,
+    ).toBe("x-real-ip");
+    expect(gatewayConfig({ ...base }).selfHosted).toBe(false);
+  });
 });
