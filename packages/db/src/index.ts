@@ -22,6 +22,7 @@ import { listWorkspaceBackgroundCommandsInScope } from "./session-background-com
 import { makeConnectedStopsOfConnectionDue } from "./session-background-commands";
 import { automationRunPresentation } from "./automation-run-presentation";
 import { resolveSessionAppActionAuthority } from "./session-admin-access";
+import { sessionActivityAtSql } from "./session-activity-sql";
 export * from "./site-session-access";
 export * from "./app-sync";
 export * from "./app-webhooks";
@@ -35224,9 +35225,17 @@ export async function getInitializedSessionCreateReplay(
       const grouped = await sessionMcpServerMetadataForSessions(scopedDb, input.workspaceId, [
         existing.id,
       ]);
+      const [canonicalExisting] = await canonicalSessionRowsFromEventCursors(
+        scopedDb,
+        input.workspaceId,
+        [existing],
+      );
+      if (!canonicalExisting) {
+        throw new Error(`Session event cursor missing for session ${existing.id}`);
+      }
       const session = await mapSessionWithControl(
         scopedDb,
-        existing,
+        canonicalExisting,
         grouped.get(existing.id) ?? [],
       );
       if (!createdEvent) {
@@ -37582,6 +37591,7 @@ export function currentSessionInputWaitTurnsQuery(
  * Public sequence remains cursor-authoritative. Attention has its own derived
  * meaningful frontier; raw deltas and housekeeping must not create unread dots.
  * The compatibility column may lag raw deltas but cannot lead the durable cursor.
+ * Activity (updatedAt, activityXid) is cursor-authoritative too (1875).
  */
 async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
   db: Database,
@@ -37598,6 +37608,8 @@ async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
       sessionId: schema.sessionEventCursors.sessionId,
       lastSequence: schema.sessionEventCursors.lastSequence,
       meaningfulSequence: schema.sessionEventCursors.lastMeaningfulSequence,
+      activityAt: schema.sessionEventCursors.activityAt,
+      activityXid: schema.sessionEventCursors.activityXid,
     })
     .from(schema.sessionEventCursors)
     .where(
@@ -37609,7 +37621,7 @@ async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
   const cursorBySessionId = new Map(cursors.map((cursor) => [cursor.sessionId, cursor]));
   const handledFailures = await sessionIdsWithHandledFailure(db, workspaceId, rows);
   const questionsWithAgent = await sessionIdsWithQuestionsWithAgent(db, workspaceId, rows);
-  const canonical = (await withCurrentSessionInputWait(db, workspaceId, rows)).map((row) => {
+  const active = rows.map((row) => {
     const cursor = cursorBySessionId.get(row.id);
     if (
       !cursor ||
@@ -37621,8 +37633,14 @@ async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
     }
     return {
       ...row,
+      ...sessionActivityFromEventCursor(cursor, row),
       lastSequence: cursor.lastSequence,
       meaningfulSequence: cursor.meaningfulSequence,
+    };
+  });
+  const canonical = (await withCurrentSessionInputWait(db, workspaceId, active)).map((row) => {
+    return {
+      ...row,
       ...(handledFailures.has(row.id) ? { failureHandled: true } : {}),
       ...(questionsWithAgent.has(row.id) ? { questionWithAgent: true } : {}),
     };
@@ -37630,6 +37648,21 @@ async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
   return includeEffectivePolicy
     ? withEffectiveSessionPolicy(db, workspaceId, canonical)
     : canonical;
+}
+
+/**
+ * The session's activity as its event cursor records it (1875). Event appends
+ * stamp the cursor, and a sessions trigger copies every other activity change,
+ * so the cursor is never behind sessions.updated_at; the session row is the
+ * fallback only for a cursor written by a release before 1875.
+ */
+function sessionActivityFromEventCursor(
+  cursor: { activityAt: Date | null; activityXid: string | null },
+  session: { updatedAt: Date; activityXid: string },
+): { updatedAt: Date; activityXid: string } {
+  return cursor.activityAt && cursor.activityXid
+    ? { updatedAt: cursor.activityAt, activityXid: cursor.activityXid }
+    : { updatedAt: session.updatedAt, activityXid: session.activityXid };
 }
 
 function mapSessionAttention(
@@ -38625,7 +38658,6 @@ async function sessionListTotalsInScope(
         ${schema.sessions.awaitingConnectionSince} as awaiting_connection_since,
         ${schema.sessions.siteId} as site_id,
         ${schema.sessions.siteAccessRootId} is not null as site_conversation,
-        ${schema.sessions.updatedAt} as updated_at,
         ${schema.sessions.createdAt} as created_at,
         ${schema.sessions.metadata}->'_opengeniSiteOrigin'->>'title' as origin_title,
         ${sessionRelatedListScope(options.authorizationScope)} as related,
@@ -38704,7 +38736,7 @@ async function sessionListTotalsInScope(
     ), measured as (
       select nodes.*,
         root.site_conversation as root_site_conversation, root.site_id as root_site_id,
-        root.updated_at as root_updated_at, root.created_at as root_created_at,
+        root.created_at as root_created_at,
         root.origin_title as root_origin_title,
         cursor.last_meaningful_sequence > nodes.acknowledged_sequence as unread,
         -- Probed only for unread failures, the only ones it changes.
@@ -38777,8 +38809,10 @@ async function sessionListTotalsInScope(
       from measured group by channel_id
     ), site_conv as (
       -- Site conversations nest under their Site's row in their own project.
-      -- Pinned ones live with pins.
-      select root.*, root.channel_id as row_channel_id
+      -- Pinned ones live with pins. Activity is read only for these rows, from
+      -- the event cursor (1875), never for every listed or archived root.
+      select root.*, root.channel_id as row_channel_id,
+        ${sessionActivityAtSql(sql`root.id`)} as updated_at
       from roots root
       where ${
         withSiteRows
@@ -39122,8 +39156,16 @@ function sessionFilters(
       eq(schema.sessions.createdBySubjectId, options.createdBy.subjectId),
     );
   }
-  if (options.updatedFrom) filters.push(gte(schema.sessions.updatedAt, options.updatedFrom));
-  if (options.updatedBefore) filters.push(lt(schema.sessions.updatedAt, options.updatedBefore));
+  if (options.updatedFrom) {
+    filters.push(
+      sql`${sessionActivityAtSql(schema.sessions.id)} >= ${options.updatedFrom.toISOString()}::timestamptz`,
+    );
+  }
+  if (options.updatedBefore) {
+    filters.push(
+      sql`${sessionActivityAtSql(schema.sessions.id)} < ${options.updatedBefore.toISOString()}::timestamptz`,
+    );
+  }
   if (options.createdFrom) filters.push(gte(schema.sessions.createdAt, options.createdFrom));
   if (options.createdBefore) filters.push(lt(schema.sessions.createdAt, options.createdBefore));
   if (options.scopeSubjectId) {
@@ -39870,7 +39912,7 @@ async function readSessionListForSubject(
               ? schema.sessions.createdAt
               : sortBy === "archivedAt"
                 ? archiveSortAt
-                : schema.sessions.updatedAt;
+                : schema.sessionEventCursors.activityAt;
         const exactOrdinarySortAt =
           sortBy === "name"
             ? sql<string>`${ordinarySortAt}`
@@ -39883,8 +39925,18 @@ async function readSessionListForSubject(
           sortBy === "name"
             ? [asc(ordinarySortAt), asc(schema.sessions.id)]
             : sortBy === "updatedAt"
-              ? [desc(schema.sessions.activityXid), desc(ordinarySortAt), desc(schema.sessions.id)]
+              ? [
+                  desc(schema.sessionEventCursors.activityXid),
+                  desc(ordinarySortAt),
+                  desc(schema.sessionEventCursors.sessionId),
+                ]
               : [desc(ordinarySortAt), desc(schema.sessions.id)];
+        // Activity lives on the compact event cursor row (1875); every ordinary
+        // page joins it, ordering by its (workspace, activity) index.
+        const eventCursorJoin = and(
+          eq(schema.sessionEventCursors.workspaceId, schema.sessions.workspaceId),
+          eq(schema.sessionEventCursors.sessionId, schema.sessions.id),
+        );
         const listFilter = sessionListFilterIdentity(options);
         const now = new Date();
 
@@ -40062,6 +40114,7 @@ async function readSessionListForSubject(
               archiveAt: exactArchiveSortAt,
             })
             .from(schema.sessions)
+            .innerJoin(schema.sessionEventCursors, eventCursorJoin)
             .leftJoin(
               schema.sessionPins,
               and(
@@ -40118,7 +40171,7 @@ async function readSessionListForSubject(
             : undefined;
           const cursorPredicate =
             sortBy === "updatedAt" && cursor
-              ? sql`(${schema.sessions.activityXid}, ${schema.sessions.updatedAt}, ${schema.sessions.id})
+              ? sql`(${schema.sessionEventCursors.activityXid}, ${schema.sessionEventCursors.activityAt}, ${schema.sessionEventCursors.sessionId})
                 < (${cursor.sortXid ?? "0"}::xid8, ${cursor.sortAt}::timestamptz, ${cursor.id}::uuid)`
               : timestampCursorPredicate;
           const ordinaryIdRows = await tx
@@ -40128,9 +40181,10 @@ async function readSessionListForSubject(
               pin: schema.sessionPins,
               sortAt: exactOrdinarySortAt,
               archiveAt: exactArchiveSortAt,
-              sortXid: sql<string>`${schema.sessions.activityXid}::text`,
+              sortXid: sql<string>`${schema.sessionEventCursors.activityXid}::text`,
             })
             .from(schema.sessions)
+            .innerJoin(schema.sessionEventCursors, eventCursorJoin)
             .leftJoin(
               schema.sessionPins,
               and(
@@ -40579,6 +40633,7 @@ export async function getSessionForSubject(
     const [session] = await withCurrentSessionInputWait(scopedDb, workspaceId, [
       {
         ...row.session,
+        ...sessionActivityFromEventCursor(row.cursor, row.session),
         lastSequence: row.cursor.lastSequence,
         meaningfulSequence: row.cursor.lastMeaningfulSequence,
         ...(handledFailure ? { failureHandled: true } : {}),
@@ -41385,7 +41440,7 @@ async function selectSessionDiscoveryPageRows(
   }
   if (options.filters.recentHours !== null) {
     authorizationFilters.push(
-      sql`${schema.sessions.updatedAt} >= ${options.snapshotAt}::text::timestamptz
+      sql`${schema.sessionEventCursors.activityAt} >= ${options.snapshotAt}::text::timestamptz
         - (${options.filters.recentHours}::integer * interval '1 hour')`,
     );
   }
@@ -41410,12 +41465,12 @@ async function selectSessionDiscoveryPageRows(
     options.orderBy === "createdAt"
       ? sql`${schema.sessions.createdAt} <= ${options.snapshotAt}::text::timestamptz`
       : options.orderBy === "relevance"
-        ? sql`${schema.sessions.activityXid} < (select watermark from activity_window)`
+        ? sql`${schema.sessionEventCursors.activityXid} < (select watermark from activity_window)`
         : sql`true`,
   );
   if (options.updatedAfter !== null) {
     authorizationFilters.push(
-      sql`${schema.sessions.activityXid} >= ${decodeActivityXid(options.updatedAfter)}::xid8`,
+      sql`${schema.sessionEventCursors.activityXid} >= ${decodeActivityXid(options.updatedAfter)}::xid8`,
     );
   }
   const authorizedPredicate = and(...authorizationFilters) ?? sql`false`;
@@ -41716,9 +41771,12 @@ async function selectSessionDiscoveryPageRows(
           ${schema.sessions.nestedAgentDepth} as nested_agent_depth,
           ${schema.sessions.status} as status,
           ${schema.sessions.createdAt} as created_at,
-          ${schema.sessions.updatedAt} as updated_at,
-          ${schema.sessions.activityXid} as activity_xid
+          ${schema.sessionEventCursors.activityAt} as updated_at,
+          ${schema.sessionEventCursors.activityXid} as activity_xid
         from ${schema.sessions}
+        join ${schema.sessionEventCursors}
+          on ${schema.sessionEventCursors.workspaceId} = ${schema.sessions.workspaceId}
+          and ${schema.sessionEventCursors.sessionId} = ${schema.sessions.id}
         where ${authorizedPredicate}
       ),
       subject_scoped_sessions as materialized (
@@ -42982,8 +43040,8 @@ export async function readSessionEventStorageGapEnd(
             where e.workspace_id = ${workspaceId}::uuid
               and e.session_id = ${sessionId}::uuid
               and e.sequence > ${after}) as next,
-          (select s.last_sequence from sessions s
-            where s.workspace_id = ${workspaceId}::uuid and s.id = ${sessionId}::uuid) as last`,
+          (select c.last_sequence from session_event_cursors c
+            where c.workspace_id = ${workspaceId}::uuid and c.session_id = ${sessionId}::uuid) as last`,
     );
     const next = row?.next === null || row?.next === undefined ? null : Number(row.next);
     const last = row?.last === null || row?.last === undefined ? after : Number(row.last);
@@ -102827,7 +102885,8 @@ export async function appendSessionEventsWithLockedSessionUpdate(
         const withLockedSkills = (row: (typeof locks.sessions)[number]): SessionRowWithSkills => {
           const skills = lockedSkills.get(row.id);
           if (!skills) throw new Error(`Session not found: ${row.id}`);
-          return { ...row, skills };
+          const cursor = locks.cursors.find((candidate) => candidate.sessionId === row.id);
+          return { ...row, ...(cursor ? sessionActivityFromEventCursor(cursor, row) : {}), skills };
         };
         const mappedSession = await mapSessionWithControl(
           tx as unknown as Database,

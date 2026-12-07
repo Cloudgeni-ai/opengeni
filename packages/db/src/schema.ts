@@ -10196,6 +10196,17 @@ export const sessionEventCursors = pgTable(
     revision: bigint("revision", { mode: "number" }).notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    // The session's activity (1875): when something last happened in it and
+    // the xid of the transaction that did it. Event appends stamp it with the
+    // cursor advance; every other session write that sets sessions.updated_at
+    // or restamps sessions.activity_xid is copied here by a sessions trigger.
+    // Lists, filters and the public updatedAt read it from here. Set for
+    // every row since 1875; nullable only because the column was added to
+    // existing rows.
+    activityAt: timestamp("activity_at", { withTimezone: true }),
+    activityXid: customType<{ data: string; driverData: string }>({
+      dataType: () => "xid8",
+    })("activity_xid"),
   },
   (table) => ({
     workspaceAccount: foreignKey({
@@ -10211,6 +10222,17 @@ export const sessionEventCursors = pgTable(
     workspaceIdentity: uniqueIndex("session_event_cursors_workspace_session_idx").on(
       table.workspaceId,
       table.sessionId,
+    ),
+    workspaceActivity: index("session_event_cursors_workspace_activity_idx").on(
+      table.workspaceId,
+      table.activityXid.desc(),
+      table.activityAt.desc(),
+      table.sessionId.desc(),
+    ),
+    workspaceActivityAt: index("session_event_cursors_workspace_activity_at_idx").on(
+      table.workspaceId,
+      table.activityAt.desc(),
+      table.sessionId.desc(),
     ),
     sequenceValid: check("session_event_cursors_sequence_check", sql`${table.lastSequence} >= 0`),
     meaningfulSequenceValid: check(
