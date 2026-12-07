@@ -130,16 +130,19 @@ export function CreditAlertForm(props: {
             )
           }
         />
-        {props.canManage ? (
+        {/* Save appears once there is a change to save, not as a dead button. */}
+        {props.canManage && (micros !== saved || busy || error || message) ? (
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
             <FormMessage error={error} message={message} />
-            <RowButton
-              type="submit"
-              variant="default"
-              disabled={busy || invalid || micros === saved}
-            >
-              {busy ? "Saving…" : "Save alert threshold"}
-            </RowButton>
+            {micros !== saved || busy ? (
+              <RowButton
+                type="submit"
+                variant="default"
+                disabled={busy || invalid || micros === saved}
+              >
+                {busy ? "Saving…" : "Save alert threshold"}
+              </RowButton>
+            ) : null}
           </div>
         ) : null}
       </form>
@@ -217,6 +220,8 @@ export function AutoTopUpForm(props: {
       ? null
       : parsed.values;
   const changed = next !== null && !sameAutoTopUpValues(next, saved);
+  // Saved values are always valid, so an invalid draft is an edit too.
+  const savable = changed || next === null || unconfirmed;
   const needsCard = draft.enabled && !saved.paymentMethod;
 
   async function save(explicit?: AutoTopUpValues) {
@@ -441,7 +446,7 @@ export function AutoTopUpForm(props: {
         ) : null}
         {props.canManage ? (
           <>
-            {draft.enabled && parsed.values && !needsCard ? (
+            {draft.enabled && parsed.values && !needsCard && savable ? (
               <p className="max-w-prose pb-3 text-xs leading-[18px] text-fg-muted">
                 By saving, you authorize Opengeni to charge your saved card off-session for{" "}
                 {formatBudget(parsed.values.amountMicros)} of credits plus applicable tax when
@@ -475,7 +480,7 @@ export function AutoTopUpForm(props: {
                   >
                     {busy ? "Opening Stripe…" : "Set up card"}
                   </RowButton>
-                ) : draft.enabled || saved.enabled || unconfirmed ? (
+                ) : (draft.enabled || saved.enabled || unconfirmed) && (savable || busy) ? (
                   <RowButton
                     type="submit"
                     variant="default"

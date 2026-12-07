@@ -103,9 +103,11 @@ test("upgrade confirms proration, fresh replacement credit and targets the selec
   const client = clientFixture();
   const changed = mock(() => {});
   await mount(plans(client, "pro", true, changed));
-  expect(document.body.textContent).toContain("$100.00 monthly credit");
-  expect(document.body.textContent).toContain("$500.00 monthly credit");
-  expect(document.body.textContent?.match(/5× prepaid credit/g)).toHaveLength(2);
+  expect(document.body.textContent).toContain("$100 credit every month");
+  expect(document.body.textContent).toContain("$500 credit every month");
+  expect(document.body.querySelector('[data-slot="plan-card"][data-current]')?.textContent).toMatch(
+    /^ProCurrent\$20/,
+  );
   await click("Upgrade to Max");
   expect(document.body.textContent).toContain("Stripe prorates unused time");
   expect(document.body.textContent).toContain("replaced, not added");
@@ -329,7 +331,7 @@ test("scoped monthly credit appears once and is not subtracted from purchased ge
   expect(container.textContent).toContain("$10.00");
   expect(container.textContent).toContain("$25.00");
   expect(container.textContent).not.toContain("$15.00");
-  expect(container.textContent).toContain("For app use · Resets monthly · View models");
+  expect(container.textContent).toMatch(/For app use · Resets [A-Z][a-z]{2} \d{1,2} · View models/);
   const disclosure = container.querySelector("button")!;
   await act(async () => disclosure.click());
   expect(container.textContent).toContain("GPT-6 Luna");
@@ -369,7 +371,8 @@ test("balance splits monthly, promotional and other general credit without doubl
   expect(document.body.textContent).toContain("$75.00");
   expect(document.body.textContent).toContain("$10.00");
   expect(document.body.textContent).toContain("Plan credit");
-  expect(document.body.textContent).toContain("For app use. Resets monthly.");
+  expect(document.body.textContent).toMatch(/For app use\. Resets [A-Z][a-z]{2} \d{1,2}\./);
+  expect(document.body.textContent).toContain("of $100.00");
   expect(document.body.textContent).toContain("Credits");
   expect(document.body.textContent).toContain("For API use, and app use beyond plan credit.");
   expect(document.body.textContent).not.toContain("Platform fee on your own API keys");
@@ -401,13 +404,14 @@ test("plan credit and credits are separate balances, and own-key fees have their
       }}
     />,
   );
-  const rows = [...document.body.querySelectorAll("div.divide-y > div")].map(
+  const rows = [...document.body.querySelectorAll('[data-slot="credit-balance-rows"] > div')].map(
     (row) => row.textContent,
   );
-  expect(rows).toEqual([
-    "Plan creditFor app use. Resets monthly.$100.00",
-    "CreditsFuture purchases cover prior usage first.-$5.00",
-  ]);
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toMatch(
+    /^Plan creditFor app use\. Resets [A-Z][a-z]{2} \d{1,2}\.\$100\.00of \$100\.00$/,
+  );
+  expect(rows[1]).toBe("CreditsFuture purchases cover prior usage first.-$5.00");
   // Two balances for different use, not a blended $95 total.
   expect(document.body.textContent).not.toContain("Total balance");
   // A charge, set apart from the balances.
@@ -439,7 +443,7 @@ test("without a plan or promotions, the fee line sits under the single total", a
       }}
     />,
   );
-  expect(document.body.querySelectorAll("div.divide-y")).toHaveLength(0);
+  expect(document.body.querySelectorAll('[data-slot="credit-balance-rows"]')).toHaveLength(0);
   expect(document.body.textContent).toContain("Total balance");
   expect(document.body.textContent).toContain("Charged this month$0.50");
 });
@@ -474,13 +478,13 @@ test("with the plan row hidden, plan credit stays in Credits so the rows add up"
       }}
     />,
   );
-  const rows = [...document.body.querySelectorAll("div.divide-y > div")].map(
+  const rows = [...document.body.querySelectorAll('[data-slot="credit-balance-rows"] > div')].map(
     (row) => row.textContent,
   );
   expect(rows.at(-1)).toContain("$120.00");
 });
 
-test("the Plans section states the two pricing lines", async () => {
+test("the Plans section states how plan credit and credits are spent", async () => {
   await mount(
     <SubscriptionPlans
       client={clientFixture() as unknown as ChatClient<OpenGeniBrowserClient>}
@@ -494,11 +498,13 @@ test("the Plans section states the two pricing lines", async () => {
     />,
   );
   expect(document.body.textContent).toContain(
-    "Plan credit is for the Opengeni apps. Paid plans include your own AI subscriptions, with no usage fee.",
+    "Plan credit covers app use. API use spends credits and can't use connected subscriptions.",
   );
-  expect(document.body.textContent).toContain(
-    "API use spends credits, not plan credit, and cannot use connected subscriptions.",
-  );
+  // Each paid card names own subscriptions with no fee; Free doesn't.
+  const cards = [...document.body.querySelectorAll('[data-slot="plan-card"]')];
+  expect(
+    cards.map((card) => card.textContent?.includes("Your own AI subscriptions, no fee")),
+  ).toEqual([false, true, true, true]);
   expect(document.body.textContent).not.toContain("5%");
 });
 
