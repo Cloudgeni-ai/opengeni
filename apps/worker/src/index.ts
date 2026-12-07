@@ -75,7 +75,7 @@ import { installTemporalRuntimeLogging } from "./temporal-runtime-logger";
 import {
   createOrchestratorWorkerRuntime,
   createPostgresOnlyWorkerBundle,
-  withOrchestratorReadiness,
+  orchestratorReadinessChecks,
   withOrchestratorRunTarget,
   type OrchestratorWorkerHook,
 } from "./orchestrator/runtime";
@@ -1116,11 +1116,7 @@ export async function createOpenGeniWorkerService(
         checks: {
           db: databaseReady,
           nats: natsReadyCheck(options.activityDependencies.bus),
-          temporal: withOrchestratorReadiness(
-            orchestrator,
-            workerBundle.connection,
-            temporalReadyCheck,
-          ),
+          ...orchestratorReadinessChecks(orchestrator, workerBundle.connection, temporalReadyCheck),
         },
         ...(options.http?.readinessTimeoutMs ? { timeoutMs: options.http.readinessTimeoutMs } : {}),
         lifecycle: { role: options.role, state: () => lifecycle?.state() ?? "starting" },

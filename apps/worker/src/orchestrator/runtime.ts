@@ -13,6 +13,7 @@ import {
   orchestratorCutoverMarkerExists,
   orchestratorPostgresOwnedWork,
   orchestratorTemporalDrainCounts,
+  orchestratorTemporalScheduleDrainCount,
   recordOrchestratorCutoverMarker,
   recordOrchestratorTemporalEngineSeen,
   type Database,
@@ -59,6 +60,9 @@ const TEMPORAL_ENGINE_SEEN_EVERY_MS = 30_000;
 export const ORCHESTRATOR_MARKER_RECHECK_MS = 30_000;
 /** Temporal's heartbeat timeout for session turns (workflows/session.ts). */
 const TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS = 2 * 60_000;
+export const ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC = "opengeni_orchestrator_temporal_owned_work";
+/** The drain gauge stops counting Temporal Schedules here (it only needs to reach 0). */
+const TEMPORAL_SCHEDULE_COUNT_CAP = 10_000;
 export const ORCHESTRATOR_TEMPORAL_OWNED_SESSIONS_METRIC =
   "opengeni_orchestrator_temporal_owned_sessions";
 import { fixedTurnAdmission, PostgresTurnRunner, type TurnAdmissionPort } from "./turn-runner";
@@ -274,7 +278,7 @@ async function createActiveOrchestratorWorkerRuntime(
     } catch (error) {
       for (const timer of background) clearInterval(timer);
       await notifications?.close();
-      throw error;
+      throw temporalDrainConnectError(settings, error);
     }
   }
   const port = temporalClient ? createTemporalSessionSignalPort(temporalClient) : undefined;
@@ -300,6 +304,24 @@ async function createActiveOrchestratorWorkerRuntime(
           `WorkflowType='sessionWorkflow' AND ExecutionStatus='Running' AND TaskQueue='${baseQueue.replaceAll("'", "''")}'`,
         );
         emit("running", running.count);
+        // Schedules and every other Temporal workflow (scheduled runs,
+        // background jobs): removing Temporal needs these at 0 too.
+        const work = (kind: string, value: number) =>
+          setGauge({
+            name: ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC,
+            help: "Work Temporal still owns besides session loops (the drain check: remove Temporal only when every kind is 0): scheduled-task Temporal Schedules, schedule rows recorded as Temporal's or mid-handover, and running Temporal workflows of any type.",
+            labels: { kind },
+            value,
+          });
+        work("schedule_rows", await orchestratorTemporalScheduleDrainCount(db));
+        let schedules = 0;
+        for await (const summary of client.schedule.list({ pageSize: 100 })) {
+          if (summary.scheduleId.startsWith("scheduled-task-")) schedules += 1;
+          if (schedules >= TEMPORAL_SCHEDULE_COUNT_CAP) break;
+        }
+        work("schedules", schedules);
+        const workflows = await client.workflow.count(`ExecutionStatus='Running'`);
+        work("workflows", workflows.count);
       } catch (error) {
         observability.warn?.("Postgres orchestrator drain check failed", {
           surface: "postgres_orchestrator",
@@ -814,4 +836,43 @@ export function withOrchestratorReadiness<C>(
     await temporal?.();
     await runtime.check();
   };
+}
+
+/**
+ * The worker's `/readyz` entries for the workflow engines. Without the
+ * Postgres engine (including a dormant runtime) exactly one `temporal`
+ * entry, as before; with it, `orchestrator` reports the Postgres engine and
+ * `temporal` appears only when this process runs Temporal.
+ */
+export function orchestratorReadinessChecks<C>(
+  runtime: OrchestratorWorkerRuntime | undefined,
+  connection: C,
+  temporalCheck: (connection: C) => () => Promise<void>,
+): { temporal?: () => Promise<void>; orchestrator?: () => Promise<void> } {
+  if (!runtime || runtime.worker.dormant) {
+    return { temporal: withOrchestratorReadiness(runtime, connection, temporalCheck) };
+  }
+  return {
+    ...(runtime.engines.temporal ? { temporal: temporalCheck(connection) } : {}),
+    orchestrator: async () => await runtime.check(),
+  };
+}
+
+/**
+ * A transitional process could not reach Temporal: name the drain, so an
+ * operator who set OPENGENI_ORCHESTRATOR=postgres sees why Temporal is needed.
+ */
+export function temporalDrainConnectError(
+  settings: Pick<Settings, "temporalHost" | "temporalHostConfigured" | "orchestrator">,
+  error: unknown,
+): Error {
+  const detail = error instanceof Error ? error.message : String(error);
+  const host = settings.temporalHostConfigured
+    ? `OPENGENI_TEMPORAL_HOST=${settings.temporalHost}`
+    : `the built-in Temporal address ${settings.temporalHost} (OPENGENI_TEMPORAL_HOST is not set)`;
+  const why =
+    settings.orchestrator === "postgres"
+      ? "the Temporal drain (OPENGENI_ORCHESTRATOR=postgres with OPENGENI_ORCHESTRATOR_DRAIN=true or auto with a host) needs it to finish the work Temporal still owns; once the drain check is 0, unset OPENGENI_TEMPORAL_HOST"
+      : "the Postgres drain needs it while Temporal is primary";
+  return new Error(`Cannot reach Temporal at ${host}: ${why}. ${detail}`, { cause: error });
 }

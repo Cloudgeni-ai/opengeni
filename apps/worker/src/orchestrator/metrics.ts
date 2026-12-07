@@ -17,6 +17,9 @@ export type OrchestratorObservability = Partial<
  * - `dispatch_to_start`: the turn was queued → a turn worker started it.
  * - `timer_lateness`: a durable or in-memory timer's due time → it fired.
  * - `cancel_to_stop`: cancellation requested → the turn stopped.
+ * - `takeover`: what made a session due → a coordinator took over the loop a
+ *   crashed or partitioned owner left (lease expiry dominates it, so it is
+ *   kept out of `wake_to_loop` and `timer_lateness`).
  */
 export const ORCHESTRATOR_STAGE_METRIC = "opengeni_orchestrator_stage_seconds";
 export type OrchestratorStage =
@@ -24,7 +27,8 @@ export type OrchestratorStage =
   | "loop_to_dispatch"
   | "dispatch_to_start"
   | "timer_lateness"
-  | "cancel_to_stop";
+  | "cancel_to_stop"
+  | "takeover";
 
 const STAGE_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300];
 
@@ -37,7 +41,7 @@ export function observeOrchestratorStage(
   try {
     observability.observeHistogram({
       name: ORCHESTRATOR_STAGE_METRIC,
-      help: "Postgres orchestrator latency by stage (signal to loop, loop to dispatch, dispatch to turn start, timer lateness, cancel to stop).",
+      help: "Postgres orchestrator latency by stage (signal to loop, loop to dispatch, dispatch to turn start, timer lateness, cancel to stop, lease takeover).",
       labels: { backend: "postgres", stage },
       value: Math.max(0, durationMs) / 1000,
       buckets: STAGE_BUCKETS,
@@ -46,3 +50,44 @@ export function observeOrchestratorStage(
     // Metrics are diagnostics only.
   }
 }
+
+/**
+ * Postgres orchestrator events, by a bounded `event` name:
+ * `lost_dispatch` (a turn worker's lease expired), `purged_dispatch`,
+ * `compacted_dispatch`, `takeover` (an expired session lease was taken over),
+ * and `claim_error`, `renew_error`, `turn_renew_error`, `sweep_error`,
+ * `read_error` (database failures of those paths).
+ */
+export const ORCHESTRATOR_EVENTS_METRIC = "opengeni_orchestrator_events_total";
+export type OrchestratorEvent =
+  | "lost_dispatch"
+  | "purged_dispatch"
+  | "compacted_dispatch"
+  | "takeover"
+  | "claim_error"
+  | "renew_error"
+  | "turn_renew_error"
+  | "sweep_error"
+  | "read_error";
+
+export function countOrchestratorEvent(
+  observability: OrchestratorObservability | undefined,
+  event: OrchestratorEvent,
+  amount = 1,
+): void {
+  if (!observability?.incrementCounter || amount <= 0) return;
+  try {
+    observability.incrementCounter({
+      name: ORCHESTRATOR_EVENTS_METRIC,
+      help: "Postgres orchestrator events: lost, purged and compacted turn dispatches, lease takeovers, and database errors by path.",
+      labels: { event },
+      amount,
+    });
+  } catch {
+    // Metrics are diagnostics only.
+  }
+}
+
+export const ORCHESTRATOR_PARKED_SESSIONS_METRIC = "opengeni_orchestrator_parked_sessions";
+export const ORCHESTRATOR_LISTEN_CONNECTED_METRIC = "opengeni_orchestrator_listen_connected";
+export const ORCHESTRATOR_PURGE_BACKLOG_METRIC = "opengeni_orchestrator_purge_backlog";

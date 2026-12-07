@@ -18,6 +18,8 @@ export type OrchestratorNotification =
       id?: string;
       taskQueue?: string;
       state?: string;
+      /** Wake hints: whether a loop held the session when the hint was queued. */
+      leased?: boolean;
     };
 
 export type OrchestratorNotificationSource = {
@@ -98,6 +100,7 @@ export function createOrchestratorNotificationSource(
           const value = parsed[key];
           if (typeof value === "string") notification[key] = value;
         }
+        if (typeof parsed.leased === "boolean") notification.leased = parsed.leased;
         emit(notification);
       },
     };

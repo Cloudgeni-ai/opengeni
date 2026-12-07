@@ -317,7 +317,18 @@ export async function createOrchestratorApiWorkflowClient<
   // re-read the marker start their Postgres engine (fence and drain).
   if (engines.primary === "postgres") await recordOrchestratorCutoverMarker(db);
 
-  const temporalBundle = engines.temporal ? await input.temporal() : undefined;
+  const temporalBundle = engines.temporal
+    ? await input.temporal().catch((error: unknown) => {
+        if (engines.primary !== "postgres") throw error;
+        // Name the drain: with OPENGENI_ORCHESTRATOR=postgres an operator may
+        // not expect Temporal to be needed at all.
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          `Cannot reach Temporal at ${settings.temporalHost}: the Temporal drain (OPENGENI_ORCHESTRATOR=postgres with OPENGENI_ORCHESTRATOR_DRAIN=true, or auto with OPENGENI_TEMPORAL_HOST set) needs it to finish the work Temporal still owns; once the drain check is 0, unset OPENGENI_TEMPORAL_HOST. ${detail}`,
+          { cause: error },
+        );
+      })
+    : undefined;
   let connection: Connection | undefined;
   let port: TemporalSessionSignalPort | undefined;
   const closers: Array<() => Promise<void>> = [];
@@ -468,6 +479,10 @@ export async function createOrchestratorApiWorkflowClient<
         openJobs.check(),
       ]);
     },
+    orchestratorCheck: async () => {
+      await Promise.all([orchestratorDatabaseNowMs(db), openJobs.check()]);
+    },
+    ...(base?.check ? { temporalCheck: base.check.bind(base) } : { temporalCheck: undefined }),
   } as SessionWorkflowClient;
   return {
     ...temporalBundle,

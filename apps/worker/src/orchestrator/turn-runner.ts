@@ -1,4 +1,5 @@
 import {
+  flushOrchestratorHints,
   completeOrchestratorTurnDispatch,
   ORCHESTRATOR_CANCEL_CHANNEL,
   ORCHESTRATOR_DISPATCH_CHANNEL,
@@ -17,7 +18,11 @@ import {
 } from "./activity-context";
 import { defaultOrchestratorOwner } from "./coordinator";
 import { encodeActivityFailure } from "./failure-codec";
-import { observeOrchestratorStage, type OrchestratorObservability } from "./metrics";
+import {
+  countOrchestratorEvent,
+  observeOrchestratorStage,
+  type OrchestratorObservability,
+} from "./metrics";
 import type { TurnDispatchStart } from "./session-loop";
 
 /**
@@ -119,6 +124,11 @@ export class PostgresTurnRunner {
   private renewing: Promise<void> | null = null;
   private renewRetry: ReturnType<typeof setTimeout> | undefined;
   private pickAgain = false;
+  /**
+   * The last pickup pass stopped because admission had no slot. A queued-turn
+   * hint is then skipped: a finishing turn and the poll pick up again.
+   */
+  private admissionFull = false;
   private started = false;
   private stopping = false;
   private lastError: { atMs: number; message: string } | null = null;
@@ -187,6 +197,7 @@ export class PostgresTurnRunner {
     await within(this.options.shutdownForceMs);
     for (const timer of this.timers) clearInterval(timer);
     clearTimeout(this.renewRetry);
+    await flushOrchestratorHints(this.config.db);
     // Last: cancel notifications must reach turns until they settle.
     this.unsubscribe?.();
   }
@@ -217,7 +228,8 @@ export class PostgresTurnRunner {
     if (
       event.channel === ORCHESTRATOR_DISPATCH_CHANNEL &&
       event.state === "queued" &&
-      event.taskQueue === this.config.taskQueue
+      event.taskQueue === this.config.taskQueue &&
+      !this.admissionFull
     ) {
       this.kick();
     }
@@ -253,6 +265,7 @@ export class PostgresTurnRunner {
           for (;;) {
             if (this.stopping) return;
             const permit = this.config.admission.tryReserveSlot({});
+            this.admissionFull = !permit;
             if (!permit) break;
             let row: OrchestratorTurnDispatchRow | null = null;
             try {
@@ -359,6 +372,7 @@ export class PostgresTurnRunner {
       } finally {
         this.running.delete(row.id);
         this.config.admission.releaseSlot(slot);
+        this.admissionFull = false;
         this.kick();
       }
     })();
@@ -438,6 +452,7 @@ export class PostgresTurnRunner {
       // Keep the heartbeats for the retry, and retry soon: after an outage
       // the sweeper gives runners a full lease to renew (see the coordinator).
       for (const turn of heartbeated) turn.heartbeatSinceRenewal = true;
+      countOrchestratorEvent(this.config.observability, "turn_renew_error");
       this.recordError("Postgres turn lease renewal failed", error);
       this.scheduleRenewRetry();
     }

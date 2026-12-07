@@ -14795,6 +14795,16 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       "OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS was renamed to OPENGENI_API_TRUSTED_PROXY_HOPS, which now sets the client address for every API rate limit and auth session; rename the variable",
     );
   }
+  if (
+    settings.orchestrator === "postgres" &&
+    settings.orchestratorDrain === "true" &&
+    !settings.temporalHostConfigured
+  ) {
+    // The drain would otherwise connect to the built-in 127.0.0.1:7233.
+    throw new Error(
+      "OPENGENI_ORCHESTRATOR_DRAIN=true needs OPENGENI_TEMPORAL_HOST: set it to the Temporal server being drained, or use OPENGENI_ORCHESTRATOR_DRAIN=auto (drains only when the host is set)",
+    );
+  }
   const trustedProxyCidrs = trustedProxyCidrEntries(settings.apiTrustedProxyCidrs);
   if (trustedProxyCidrs.length > 0 && settings.apiTrustedProxyHops === 0) {
     throw new Error(

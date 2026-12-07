@@ -24,6 +24,9 @@ import {
   removeIdleOrchestratorSession,
   recordOrchestratorTemporalEngineSeen,
   sweepOrchestratorTurnDispatches,
+  flushOrchestratorHints,
+  orchestratorHintStats,
+  sendOrchestratorHint,
 } from "@opengeni/db";
 import { waitFor } from "@opengeni/testing/process";
 import { rawRows } from "../../packages/db/src/database";
@@ -1291,14 +1294,38 @@ describe("Postgres orchestrator", () => {
       expect(takeover?.epoch).toBe(claim!.epoch + 1);
       const stale = { epoch: claim!.epoch, owner: "a" };
       const current = { epoch: takeover!.epoch, owner: "b" };
-      expect(await markOrchestratorTurnDispatchProcessed(db, { id: finished, sessionId: target.sessionId }, stale)).toBe(false);
+      expect(
+        await markOrchestratorTurnDispatchProcessed(
+          db,
+          { id: finished, sessionId: target.sessionId },
+          stale,
+        ),
+      ).toBe(false);
       expect((await readOrchestratorTurnDispatch(db, finished))?.outcomeProcessed).toBe(false);
       expect(await requestOrchestratorTurnCancel(db, finished, stale)).toBe(false);
       expect((await readOrchestratorTurnDispatch(db, finished))?.cancelRequested).toBe(false);
       // The current claim processes it, and a retry of the same call still answers true.
-      expect(await markOrchestratorTurnDispatchProcessed(db, { id: finished, sessionId: target.sessionId }, current)).toBe(true);
-      expect(await markOrchestratorTurnDispatchProcessed(db, { id: finished, sessionId: target.sessionId }, current)).toBe(true);
-      expect(await markOrchestratorTurnDispatchProcessed(db, { id: finished, sessionId: target.sessionId }, stale)).toBe(false);
+      expect(
+        await markOrchestratorTurnDispatchProcessed(
+          db,
+          { id: finished, sessionId: target.sessionId },
+          current,
+        ),
+      ).toBe(true);
+      expect(
+        await markOrchestratorTurnDispatchProcessed(
+          db,
+          { id: finished, sessionId: target.sessionId },
+          current,
+        ),
+      ).toBe(true);
+      expect(
+        await markOrchestratorTurnDispatchProcessed(
+          db,
+          { id: finished, sessionId: target.sessionId },
+          stale,
+        ),
+      ).toBe(false);
     },
     testTimeoutMs,
   );
@@ -1337,6 +1364,7 @@ describe("Postgres orchestrator", () => {
         limit: 100,
       });
       expect(claimed.map((row) => row.sessionId)).toEqual([due.sessionId]);
+      expect(claimed[0]!.takeover).toBe(false);
       await rawRows(
         db,
         sql`update orchestrator_sessions set lease_expires_at = now() - interval '1 second'
@@ -1358,6 +1386,7 @@ describe("Postgres orchestrator", () => {
         takeoverExpired: true,
       });
       expect(takeover.map((row) => row.sessionId)).toEqual([leased[0]!.sessionId]);
+      expect(takeover[0]!.takeover).toBe(true);
     },
     testTimeoutMs,
   );
@@ -1652,6 +1681,86 @@ describe("Postgres orchestrator", () => {
         worker.shutdown();
         await run;
       }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "hints are sent after commit, coalesced per window, and each distinct hint arrives",
+    async () => {
+      const source = database.notifications();
+      const received: string[] = [];
+      source.subscribe((event) => {
+        if (event.type === "notification" && event.channel === "opengeni_orchestrator_wake") {
+          if (event.sessionId) received.push(event.sessionId);
+        }
+      });
+      await waitFor(() => source.connected());
+      const before = orchestratorHintStats();
+      const ids = Array.from({ length: 40 }, () => crypto.randomUUID());
+      for (const id of ids) {
+        // Each distinct hint twice: the duplicate is dropped within the window.
+        for (let copy = 0; copy < 2; copy += 1) {
+          sendOrchestratorHint(database.db, "opengeni_orchestrator_wake", {
+            sessionId: id,
+            taskQueue: "hint-test",
+            leased: false,
+          });
+        }
+      }
+      await flushOrchestratorHints(database.db);
+      const after = orchestratorHintStats();
+      expect(after.hints - before.hints).toBe(ids.length);
+      expect(after.statements - before.statements).toBe(1);
+      await waitFor(() => ids.every((id) => received.includes(id)), { timeoutMs: 5_000 });
+      expect(received.filter((id) => ids.includes(id))).toHaveLength(ids.length);
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "the sweeper compacts processed payloads and keeps purging while batches are full",
+    async () => {
+      const db = database.db;
+      const sessionId = crypto.randomUUID();
+      const total = 1_200;
+      await rawRows(
+        db,
+        sql`insert into orchestrator_turn_dispatches (id, attempt_id, session_id, account_id,
+            workspace_id, workflow_id, workflow_run_id, coordinator_epoch, task_queue, state, input,
+            result, queued_at, finished_at, outcome_processed_at)
+          select gen_random_uuid(), gen_random_uuid(), ${sessionId}::uuid, gen_random_uuid(),
+            gen_random_uuid(), 'session-retention', 'pg:retention', 1, 'retention-test-turns',
+            'completed', '{"big":"payload"}'::jsonb, '{"ok":true}'::jsonb,
+            now() - interval '2 hours', now() - interval '2 hours',
+            now() - case when g % 2 = 0 then interval '2 hours' else interval '20 minutes' end
+          from generate_series(1, ${total}) g returning id`,
+      );
+      const compact = await sweepOrchestratorTurnDispatches(db, {
+        retentionMs: 24 * 3_600_000,
+        compactAfterMs: 10 * 60_000,
+        purgeLimit: 500,
+        maxBatches: 1,
+      });
+      expect(compact.compacted).toBe(500);
+      expect(compact.backlogged).toBe(true);
+      const rest = await sweepOrchestratorTurnDispatches(db, {
+        retentionMs: 3_600_000,
+        compactAfterMs: 10 * 60_000,
+        purgeLimit: 500,
+        maxBatches: 20,
+      });
+      expect(rest.compacted).toBe(total - 500);
+      // The older half is past retention: two full batches and one partial.
+      expect(rest.purged).toBe(total / 2);
+      expect(rest.backlogged).toBe(false);
+      const [left] = await rawRows<{ rows: number; payloads: number }>(
+        db,
+        sql`select count(*)::int as rows,
+            count(*) filter (where input <> 'null'::jsonb or result is not null)::int as payloads
+          from orchestrator_turn_dispatches where session_id = ${sessionId}::uuid`,
+      );
+      expect(left).toEqual({ rows: total / 2, payloads: 0 });
     },
     testTimeoutMs,
   );

@@ -99,6 +99,11 @@ CREATE INDEX orchestrator_sessions_handover_idx ON orchestrator_sessions (handov
 -- the sessions table and removed once their session is gone.
 CREATE INDEX orchestrator_sessions_idle_idx ON orchestrator_sessions (updated_at)
   WHERE lease_owner IS NULL AND next_wake_at IS NULL;
+-- Rollback and drain check: Temporal-owned rows still owed a Temporal start
+-- (few, and only after a rollback flip), read by the migration sweep of
+-- processes that run the Temporal engine and by the drain-check gauge.
+CREATE INDEX orchestrator_sessions_temporal_owed_idx ON orchestrator_sessions (task_queue, next_wake_at)
+  WHERE backend = 'temporal' AND next_wake_at IS NOT NULL;
 -- Cutover: the migration sweep finds a running Temporal workflow's row by its id.
 CREATE INDEX orchestrator_sessions_workflow_idx ON orchestrator_sessions (workflow_id);
 
@@ -156,6 +161,10 @@ CREATE INDEX orchestrator_turn_dispatches_unprocessed_idx ON orchestrator_turn_d
 -- Retention: processed dispatches are removed after a while.
 CREATE INDEX orchestrator_turn_dispatches_processed_idx ON orchestrator_turn_dispatches (outcome_processed_at)
   WHERE outcome_processed_at IS NOT NULL;
+-- Compaction: processed dispatches that still carry their input and result
+-- (a compacted row leaves this index, so the sweep never re-reads it).
+CREATE INDEX orchestrator_turn_dispatches_compact_idx ON orchestrator_turn_dispatches (outcome_processed_at)
+  WHERE outcome_processed_at IS NOT NULL AND input <> 'null'::jsonb;
 
 CREATE TABLE orchestrator_cutover_marker (
   singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),

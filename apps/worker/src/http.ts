@@ -12,13 +12,17 @@ import { requireSessionEventDurableFanoutCapability, type EventBus } from "@open
 import { githubAppBotIdentityWarnings } from "@opengeni/github";
 import type { Observability } from "@opengeni/observability";
 
-export type ReadinessCheckName = "db" | "nats" | "temporal";
-export type ReadinessChecks = Record<ReadinessCheckName, () => Promise<void> | void>;
+export type ReadinessCheckName = "db" | "nats" | "temporal" | "orchestrator";
+type ReadinessCheckFunction = () => Promise<void> | void;
+// `temporal` is absent only in Postgres-only mode and `orchestrator` present
+// only while the Postgres orchestrator runs, so default-mode output is unchanged.
+export type ReadinessChecks = Record<"db" | "nats", ReadinessCheckFunction> &
+  Partial<Record<"temporal" | "orchestrator", ReadinessCheckFunction>>;
 
 export type ReadinessResult = {
   ok: boolean;
   state?: WorkerLifecycleState;
-  checks: Record<ReadinessCheckName, { ok: boolean; error?: string }>;
+  checks: Partial<Record<ReadinessCheckName, { ok: boolean; error?: string }>>;
 };
 
 export type WorkerLifecycleState = "starting" | "ready" | "draining" | "stopped" | "failed";

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { TemporalFailure } from "@temporalio/workflow";
 import { hostname } from "node:os";
 import {
+  flushOrchestratorHints,
   abandonOrchestratorSessionLease,
   claimDueOrchestratorSessions,
   findUnprocessedOrchestratorTurnDispatch,
@@ -52,7 +53,15 @@ import {
   type TurnOutcome,
   type WaitOptions,
 } from "./session-loop";
-import { observeOrchestratorStage, type OrchestratorObservability } from "./metrics";
+import {
+  countOrchestratorEvent,
+  observeOrchestratorStage,
+  ORCHESTRATOR_LISTEN_CONNECTED_METRIC,
+  ORCHESTRATOR_PARKED_SESSIONS_METRIC,
+  ORCHESTRATOR_PURGE_BACKLOG_METRIC,
+  type OrchestratorEvent,
+  type OrchestratorObservability,
+} from "./metrics";
 
 type ActivityRecord = Record<string, (...args: never[]) => Promise<unknown>>;
 
@@ -94,7 +103,10 @@ export type PostgresSessionCoordinatorOptions = {
   /** Cadence of the retention pass and the liveness/claim-lag report. */
   statusEveryMs?: number;
   sweepEveryMs?: number;
+  /** Processed turn dispatches are removed this long after their outcome was processed. */
   dispatchRetentionMs?: number;
+  /** Processed turn dispatches drop their input and result this long after processing. */
+  dispatchCompactAfterMs?: number;
   /** Deliver the workflow-wake outbox from this process. */
   wakeOutboxPump?: boolean;
   /**
@@ -130,7 +142,8 @@ export const ORCHESTRATOR_DEFAULTS = {
   sweepEveryMs: 5_000,
   retentionIdleMs: 60 * 60_000,
   statusEveryMs: 15_000,
-  dispatchRetentionMs: 24 * 60 * 60_000,
+  dispatchRetentionMs: 6 * 60 * 60_000,
+  dispatchCompactAfterMs: 10 * 60_000,
   wakeOutboxPollMs: 5_000,
 } as const;
 
@@ -174,6 +187,8 @@ type LoopState = {
    * loop act on the outcome (the next claim processes it).
    */
   parkingTurn: string | null;
+  /** The dispatch this loop just inserted (still queued: no read needed). */
+  freshDispatch: string | null;
   done: Promise<void>;
 };
 
@@ -208,6 +223,7 @@ export class PostgresSessionCoordinator {
       | "statusEveryMs"
       | "sweepEveryMs"
       | "dispatchRetentionMs"
+      | "dispatchCompactAfterMs"
       | "wakeOutboxPollMs"
     >
   >;
@@ -258,6 +274,8 @@ export class PostgresSessionCoordinator {
       statusEveryMs: config.statusEveryMs ?? ORCHESTRATOR_DEFAULTS.statusEveryMs,
       sweepEveryMs: config.sweepEveryMs ?? ORCHESTRATOR_DEFAULTS.sweepEveryMs,
       dispatchRetentionMs: config.dispatchRetentionMs ?? ORCHESTRATOR_DEFAULTS.dispatchRetentionMs,
+      dispatchCompactAfterMs:
+        config.dispatchCompactAfterMs ?? ORCHESTRATOR_DEFAULTS.dispatchCompactAfterMs,
       wakeOutboxPollMs: config.wakeOutboxPollMs ?? ORCHESTRATOR_DEFAULTS.wakeOutboxPollMs,
     };
     if (this.options.renewEveryMs * 2 >= this.options.leaseMs) {
@@ -317,6 +335,8 @@ export class PostgresSessionCoordinator {
     for (const loop of loops) this.stopLoop(loop, "shutdown");
     await Promise.allSettled(loops.map((loop) => loop.done));
     await this.outboxRunning?.catch(() => undefined);
+    // Abandoned leases are due again: let other coordinators hear it now.
+    await flushOrchestratorHints(this.db);
     this.unsubscribe?.();
     this.lifetime.abort("shutdown");
   }
@@ -325,8 +345,9 @@ export class PostgresSessionCoordinator {
     this.healthySinceMs ??= Date.now();
   }
 
-  private dbFailed(message: string, error: unknown): void {
+  private dbFailed(message: string, error: unknown, event: OrchestratorEvent = "read_error"): void {
     this.healthySinceMs = null;
+    countOrchestratorEvent(this.config.observability, event);
     this.recordError(message, error);
   }
 
@@ -357,10 +378,20 @@ export class PostgresSessionCoordinator {
     if (event.channel === ORCHESTRATOR_WAKE_CHANNEL && event.sessionId) {
       const loop = this.loops.get(event.sessionId);
       if (loop) this.scheduleRefresh(loop);
+      // A loop elsewhere holds the session and re-reads it itself; a lease
+      // whose owner died is taken over by the poll.
+      else if (event.leased === true) return;
       else if (!event.taskQueue || event.taskQueue === this.taskQueue) this.kickClaim();
       return;
     }
-    if (event.channel === ORCHESTRATOR_DISPATCH_CHANNEL && event.id && this.watched.has(event.id)) {
+    if (
+      event.channel === ORCHESTRATOR_DISPATCH_CHANNEL &&
+      event.id &&
+      this.watched.has(event.id) &&
+      // Queued and running are not outcomes: no re-read for them.
+      event.state !== "queued" &&
+      event.state !== "running"
+    ) {
       void this.pollDispatches([event.id]);
       return;
     }
@@ -418,14 +449,17 @@ export class PostgresSessionCoordinator {
           if (rows.length === limit) this.claimAgain = true;
         } while (this.claimAgain && !this.stopping);
       } catch (error) {
-        this.dbFailed("Postgres orchestrator claim failed", error);
+        this.dbFailed("Postgres orchestrator claim failed", error, "claim_error");
       } finally {
         this.claiming = null;
       }
     })();
   }
 
-  private async startLoop(row: OrchestratorSessionRow, leaseValidUntilMs: number): Promise<void> {
+  private async startLoop(
+    row: OrchestratorSessionRow & { takeover?: boolean },
+    leaseValidUntilMs: number,
+  ): Promise<void> {
     const abandon = (delayMs?: number) =>
       abandonOrchestratorSessionLease(this.db, {
         sessionId: row.sessionId,
@@ -463,13 +497,21 @@ export class PostgresSessionCoordinator {
       return;
     }
     let resumedByTimerAtMs: number | undefined;
+    if (row.takeover) countOrchestratorEvent(this.config.observability, "takeover");
     // A loop parked while its turn ran is woken by the turn settling (or by
     // its safety-net timer); that is neither a signal nor a loop timer.
     if (row.nextWakeAtMs !== null) {
       const signalMadeDue = row.lastSignalAtMs !== null && row.lastSignalAtMs >= row.nextWakeAtMs;
       if (!signalMadeDue && !attached && Number.isFinite(row.nextWakeAtMs))
         resumedByTimerAtMs = row.nextWakeAtMs;
-      if (signalMadeDue) {
+      if (row.takeover) {
+        // The owner's lease expired first: lease expiry, not wake latency.
+        observeOrchestratorStage(
+          this.config.observability,
+          "takeover",
+          row.nowMs - (signalMadeDue ? row.lastSignalAtMs! : row.nextWakeAtMs),
+        );
+      } else if (signalMadeDue) {
         observeOrchestratorStage(
           this.config.observability,
           "wake_to_loop",
@@ -500,6 +542,7 @@ export class PostgresSessionCoordinator {
       lastWakeObservedAtMs: Date.now(),
       leaseValidUntilMs,
       parkingTurn: null,
+      freshDispatch: null,
       done: Promise.resolve(),
     };
     this.loops.set(row.sessionId, state);
@@ -699,7 +742,7 @@ export class PostgresSessionCoordinator {
         } else if (this.loops.get(loop.sessionId) === loop) this.stopLoop(loop, "lease lost");
       }
     } catch (error) {
-      this.dbFailed("Postgres orchestrator lease renewal failed", error);
+      this.dbFailed("Postgres orchestrator lease renewal failed", error, "renew_error");
       if (!this.renewRetry && !this.stopping) {
         this.renewRetry = setTimeout(() => {
           this.renewRetry = undefined;
@@ -713,12 +756,14 @@ export class PostgresSessionCoordinator {
   // -------------------------------------------------------------------------
   // Turn outcomes
 
-  private watchDispatch(id: string): Promise<OrchestratorTurnDispatchRow> {
+  private watchDispatch(id: string, fresh = false): Promise<OrchestratorTurnDispatchRow> {
     return new Promise((resolve) => {
       const list = this.watched.get(id) ?? [];
       list.push(resolve);
       this.watched.set(id, list);
-      void this.pollDispatches([id]);
+      // A dispatch this process just inserted is queued: its outcome comes
+      // from the hint or the poll, so no read now.
+      if (!fresh) void this.pollDispatches([id]);
     });
   }
 
@@ -747,14 +792,21 @@ export class PostgresSessionCoordinator {
       // Declare turns lost only after a full turn lease of healthy access:
       // after an outage every runner gets that long to renew first.
       const markLost = this.healthyFor(this.options.turnLeaseMs);
-      await sweepOrchestratorTurnDispatches(this.db, {
+      const swept = await sweepOrchestratorTurnDispatches(this.db, {
         retentionMs: this.options.dispatchRetentionMs,
+        compactAfterMs: this.options.dispatchCompactAfterMs,
         purgeLimit: 500,
+        // Keep going while batches come back full, bounded per pass.
+        maxBatches: 20,
         markLost,
       });
       this.dbHealthy();
+      const observability = this.config.observability;
+      countOrchestratorEvent(observability, "lost_dispatch", swept.lost.length);
+      countOrchestratorEvent(observability, "purged_dispatch", swept.purged);
+      countOrchestratorEvent(observability, "compacted_dispatch", swept.compacted);
     } catch (error) {
-      this.dbFailed("Postgres orchestrator sweep failed", error);
+      this.dbFailed("Postgres orchestrator sweep failed", error, "sweep_error");
     }
   }
 
@@ -769,7 +821,10 @@ export class PostgresSessionCoordinator {
     this.reporting = true;
     try {
       await recordOrchestratorCoordinatorSeen(this.db);
-      const status = await orchestratorCoordinatorStatus(this.db, { taskQueue: this.taskQueue });
+      const status = await orchestratorCoordinatorStatus(this.db, {
+        taskQueue: this.taskQueue,
+        retentionMs: this.options.dispatchRetentionMs,
+      });
       const gauge = this.config.observability?.setGauge?.bind(this.config.observability);
       gauge?.({
         name: ORCHESTRATOR_DUE_SESSIONS_METRIC,
@@ -788,6 +843,23 @@ export class PostgresSessionCoordinator {
         help: "Postgres orchestrator: session loops this process runs (capped by OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS).",
         labels: { task_queue: this.taskQueue },
         value: this.loops.size,
+      });
+      gauge?.({
+        name: ORCHESTRATOR_PARKED_SESSIONS_METRIC,
+        help: "Postgres orchestrator: sessions on this control queue with no loop, waiting on a future wake (a timer, a post-turn hold or a running turn).",
+        labels: { task_queue: this.taskQueue },
+        value: status.parkedSessions,
+      });
+      gauge?.({
+        name: ORCHESTRATOR_PURGE_BACKLOG_METRIC,
+        help: "Postgres orchestrator: processed turn dispatches past retention not yet removed (counted up to 100000).",
+        value: status.purgeBacklog ?? 0,
+      });
+      gauge?.({
+        name: ORCHESTRATOR_LISTEN_CONNECTED_METRIC,
+        help: "Postgres orchestrator: 1 while this process's LISTEN connection is up (wake-ups then arrive without waiting for the polls).",
+        labels: { role: "control" },
+        value: this.config.notifications?.connected() ? 1 : 0,
       });
       if (Date.now() - this.lastRetentionAtMs >= this.options.retentionIdleMs / 4) {
         this.lastRetentionAtMs = Date.now();
@@ -977,10 +1049,14 @@ export class PostgresSessionCoordinator {
             );
             state.lastWakeObservedAtMs = null;
           }
+          state.freshDispatch = dispatchId;
           return dispatchId;
         },
-        outcome: async (dispatchId): Promise<TurnOutcome> =>
-          turnOutcome(await this.watchDispatch(dispatchId)),
+        outcome: async (dispatchId): Promise<TurnOutcome> => {
+          const fresh = state.freshDispatch === dispatchId;
+          state.freshDispatch = null;
+          return turnOutcome(await this.watchDispatch(dispatchId, fresh));
+        },
         cancel: async (dispatchId) => {
           ensureLease();
           this.watched.delete(dispatchId);
@@ -993,11 +1069,13 @@ export class PostgresSessionCoordinator {
         },
         processed: async (dispatchId) => {
           ensureLease();
-          if (!(await markOrchestratorTurnDispatchProcessed(
+          if (
+            !(await markOrchestratorTurnDispatchProcessed(
               this.db,
               { id: dispatchId, sessionId: state.sessionId },
               claim,
-            ))) {
+            ))
+          ) {
             this.stopLoop(state, "lease lost");
             throw new SessionLoopStopped("lease lost");
           }

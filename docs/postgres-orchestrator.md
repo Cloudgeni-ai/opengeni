@@ -72,15 +72,35 @@ re-exports).
   bumps `interruption_seq`, `approvalDecision` bumps `approval_seq`,
   `codexCapacityChanged` bumps `capacity_seq`, `sessionAttemptQuiesced`
   appends its proof. Each also sets `next_wake_at = now()` (signal-with-start)
-  and sends `NOTIFY opengeni_orchestrator_wake`. The loop's `condition()` reads
-  counters from the row (NOTIFY only shortens the wait; a periodic re-read is
-  the safety net), so a lost NOTIFY can delay but never lose a wake.
+  and is followed by a wake hint on `opengeni_orchestrator_wake`. The loop's
+  `condition()` reads counters from the row (the hint only shortens the wait;
+  a periodic re-read is the safety net), so a lost hint can delay but never
+  lose a wake.
+- **Hints, never NOTIFY in a state change.** A transaction that calls NOTIFY
+  takes a database-wide lock in its commit and holds it through the commit's
+  WAL flush, so all notifying commits of a database run one at a time
+  (measured below). No orchestrator state change notifies: signal and wake
+  bumps, dispatch insert, completion, cancel request, outbox, settlement,
+  sweeper, lease abandon and the peek fence commit plain, and their hints
+  (session id, queue, whether a loop holds the session; dispatch id and
+  state) are queued in a per-process sender
+  (`packages/db/src/orchestrator-hints.ts`) that sends everything queued in a
+  10 ms window as one autocommit `select pg_notify(...)` with
+  `synchronous_commit` off for that statement only, identical hints once. The
+  API's signal paths use the same sender. Polls and sweeps stay the
+  correctness path. A coordinator ignores a wake hint for a session another
+  loop holds (that loop re-reads it; an expired lease is taken over by the
+  poll), turn workers ignore queued-turn hints while admission has no free
+  slot, and a non-terminal dispatch hint causes no re-read. The session-list
+  trigger (`notify_session_list_change`, default path) is unchanged.
 - **Claiming.** Control workers claim due rows (`backend='postgres'`, no
   lease, `next_wake_at <= now()`) with `FOR UPDATE SKIP LOCKED`, bumping
   `epoch`, from a partial index that holds no leased row. Rows whose lease
-  expired are taken over by a separate scan on the sweep cadence, and only by
-  a process whose database access has been healthy for a full session lease
-  (so after an outage the owners renew first). A per-process cap
+  expired are taken over by a separate scan of the leased index, run only on
+  the 1 s claim poll or right after a LISTEN reconnect (never on a wake), at
+  most once per sweep interval, and only by a process whose database access
+  has been healthy for a full session lease (so after an outage the owners
+  renew first). A per-process cap
   (`OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS`, default 512) bounds concurrent
   loops, and a process never runs two loops of one session. Claim saturation
   is visible as `opengeni_orchestrator_due_sessions` and
@@ -92,7 +112,7 @@ re-exports).
   sweep interval). The cap therefore bounds sessions being decided, not
   running turns. The turn's settlement (completed, failed, cancelled or lost)
   bumps `dispatch_settled_seq` and, for an unleased row, sets
-  `next_wake_at = now()` and sends the wake NOTIFY; the park is a
+  `next_wake_at = now()` and sends a wake hint; the park is a
   compare-and-set on the counters and `dispatch_settled_seq`, so a settlement
   or signal that lands during the park is never lost. The next claim
   re-attaches to the turn with the dispatch-time baseline counters, so a
@@ -107,7 +127,9 @@ re-exports).
 - **Ownership fence.** `peekSessionWork` checks ownership when both engines
   run: a Temporal caller on a Postgres-owned session, or a coordinator whose
   epoch is stale, gets `{ kind: "deleted" }`, which ends that loop through its
-  existing close path.
+  existing close path. The coordinator's fence is its own read before the
+  peek activity, not folded into the peek's queries: the peek is the activity
+  both engines share and it has side effects, so a fenced loop skips it.
 
 ### 2.2 Turn dispatch (replaces the `<queue>-turns` activity)
 
@@ -115,8 +137,8 @@ re-exports).
   activity id, unique `attempt_id`), queued → running → completed / failed /
   cancelled / lost, with input, serialized result or failure, worker lease and
   heartbeat details, `cancel_requested_at`, and `outcome_processed_at`.
-- Turn workers pick up rows with `SKIP LOCKED` (NOTIFY for latency, a short
-  poll as backstop), only when the ported `MemoryAwareTurnSlotSupplier`
+- Turn workers pick up rows with `SKIP LOCKED` (a dispatch hint for latency,
+  a short poll as backstop), only when the ported `MemoryAwareTurnSlotSupplier`
   admits another turn. The activity runs inside a Temporal-shaped activity
   Context (`apps/worker/src/orchestrator/activity-context.ts`): its heartbeat
   renews the lease (~10 s cadence, `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` TTL,
@@ -124,9 +146,10 @@ re-exports).
   LISTEN connection reconnects), and cancellation uses the SDK's
   `CancelledFailure` reasons.
 - Cross-machine cancellation (TRY_CANCEL semantics): the coordinator sets
-  `cancel_requested_at` and sends `NOTIFY opengeni_orchestrator_cancel`; the
-  owning worker aborts the turn's AbortSignal at once and also sees the flag on
-  its next lease renewal.
+  `cancel_requested_at`, followed by a hint on `opengeni_orchestrator_cancel`;
+  the owning worker re-reads the dispatch row and aborts the turn's
+  AbortSignal only if the row asks for it (any login that can connect can
+  send a NOTIFY), and also sees the flag on its next lease renewal.
 - A sweeper marks rows whose lease expired `lost` and wakes the session. The
   coordinator turns `lost` into the same `ActivityFailure(TimeoutFailure
   HEARTBEAT)` the workflow handles today, so `recoverDispatch` runs unchanged.
@@ -171,8 +194,14 @@ These refine §2.1–§2.2 as built (worker W1):
   removed by the coordinators: every 15 minutes each checks up to 100 rows
   idle for over an hour (no lease, no timer, no proof, no unprocessed turn)
   against `sessions` and deletes those whose session is gone, by
-  compare-and-set on `updated_at`. Processed dispatches are purged after 24
-  hours by the sweeper.
+  compare-and-set on `updated_at`.
+- **Dispatch retention.** Ten minutes after a loop processed its outcome a
+  settled dispatch drops its input, result and heartbeat details (only state
+  and timestamps stay, which is all attempt inspection reads); six hours
+  after, it is deleted. Each sweep (every 5 s per control worker) compacts and
+  purges oldest first through their own partial indexes, 500 rows per
+  statement, repeating while a batch comes back full (up to 20 statements
+  each). A missing dispatch row reads as settled.
 - **Fenced outcome processing.** Marking a dispatch outcome processed and
   TRY_CANCEL both require the loop's epoch and lease owner, so a loop that
   was taken over cannot consume or cancel a turn the new owner is handling.
@@ -198,8 +227,8 @@ These refine §2.1–§2.2 as built (worker W1):
 - **Maintenance cadences** that start Temporal workflows (wake-outbox
   delivery, idle reaper and similar) run only when the Temporal engine runs
   and is the primary for new work. The coordinator pumps
-  `session_workflow_wake_outbox` itself (`NOTIFY
-  opengeni_orchestrator_wake_outbox` plus a poll). With the Postgres engine
+  `session_workflow_wake_outbox` itself (a hint on
+  `opengeni_orchestrator_wake_outbox` plus a poll). With the Postgres engine
   as the primary, control workers remove the internal Temporal Schedules and
   run the same crons and cadences on pg-boss (§2.3); the API's and worker's
   non-session `start*` methods start pg-boss jobs.
@@ -388,10 +417,17 @@ Postgres still owns work logs an error and fails worker readiness (§1).
 - `...{state="start_owed"}` and `...{state="handover_pending"}`:
   Temporal-owned rows still owed a Temporal start after a rollback flip, or
   asked to hand over (`orchestratorTemporalDrainCounts`);
+- `opengeni_orchestrator_temporal_owned_work{kind}`: `schedules`
+  (`scheduled-task-*` Temporal Schedules, from Temporal's schedule list),
+  `schedule_rows` (scheduled tasks recorded as Temporal's or mid-handover in
+  `scheduled_task_orchestration_claims`) and `workflows` (running Temporal
+  workflows of any type: session loops, scheduled runs and background jobs);
 - live Temporal turn attempts, as an operator query (the table is under row
   level security, so run it with the migration or an admin role):
   `select count(*) from session_turn_attempts where state in ('claimed',
-  'running') and temporal_workflow_run_id not like 'pg:%'`.
+  'running') and temporal_workflow_run_id not like 'pg:%'`. The SQL in
+  docs/deployment.md (step 4 of the cutover) also counts scheduled tasks with
+  no orchestration row, which are Temporal's.
 
 Temporal configured but unreachable is not the same as Temporal absent. With
 `OPENGENI_TEMPORAL_HOST` set (and `DRAIN=auto` or `true`), a process still
@@ -509,15 +545,29 @@ stage}` (a histogram with a bounded `stage` label).
 | 5. Turn worker starts | activity schedule-to-start (SDK) | `stage="dispatch_to_start"` |
 | Timer lateness | not exposed | `stage="timer_lateness"` (wake time minus due time) |
 | Cancel to stop | not exposed | `stage="cancel_to_stop"` (cancel request to turn settled) |
+| Lease takeover | not exposed | `stage="takeover"` (what made the session due to the takeover claim) |
 
 The end-to-end figure comparable on both engines is the "queue" segment of
 the existing turn timing profile, which both engines record unchanged.
 
 A session woken by its own turn settling after a park records neither
 `wake_to_loop` nor `timer_lateness` (it is not a signal or a loop timer); a
-Pause or Steer that woke a parked session records `wake_to_loop`.
+Pause or Steer that woke a parked session records `wake_to_loop`. A claim
+that took over an expired lease records `takeover` instead: its latency is
+dominated by the lease expiry, not by wake delivery.
 
 Saturation and liveness of the Postgres session engine:
-`opengeni_orchestrator_due_sessions`, `opengeni_orchestrator_oldest_due_seconds`
-and `opengeni_orchestrator_active_loops` (control workers, per control queue,
-every 15 s) and `opengeni_orchestrator_coordinator_seen_seconds` (API).
+`opengeni_orchestrator_due_sessions`, `opengeni_orchestrator_oldest_due_seconds`,
+`opengeni_orchestrator_active_loops` and `opengeni_orchestrator_parked_sessions`
+(control workers, per control queue, every 15 s),
+`opengeni_orchestrator_listen_connected`, `opengeni_orchestrator_purge_backlog`,
+the counter `opengeni_orchestrator_events_total{event}` (`lost_dispatch`,
+`purged_dispatch`, `compacted_dispatch`, `takeover`, `claim_error`,
+`renew_error`, `turn_renew_error`, `sweep_error`, `read_error`) and
+`opengeni_orchestrator_coordinator_seen_seconds` (API). The Grafana board
+`deploy/observability/dashboards/postgres-orchestrator.json` shows them.
+
+Readiness: with the Postgres engine running, the API's and worker's
+`/readyz` report it as `orchestrator`, and `temporal` only when the process
+uses Temporal (Postgres-only processes have no `temporal` entry). Without the
+Postgres engine the output is unchanged (`db`, `nats`, `temporal`).

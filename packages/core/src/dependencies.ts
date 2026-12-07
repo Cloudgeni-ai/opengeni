@@ -193,6 +193,14 @@ export type SessionWorkflowClient = {
     bundle: { byteLength: number; sha256: string };
   }) => Promise<void>;
   check?: () => Promise<void>;
+  /**
+   * Set only by clients that run the Postgres orchestrator: its readiness
+   * (the API's `/readyz` reports it as `orchestrator`). `temporalCheck` is
+   * then Temporal's part alone, absent when this process does not use
+   * Temporal (`/readyz` then has no `temporal` entry).
+   */
+  orchestratorCheck?: () => Promise<void>;
+  temporalCheck?: () => Promise<void>;
 };
 
 export type DocumentIndexClient = {

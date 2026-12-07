@@ -1238,15 +1238,21 @@ Turn-worker autoscaling is unchanged: the backlog metric keeps its names and
 labels (`temporal_namespace` and `task_queue` keep the built-in values) and is
 counted in PostgreSQL, so the HPA, the queue-demand rules and dashboards keep
 working. Liveness and readiness probes do not depend on Temporal when no
-Temporal host is configured. `/readyz` keeps its `temporal` key for existing
-monitors; in Postgres-only mode that check reports the Postgres orchestrator
-(its database clock and job queue), not a Temporal server.
+Temporal host is configured. With the Postgres engine running, `/readyz`
+reports it as `orchestrator` (its database clock and job queue) and has a
+`temporal` entry only when the process uses Temporal; a Postgres-only process
+has none. Without the Postgres engine the output is unchanged.
 
-A Temporal host set by mistake (or `OPENGENI_ORCHESTRATOR_DRAIN=true` with no
-reachable Temporal) makes every process wait for Temporal at startup, retrying
-`OPENGENI_STARTUP_DEPENDENCY_RETRY_ATTEMPTS` times and then exiting with
-`Failed to connect before the deadline`. Remove `OPENGENI_TEMPORAL_HOST` (an
-empty value counts as unset) and leave drain at `auto`.
+A Temporal host set by mistake (or an unreachable Temporal during the drain)
+makes every process wait for Temporal at startup, retrying
+`OPENGENI_STARTUP_DEPENDENCY_RETRY_ATTEMPTS` times (logged as the
+`Postgres orchestrator` startup dependency) and then exiting with
+`Cannot reach Temporal at …: the Temporal drain … needs it`. Remove
+`OPENGENI_TEMPORAL_HOST` (an empty value counts as unset) and leave drain at
+`auto` once the drain check is 0. `OPENGENI_ORCHESTRATOR_DRAIN=true` with
+`OPENGENI_ORCHESTRATOR=postgres` and no `OPENGENI_TEMPORAL_HOST` is refused at
+startup (`OPENGENI_ORCHESTRATOR_DRAIN=true needs OPENGENI_TEMPORAL_HOST`)
+instead of draining the built-in loopback address.
 
 #### Scheduled tasks on the Postgres orchestrator
 

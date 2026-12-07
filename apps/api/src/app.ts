@@ -3789,9 +3789,11 @@ function boundedCorrelationId(value: string | undefined): string | null {
   return value;
 }
 
-type ReadinessCheckName = "db" | "nats" | "temporal";
 type ReadinessCheck = () => Promise<void> | void;
-type ReadinessChecks = Record<ReadinessCheckName, ReadinessCheck>;
+// `temporal` is absent only in Postgres-only mode, `orchestrator` present only
+// when the Postgres orchestrator runs: default-mode output is unchanged.
+type ReadinessChecks = Record<"db" | "nats", ReadinessCheck> &
+  Partial<Record<"temporal" | "orchestrator", ReadinessCheck>>;
 type ReadinessCheckResult = { ok: boolean; error?: string };
 
 function readinessChecks(deps: AppDependencies): ReadinessChecks {
@@ -3815,12 +3817,26 @@ function readinessChecks(deps: AppDependencies): ReadinessChecks {
         }
       }
     },
-    temporal:
-      deps.readinessChecks?.temporal ??
-      deps.workflowClient.check ??
-      (() => {
-        throw new Error("Temporal readiness check unavailable");
-      }),
+    ...readinessWorkflowChecks(deps),
+  };
+}
+
+function readinessWorkflowChecks(
+  deps: AppDependencies,
+): Partial<Record<"temporal" | "orchestrator", ReadinessCheck>> {
+  const client = deps.workflowClient;
+  const unavailable = () => {
+    throw new Error("Temporal readiness check unavailable");
+  };
+  if (!client.orchestratorCheck) {
+    return { temporal: deps.readinessChecks?.temporal ?? client.check ?? unavailable };
+  }
+  // The Postgres orchestrator runs: report it on its own, and Temporal only
+  // when this process uses Temporal.
+  const temporal = deps.readinessChecks?.temporal ?? client.temporalCheck;
+  return {
+    ...(temporal ? { temporal } : {}),
+    orchestrator: client.orchestratorCheck,
   };
 }
 
