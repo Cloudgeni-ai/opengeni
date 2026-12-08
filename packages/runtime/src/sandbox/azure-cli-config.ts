@@ -39,11 +39,13 @@ const SIGN_IN_MARKER_NAME = "opengeni-sign-in";
 /**
  * The Azure CLI's sign-in files, relative to its configuration directory: the
  * service principal secret store, the token cache, MSAL's HTTP response cache
- * and the list of signed-in accounts. Settings (`config`), extensions and
- * logs are not sign-in state.
+ * and the list of signed-in accounts, plus `accessTokens.json`, where Azure
+ * CLI releases before 2.30 kept the service principal secret. Settings
+ * (`config`), extensions and logs are not sign-in state.
  */
 const AZURE_CLI_SIGN_IN_FILES: readonly string[] = [
   "service_principal_entries.json",
+  "accessTokens.json",
   "msal_token_cache.json",
   "msal_http_cache.bin",
   "azureProfile.json",
@@ -170,7 +172,15 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
     'if [ -n "$CLIENT_ID" ] && [ -n "$CLIENT_SECRET" ] && [ -n "$TENANT_ID" ]; then',
     ...legacyWorkspaceSignInCleanupLines().map((line) => `  ${line}`),
     // An explicit AZURE_CONFIG_DIR in the box's environment is the operator's
-    // choice and is used as given.
+    // choice and is used as given, unless it is inside the saved workspace:
+    // the sign-in would then go back into workspace archives.
+    '  if [ -n "${AZURE_CONFIG_DIR:-}" ] && [ "$azure_home_is_workspace" = 1 ]; then',
+    '    case "$AZURE_CONFIG_DIR" in',
+    '      "$HOME"|"$HOME"/*|"$(pwd -P)"|"$(pwd -P)"/*)',
+    '        echo "AZURE_CONFIG_DIR $AZURE_CONFIG_DIR is inside the workspace, which is saved; leave it unset or choose a directory outside the workspace" >&2',
+    "        exit 1 ;;",
+    "    esac",
+    "  fi",
     '  if [ -z "${AZURE_CONFIG_DIR:-}" ]; then',
     `    azure_config_dir=${shellQuote(directory)}`,
     '    (umask 077 && mkdir -p "$azure_config_dir") || true',
@@ -183,8 +193,9 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
     '    chmod 700 "$azure_config_dir" || exit 1',
     '    export AZURE_CONFIG_DIR="$azure_config_dir"',
     // Login shells outside the agent's commands (a person's terminal) select
-    // the same directory.
-    `    if [ -d ${shellQuote(profileDirectory)} ] && [ -w ${shellQuote(profileDirectory)} ]; then`,
+    // the same directory. Only on a sandbox whose home is the workspace: on the
+    // `local` backend this would change the developer's own machine.
+    `    if [ "$azure_home_is_workspace" = 1 ] && [ -d ${shellQuote(profileDirectory)} ] && [ -w ${shellQuote(profileDirectory)} ]; then`,
     `      printf '%s\\n' ${shellQuote(azureCliConfigEnvironmentLine(directory))} > ${shellQuote(profileScript)} 2>/dev/null || true`,
     "    fi",
     "  fi",
@@ -241,9 +252,13 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
 function legacyWorkspaceSignInCleanupLines(): string[] {
   const files = AZURE_CLI_SIGN_IN_FILES.map((name) => `"$azure_legacy_dir/${name}"`).join(" ");
   return [
+    "azure_home_is_workspace=0",
+    'if [ "$(cd "$HOME" 2>/dev/null && pwd -P)" = "$(pwd -P)" ]; then azure_home_is_workspace=1; fi',
     'azure_legacy_dir="$HOME/.azure"',
-    'if [ "$(cd "$HOME" 2>/dev/null && pwd -P)" = "$(pwd -P)" ] && [ "${AZURE_CONFIG_DIR:-}" != "$azure_legacy_dir" ] && [ -d "$azure_legacy_dir" ] && [ ! -L "$azure_legacy_dir" ] && [ -f "$azure_legacy_dir/service_principal_entries.json" ] && grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/service_principal_entries.json" 2>/dev/null; then',
-    `  rm -f -- ${files} || echo "Could not remove the earlier Azure CLI sign-in from $azure_legacy_dir" >&2`,
+    'if [ "$azure_home_is_workspace" = 1 ] && [ "${AZURE_CONFIG_DIR:-}" != "$azure_legacy_dir" ] && [ -d "$azure_legacy_dir" ] && [ ! -L "$azure_legacy_dir" ] && { grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/service_principal_entries.json" 2>/dev/null || grep -qF -- "$CLIENT_ID" "$azure_legacy_dir/accessTokens.json" 2>/dev/null; }; then',
+    // A failure here leaves the secret in the workspace and its archives, so
+    // it fails the hook visibly instead of only writing to stderr.
+    `  rm -f -- ${files} || { echo "Could not remove the earlier Azure CLI sign-in from $azure_legacy_dir; it is still in the workspace" >&2; exit 1; }`,
     "fi",
   ];
 }

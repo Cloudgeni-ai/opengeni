@@ -175,10 +175,13 @@ workspace archives and snapshots save. So the hook keeps the sign-in elsewhere
   installs the same line in `/etc/profile.d` for login shells such as a
   person's terminal. `az`, and tools that call it (Terraform's Azure CLI
   authentication, the Azure SDKs' CLI credential), then use the hook's
-  sign-in. An `AZURE_CONFIG_DIR` that is already set always wins: in the box's
+  sign-in. An `AZURE_CONFIG_DIR` that is already set wins: in the box's
   environment through `OPENGENI_SANDBOX_ENV_ALLOWLIST` (the hook then signs in
   there, so leave it unset unless you mean to choose the location), or in a
-  command the agent writes.
+  command the agent writes. The hook refuses one inside the workspace, which
+  would put the sign-in back into archives, and fails visibly instead.
+  Commands on a managed box select the directory even when the turn started on
+  a Connected Machine and moved.
 - **What else lives there.** Everything the Azure CLI keeps in its
   configuration directory: settings from `az config set`, and extensions when
   the image does not set `AZURE_EXTENSION_DIR`. They no longer survive a
@@ -191,15 +194,19 @@ workspace archives and snapshots save. So the hook keeps the sign-in elsewhere
 - **Connected Machines.** The hook never runs there and the directory does not
   exist, so nothing is selected and the machine's own Azure CLI sign-in is
   untouched. On the `local` backend the hook's sign-in also goes to
-  `/tmp/opengeni-azure-cli`, not to the developer's own `~/.azure`.
+  `/tmp/opengeni-azure-cli`, not to the developer's own `~/.azure`, and the
+  hook installs nothing in that machine's `/etc/profile.d`.
 
 Releases before this change signed in under `.azure` in the workspace, and
 that copy was saved with the workspace. At the start of a turn the hook removes
 it when the home directory is the workspace and the service principal store
-there names the service principal the deployment signs in with: it deletes the
-CLI's sign-in files in that directory (`service_principal_entries.json`,
+there names the service principal the deployment signs in with (in
+`service_principal_entries.json`, or `accessTokens.json` from Azure CLI
+releases before 2.30): it deletes the CLI's sign-in files in that directory
+(`service_principal_entries.json`, `accessTokens.json`,
 `msal_token_cache.json`, `msal_http_cache.bin`, `azureProfile.json`) and
-nothing else. Settings, extensions and every other file stay, and a `.azure`
+nothing else. If it cannot delete them, the hook fails visibly rather than
+leaving the secret in the workspace unnoticed. Settings, extensions and every other file stay, and a `.azure`
 directory without that service principal is not touched. Another account that
 was signed in under the same directory shares its token cache and has to sign
 in again. Workspace archives and snapshots taken before the upgrade still

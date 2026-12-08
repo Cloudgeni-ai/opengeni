@@ -291,13 +291,42 @@ describe("Azure CLI sign-in directory", () => {
       expect(run(loginCommand(), { cwd: elsewhere }).status).toBe(0);
       expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(true);
       expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(true);
+      // Nor does it install the login-shell selection on that machine.
+      expect(existsSync(join(profileDirectory, "opengeni-azure-cli.sh"))).toBe(false);
     });
 
-    test("leaves a directory the box environment selected on purpose alone", () => {
+    test("refuses a directory the box environment selected inside the workspace", () => {
+      // The sign-in would go back into workspace archives: the hook stops
+      // before signing in and leaves the operator's directory as it is.
       const legacy = writeLegacySignIn();
-      expect(run(loginCommand(), { env: { AZURE_CONFIG_DIR: legacy } }).status).toBe(0);
+      const selectedLegacy = run(loginCommand(), { env: { AZURE_CONFIG_DIR: legacy } });
+      expect(selectedLegacy.status).toBe(1);
+      expect(selectedLegacy.output).toContain("is inside the workspace");
       expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(true);
       expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(true);
+      // Another directory inside the workspace is refused too. The earlier
+      // release's copy in `.azure` is not the selected directory, so it is
+      // still cleaned up first.
+      const elsewhere = run(loginCommand(), {
+        env: { AZURE_CONFIG_DIR: join(workspace, "azure-elsewhere") },
+      });
+      expect(elsewhere.status).toBe(1);
+      expect(elsewhere.output).toContain("is inside the workspace");
+      expect(existsSync(join(legacy, "service_principal_entries.json"))).toBe(false);
+      expect(azCalls()).toEqual([]);
+    });
+
+    test("removes a sign-in from Azure CLI releases before 2.30", () => {
+      const legacy = writeLegacySignIn();
+      rmSync(join(legacy, "service_principal_entries.json"));
+      writeFileSync(
+        join(legacy, "accessTokens.json"),
+        JSON.stringify([{ servicePrincipalId: CLIENT_ID, accessToken: FAKE_SECRET }]),
+      );
+      expect(run(loginCommand()).status).toBe(0);
+      expect(existsSync(join(legacy, "accessTokens.json"))).toBe(false);
+      expect(existsSync(join(legacy, "msal_token_cache.json"))).toBe(false);
+      expect(readFileSync(join(legacy, "notes.txt"), "utf8")).toBe("kept\n");
     });
 
     test("does not follow a linked .azure directory", () => {

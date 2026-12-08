@@ -12694,6 +12694,11 @@ async function runAgentStreamInternal(
   // The agent's commands use the sign-in the azure-cli-login hook keeps
   // outside the workspace.
   const azureCliSignIn = azureCliLoginAppliesToRun(agent, settings, environment);
+  // Managed boxes the run creates or resumes are wrapped whenever the hook is
+  // configured, even when the turn started on a Connected Machine: a turn can
+  // move to a managed box, where the hook runs, and its commands must then
+  // find the sign-in instead of signing in again inside the workspace.
+  const azureCliSignInOnManagedBoxes = azureCliLoginConfiguredForRun(agent, settings, environment);
   if (overrides.onRunCredentialSessionReady && !overrides.runCredentialSessionId) {
     throw new Error("runCredentialSessionId is required when run credential setup is enabled");
   }
@@ -12848,7 +12853,9 @@ async function runAgentStreamInternal(
         )
       : credentialResourceClient;
     const decoratedClient = withSandboxLifecycleHooks(
-      azureCliSignIn ? withAzureCliConfigClient(codemodeResourceClient) : codemodeResourceClient,
+      azureCliSignInOnManagedBoxes
+        ? withAzureCliConfigClient(codemodeResourceClient)
+        : codemodeResourceClient,
       ownedHooks,
       ownedHookContext,
     );
@@ -12993,7 +13000,7 @@ async function runAgentStreamInternal(
         )
       : credentialClient;
   const codemodeClient =
-    codemodeOnlyClient && azureCliSignIn
+    codemodeOnlyClient && azureCliSignInOnManagedBoxes
       ? withAzureCliConfigClient(codemodeOnlyClient)
       : codemodeOnlyClient;
   // TOKEN-BROKER (B1): the per-turn git token seed, forwarded OFF-MANIFEST so the
@@ -18820,6 +18827,15 @@ function azureCliLoginAppliesToRun(
   environment: Record<string, string>,
 ): boolean {
   if (agentActiveSandboxBackend.get(agent) === "selfhosted") return false;
+  return azureCliLoginConfiguredForRun(agent, settings, environment);
+}
+
+/** Whether the `azure-cli-login` hook is configured for this run's managed boxes. */
+function azureCliLoginConfiguredForRun(
+  agent: Agent<any, any>,
+  settings: Settings,
+  environment: Record<string, string>,
+): boolean {
   return unionCredentialHooks(
     sandboxLifecycleHooksForIds(sandboxLifecycleHookIds(settings)),
     rigCredentialHooksForAgent(agent),
