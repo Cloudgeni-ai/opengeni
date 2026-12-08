@@ -58,7 +58,7 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
-## Owner routines and the caller's temporary schema (1866, 1867, 1868)
+## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1895)
 
 Both migrations are rolling. Routines the migration owner owns run as the
 owner, and PostgreSQL searches the calling session's temporary schema first
@@ -73,6 +73,13 @@ which resolve names with their caller's path. Signatures, grants, owners,
 settings and results do not change. A routine whose installed body differs
 from what the migration expects is left alone with a warning; check the
 migration log for `left alone`.
+
+`1895_owner_routines_catalog_path_temp_last.sql` (rolling) then sets those 27
+routines to `search_path = pg_catalog, pg_temp`, which readiness accepts since
+1866, keeping their other settings. It also appends `pg_temp` to any other
+owner routine that still pins a path without it, so an install where 1866 left
+one alone gets a second pass. After it, every owner routine that pins a path
+lists `pg_temp` last. It too logs `left alone` for a routine it skips.
 
 `1868_subscription_connection_lifecycle_policies_name_routine_by_schema.sql`
 makes two `subscription_connections` policies look up the lifecycle routine

@@ -430,7 +430,7 @@ test("content-free discovery inherits only the existing wake dispatcher owner an
   const [posture] = await shared.admin`
     select repair.proowner = wake.proowner as same_owner, repair.prosecdef as definer,
       -- 1671 adds plan reuse settings; search_path stays pinned.
-      repair.proconfig = array['search_path=pg_catalog', 'plan_cache_mode=force_generic_plan',
+      repair.proconfig = array['search_path=pg_catalog, pg_temp', 'plan_cache_mode=force_generic_plan',
         'join_collapse_limit=1']::text[] as safe_path,
       has_function_privilege('opengeni_app', repair.oid, 'EXECUTE') as app_execute,
       exists (select 1 from aclexplode(coalesce(repair.proacl, acldefault('f', repair.proowner))) acl

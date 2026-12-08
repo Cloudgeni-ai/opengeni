@@ -2,7 +2,6 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   OWNER_CLAIM_ROUTINES_TENANT_ACCESS,
-  OWNER_ROUTINES_TEMP_PATH_PENDING,
   OWNER_RLS_DEFINERS_REVIEWED,
 } from "./fixtures/owner-rls-definers-reviewed";
 
@@ -32,8 +31,8 @@ import {
 //      own temporary type in it for a later definer. SQL-language routines
 //      that pin no path (so they can be inlined) resolve names on each call,
 //      under their caller's path, so their bodies must name every type and
-//      table by schema; so must those of the few routines older readiness
-//      requires to keep exactly `pg_catalog`.
+//      table by schema. There are no exceptions: every owner routine that
+//      pins a path lists pg_temp last (1895 pinned the last 27).
 //
 // A table needs no capability when a policy admits its owner outright
 // (USING (true) for the owner or PUBLIC, or exactly CURRENT_USER = <owner>).
@@ -576,27 +575,13 @@ test("owner routines never resolve a name through the caller's temporary schema"
   const unsafe = routines
     .filter((routine) => !listsTempLast(routine.searchPath))
     .map((routine) => routine.signature);
-  const added = unsafe.filter((name) => !OWNER_ROUTINES_TEMP_PATH_PENDING.has(name));
-  const fixed = [...OWNER_ROUTINES_TEMP_PATH_PENDING].filter((name) => !unsafe.includes(name));
   // A new or rewritten routine: give it SET search_path TO 'pg_catalog', '<schema>', 'pg_temp'.
-  expect(added).toEqual([]);
-  // A pending routine was fixed or dropped: remove it from the list.
-  expect(fixed).toEqual([]);
-  // Pending routines wait only because older readiness requires exactly this
-  // path; any other path would also have to end in pg_temp.
-  expect(
-    routines
-      .filter((routine) => OWNER_ROUTINES_TEMP_PATH_PENDING.has(routine.signature))
-      .filter((routine) => routine.searchPath !== "pg_catalog")
-      .map((routine) => `${routine.signature}: ${routine.searchPath}`),
-  ).toEqual([]);
-  // With exactly `pg_catalog`, the temporary schema is still searched first
-  // for tables, views and types, so a pending routine's body must name each
-  // one with its schema (1867_owner_definer_bodies_name_types_by_schema):
-  // write pg_catalog.uuid, ::pg_catalog.text, 'schema.table'::regclass. So
-  // must every routine that pins no path (SQL policy and constraint helpers,
-  // which a SET clause would stop being inlined): it resolves names with its
-  // caller's path, which inside a pending routine is exactly `pg_catalog`.
+  expect(unsafe).toEqual([]);
+  // A routine that pins no path (SQL policy and constraint helpers, which a
+  // SET clause would stop being inlined) resolves names with its caller's
+  // path, so its body must name every type and table with its schema
+  // (1867_owner_definer_bodies_name_types_by_schema): write pg_catalog.uuid,
+  // ::pg_catalog.text, 'schema.table'::regclass.
   const knownNames = await shared.admin<{ name: string }[]>`
     select typname::text as name from pg_type
     where typnamespace in ('pg_catalog'::regnamespace, ${schema}::regnamespace,
@@ -606,28 +591,22 @@ test("owner routines never resolve a name through the caller's temporary schema"
       and relnamespace in ('pg_catalog'::regnamespace, ${schema}::regnamespace,
         'opengeni_private'::regnamespace)`;
   const names = new Set(knownNames.map((row) => row.name));
-  const bodies = await shared.admin<{ signature: string; source: string; pinned: boolean }[]>`
+  const bodies = await shared.admin<{ signature: string; source: string }[]>`
     select format('%s.%s(%s)',
         case n.nspname when ${schema} then '<data>' else n.nspname end, p.proname,
         array_to_string(array(select format_type(t, null) from unnest(p.proargtypes) t), ','))
         as signature,
-      p.prosrc as source,
-      exists (select from unnest(p.proconfig) setting where setting like 'search_path=%')
-        as pinned
+      p.prosrc as source
     from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_'
       and p.prolang in (select oid from pg_language where lanname in ('sql', 'plpgsql'))
+      and not exists (select from unnest(p.proconfig) setting where setting like 'search_path=%')
       and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass
         and d.objid = p.oid and d.deptype = 'e')`;
-  const pendingBodies = bodies.filter((body) =>
-    OWNER_ROUTINES_TEMP_PATH_PENDING.has(body.signature),
-  );
-  expect(pendingBodies.length).toBe(OWNER_ROUTINES_TEMP_PATH_PENDING.size);
-  const unpinnedBodies = bodies.filter((body) => !body.pinned);
-  expect(unpinnedBodies.length).toBeGreaterThan(0);
+  expect(bodies.length).toBeGreaterThan(0);
   expect(
     Object.fromEntries(
-      [...pendingBodies, ...unpinnedBodies]
+      bodies
         .map((body) => [body.signature, namesThroughPath(body.source, names)] as const)
         .filter(([, hits]) => hits.length > 0),
     ),

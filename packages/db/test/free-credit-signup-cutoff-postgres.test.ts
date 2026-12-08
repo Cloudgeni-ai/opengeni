@@ -321,7 +321,12 @@ test("the setter is owner-only, revision-fenced and audited; runtime roles canno
       true,
       [`search_path=pg_catalog, ${shared.schema}, opengeni_private, pg_temp`],
     ],
-    ["list_subscription_plan_maintenance_accounts", true, true, ["search_path=pg_catalog"]],
+    [
+      "list_subscription_plan_maintenance_accounts",
+      true,
+      true,
+      ["search_path=pg_catalog, pg_temp"],
+    ],
     [
       "set_free_credit_signup_cutoff",
       true,

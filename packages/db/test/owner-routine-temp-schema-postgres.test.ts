@@ -15,6 +15,10 @@ import {
 // a type a definer or a helper running inside one uses, and have the owner run
 // it. Checked on a dedicated data schema and on a standalone `public` install,
 // whose paths differ.
+//
+// 1895_owner_routines_catalog_path_temp_last does the same for the 27 routines
+// 1866 left at exactly `pg_catalog` for older readiness, and sweeps every
+// other owner routine that pins a path without pg_temp last.
 
 const realTest = test.skipIf(process.env.OPENGENI_REQUIRE_REAL_DB !== "1");
 const forged = "00000000-0000-4000-8000-00000000f0f0";
@@ -22,6 +26,19 @@ const MIGRATION = readFileSync(
   resolve(import.meta.dir, "../drizzle/1866_owner_routines_temp_schema_last.sql"),
   "utf8",
 );
+const PIN_MIGRATION = readFileSync(
+  resolve(import.meta.dir, "../drizzle/1895_owner_routines_catalog_path_temp_last.sql"),
+  "utf8",
+);
+
+// The routines 1895 moves from exactly `pg_catalog` to `pg_catalog, pg_temp`.
+function catalogOnlyRoutines(schema: string): string[] {
+  return [
+    ...PIN_MIGRATION.split("catalog_only constant text[] := ARRAY[")[1]!
+      .split("];")[0]!
+      .matchAll(/'([^']+)'/g),
+  ].map((match) => match[1]!.replaceAll("{{schema}}.", `${schema}.`));
+}
 
 // The signatures the migration lists, with this install's schema.
 function listedRoutines(schema: string): string[] {
@@ -237,6 +254,142 @@ for (const schema of ["og_data", "public"]) {
           await database!.admin.begin((tx) => setPath(tx, routine, path));
         }
       },
+    );
+
+    // Every routine outside the system schemas: who owns it, who may run it,
+    // its settings and its body.
+    const routineState = async () => [
+      ...(await database!.admin<{ routine: string; state: string }[]>`
+        select p.oid::regprocedure::text as routine,
+          concat_ws(' | ', pg_get_userbyid(p.proowner), p.proacl::text, p.proconfig::text,
+            p.prosecdef::text, p.provolatile::text, md5(p.prosrc)) as state
+        from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_'
+        order by 1`),
+    ];
+
+    realTest(
+      "1895 lists pg_temp last on the routines that kept exactly pg_catalog, keeping their other settings",
+      async () => {
+        const routines = catalogOnlyRoutines(schema);
+        expect(routines.length).toBe(27);
+        const configs = async () =>
+          Object.fromEntries(
+            (
+              await database!.admin<{ routine: string; config: string[] }[]>`
+                select p.oid::regprocedure::text as routine, p.proconfig as config
+                from pg_proc p
+                where p.oid = any(${routines}::regprocedure[])
+                order by 1`
+            ).map((row) => [row.routine.replace(`${schema}.`, "<data>."), row.config]),
+          );
+        const migrated = await configs();
+        expect(Object.keys(migrated)).toHaveLength(27);
+        expect(
+          Object.entries(migrated).filter(
+            ([, config]) => !config.includes("search_path=pg_catalog, pg_temp"),
+          ),
+        ).toEqual([]);
+        // The two that carry other settings keep them, in place.
+        expect(
+          migrated[
+            "opengeni_private.list_pending_child_terminal_wake_repairs_v1(integer,uuid,uuid)"
+          ],
+        ).toEqual([
+          "search_path=pg_catalog, pg_temp",
+          "plan_cache_mode=force_generic_plan",
+          "join_collapse_limit=1",
+        ]);
+        expect(
+          migrated["opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)"],
+        ).toEqual(["search_path=pg_catalog, pg_temp", "plan_cache_mode=force_generic_plan"]);
+        const state = await routineState();
+
+        // A rerun changes nothing anywhere.
+        await owner!.unsafe(PIN_MIGRATION);
+        expect(await routineState()).toEqual(state);
+
+        // From the path production had before (exactly `pg_catalog`), the
+        // migration gives exactly the same result.
+        await database!.admin.begin(async (tx) => {
+          for (const routine of routines) await setPath(tx, routine, "pg_catalog");
+        });
+        expect(
+          Object.values(await configs()).filter(
+            (config) => !config.includes("search_path=pg_catalog"),
+          ),
+        ).toEqual([]);
+        await owner!.unsafe(PIN_MIGRATION);
+        expect(await routineState()).toEqual(state);
+      },
+      300_000,
+    );
+
+    realTest(
+      "1895 appends pg_temp to any other owner routine still without it, and leaves odd paths alone",
+      async () => {
+        const pathOf = async (routine: string): Promise<string> => {
+          const [row] = await database!.admin<{ path: string }[]>`
+            select substr(setting, 13) as path
+            from pg_proc p, unnest(p.proconfig) setting
+            where p.oid = ${routine}::regprocedure and setting like 'search_path=%'`;
+          return row!.path;
+        };
+        // One 1866 would have appended pg_temp to, and one of its probes.
+        const swept = "opengeni_private.list_due_event_source_feeds_v1(integer)";
+        const probe = "opengeni_private.maintenance_probe_sessions_sync()";
+        // Two of the 27 whose path is no longer what the migration expects.
+        const tempFirst = "opengeni_private.session_workflow_wakes_due_v1()";
+        const widened = "opengeni_private.sandbox_lease_reaper_due_v1()";
+        const original = {
+          swept: await pathOf(swept),
+          probe: await pathOf(probe),
+          tempFirst: await pathOf(tempFirst),
+          widened: await pathOf(widened),
+        };
+        expect(original.swept).toMatch(/, pg_temp$/);
+        expect(original.probe).toBe(`pg_catalog, ${schema}, pg_temp`);
+        expect(original.tempFirst).toBe("pg_catalog, pg_temp");
+        const state = await routineState();
+        await database!.admin.begin(async (tx) => {
+          await setPath(tx, swept, original.swept.replace(/, pg_temp$/, ""));
+          await setPath(tx, probe, "pg_catalog");
+          await setPath(tx, tempFirst, "pg_temp, pg_catalog");
+          await setPath(tx, widened, `pg_catalog, ${schema}`);
+        });
+        const warnings: string[] = [];
+        const warned = postgres(database!.ownerUrl, {
+          max: 1,
+          onnotice: (notice) => warnings.push(String(notice.message)),
+          connection: { search_path: schema },
+        });
+        try {
+          await warned.unsafe(PIN_MIGRATION);
+          expect(await pathOf(swept)).toBe(original.swept);
+          expect(await pathOf(probe)).toBe(original.probe);
+          expect(await pathOf(tempFirst)).toBe("pg_temp, pg_catalog");
+          expect(await pathOf(widened)).toBe(`pg_catalog, ${schema}`);
+          expect(warnings.filter((message) => message.includes("left alone")).sort()).toEqual([
+            expect.stringContaining(
+              "sandbox_lease_reaper_due_v1() no longer pins exactly pg_catalog",
+            ),
+            expect.stringContaining(
+              "session_workflow_wakes_due_v1() lists pg_temp other than once and last",
+            ),
+          ]);
+          expect(warnings).toContainEqual(
+            "2 owner routines were left without pg_temp last; see the warnings above",
+          );
+        } finally {
+          await warned.end();
+          await database!.admin.begin(async (tx) => {
+            await setPath(tx, tempFirst, original.tempFirst);
+            await setPath(tx, widened, original.widened);
+          });
+        }
+        expect(await routineState()).toEqual(state);
+      },
+      120_000,
     );
   });
 }
