@@ -1594,7 +1594,9 @@ compatible/proxy routes, nonreasoning and other model families retain their
 existing settings. Effort, tools, instructions, history and admission do not
 change, and no extra startup publication or await is introduced.
 
-Retryable provider connectivity and 5xx failures recover the same accepted turn
+Retryable provider connectivity and 5xx failures, and an HTTP 408 with which the
+provider says it timed out before answering (recorded with `timeoutClass:
+"provider_request"` and `responseObserved: false`), recover the same accepted turn
 after a durable 2 s, 5 s, 15 s, 30 s, then 60 s capped delay, indexed by that
 turn's durable consecutive provider-recovery count rather than unrelated
 execution attempts. A fenced current-attempt `agent.model.request` completion
@@ -1603,6 +1605,17 @@ the worker clear its in-memory copy. Failed requests and late/zombie completion
 events cannot reset the streak. Successful inference between transient outages
 therefore starts the next outage at the first backoff step instead of consuming
 a lifetime budget for a long-running turn.
+
+The provider boundary, not the worker, decides what kind of failure a model
+request had. `classifyModelProviderFailure` in `@opengeni/runtime` returns one
+closed class (`safety_refusal`, `context_overflow`, `rate_limited`,
+`request_timeout`, `unavailable`, `unreachable`, `connection_lost` or
+`rejected`) with the kind of evidence that decided it. A real HTTP status is
+authoritative; wording is read only when no status survived, and only in the
+formats that boundary owns (the OpenAI-compatible error body, the runtime
+fetch's exact statusless messages and the SDK's opaque connection error), behind
+fixture tests. The worker maps the class to its recovery policy and does not read
+error text. MCP timeouts are recognized by the MCP boundary the same way.
 OpenAI/Azure HTTP-200 Responses `response.failed` / `response.error` / `error`
 terminals are intercepted before the SDK flattens their diagnostic. Closed
 server-error and overload codes (including Azure's CamelCase service codes and
@@ -2151,13 +2164,13 @@ dispatch is not counted as an executed retry. Exhaustion retains the public
 `provider_unavailable` classification, selected maximum, actual retry count and
 `providerRecoveryExhaustedReason` (`deadline`, `retry_limit` or `invalid_clock`).
 
-**An unreachable model provider waits for the connection to return.** When the
-machine running the turn loses its internet connection, five quick retries
-cannot outlast it, and every running turn used to fail within about two
-minutes. A retryable `provider_unavailable` or `upstream_connectivity_unavailable`
-failure with no HTTP status, no request timeout and no function-tool origin
-selects the internal durable reason `provider_unreachable` when its cause chain
-shows the provider was never reached: a temporary name-resolution failure
+**An offline machine waits for its connection to return.** When the machine
+running the turn loses its internet connection, five quick retries cannot
+outlast it, and every running turn used to fail within about two minutes. A
+retryable `provider_unavailable` or `upstream_connectivity_unavailable` failure
+with no HTTP status, no request timeout and no function-tool origin is an
+unreachable endpoint when its cause chain shows the provider was never reached:
+a temporary name-resolution failure
 (`EAI_AGAIN`), no route (`ENETUNREACH`, `EHOSTUNREACH`, `ENETDOWN`), a refused
 connection (`ECONNREFUSED`, `ConnectionRefused`, `FailedToOpenSocket`, or the
 runtime's exact "Unable to connect" message), or the OpenAI SDK's opaque
@@ -2165,6 +2178,16 @@ runtime's exact "Unable to connect" message), or the OpenAI SDK's opaque
 connection (`ECONNRESET`, `ETIMEDOUT`), a name that does not exist
 (`ENOTFOUND`), TLS failures and every HTTP status keep their existing policy.
 No-route codes are now retryable at all; before, they failed the turn at once.
+
+An unreachable endpoint alone does not say the machine is offline: a
+misconfigured or stopped custom endpoint looks the same. The worker therefore
+asks its own connectivity signal, a TCP connection to well-known anycast
+addresses by IP (no name lookup, no data sent, at most one probe per 15 seconds).
+Only when none connects does the failure select the internal durable reason
+`provider_unreachable`. An online machine that cannot reach one endpoint keeps
+the ordinary short budget, so a misconfigured endpoint fails within about two
+minutes instead of parking the turn. A network that blocks every probe target
+reads as offline and keeps the longer wait.
 
 `provider_unreachable` allows at most **90 consecutive replacement attempts
 within six hours** of the first durable recovery checkpoint, with delays of
@@ -2174,9 +2197,9 @@ first failure was ordinary keeps that first clock. A failing model socket still
 switches to HTTP at the fifth recovery, as for ordinary failures. The public
 code stays `provider_unavailable`, a new message from the person ends the wait
 as for every recovery, and a completed model response clears the streak. A
-misconfigured local endpoint that refuses connections also waits up to six
-hours instead of failing within two minutes. Workers older than this policy
-treat the reason as an ordinary recovery and exhaust at five.
+recovery that started offline and finds the machine online again counts its
+earlier attempts against the short budget. Workers older than this policy treat
+the reason as an ordinary recovery and exhaust at five.
 
 **A full sandbox fleet is not a model outage.** The compute control service's
 typed `ComputeControlError` (for example `503 no_capacity`, "no host can take
