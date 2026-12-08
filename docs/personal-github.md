@@ -659,8 +659,8 @@ process environment only:
   or with Git before 2.31, the sibling rules are left out; a sibling
   repository then fails rather than using anyone's credentials.
 
-The routes use the deployment's public https origin (`OPENGENI_MCP_URL`, else
-`OPENGENI_PUBLIC_BASE_URL`), which a Connected Machine can reach; the Docker or
+The routes use the deployment's public https origin (`OPENGENI_MCP_URL` when
+it is https, else `OPENGENI_PUBLIC_BASE_URL`), which a Connected Machine can reach; the Docker or
 loopback address a local managed sandbox uses is never sent to a machine, so a
 local or Connected-Machine-only deployment works as long as it has a public
 https origin. Without one, Git for the person's repositories stops with

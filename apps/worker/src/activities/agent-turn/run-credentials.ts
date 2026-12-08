@@ -1034,7 +1034,17 @@ function personalRepositoryUrisForMachine(
  * machine's identity.
  */
 export function connectedMachinePersonalGitBrokerOrigin(settings: Settings): string | null {
-  const value = settings.opengeniMcpUrl ?? settings.publicBaseUrl;
+  // A local launcher may point the MCP URL at a private http bridge; the
+  // public https origin still works for the machine then.
+  for (const value of [settings.opengeniMcpUrl, settings.publicBaseUrl]) {
+    const origin = machineReachableHttpsOrigin(value);
+    if (origin) return origin;
+  }
+  return null;
+}
+
+/** Broker routes are https only (validatedGitCredentialTransport). */
+function machineReachableHttpsOrigin(value: string | null | undefined): string | null {
   if (!value) return null;
   let url: URL;
   try {
@@ -1042,7 +1052,6 @@ export function connectedMachinePersonalGitBrokerOrigin(settings: Settings): str
   } catch {
     return null;
   }
-  // Broker routes are https only (validatedGitCredentialTransport).
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
     return null;
   }

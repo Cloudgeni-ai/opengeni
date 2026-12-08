@@ -257,6 +257,16 @@ describe("Connected Machine commands carry the person's Git identity", () => {
         }),
       ),
     ).toBe("https://mcp.example.test");
+    // The Linux Docker launcher's private http MCP bridge doesn't hide the public origin.
+    expect(
+      connectedMachinePersonalGitBrokerOrigin(
+        testSettings({
+          sandboxBackend: "docker",
+          publicBaseUrl: "https://public.example.test",
+          opengeniMcpUrl: "http://172.17.0.1:3000/mcp",
+        }),
+      ),
+    ).toBe("https://public.example.test");
     expect(
       connectedMachinePersonalGitBrokerOrigin(
         testSettings({ sandboxBackend: "docker", publicBaseUrl: "http://10.0.0.5:8080" }),
