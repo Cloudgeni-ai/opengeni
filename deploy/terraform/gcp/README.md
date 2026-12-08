@@ -102,12 +102,19 @@ identity token and gets its certificate itself. Tested on GKE 1.36 with
    `control_workload_identity = { namespace = "<ns>", service_account = "<release>-compute-control" }`.
    Hosts need internet egress: either `assign_external_ip = true` or Cloud
    NAT on the subnet.
-2. Create compute-control's Secrets: the database password, the API keys,
-   the agent-link key, the API certificate and the hosts' authority
-   (`host_authority_pem` and `host_authority_key_pem` outputs).
-   [compute/docs/operations.md](../../../compute/docs/operations.md), The
-   control service, gives the commands.
-3. Install the chart with these values beside your own:
+2. Put the hosts' authority, which `gcp-compute` made, in a Secret:
+
+   ```sh
+   kubectl -n <ns> create secret generic compute-hosts-tls \
+     --from-file=ca.crt=<(terraform output -raw host_authority_pem) \
+     --from-file=ca.key=<(terraform output -raw host_authority_key_pem)
+   ```
+
+3. Install the chart with these values beside your own. With
+   `generatedSecrets.enabled` (values.self-host.yaml sets it), the chart
+   creates compute-control's other Secrets (database password, API keys,
+   agent-link key, API certificate) and puts the API key in the runtime
+   Secret.
 
    ```yaml
    config:

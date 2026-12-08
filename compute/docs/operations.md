@@ -39,6 +39,14 @@ is built twice from two paths and must come out byte for byte the same.
 Enable `computeControl` in the Opengeni chart. It is off by default, and
 enabling it changes no session's backend.
 
+With `generatedSecrets.enabled` (values.self-host.yaml sets it), the chart
+creates the Secrets named below that don't exist yet, and never changes a
+value already in them: the database password (with `database.provision`),
+the API keys (and the `opengeni` key in the runtime Secret), the hosts'
+authority (unless `hostIdentity` is set: then it comes from the GCP root,
+step 3), the API certificate and the agent-link key. The commands below are
+for making them yourself.
+
 1. **Its database.** It keeps its state in its own schema and login role
    in Opengeni's Postgres (`computeControl.database`, role and schema
    `compute`). With `database.provision` (the default, for the chart's
