@@ -137,7 +137,7 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   failed top-up or low credits; a low, non-zero balance ends used-up credits;
   used-up credits end low credits), so they never return
   (`dismissed_at` on their delivery row, migration
-  `1893_billing_notice_dismissal.sql`), and marks them read. Dismissed notices
+  `1930_billing_notice_dismissal.sql`), and marks them read. Dismissed notices
   leave the listing above and the inbox; a later notice of that kind still
   arrives. Other recipients and email delivery are unaffected.
 - Existing `GET /v1/inbox` adds optional `billingNotifications`; these are not
