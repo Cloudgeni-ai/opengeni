@@ -556,30 +556,33 @@ export class InvariantChecker {
     }
     // Workspace moves (docs/postgres-orchestrator.md §3.1). While settling
     // (`olderThanMs` 0) every unsettled move is pending work; while faults
-    // run, a move is late only once it could settle for `olderThanMs`.
+    // run, a move is late only once it could settle for `olderThanMs`. A move
+    // to Postgres keeps effective_at 'infinity' until every live process has
+    // acknowledged it; such a move counts from its request.
     const settleableSince = this.options.movesSettleableSince?.() ?? 0;
     const movesCheckable =
       olderThanMs === 0 || (settleableSince !== null && settleableSince < cutoff.getTime());
+    type MoveRow = {
+      workspace_id: string;
+      engine: string;
+      requested_at: string;
+      effective_at: string;
+    };
     const moves = !movesCheckable
       ? []
-      : await this.sql<
-          Array<{ workspace_id: string; engine: string; requested_at: Date; effective_at: Date }>
-        >`
-      select workspace_id::text, engine, requested_at, effective_at from orchestrator_workspace_engines
-      where state <> 'settled' and effective_at < ${olderThanMs === 0 ? new Date(8.64e15) : cutoff}`.catch(
-          () =>
-            [] as Array<{
-              workspace_id: string;
-              engine: string;
-              requested_at: Date;
-              effective_at: Date;
-            }>,
+      : await this.sql<MoveRow[]>`
+      select workspace_id::text, engine, requested_at::text, effective_at::text
+      from orchestrator_workspace_engines
+      where state <> 'settled'
+        and (${olderThanMs === 0}
+          or coalesce(nullif(effective_at, 'infinity'::timestamptz), requested_at) < ${cutoff})`.catch(
+          () => [] as MoveRow[],
         );
     for (const row of moves) {
       findings.push({
         invariant: "no_stuck_work",
         kind: "workspace_move_not_settled",
-        detail: `workspace ${row.workspace_id}'s move to ${row.engine} (requested ${row.requested_at.toISOString()}, effective ${row.effective_at.toISOString()}) has not settled`,
+        detail: `workspace ${row.workspace_id}'s move to ${row.engine} (requested ${row.requested_at}, effective ${row.effective_at}) has not settled`,
         evidence: row,
       });
     }

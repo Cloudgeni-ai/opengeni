@@ -14,7 +14,8 @@ export type WorkspaceEngineRow = {
   engine: string;
   state: string;
   requested_at: Date;
-  effective_at: Date;
+  /** Text: 'infinity' while a move to Postgres waits for every live process. */
+  effective_at: string;
   settled_at: Date | null;
 };
 
@@ -36,7 +37,7 @@ export class OperatorWorkspaceMover implements WorkspaceMover {
 
   async listed(): Promise<WorkspaceEngineRow[]> {
     return await this.sql<WorkspaceEngineRow[]>`
-      select workspace_id::text, engine, state, requested_at, effective_at, settled_at
+      select workspace_id::text, engine, state, requested_at, effective_at::text, settled_at
       from orchestrator_workspace_engines order by workspace_id`;
   }
 
