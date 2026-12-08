@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { LOCK_FIRST_MIGRATIONS } from "../packages/db/src/migration-lock-plans";
 import {
+  HOT_TABLE_LOCKS_FROM_ORDINAL,
+  HOT_TABLES,
   MIGRATIONS_DIR,
   ONLINE_SAFETY_FROM_ORDINAL,
   RULES,
@@ -44,6 +47,12 @@ const violations: Record<OnlineSafetyRule, string> = {
   "explicit-lock": rolling("LOCK TABLE t IN ACCESS EXCLUSIVE MODE;"),
   "multi-table-policy": rolling(
     "ALTER POLICY p ON t USING (true);\nCREATE POLICY q ON u USING (true);",
+  ),
+  "hot-table-lock-upgrade": rolling(
+    "CREATE TABLE c (id uuid REFERENCES sessions(id));\nCREATE POLICY p ON sessions USING (true);",
+  ),
+  "hot-table-lock-timeout": rolling(
+    "SET LOCAL lock_timeout = '10s';\nCREATE POLICY p ON sessions USING (true);",
   ),
   "maintenance-concurrent-index": maintenance("CREATE INDEX CONCURRENTLY idx ON t(id);"),
   "maintenance-batched-backfill": maintenance(boundedBatch, batch),
@@ -553,5 +562,135 @@ $migration$;`;
       [],
     );
     expect(analyzeMigrationOnlineSafetyDirectory(MIGRATIONS_DIR)).toEqual([]);
+  });
+});
+
+describe("hot-table lock rules", () => {
+  const shipped1890 = "1890_session_opening_search.sql";
+  const hot = (file: string, sql: string) =>
+    analyzeMigrationOnlineSafety(file, sql)
+      .map((f) => f.rule)
+      .filter((rule) => rule.startsWith("hot-table-"));
+  const hotRules = (sql: string) => hot("5000_test.sql", sql);
+
+  test("the shipped 1890 upgrade is flagged unless the runner locks sessions first", () => {
+    const sql = readFileSync(join(MIGRATIONS_DIR, shipped1890), "utf8");
+    const flagged = analyzeMigrationOnlineSafety("5000_session_opening_search.sql", sql).filter(
+      (f) => f.rule === "hot-table-lock-upgrade",
+    );
+    expect(flagged).toHaveLength(1);
+    expect(flagged[0]!.detail).toContain(
+      "CREATE POLICY waits for ACCESS EXCLUSIVE on sessions while this file already holds SHARE ROW EXCLUSIVE on it",
+    );
+    expect(hot(shipped1890, sql)).toEqual([]);
+  });
+
+  test("every lock-first entry is a shipped file that needs it, on hot tables", () => {
+    for (const [file, tables] of Object.entries(LOCK_FIRST_MIGRATIONS)) {
+      expect(existsSync(join(MIGRATIONS_DIR, file))).toBe(true);
+      expect(Number(file.slice(0, 4))).toBeGreaterThanOrEqual(HOT_TABLE_LOCKS_FROM_ORDINAL);
+      expect(tables.length).toBeGreaterThan(0);
+      for (const table of tables) expect(HOT_TABLES.has(table)).toBe(true);
+      const sql = readFileSync(join(MIGRATIONS_DIR, file), "utf8");
+      expect(hot(`9${file.slice(1)}`, sql)).toContain("hot-table-lock-upgrade");
+    }
+  });
+
+  test("upgrades follow writer-blocking locks on the same existing hot table", () => {
+    const policy = "CREATE POLICY p ON sessions USING (true);";
+    // Strongest first, or nothing writer-blocking before it.
+    expect(hotRules(`${policy}\nCREATE TABLE c (id uuid REFERENCES sessions(id));`)).toEqual([]);
+    expect(
+      hotRules(`SELECT 1 FROM sessions;\nINSERT INTO sessions DEFAULT VALUES;\n${policy}`),
+    ).toEqual([]);
+    expect(hotRules(`ALTER TABLE sessions VALIDATE CONSTRAINT c;\n${policy}`)).toEqual([]);
+    // Row locks from UPDATE or DELETE block writers of those rows.
+    expect(hotRules(`UPDATE sessions SET title = 'x' WHERE id = '1';\n${policy}`)).toEqual([
+      "hot-table-lock-upgrade",
+    ]);
+    expect(
+      hotRules(`CREATE INDEX i ON sessions (id);\nALTER TABLE sessions ADD COLUMN x int;`),
+    ).toEqual(["hot-table-lock-upgrade"]);
+    expect(
+      hotRules(
+        "CREATE TRIGGER tr AFTER INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION f();\nDROP TRIGGER old ON sessions;",
+      ),
+    ).toEqual(["hot-table-lock-upgrade"]);
+    expect(
+      hotRules(
+        "ALTER TABLE c ADD CONSTRAINT fk FOREIGN KEY (s) REFERENCES public.sessions(id) NOT VALID;\nLOCK TABLE sessions;",
+      ),
+    ).toContain("hot-table-lock-upgrade");
+    // Other tables, new tables, other schemas and maintenance files are out of scope.
+    expect(
+      hotRules(
+        "CREATE TABLE c (id uuid REFERENCES projects(id));\nCREATE POLICY p ON projects USING (true);",
+      ),
+    ).toEqual([]);
+    expect(
+      hotRules(
+        "CREATE TABLE sessions (id uuid);\nCREATE TABLE c (id uuid REFERENCES sessions(id));\nCREATE POLICY p ON sessions USING (true);",
+      ),
+    ).toEqual([]);
+    expect(
+      hotRules(
+        "CREATE TABLE c (id uuid REFERENCES app.sessions(id));\nCREATE POLICY p ON app.sessions USING (true);",
+      ),
+    ).toEqual([]);
+    expect(
+      hot(
+        "5000_test.sql",
+        maintenance(
+          "CREATE TABLE c (id uuid REFERENCES sessions(id));\nCREATE POLICY p ON sessions USING (true);",
+        ),
+      ),
+    ).toEqual([]);
+    // Files before 1890 have run in production and are not rewritten.
+    expect(
+      hot(
+        "1889_test.sql",
+        "CREATE TABLE c (id uuid REFERENCES sessions(id));\nCREATE POLICY p ON sessions USING (true);",
+      ),
+    ).toEqual([]);
+  });
+
+  test("dynamic SQL in DO blocks resolves its constant table", () => {
+    const dynamic = `CREATE TABLE c (id uuid REFERENCES sessions(id));
+DO $$
+DECLARE
+  target constant regclass := 'sessions'::regclass;
+BEGIN
+  EXECUTE format('CREATE POLICY p ON %s USING (true)', target);
+END
+$$;`;
+    expect(hotRules(dynamic)).toEqual(["hot-table-lock-upgrade"]);
+    expect(hotRules(dynamic.replace("REFERENCES sessions", "REFERENCES projects"))).toEqual([]);
+  });
+
+  test("lock_timeout on hot tables stays within the bound", () => {
+    const policy = "CREATE POLICY p ON sessions USING (true);";
+    for (const ok of [
+      "SET LOCAL lock_timeout = '5s';",
+      "SET LOCAL lock_timeout TO '300ms';",
+      "SET LOCAL lock_timeout = 4000;",
+      "SELECT pg_catalog.set_config('lock_timeout', '1s', true);",
+    ])
+      expect(hotRules(`${ok}\n${policy}`)).toEqual([]);
+    for (const long of [
+      "SET LOCAL lock_timeout = '6s';",
+      "SET lock_timeout = 0;",
+      "SET LOCAL lock_timeout TO DEFAULT;",
+      "RESET lock_timeout;",
+      "SET LOCAL lock_timeout = '1min';",
+      "SELECT pg_catalog.set_config('lock_timeout', '0', true);",
+    ])
+      expect(hotRules(`${long}\n${policy}`)).toEqual(["hot-table-lock-timeout"]);
+    // Weak locks on hot tables and any lock on other tables are not bounded.
+    expect(hotRules("SET LOCAL lock_timeout = 0;\nINSERT INTO sessions DEFAULT VALUES;")).toEqual(
+      [],
+    );
+    expect(
+      hotRules("SET LOCAL lock_timeout = 0;\nCREATE POLICY p ON projects USING (true);"),
+    ).toEqual([]);
   });
 });

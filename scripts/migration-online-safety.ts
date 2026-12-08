@@ -10,6 +10,11 @@ import {
   placeholderReason,
 } from "./migration-deployment-mode";
 import { splitStatements, stripComments, stripRoutineBodies } from "./migration-rls-backfills";
+import {
+  HOT_TABLE_MAX_LOCK_TIMEOUT_MS,
+  LOCK_FIRST_MIGRATIONS,
+  ORDINARY_MIGRATION_LOCK_TIMEOUT,
+} from "../packages/db/src/migration-lock-plans";
 
 export { MIGRATIONS_DIR } from "./migration-rls-backfills";
 
@@ -19,6 +24,37 @@ export { MIGRATIONS_DIR } from "./migration-rls-backfills";
 export const ONLINE_SAFETY_FROM_ORDINAL = 978;
 // Earlier files predate the rule; the 0977 parts and older history are not rewritten.
 export const MULTI_TABLE_POLICY_FROM_ORDINAL = 1620;
+// 1890 is the first file the hot-table lock rules govern: it shipped with a
+// lock upgrade on sessions, which the runner's LOCK_FIRST_MIGRATIONS entry
+// repairs. Earlier files have run in production.
+export const HOT_TABLE_LOCKS_FROM_ORDINAL = 1890;
+/**
+ * Tables that every session, turn or charge writes. A rolling migration that
+ * blocks their writers queues live traffic, and one that waits for a stronger
+ * lock while blocking them deadlocks with it.
+ */
+export const HOT_TABLES: ReadonlySet<string> = new Set([
+  "accounts",
+  "credit_ledger_entries",
+  "model_call_facts",
+  "sandbox_leases",
+  "session_command_receipts",
+  "session_event_cursors",
+  "session_events",
+  "session_history_items",
+  "session_list_snapshots",
+  "session_message_search_texts",
+  "session_system_updates",
+  "session_turn_attempts",
+  "session_turn_credit_calls",
+  "session_turn_credit_totals",
+  "session_turns",
+  "session_work_claims",
+  "sessions",
+  "usage_events",
+  "workspace_activity_events",
+  "workspaces",
+]);
 export const EXCEPTION_KEY = "online-safety-exception";
 
 export const RULES = {
@@ -36,6 +72,9 @@ export const RULES = {
     "Remove LOCK TABLE; use short online DDL or a narrowly justified maintenance step instead.",
   "multi-table-policy":
     "Change the row policies of one existing table per migration: CREATE/ALTER/DROP POLICY holds ACCESS EXCLUSIVE until commit, so policy changes on several live tables in one transaction queue traffic behind each other and can deadlock application transactions.",
+  "hot-table-lock-upgrade":
+    "Take the strongest lock on a hot table first. While the file holds a lock that blocks writers (foreign key, trigger, index or row change) and waits for EXCLUSIVE or ACCESS EXCLUSIVE on the same table, any transaction that has read the table and then writes it closes a deadlock, and PostgreSQL aborts the migration or the application's write. Put the policy, ALTER TABLE or DROP TRIGGER statement before the weaker ones, or move one of them to another migration.",
+  "hot-table-lock-timeout": `Leave lock_timeout to the migrator on hot tables, or keep it at ${HOT_TABLE_MAX_LOCK_TIMEOUT_MS / 1000}s or less. The migrator waits at most ${ORDINARY_MIGRATION_LOCK_TIMEOUT} for each lock and reruns the whole file when a lock is busy; an unlimited, reset or longer lock_timeout lets one waiting lock stall all traffic on the table.`,
   "maintenance-concurrent-index":
     "Move concurrent index construction to a separate rolling migration before parking or after release; keep the maintenance window short.",
   "maintenance-batched-backfill":
@@ -181,11 +220,7 @@ function relation(ts: Token[], start: number): Relation | null {
  * regclass, if it declares exactly one; otherwise it is unknown (null).
  */
 function dynamicPolicyTargets(statement: string, ts: Token[]): (Relation | null)[] {
-  const constants = [
-    ...statement.matchAll(
-      /\b[A-Za-z_]\w*\s+constant\s+regclass\s*:=\s*'((?:''|[^'])*)'\s*::\s*regclass\b/gi,
-    ),
-  ].map((match) => relation(tokens(match[1]!.replaceAll("''", "'")), 0));
+  const constants = constantRegclasses(statement);
   const targets: (Relation | null)[] = [];
   for (const literal of ts) {
     if (literal.kind !== "literal") continue;
@@ -203,6 +238,200 @@ function dynamicPolicyTargets(statement: string, ts: Token[]): (Relation | null)
     }
   }
   return targets;
+}
+
+function constantRegclasses(statement: string): (Relation | null)[] {
+  return [
+    ...statement.matchAll(
+      /\b[A-Za-z_]\w*\s+constant\s+regclass\s*:=\s*'((?:''|[^'])*)'\s*::\s*regclass\b/gi,
+    ),
+  ].map((match) => relation(tokens(match[1]!.replaceAll("''", "'")), 0));
+}
+
+// PostgreSQL table lock modes, weakest first.
+const ROW_EXCLUSIVE = 3;
+const SHARE_UPDATE_EXCLUSIVE = 4;
+const SHARE = 5;
+const SHARE_ROW_EXCLUSIVE = 6;
+const EXCLUSIVE = 7;
+const ACCESS_EXCLUSIVE = 8;
+const LOCK_MODE_NAMES = [
+  "",
+  "ACCESS SHARE",
+  "ROW SHARE",
+  "ROW EXCLUSIVE",
+  "SHARE UPDATE EXCLUSIVE",
+  "SHARE",
+  "SHARE ROW EXCLUSIVE",
+  "EXCLUSIVE",
+  "ACCESS EXCLUSIVE",
+];
+type TableLock = {
+  table: Relation;
+  mode: number;
+  /** UPDATE/DELETE also hold row locks that writers wait for. */
+  rowLocks: boolean;
+  operation: string;
+};
+
+/** The lock one ALTER TABLE action takes on its table (PostgreSQL 17 ALTER TABLE). */
+function alterActionMode(c: Token[]): number {
+  if (at(c, 0, "VALIDATE", "CONSTRAINT")) return SHARE_UPDATE_EXCLUSIVE;
+  const trigger = word(c[1], "ALWAYS") || word(c[1], "REPLICA") ? 2 : 1;
+  if ((word(c[0], "ENABLE") || word(c[0], "DISABLE")) && word(c[trigger], "TRIGGER"))
+    return SHARE_ROW_EXCLUSIVE;
+  if (
+    word(c[0], "ADD") &&
+    (word(c[1], "CONSTRAINT") || word(c[1], "FOREIGN")) &&
+    has(c, "FOREIGN", "KEY")
+  )
+    return SHARE_ROW_EXCLUSIVE;
+  const column = word(c[1], "COLUMN") ? 3 : 2;
+  if (word(c[0], "ALTER") && at(c, column, "SET", "STATISTICS")) return SHARE_UPDATE_EXCLUSIVE;
+  if ((word(c[0], "SET") || word(c[0], "RESET")) && c[1]?.value === "(")
+    return SHARE_UPDATE_EXCLUSIVE;
+  return ACCESS_EXCLUSIVE;
+}
+
+/**
+ * Table locks a statement takes, in order. Dynamic SQL in a DO block's string
+ * literals is read too; a placeholder target (%s, %I) resolves to the block's
+ * single constant regclass, as for policies.
+ */
+function tableLocks(ts: Token[], procedural: boolean, fallback: Relation | null): TableLock[] {
+  const locks: TableLock[] = [];
+  const target = (j: number) => relation(ts, j) ?? (ts[j]?.value === "%" ? fallback : null);
+  const push = (table: Relation | null, mode: number, operation: string, rowLocks = false) => {
+    if (table) locks.push({ table, mode, rowLocks, operation });
+  };
+  const statementEnd = (i: number) => {
+    const end = ts.findIndex((t, k) => k > i && t.value === ";");
+    return end < 0 ? ts.length : end;
+  };
+  const references = (from: number, to: number) => {
+    for (let k = from; k < to; k++)
+      if (word(ts[k], "REFERENCES")) push(target(k + 1), SHARE_ROW_EXCLUSIVE, "foreign key");
+  };
+  for (let i = 0; i < ts.length; i++) {
+    if (!commandStart(ts, i, procedural)) continue;
+    const end = statementEnd(i);
+    if (word(ts[i], "CREATE")) {
+      let j = i + 1;
+      if (at(ts, j, "OR", "REPLACE")) j += 2;
+      while (["GLOBAL", "LOCAL", "TEMP", "TEMPORARY", "UNLOGGED"].some((w) => word(ts[j], w))) j++;
+      if (word(ts[j], "TABLE")) references(j + 1, end);
+      if (word(ts[j], "UNIQUE")) j++;
+      if (word(ts[j], "INDEX")) {
+        const on = ts.findIndex((t, k) => k > j && k < end && word(t, "ON"));
+        const concurrent = word(ts[j + 1], "CONCURRENTLY");
+        if (on >= 0)
+          push(
+            target(on + 1),
+            concurrent ? SHARE_UPDATE_EXCLUSIVE : SHARE,
+            concurrent ? "CREATE INDEX CONCURRENTLY" : "CREATE INDEX",
+          );
+      }
+      if (word(ts[j], "CONSTRAINT")) j++;
+      if (word(ts[j], "TRIGGER")) {
+        const on = ts.findIndex((t, k) => k > j && k < end && word(t, "ON"));
+        if (on >= 0) push(target(on + 1), SHARE_ROW_EXCLUSIVE, "CREATE TRIGGER");
+      }
+    }
+    if (["CREATE", "ALTER", "DROP"].some((w) => word(ts[i], w)) && word(ts[i + 1], "POLICY")) {
+      const on = ts.findIndex((t, k) => k > i + 1 && k < end && word(t, "ON"));
+      if (on >= 0) push(target(on + 1), ACCESS_EXCLUSIVE, `${name(ts[i]!).toUpperCase()} POLICY`);
+    }
+    if (at(ts, i, "DROP", "TRIGGER")) {
+      const on = ts.findIndex((t, k) => k > i + 1 && k < end && word(t, "ON"));
+      if (on >= 0) push(target(on + 1), ACCESS_EXCLUSIVE, "DROP TRIGGER");
+    }
+    if (at(ts, i, "ALTER", "TABLE")) {
+      const table = target(i + 2);
+      const from = table ? (relation(ts, i + 2)?.end ?? i + 4) : end;
+      const actions = clauses(ts.slice(from, end));
+      push(table, Math.max(...actions.map(alterActionMode)), "ALTER TABLE");
+      references(from, end);
+    }
+    if (word(ts[i], "LOCK")) {
+      let j = word(ts[i + 1], "TABLE") ? i + 2 : i + 1;
+      const into = ts.findIndex((t, k) => k > i && k < end && word(t, "IN"));
+      const modeWords = into >= 0 ? ts.slice(into + 1, end).filter((t) => !word(t, "NOWAIT")) : [];
+      const modeName = modeWords
+        .slice(0, -1)
+        .map((t) => t.value.toUpperCase())
+        .join(" ");
+      const mode = into >= 0 ? LOCK_MODE_NAMES.indexOf(modeName) : ACCESS_EXCLUSIVE;
+      if (word(ts[j], "ONLY")) j++;
+      do {
+        const table = target(j);
+        if (!table) break;
+        push(table, mode > 0 ? mode : ACCESS_EXCLUSIVE, "LOCK TABLE");
+        j = (relation(ts, j)?.end ?? j + 2) + 1;
+      } while (ts[j - 1]?.value === ",");
+    }
+    if (word(ts[i], "TRUNCATE") || at(ts, i, "DROP", "TABLE")) {
+      let j = word(ts[i], "DROP") || word(ts[i + 1], "TABLE") ? i + 2 : i + 1;
+      do {
+        const table = target(j);
+        if (!table) break;
+        push(table, ACCESS_EXCLUSIVE, word(ts[i], "DROP") ? "DROP TABLE" : "TRUNCATE");
+        j = (relation(ts, j)?.end ?? j + 2) + 1;
+      } while (ts[j - 1]?.value === ",");
+    }
+    if (word(ts[i], "UPDATE") && !word(ts[i - 1], "FOR"))
+      push(target(i + 1), ROW_EXCLUSIVE, "UPDATE", true);
+    if (at(ts, i, "DELETE", "FROM")) push(target(i + 2), ROW_EXCLUSIVE, "DELETE", true);
+    if (at(ts, i, "INSERT", "INTO")) push(target(i + 2), ROW_EXCLUSIVE, "INSERT");
+  }
+  if (procedural)
+    for (const literal of ts) {
+      if (literal.kind !== "literal") continue;
+      const text = literal.value.replace(/^[eE]?'|'$/g, "").replaceAll("''", "'");
+      if (!/\b(?:CREATE|ALTER|DROP|LOCK|TRUNCATE|UPDATE|DELETE|INSERT)\b/i.test(text)) continue;
+      locks.push(...tableLocks(tokens(text), false, fallback));
+    }
+  return locks;
+}
+
+/** A lock_timeout the statement sets that is unlimited, reset or above the hot-table bound. */
+function longLockTimeout(ts: Token[]): string | null {
+  const tooLong = (raw: string): boolean => {
+    const value = /^(\d+(?:\.\d+)?)\s*(us|ms|s|min|h|d)?$/i.exec(raw.trim());
+    if (!value) return true;
+    const scale = { us: 0.001, ms: 1, s: 1_000, min: 60_000, h: 3_600_000, d: 86_400_000 };
+    const ms = Number(value[1]) * scale[(value[2]?.toLowerCase() ?? "ms") as keyof typeof scale];
+    return ms === 0 || ms > HOT_TABLE_MAX_LOCK_TIMEOUT_MS;
+  };
+  const unquote = (t: Token | undefined) => t?.value.replace(/^[eE]?'|'$/g, "") ?? "";
+  for (let i = 0; i < ts.length; i++) {
+    if (word(ts[i], "RESET") && word(ts[i + 1], "LOCK_TIMEOUT")) return "RESET";
+    if (word(ts[i], "SET") && commandStart(ts, i, true)) {
+      const j = word(ts[i + 1], "LOCAL") || word(ts[i + 1], "SESSION") ? i + 2 : i + 1;
+      if (word(ts[j], "LOCK_TIMEOUT") && (ts[j + 1]?.value === "=" || word(ts[j + 1], "TO"))) {
+        const value = ts[j + 2];
+        if (word(value, "DEFAULT") || tooLong(unquote(value))) return unquote(value);
+      }
+    }
+    if (
+      isName(ts[i]) &&
+      name(ts[i]!).toLowerCase() === "set_config" &&
+      ts[i + 1]?.value === "(" &&
+      ts[i + 2]?.kind === "literal" &&
+      unquote(ts[i + 2]).toLowerCase() === "lock_timeout" &&
+      ts[i + 3]?.value === "," &&
+      ts[i + 4]?.kind === "literal" &&
+      tooLong(unquote(ts[i + 4]))
+    )
+      return unquote(ts[i + 4]);
+  }
+  return null;
+}
+
+function hotTable(table: Relation): string | null {
+  const parts = JSON.parse(table.name) as string[];
+  return parts.length === 2 && parts[0] === "public" && HOT_TABLES.has(parts[1]!)
+    ? parts[1]!
+    : null;
 }
 
 function indexName(index: Relation, table: string): string {
@@ -418,10 +647,44 @@ function analyze(
   const existing = (table: Relation) =>
     !created.has(table.name) && (table.qualified || !temporaryAliases.has(table.name));
   const dataRule = maintenance ? "maintenance-unbatched-data" : "unbatched-data";
+  // The strongest lock this file holds on each hot table, starting with the
+  // runner's ACCESS EXCLUSIVE preamble for LOCK_FIRST_MIGRATIONS files.
+  const held = new Map<string, { mode: number; blocksWriters: boolean }>();
+  for (const table of LOCK_FIRST_MIGRATIONS[file] ?? [])
+    held.set(table, { mode: ACCESS_EXCLUSIVE, blocksWriters: true });
+  const hotLocksGoverned = !maintenance && ordinal >= HOT_TABLE_LOCKS_FROM_ORDINAL;
+  let writerBlockingHotLock: { table: string; mode: number } | null = null;
+  let longTimeout: { statement: number; value: string } | null = null;
   for (const [statementIndex, statement] of statements.entries()) {
     const number = statementIndex + 1;
     const ts = tokens(statement);
     const procedural = /^\s*DO\b/i.test(statement);
+    if (hotLocksGoverned) {
+      const fallbacks = constantRegclasses(statement);
+      for (const lock of tableLocks(
+        ts,
+        procedural,
+        fallbacks.length === 1 ? fallbacks[0]! : null,
+      )) {
+        const table = existing(lock.table) ? hotTable(lock.table) : null;
+        if (!table) continue;
+        const prior = held.get(table);
+        if (prior?.blocksWriters && lock.mode >= EXCLUSIVE && lock.mode > prior.mode)
+          add(
+            "hot-table-lock-upgrade",
+            number,
+            `${lock.operation} waits for ${LOCK_MODE_NAMES[lock.mode]} on ${table} while this file already holds ${LOCK_MODE_NAMES[prior.mode]} on it`,
+          );
+        held.set(table, {
+          mode: Math.max(prior?.mode ?? 0, lock.mode),
+          blocksWriters: !!prior?.blocksWriters || lock.mode >= SHARE || lock.rowLocks,
+        });
+        if (lock.mode >= SHARE && !writerBlockingHotLock)
+          writerBlockingHotLock = { table, mode: lock.mode };
+      }
+      const timeout = longLockTimeout(ts);
+      if (timeout !== null && !longTimeout) longTimeout = { statement: number, value: timeout };
+    }
     if (procedural && !maintenance && ordinal >= MULTI_TABLE_POLICY_FROM_ORDINAL)
       for (const table of dynamicPolicyTargets(statement, ts)) {
         if (!table) {
@@ -690,6 +953,12 @@ function analyze(
       }
     }
   }
+  if (longTimeout && writerBlockingHotLock)
+    add(
+      "hot-table-lock-timeout",
+      longTimeout.statement,
+      `lock_timeout ${longTimeout.value} in a file that takes ${LOCK_MODE_NAMES[writerBlockingHotLock.mode]} on ${writerBlockingHotLock.table}`,
+    );
   return findings;
 }
 

@@ -166,10 +166,32 @@ finish its safe wait for older snapshots (also needed for partial/expression
 indexes when the reader uses another table). It temporarily disables
 `lock_timeout` for `CREATE/DROP INDEX CONCURRENTLY` and restores the caller's
 setting afterwards. Historical `lock-timeout=5s` directive text remains immutable
-and parseable, but does not bound these waits. Ordinary migration DDL still uses
-its five-second lock timeout. A failed or interrupted concurrent build is never
+and parseable, but does not bound these waits. Ordinary migration DDL uses the
+runner's short lock waits (below). A failed or interrupted concurrent build is never
 treated as applied: the next attempt drops an invalid index concurrently and
 rebuilds it before the migration receipt is written. No reader is cancelled.
+
+**Ordinary migrations retry short lock waits.** An ordinary file runs as one
+transaction with its ledger row. Each lock waits at most 300 ms; a file that
+times out on a lock (`55P03`) or is aborted as a deadlock victim (`40P01`) has
+rolled back entirely, so the runner pauses briefly and reruns it, like the
+in-file loops of 1624 and 1807. The last attempt (the 30th, or the first to
+start 20 s after the first) waits up to 5 s, the single wait the runner used
+before. Traffic queued behind a waiting `ACCESS EXCLUSIVE` request therefore
+stalls for at most 300 ms per attempt. A file may still `SET LOCAL lock_timeout`;
+on hot tables the guard accepts at most 5 s.
+
+**Take the strongest lock on a hot table first.** A file that holds a lock that
+blocks writers (a foreign key or trigger, SHARE ROW EXCLUSIVE; a plain index,
+SHARE; or row locks from UPDATE/DELETE) and then waits for EXCLUSIVE or ACCESS
+EXCLUSIVE on the same table (a policy, most `ALTER TABLE` forms, `DROP
+TRIGGER`) deadlocks with any transaction that read the table and then writes
+it. PostgreSQL aborts whichever transaction closes the cycle: the application's
+write or the migration. Order the policy or `ALTER TABLE` before the foreign key
+or trigger, or split them into separate files. Shipped 1890 has this shape on
+`sessions`; its bytes are frozen, so `LOCK_FIRST_MIGRATIONS` in
+`packages/db/src/migration-lock-plans.ts` makes the runner take `ACCESS
+EXCLUSIVE` on `sessions` first. Never add an unshipped file there.
 
 **Rename a column or table.** Prefer not to: names are cheap, outages are not.
 If you must, add the new column (or table), keep both in sync with a trigger or
@@ -619,6 +641,8 @@ merge; the full CI impact plan runs after merge, following repository policy.
 | `unbatched-data` | Existing-table UPDATE/DELETE and INSERT SELECT from potentially large existing sources need a rolling or post-release batched backfill. Known single-row config changes are allowed. |
 | `unannotated-contract` | DROP TABLE/COLUMN, table/column RENAME and TRUNCATE need the existing `-- contract-step:` annotation naming the earlier release that stopped using the shape, or why the previous release is unaffected. |
 | `explicit-lock` | Remove explicit `LOCK [TABLE]`; explain any unavoidable lock using an exception. |
+| `hot-table-lock-upgrade` | From 1890: on a hot table (`HOT_TABLES`: sessions, turns, events, credit and usage tables and similar), take EXCLUSIVE or ACCESS EXCLUSIVE before any writer-blocking lock on the same table, not after. Dynamic SQL in a DO block is read too. |
+| `hot-table-lock-timeout` | From 1890: a file that takes SHARE or stronger on a hot table must not set `lock_timeout` to 0, `DEFAULT`, `RESET` it, or above 5 s. |
 | `maintenance-concurrent-index` | Move concurrent builds outside the parked window, into a rolling migration. |
 | `maintenance-batched-backfill` | Move batches into a rolling or post-release migration. |
 | `maintenance-unbatched-data` | Split large-table data work from the short maintenance cutover; run a rolling or post-release batched backfill. |

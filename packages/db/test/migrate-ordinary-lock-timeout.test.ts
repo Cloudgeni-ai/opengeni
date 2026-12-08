@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireBlankTestDatabase, type BlankTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 import { executeMigrationFile } from "../src/migrate";
+import { LOCK_FIRST_MIGRATIONS } from "../src/migration-lock-plans";
 
 let blank: BlankTestDatabase;
 beforeAll(async () => {
@@ -10,6 +11,40 @@ beforeAll(async () => {
   blank = acquired;
 }, 180_000);
 afterAll(async () => await blank?.release(), 60_000);
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Wait until some backend waits for `mode` on `table`. */
+async function waitForLockRequest(sql: postgres.Sql, table: string, mode: string): Promise<void> {
+  for (let i = 0; i < 1_000; i++) {
+    const [row] = await sql`
+      SELECT 1 FROM pg_locks
+      WHERE relation = to_regclass(${table}) AND mode = ${mode} AND NOT granted
+    `;
+    if (row) return;
+    await sleep(5);
+  }
+  throw new Error(`no backend waited for ${mode} on ${table}`);
+}
+
+/** A session row, a reader that will write it, and a migration that locks it weakly then strongly. */
+async function sessionsUpgradeFixture(sql: postgres.Sql, prefix: string, pause = "") {
+  const sessions = `${prefix}_sessions`;
+  await sql.unsafe(`
+    CREATE TABLE ${sessions} (workspace_id uuid, id uuid, title text, PRIMARY KEY (workspace_id, id));
+    INSERT INTO ${sessions} VALUES (gen_random_uuid(), gen_random_uuid(), 'a');
+  `);
+  if (!(await sql`SELECT to_regclass('schema_migrations') AS t`)[0]?.t)
+    await sql`CREATE TABLE schema_migrations (name text PRIMARY KEY)`;
+  // The shape of 1890: a foreign key to the table (SHARE ROW EXCLUSIVE), then
+  // a policy on it (ACCESS EXCLUSIVE).
+  const body = `CREATE TABLE ${prefix}_child (
+  workspace_id uuid, session_id uuid,
+  FOREIGN KEY (workspace_id, session_id) REFERENCES ${sessions}(workspace_id, id)
+);${pause}
+CREATE POLICY ${prefix}_policy ON ${sessions} USING (true);`;
+  return { sessions, body };
+}
 
 describe("ordinary migration lock wait", () => {
   test("fails without partial DDL or receipt, releases its local setting, and retries", async () => {
@@ -25,7 +60,7 @@ ALTER TABLE blocked ADD COLUMN applied integer;`;
         CREATE TABLE schema_migrations (name text PRIMARY KEY);
       `);
       const apply = async () => {
-        await executeMigrationFile(runner, file, body);
+        await executeMigrationFile(runner, file, body, { lockAttempts: 1 });
         await runner`INSERT INTO schema_migrations(name) VALUES (${file})`;
       };
 
@@ -56,6 +91,192 @@ ALTER TABLE blocked ADD COLUMN applied integer;`;
       await locker.end();
     }
   }, 180_000);
+
+  test("reruns the whole body when a lock frees up after a short attempt gave up", async () => {
+    const locker = postgres(blank.databaseUrl, { max: 1 });
+    const runner = postgres(blank.databaseUrl, { max: 1 });
+    const file = "lock_retry_probe.sql";
+    try {
+      await runner.unsafe(`
+        CREATE TABLE retry_first (id integer);
+        CREATE TABLE retry_blocked (id integer);
+        CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY);
+      `);
+      let applied: Promise<void> | undefined;
+      await locker.begin(async (tx) => {
+        await tx`LOCK TABLE retry_blocked IN ACCESS EXCLUSIVE MODE`;
+        applied = executeMigrationFile(
+          runner,
+          file,
+          `ALTER TABLE retry_first ADD COLUMN applied integer;
+ALTER TABLE retry_blocked ADD COLUMN applied integer;`,
+          { recordApplied: true },
+        );
+        // Several 300 ms attempts give up while this lock is held.
+        await sleep(1_000);
+      });
+      await applied;
+      const columns = await runner`
+        SELECT table_name FROM information_schema.columns
+        WHERE table_name IN ('retry_first', 'retry_blocked') AND column_name = 'applied'
+        ORDER BY table_name
+      `;
+      expect(columns.map((row) => row.table_name)).toEqual(["retry_blocked", "retry_first"]);
+      expect([...(await runner`SELECT name FROM schema_migrations WHERE name = ${file}`)]).toEqual([
+        { name: file },
+      ]);
+    } finally {
+      await runner.end();
+      await locker.end();
+    }
+  }, 180_000);
+
+  test("the last attempt waits as long as the runner did before retries", async () => {
+    const locker = postgres(blank.databaseUrl, { max: 1 });
+    const runner = postgres(blank.databaseUrl, { max: 1 });
+    try {
+      await runner`CREATE TABLE final_wait (id integer)`;
+      let applied: Promise<void> | undefined;
+      await locker.begin(async (tx) => {
+        await tx`LOCK TABLE final_wait IN ACCESS EXCLUSIVE MODE`;
+        applied = executeMigrationFile(
+          runner,
+          "final_wait_probe.sql",
+          "ALTER TABLE final_wait ADD COLUMN applied integer;",
+          { lockAttempts: 2 },
+        );
+        // Longer than a 300 ms attempt plus its pause, shorter than 5 s.
+        await sleep(2_000);
+      });
+      await applied;
+      const [column] = await runner`
+        SELECT COUNT(*)::int AS count FROM information_schema.columns
+        WHERE table_name = 'final_wait' AND column_name = 'applied'
+      `;
+      expect(column?.count).toBe(1);
+    } finally {
+      await runner.end();
+      await locker.end();
+    }
+  }, 180_000);
+
+  test("a foreign key then a policy aborts a reader that then writes the table", async () => {
+    const app = postgres(blank.databaseUrl, { max: 1 });
+    const runner = postgres(blank.databaseUrl, { max: 1 });
+    const observer = postgres(blank.databaseUrl, { max: 1 });
+    try {
+      const { sessions, body } = await sessionsUpgradeFixture(runner, "old_order");
+      let migration: Promise<void> | undefined;
+      const transaction = app.begin(async (tx) => {
+        await tx.unsafe(`SELECT title FROM ${sessions}`);
+        migration = executeMigrationFile(runner, "old_order_probe.sql", body, {
+          lockAttempts: 1,
+          lockFirst: [],
+        });
+        // The migration holds SHARE ROW EXCLUSIVE from the foreign key and
+        // waits for ACCESS EXCLUSIVE behind this reader; writing now closes
+        // the cycle, and PostgreSQL aborts the write at once.
+        await waitForLockRequest(observer, sessions, "AccessExclusiveLock");
+        await tx.unsafe(`UPDATE ${sessions} SET title = 'b'`);
+      });
+      await expect(transaction).rejects.toMatchObject({ code: "40P01" });
+      await migration;
+      const [row] = await observer.unsafe(`SELECT title FROM ${sessions}`);
+      expect(row?.title).toBe("a");
+    } finally {
+      await observer.end();
+      await runner.end();
+      await app.end();
+    }
+  }, 180_000);
+
+  test("taking the strongest lock first lets the reader write and the migration apply", async () => {
+    const app = postgres(blank.databaseUrl, { max: 1 });
+    const runner = postgres(blank.databaseUrl, { max: 1 });
+    const observer = postgres(blank.databaseUrl, { max: 1 });
+    try {
+      const { sessions, body } = await sessionsUpgradeFixture(runner, "lock_first");
+      let migration: Promise<void> | undefined;
+      await app.begin(async (tx) => {
+        await tx.unsafe(`SELECT title FROM ${sessions}`);
+        migration = executeMigrationFile(runner, "lock_first_probe.sql", body, {
+          lockFirst: [sessions],
+          recordApplied: true,
+        });
+        // The migration waits for ACCESS EXCLUSIVE holding nothing on the
+        // table, so the reader's write cannot close a cycle.
+        await waitForLockRequest(observer, sessions, "AccessExclusiveLock");
+        await tx.unsafe(`UPDATE ${sessions} SET title = 'b'`);
+      });
+      await migration;
+      const [policy] = await observer`
+        SELECT COUNT(*)::int AS count FROM pg_policies WHERE policyname = 'lock_first_policy'
+      `;
+      expect(policy?.count).toBe(1);
+      const [row] = await observer.unsafe(`SELECT title FROM ${sessions}`);
+      expect(row?.title).toBe("b");
+      expect([
+        ...(await observer`SELECT name FROM schema_migrations WHERE name = 'lock_first_probe.sql'`),
+      ]).toHaveLength(1);
+    } finally {
+      await observer.end();
+      await runner.end();
+      await app.end();
+    }
+  }, 180_000);
+
+  for (const [label, lockAttempts] of [
+    ["fails a single attempt", 1],
+    ["is rerun until it applies", undefined],
+  ] as const)
+    test(`a migration aborted as the deadlock victim ${label}`, async () => {
+      const app = postgres(blank.databaseUrl, { max: 1 });
+      const runner = postgres(blank.databaseUrl, { max: 1 });
+      const observer = postgres(blank.databaseUrl, { max: 1 });
+      const prefix = lockAttempts === 1 ? "victim_once" : "victim_rerun";
+      try {
+        const { sessions, body } = await sessionsUpgradeFixture(
+          runner,
+          prefix,
+          "\nSELECT pg_catalog.pg_sleep(0.5);",
+        );
+        let migration: Promise<unknown> | undefined;
+        await app.begin(async (tx) => {
+          await tx.unsafe(`SELECT title FROM ${sessions}`);
+          migration = executeMigrationFile(runner, `${prefix}.sql`, body, {
+            ...(lockAttempts === undefined ? {} : { lockAttempts }),
+            lockFirst: [],
+          }).then(
+            () => null,
+            (error: unknown) => error,
+          );
+          // During the pause the write queues behind the foreign key's SHARE
+          // ROW EXCLUSIVE; the policy's ACCESS EXCLUSIVE request then closes
+          // the cycle and PostgreSQL aborts the migration at once.
+          await sleep(150);
+          await tx.unsafe(`UPDATE ${sessions} SET title = 'b'`);
+        });
+        const outcome = await migration;
+        const [policy] = await observer`
+          SELECT COUNT(*)::int AS count FROM pg_policies WHERE policyname = ${`${prefix}_policy`}
+        `;
+        if (lockAttempts === 1) {
+          expect(outcome).toMatchObject({ code: "40P01" });
+          expect(policy?.count).toBe(0);
+        } else {
+          expect(outcome).toBeNull();
+          expect(policy?.count).toBe(1);
+        }
+      } finally {
+        await observer.end();
+        await runner.end();
+        await app.end();
+      }
+    }, 180_000);
+
+  test("1890 takes ACCESS EXCLUSIVE on sessions before its foreign key", () => {
+    expect(LOCK_FIRST_MIGRATIONS["1890_session_opening_search.sql"]).toEqual(["sessions"]);
+  });
 
   test("a migration-specific SET LOCAL overrides the default within its body", async () => {
     const runner = postgres(blank.databaseUrl, { max: 1 });
