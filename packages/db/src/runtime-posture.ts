@@ -2489,7 +2489,7 @@ export const FORCE_RLS_TABLES = [
   "remember_knowledge_confirmation_receipts",
   "remember_knowledge_memory_materializations",
   "retained_screenshot_artifacts",
-  // 1879: retired group IDs must not be admitted again after tree deletion.
+  // 1884: retired group IDs must not be admitted again after tree deletion.
   "retired_session_sandbox_groups",
   "rig_changes",
   "rig_versions",
