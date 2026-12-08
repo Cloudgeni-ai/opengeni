@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Model, ModelRequest, ModelResponse } from "@openai/agents";
 import {
   applyPromptEpochPrefix,
+  extendPromptEpochTools,
   promptEpochPrefix,
   resolvePromptEpoch,
   type PromptEpochPrefix,
@@ -103,6 +104,29 @@ describe("applyPromptEpochPrefix", () => {
     expect("systemInstructions" in applied).toBe(false);
   });
 
+  test("a changed literal value is a changed shape, even when it holds a description", () => {
+    const mode = (description: string) =>
+      fn("search", "Search. (v2)", {
+        query: { type: "string" },
+        mode: { const: { kind: "exact", description } },
+        scope: { enum: [{ description }], default: { description }, description: "Scope (v2)" },
+      });
+    const epoch = promptEpochPrefix(request("x", [mode("old")]));
+    // A reworded annotation keeps the epoch's text…
+    const reworded = applyPromptEpochPrefix(request("x", [mode("old")]), {
+      ...epoch,
+      tools: [{ ...epoch.tools[0]!, description: "Search. (v1)" }],
+    });
+    expect((reworded.tools[0] as { description: string }).description).toBe("Search. (v1)");
+    // …but a different literal is what the running tool accepts: sent as it now is.
+    const changed = mode("new");
+    const applied = applyPromptEpochPrefix(request("x", [changed]), {
+      ...epoch,
+      tools: [{ ...epoch.tools[0]!, description: "Search. (v1)" }],
+    });
+    expect(applied.tools[0]).toBe(changed as never);
+  });
+
   test("a failing resolver sends the request as rendered", async () => {
     const fresh = request("fresh", [fn("search", "Search.")]);
     expect(
@@ -112,6 +136,79 @@ describe("applyPromptEpochPrefix", () => {
     ).toBe(fresh);
     expect(await resolvePromptEpoch(fresh, async () => null)).toBe(fresh);
     expect(await resolvePromptEpoch(fresh, undefined)).toBe(fresh);
+  });
+});
+
+describe("extendPromptEpochTools", () => {
+  const names = (tools: readonly { name: string }[] | null) => tools?.map((tool) => tool.name);
+
+  test("nothing to add when the request sends only the epoch's tools", () => {
+    const fresh = promptEpochPrefix(
+      request("x", [fn("search", "Search. (v2)", { query: { type: "string" } })]),
+    );
+    expect(extendPromptEpochTools(EPOCH.tools, fresh.tools)).toBeNull();
+  });
+
+  test("appends new tools in the request's order and keeps tools the request left out", () => {
+    const fresh = promptEpochPrefix(
+      request("x", [fn("alpha", "Alpha."), fn("search", "Search. (v2)"), fn("zeta", "Zeta.")]),
+    );
+    expect(names(extendPromptEpochTools(EPOCH.tools, fresh.tools))).toEqual([
+      "read_file",
+      "search",
+      "web_search",
+      "alpha",
+      "zeta",
+    ]);
+  });
+
+  test("replaces in place a tool whose parameters changed shape", () => {
+    const changed = fn("search", "Search. (v2)", {
+      query: { type: "string" },
+      limit: { type: "integer" },
+    });
+    const fresh = promptEpochPrefix(request("x", [changed]));
+    const extended = extendPromptEpochTools(EPOCH.tools, fresh.tools)!;
+    expect(names(extended)).toEqual(["read_file", "search", "web_search"]);
+    expect(extended[1]).toEqual(fresh.tools[0]!);
+  });
+
+  test("the grown list sends this request exactly as the epoch did", () => {
+    const fresh = request("fresh", [
+      fn("zeta", "Zeta."),
+      fn("search", "Search. (v2)", { query: { type: "string" }, limit: { type: "integer" } }),
+      fn("read_file", "Read a file. (v2)", { path: { type: "string" } }),
+      fn("alpha", "Alpha."),
+    ]);
+    const extended = extendPromptEpochTools(EPOCH.tools, promptEpochPrefix(fresh).tools)!;
+    expect(JSON.stringify(applyPromptEpochPrefix(fresh, { ...EPOCH, tools: extended }))).toBe(
+      JSON.stringify(applyPromptEpochPrefix(fresh, EPOCH)),
+    );
+  });
+
+  test("a release that rewords a tool added later keeps its first-sent text and place", () => {
+    const first = request("x", [fn("zeta", "Zeta. (v1)"), fn("search", "Search. (v1)")]);
+    const grown = {
+      ...EPOCH,
+      tools: extendPromptEpochTools(EPOCH.tools, promptEpochPrefix(first).tools)!,
+    };
+    const later = request("x", [
+      fn("alpha", "Alpha. (v2)"),
+      fn("search", "Search. (v2)"),
+      fn("zeta", "Zeta. (v2)"),
+    ]);
+    const sentFirst = applyPromptEpochPrefix(first, grown).tools.map((tool) =>
+      JSON.stringify(tool),
+    );
+    const sentLater = applyPromptEpochPrefix(later, grown).tools.map((tool) =>
+      JSON.stringify(tool),
+    );
+    expect(sentLater.slice(0, sentFirst.length)).toEqual(sentFirst);
+    expect(names(sentLater.map((tool) => JSON.parse(tool) as { name: string }))).toEqual([
+      "search",
+      "zeta",
+      "alpha",
+    ]);
   });
 });
 

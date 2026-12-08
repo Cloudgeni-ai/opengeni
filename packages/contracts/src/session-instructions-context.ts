@@ -8,11 +8,14 @@
  * item, inserted before the first turn that sees it. Each item describes the
  * current instructions against the ones in the epoch's system prompt, so the
  * newest item replaces older ones; it shows the changed lines with a line of
- * context, or the whole text when that is shorter. Compaction drops these
- * items: the next epoch's system prompt carries the current instructions.
+ * context (more where one line would not say where a change goes), or the
+ * whole text when that is shorter. Compaction drops these items: the next
+ * epoch's system prompt carries the current instructions.
  *
  * The text is a pure function of the epoch's instructions and the current
- * ones, so two turns compare items by their exact text.
+ * ones, and a diff says exactly where each change goes in the epoch's
+ * instructions, so the same text always means the same instructions: two
+ * turns compare items by their exact text.
  */
 export const SESSION_INSTRUCTIONS_CONTEXT_PREFIX = "<opengeni_session_instructions>\n";
 export const SESSION_INSTRUCTIONS_CONTEXT_SUFFIX = "\n</opengeni_session_instructions>";
@@ -28,8 +31,13 @@ const RESTORED =
   "This session's instructions are again exactly the session instructions in the system prompt: earlier blocks like this one no longer apply.";
 const KNOWN_HEADS = [UPDATED, REMOVED, RESTORED];
 
-/** Lines of unchanged context shown around each change. */
-const CONTEXT_LINES = 1;
+/**
+ * Lines of unchanged context shown around each change: one, or more where a
+ * change's original lines with that context occur more than once in the
+ * epoch's instructions (for example identical blocks in two sections), so the
+ * diff never leaves open where a change goes.
+ */
+const CONTEXT_STEPS = [1, 2, 3, 5, 8, 13];
 /** Largest changed region (lines before × lines after) diffed line by line. */
 const DIFF_MAX_CELLS = 1_000_000;
 
@@ -84,27 +92,56 @@ function lineEdits(before: readonly string[], after: readonly string[]): DiffLin
   return edits;
 }
 
-/** The changed lines with their context, unchanged runs between them shown as "…". */
-function renderEdits(edits: readonly DiffLine[]): string {
+/** The changed lines with `context` unchanged lines around them, as runs of adjacent lines. */
+function editHunks(edits: readonly DiffLine[], context: number): DiffLine[][] {
   const shown = new Array<boolean>(edits.length).fill(false);
   edits.forEach((edit, index) => {
     if (edit.op === " ") return;
-    const from = Math.max(0, index - CONTEXT_LINES);
-    const to = Math.min(edits.length - 1, index + CONTEXT_LINES);
+    const from = Math.max(0, index - context);
+    const to = Math.min(edits.length - 1, index + context);
     for (let k = from; k <= to; k++) shown[k] = true;
   });
-  const lines: string[] = [];
-  let skipped = false;
+  const hunks: DiffLine[][] = [];
+  let hunk: DiffLine[] | null = null;
   edits.forEach((edit, index) => {
     if (!shown[index]) {
-      skipped = true;
+      hunk = null;
       return;
     }
-    if (skipped && lines.length > 0) lines.push("…");
-    skipped = false;
-    lines.push(`${edit.op} ${edit.line}`.trimEnd());
+    if (!hunk) hunks.push((hunk = []));
+    hunk.push(edit);
   });
-  return lines.join("\n");
+  return hunks;
+}
+
+/** How often `run` occurs as consecutive lines of `lines`, counting to two at most. */
+function occurrences(lines: readonly string[], run: readonly string[]): number {
+  if (run.length === 0) return 2;
+  let found = 0;
+  for (let start = 0; start + run.length <= lines.length; start++) {
+    let index = 0;
+    while (index < run.length && lines[start + index] === run[index]) index += 1;
+    if (index === run.length && ++found === 2) break;
+  }
+  return found;
+}
+
+/** Whether every hunk's original lines occur exactly once in `before`: the diff says where each change goes. */
+function hunksAnchored(before: readonly string[], hunks: readonly DiffLine[][]): boolean {
+  return hunks.every(
+    (hunk) =>
+      occurrences(
+        before,
+        hunk.filter((edit) => edit.op !== "+").map((edit) => edit.line),
+      ) === 1,
+  );
+}
+
+/** The hunks' lines, unchanged runs between them shown as "…". */
+function renderHunks(hunks: readonly DiffLine[][]): string {
+  return hunks
+    .map((hunk) => hunk.map((edit) => `${edit.op} ${edit.line}`.trimEnd()).join("\n"))
+    .join("\n…\n");
 }
 
 function utf8Bytes(text: string): number {
@@ -126,10 +163,18 @@ export function sessionInstructionsContextText(
   if (!after) return REMOVED;
   const full = `${UPDATED}\n\n${FULL_INTRO}\n\n${after}`;
   if (!before) return full;
-  const edits = lineEdits(before.split("\n"), after.split("\n"));
+  const beforeLines = before.split("\n");
+  const edits = lineEdits(beforeLines, after.split("\n"));
   if (!edits) return full;
-  const diff = `${UPDATED}\n\n${DIFF_INTRO}\n\n${renderEdits(edits)}`;
-  return utf8Bytes(diff) < utf8Bytes(full) ? diff : full;
+  // The least context that says where every change goes; more context only
+  // grows the diff, so the first anchored one decides against the full text.
+  for (const context of CONTEXT_STEPS) {
+    const hunks = editHunks(edits, context);
+    if (!hunksAnchored(beforeLines, hunks)) continue;
+    const diff = `${UPDATED}\n\n${DIFF_INTRO}\n\n${renderHunks(hunks)}`;
+    return utf8Bytes(diff) < utf8Bytes(full) ? diff : full;
+  }
+  return full;
 }
 
 export function sessionInstructionsContextItem(text: string): Record<string, unknown> {

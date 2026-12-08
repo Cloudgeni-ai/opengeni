@@ -17,6 +17,7 @@ import {
   createDb,
   createSession,
   ensureSessionTurnContextSnapshots,
+  extendSessionPromptEpochTools,
   readActiveSessionHistory,
   readSessionPromptEpoch,
   settleSessionPromptEpoch,
@@ -181,7 +182,18 @@ async function fixture() {
       replacementItems: [{ type: "message", role: "user", content: "work" }],
       summaryItem: { type: "message", role: "user", content: "Summary." },
     });
-  return { claim, settle, history, snapshot, epoch, read, compact };
+  const extend = (
+    turn: Turn,
+    input: { generation: number; expectedTools: string; tools: string; modelKey?: string },
+  ) =>
+    extendSessionPromptEpochTools(client.db, {
+      ...identity(turn),
+      modelKey: input.modelKey ?? MODEL,
+      generation: input.generation,
+      expectedTools: input.expectedTools,
+      tools: input.tools,
+    });
+  return { claim, settle, history, snapshot, epoch, read, compact, extend };
 }
 
 test("an epoch keeps its first prompt until compaction; each model has its own", async () => {
@@ -229,6 +241,48 @@ test("a fenced-out attempt writes no epoch and reads the stored one", async () =
   await f.epoch(second, { instructions: "Live" });
   await f.settle(second);
   expect((await f.epoch(first, { instructions: "Late" }))?.instructions).toBe("Live");
+});
+
+test("an epoch's tools grow only from its expected list, on the live history, by the live attempt", async () => {
+  const f = await fixture();
+  const first = await f.claim();
+  await f.snapshot(first, { catalog: catalog(["a", "A"]) });
+  const started = (await f.epoch(first, { instructions: "Prompt v1" }))!;
+  const grown = JSON.stringify([
+    ...(JSON.parse(started.tools) as unknown[]),
+    { type: "function", name: "b", description: "Added later." },
+  ]);
+  // A stale expectation (another list) writes nothing.
+  expect(
+    await f.extend(first, { generation: started.generation, expectedTools: "[]", tools: grown }),
+  ).toBeNull();
+  const extended = await f.extend(first, {
+    generation: started.generation,
+    expectedTools: started.tools,
+    tools: grown,
+  });
+  expect(extended?.tools).toBe(grown);
+  expect(extended?.instructions).toBe("Prompt v1");
+  expect((await f.read())?.tools).toBe(grown);
+  // A later request of the epoch reads the grown list.
+  expect((await f.epoch(first, { instructions: "Prompt v2" }))?.tools).toBe(grown);
+  await f.settle(first);
+
+  // The settled attempt is fenced out.
+  expect(
+    await f.extend(first, { generation: started.generation, expectedTools: grown, tools: "[]" }),
+  ).toBeNull();
+  expect((await f.read())?.tools).toBe(grown);
+
+  // After compaction the old generation's epoch is not the live one: nothing is written.
+  const second = await f.claim();
+  await f.snapshot(second, { catalog: catalog(["a", "A"]) });
+  expect((await f.compact(second)).applied).toBe(true);
+  expect(
+    await f.extend(second, { generation: started.generation, expectedTools: grown, tools: "[]" }),
+  ).toBeNull();
+  expect(await f.read()).toBeNull();
+  await f.settle(second);
 });
 
 test("a Skill save appends only the changed entries; earlier items never change", async () => {

@@ -33,7 +33,7 @@ history generation and model:
 | `generation` | The live history's lowest active position. Compaction and clearing move it above every earlier position. |
 | `model_key` | `promptEpochModelKey`: provider, upstream model and wire API. |
 | `instructions` | The exact system instructions the epoch sends (null: none). |
-| `tools` | JSON of the epoch's tools: type and name, and for function tools the description and parameters. |
+| `tools` | JSON of the epoch's tools: type and name, and for function tools the description and parameters. It grows during the epoch: a request that sends a tool fresh (new since the epoch, or with parameters of a new shape) adds it (`extendSessionPromptEpochTools`), so later requests keep the bytes it sent. Text already in the list never changes otherwise. |
 | `session_instructions` | The session's own instructions the epoch's system prompt carries. |
 | `history_projection_revision` | How the epoch projects stored history (see below). |
 | `skill_versions` | JSON of Skill id to the content version the live history last told the model about. The notices are history items every model of the live history reads, so all epochs of a generation hold the same versions, and a model switch's new epoch takes them over. The one column that advances during an epoch: bookkeeping, never prompt bytes. |
@@ -53,11 +53,20 @@ extends exactly what ordinary requests sent:
 
 - the epoch's system instructions replace the fresh ones;
 - tools the epoch holds come first, in the epoch's order. A function tool
-  whose parameters have the epoch's shape (descriptions ignored) keeps the
-  epoch's description and parameter descriptions;
+  whose parameters have the epoch's shape (equal without annotations:
+  descriptions, titles, examples and comments, removed only where a schema
+  sits, never inside literal values such as `const`, `enum` or `default`)
+  keeps the epoch's description and parameters;
 - a tool whose parameters changed shape is sent as rendered, because its
   calls must match the tool that runs them. Tools new since the epoch follow
   in rendered order, and tools that are gone are not sent.
+
+A request that sends a tool fresh (new, or reshaped) then adds it to the
+stored epoch: a new tool after the epoch's tools in the order it was sent, a
+reshaped tool in place. The grown list sends that request exactly as before;
+it only keeps a later release from rewording, or a later addition from
+reordering, what that request sent. A tool that leaves and returns takes its
+old place.
 
 Only text and order come from the epoch. Which tools exist and what they
 accept is always the current turn's.
@@ -70,13 +79,13 @@ accept is always the current turn's.
 | Conditional modules and tool-availability clauses (compute, Connected Machine, learning modes, agent questions, media, goals, subagents and similar) | Frozen in the epoch. The tools themselves still follow the turn. |
 | Codemode, code-search and Git-binding directives; legacy governance and memory blocks in the prompt | Frozen in the epoch. |
 | Agent instructions (`sessions.agent_prompt_revision`) | Frozen in the epoch, as before. Edits arrive as `<opengeni_agent_instructions>` items, and compaction folds them into the revision. |
-| The session's own instructions (`sessions.instructions`, for example `updateSessionAgent`) | Frozen in the epoch. A change appends one `<opengeni_session_instructions>` developer item before the first turn that sees it. Each item is cumulative against the epoch's instructions, so the newest replaces older ones: a line diff with one line of context, or the full text when that is not larger, or a short "removed" or "again exactly the system prompt's" notice. Compaction drops the items, and the next epoch's system prompt carries the current text. |
+| The session's own instructions (`sessions.instructions`, for example `updateSessionAgent`) | Frozen in the epoch. A change appends one `<opengeni_session_instructions>` developer item before the first turn that sees it. Each item is cumulative against the epoch's instructions, so the newest replaces older ones: a line diff with one line of context (more where needed so every hunk's lines occur once in the epoch's instructions, or the full text when no context up to 13 lines does), or the full text when that is not larger, or a short "removed" or "again exactly the system prompt's" notice. Compaction drops the items, and the next epoch's system prompt carries the current text. |
 | Skill index | Appended item, as before. A full `<opengeni_skill_catalog>` starts a history; a Skill save now appends an `<opengeni_skill_catalog_update>` with only the entries added, changed or removed. A changed header or notice, or an update that would not be smaller, appends a full index. Compaction re-adds one full index with the updates folded in. |
 | Skill content (files of a Skill whose name and description stay the same) | Appended item. Each index entry carries a content version (a workspace Skill's revision, or a digest of a session or bundled Skill's files), not rendered in the index. The epochs of the live history record the versions it told the model about (shared across models, so a model switch neither misses nor repeats a notice); before the first turn that sees a newer version of a known Skill, one `<opengeni_skill_updates>` developer item names the updated Skills and asks the model to read them again with `skill_read`. Each item names only what is new since the previous one. A turn decided before its live history had an epoch is frozen without a notice, so a retry never inserts one before input an earlier request sent. Added and removed Skills are already in the index update. Compaction drops the items, and the next epoch starts from the current versions. |
 | Repository Skill index, workspace governance (including learning settings), personal instructions, filesystem layout | Appended items, unchanged. |
 | Goals, time, attachments, turn notices | Turn input and update items, never in the system prompt. Unchanged. |
-| Tool descriptions and parameter descriptions | Frozen in the epoch while the tool keeps its parameter shape. |
-| Tool set and parameter shapes | Sent as the turn has them: the one remaining change inside an epoch. Earlier tools keep their bytes and positions, and new tools follow them. |
+| Tool descriptions and parameter annotations | Frozen in the epoch while the tool keeps its parameter shape, including tools added during the epoch, from the first request that sent them. |
+| Tool set and parameter shapes | Sent as the turn has them: the one remaining change inside an epoch. Earlier tools keep their bytes and positions, new tools follow them in the order first sent, and a reshaped tool keeps its place with its new text frozen from then on. |
 | History projection | The epoch records its revision; see below. |
 
 ## History projection

@@ -29,6 +29,8 @@ CREATE TABLE session_prompt_epochs (
   instructions text,
   -- JSON text (key order is part of the bytes, which jsonb would not keep):
   -- each function tool's type, name, description and parameters.
+  -- It grows as requests send tools fresh (a tool added since, or one whose
+  -- parameters changed shape), so later requests keep those bytes too.
   tools text NOT NULL,
   -- The session's own instructions the system prompt above carries, so
   -- later changes arrive as history items (docs/prompt-epochs.md).

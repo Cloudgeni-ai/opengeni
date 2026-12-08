@@ -167,6 +167,60 @@ export async function settleSessionPromptEpoch(
 }
 
 /**
+ * Grow the tool list of the epoch a request of this attempt sent from
+ * (docs/prompt-epochs.md): `tools` replaces `expectedTools` when the epoch of
+ * the current live history and model still holds exactly those, under the
+ * attempt's write fence. Returns the updated epoch, or null when the attempt
+ * is fenced out, the live history moved on, or the tools are no longer the
+ * expected ones. The caller sends the same bytes either way; only later
+ * requests read the grown list.
+ */
+export async function extendSessionPromptEpochTools(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    expectedExecutionGeneration: number;
+    expectedAttemptId: string;
+    modelKey: string;
+    generation: number;
+    expectedTools: string;
+    tools: string;
+  },
+): Promise<SessionPromptEpoch | null> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) =>
+      scopedDb.transaction(async (tx) => {
+        const fence = await lockTurnAttemptWriteFenceTx(tx, {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          executionGeneration: input.expectedExecutionGeneration,
+          attemptId: input.expectedAttemptId,
+        });
+        if (!fence.allowed) return null;
+        const [updated] = await rawRows<SessionPromptEpochRow>(
+          tx,
+          sql`update session_prompt_epochs e set tools = ${input.tools}
+            where e.workspace_id = ${input.workspaceId}::uuid
+              and e.session_id = ${input.sessionId}::uuid
+              and e.model_key = ${input.modelKey}
+              and e.generation = ${String(input.generation)}::numeric
+              and e.generation = ${generationSql(input.workspaceId, input.sessionId)}
+              and e.tools = ${input.expectedTools}
+            returning e.generation, e.model_key, e.instructions, e.tools,
+              e.session_instructions, e.history_projection_revision, e.skill_versions`,
+        );
+        return updated ? mapEpoch(updated) : null;
+      }),
+  );
+}
+
+/**
  * The Skill versions the session's current live history last told the model
  * about, read from any of its epochs (they hold the same versions), or null
  * before the live history has an epoch. Read-only.

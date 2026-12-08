@@ -1,4 +1,5 @@
 import type { ModelRequest } from "@openai/agents";
+import { executableToolSchema } from "@opengeni/contracts";
 
 /**
  * Prompt epochs (see `docs/prompt-epochs.md`).
@@ -74,24 +75,81 @@ export function promptEpochPrefix(
 }
 
 /**
- * A JSON value with every string `description` removed and object keys
- * sorted: two schemas with the same shape compare equal however their prose
- * reads. Descriptions are guidance; everything else decides what a call may
- * contain.
+ * A JSON value with object keys sorted, so that key order never decides
+ * equality.
  */
-function schemaShape(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(schemaShape);
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson);
   if (!isRecord(value)) return value;
   const shaped: Record<string, unknown> = {};
-  for (const key of Object.keys(value).sort()) {
-    if (key === "description" && typeof value[key] === "string") continue;
-    shaped[key] = schemaShape(value[key]);
-  }
+  for (const key of Object.keys(value).sort()) shaped[key] = canonicalJson(value[key]);
   return shaped;
 }
 
-function sameSchemaShape(left: unknown, right: unknown): boolean {
-  return JSON.stringify(schemaShape(left)) === JSON.stringify(schemaShape(right));
+/**
+ * Two parameter schemas have the same shape when they are equal without
+ * their annotations (descriptions, titles, examples and comments, removed
+ * only where a schema sits, never inside literal values such as `const`,
+ * `enum` or `default`). Annotations are guidance; everything else decides
+ * what a call may contain.
+ */
+export function samePromptEpochSchemaShape(left: unknown, right: unknown): boolean {
+  return (
+    JSON.stringify(canonicalJson(executableToolSchema(left))) ===
+    JSON.stringify(canonicalJson(executableToolSchema(right)))
+  );
+}
+
+/** Whether a request sends `frozen`'s description and parameters for a tool with `parameters`. */
+function keepsFrozenText(frozen: PromptEpochTool, parameters: unknown): boolean {
+  return (
+    frozen.type === "function" &&
+    typeof frozen.description === "string" &&
+    frozen.parameters !== undefined &&
+    samePromptEpochSchemaShape(parameters, frozen.parameters)
+  );
+}
+
+/**
+ * The epoch's tool list grown by what a request sends fresh, or null when
+ * the request sends nothing fresh:
+ *
+ * - a tool new since the epoch is appended, in the request's order;
+ * - a tool whose frozen text the request cannot keep (its parameters changed
+ *   shape) is replaced in place by the request's text.
+ *
+ * Tools the request does not send stay, so a tool that returns takes its old
+ * place. Applied to the same request, the grown list sends exactly the bytes
+ * the epoch's list does; it only keeps later requests from rewording or
+ * reordering what this request sent fresh.
+ */
+export function extendPromptEpochTools(
+  epochTools: readonly PromptEpochTool[],
+  freshTools: readonly PromptEpochTool[],
+): PromptEpochTool[] | null {
+  const tools = [...epochTools];
+  const index = new Map<string, number>();
+  tools.forEach((tool, at) => {
+    const key = toolKey(tool);
+    if (!index.has(key)) index.set(key, at);
+  });
+  let changed = false;
+  for (const tool of freshTools) {
+    const key = toolKey(tool);
+    const at = index.get(key);
+    if (at === undefined) {
+      index.set(key, tools.length);
+      tools.push(tool);
+      changed = true;
+      continue;
+    }
+    const frozen = tools[at]!;
+    if (keepsFrozenText(frozen, tool.parameters)) continue;
+    if (JSON.stringify(frozen) === JSON.stringify(tool)) continue;
+    tools[at] = tool;
+    changed = true;
+  }
+  return changed ? tools : null;
 }
 
 /**
@@ -128,12 +186,7 @@ export function applyPromptEpochPrefix(
     if (!current || placed.has(key)) continue;
     placed.add(key);
     const record = current as unknown as Record<string, unknown>;
-    if (
-      frozen.type === "function" &&
-      typeof frozen.description === "string" &&
-      frozen.parameters !== undefined &&
-      sameSchemaShape(record.parameters, frozen.parameters)
-    ) {
+    if (keepsFrozenText(frozen, record.parameters)) {
       tools.push({
         ...record,
         description: frozen.description,

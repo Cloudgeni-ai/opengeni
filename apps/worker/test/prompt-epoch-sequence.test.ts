@@ -61,6 +61,8 @@ type State = {
   skills: SkillCatalogDescriptor[];
   /** Tool names; the render lists them sorted, so an added tool may land in the middle. */
   tools: string[];
+  /** Tools whose parameters have a second, optional property (a changed shape). */
+  reshaped?: string[];
   goal: string | null;
 };
 
@@ -80,7 +82,7 @@ function skill(index: number, description = `Guidance for area ${index}.`): Skil
   };
 }
 
-function renderTool(name: string, release: number) {
+function renderTool(name: string, release: number, reshaped = false) {
   return {
     type: "function",
     name,
@@ -89,6 +91,9 @@ function renderTool(name: string, release: number) {
       type: "object",
       properties: {
         input: { type: "string", description: `The ${name} input (release ${release}).` },
+        ...(reshaped
+          ? { limit: { type: "integer", description: `At most (release ${release}).` } }
+          : {}),
       },
       required: ["input"],
       additionalProperties: false,
@@ -187,6 +192,18 @@ function session(options: { promptEpochs: boolean }) {
         return epoch;
       },
       read: async (_db, input) => epochs.get(key(input.modelKey)) ?? null,
+      // Replaces the live epoch's tools when it still holds the expected ones.
+      extend: async (_db, input) => {
+        const stored = epochs.get(key(input.modelKey));
+        if (
+          !stored ||
+          stored.generation !== input.generation ||
+          stored.tools !== input.expectedTools
+        )
+          return null;
+        stored.tools = input.tools;
+        return stored;
+      },
       onError: (error) => {
         throw error;
       },
@@ -254,7 +271,9 @@ function session(options: { promptEpochs: boolean }) {
       systemInstructions: renderSystem(state),
       input: structuredClone(history),
       modelSettings: {},
-      tools: [...state.tools].sort().map((name) => renderTool(name, state.release)),
+      tools: [...state.tools]
+        .sort()
+        .map((name) => renderTool(name, state.release, state.reshaped?.includes(name))),
       outputType: "text",
       handoffs: [],
       tracing: false,
@@ -544,6 +563,60 @@ describe("prompt epochs over a long chat", () => {
     const backOnA = await chat.turn("the model is switched back", state);
     expect(notices()).toHaveLength(1);
     expect(backOnA.items.slice(0, onB.items.length)).toEqual(onB.items);
+  });
+
+  test("tools added or reshaped later keep their first-sent text and place across releases", async () => {
+    const chat = session({ promptEpochs: true });
+    let state = START;
+    let previous = await chat.turn("first turn", state);
+    const steps: ReadonlyArray<{
+      label: string;
+      change: (state: State) => State;
+      toolsChange?: true;
+      expected?: string[];
+    }> = [
+      {
+        label: "a tool that sorts last is added",
+        change: (s) => ({ ...s, tools: [...s.tools, "zeta_tool"] }),
+        toolsChange: true,
+      },
+      { label: "a release rewords it", change: (s) => ({ ...s, release: 2 }) },
+      {
+        label: "a tool that sorts first is added",
+        change: (s) => ({ ...s, tools: [...s.tools, "alpha_tool"] }),
+        toolsChange: true,
+      },
+      { label: "another release", change: (s) => ({ ...s, release: 3 }) },
+      {
+        // What the running tool accepts changed: the one break no epoch can avoid.
+        label: "a tool's parameters change shape",
+        change: (s) => ({ ...s, reshaped: ["read_file"] }),
+        expected: ["tools changed"],
+      },
+      { label: "a release rewords the reshaped tool", change: (s) => ({ ...s, release: 4 }) },
+      { label: "an ordinary turn at the end", change: (s) => s },
+    ];
+    for (const step of steps) {
+      state = step.change(state);
+      const next = await chat.turn(step.label, state);
+      expect({ step: step.label, breaks: prefixBreaks(previous, next, step) }).toEqual({
+        step: step.label,
+        breaks: step.expected ?? [],
+      });
+      previous = next;
+    }
+    const sent = previous.tools.map(
+      (tool) => JSON.parse(tool) as { name: string; description: string },
+    );
+    expect(sent.map((tool) => tool.name)).toEqual([
+      "exec_command",
+      "read_file",
+      "web_search",
+      "zeta_tool",
+      "alpha_tool",
+    ]);
+    // Each kept the text of the request that first sent it.
+    expect(sent.map((tool) => tool.description.at(-2))).toEqual(["1", "3", "1", "1", "2"]);
   });
 
   test("the same chat without epochs rewrites its prefix (the harness sees the breaks)", async () => {

@@ -5,16 +5,18 @@ import {
   type SkillContentVersion,
 } from "@opengeni/contracts";
 import {
+  extendSessionPromptEpochTools,
   readSessionPromptEpoch,
   settleSessionPromptEpoch,
   type Database,
   type SessionPromptEpoch,
 } from "@opengeni/db";
-import type {
-  PromptEpochPrefix,
-  PromptEpochResolver,
-  PromptEpochTool,
-  SkillCatalogDescriptor,
+import {
+  extendPromptEpochTools,
+  type PromptEpochPrefix,
+  type PromptEpochResolver,
+  type PromptEpochTool,
+  type SkillCatalogDescriptor,
 } from "@opengeni/runtime";
 
 /**
@@ -23,8 +25,11 @@ import type {
  * Each model run (`runtime.runStream`) gets its own resolver: its first
  * request settles the epoch of the session's current live history and model
  * (storing what it renders when none exists), and every later request of the
- * run reuses that answer. Compaction inside an activity ends the run and
- * starts a new one, whose resolver then finds the new live history.
+ * run reuses that answer. A request that sends a tool fresh (new since the
+ * epoch, or with parameters of a new shape) adds it to the stored epoch, so
+ * a later release or a later added tool cannot reword or move it.
+ * Compaction inside an activity ends the run and starts a new one, whose
+ * resolver then finds the new live history.
  *
  * A database failure never fails inference: the request goes as rendered,
  * which is what every request did before epochs.
@@ -90,41 +95,75 @@ export function createPromptEpochBinding(input: {
   /** Test seams. */
   settle?: typeof settleSessionPromptEpoch;
   read?: typeof readSessionPromptEpoch;
+  extend?: typeof extendSessionPromptEpochTools;
 }): PromptEpochBinding {
   const settle = input.settle ?? settleSessionPromptEpoch;
   const read = input.read ?? readSessionPromptEpoch;
+  const extend = input.extend ?? extendSessionPromptEpochTools;
   const scope = {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
     sessionId: input.sessionId,
     modelKey: input.modelKey,
   };
+  const fence = {
+    turnId: input.turnId,
+    expectedExecutionGeneration: input.executionGeneration,
+    expectedAttemptId: input.attemptId,
+  };
   return {
     resolver: () => {
-      let settled: Promise<PromptEpochPrefix | null> | undefined;
-      return (fresh) => {
-        settled ??= settle(input.db, {
-          ...scope,
-          turnId: input.turnId,
-          expectedExecutionGeneration: input.executionGeneration,
-          expectedAttemptId: input.attemptId,
-          fresh: {
-            instructions: fresh.instructions,
-            tools: promptEpochToolsText(fresh.tools),
-            sessionInstructions: input.sessionInstructions,
-            skillVersions: skillContentVersionsText(skillContentVersionMap(input.skills)),
-            // A new epoch projects history the current way; an existing one
-            // keeps the revision it recorded.
-            historyProjectionRevision: CURRENT_HISTORY_PROJECTION_REVISION,
-          },
-        }).then(
-          (epoch) => (epoch ? promptEpochPrefixFromStored(epoch) : null),
-          (error: unknown) => {
+      // undefined: not settled yet; null: this run sends requests as rendered.
+      let epoch: SessionPromptEpoch | null | undefined;
+      // False once the store declined a write (a fenced-out attempt).
+      let extensible = true;
+      let previous: Promise<unknown> = Promise.resolve();
+      const resolve = async (fresh: PromptEpochPrefix): Promise<PromptEpochPrefix | null> => {
+        if (epoch === undefined) {
+          epoch = await settle(input.db, {
+            ...scope,
+            ...fence,
+            fresh: {
+              instructions: fresh.instructions,
+              tools: promptEpochToolsText(fresh.tools),
+              sessionInstructions: input.sessionInstructions,
+              skillVersions: skillContentVersionsText(skillContentVersionMap(input.skills)),
+              // A new epoch projects history the current way; an existing one
+              // keeps the revision it recorded.
+              historyProjectionRevision: CURRENT_HISTORY_PROJECTION_REVISION,
+            },
+          }).catch((error: unknown) => {
             input.onError?.(error);
             return null;
-          },
-        );
-        return settled;
+          });
+        }
+        if (!epoch) return null;
+        const prefix = promptEpochPrefixFromStored(epoch);
+        if (!prefix) return null;
+        const tools = extendPromptEpochTools(prefix.tools, fresh.tools);
+        if (!tools || !extensible) return prefix;
+        // The grown list sends this request's bytes exactly as `prefix` does,
+        // so a failed write changes nothing sent; the next request retries it.
+        try {
+          const extended = await extend(input.db, {
+            ...scope,
+            ...fence,
+            generation: epoch.generation,
+            expectedTools: epoch.tools,
+            tools: promptEpochToolsText(tools),
+          });
+          if (extended) epoch = extended;
+          else extensible = false;
+        } catch (error) {
+          input.onError?.(error);
+        }
+        return { instructions: prefix.instructions, tools };
+      };
+      // Requests of a run resolve in order, each against what the one before stored.
+      return (fresh) => {
+        const next = previous.then(() => resolve(fresh));
+        previous = next.catch(() => undefined);
+        return next;
       };
     },
     stored: async () => {

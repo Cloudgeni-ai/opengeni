@@ -19,7 +19,9 @@ into the prompt, re-appended whole, or not shown at all:
   to the session instructions in the system prompt: a line starting with "- "
   was removed, a line starting with "+ " was added, other lines are unchanged
   context, and "…" stands for unchanged lines left out.' and the changed
-  lines with one line of context) or, when that is not smaller, "The updated
+  lines with one line of context, more when needed so each hunk's lines
+  occur only once in the epoch's instructions) or, when that is not smaller
+  or no context up to 13 lines makes the hunks unambiguous, "The updated
   instructions in full:" and the text. Removal: "This session's instructions
   were removed: the session instructions in the system prompt and any earlier
   block like this one no longer apply." A return to the epoch's text: "This
@@ -40,6 +42,8 @@ into the prompt, re-appended whole, or not shown at all:
 
 Why it is general: it changes when rendered text reaches a session, not what
 any rendered sentence says. The system prompt text itself is unchanged.
+Tools added during an epoch, and tools whose parameters changed shape, keep
+the text of the request that first sent them for the rest of the epoch.
 
 Size: the system prompt is unchanged (0 bytes). An edit of the session's
 instructions adds one item of about 350 bytes plus the changed lines and

@@ -133,6 +133,43 @@ describe("session instructions items", () => {
     );
   });
 
+  test("a change in one of two identical blocks shows enough context to say which", () => {
+    const block = (name: string, retries: number) => [
+      `## ${name}`,
+      "timeout: 30",
+      `retries: ${retries}`,
+      "backoff: 2",
+    ];
+    const text = (staging: number, production: number) =>
+      [
+        ...RULES.slice(0, 30),
+        ...block("Staging", staging),
+        ...RULES.slice(30),
+        ...block("Production", production),
+      ].join("\n");
+    const epoch = text(3, 3);
+    const staging = sessionInstructionsContextText(epoch, text(5, 3));
+    const production = sessionInstructionsContextText(epoch, text(3, 5));
+    // Different instructions never give the same item, which would read as nothing new.
+    expect(staging).not.toBe(production);
+    expect(staging.split("\n\n").at(-1)).toBe(
+      [
+        "  ## Staging",
+        "  timeout: 30",
+        "- retries: 3",
+        "+ retries: 5",
+        "  backoff: 2",
+        "  - Rule 30: keep the 30th thing tidy.",
+      ].join("\n"),
+    );
+    expect(production).toContain("  ## Production\n  timeout: 30\n- retries: 3\n+ retries: 5");
+    // Where no amount of context says it, the full text does.
+    const twins = Array.from({ length: 40 }, () => "Same line.").join("\n");
+    expect(
+      sessionInstructionsContextText(twins, twins.replace("Same line.", "Other line.")),
+    ).toContain("The updated instructions in full:");
+  });
+
   test("the same pair always gives the same text, and no change gives the unchanged text", () => {
     const after = [...RULES.slice(0, 10), "- New.", ...RULES.slice(10)].join("\n");
     expect(sessionInstructionsContextText(RULES.join("\n"), after)).toBe(
