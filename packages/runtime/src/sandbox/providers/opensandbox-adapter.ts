@@ -382,13 +382,26 @@ function secretFilePath(path: string): string {
   return path;
 }
 
-/** `/tmp/opengeni-private/a`, `/tmp/opengeni-private/a/b`, … down to `directory`. */
+/** `/tmp`, `/tmp/opengeni-private`, `/tmp/opengeni-private/a`, … down to
+ * `directory`: every directory a secret file's path passes through. */
 function privateDirectoryLevels(directory: string): string[] {
   const levels: string[] = [];
   for (let level = directory; level !== PRIVATE_ROOT; level = posix.dirname(level)) {
     levels.unshift(level);
   }
-  return [PRIVATE_ROOT, ...levels];
+  return [posix.dirname(PRIVATE_ROOT), PRIVATE_ROOT, ...levels];
+}
+
+/** execd follows symbolic links in every directory of a path it creates,
+ * uploads to, renames into or changes the mode of, and offers no way to
+ * refuse them. A secret file is therefore written only through directories
+ * that execd's own `lstat` reports as directories, so a level the sandbox
+ * replaced with a link (into `/workspace`, which is archived) is refused
+ * before a byte is sent. */
+function redirectedSecretDirectory(level: string): SandboxConfigurationError {
+  return new SandboxConfigurationError(
+    `OpenSandbox secret file not written: ${level} is not a directory (a symbolic link or another file is in its place)`,
+  );
 }
 
 function logicalWorkspacePath(path: string): string {
@@ -1375,6 +1388,7 @@ export class OpenSandboxSession {
       await provider.files.deleteFiles([partial]).catch(() => undefined);
       throw error;
     }
+    await this.assertSecretFileConfined(provider, target);
     // A per-command env file is never written twice, so remembering it would
     // only push out the `{{secretfile:…}}` entries this cache is for.
     if (isSecretEnvFilePath(target)) return;
@@ -1413,31 +1427,72 @@ export class OpenSandboxSession {
     }
   }
 
-  /** Create missing levels as 0700 and force the directory itself to 0700.
-   * Each level is its own request: execd applies a mode only to a directory
-   * it creates, and walks the entries of one request in no fixed order. */
+  /** Create missing levels as 0700 and force the directory itself to 0700,
+   * refusing any level that is not a directory (see
+   * `redirectedSecretDirectory`). Each level is its own request: execd
+   * applies a mode only to a directory it creates, and walks the entries of
+   * one request in no fixed order. */
   private async ensurePrivateDirectory(
     provider: ProviderSandbox,
     directory: string,
   ): Promise<void> {
+    const levels = privateDirectoryLevels(directory);
     const makePrivate = async () =>
       await provider.files.setPermissions([
         { path: directory, mode: EXECD_PRIVATE_DIRECTORY_MODE },
       ]);
     if (this.privateDirectories.has(directory)) {
       try {
-        // Also proves the directory still exists before any byte is sent.
-        await makePrivate();
-        return;
+        // Proves every level is still a directory before any byte is sent.
+        const info = await provider.files.getFileInfo(levels);
+        if (levels.every((level) => info[level]?.type === "directory")) {
+          await makePrivate();
+          return;
+        }
       } catch {
-        this.privateDirectories.delete(directory);
+        // A missing level: walk them below.
       }
+      this.privateDirectories.delete(directory);
     }
-    for (const level of privateDirectoryLevels(directory)) {
-      await provider.files.createDirectories([{ path: level, mode: EXECD_PRIVATE_DIRECTORY_MODE }]);
+    for (const level of levels) {
+      let info = await fileInfoOrNull(provider, level);
+      if (info === null) {
+        await provider.files.createDirectories([
+          level === posix.dirname(PRIVATE_ROOT)
+            ? { path: level }
+            : { path: level, mode: EXECD_PRIVATE_DIRECTORY_MODE },
+        ]);
+        info = await fileInfoOrNull(provider, level);
+      }
+      if (info?.type !== "directory") throw redirectedSecretDirectory(level);
     }
     await makePrivate();
     this.privateDirectories.add(directory);
+  }
+
+  /** After the rename: every level is still a directory and the target a
+   * regular file. A level swapped for a link while the file was on its way
+   * may have taken the bytes elsewhere; the file is removed through the same
+   * path (which reaches wherever it landed) and the write fails. */
+  private async assertSecretFileConfined(provider: ProviderSandbox, target: string): Promise<void> {
+    const levels = privateDirectoryLevels(posix.dirname(target));
+    let failure: unknown;
+    try {
+      const info = await provider.files.getFileInfo([...levels, target]);
+      const redirected = levels.find((level) => info[level]?.type !== "directory");
+      if (redirected === undefined && info[target]?.type === "file") return;
+      failure =
+        redirected === undefined
+          ? new SandboxConfigurationError(
+              "OpenSandbox secret file not written: the delivered file is not a regular file",
+            )
+          : redirectedSecretDirectory(redirected);
+    } catch (error) {
+      failure = error;
+    }
+    this.privateDirectories.delete(posix.dirname(target));
+    await provider.files.deleteFiles([target]).catch(() => undefined);
+    throw failure;
   }
 
   /** True when this session already put exactly these bytes at `target` and a

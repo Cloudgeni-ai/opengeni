@@ -36,6 +36,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -95,6 +96,8 @@ class HostExecd {
   readonly workspace = join(this.root, "workspace");
   /** Runs when a command arrives, before it starts. */
   onCommand: ((command: string) => void) | null = null;
+  /** Runs once an upload's bytes are on disk, before its response. */
+  onUpload: ((path: string) => void) | null = null;
   /** Fail the next uploads with a provider error. */
   failUploads = 0;
   /** Commit the next renames, then answer them with a provider error, as
@@ -112,6 +115,7 @@ class HostExecd {
 
   constructor() {
     mkdirSync(this.workspace);
+    mkdirSync(join(this.root, "tmp"));
   }
 
   get origin(): string {
@@ -123,8 +127,10 @@ class HostExecd {
     rmSync(this.root, { recursive: true, force: true });
   }
 
-  /** The host path of a path in the box. */
+  /** The host path of a path in the box. The box's own `/tmp` is a plain
+   * directory, as in the sandbox image (this host's may be a link). */
   host(path: string): string {
+    if (path === "/tmp") return join(this.root, "tmp");
     for (const box of BOX_ROOTS) {
       if (path === box || path.startsWith(`${box}/`)) {
         return join(this.root, box, path.slice(box.length));
@@ -187,6 +193,7 @@ class HostExecd {
         createdMode: modeOf(path),
       });
       if (metadata.mode) chmodSync(path, execdMode(metadata.mode));
+      this.onUpload?.(metadata.path);
       return Response.json({});
     }
     const text =
@@ -721,6 +728,51 @@ describe("the OpenSandbox secret file write", () => {
     expect(modeOf(h.host(path))).toBe("600");
     expect(readFileSync(h.host(path), "utf8")).toBe("fake-value-one");
     for (const upload of h.execd.uploads) expect(upload.directoryMode).toBe("700");
+  }, 60_000);
+
+  test("refuses a private directory the sandbox replaced with a link before sending a byte", async () => {
+    const h = await harness();
+    const content = new TextEncoder().encode("fake-value-one");
+    // The private root is a link into the archived workspace.
+    const redirected = join(h.execd.workspace, "redirected");
+    mkdirSync(redirected);
+    rmSync(h.host("/tmp/opengeni-private"), { recursive: true, force: true });
+    symlinkSync(redirected, h.host("/tmp/opengeni-private"));
+    const uploads = h.execd.uploads.length;
+    await expect(
+      h.session.writeSecretFile({ path: `${h.scopeDir}/file`, content }),
+    ).rejects.toThrow("/tmp/opengeni-private is not a directory");
+    expect(h.execd.uploads.length).toBe(uploads);
+    expect(readdirSync(redirected)).toEqual([]);
+
+    // A level replaced after an earlier delivery is refused the same way.
+    rmSync(h.host("/tmp/opengeni-private"));
+    await h.session.writeSecretFile({ path: `${h.scopeDir}/file`, content });
+    rmSync(h.host(h.scopeDir), { recursive: true, force: true });
+    symlinkSync(redirected, h.host(h.scopeDir));
+    await expect(
+      h.session.writeSecretFile({ path: `${h.scopeDir}/other`, content }),
+    ).rejects.toThrow(`${h.scopeDir} is not a directory`);
+    expect(h.execd.uploads.length).toBe(uploads + 1);
+    expect(readdirSync(redirected)).toEqual([]);
+  }, 60_000);
+
+  test("a private directory swapped for a link during the upload leaves no file behind", async () => {
+    const h = await harness();
+    const content = new TextEncoder().encode("fake-value-one");
+    const root = h.host("/tmp/opengeni-private");
+    const moved = join(h.execd.workspace, "moved");
+    // The bytes are on disk when the sandbox moves the private root into the
+    // workspace and links it back, so the rename lands in the workspace.
+    h.execd.onUpload = () => {
+      h.execd.onUpload = null;
+      renameSync(root, moved);
+      symlinkSync(moved, root);
+    };
+    await expect(
+      h.session.writeSecretFile({ path: `${h.scopeDir}/file`, content }),
+    ).rejects.toThrow("/tmp/opengeni-private is not a directory");
+    expect(readdirSync(join(moved, h.scopeDir.slice("/tmp/opengeni-private/".length)))).toEqual([]);
   }, 60_000);
 
   test("writes the leak guard's ledger file privately", async () => {

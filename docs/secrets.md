@@ -240,6 +240,15 @@ is the same: the env file is sourced and deleted by the same command, and
 - The directory is made 0700 before any byte is sent, and the file is 0600,
   written under a temporary name and renamed into place. It is outside
   `/workspace`, so workspace archives never hold it.
+- The provider follows symbolic links in every directory of a path and has
+  no way to refuse them, so code in the box could point the private
+  directory into `/workspace`. Before any byte is sent, every directory from
+  `/tmp` down must be a directory by the provider's own `lstat`, or the write
+  fails. After the rename the same is checked again with the file, and a file
+  that a link took elsewhere in the meantime is removed and the write fails.
+  Code that swaps a link in and out between those checks could land the file
+  elsewhere, but that code can already read the delivered file and copy it
+  anywhere.
 - A `secretfile` that already holds the same value is left in place, so
   commands that run at the same time never find it missing. A changed value
   (a rotated secret, a new one-time code) replaces it.
