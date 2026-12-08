@@ -41,7 +41,10 @@ test("a schedule's alert stays while a silent repeat holds its thread open", () 
     { identifier: "run a", data: { sessionId: "run-a", rule: "agent", thread: "schedule:t" } },
     // From before pushes carried their thread: found in the thread's history.
     { identifier: "run a, older push", data: { sessionId: "run-a", rule: "agent" } },
-    { identifier: "other schedule", data: { sessionId: "run-x", rule: "agent", thread: "schedule:x" } },
+    {
+      identifier: "other schedule",
+      data: { sessionId: "run-x", rule: "agent", thread: "schedule:x" },
+    },
   ];
   expect(closedNotifications(delivered, [current], null)).toEqual(["other schedule"]);
   // Once the thread's note is closed too, the alert goes.

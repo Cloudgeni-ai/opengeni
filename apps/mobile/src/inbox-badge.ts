@@ -35,8 +35,7 @@ export function closedNotifications(
         (item.sessionId === data.sessionId ||
           (data.thread !== undefined && item.thread?.key === data.thread) ||
           // A push sent before it carried its thread: its note is listed.
-          (item.thread?.earlier.some((earlier) => earlier.sessionId === data.sessionId) ??
-            false)),
+          (item.thread?.earlier.some((earlier) => earlier.sessionId === data.sessionId) ?? false)),
     );
     if (!stillOpen) closed.push(identifier);
   }
