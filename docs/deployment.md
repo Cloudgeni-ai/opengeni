@@ -1215,6 +1215,8 @@ Temporal remains the default everywhere; nothing changes until you set:
 | `OPENGENI_ORCHESTRATOR_DRAIN` | `orchestrator.drain` | `auto`, `true`, `false` | `auto` |
 | `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` | (environment) | 15000–600000 | 60000 |
 | `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` | (environment) | 1–10000 | 512 |
+| `OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX` | (environment) | 1–100 | 10 |
+| `OPENGENI_ORCHESTRATOR_TURN_POOL_MAX` | (environment) | 1–100 | 3 |
 
 With the defaults, the only new work a worker or API process does is one
 statement at startup and every 30 s that checks the one-row
@@ -1234,7 +1236,11 @@ and recovered. `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` caps the session loops
 one control worker runs at once; a loop whose turn is running gives its slot
 back, so it does not cap running turns. When
 `opengeni_orchestrator_due_sessions` or `opengeni_orchestrator_oldest_due_seconds`
-stays high, add control workers or raise the cap. An API running the Postgres
+stays high, add control workers or raise the cap.
+`OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX` and `OPENGENI_ORCHESTRATOR_TURN_POOL_MAX`
+size the engine's own connection pool in a control and a turn worker (opened
+on demand, on top of the shared pool); each connection counts against
+`max_connections`. An API running the Postgres
 engine logs an error while sessions wait and no control worker runs it
 (`opengeni_orchestrator_coordinator_seen_seconds`).
 

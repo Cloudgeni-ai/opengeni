@@ -612,6 +612,13 @@ const SettingsSchema = z.object({
   // whose turn runs gives its slot back until the turn settles, so this caps
   // sessions being decided, not running turns.
   orchestratorMaxSessionLoops: z.coerce.number().int().min(1).max(10_000).default(512),
+  // Postgres engine: connections of its own pool in a control worker and in a
+  // turn worker (claims, lease renewals, dispatch, sweeps, hint flushes;
+  // pg-boss and activities keep the shared pool), opened on demand. Each
+  // counts against max_connections. A control worker's session loops need
+  // about 10 (docs/postgres-orchestrator.md, "Benchmark").
+  orchestratorControlPoolMax: z.coerce.number().int().min(1).max(100).default(10),
+  orchestratorTurnPoolMax: z.coerce.number().int().min(1).max(100).default(3),
   // True when OPENGENI_TEMPORAL_HOST was set explicitly (not the built-in default).
   temporalHostConfigured: EnvBoolean.default(false),
   startupDependencyRetryAttempts: z.coerce.number().int().positive().default(30),
@@ -6908,6 +6915,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     orchestratorDrain: optional("OPENGENI_ORCHESTRATOR_DRAIN"),
     orchestratorTurnLeaseMs: optional("OPENGENI_ORCHESTRATOR_TURN_LEASE_MS"),
     orchestratorMaxSessionLoops: optional("OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS"),
+    orchestratorControlPoolMax: optional("OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX"),
+    orchestratorTurnPoolMax: optional("OPENGENI_ORCHESTRATOR_TURN_POOL_MAX"),
     temporalHostConfigured: optional("OPENGENI_TEMPORAL_HOST") ? "true" : undefined,
     startupDependencyRetryAttempts: optional("OPENGENI_STARTUP_DEPENDENCY_RETRY_ATTEMPTS"),
     startupDependencyRetryInitialDelayMs: optional(

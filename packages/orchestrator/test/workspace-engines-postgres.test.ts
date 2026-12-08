@@ -208,6 +208,28 @@ describe("orchestrator workspace engines", () => {
     await clear();
   });
 
+  test("the runtime role can neither start a move nor change its target or request time", async () => {
+    if (!client) return;
+    await clear();
+    const db = client.db;
+    const workspaceId = crypto.randomUUID();
+    const denied = { cause: { code: "42501" } };
+    await expect(
+      requestOrchestratorWorkspaceEngine(db, { workspaceId, engine: "postgres" }),
+    ).rejects.toMatchObject(denied);
+    await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
+    for (const assignment of ["engine = 'temporal'", "requested_at = now()"]) {
+      await expect(
+        (async () =>
+          await db.execute(sql.raw(`update orchestrator_workspace_engines set ${assignment}`)))(),
+      ).rejects.toMatchObject(denied);
+    }
+    await db.execute(
+      sql`update orchestrator_workspace_engines
+        set state = state, effective_at = effective_at, settled_at = settled_at, updated_at = now()`,
+    );
+  });
+
   test("the activation check falls back while the runtime role lacks grants (42501), with a warning, except for the marker", async () => {
     if (!client) return;
     await clear();
@@ -248,7 +270,9 @@ describe("orchestrator workspace engines", () => {
     } finally {
       await shared!.admin.unsafe(
         `grant select, insert, update, delete on ${table} to opengeni_app;
-         grant select, update, delete on ${shared!.schema}.orchestrator_workspace_engines to opengeni_app;
+         grant select, delete on ${shared!.schema}.orchestrator_workspace_engines to opengeni_app;
+         grant update (state, effective_at, settled_at, updated_at)
+           on ${shared!.schema}.orchestrator_workspace_engines to opengeni_app;
          grant select, insert, update on ${shared!.schema}.orchestrator_cutover_marker to opengeni_app`,
       );
     }

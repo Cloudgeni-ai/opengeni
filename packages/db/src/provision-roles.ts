@@ -8,6 +8,7 @@ import {
   RUNTIME_READ_INSERT_UPDATE_TABLES,
   RUNTIME_READ_ONLY_TABLES,
   RUNTIME_READ_UPDATE_DELETE_TABLES,
+  RUNTIME_UPDATE_COLUMNS,
   RUNTIME_READ_UPDATE_TABLES,
   SUBSCRIPTION_CUTOVER_READ_ONLY_TABLES,
   VAULT_RUNTIME_ROUTINES,
@@ -561,6 +562,17 @@ async function grantAppRoleIfSchemaExists(
   const runtimeReadOnlyTables = `ARRAY[${RUNTIME_READ_ONLY_TABLES.map(literal).join(", ")}]`;
   const runtimeReadUpdateTables = `ARRAY[${RUNTIME_READ_UPDATE_TABLES.map(literal).join(", ")}]`;
   const runtimeReadUpdateDeleteTables = `ARRAY[${RUNTIME_READ_UPDATE_DELETE_TABLES.map(literal).join(", ")}]`;
+  // table -> "(column, …)" for a column-limited UPDATE; absent means the whole table.
+  const runtimeUpdateColumns = `${literal(
+    JSON.stringify(
+      Object.fromEntries(
+        Object.entries(RUNTIME_UPDATE_COLUMNS).map(([table, columns]) => [
+          table,
+          `(${columns.map(identifier).join(", ")})`,
+        ]),
+      ),
+    ),
+  )}::jsonb`;
   const runtimeReadInsertTables = `ARRAY[${RUNTIME_READ_INSERT_TABLES.map(literal).join(", ")}]`;
   const runtimeReadInsertUpdateTables = `ARRAY[${RUNTIME_READ_INSERT_UPDATE_TABLES.map(literal).join(", ")}]`;
   // (provider, table) pairs: read-only once the provider's cutover receipt exists.
@@ -740,7 +752,14 @@ BEGIN
     FOREACH runtime_table IN ARRAY ${runtimeReadUpdateDeleteTables} LOOP
       IF to_regclass(format('%I.%I', ${literal(schema)}, runtime_table)) IS NOT NULL THEN
         EXECUTE format(
-          'GRANT SELECT, UPDATE, DELETE ON TABLE %I.%I TO %I',
+          'GRANT SELECT, DELETE ON TABLE %I.%I TO %I',
+          ${literal(schema)},
+          runtime_table,
+          ${literal(role)}
+        );
+        EXECUTE format(
+          'GRANT UPDATE %s ON TABLE %I.%I TO %I',
+          coalesce(${runtimeUpdateColumns} ->> runtime_table, ''),
           ${literal(schema)},
           runtime_table,
           ${literal(role)}

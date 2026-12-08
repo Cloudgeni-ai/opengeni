@@ -91,12 +91,16 @@ const ORCHESTRATOR_MARKER_RECHECK_MS = 30_000;
  * shared pool. The coordinator's loops need about 10 in the bench (500
  * sessions): with 5 its wake_to_loop p50 grows from 9 ms to 0.9 s, with 3 to
  * 1.8 s. The turn runner's dispatch_to_start is unchanged with 3. Each
- * connection counts against max_connections, so the turn role keeps 3.
+ * connection counts against max_connections, so the turn role defaults to 3.
  */
-export const ORCHESTRATOR_CONTROL_POOL_MAX: Record<OrchestratorWorkerRole, number> = {
-  control: 10,
-  turn: 3,
-};
+export function orchestratorEnginePoolMax(
+  settings: Pick<Settings, "orchestratorControlPoolMax" | "orchestratorTurnPoolMax">,
+  role: OrchestratorWorkerRole,
+): number {
+  return role === "control"
+    ? settings.orchestratorControlPoolMax
+    : settings.orchestratorTurnPoolMax;
+}
 /** Temporal's heartbeat timeout for session turns (workflows/session.ts). */
 const TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS = 2 * 60_000;
 const ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC = "opengeni_orchestrator_temporal_owned_work";
@@ -337,7 +341,7 @@ async function createActiveOrchestratorWorkerRuntime(
   const baseQueue = settings.temporalTaskQueue;
   const turnQueue = turnTaskQueue(baseQueue);
   // Opens its connections only when the coordinator or turn runner runs.
-  const controlPool = dedicatedDatabasePoolFor(db, ORCHESTRATOR_CONTROL_POOL_MAX[role]);
+  const controlPool = dedicatedDatabasePoolFor(db, orchestratorEnginePoolMax(settings, role));
   const controlDb = controlPool?.db ?? db;
 
   // One LISTEN connection per process. Through a transaction pooler LISTEN

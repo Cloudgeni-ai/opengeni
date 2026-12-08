@@ -3247,6 +3247,13 @@ export const RUNTIME_READ_UPDATE_DELETE_TABLES = [
   "orchestrator_workspace_engines",
 ] as const;
 
+/** Tables whose runtime UPDATE is granted on exactly these columns, never the whole table. */
+export const RUNTIME_UPDATE_COLUMNS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  // 1898: the runtime makes a move effective and settles it; the target engine
+  // and the request time stay the operator's.
+  orchestrator_workspace_engines: ["state", "effective_at", "settled_at", "updated_at"],
+});
+
 /** Append-only evidence/revision tables are insertable and queryable, never mutable. */
 export const RUNTIME_READ_INSERT_TABLES = [
   // 1243_agents: immutable agent revisions.
@@ -3756,6 +3763,8 @@ export type RuntimeTablePosture = {
   trigger: boolean;
   /** Effective column ACLs, kept separate so they cannot satisfy table grants. */
   columnPrivileges?: string[];
+  /** Columns with their own runtime UPDATE grant (RUNTIME_UPDATE_COLUMNS). */
+  updateColumns?: string[] | undefined;
   extraPrivileges?: string[];
   hasInheritance?: boolean | undefined;
 };
@@ -4270,6 +4279,7 @@ async function inspectRuntimeCatalogPosture(
     can_references: boolean;
     can_trigger: boolean;
     column_privileges: string[];
+    update_columns: string[] | null;
     extra_privileges: string[];
     has_inheritance: boolean;
   }>(
@@ -4307,7 +4317,15 @@ async function inspectRuntimeCatalogPosture(
         ARRAY(SELECT privilege FROM unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) privilege
           WHERE has_table_privilege(current_user, c.oid, privilege)
             OR EXISTS (SELECT 1 FROM unnest(column_acls.attnums) attnum
-              WHERE has_column_privilege(current_user, c.oid, attnum, privilege))) as column_privileges
+              WHERE has_column_privilege(current_user, c.oid, attnum, privilege))) as column_privileges,
+        -- Only for the few tables with a column-limited UPDATE contract.
+        CASE WHEN c.relname IN (${sql.join(
+          Object.keys(RUNTIME_UPDATE_COLUMNS).map((name) => sql`${name}`),
+          sql`, `,
+        )}) THEN ARRAY(SELECT a.attname::text FROM pg_attribute a
+          WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+            AND has_column_privilege(current_user, c.oid, a.attnum, 'UPDATE')
+          ORDER BY a.attname) END as update_columns
       from pg_class c
       join pg_namespace n on n.oid = c.relnamespace
       left join (
@@ -4346,6 +4364,7 @@ async function inspectRuntimeCatalogPosture(
       references: row.can_references,
       trigger: row.can_trigger,
       columnPrivileges: row.column_privileges,
+      updateColumns: row.update_columns ?? undefined,
       extraPrivileges: row.extra_privileges,
       hasInheritance: row.has_inheritance,
     }));
@@ -4974,16 +4993,31 @@ export function evaluateRuntimeDatabasePosture(
     if (!knownTables.has(table.name) && table.hasInheritance) {
       violations.push(`unknown table ${table.name} has an inheritance or partition relationship`);
     }
-    const privileges = [
-      ["SELECT", table.select],
-      ["INSERT", table.insert],
-      ["UPDATE", table.update],
-      ["DELETE", table.delete],
-      ["TRUNCATE", table.truncate],
-      ["REFERENCES", table.references],
-      ["TRIGGER", table.trigger],
-    ] as const;
     const expectedPrivileges = new Set<string>(tablePrivileges[table.name] ?? []);
+    // A column-limited UPDATE is checked column by column, not as a table grant.
+    const updateColumns = expectedPrivileges.has("UPDATE")
+      ? RUNTIME_UPDATE_COLUMNS[table.name]
+      : undefined;
+    if (updateColumns) {
+      const expected = [...updateColumns].sort().join(", ");
+      const granted = table.update ? "every column" : (table.updateColumns ?? []).join(", ");
+      if (granted !== expected) {
+        violations.push(
+          `table ${table.name} must grant runtime UPDATE on exactly (${expected}), not (${granted})`,
+        );
+      }
+    }
+    const privileges = (
+      [
+        ["SELECT", table.select],
+        ["INSERT", table.insert],
+        ["UPDATE", table.update],
+        ["DELETE", table.delete],
+        ["TRUNCATE", table.truncate],
+        ["REFERENCES", table.references],
+        ["TRIGGER", table.trigger],
+      ] as const
+    ).filter(([privilege]) => !(updateColumns && privilege === "UPDATE"));
     // Before a provider's receipt, provisioning still grants its legacy
     // tables full DML (an older binary's world): tolerated, since the missing
     // receipt is reported and refuses readiness on its own.
