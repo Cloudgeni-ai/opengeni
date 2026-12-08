@@ -94,7 +94,8 @@ function skipped(path: string): boolean {
     /\.test\.tsx?$/.test(path) ||
     path.includes("/dev/") ||
     // Shipped into user-built visualizations, not the app's own chrome.
-    path.includes("/visualization-assets")
+    path.includes("/visualization-assets") ||
+    path.includes("/visualization-icons")
   );
 }
 

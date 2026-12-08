@@ -1,6 +1,5 @@
 <!--__INLINE_VISUALIZATION_FRAGMENT__-->
-<script src="https://unpkg.com/@floating-ui/core@1.7.3/dist/floating-ui.core.umd.min.js"></script>
-<script src="https://unpkg.com/@floating-ui/dom@1.7.4/dist/floating-ui.dom.umd.min.js"></script>
+<!--__VISUALIZATION_FLOATING_UI__-->
 <script>
   (() => {
     if (window.FloatingUIDOM == null) {
@@ -328,22 +327,6 @@
     );
   })();
 </script>
-<script
-  id="codex-visualization-lucide"
-  async
-  src="https://unpkg.com/lucide@1.17.0/dist/umd/lucide.js"
-></script>
 <script>
-  (() => {
-    const initialize = () => {
-      globalThis.lucide?.createIcons({ attrs: { width: 16, height: 16 } });
-    };
-    if (globalThis.lucide != null) {
-      initialize();
-      return;
-    }
-    document
-      .getElementById("codex-visualization-lucide")
-      ?.addEventListener("load", initialize, { once: true });
-  })();
+  globalThis.lucide?.createIcons({ attrs: { width: 16, height: 16 } });
 </script>
