@@ -101,6 +101,24 @@ describe("native PostgreSQL unit environment", () => {
     ).toEqual({ NODE_ENV: "test", OPENGENI_TEST_HERMETIC: "1" });
   });
 
+  test("passes through the pinned test tools CI installed, and nothing else", () => {
+    expect(
+      sanitizedTestEnvironment({
+        OPENGENI_PROMTOOL: "/tools/3.5.0/promtool",
+        OPENGENI_PROMTOOL_3_5_0: "/tools/3.5.0/promtool",
+        OPENGENI_PROMTOOL_2_55_1: "/tools/2.55.1/promtool",
+        OPENGENI_HELM: "  ",
+        OPENGENI_API_KEY: "ambient-key",
+      }),
+    ).toEqual({
+      NODE_ENV: "test",
+      OPENGENI_TEST_HERMETIC: "1",
+      OPENGENI_PROMTOOL: "/tools/3.5.0/promtool",
+      OPENGENI_PROMTOOL_3_5_0: "/tools/3.5.0/promtool",
+      OPENGENI_PROMTOOL_2_55_1: "/tools/2.55.1/promtool",
+    });
+  });
+
   test.each([undefined, "", "   "])(
     "does not invent a native fixture for an empty URL %s",
     (url) => {

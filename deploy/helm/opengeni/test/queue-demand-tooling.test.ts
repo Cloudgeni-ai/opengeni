@@ -1,5 +1,15 @@
 import { afterAll, expect, test } from "bun:test";
-import { download } from "./queue-demand-tooling";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  download,
+  installTestTool,
+  PINNED_TEST_TOOLS,
+  testTool,
+  testToolVariables,
+} from "./queue-demand-tooling";
 
 // The promtool and Helm downloads behind the alert tests retry only
 // transient failures, a bounded number of times.
@@ -88,4 +98,73 @@ test("a stalled download is not retried past the shared budget", async () => {
   );
   expect(stub.calls).toHaveLength(1);
   expect(delays).toEqual([]);
+});
+
+test("on a CI runner a test never downloads a tool the workflow did not install", async () => {
+  // A live release download at test time failed a whole main CI run with a 403.
+  const runner = { GITHUB_ACTIONS: "true", PATH: "" };
+  await expect(testTool("promtool", "3.5.0", runner)).rejects.toThrow(
+    "OPENGENI_PROMTOOL_3_5_0 is not set: CI installs the pinned test tools",
+  );
+  await expect(testTool("promtool", "2.55.1", runner)).rejects.toThrow(
+    "OPENGENI_PROMTOOL_2_55_1 is not set",
+  );
+  await expect(testTool("promtool", undefined, runner)).rejects.toThrow(
+    "OPENGENI_PROMTOOL is not set",
+  );
+  // The installed tools are used as they are.
+  expect(
+    await testTool("promtool", "3.5.0", { ...runner, OPENGENI_PROMTOOL_3_5_0: "/tools/promtool" }),
+  ).toBe("/tools/promtool");
+  expect(await testTool("promtool", undefined, { ...runner, OPENGENI_PROMTOOL: "/p" })).toBe("/p");
+});
+
+test("every pinned tool names its official archive, digest, binary and variable", () => {
+  for (const [id, tool] of Object.entries(PINNED_TEST_TOOLS)) {
+    expect(tool.url, id).toStartWith("https://");
+    expect(tool.sha256, id).toMatch(/^[0-9a-f]{64}$/);
+    expect(tool.url, id).toContain(id.split("-")[1]!);
+    expect(tool.env, id).toMatch(/^OPENGENI_[A-Z0-9_]+$/);
+  }
+  // A promtool asked for without a version is the default engine.
+  expect(testToolVariables("promtool-3.5.0")).toEqual([
+    "OPENGENI_PROMTOOL_3_5_0",
+    "OPENGENI_PROMTOOL",
+  ]);
+  expect(testToolVariables("promtool-2.55.1")).toEqual(["OPENGENI_PROMTOOL_2_55_1"]);
+  expect(testToolVariables("helm-3.19.0")).toEqual(["OPENGENI_HELM"]);
+});
+
+test("an archive must match the pinned digest, and a verified install is reused", async () => {
+  const root = await mkdtemp(join(tmpdir(), "opengeni-test-tools-"));
+  try {
+    const fetched: string[] = [];
+    await expect(
+      installTestTool("promtool-3.5.0", root, async (archiveUrl) => {
+        fetched.push(archiveUrl);
+        return new TextEncoder().encode("not the release");
+      }),
+    ).rejects.toThrow(`but test-tools.json pins ${PINNED_TEST_TOOLS["promtool-3.5.0"].sha256}`);
+    expect(fetched).toEqual([PINNED_TEST_TOOLS["promtool-3.5.0"].url]);
+
+    // A restored cache: the binary and the hash recorded when it was installed.
+    const dir = join(root, "opengeni-promtool-2.55.1-linux-amd64");
+    const binary = join(dir, PINNED_TEST_TOOLS["promtool-2.55.1"].binary);
+    await mkdir(join(binary, ".."), { recursive: true });
+    await writeFile(binary, "promtool bytes");
+    await writeFile(
+      join(dir, "verified.sha256"),
+      createHash("sha256").update("promtool bytes").digest("hex"),
+    );
+    const offline = async (): Promise<Uint8Array> => {
+      throw new Error("a verified install must not be downloaded again");
+    };
+    expect(await installTestTool("promtool-2.55.1", root, offline)).toBe(binary);
+    await writeFile(binary, "changed bytes");
+    await expect(installTestTool("promtool-2.55.1", root, offline)).rejects.toThrow(
+      "Cached promtool-2.55.1 checksum mismatch",
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
