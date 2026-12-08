@@ -11,8 +11,8 @@
 import { dbSearchPath, getSettings } from "@opengeni/config";
 import type { ManagedEmailTransport } from "@opengeni/core";
 import { createDb, type DbClient } from "@opengeni/db";
-import { createManagedAuth } from "../apps/api/src/auth/managed-auth";
-import { reencryptManagedAuthTokens } from "../apps/api/src/auth/managed-auth-secret-rotation";
+import { createManagedAuth } from "./auth/managed-auth";
+import { reencryptManagedAuthTokens } from "./auth/managed-auth-secret-rotation";
 
 const noEmail: ManagedEmailTransport = {
   sender: "none@invalid",

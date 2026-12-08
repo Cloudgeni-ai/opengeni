@@ -6,6 +6,8 @@ import {
   API_RUNTIME_EXTERNALS,
   API_RUNTIME_COMMAND_ENTRIES,
   API_RUNTIME_PACKAGE_SCRIPTS,
+  API_PROCESS_COMMAND_EXTERNALS,
+  API_PROCESS_SCRIPT_COMMANDS,
   BAKED_AGENT_DIRECTORY,
   WORKER_RUNTIME_EXTERNALS,
   WORKER_UNLOADED_DEPENDENCIES,
@@ -23,10 +25,27 @@ const guardedSource =
 
 test("the API image keeps the model catalog upsert command the ops workflow runs", () => {
   expect(API_RUNTIME_PACKAGE_SCRIPTS).toContain("model-catalog:upsert");
-  expect(API_RUNTIME_PACKAGE_SCRIPTS).toContain("auth:reencrypt-tokens");
   expect(API_RUNTIME_COMMAND_ENTRIES.map(([, path]) => path)).toContain(
     "scripts/upsert-model-catalog.ts",
   );
+});
+
+test("the Better Auth re-encryption command builds like the API process", async () => {
+  expect(API_RUNTIME_PACKAGE_SCRIPTS).toContain("auth:reencrypt-tokens");
+  const command = API_PROCESS_SCRIPT_COMMANDS.find(
+    ({ script }) => script === "auth:reencrypt-tokens",
+  );
+  // Under apps/api, so its externals resolve from the API runtime closure.
+  expect(command?.path).toBe("apps/api/src/reencrypt-managed-auth-tokens.ts");
+  const manifest = JSON.parse(await readFile(join(repositoryRoot, "package.json"), "utf8"));
+  expect(manifest.scripts["auth:reencrypt-tokens"]).toBe(`bun ${command?.path}`);
+  expect(API_RUNTIME_COMMAND_ENTRIES.map(([, path]) => path)).not.toContain(command?.path);
+  for (const name of ["sharp", "better-auth", "better-auth/*", "@better-auth/*", "ws"]) {
+    expect(API_PROCESS_COMMAND_EXTERNALS).toContain(name);
+  }
+  for (const name of PACKAGE_ASSET_RUNTIME_EXTERNALS) {
+    expect(API_PROCESS_COMMAND_EXTERNALS).toContain(name);
+  }
 });
 
 describe("separateBakedAgents", () => {

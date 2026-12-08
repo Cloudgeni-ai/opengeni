@@ -139,9 +139,26 @@ export const API_RUNTIME_SCRIPT_COMMANDS = [
   { script: "catalog:import", path: "scripts/import-integrations-catalog.ts" },
   // The opengeni-ops Update Model Catalog workflow.
   { script: "model-catalog:upsert", path: "scripts/upsert-model-catalog.ts" },
-  // Run by hand during a Better Auth secret rotation (docs/deployment.md).
-  { script: "auth:reencrypt-tokens", path: "scripts/reencrypt-managed-auth-tokens.ts" },
 ] as const;
+
+/**
+ * Commands that load the API's own module graph (managed auth, and through it
+ * the runtime's native image library). They live under apps/api and keep the
+ * API process's externals, so `sharp`, Better Auth and the asset-reading SDKs
+ * resolve from the API runtime closure exactly as they do for the API process.
+ */
+export const API_PROCESS_SCRIPT_COMMANDS = [
+  // Run by hand during a Better Auth secret rotation (docs/deployment.md).
+  { script: "auth:reencrypt-tokens", path: "apps/api/src/reencrypt-managed-auth-tokens.ts" },
+] as const;
+
+/** Mirrors the API process build (scripts/build-runtime-processes.ts). */
+export const API_PROCESS_COMMAND_EXTERNALS = [
+  ...API_RUNTIME_EXTERNALS,
+  "better-auth/*",
+  "@better-auth/*",
+  "@1password/sdk-core",
+];
 
 /** Every script kept in the slim API root package.json. */
 export const API_RUNTIME_PACKAGE_SCRIPTS = [
@@ -155,6 +172,7 @@ export const API_RUNTIME_PACKAGE_SCRIPTS = [
     .filter((command) => command !== "admission-settings")
     .map((command) => `db:${command}`),
   ...API_RUNTIME_SCRIPT_COMMANDS.map(({ script }) => script),
+  ...API_PROCESS_SCRIPT_COMMANDS.map(({ script }) => script),
 ];
 
 /** Source files bundled as runnable command entries into the API image. */
@@ -278,6 +296,32 @@ export async function assembleServerRuntime(root: string, role: "api" | "worker"
           ...(DATABASE_COMMAND_RUNNERS[command]
             ? { runner: DATABASE_COMMAND_RUNNERS[command] }
             : {}),
+        }),
+      );
+    }
+    const processCommands = await Bun.build({
+      entrypoints: API_PROCESS_SCRIPT_COMMANDS.map(({ path }) => join(root, path)),
+      root,
+      outdir: destination,
+      naming: { entry: "[dir]/[name].ts", chunk: "apps/api/src/command-runtime-[hash].js" },
+      splitting: true,
+      external: API_PROCESS_COMMAND_EXTERNALS,
+      target: "bun",
+      format: "esm",
+      minify: { syntax: true, whitespace: true, identifiers: false },
+      sourcemap: "none",
+    });
+    if (!processCommands.success) {
+      throw new Error(`API operator command build failed: ${processCommands.logs.join("\n")}`);
+    }
+    for (const { script, path } of API_PROCESS_SCRIPT_COMMANDS) {
+      const builtPath = join(destination, path);
+      await writeFile(
+        builtPath,
+        finalizeCommandEntry({
+          command: script,
+          source: await readFile(join(root, path), "utf8"),
+          output: await readFile(builtPath, "utf8"),
         }),
       );
     }

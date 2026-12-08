@@ -1548,8 +1548,9 @@ every API and worker pod to run each one before starting the next:
    mints delegated tokens with the shared secret itself. For the manifest-state
    secret, wait 24 hours. The API's "HTTP request completed" log records
    `delegatedKey` (`current`, `previous` or `none`), `delegatedMintedBy` and
-   `delegatedPrincipalKind` for every request with a delegated token, so
-   requests still signed with the old value show who has yet to switch.
+   `delegatedPrincipalKind` for each completed request with a delegated
+   token, so requests still signed with the old value show who has yet to
+   switch.
 
 Delegated tokens and frame-proxy grants are bearer tokens: anyone holding the
 old value can still mint ones that are accepted until step 3. When the old
@@ -1565,6 +1566,7 @@ computer controllers re-provision. Switch embedding hosts in the same window.
 For the delegation secret, give `OPENGENI_ENROLLMENT_SIGNING_SECRET` and
 `OPENGENI_STREAM_TOKEN_SECRET` new values in the same rollout too, whether
 they are unset (falling back to the delegation secret) or set to its old
+value, and `OPENGENI_SELFHOSTED_RELAY_TOKEN_SECRET` if it is set to the old
 value; every Connected Machine then enrolls again.
 
 To roll back step 1 or 2, go back to the previous step's settings. After step
