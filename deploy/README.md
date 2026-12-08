@@ -78,6 +78,12 @@ them. Run hosts as separate machines.
    `/v1/organizations/*/identity/.well-known/oauth-authorization-server`,
    `/v1/organizations/*/identity/jwks.json` and
    `/.well-known/oauth-authorization-server/v1/organizations/*/identity`).
+   A private install publishes them to a public bucket or container instead
+   (on AWS an S3 bucket readable by everyone, on Azure a blob-level public
+   container, on GCP `allUsers` object viewer where the organization policy
+   allows it): set `OPENGENI_IDENTITY_ISSUER_URL` (API and worker) and
+   `OPENGENI_IDENTITY_ISSUER_BUCKET` (API), as
+   `docs/credentials.md#private-installs-a-static-issuer` says.
 8. **Which address?** Their own DNS name (`domain`, records pointing at the
    Opengeni VM) or `<ip>.sslip.io`; and who may reach it (`allowed_cidrs`).
 
