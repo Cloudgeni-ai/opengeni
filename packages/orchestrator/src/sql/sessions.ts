@@ -1601,6 +1601,9 @@ export async function orchestratorCutoverMarkerExists(
  * that a Temporal run is live for the session and whether it may continue:
  * false once the session is owned by Postgres or asked to hand over.
  *
+ * An allowed peek changes only unindexed columns (temporal_seen_at, a
+ * learned account_id), so it is a HOT update.
+ *
  * A denied run ends without running another turn, so in the same statement a
  * session asked to hand over moves to Postgres, and a Postgres-owned session
  * is woken: whatever woke this Temporal run (a router delivering to the run
@@ -1645,7 +1648,8 @@ export async function orchestratorTemporalPeekFence(
           when ${held} then coalesce(o.next_wake_at, o.hold_until) else o.next_wake_at end,
         hold_until = case when ${handover} or ${wakes} then null else o.hold_until end,
         last_signal_at = case when ${handover} or ${wakes} then now() else o.last_signal_at end,
-        updated_at = now()
+        -- updated_at is indexed: an allowed peek leaves it, so the update stays HOT.
+        updated_at = case when ${handover} or ${wakes} then now() else o.updated_at end
       returning session_id, task_queue, backend, handover_requested_at)
     select coalesce((select backend = 'temporal' and handover_requested_at is null from up), false)
         as allowed,

@@ -159,7 +159,11 @@ Temporal workflow file is unchanged in behaviour.
   the run as failed; the next signal starts a fresh run.
 - **Ownership fence.** With both engines running, `peekSessionWork` answers
   `{ kind: "deleted" }` to a Temporal run on a Postgres-owned session, and
-  the coordinator checks its own epoch before each peek.
+  the coordinator checks its own epoch before each peek. An allowed peek
+  changes only unindexed columns, so it is a HOT update (2,000 peeks: 2,000
+  HOT updates). A process that runs the Postgres engine only for listed
+  workspaces (§3.1) fences only their sessions, or every session once the
+  cutover marker exists; other Temporal peeks do not touch the database.
 - **Wake outbox.** The coordinator pumps `session_workflow_wake_outbox`
   itself (hint plus 5 s poll). Maintenance cadences that start Temporal
   workflows run only where Temporal is the primary.

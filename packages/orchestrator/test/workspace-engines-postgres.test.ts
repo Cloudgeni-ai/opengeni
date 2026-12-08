@@ -3,12 +3,14 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { sql } from "drizzle-orm";
 import { createDb, type Database, type DbClient } from "@opengeni/db";
 import {
   createOrchestratorWorkspaceRouting,
   deregisterOrchestratorProcess,
   listLiveOrchestratorProcesses,
   orchestratorProcessAcknowledged,
+  orchestratorTemporalPeekFence,
   type OrchestratorProcess,
   forgetSettledOrchestratorWorkspaces,
   listOrchestratorWorkspaceEngines,
@@ -245,6 +247,46 @@ describe("orchestrator workspace engines", () => {
     fixed.close();
     await clear();
   });
+
+  test("an allowed Temporal peek is a HOT update: 2,000 peeks of one session", async () => {
+    if (!client) return;
+    // One connection, so its statistics can be flushed on demand.
+    const single = createDb(shared!.appUrl, { max: 1, searchPath: shared!.schema });
+    try {
+      const db = single.db;
+      const sessionId = crypto.randomUUID();
+      const target = {
+        sessionId,
+        accountId: crypto.randomUUID(),
+        workspaceId: crypto.randomUUID(),
+        workflowId: `session-${sessionId}`,
+        taskQueue: `ws-engines-hot-${sessionId}`,
+      };
+      expect(await orchestratorTemporalPeekFence(db, target)).toBe(true);
+      const stats = async () => {
+        await single.db.execute(sql`select pg_stat_force_next_flush()`);
+        await single.db.execute(sql`select 1`);
+        const [row] = await shared!.admin.unsafe<{ upd: number; hot: number }[]>(
+          `select n_tup_upd::int as upd, n_tup_hot_upd::int as hot from pg_stat_user_tables
+            where schemaname = '${shared!.schema}' and relname = 'orchestrator_sessions'`,
+        );
+        return row!;
+      };
+      const before = await stats();
+      for (let peek = 0; peek < 2_000; peek += 1) {
+        expect(await orchestratorTemporalPeekFence(db, target)).toBe(true);
+      }
+      let after = await stats();
+      for (let attempt = 0; attempt < 50 && after.upd < before.upd + 2_000; attempt += 1) {
+        await Bun.sleep(100);
+        after = await stats();
+      }
+      expect(after.upd - before.upd).toBe(2_000);
+      expect(after.hot - before.hot).toBe(2_000);
+    } finally {
+      await single.close();
+    }
+  }, 120_000);
 
   test("the rollback listing leaves workspaces on Postgres, and work is counted per workspace", async () => {
     if (!client) return;

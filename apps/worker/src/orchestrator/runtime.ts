@@ -444,9 +444,16 @@ async function createActiveOrchestratorWorkerRuntime(
       temporalWorkerConnected = true;
       startRecordingTemporalEngine();
     },
+    // Started for listed workspaces only: only their sessions (or all, once
+    // the cutover marker appears) go through the fence; the rest peek
+    // without a database read.
     fenceTemporalActivities: (activities) =>
       transitional
-        ? fenceTemporalSessionActivities(activities, { db, taskQueue: baseQueue })
+        ? fenceTemporalSessionActivities(activities, {
+            db,
+            taskQueue: baseQueue,
+            ...(workspacesOnly ? { fences: routing.fences } : {}),
+          })
         : activities,
     runTarget: ({ activities, admission }) => {
       let release: () => void = () => undefined;
