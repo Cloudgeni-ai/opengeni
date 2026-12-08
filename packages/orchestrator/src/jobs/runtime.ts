@@ -94,6 +94,10 @@ export type PostgresJobsRuntime = {
    * activities' own start dependencies can use `workflow`.
    */
   runLanes(activities: JobActivities): void;
+  /** Wake this process's lanes now instead of at their next poll (the stuck-work checker). */
+  wakeLanes(): void;
+  /** The queues this process's lanes take. */
+  laneQueues: readonly string[];
   /** Stop taking new jobs; in-flight steps finish. */
   drain(): void;
   close(): Promise<void>;
@@ -511,6 +515,10 @@ export async function openPostgresJobsRuntime(
         lanes: lanes.join(","),
       });
     },
+    wakeLanes: () => {
+      if (!draining) wakeAll();
+    },
+    laneQueues: lanes.map((lane) => ORCHESTRATOR_JOB_QUEUES[lane]),
     drain: () => {
       draining = true;
       clearDelayedWakes();

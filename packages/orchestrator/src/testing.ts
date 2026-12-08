@@ -8,6 +8,7 @@ export * from "./sessions/cutover";
 export * from "./sql/jobs";
 export * from "./sql/schedules";
 export * from "./sql/sessions";
+export * from "./stuck/sql";
 export * from "./wake/hints";
 export * from "./schedules/calculator";
 export * from "./schedules/fires";

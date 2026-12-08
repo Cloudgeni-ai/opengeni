@@ -14,6 +14,10 @@ import { startInternalMaintenanceCadences, type WorkflowStarter } from "../../in
 import { createWorkerWorkflowStarts } from "../../workflow-starts";
 import type { ScheduledTaskTickHandle } from "@opengeni/orchestrator/schedules";
 import type { JobActivities } from "@opengeni/orchestrator/jobs";
+import {
+  startOrchestratorStuckWorkChecker,
+  type OrchestratorStuckWorkChecker,
+} from "@opengeni/orchestrator";
 import { jobStepDefinition } from "./definitions";
 import {
   openPostgresJobsRuntime,
@@ -143,6 +147,7 @@ export async function openPostgresWorkerJobs(input: {
   });
   const primary = input.engines.primary === "postgres";
   let tick: ScheduledTaskTickHandle | undefined;
+  let stuck: OrchestratorStuckWorkChecker | undefined;
   return {
     runtime,
     primary,
@@ -155,6 +160,19 @@ export async function openPostgresWorkerJobs(input: {
         db: input.db,
         jobs: runtime.jobs,
         logger: scheduleLogger(log),
+      });
+      // The stuck-work safety net for user schedules and pg-boss jobs
+      // (docs/postgres-orchestrator.md §5): control workers of this engine only.
+      stuck = startOrchestratorStuckWorkChecker({
+        db: input.db,
+        observability: log,
+        schedules: { wakeTick: () => tick?.wake() },
+        jobs: {
+          queues: Object.values(ORCHESTRATOR_JOB_QUEUES),
+          localQueues: runtime.laneQueues,
+          supervise: (queue) => runtime.boss.supervise(queue),
+          wakeLanes: () => runtime.wakeLanes(),
+        },
       });
     },
     startInternalSchedules: async ({ observability, documentServices }) => {
@@ -172,6 +190,7 @@ export async function openPostgresWorkerJobs(input: {
       });
     },
     close: async () => {
+      await stuck?.close();
       await tick?.close();
       await runtime.close();
     },

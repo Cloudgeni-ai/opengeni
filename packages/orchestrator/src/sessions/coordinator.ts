@@ -279,6 +279,9 @@ export class PostgresSessionCoordinator {
   private expiredScanDue = true;
   private outboxRunning: Promise<void> | null = null;
   private outboxAgain = false;
+  /** For the stuck-work checker: when the running outbox pass began, and the last good pass. */
+  private outboxPassStartedAtMs: number | null = null;
+  private outboxSucceededAtMs: number | null = null;
   private started = false;
   private stopping = false;
   private lastError: { atMs: number; message: string } | null = null;
@@ -606,6 +609,28 @@ export class PostgresSessionCoordinator {
         this.claiming = null;
       }
     })();
+  }
+
+  /** Loop slots this process has free (the stuck-work checker skips a saturated queue). */
+  freeLoopSlots(): number {
+    return this.stopping ? 0 : this.options.maxConcurrentLoops - this.loops.size;
+  }
+
+  /** This process's workflow-wake outbox pump, for the stuck-work checker. */
+  wakeOutboxPumpState(): {
+    enabled: boolean;
+    inFlightSinceMs: number | null;
+    lastSucceededAtMs: number | null;
+  } {
+    return {
+      enabled:
+        this.started &&
+        !this.stopping &&
+        this.config.wakeOutboxPump !== false &&
+        this.activities.dispatchSessionWorkflowWakes !== undefined,
+      inFlightSinceMs: this.outboxRunning ? this.outboxPassStartedAtMs : null,
+      lastSucceededAtMs: this.outboxSucceededAtMs,
+    };
   }
 
   private async startLoop(
@@ -1106,6 +1131,7 @@ export class PostgresSessionCoordinator {
       // Yield first: a body that ends synchronously would run its `finally`
       // before this promise is stored and leave the single-flight flag set.
       await Promise.resolve();
+      this.outboxPassStartedAtMs = Date.now();
       try {
         do {
           this.outboxAgain = false;
@@ -1124,6 +1150,7 @@ export class PostgresSessionCoordinator {
             this.lifetime.signal,
           );
         } while (this.outboxAgain && !this.stopping);
+        this.outboxSucceededAtMs = Date.now();
       } catch (error) {
         if (!(error instanceof SessionLoopStopped))
           this.recordError("Postgres orchestrator wake outbox delivery failed", error);

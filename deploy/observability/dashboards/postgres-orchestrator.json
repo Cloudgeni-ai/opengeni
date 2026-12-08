@@ -630,6 +630,143 @@
           "range": true
         }
       ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Stuck work found and repaired",
+      "description": "The stuck-work checker (docs/postgres-orchestrator.md, \"Stuck work\"): items per minute by kind and what it did (none: nothing changed), and items still stuck across checks. Any series above 0 is a bug in the normal path; the worker log line \"Postgres orchestrator stuck work: kind=...\" has the ids.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 41
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": ["last", "max"]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (kind, action) (increase(opengeni_orchestrator_stuck_work_total{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"}[5m]))",
+          "legendFormat": "{{kind}} {{action}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "max by (kind) (opengeni_orchestrator_stuck_work_persistent{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"})",
+          "legendFormat": "persistent {{kind}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Stuck-work checker: oldest stuck item and cost",
+      "description": "How far past due the oldest stuck item of each kind was at the last check, and each check's wall time and SQL statements by scope.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 41
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "smooth",
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": ["last", "max"]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (kind) (opengeni_orchestrator_stuck_work_oldest_seconds{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"})",
+          "legendFormat": "oldest {{kind}} (s)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "max by (scope) (opengeni_orchestrator_stuck_check_duration_seconds{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"})",
+          "legendFormat": "check seconds {{scope}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "C",
+          "expr": "max by (scope) (opengeni_orchestrator_stuck_check_statements{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"})",
+          "legendFormat": "statements {{scope}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        }
+      ]
     }
   ]
 }
