@@ -832,6 +832,83 @@ describe("Postgres orchestrator stuck-work checker", () => {
   );
 
   test(
+    "turn_queued_unpicked: a turn queued behind a running turn whose lease renewal is late is saturation, not stuck",
+    async () => {
+      const db = database.db;
+      const taskQueue = `pg-stuck-lapse-${crypto.randomUUID()}`;
+      const turnQueue = `${taskQueue}-turns`;
+      const running = scope();
+      const waiting = scope();
+      const runningId = crypto.randomUUID();
+      const queuedId = crypto.randomUUID();
+      for (const target of [running, waiting]) {
+        await rawRows(
+          db,
+          sql`insert into orchestrator_sessions (session_id, account_id, workspace_id, workflow_id,
+                task_queue, backend, next_wake_at)
+              values (${target.sessionId}, ${target.accountId}, ${target.workspaceId},
+                ${`session-${target.sessionId}`}, ${taskQueue}, 'postgres', 'infinity')
+              returning 1`,
+        );
+      }
+      // The running turn's renewal is 300 ms late (a slow database, a GC
+      // pause); the other turn waits for its slot.
+      await rawRows(
+        db,
+        sql`insert into orchestrator_turn_dispatches (id, attempt_id, session_id, account_id,
+              workspace_id, workflow_id, workflow_run_id, coordinator_epoch, task_queue, input,
+              state, worker_lease_owner, worker_lease_expires_at, started_at, queued_at)
+            values
+              (${runningId}, gen_random_uuid(), ${running.sessionId}, ${running.accountId},
+                ${running.workspaceId}, ${`session-${running.sessionId}`}, 'pg:lapse', 1,
+                ${turnQueue}, '{}'::jsonb, 'running', 'worker',
+                now() - interval '300 milliseconds', now() - interval '5 seconds',
+                now() - interval '5 seconds'),
+              (${queuedId}, gen_random_uuid(), ${waiting.sessionId}, ${waiting.accountId},
+                ${waiting.workspaceId}, ${`session-${waiting.sessionId}`}, 'pg:lapse', 1,
+                ${turnQueue}, '{}'::jsonb, 'queued', null, null, null,
+                now() - interval '2 seconds')
+            returning 1`,
+      );
+      const { checker } = checkerFor(db, {
+        sessions: { taskQueue, turnTaskQueue: turnQueue },
+        graceMs: { ...graceMs, turn_lease_expired: 60_000 },
+      });
+      try {
+        const late = await checker.runNow();
+        expect(casesFor(late, queuedId)).toEqual([]);
+        expect(casesFor(late, runningId)).toEqual([]);
+        // Past turn_lease_expired's grace the running turn is lost, and the
+        // turn behind it is flagged too.
+        await rawRows(
+          db,
+          sql`update orchestrator_turn_dispatches
+              set worker_lease_expires_at = now() - interval '2 minutes'
+              where id = ${runningId} returning 1`,
+        );
+        const lost = await checker.runNow();
+        expect(casesFor(lost, runningId).map((entry) => entry.kind)).toEqual([
+          "turn_lease_expired",
+        ]);
+        expect(casesFor(lost, queuedId).map((entry) => entry.kind)).toEqual([
+          "turn_queued_unpicked",
+        ]);
+      } finally {
+        await checker.close();
+        await rawRows(
+          db,
+          sql`delete from orchestrator_turn_dispatches where task_queue = ${turnQueue} returning 1`,
+        );
+        await rawRows(
+          db,
+          sql`delete from orchestrator_sessions where task_queue = ${taskQueue} returning 1`,
+        );
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
     "turn_cancel_unacknowledged: a cancellation whose NOTIFY was lost is re-sent, and the turn stops once",
     async () => {
       const db = database.db;
@@ -1118,8 +1195,7 @@ describe("Postgres orchestrator stuck-work checker", () => {
           from orchestrator_sessions s where s.task_queue = ${taskQueue}
           returning 1`,
     );
-    await rawRows(db, sql`analyze orchestrator_sessions`);
-    await rawRows(db, sql`analyze orchestrator_turn_dispatches`);
+    await database.analyze("orchestrator_sessions", "orchestrator_turn_dispatches");
     const { checker } = checkerFor(db, {
       sessions: { taskQueue, turnTaskQueue: turnQueue },
       graceMs: undefined,

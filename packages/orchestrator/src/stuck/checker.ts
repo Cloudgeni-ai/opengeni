@@ -650,6 +650,7 @@ async function checkSessions(
   const queued = await findStuckQueuedTurns(db, {
     taskQueue: sessions.turnTaskQueue,
     graceMs: grace.turn_queued_unpicked,
+    leaseLapseMs: grace.turn_lease_expired,
     limit,
   });
   for (const row of queued) {

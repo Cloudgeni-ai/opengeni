@@ -298,7 +298,17 @@ export async function wakeStuckOutcomeSessions(
  */
 export async function findStuckQueuedTurns(
   db: Database,
-  input: { taskQueue: string; graceMs: number; limit: number },
+  input: {
+    taskQueue: string;
+    graceMs: number;
+    /**
+     * A running turn whose lease lapsed less than this long ago still holds
+     * its slot (a late renewal, not a lost turn: turn_lease_expired's grace),
+     * so the queue counts as saturated.
+     */
+    leaseLapseMs: number;
+    limit: number;
+  },
 ): Promise<StuckDispatchRow[]> {
   const rows = await rawRows<DispatchSql>(
     db,
@@ -309,7 +319,7 @@ export async function findStuckQueuedTurns(
         and d.queued_at < now() - ${ms(input.graceMs)}
         and not exists (select 1 from orchestrator_turn_dispatches r
           where r.state = 'running' and r.task_queue = d.task_queue
-            and r.worker_lease_expires_at > now())
+            and r.worker_lease_expires_at > now() - ${ms(input.leaseLapseMs)})
       order by d.queued_at
       limit ${input.limit}`,
   );

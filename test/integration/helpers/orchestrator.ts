@@ -51,6 +51,12 @@ export type OrchestratorTestDatabase = {
   /** A separate pool (a separate process's connections). */
   pool: () => { db: Database; close: () => Promise<void> };
   notifications: () => OrchestratorNotificationSource;
+  /**
+   * Refreshes planner statistics. The app role does not own the tables, so its
+   * ANALYZE is skipped with a warning and a plan-sensitive test would depend on
+   * when autovacuum happens to run; this runs it as the superuser.
+   */
+  analyze: (...tables: string[]) => Promise<void>;
   close: () => Promise<void>;
 };
 
@@ -65,6 +71,9 @@ export async function acquireOrchestratorTestDatabase(
     db: client.db,
     appUrl: shared.appUrl,
     pool: () => createDb(shared.appUrl, { max: 10 }),
+    analyze: async (...tables) => {
+      await shared.admin.unsafe(`analyze ${tables.join(", ")}`);
+    },
     notifications: () => {
       const source = createOrchestratorNotificationSource(shared.appUrl, { reconnectDelayMs: 100 });
       sources.push(source);
@@ -94,6 +103,9 @@ export function orchestratorTestDatabaseAt(
     db,
     appUrl: databaseUrl,
     pool: () => createDb(databaseUrl, { max: 10 }),
+    analyze: async (...tables) => {
+      await db.execute(sql.raw(`analyze ${tables.join(", ")}`));
+    },
     notifications: () => {
       const source = createOrchestratorNotificationSource(databaseUrl, { reconnectDelayMs: 100 });
       sources.push(source);
