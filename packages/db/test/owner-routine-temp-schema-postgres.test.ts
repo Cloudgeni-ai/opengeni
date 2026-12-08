@@ -16,7 +16,7 @@ import {
 // it. Checked on a dedicated data schema and on a standalone `public` install,
 // whose paths differ.
 //
-// 1895_owner_routines_catalog_path_temp_last does the same for the 27 routines
+// 1920_owner_routines_catalog_path_temp_last does the same for the 27 routines
 // 1866 left at exactly `pg_catalog` for older readiness, and sweeps every
 // other owner routine that pins a path without pg_temp last.
 
@@ -27,11 +27,11 @@ const MIGRATION = readFileSync(
   "utf8",
 );
 const PIN_MIGRATION = readFileSync(
-  resolve(import.meta.dir, "../drizzle/1895_owner_routines_catalog_path_temp_last.sql"),
+  resolve(import.meta.dir, "../drizzle/1920_owner_routines_catalog_path_temp_last.sql"),
   "utf8",
 );
 
-// The routines 1895 moves from exactly `pg_catalog` to `pg_catalog, pg_temp`.
+// The routines 1920 moves from exactly `pg_catalog` to `pg_catalog, pg_temp`.
 function catalogOnlyRoutines(schema: string): string[] {
   return [
     ...PIN_MIGRATION.split("catalog_only constant text[] := ARRAY[")[1]!
@@ -269,7 +269,7 @@ for (const schema of ["og_data", "public"]) {
     ];
 
     realTest(
-      "1895 lists pg_temp last on the routines that kept exactly pg_catalog, keeping their other settings",
+      "1920 lists pg_temp last on the routines that kept exactly pg_catalog, keeping their other settings",
       async () => {
         const routines = catalogOnlyRoutines(schema);
         expect(routines.length).toBe(27);
@@ -326,7 +326,7 @@ for (const schema of ["og_data", "public"]) {
     );
 
     realTest(
-      "1895 appends pg_temp to any other owner routine still without it, and leaves odd paths alone",
+      "1920 appends pg_temp to any other owner routine still without it, and leaves odd paths alone",
       async () => {
         const pathOf = async (routine: string): Promise<string> => {
           const [row] = await database!.admin<{ path: string }[]>`
@@ -400,7 +400,7 @@ for (const schema of ["og_data", "public"]) {
     );
 
     realTest(
-      "1895 leaves a missing, re-owned, unpinned or unparseable routine alone with a warning",
+      "1920 leaves a missing, re-owned, unpinned or unparseable routine alone with a warning",
       async () => {
         const [missing, reowned, unpinned] = catalogOnlyRoutines(schema);
         const unparseable = "opengeni_private.list_due_event_source_feeds_v1(integer)";

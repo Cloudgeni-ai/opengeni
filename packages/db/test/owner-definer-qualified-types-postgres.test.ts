@@ -7,13 +7,13 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 
-// Until 1895_owner_routines_catalog_path_temp_last, 27 owner routines kept
+// Until 1920_owner_routines_catalog_path_temp_last, 27 owner routines kept
 // exactly `search_path=pg_catalog` for older readiness, so PostgreSQL still
 // searched the calling session's temporary schema first for the types they
 // name. A runtime session (it keeps PUBLIC's TEMPORARY privilege) could put a
 // domain named `uuid` or `text`, whose CHECK runs any function, in place of
 // one, and have the owner run it. 1867_owner_definer_bodies_name_types_by_schema
-// names those types by schema in the bodies; 1895 then lists pg_temp last on
+// names those types by schema in the bodies; 1920 then lists pg_temp last on
 // their paths, which closes it on its own too. Checked on a dedicated data
 // schema and on a standalone `public` install. The SQL policy and constraint
 // helpers that pin no path resolve names with their caller's, so the
@@ -39,10 +39,10 @@ const POLICY_MIGRATION = readFileSync(
   "utf8",
 );
 const PIN_MIGRATION = readFileSync(
-  resolve(import.meta.dir, "../drizzle/1895_owner_routines_catalog_path_temp_last.sql"),
+  resolve(import.meta.dir, "../drizzle/1920_owner_routines_catalog_path_temp_last.sql"),
   "utf8",
 );
-// The 27 routines 1895 moves from exactly `pg_catalog` to `pg_catalog, pg_temp`.
+// The 27 routines 1920 moves from exactly `pg_catalog` to `pg_catalog, pg_temp`.
 const CATALOG_ONLY: ReadonlySet<string> = new Set(
   [
     ...PIN_MIGRATION.split("catalog_only constant text[] := ARRAY[")[1]!
@@ -282,7 +282,7 @@ for (const schema of ["og_data", "public"]) {
         await owner!.unsafe(MIGRATION);
         expect(await routines()).toEqual(fixed);
 
-        // 1895 lists pg_temp last again, changing nothing else.
+        // 1920 lists pg_temp last again, changing nothing else.
         await owner!.unsafe(PIN_MIGRATION);
         expect(await routines()).toEqual(pinned);
         // That alone keeps the temporary schema out, even with the bodies

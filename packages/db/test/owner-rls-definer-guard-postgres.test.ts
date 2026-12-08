@@ -32,7 +32,7 @@ import {
 //      that pin no path (so they can be inlined) resolve names on each call,
 //      under their caller's path, so their bodies must name every type and
 //      table by schema. There are no exceptions: every owner routine that
-//      pins a path lists pg_temp last (1895 pinned the last 27).
+//      pins a path lists pg_temp last (1920 pinned the last 27).
 //
 // A table needs no capability when a policy admits its owner outright
 // (USING (true) for the owner or PUBLIC, or exactly CURRENT_USER = <owner>).

@@ -58,7 +58,7 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
-## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1895)
+## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1920)
 
 All four migrations are rolling. Routines the migration owner owns run as the
 owner, and PostgreSQL searches the calling session's temporary schema first
@@ -74,12 +74,12 @@ settings and results do not change. A routine whose installed body differs
 from what the migration expects is left alone with a warning; check the
 migration log for `left alone`.
 
-`1895_owner_routines_catalog_path_temp_last.sql` (rolling) then sets those 27
+`1920_owner_routines_catalog_path_temp_last.sql` (rolling) then sets those 27
 routines to `search_path = pg_catalog, pg_temp`, keeping their other settings.
 Readiness accepts that path from @opengeni/db 6.46.0 (the release with 1866),
-so 1895 is rolling only from 6.46.0 or later; an install upgrading from 6.45.1
+so 1920 is rolling only from 6.46.0 or later; an install upgrading from 6.45.1
 or older applies it in a maintenance window, because its old pods fail
-readiness once 1895 commits. It also appends `pg_temp` to any other routine
+readiness once 1920 commits. It also appends `pg_temp` to any other routine
 the migration owner owns in the data schema or an `opengeni_` schema that
 still pins a path without it, so an install where 1866 left one alone gets a
 second pass. On an install whose data schema is `public` this includes any
