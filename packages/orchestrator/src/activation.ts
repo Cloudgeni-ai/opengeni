@@ -217,7 +217,16 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     await activate("workspaces");
     reportNotRunning();
   }
-  const timer = setInterval(() => void recheck(), recheckMs);
+  // One check at a time: a check slower than the interval (a slow database)
+  // must not open a second engine next to the first.
+  let checking = false;
+  const timer = setInterval(() => {
+    if (checking) return;
+    checking = true;
+    void recheck().finally(() => {
+      checking = false;
+    });
+  }, recheckMs);
   timer.unref?.();
   return {
     get active() {

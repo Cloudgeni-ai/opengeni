@@ -24,6 +24,7 @@ import {
   settleOrchestratorWorkspaceEngine,
   signalOrchestratorSession,
 } from "../src/testing";
+import { startOrchestratorActivation } from "../src/activation";
 
 // Per-workspace engine selection (migration 1898, docs/postgres-orchestrator.md
 // §3.1) on PostgreSQL with the production posture: FORCE RLS and the
@@ -205,6 +206,42 @@ describe("orchestrator workspace engines", () => {
          grant select, update, delete on ${shared!.schema}.orchestrator_workspace_engines to opengeni_app;
          grant select, insert, update on ${shared!.schema}.orchestrator_cutover_marker to opengeni_app`,
       );
+    }
+  });
+
+  test("a check slower than the recheck interval starts the engine once", async () => {
+    if (!client) return;
+    await clear();
+    await requestOrchestratorWorkspaceEngine(operator!.db, {
+      workspaceId: crypto.randomUUID(),
+      engine: "postgres",
+    });
+    // Every statement takes 300 ms; the check runs every 50 ms.
+    const slow = {
+      execute: async (query: never) => {
+        await Bun.sleep(300);
+        return await client!.db.execute(query);
+      },
+    } as unknown as Database;
+    let opens = 0;
+    const activation = await startOrchestratorActivation({
+      db: slow,
+      mode: "marker",
+      recheckMs: 50,
+      where: "this test",
+      open: async () => {
+        opens += 1;
+        return { close: async () => undefined };
+      },
+    });
+    try {
+      const deadline = Date.now() + 5_000;
+      while (!activation.active && Date.now() < deadline) await Bun.sleep(20);
+      await Bun.sleep(1_000);
+      expect(opens).toBe(1);
+    } finally {
+      await activation.close();
+      await clear();
     }
   });
 
