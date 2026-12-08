@@ -1,0 +1,20 @@
+{
+  "helm-3.19.0": {
+    "url": "https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz",
+    "sha256": "a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496",
+    "binary": "linux-amd64/helm",
+    "env": "OPENGENI_HELM"
+  },
+  "promtool-3.5.0": {
+    "url": "https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz",
+    "sha256": "e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a",
+    "binary": "prometheus-3.5.0.linux-amd64/promtool",
+    "env": "OPENGENI_PROMTOOL_3_5_0"
+  },
+  "promtool-2.55.1": {
+    "url": "https://github.com/prometheus/prometheus/releases/download/v2.55.1/prometheus-2.55.1.linux-amd64.tar.gz",
+    "sha256": "19700bdd42ec31ee162e4079ebda4cd0a44432df4daa637141bdbea4b1cd8927",
+    "binary": "prometheus-2.55.1.linux-amd64/promtool",
+    "env": "OPENGENI_PROMTOOL_2_55_1"
+  }
+}

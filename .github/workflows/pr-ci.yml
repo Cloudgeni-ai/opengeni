@@ -150,6 +150,11 @@ jobs:
           NODE_ENV: production
         run: >-
           bash -euo pipefail -c 'bun run --cwd apps/web build && bun run check:web-bundle-budget && bun build apps/web/src/server.ts --target=bun --outfile="$RUNNER_TEMP/web-server/server.ts"'
+      - name: Install pinned test tools
+        if: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.unit_count != '0' }}
+        uses: ./.github/actions/test-tools
+        with:
+          tools: promtool-3.5.0
       - name: Test every selected unit file
         if: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.unit_count != '0' }}
         env:
