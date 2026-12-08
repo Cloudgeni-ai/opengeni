@@ -984,6 +984,25 @@ export const BUN_UNMEASURED_DEFAULT_METRICS = [
   "nodejs_heap_size_total_bytes",
 ] as const;
 
+/**
+ * The default heap series kept on Bun. prom-client sets them only from the
+ * `collect` of `nodejs_heap_size_total_bytes`, so once that gauge is dropped
+ * they would read their initial 0 forever; each is replaced by a gauge of the
+ * same name and help that reads its own value.
+ */
+const KEPT_DEFAULT_HEAP_SERIES = [
+  {
+    name: "nodejs_heap_size_used_bytes",
+    help: "Process heap size used from Node.js in bytes.",
+    read: (usage: NodeJS.MemoryUsage) => usage.heapUsed,
+  },
+  {
+    name: "nodejs_external_memory_bytes",
+    help: "Node.js external memory size in bytes.",
+    read: (usage: NodeJS.MemoryUsage) => usage.external,
+  },
+] as const;
+
 /** Remove the default metrics that are costly or meaningless on Bun. */
 export function dropBunUnsuitableDefaultMetrics(
   registry: Registry,
@@ -993,6 +1012,22 @@ export function dropBunUnsuitableDefaultMetrics(
   if (!runtime.bun) return;
   for (const name of [...FULL_HEAP_WALK_DEFAULT_METRICS, ...BUN_UNMEASURED_DEFAULT_METRICS]) {
     registry.removeSingleMetric(`${prefix}${name}`);
+  }
+  for (const { name, help, read } of KEPT_DEFAULT_HEAP_SERIES) {
+    const fullName = `${prefix}${name}`;
+    if (!registry.getSingleMetric(fullName)) continue;
+    registry.removeSingleMetric(fullName);
+    registry.registerMetric(
+      new Gauge({
+        name: fullName,
+        help,
+        registers: [],
+        collect() {
+          const value = read(process.memoryUsage());
+          if (Number.isFinite(value)) this.set(value);
+        },
+      }),
+    );
   }
 }
 
