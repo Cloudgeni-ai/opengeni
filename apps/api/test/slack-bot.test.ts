@@ -3999,13 +3999,35 @@ describe("Opengeni Slack bot connection", () => {
     await expect(
       bot.deleteMessage({ operationId: directDeleteId, channelId: "C_MEMBER", timestamp: "4.000" }),
     ).rejects.toThrow("different Slack delete request");
-    expect(
-      await bot.deleteMessage({
-        operationId: directDeleteId,
+    // A completed delete of a direct message replays from the ledger alone,
+    // however the operationId is cased; another person or message under the
+    // same operationId is refused, also without asking Slack.
+    const freshDeleteId = crypto.randomUUID();
+    await bot.deleteMessage({
+      operationId: freshDeleteId,
+      channelId: "U0MEMBER1",
+      timestamp: "6.000",
+    });
+    const callsBeforeReplay = slack.calls.length;
+    for (const replayId of [directDeleteId, freshDeleteId, freshDeleteId.toUpperCase()]) {
+      const replayed = await bot.deleteMessage({
+        operationId: replayId,
         channelId: "U0MEMBER1",
-        timestamp: "4.000",
-      }),
-    ).toMatchObject({ channelId: "U0MEMBER1", deleted: true });
+        timestamp: replayId === directDeleteId ? "4.000" : "6.000",
+      });
+      expect(replayed).toMatchObject({ channelId: "U0MEMBER1", deleted: true });
+      expect(JSON.stringify(replayed)).not.toContain("D_MEMBER");
+    }
+    expect(slack.calls).toHaveLength(callsBeforeReplay);
+    for (const changed of [
+      { channelId: "U0OTHER01", timestamp: "6.000" },
+      { channelId: "U0MEMBER1", timestamp: "7.000" },
+    ]) {
+      await expect(bot.deleteMessage({ operationId: freshDeleteId, ...changed })).rejects.toThrow(
+        "different Slack delete request",
+      );
+    }
+    expect(slack.calls).toHaveLength(callsBeforeReplay);
 
     const audits = await shared!.admin<
       Array<{ action: string; metadata: Record<string, unknown> }>

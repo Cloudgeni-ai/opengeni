@@ -878,7 +878,8 @@ export function slackBotDirectMessageDeleteOperationId(operationId: string) {
 }
 
 function derivedSlackBotOperationId(namespace: string, id: string) {
-  const hash = createHash("sha256").update(`opengeni:${namespace}:${id}`).digest();
+  // Operation ids are UUIDs, which callers may spell in either case.
+  const hash = createHash("sha256").update(`opengeni:${namespace}:${id.toLowerCase()}`).digest();
   hash[6] = (hash[6]! & 0x0f) | 0x50;
   hash[8] = (hash[8]! & 0x3f) | 0x80;
   const hex = hash.subarray(0, 16).toString("hex");
@@ -2425,13 +2426,15 @@ export class OpenGeniSlackBotClient {
     }
     // Agents name a direct message by the person's user ID; its conversation
     // id stays server-side (see prepareSlackBotPost).
+    // The ledger names the person, so a completed delete replays without
+    // Slack; the conversation is opened only when Slack must be asked.
     if (person) {
-      const { channelId } = await this.openDirectMessage(input.channelId);
       const deleted = await this.deleteConversationMessage({
         ...input,
-        channelId,
         operationId: slackBotDirectMessageDeleteOperationId(input.operationId),
         auditOperationId: input.operationId,
+        openConversation: async (headers) =>
+          (await this.openConversationWith(headers, input.channelId)).channelId,
       });
       return {
         ...deleted,
@@ -2448,6 +2451,8 @@ export class OpenGeniSlackBotClient {
     timestamp: string;
     /** The caller's operation id when the ledger uses a derived one. */
     auditOperationId?: string;
+    /** The Slack conversation, when `channelId` names a person instead. */
+    openConversation?: (headers: SlackCallAuthority) => Promise<string>;
   }) {
     const operation = "message.delete" as const;
     const auditOperationId = input.auditOperationId ?? input.operationId;
@@ -2489,9 +2494,12 @@ export class OpenGeniSlackBotClient {
       claimAcquired = true;
       outcomeUnknown = claim.kind === "reconcile";
       const headers = await this.headersFor(operation);
-      await this.requireMemberChannel(headers, input.channelId);
+      const conversationId = input.openConversation
+        ? await input.openConversation(headers)
+        : input.channelId;
+      await this.requireMemberChannel(headers, conversationId);
       if (claim.kind === "reconcile") {
-        const exists = await this.slackMessageExists(input.channelId, input.timestamp);
+        const exists = await this.slackMessageExists(conversationId, input.timestamp);
         if (!exists) {
           const completed = await completeSlackBotDeleteOperation(this.db, {
             accountId: this.context.accountId,
@@ -2499,7 +2507,7 @@ export class OpenGeniSlackBotClient {
             connectionId: this.connection.id,
             operationId: input.operationId,
             claimHolderId,
-            slackChannelId: input.channelId,
+            slackChannelId: conversationId,
             slackMessageTimestamp: input.timestamp,
             subjectId: this.context.subjectId,
             auditMetadata: this.auditMetadata(operation, "succeeded", undefined, auditOperationId),
@@ -2523,11 +2531,11 @@ export class OpenGeniSlackBotClient {
       }
       providerCallStarted = true;
       const deleted = await this.call(headers, "chat.delete", {
-        channel: input.channelId,
+        channel: conversationId,
         ts: input.timestamp,
       }).catch((error) => {
         if (error instanceof SlackBotProviderError && error.code === "message_not_found") {
-          return { ok: true, channel: input.channelId, ts: input.timestamp };
+          return { ok: true, channel: conversationId, ts: input.timestamp };
         }
         throw error;
       });
