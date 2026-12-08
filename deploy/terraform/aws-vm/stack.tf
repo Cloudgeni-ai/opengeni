@@ -173,8 +173,10 @@ resource "aws_s3_object" "stack_env" {
     setup_code_secret = aws_secretsmanager_secret.setup_code[0].arn
     admin_email       = var.admin_email
     model_secret      = var.model == null ? "" : aws_secretsmanager_secret.model[0].arn
-    # A new key version changes this file, so the stack applies it.
-    model_version  = var.model == null ? "" : aws_secretsmanager_secret_version.model[0].version_id
+    # A new key changes this file, so the stack applies it. The write-only
+    # version number is known at plan time; the new version's id is not,
+    # which can fail the first apply after a key change (as on gcp-vm).
+    model_version  = var.model == null ? "" : aws_secretsmanager_secret_version.model[0].secret_string_wo_version
     model_url      = nonsensitive(var.model == null ? "" : var.model.base_url)
     model_name     = nonsensitive(var.model == null ? "" : var.model.name)
     bedrock_region = local.bedrock_region
@@ -188,7 +190,7 @@ resource "aws_s3_object" "stack_env" {
     microsoft_tenant_id   = nonsensitive(var.microsoft_sign_in == null ? "" : var.microsoft_sign_in.tenant_id)
     microsoft_only        = nonsensitive(var.microsoft_sign_in == null ? "" : (var.microsoft_sign_in.only_microsoft_sign_up ? "true" : ""))
     microsoft_secret      = var.microsoft_sign_in == null ? "" : aws_secretsmanager_secret.microsoft[0].arn
-    microsoft_version     = var.microsoft_sign_in == null ? "" : aws_secretsmanager_secret_version.microsoft[0].version_id
+    microsoft_version     = var.microsoft_sign_in == null ? "" : aws_secretsmanager_secret_version.microsoft[0].secret_string_wo_version
   })
 }
 
@@ -205,7 +207,7 @@ resource "aws_s3_object" "vm_host_env" {
   count   = local.vm_host == null ? 0 : 1
   bucket  = aws_s3_bucket.main.id
   key     = "hosts/${local.vm_host}.env"
-  content = templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.vm_host], { secret = aws_secretsmanager_secret.vm_host[0].arn }))
+  content = "${templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.vm_host], { secret = aws_secretsmanager_secret.vm_host[0].arn }))}${local.host_extra}"
 }
 
 resource "aws_iam_role" "stack" {
