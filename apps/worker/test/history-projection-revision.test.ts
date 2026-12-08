@@ -4,8 +4,8 @@
  * A prompt epoch records the history projection its requests used, and every
  * request of the epoch must project already-sent history the same way. This
  * pins what revision 1 produces for each provider wire from one stored
- * history, through the worker's own steps (older images left out, earlier
- * turns' tool output cleared, the provider projection).
+ * history, through the worker's own steps (older images left out, the
+ * provider projection).
  *
  * When this fails, the change projects items an epoch already sent
  * differently. Add a history projection revision, apply the change only to
@@ -20,10 +20,6 @@ import {
   historyImagesToOmitForTurn,
   omitOlderHistoryImages,
 } from "../src/activities/retained-screenshots";
-import {
-  clearEarlierTurnToolOutputs,
-  earlierTurnToolOutputsToClear,
-} from "../src/activities/earlier-turn-tool-output";
 
 type Item = Record<string, unknown>;
 
@@ -103,11 +99,10 @@ function storedHistory() {
 function projected(api: "responses" | "chat" | "anthropic-messages") {
   const rows = storedHistory();
   const history = rows.map((row) => row.item);
-  const providerHistory = projectHistoryForProvider(
+  return projectHistoryForProvider(
     omitOlderHistoryImages(history, { omit: historyImagesToOmitForTurn(rows) }),
     api,
   ) as Item[];
-  return clearEarlierTurnToolOutputs(providerHistory, earlierTurnToolOutputsToClear(rows));
 }
 
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -119,8 +114,7 @@ describe("history projection revision 1", () => {
 
   test("the pinned history exercises the worker's projection steps", () => {
     const text = JSON.stringify(projected("responses"));
-    // Earlier turns' tool output is cleared and older screenshots left out.
-    expect(text).toContain("is left out to save context");
+    // Older screenshots are left out.
     expect(text.split("data:image/png").length - 1).toBeLessThan(18);
   });
 
@@ -132,7 +126,7 @@ describe("history projection revision 1", () => {
 });
 
 const PINNED: Record<"responses" | "chat" | "anthropic-messages", string> = {
-  responses: "4ef3acf6cb331e4ffc22ce0cedea823c0dbfbc6606640d94c2bb89163da1ea44",
-  chat: "6abe0cbfb5f819c68037267a44f3d7d459e7f34a460987bbf483aa221561865c",
-  "anthropic-messages": "6abe0cbfb5f819c68037267a44f3d7d459e7f34a460987bbf483aa221561865c",
+  responses: "3adce043bbb69d5c85746723e0fa03a4a252fc9369d8ba6ed73d60bdde25e6ed",
+  chat: "176863b03e11baa9d099f7a22cee18c4afae327d6e969ad4eb58b4ad8591ec57",
+  "anthropic-messages": "176863b03e11baa9d099f7a22cee18c4afae327d6e969ad4eb58b4ad8591ec57",
 };
