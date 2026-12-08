@@ -139,7 +139,7 @@ test("relative image addresses are judged by where the page resolves them", () =
     `/v1/image-proxy?url=${encodeURIComponent("https://elsewhere.example/a.png")}`,
   );
   // Same-origin relative paths load as given.
-  for (const relative of ["/v1/files/a.png", "a.png", "../b.png", "//app.example.com/c.png"]) {
+  for (const relative of ["/assets/a.png", "a.png", "../b.png", "//app.example.com/c.png"]) {
     expect(displayImageSrc(relative, contentHosting(), page)).toBe(relative);
   }
   setImageProxyAvailable(false);
