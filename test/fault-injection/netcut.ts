@@ -103,13 +103,23 @@ export type NetworkCutResult = {
   victimModelCall: "end" | "abandon" | "none" | "open";
   lateRejectedEvents: number;
   lateCurrentWrites: number;
+  /** Events of the cut-off attempt after the rescuer's first event (atMs: from the restore). */
+  lateEvents: Array<{ sequence: number; type: string; association: string | null; atMs: number }>;
   stream: { turnCompleted: number; replies: number; gaps: number; zombieReplyVisible: boolean; ended: boolean };
-  /** From the cut to the rescuer's model call (long) and to the turn's end. */
+  /**
+   * Long cut, from the cut: the victim's dispatch declared lost (lease expiry
+   * noticed), the replacement dispatch started on the rescuer, and the
+   * rescuer's model call (takeover, which adds the rescuer's turn startup).
+   */
+  cutToLostMs: number | null;
+  cutToRedispatchMs: number | null;
   takeoverMs: number | null;
   cutToCompletedMs: number | null;
   restoreToCompletedMs: number | null;
   /** From the restore to the victim's first rejected late write (long). */
   restoreToFencedMs: number | null;
+  /** From the restore to the coordinator recording the old attempt quiesced (long). */
+  restoreToQuiescedMs: number | null;
   failures: string[];
 };
 
@@ -409,8 +419,8 @@ export async function runNetworkCut(options: NetworkCutOptions): Promise<number>
         results.push(result);
         console.log(
           `netcut ${iteration}/${which}/${method}: ${result.failures.length === 0 ? "ok" : `FAIL ${result.failures.join("; ")}`} ` +
-            `cut=${result.cutMs} ms takeover=${result.takeoverMs ?? "-"} ms cut->completed=${result.cutToCompletedMs ?? "-"} ms ` +
-            `restore->completed=${result.restoreToCompletedMs ?? "-"} ms restore->fenced=${result.restoreToFencedMs ?? "-"} ms`,
+            `cut=${result.cutMs} ms lost=${result.cutToLostMs ?? "-"} ms redispatch=${result.cutToRedispatchMs ?? "-"} ms takeover=${result.takeoverMs ?? "-"} ms cut->completed=${result.cutToCompletedMs ?? "-"} ms ` +
+            `restore->completed=${result.restoreToCompletedMs ?? "-"} ms restore->fenced=${result.restoreToFencedMs ?? "-"} ms restore->quiesced=${result.restoreToQuiescedMs ?? "-"} ms`,
         );
       }
     }
@@ -456,9 +466,12 @@ function summarizeRecovery(results: NetworkCutResult[]) {
   return {
     short: { restoreToCompletedMs: stat(short.map((result) => result.restoreToCompletedMs)) },
     long: {
+      cutToLostMs: stat(long.map((result) => result.cutToLostMs)),
+      cutToRedispatchMs: stat(long.map((result) => result.cutToRedispatchMs)),
       takeoverMs: stat(long.map((result) => result.takeoverMs)),
       cutToCompletedMs: stat(long.map((result) => result.cutToCompletedMs)),
       restoreToFencedMs: stat(long.map((result) => result.restoreToFencedMs)),
+      restoreToQuiescedMs: stat(long.map((result) => result.restoreToQuiescedMs)),
     },
   };
 }
@@ -564,6 +577,18 @@ async function runCase(
     90_000,
     500,
   );
+  // After a long cut the old attempt is settled once the coordinator records
+  // its quiescence (after its late writes were rejected); the client keeps
+  // following until then, so its last events are on the stream too.
+  const victimQuiesced =
+    which === "long"
+      ? await until(async () => {
+          const [row] = await admin<Array<{ quiesced_at: Date | null }>>`
+            select quiesced_at from session_turn_attempts
+            where session_id = ${sessionId}::uuid and temporal_activity_id = ${victimStart.activityId ?? ""}`;
+          return row?.quiesced_at ?? null;
+        }, 180_000, 500)
+      : null;
   await Bun.sleep(Math.max(5_000, turnLeaseMs / 2));
   await stream.stop();
 
@@ -587,20 +612,39 @@ async function runCase(
       ? (calls.find((call) => call.nonce === /ACK \S+ (\S+)/u.exec(committed[0]!.text)?.[1])?.proc ?? "unknown")
       : null;
   const victimAttempt = attempts.find((attempt) => attempt.activity_id === victimStart.activityId);
+  // A late write is an event of the cut-off attempt committed as `current`
+  // after the rescuing attempt's first event. Coordinator bookkeeping about
+  // the old attempt (its quiescence receipt) has no association and is not
+  // a write of the attempt; it is listed in lateEvents for the record.
   const late = victimAttempt
     ? await admin<Array<{ late_rejected: string; first_rejected: Date | null; late_current: string }>>`
         select count(*) filter (where turn_association = 'late_rejected')::text as late_rejected,
           min(created_at) filter (where turn_association = 'late_rejected') as first_rejected,
-          count(*) filter (where turn_association is distinct from 'late_rejected'
-            and turn_association is distinct from 'duplicate'
+          count(*) filter (where turn_association = 'current'
             and sequence > coalesce((select min(e2.sequence) from session_events e2
               where e2.session_id = ${sessionId}::uuid and e2.turn_attempt_id is not null
                 and e2.turn_attempt_id <> ${victimAttempt.id}::uuid), 9223372036854775807))::text as late_current
         from session_events where session_id = ${sessionId}::uuid and turn_attempt_id = ${victimAttempt.id}::uuid`
     : [];
+  const lateEvents = victimAttempt
+    ? await admin<Array<{ sequence: string; type: string; association: string | null; created_at: Date }>>`
+        select sequence::text, type, turn_association as association, created_at
+        from session_events where session_id = ${sessionId}::uuid and turn_attempt_id = ${victimAttempt.id}::uuid
+          and sequence > coalesce((select min(e2.sequence) from session_events e2
+            where e2.session_id = ${sessionId}::uuid and e2.turn_attempt_id is not null
+              and e2.turn_attempt_id <> ${victimAttempt.id}::uuid), 9223372036854775807)
+        order by sequence`
+    : [];
   const lateRejected = Number(late[0]?.late_rejected ?? 0);
   const lateCurrent = Number(late[0]?.late_current ?? 0);
   const rescuerStart = calls.find((call) => call.proc === "turn-rescuer");
+  const dispatches = await admin<
+    Array<{ id: string; state: string; started_at: Date | null; finished_at: Date | null }>
+  >`select id::text, state, started_at, finished_at from orchestrator_turn_dispatches
+    where session_id = ${sessionId}::uuid order by queued_at`;
+  const lostIndex = dispatches.findIndex((dispatch) => dispatch.state === "lost");
+  const lost = lostIndex >= 0 ? dispatches[lostIndex] : undefined;
+  const redispatch = lostIndex >= 0 ? dispatches.slice(lostIndex + 1).find((dispatch) => dispatch.started_at) : undefined;
 
   // The client's view.
   const streamTurn = stream.events.filter((event) => !turn || !event.turnId || event.turnId === turn.id);
@@ -633,6 +677,7 @@ async function runCase(
     if (committedBy !== "turn-victim") failures.push(`short cut: reply committed by ${committedBy}`);
   } else {
     if (attempts.length < 2) failures.push("long cut: the turn was not recovered");
+    if (!victimQuiesced) failures.push("long cut: the cut-off attempt never quiesced");
     if (committedBy !== "turn-rescuer") failures.push(`long cut: reply committed by ${committedBy}`);
   }
   if (streamCompleted !== 1) failures.push(`client stream saw turn.completed ${streamCompleted} times`);
@@ -661,6 +706,12 @@ async function runCase(
     victimModelCall: victimEnd ? (victimEnd.ev === "model.end" ? "end" : "abandon") : "open",
     lateRejectedEvents: lateRejected,
     lateCurrentWrites: lateCurrent,
+    lateEvents: lateEvents.map((event) => ({
+      sequence: Number(event.sequence),
+      type: event.type,
+      association: event.association,
+      atMs: event.created_at.getTime() - restoreAt,
+    })),
     stream: {
       turnCompleted: streamCompleted,
       replies: streamReplies.length,
@@ -668,10 +719,13 @@ async function runCase(
       zombieReplyVisible,
       ended: streamEnded,
     },
+    cutToLostMs: lost?.finished_at ? lost.finished_at.getTime() - cutAt : null,
+    cutToRedispatchMs: redispatch?.started_at ? redispatch.started_at.getTime() - cutAt : null,
     takeoverMs: rescuerStart ? rescuerStart.t - cutAt : null,
     cutToCompletedMs: completedAt ? completedAt - cutAt : null,
     restoreToCompletedMs: completedAt ? completedAt - restoreAt : null,
     restoreToFencedMs: late[0]?.first_rejected ? late[0].first_rejected.getTime() - restoreAt : null,
+    restoreToQuiescedMs: victimQuiesced ? victimQuiesced.getTime() - restoreAt : null,
     failures,
   };
   timeline.record("netcut.result", result as unknown as Record<string, unknown>);

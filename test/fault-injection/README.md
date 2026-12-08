@@ -115,6 +115,12 @@ bun test/fault-injection/run.ts --profile long --duration 8h --cutover \
   --ports 15610-15699 --run-dir /w/fault/runs
 ```
 
+Each run provisions the cluster-wide `opengeni_app` login role with its own
+password, so do not point other suites at the same PostgreSQL server while
+a run is live: the shared test harness (`@opengeni/testing/shared-pg`) sets
+that role's password to its own, and the run's processes then fail
+authentication (SQLSTATE 28P01).
+
 Replay a seed with the printed command (`--seed N` and the same profile,
 duration and flags). The plan and the workload's choices are the same for a
 seed; process timing is not, so a replay reproduces the same fault sequence
@@ -153,9 +159,13 @@ expected worker), no accepted late write of the cut-off attempt, and the
 client's SSE stream (it sees the turn complete once and the committed reply
 once, in order, up to the last committed event). The cut is a `netcut` fault
 window on the victim, so its model call overlapping the rescuer's (the
-zombie) is expected; only its writes must be fenced. It measures the takeover time (cut to
-the rescuer's model call), cut to completion, restore to completion and
-restore to the first rejected late write. Results go to `netcut.json`.
+zombie) is expected; only its writes must be fenced. After a long cut the
+client keeps following until the coordinator records the old attempt
+quiesced, which must happen. It measures, from the cut, the old dispatch
+declared lost, the replacement dispatch started, the rescuer's model call
+(takeover) and the turn's completion; and from the restore, the turn's
+completion, the first rejected late write and the old attempt's
+quiescence. Results go to `netcut.json`.
 
 Environment: `FAULT_DOCKER_NETWORK`, `FAULT_NETCUT_PG` (`fault-pg:5432`),
 `FAULT_NETCUT_NATS` (`nats://fault-nats:4222`), `FAULT_NETCUT_IMAGE`

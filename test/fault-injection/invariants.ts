@@ -848,6 +848,8 @@ export class InvariantChecker {
     let rows: unknown = null;
     if (violation.sessionId) {
       rows = {
+        session: await this.sql`select id, status, admission_block, updated_at
+          from sessions where id = ${violation.sessionId}::uuid`,
         turns: await this.sql`select id, status, source, trigger_event_id, created_at, started_at, finished_at, execution_generation, active_attempt_id, cancel_reason
           from session_turns where session_id = ${violation.sessionId}::uuid order by created_at`,
         attempts: await this.sql`select id, turn_id, execution_generation, state, outcome, temporal_workflow_run_id, temporal_activity_id, started_at, closed_at
