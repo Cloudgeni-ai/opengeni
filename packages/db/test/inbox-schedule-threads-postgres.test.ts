@@ -443,7 +443,7 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     ]);
   });
 
-  test("a late note from an older run is listed under the newer run's note and alerts nothing", async () => {
+  test("a late note from an older run is listed under the newer run's note and alerts nothing, unless time-sensitive", async () => {
     if (!client) return;
     const owner = await person("late");
     const task = await schedule(owner, "new_session_per_run");
@@ -464,6 +464,23 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     const [latest] = await openNotes(owner);
     expect(latest!.title).toBe("Deploy OK, verified");
     expect(latest!.thread!.earlierCount).toBe(2);
+
+    // A late time-sensitive note still breaks through and alerts.
+    const slow = await run(owner, task.id, "slow");
+    const fast = await run(owner, task.id, "fast");
+    await note(owner, fast.chat.id, fast.turnId, { key: "r", title: "All clear" });
+    await note(owner, slow.chat.id, slow.turnId, {
+      key: "r",
+      title: "Outage",
+      urgency: "time_sensitive",
+    });
+    expect((await openNotes(owner)).map((entry) => entry.title)).toEqual(["Outage"]);
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual([
+      "Deploy OK",
+      "Deploy OK, verified",
+      "All clear",
+      "Outage",
+    ]);
   });
 
   test("an event-triggered run's notes stay separate alerts", async () => {

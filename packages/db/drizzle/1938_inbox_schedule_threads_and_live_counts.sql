@@ -16,7 +16,8 @@
 -- and alerts the phone. Notes posted by the same turn never replace each
 -- other, nor do connection cards (which wait on the person) or notes sent to
 -- another member. A note from an older run posted after a newer run's note
--- (overlapping runs) is listed under the newer note instead, silently. A
+-- (overlapping runs) is listed under the newer note instead, silently,
+-- unless it is time-sensitive. A
 -- repeat keeps the snooze of the note it repeats. A note
 -- that repeats the title and message of a replaced note the person has not
 -- read alerts no phone, unless it is time-sensitive; any other carries the
@@ -524,7 +525,7 @@ BEGIN
       IF v_thread IS NOT NULL AND v_item.status = 'open' THEN
         -- A note from an older run posted after a newer run's note (runs may
         -- overlap) is history under the newer note: it replaces nothing and
-        -- alerts no phone.
+        -- alerts no phone. A time-sensitive one still replaces it and alerts.
         SELECT item.id INTO v_newer
         FROM opengeni_private.inbox_items item
         WHERE item.account_id = NEW.account_id
@@ -536,7 +537,7 @@ BEGIN
           AND item.thread_run_at > v_thread_run_at
         ORDER BY item.thread_run_at DESC, item.created_at DESC
         LIMIT 1;
-        v_late := v_newer IS NOT NULL;
+        v_late := v_newer IS NOT NULL AND NOT v_urgent;
       END IF;
       IF v_late THEN
         UPDATE opengeni_private.inbox_items item
