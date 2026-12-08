@@ -1,5 +1,17 @@
 # @opengeni/documents
 
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [13920cb]
+- Updated dependencies [bb9580e]
+  - @opengeni/db@6.47.0
+  - @opengeni/contracts@6.47.0
+  - @opengeni/config@6.47.0
+  - @opengeni/storage@6.47.0
+  - @opengeni/network@6.47.0
+
 ## 6.46.1
 
 ### Patch Changes
