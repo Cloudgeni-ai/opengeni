@@ -241,8 +241,8 @@ with the role name and STS error; it does not fall back to the pod role.
          SUM(line_item_unblended_cost) AS cost
   FROM <your CUR 2.0 table>
   WHERE billing_period = '2026-12'
-    AND line_item_iam_principal LIKE
-      'arn:aws:sts::<account id>:assumed-role/<attribution role>/og-user-%'
+    AND starts_with(line_item_iam_principal,
+      'arn:aws:sts::<account id>:assumed-role/<attribution role>/og-user-')
   GROUP BY 1, 2 ORDER BY cost DESC
   ```
 
