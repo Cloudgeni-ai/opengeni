@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
+import { act } from "react";
 import { MessageTimeline } from "../src";
 import { flush, registerDom, renderComponent } from "./render-hook";
 
@@ -102,7 +103,11 @@ async function settle(
     // A browser gives a re-inserted iframe a new window and reloads it.
     const frame = row.querySelector("iframe");
     expect(frame).not.toBeNull();
-    before?.(view.container);
+    // Focus and selection reach the timeline as events; let React settle them.
+    if (before) {
+      await act(async () => before(view.container));
+      await flush(50);
+    }
 
     const removed: Node[] = [];
     const observer = new MutationObserver((records) => {
