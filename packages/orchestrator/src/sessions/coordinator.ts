@@ -1020,12 +1020,15 @@ export class PostgresSessionCoordinator {
         help: "Postgres orchestrator: processed turn dispatches past retention not yet removed (counted up to 10000).",
         value: status.purgeBacklog ?? 0,
       });
-      gauge?.({
-        name: ORCHESTRATOR_LISTEN_CONNECTED_METRIC,
-        help: "Postgres orchestrator: 1 while this process's LISTEN connection is up (wake-ups then arrive without waiting for the polls).",
-        labels: { role: "control" },
-        value: this.config.notifications?.connected() ? 1 : 0,
-      });
+      // Through a transaction pooler there is no LISTEN connection to report.
+      if (this.config.notifications) {
+        gauge?.({
+          name: ORCHESTRATOR_LISTEN_CONNECTED_METRIC,
+          help: "Postgres orchestrator: 1 while this process's LISTEN connection is up (wake-ups then arrive without waiting for the polls).",
+          labels: { role: "control" },
+          value: this.config.notifications.connected() ? 1 : 0,
+        });
+      }
       if (Date.now() - this.lastRetentionAtMs >= this.options.retentionIdleMs / 4) {
         this.lastRetentionAtMs = Date.now();
         await this.removeDeletedSessions();

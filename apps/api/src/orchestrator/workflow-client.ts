@@ -101,6 +101,8 @@ type Logger = {
 const API_ORCHESTRATOR_RECHECK_MS = 30_000;
 /** Seconds since a control process with the Postgres engine last registered (-1: none registered). */
 const ORCHESTRATOR_COORDINATOR_SEEN_METRIC = "opengeni_orchestrator_coordinator_seen_seconds";
+/** Sessions due for over a minute while no coordinator is alive (alert OpenGeniOrchestratorCoordinatorMissing). */
+const ORCHESTRATOR_UNATTENDED_DUE_METRIC = "opengeni_orchestrator_unattended_due_sessions";
 
 /**
  * Temporal only for now: exactly `temporal()`, plus one read every 30 s
@@ -192,7 +194,15 @@ function startCoordinatorLivenessWatch(input: {
       });
       const coordinatorAlive =
         status.coordinatorSeenAgeMs !== null && status.coordinatorSeenAgeMs < 90_000;
-      if (status.dueSessions > 0 && (status.oldestDueAgeMs ?? 0) > 60_000 && !coordinatorAlive) {
+      const unattended =
+        status.dueSessions > 0 && (status.oldestDueAgeMs ?? 0) > 60_000 && !coordinatorAlive;
+      input.logger?.setGauge?.({
+        name: ORCHESTRATOR_UNATTENDED_DUE_METRIC,
+        help: "Postgres orchestrator sessions due for over a minute while no control process runs the engine (0 while one does).",
+        labels: { task_queue: input.taskQueue },
+        value: unattended ? status.dueSessions : 0,
+      });
+      if (unattended) {
         input.logger?.error?.(
           "Postgres orchestrator sessions are due but no session coordinator is alive: check that control workers run this release with OPENGENI_ORCHESTRATOR_DRAIN=auto (or OPENGENI_ORCHESTRATOR=postgres).",
           {

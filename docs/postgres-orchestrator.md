@@ -612,6 +612,20 @@ profile.
 `read_error`, `session_failed`), `..._hint_statements_total{outcome}`,
 `..._hints_total`, and the drain gauges of §3.
 
+**Alerts** (`deploy/helm/opengeni/templates/prometheusrule.yaml`; their
+series exist only where the engine is active). The stuck-work alerts
+("Stuck work") cover work a running checker sees. Four cover what it cannot
+see because no control worker runs the engine, each paging for one cause:
+`OpenGeniOrchestratorOverdueWork` (`postgres_overdue_work` above 0 for
+5 minutes, only while no stuck-work checker reports),
+`OpenGeniOrchestratorCoordinatorMissing` (the API's
+`unattended_due_sessions`: sessions due over a minute while no control
+process with the engine is registered), `OpenGeniOrchestratorEngineNotRunning`
+(a pod with listed workspaces or the marker whose engine has not started for
+10 minutes) and `OpenGeniOrchestratorListenDisconnected` (a control
+worker's LISTEN connection down for 10 minutes; wake-ups then wait for the
+polls).
+
 **Readiness.** With the Postgres engine running, `/readyz` reports
 `orchestrator`, and `temporal` only where the process uses Temporal; without
 it the output is unchanged. A control worker is unready while its

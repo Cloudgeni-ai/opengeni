@@ -456,6 +456,72 @@ spec:
             user_impact: 'No user-visible impact by itself; stuck sessions, schedules or jobs would not be repaired or alerted on until it recovers.'
             next_step: 'Check the control workers'' logs for "stuck-work check failed" and their database access.'
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#stuck-work
+        # Gaps the stuck-work checker cannot see because no control worker
+        # runs the engine (it runs the checker too); each reported by a
+        # process that does run (the API's liveness watch, every activated
+        # process). Series exist only where the Postgres engine is active.
+        - alert: OpenGeniOrchestratorOverdueWork
+          # Only while no stuck-work checker reports: with one running, its
+          # persistent alert pages for the same items.
+          expr: |
+            max by (kind) (
+              opengeni_orchestrator_postgres_overdue_work{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            ) > 0
+            unless on () (time() - max(opengeni_orchestrator_stuck_check_last_success_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) < 300)
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Postgres-owned {{ "{{ $labels.kind }}" }} are more than five minutes late and no stuck-work checker is running.'
+            headline: 'Postgres orchestrator work overdue: {{ "{{ $labels.kind }}" }}'
+            value: '{{ "{{ printf `%.0f` $value }}" }} overdue'
+            user_impact: 'Scheduled tasks or background jobs in workspaces on the Postgres engine are not starting.'
+            next_step: 'Check that control workers run this release with OPENGENI_ORCHESTRATOR_DRAIN=auto and are ready.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#5-operations
+        - alert: OpenGeniOrchestratorCoordinatorMissing
+          expr: |
+            max by (task_queue) (
+              opengeni_orchestrator_unattended_due_sessions{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            ) > 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Sessions on the Postgres engine have been due for over a minute and no control worker runs the engine.'
+            headline: 'No Postgres session coordinator running'
+            value: '{{ "{{ printf `%.0f` $value }}" }} sessions waiting'
+            user_impact: 'Messages to sessions in workspaces on the Postgres engine are accepted but no turn starts.'
+            next_step: 'Check that control workers run this release with OPENGENI_ORCHESTRATOR_DRAIN=auto and are ready.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#5-operations
+        - alert: OpenGeniOrchestratorEngineNotRunning
+          # The engine retries its start on every 30 s check.
+          expr: |
+            max by (pod) (
+              opengeni_orchestrator_engine_not_running{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            ) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Workspaces are listed for the Postgres engine (or the cutover marker exists) but the engine has not started in pod {{ "{{ $labels.pod }}" }}.'
+            headline: 'Postgres orchestrator engine not running'
+            user_impact: 'Workspace moves to Postgres wait; sessions of listed workspaces keep running on Temporal or on other pods.'
+            next_step: 'Read the pod''s "Postgres orchestrator could not start" warnings; usually a database grant or Temporal connection.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#31-per-workspace-selection
+        - alert: OpenGeniOrchestratorListenDisconnected
+          expr: |
+            max by (pod) (
+              opengeni_orchestrator_listen_connected{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            ) == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The Postgres orchestrator''s LISTEN connection in pod {{ "{{ $labels.pod }}" }} has been down for 10 minutes.'
+            headline: 'Postgres orchestrator LISTEN disconnected'
+            user_impact: 'Turns on the Postgres engine start a few seconds later (wake-ups wait for the polls); nothing is lost.'
+            next_step: 'Check the pod''s database connectivity and whether its connection goes through a transaction pooler, which cannot LISTEN.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#5-operations
         # Readiness stays up when only a required runtime EXECUTE grant is
         # missing (an unsafe posture still fails readiness), so this alert is
         # what makes the broken feature visible.
