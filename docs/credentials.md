@@ -424,7 +424,7 @@ cleaned. Limits that remain:
 
 On a managed sandbox every command Opengeni runs for a turn exports
 `OPENGENI_CODEMODE_TOKEN_FILE` naming that turn attempt's own file
-(`codemode-tokens/<hash of chat and attempt>`,
+(`codemode-tokens/attempt-<hash of chat and attempt>`,
 `packages/runtime/src/sandbox/codemode-token.ts`). The attempt seeds and
 renews only that file. A process the command leaves running (a background
 poller, a preview server) keeps reading it after the attempt ends, so it keeps
@@ -436,6 +436,9 @@ its environment.
 
 A file stays until nothing has written it for 65 minutes (its bearer has
 expired by then), so an older process gets the explicit refusal rather than a
-missing file; each seed and renewal then removes such expired files.
+missing file; each seed and renewal then removes such expired attempt files.
+The sweep matches only the `attempt-` names: the earlier release's per-chat
+files (the bare hash) are left alone, because a worker of that release may
+replace one at any moment during a rolling upgrade.
 Commands a person runs through the app (terminal, file and Git operations)
 name no bearer file (`/dev/null`), like the box's terminal server.

@@ -170,7 +170,7 @@ describe("Codemode bearer files belong to the attempt that started a process", (
     expect(
       codemodeTokenFileFromEnvironment(environment, { sessionId: "ab", attemptId: "c" }),
     ).not.toBe(codemodeTokenFileFromEnvironment(environment, { sessionId: "a", attemptId: "bc" }));
-    expect(a).toMatch(/^\/tmp\/opengeni-credentials\/codemode-tokens\/[0-9a-f]{64}$/u);
+    expect(a).toMatch(/^\/tmp\/opengeni-credentials\/codemode-tokens\/attempt-[0-9a-f]{64}$/u);
     expect(() =>
       codemodeTokenFileFromEnvironment(environment, { sessionId: "chat", attemptId: " a" }),
     ).toThrow("Codemode attempt id is invalid");
@@ -179,7 +179,7 @@ describe("Codemode bearer files belong to the attempt that started a process", (
     ).toThrow("Codemode session id is invalid");
   });
 
-  test("a seed removes other attempts' expired files and keeps everything else", async () => {
+  test("a seed removes other attempts' expired files and keeps everything else, including earlier-release chat files", async () => {
     const home = mkdtempSync(join(tmpdir(), "opengeni-codemode-expired-"));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
     const manifestFile = join(home, ".opengeni", "codemode-token");
@@ -187,14 +187,20 @@ describe("Codemode bearer files belong to the attempt that started a process", (
     const tokens = join(home, ".opengeni", "codemode-tokens");
     mkdirSync(tokens, { recursive: true });
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
-    const expired = join(tokens, "a".repeat(64));
-    const expiredTmp = join(tokens, `${"b".repeat(64)}.tmp.123`);
-    const fresh = join(tokens, "c".repeat(64));
+    const expired = join(tokens, `attempt-${"a".repeat(64)}`);
+    const expiredTmp = join(tokens, `attempt-${"b".repeat(64)}.tmp.123`);
+    const fresh = join(tokens, `attempt-${"c".repeat(64)}`);
+    // An earlier release's per-chat file: its worker may replace it at any
+    // moment during a rolling upgrade, so the sweep never selects it.
+    const legacyChat = join(tokens, "d".repeat(64));
+    const legacyChatTmp = join(tokens, `${"e".repeat(64)}.tmp.7`);
     const unrelated = join(tokens, "notes.txt");
     for (const [path, old] of [
       [expired, true],
       [expiredTmp, true],
       [fresh, false],
+      [legacyChat, true],
+      [legacyChatTmp, true],
       [unrelated, true],
     ] as const) {
       writeFileSync(path, "x", { mode: 0o600 });
@@ -210,7 +216,13 @@ describe("Codemode bearer files belong to the attempt that started a process", (
       codemodeTokenFile: own,
     });
     expect(readdirSync(tokens).sort()).toEqual(
-      ["c".repeat(64), own.slice(tokens.length + 1), "notes.txt"].sort(),
+      [
+        `attempt-${"c".repeat(64)}`,
+        "d".repeat(64),
+        `${"e".repeat(64)}.tmp.7`,
+        own.slice(tokens.length + 1),
+        "notes.txt",
+      ].sort(),
     );
     expect(readFileSync(own, "utf8")).toBe("ogd_current");
   });

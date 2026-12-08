@@ -47,7 +47,7 @@ describe("attempt-specific Codemode token pointers", () => {
 
     expect(first).toBe(again);
     expect(first).not.toBe(second);
-    expect(first).toMatch(/^\/workspace\/\.opengeni\/codemode-tokens\/[a-f0-9]{64}$/);
+    expect(first).toMatch(/^\/workspace\/\.opengeni\/codemode-tokens\/attempt-[a-f0-9]{64}$/);
     expect(first).not.toContain("session-a");
     expect(() =>
       codemodeTokenFileForAttempt("relative/token", {

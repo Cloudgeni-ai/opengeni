@@ -15,6 +15,14 @@ import type {
 const MAX_CODEMODE_SESSION_ID_BYTES = 512;
 
 /**
+ * Attempt files carry this prefix. The earlier release named its per-chat
+ * files with the bare digest in the same directory; the expired-file sweep
+ * matches only this prefix, so it never races a worker of that release
+ * rewriting its own per-chat file during a rolling upgrade.
+ */
+export const CODEMODE_ATTEMPT_TOKEN_FILE_PREFIX = "attempt-";
+
+/**
  * The exact turn attempt a managed box's Codemode bearer file belongs to.
  * Commands started by that attempt carry this file's path in their own
  * environment, so it is the only bearer they ever read.
@@ -90,7 +98,11 @@ export function codemodeTokenFileForAttempt(
     .update("\0")
     .update(assertCodemodeIdentity(owner.attemptId, "attempt id"))
     .digest("hex");
-  return posixPath.join(posixPath.dirname(normalizedManifestFile), "codemode-tokens", digest);
+  return posixPath.join(
+    posixPath.dirname(normalizedManifestFile),
+    "codemode-tokens",
+    `${CODEMODE_ATTEMPT_TOKEN_FILE_PREFIX}${digest}`,
+  );
 }
 
 /**
@@ -122,23 +134,25 @@ export const NO_CODEMODE_TOKEN_FILE = "/dev/null";
  * long. A bearer lives one hour and a live attempt rewrites its file before
  * that, so an older file holds only an expired bearer. Until then it stays:
  * a process that attempt started gets the API's explicit stale-caller refusal
- * rather than a missing file, and during a rolling upgrade a worker of the
- * earlier release keeps renewing its own per-chat file here.
+ * rather than a missing file.
  */
 export const CODEMODE_EXPIRED_TOKEN_FILE_MINUTES = 65;
 
 /**
  * Shell lines, run right after `$token_file` (an attempt file named by
  * codemodeTokenFileForAttempt) was written, that remove the expired files of
- * other attempts and chats in the same directory. Only regular files named as
- * this module names them go; links are never followed.
+ * other attempts and chats in the same directory. Only regular attempt files
+ * (CODEMODE_ATTEMPT_TOKEN_FILE_PREFIX) go; links are never followed. The
+ * earlier release's per-chat files are left alone: a worker of that release
+ * may replace one at any moment, and a sweep that selected it before the
+ * replacement would otherwise unlink the fresh bearer.
  */
 export function expiredCodemodeTokenFileCleanupLines(): string[] {
-  const digest = "?".repeat(64);
+  const name = `${CODEMODE_ATTEMPT_TOKEN_FILE_PREFIX}${"?".repeat(64)}`;
   return [
     'token_dir="$(dirname "$token_file")"',
     'if [ "${token_dir##*/}" = codemode-tokens ] && [ -d "$token_dir" ] && [ ! -L "$token_dir" ]; then',
-    `  find "$token_dir" -maxdepth 1 -type f \\( -name '${digest}' -o -name '${digest}.tmp.*' \\) ! -name "\${token_file##*/}" -mmin +${CODEMODE_EXPIRED_TOKEN_FILE_MINUTES} -exec rm -f -- {} + 2>/dev/null || true`,
+    `  find "$token_dir" -maxdepth 1 -type f \\( -name '${name}' -o -name '${name}.tmp.*' \\) ! -name "\${token_file##*/}" -mmin +${CODEMODE_EXPIRED_TOKEN_FILE_MINUTES} -exec rm -f -- {} + 2>/dev/null || true`,
     "fi",
   ];
 }
