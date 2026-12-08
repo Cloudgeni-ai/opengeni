@@ -3347,26 +3347,15 @@ function registerSlackBotTools(
   sessionId: string | null,
   json: JsonResult,
 ): void {
-  const clientFor = async (
-    connectionId?: string,
-    conversation?: { channelId: string; threadTimestamp?: string },
-  ) => {
-    const resolved = await resolveSlackBotConnectionForTool({
+  const connectionFor = (connectionId?: string) =>
+    resolveSlackBotConnectionForTool({
       db: deps.db,
       grant,
       sessionId,
       ...(connectionId ? { requestedConnectionId: connectionId } : {}),
     });
-    if (conversation) {
-      await requireReadableSlackBotConversation({
-        db: deps.db,
-        grant,
-        sessionId,
-        target: resolved,
-        ...conversation,
-      });
-    }
-    return createOpenGeniSlackBotClient(
+  const clientOf = (resolved: Awaited<ReturnType<typeof connectionFor>>) =>
+    createOpenGeniSlackBotClient(
       {
         ...deps,
         authorizeProviderRequest: async () => {
@@ -3382,6 +3371,21 @@ function registerSlackBotTools(
       },
       resolved,
     );
+  const clientFor = async (connectionId?: string) => clientOf(await connectionFor(connectionId));
+  /** A conversation this chat may read, and the Slack channel that holds it. */
+  const readerFor = async (
+    connectionId: string | undefined,
+    conversation: { channelId: string; threadTimestamp?: string },
+  ) => {
+    const resolved = await connectionFor(connectionId);
+    const channelId = await requireReadableSlackBotConversation({
+      db: deps.db,
+      grant,
+      sessionId,
+      target: resolved,
+      ...conversation,
+    });
+    return { client: clientOf(resolved), channelId };
   };
 
   server.registerTool(
@@ -3421,16 +3425,16 @@ function registerSlackBotTools(
         limit: z4.number().int().min(1).max(100).optional(),
       },
     },
-    async ({ connectionId, channelId, cursor, limit }) =>
-      json(
-        await (
-          await clientFor(connectionId, { channelId })
-        ).channelHistory({
-          channelId,
+    async ({ connectionId, channelId, cursor, limit }) => {
+      const reader = await readerFor(connectionId, { channelId });
+      return json(
+        await reader.client.channelHistory({
+          channelId: reader.channelId,
           ...(cursor ? { cursor } : {}),
           ...(limit !== undefined ? { limit } : {}),
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -3446,17 +3450,22 @@ function registerSlackBotTools(
         limit: z4.number().int().min(1).max(100).optional(),
       },
     },
-    async ({ connectionId, channelId, threadTimestamp, cursor, limit }) =>
-      json(
-        await (
-          await clientFor(connectionId, { channelId, threadTimestamp })
-        ).threadReplies({
-          channelId,
-          threadTimestamp,
-          ...(cursor ? { cursor } : {}),
-          ...(limit !== undefined ? { limit } : {}),
-        }),
-      ),
+    async ({ connectionId, channelId, threadTimestamp, cursor, limit }) => {
+      const reader = await readerFor(connectionId, { channelId, threadTimestamp });
+      const thread = await reader.client.threadReplies({
+        channelId: reader.channelId,
+        threadTimestamp,
+        ...(cursor ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+      // A thread asked for by the person's id is named by it, never by the
+      // direct message's conversation id.
+      return json(
+        reader.channelId === channelId
+          ? thread
+          : { ...thread, channel: { ...thread.channel, id: channelId } },
+      );
+    },
   );
 
   server.registerTool(
@@ -3492,16 +3501,16 @@ function registerSlackBotTools(
         limit: z4.number().int().min(1).max(200).optional(),
       },
     },
-    async ({ connectionId, channelId, cursor, limit }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).listFiles({
-          channelId,
+    async ({ connectionId, channelId, cursor, limit }) => {
+      const reader = await readerFor(connectionId, { channelId });
+      return json(
+        await reader.client.listFiles({
+          channelId: reader.channelId,
           ...(cursor ? { cursor } : {}),
           ...(limit !== undefined ? { limit } : {}),
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -3516,16 +3525,16 @@ function registerSlackBotTools(
         parentFileId: z4.string().min(1).max(64).optional(),
       },
     },
-    async ({ connectionId, channelId, fileId, parentFileId }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).fileInfo({
-          channelId,
+    async ({ connectionId, channelId, fileId, parentFileId }) => {
+      const reader = await readerFor(connectionId, { channelId });
+      return json(
+        await reader.client.fileInfo({
+          channelId: reader.channelId,
           fileId,
           ...(parentFileId ? { parentFileId } : {}),
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -3550,10 +3559,9 @@ function registerSlackBotTools(
       },
     },
     async ({ connectionId, channelId, fileId, parentFileId, offset }) => {
-      const result = await (
-        await clientFor(connectionId)
-      ).fileContent({
-        channelId,
+      const reader = await readerFor(connectionId, { channelId });
+      const result = await reader.client.fileContent({
+        channelId: reader.channelId,
         fileId,
         ...(parentFileId ? { parentFileId } : {}),
         ...(offset !== undefined ? { offset } : {}),

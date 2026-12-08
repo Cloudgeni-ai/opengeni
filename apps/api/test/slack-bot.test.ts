@@ -51,6 +51,8 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
+import { buildOpenGeniMcpServer } from "../src/mcp/server";
+import type { ApiRouteDeps } from "@opengeni/core";
 import {
   createSlackFilesListCursor,
   createOpenGeniSlackBotClient,
@@ -440,6 +442,159 @@ describe("organization bot posting from ordinary chats", () => {
     });
     const earlierPosted = await send(earlier.id);
     expect(await thread(earlierPosted.timestamp!)).toMatchObject({ sessionId: f.session.id });
+  });
+
+  test("a chat reads the thread of a direct message it sent by the person's id, and no other direct message", async () => {
+    if (!available) throw new Error("PostgreSQL required");
+    const slack = fakeSlack({
+      dmChannelId: DIRECT,
+      dmUserId: "U0MEMBER1",
+      slackUsers: { U0MEMBER1: slackPerson("U0MEMBER1") },
+    });
+    const f = await fixture(slack);
+    await f.setAccess(true);
+    const otherChat = await createSession(client.db, {
+      ...f.target,
+      initialMessage: "Another chat",
+      resources: [],
+      metadata: {},
+      createdBy: { kind: "subject", subjectId: "subject-a" },
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const dm = async (sessionId: string, text: string, threadTimestamp?: string) => {
+      const prepared = await prepareSlackBotPost({
+        db: client.db,
+        settings,
+        slackFetch: slack.fetch,
+        grant: f.grant,
+        sessionId,
+        userId: "U0MEMBER1",
+        text,
+        ...(threadTimestamp ? { threadTimestamp } : {}),
+      });
+      return await sendSlackBotPost({
+        db: client.db,
+        settings,
+        grant: f.grant,
+        sessionId,
+        messageId: prepared.messageId,
+        slackFetch: slack.fetch,
+      });
+    };
+    const tool = async (sessionId: string, name: string, args: Record<string, unknown>) => {
+      const server = buildOpenGeniMcpServer(
+        { db: client.db, settings, slackFetch: slack.fetch } as unknown as ApiRouteDeps,
+        {
+          ...f.grant,
+          metadata: {
+            sessionId,
+            firstPartyMcpTools: [
+              "slack_bot_channel_history",
+              "slack_bot_thread_replies",
+              "slack_bot_list_files",
+              "slack_bot_file_info",
+              "slack_bot_file_content",
+            ],
+          },
+        },
+        { slackBotAvailable: true },
+      ) as unknown as {
+        _registeredTools: Record<
+          string,
+          { handler: (args: Record<string, unknown>, extra: unknown) => Promise<unknown> }
+        >;
+      };
+      const result = (await server._registeredTools[name]!.handler(
+        { connectionId: f.connectionId, ...args },
+        {},
+      )) as { content: Array<{ text: string }>; isError?: boolean };
+      if (result.isError) throw new Error(result.content[0]!.text);
+      return result.content[0]!.text;
+    };
+    const refused = "This chat can read a direct message only if it started there";
+    const posted = await dm(f.session.id, "The nightly import failed.");
+
+    // The chat names the thread by the person, reads it from the bot's direct
+    // message, and never sees that conversation's id.
+    const before = slack.calls.length;
+    const read = await tool(f.session.id, "slack_bot_thread_replies", {
+      channelId: "U0MEMBER1",
+      threadTimestamp: posted.timestamp,
+    });
+    expect(JSON.parse(read)).toMatchObject({
+      channel: { id: "U0MEMBER1", isDirectMessage: true },
+      threadTimestamp: posted.timestamp,
+      messages: expect.any(Array),
+    });
+    expect(read).not.toContain(DIRECT);
+    expect(
+      slack.calls.slice(before).find((call) => call.method === "conversations.replies"),
+    ).toMatchObject({ channel: DIRECT });
+
+    // Nothing else of the direct message is readable: another thread, the
+    // history, its files, or the thread from another chat. Slack is not asked.
+    const asked = slack.calls.length;
+    await expect(
+      tool(f.session.id, "slack_bot_thread_replies", {
+        channelId: "U0MEMBER1",
+        threadTimestamp: "9.000",
+      }),
+    ).rejects.toThrow(refused);
+    await expect(
+      tool(otherChat.id, "slack_bot_thread_replies", {
+        channelId: "U0MEMBER1",
+        threadTimestamp: posted.timestamp,
+      }),
+    ).rejects.toThrow(refused);
+    for (const channelId of [DIRECT, "U0MEMBER1"]) {
+      await expect(tool(f.session.id, "slack_bot_channel_history", { channelId })).rejects.toThrow(
+        refused,
+      );
+      await expect(tool(f.session.id, "slack_bot_list_files", { channelId })).rejects.toThrow(
+        refused,
+      );
+      await expect(
+        tool(f.session.id, "slack_bot_file_info", { channelId, fileId: "F_IMAGE" }),
+      ).rejects.toThrow(refused);
+      await expect(
+        tool(f.session.id, "slack_bot_file_content", { channelId, fileId: "F_IMAGE" }),
+      ).rejects.toThrow(refused);
+    }
+    expect(slack.calls.length).toBe(asked);
+    // Channels are unaffected.
+    expect(
+      JSON.parse(await tool(f.session.id, "slack_bot_list_files", { channelId: "C_MEMBER" })),
+    ).toMatchObject({ files: expect.any(Array) });
+
+    // Another chat replying in that thread does not take it over, and a reply
+    // into a thread no chat recorded claims nothing.
+    const home = { accountId: f.home.accountId, workspaceId: f.home.workspaceId };
+    const thread = (slackThreadTs: string) =>
+      findSlackBotDirectMessageThread(client.db, {
+        ...home,
+        connectionId: f.connectionId,
+        slackChannelId: DIRECT,
+        slackThreadTs,
+      });
+    await dm(otherChat.id, "Me too.", posted.timestamp!);
+    await expect(
+      tool(otherChat.id, "slack_bot_thread_replies", {
+        channelId: "U0MEMBER1",
+        threadTimestamp: posted.timestamp,
+      }),
+    ).rejects.toThrow(refused);
+    expect(await thread(posted.timestamp!)).toMatchObject({ sessionId: f.session.id });
+    await dm(f.session.id, "In a thread the person started.", "5.000");
+    expect(await thread("5.000")).toBeNull();
+    await expect(
+      tool(f.session.id, "slack_bot_thread_replies", {
+        channelId: "U0MEMBER1",
+        threadTimestamp: "5.000",
+      }),
+    ).rejects.toThrow(refused);
   });
 
   test("a server on the previous release never sends a person's message or reveals its DM", async () => {

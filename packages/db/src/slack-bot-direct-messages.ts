@@ -111,33 +111,37 @@ export async function findSlackBotDirectMessageThread(
   });
 }
 
-/** Whether this chat posted a direct message in this conversation (and thread, when given). */
-export async function sessionSentSlackBotDirectMessage(
+/**
+ * The bot's direct-message conversation holding a thread this chat recorded,
+ * named by that conversation or by the person it is with; null when this chat
+ * recorded no such thread.
+ */
+export async function sessionSlackBotDirectMessageChannel(
   db: Database,
   input: HomeScope & {
     connectionId: string;
     sessionId: string;
-    slackChannelId: string;
-    slackThreadTs?: string;
+    slackThreadTs: string;
+    conversation: { slackChannelId: string } | { slackUserId: string };
   },
-): Promise<boolean> {
+): Promise<string | null> {
   return await withRlsContext(db, input, async (tx) => {
-    const rows = await tx
-      .select({ messageId: schema.slackBotDirectMessages.messageId })
+    const [row] = await tx
+      .select({ slackChannelId: schema.slackBotDirectMessages.slackChannelId })
       .from(schema.slackBotDirectMessages)
       .where(
         and(
           eq(schema.slackBotDirectMessages.workspaceId, input.workspaceId),
           eq(schema.slackBotDirectMessages.connectionId, input.connectionId),
           eq(schema.slackBotDirectMessages.sessionId, input.sessionId),
-          eq(schema.slackBotDirectMessages.slackChannelId, input.slackChannelId),
-          ...(input.slackThreadTs
-            ? [eq(schema.slackBotDirectMessages.slackThreadTs, input.slackThreadTs)]
-            : []),
+          eq(schema.slackBotDirectMessages.slackThreadTs, input.slackThreadTs),
+          "slackChannelId" in input.conversation
+            ? eq(schema.slackBotDirectMessages.slackChannelId, input.conversation.slackChannelId)
+            : eq(schema.slackBotDirectMessages.slackUserId, input.conversation.slackUserId),
         ),
       )
       .limit(1);
-    return rows.length > 0;
+    return row?.slackChannelId ?? null;
   });
 }
 
