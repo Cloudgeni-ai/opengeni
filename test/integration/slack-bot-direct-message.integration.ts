@@ -8,7 +8,11 @@ import postgres from "postgres";
 import type { AgentOutputItem } from "@openai/agents";
 import type { Settings } from "@opengeni/config";
 import { sha256Hex } from "@opengeni/contracts/values";
-import { OPENGENI_SLACK_BOT_REQUESTED_SCOPES, signDelegatedAccessToken } from "@opengeni/contracts";
+import {
+  DEFAULT_FIRST_PARTY_MCP_TOOLS,
+  OPENGENI_SLACK_BOT_REQUESTED_SCOPES,
+  signDelegatedAccessToken,
+} from "@opengeni/contracts";
 import {
   createApiKey,
   createDb,
@@ -329,6 +333,8 @@ describe("Slack bot direct messages end to end", () => {
           initialMessage: "Tell the on-call engineer the nightly import failed.",
           model: "scripted-model",
           tools: [{ kind: "mcp", id: "opengeni" }],
+          // Reading the person's reply thread back is an explicit choice.
+          firstPartyMcpTools: [...DEFAULT_FIRST_PARTY_MCP_TOOLS, "slack_bot_thread_replies"],
         }),
       },
     );
@@ -498,5 +504,44 @@ describe("Slack bot direct messages end to end", () => {
     expect(replyContext).toContain(slack.posts[0]!.ts);
     expect(replyContext).not.toContain(DIRECT);
     expect(slack.posts).toHaveLength(1);
+
+    // The chat reads the thread back by the person's id, as it knows them;
+    // the result names the person and never the DM's conversation id.
+    const readModel = new ScriptedModel([
+      {
+        output: [
+          functionCall(
+            "opengeni__slack_bot_thread_replies",
+            { channelId: MEMBER, threadTimestamp: slack.posts[0]!.ts },
+            "read-thread",
+          ),
+        ],
+      },
+      { outputText: "They asked which import." },
+    ]);
+    const readRuntime = createProductionAgentRuntime({ model: readModel });
+    readRuntime.generateSessionTitle = async () => ({ title: null, usage: null });
+    const readTurn = await createWorkerActivities({
+      settings,
+      db: dbClient.db,
+      bus,
+      runtime: readRuntime,
+    }).runAgentTurn({
+      attemptId: crypto.randomUUID(),
+      accountId,
+      workspaceId,
+      sessionId,
+      trigger: { kind: "next" },
+      workflowId: `session-${sessionId}`,
+      workflowRunId: crypto.randomUUID(),
+    });
+    const thread = toolOutput(readModel, "read-thread");
+    console.log(`[slack-dm-e2e] thread read back: ${thread.slice(0, 600)}`);
+    expect(readTurn.status).toBe("idle");
+    expect(readModel.calls).toBe(2);
+    expect(thread).toContain(MEMBER);
+    expect(thread).toContain("The nightly import failed.");
+    expect(thread).not.toContain(DIRECT);
+    expect(slack.calls).toContain("conversations.replies");
   }, 240_000);
 });
