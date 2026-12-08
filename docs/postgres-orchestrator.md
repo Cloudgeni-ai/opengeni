@@ -717,19 +717,19 @@ sessions × 3 turns of 3 s (which parks each loop while its turn runs):
 
 | Per turn | 50 ms turns | 3 s turns |
 | --- | --- | --- |
-| Statements | 12.0 | 15.6 |
-| WAL bytes (orchestrator / all sources) | 5,890 / 6,540 | 7,520 / 8,260 |
-| Buffer hits | 192 | 230 |
-| Rows locked / written | 2.1 / 8.4 | 3.4 / 10.6 |
-| NOTIFY statements / notifications received | 1.21 / 3 | 1.36 / 4 |
-| `wake_to_loop` p50 / p95 / p99 ms | 8.6 / 43 / 81 | 10.6 / 42 / 74 |
-| `dispatch_to_start` p50 / p95 / p99 ms | 7.0 / 15 / 23 | 8.0 / 23 / 53 |
-| `settle_to_loop` p50 / p95 / p99 ms | — | 8.4 / 27 / 39 |
+| Statements | 12.1 | 15.4 |
+| WAL bytes (orchestrator / all sources) | 5,880 / 6,590 | 7,510 / 8,230 |
+| Buffer hits | 190 | 225 |
+| Rows locked / written | 2.1 / 8.5 | 3.1 / 10.9 |
+| NOTIFY statements / notifications received | 1.22 / 3 | 1.20 / 4 |
+| `wake_to_loop` p50 / p95 / p99 ms | 9.1 / 47 / 101 | 13 / 62 / 82 |
+| `dispatch_to_start` p50 / p95 / p99 ms | 8.1 / 18 / 32 | 7.7 / 18 / 28 |
+| `settle_to_loop` p50 / p95 / p99 ms | — | 8.2 / 50 / 67 |
 
 Per process: the engine's pool opened 10 connections in the control worker
-and 9 in the turn worker,
-plus one LISTEN connection each; idle, a control worker runs 1.2 statements
-per second and a turn worker 1.0. The most frequent statements per turn are
+and 3 in the turn worker (its maxima),
+plus one LISTEN connection each; idle, a control worker runs 1.1 statements
+per second and a turn worker 1.05. The most frequent statements per turn are
 the fence check (3) and the dispatch read (2–3), each without measurable WAL;
 the writes are one session upsert, one dispatch insert/update pair and one
 lease update.
