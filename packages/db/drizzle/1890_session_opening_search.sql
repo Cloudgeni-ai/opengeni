@@ -13,13 +13,6 @@ CREATE TABLE session_opening_search (
     REFERENCES sessions(workspace_id, id) ON UPDATE CASCADE ON DELETE CASCADE
 );
 
--- The separator cannot occur in one of the whitespace-delimited search
--- words. A candidate match is always rechecked against the original fields.
-CREATE FUNCTION session_opening_search_document(title text, opening text) RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path TO pg_catalog
-RETURN coalesce(title, '') || E'\n' || opening;
-REVOKE ALL ON FUNCTION session_opening_search_document(text, text) FROM PUBLIC;
-
 ALTER TABLE session_opening_search ENABLE ROW LEVEL SECURITY;
 ALTER TABLE session_opening_search FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON session_opening_search FOR SELECT USING (
@@ -28,12 +21,14 @@ CREATE POLICY workspace_isolation ON session_opening_search FOR SELECT USING (
 );
 CREATE POLICY session_opening_search_pattern ON session_opening_search AS RESTRICTIVE FOR SELECT
   USING (document ILIKE nullif(pg_catalog.current_setting('opengeni.session_opening_search_pattern', true), ''));
+-- The separator cannot occur in one of the whitespace-delimited search
+-- words. A candidate match is always rechecked against the original fields.
 CREATE POLICY session_opening_search_insert ON session_opening_search FOR INSERT WITH CHECK (
   opengeni_private.workspace_rls_visible(account_id, workspace_id)
   AND EXISTS (SELECT FROM sessions s WHERE s.id = session_opening_search.session_id
     AND s.workspace_id = session_opening_search.workspace_id
     AND s.account_id = session_opening_search.account_id
-    AND session_opening_search_document(s.title, s.initial_message) = session_opening_search.document)
+    AND (coalesce(s.title, '') || E'\n' || s.initial_message) = session_opening_search.document)
 );
 CREATE POLICY session_opening_search_update ON session_opening_search FOR UPDATE
   USING (opengeni_private.workspace_rls_visible(account_id, workspace_id)
@@ -42,7 +37,7 @@ CREATE POLICY session_opening_search_update ON session_opening_search FOR UPDATE
     AND EXISTS (SELECT FROM sessions s WHERE s.id = session_opening_search.session_id
     AND s.workspace_id = session_opening_search.workspace_id
     AND s.account_id = session_opening_search.account_id
-    AND session_opening_search_document(s.title, s.initial_message) = session_opening_search.document));
+    AND (coalesce(s.title, '') || E'\n' || s.initial_message) = session_opening_search.document));
 CREATE POLICY session_opening_search_relation_owner ON session_opening_search FOR ALL
   USING (current_user = (SELECT pg_catalog.pg_get_userbyid(c.relowner) FROM pg_catalog.pg_class c
     WHERE c.oid = 'session_opening_search'::regclass)
@@ -73,7 +68,6 @@ BEGIN
   LOOP
     EXECUTE format('REVOKE ALL ON TABLE session_opening_search FROM %I', application_role);
     EXECUTE format('GRANT SELECT, INSERT, UPDATE ON TABLE session_opening_search TO %I', application_role);
-    EXECUTE format('GRANT EXECUTE ON FUNCTION session_opening_search_document(text, text) TO %I', application_role);
   END LOOP;
 END
 $migration$;
@@ -97,7 +91,7 @@ BEGIN
   PERFORM set_config('opengeni.session_opening_search_pattern', '%', true);
   PERFORM set_config('opengeni.session_opening_search_maintenance', '1', true);
   INSERT INTO session_opening_search (account_id, workspace_id, session_id, document)
-  VALUES (NEW.account_id, NEW.workspace_id, NEW.id, session_opening_search_document(NEW.title, NEW.initial_message))
+  VALUES (NEW.account_id, NEW.workspace_id, NEW.id, coalesce(NEW.title, '') || E'\n' || NEW.initial_message)
   ON CONFLICT (workspace_id, session_id) DO UPDATE
   SET account_id = excluded.account_id, document = excluded.document;
   PERFORM set_config('opengeni.session_opening_search_pattern', coalesce(previous_pattern, ''), true);

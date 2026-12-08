@@ -21,7 +21,7 @@ WITH capability AS MATERIALIZED (
   ORDER BY sessions.id LIMIT 200 FOR KEY SHARE OF sessions
 ), copied AS (
   INSERT INTO session_opening_search (account_id, workspace_id, session_id, document)
-  SELECT account_id, workspace_id, id, session_opening_search_document(title, initial_message) FROM batch
+  SELECT account_id, workspace_id, id, coalesce(title, '') || E'\n' || initial_message FROM batch
   ON CONFLICT DO NOTHING RETURNING 1
 )
 SELECT set_config('opengeni.session_opening_search_resume', md5(current_schema()) || id::text, false)
