@@ -665,6 +665,89 @@ END
 $$;`;
     expect(hotRules(dynamic)).toEqual(["hot-table-lock-upgrade"]);
     expect(hotRules(dynamic.replace("REFERENCES sessions", "REFERENCES projects"))).toEqual([]);
+    // Dollar-quoted dynamic SQL with a target the guard cannot resolve may
+    // lock any table, including the held one.
+    const dollar = `CREATE TABLE c (id uuid REFERENCES sessions(id));
+DO $$
+BEGIN
+  EXECUTE format($q$CREATE POLICY p ON %I USING (true)$q$, 'sessions');
+END
+$$;`;
+    expect(hotRules(dollar)).toEqual(["hot-table-lock-upgrade"]);
+    expect(hotRules(dollar.replace("REFERENCES sessions", "REFERENCES projects"))).toEqual([]);
+  });
+
+  test("drops reach the tables their foreign keys and indexes lock", () => {
+    const fk =
+      "CREATE TABLE c (id uuid, sid uuid REFERENCES sessions(id), CONSTRAINT c_fk FOREIGN KEY (id) REFERENCES sessions(id));";
+    for (const drop of [
+      "ALTER TABLE c DROP CONSTRAINT c_fk;",
+      "ALTER TABLE c DROP CONSTRAINT IF EXISTS c_sid_fkey;",
+      "ALTER TABLE c DROP COLUMN sid;",
+      "ALTER TABLE c DROP id;",
+      "DROP TABLE c;",
+      "DROP INDEX unknown_idx;",
+    ]) {
+      expect(hotRules(`${fk}\n${drop}`)).toEqual(["hot-table-lock-upgrade"]);
+      // Nothing held on a hot table: nothing to deadlock with.
+      expect(hotRules(`CREATE TABLE c (id uuid, sid uuid);\n${drop}`)).toEqual([]);
+    }
+    // Dropping a CHECK, or a foreign key to another table, locks no hot table.
+    expect(hotRules(`${fk}\nALTER TABLE c DROP CONSTRAINT c_shape_check;`)).toEqual([]);
+    expect(
+      hotRules(
+        `${fk}\nALTER TABLE d ADD CONSTRAINT d_fk FOREIGN KEY (p) REFERENCES projects(id) NOT VALID;\nALTER TABLE d DROP CONSTRAINT d_fk;`,
+      ),
+    ).toEqual([]);
+    // Foreign keys and indexes from earlier files are replayed.
+    expect(
+      analyzeMigrationOnlineSafetyDirectory(
+        ledger(
+          rolling(
+            "ALTER TABLE c ADD CONSTRAINT c_ws_fk FOREIGN KEY (w) REFERENCES workspaces(id) NOT VALID;\nCREATE INDEX CONCURRENTLY sessions_old_idx ON sessions (id);",
+            "-- opengeni:concurrent-index lock-timeout=5s",
+          ),
+          rolling(
+            "CREATE TRIGGER t AFTER INSERT ON workspaces FOR EACH ROW EXECUTE FUNCTION f();\nALTER TABLE c DROP CONSTRAINT c_ws_fk;",
+          ),
+          rolling(
+            "CREATE TRIGGER t AFTER INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION f();\nDROP INDEX sessions_old_idx;",
+          ),
+          rolling(
+            "CREATE TRIGGER t AFTER INSERT ON workspaces FOR EACH ROW EXECUTE FUNCTION f();\nDROP INDEX projects_idx;",
+          ),
+        ),
+      )
+        .filter((f) => f.rule.startsWith("hot-table-"))
+        .map((f) => `${f.file}:${f.statement}`),
+    ).toEqual(["5001_test.sql:2", "5002_test.sql:2", "5003_test.sql:2"]);
+    expect(
+      hotRules(`${fk}\nCREATE RULE r AS ON INSERT TO sessions DO ALSO NOTIFY sessions;`),
+    ).toEqual(["hot-table-lock-upgrade"]);
+    // A known index on another table locks only that table.
+    expect(
+      hotRules(`CREATE INDEX projects_key ON projects (id);\n${fk}\nDROP INDEX projects_key;`),
+    ).toEqual([]);
+    // Trigger drops are covered by the table they name.
+    expect(hotRules(`${fk}\nALTER TABLE projects DROP TRIGGER IF EXISTS t;`)).toEqual([]);
+  });
+
+  test("row locks deadlock with a later SHARE lock on the same table", () => {
+    const index = "CREATE INDEX i ON sessions (id);";
+    for (const rows of [
+      "UPDATE sessions SET title = 'x' WHERE id = '1';",
+      "DELETE FROM sessions WHERE id = '1';",
+      "INSERT INTO sessions (id) VALUES ('1') ON CONFLICT (id) DO UPDATE SET title = 'x';",
+      "SELECT id FROM sessions WHERE id = '1' FOR UPDATE;",
+      "SELECT s.id FROM workspaces w JOIN sessions s ON s.workspace_id = w.id FOR NO KEY UPDATE;",
+    ])
+      expect(hotRules(`${rows}\n${index}`)).toEqual(["hot-table-lock-upgrade"]);
+    for (const rows of [
+      "INSERT INTO sessions (id) VALUES ('1');",
+      "INSERT INTO sessions (id) VALUES ('1') ON CONFLICT DO NOTHING;",
+      "SELECT id FROM sessions WHERE id = '1';",
+    ])
+      expect(hotRules(`${rows}\n${index}`)).toEqual([]);
   });
 
   test("lock_timeout on hot tables stays within the bound", () => {

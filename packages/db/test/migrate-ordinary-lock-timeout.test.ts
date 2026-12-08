@@ -14,17 +14,22 @@ afterAll(async () => await blank?.release(), 60_000);
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Wait until some backend waits for `mode` on `table`. */
-async function waitForLockRequest(sql: postgres.Sql, table: string, mode: string): Promise<void> {
+/** Wait until some backend waits for (or, with granted, holds) `mode` on `table`. */
+async function waitForLockRequest(
+  sql: postgres.Sql,
+  table: string,
+  mode: string,
+  granted = false,
+): Promise<void> {
   for (let i = 0; i < 1_000; i++) {
     const [row] = await sql`
       SELECT 1 FROM pg_locks
-      WHERE relation = to_regclass(${table}) AND mode = ${mode} AND NOT granted
+      WHERE relation = to_regclass(${table}) AND mode = ${mode} AND granted = ${granted}
     `;
     if (row) return;
     await sleep(5);
   }
-  throw new Error(`no backend waited for ${mode} on ${table}`);
+  throw new Error(`no backend ${granted ? "held" : "waited for"} ${mode} on ${table}`);
 }
 
 /** A session row, a reader that will write it, and a migration that locks it weakly then strongly. */
@@ -112,8 +117,9 @@ ALTER TABLE blocked ADD COLUMN applied integer;`;
 ALTER TABLE retry_blocked ADD COLUMN applied integer;`,
           { recordApplied: true },
         );
-        // Several 300 ms attempts give up while this lock is held.
-        await sleep(1_000);
+        // Longer than the single 5 s wait the runner allowed before retries;
+        // many 300 ms attempts give up while this lock is held.
+        await sleep(6_000);
       });
       await applied;
       const columns = await runner`
@@ -125,6 +131,35 @@ ALTER TABLE retry_blocked ADD COLUMN applied integer;`,
       expect([...(await runner`SELECT name FROM schema_migrations WHERE name = ${file}`)]).toEqual([
         { name: file },
       ]);
+    } finally {
+      await runner.end();
+      await locker.end();
+    }
+  }, 180_000);
+
+  test("a body with its own lock_timeout gets one wait, as before retries", async () => {
+    const locker = postgres(blank.databaseUrl, { max: 1 });
+    const runner = postgres(blank.databaseUrl, { max: 1 });
+    try {
+      await runner`CREATE TABLE own_timeout (id integer)`;
+      await locker.begin(async (tx) => {
+        await tx`LOCK TABLE own_timeout IN ACCESS EXCLUSIVE MODE`;
+        const started = Date.now();
+        const failure = await executeMigrationFile(
+          runner,
+          "own_timeout_probe.sql",
+          "SET LOCAL lock_timeout = '1s';\nALTER TABLE own_timeout ADD COLUMN applied integer;",
+        ).then(
+          () => null,
+          (error: unknown) => error,
+        );
+        // Rerunning would hold a queued ACCESS EXCLUSIVE for 1 s per attempt.
+        expect(Date.now() - started).toBeLessThan(3_000);
+        expect(failure).toMatchObject({ code: "55P03" });
+        expect((failure as Error).message).toContain(
+          "Migration own_timeout_probe.sql failed on a lock timeout after 1 attempt",
+        );
+      });
     } finally {
       await runner.end();
       await locker.end();
@@ -234,12 +269,16 @@ ALTER TABLE retry_blocked ADD COLUMN applied integer;`,
       const runner = postgres(blank.databaseUrl, { max: 1 });
       const observer = postgres(blank.databaseUrl, { max: 1 });
       const prefix = lockAttempts === 1 ? "victim_once" : "victim_rerun";
+      const gate = lockAttempts === 1 ? 18_901 : 18_902;
       try {
+        // The migration holds the foreign key's SHARE ROW EXCLUSIVE and waits
+        // on this gate until the application's write queues behind it.
         const { sessions, body } = await sessionsUpgradeFixture(
           runner,
           prefix,
-          "\nSELECT pg_catalog.pg_sleep(0.5);",
+          `\nSELECT pg_catalog.pg_advisory_xact_lock(${gate});`,
         );
+        await observer`SELECT pg_catalog.pg_advisory_lock(${gate})`;
         let migration: Promise<unknown> | undefined;
         await app.begin(async (tx) => {
           await tx.unsafe(`SELECT title FROM ${sessions}`);
@@ -250,11 +289,13 @@ ALTER TABLE retry_blocked ADD COLUMN applied integer;`,
             () => null,
             (error: unknown) => error,
           );
-          // During the pause the write queues behind the foreign key's SHARE
-          // ROW EXCLUSIVE; the policy's ACCESS EXCLUSIVE request then closes
-          // the cycle and PostgreSQL aborts the migration at once.
-          await sleep(150);
-          await tx.unsafe(`UPDATE ${sessions} SET title = 'b'`);
+          await waitForLockRequest(observer, sessions, "ShareRowExclusiveLock", true);
+          const write = tx.unsafe(`UPDATE ${sessions} SET title = 'b'`).execute();
+          await waitForLockRequest(observer, sessions, "RowExclusiveLock");
+          // The policy's ACCESS EXCLUSIVE request now closes the cycle, and
+          // PostgreSQL aborts the migration at once.
+          await observer`SELECT pg_catalog.pg_advisory_unlock(${gate})`;
+          await write;
         });
         const outcome = await migration;
         const [policy] = await observer`
@@ -274,8 +315,18 @@ ALTER TABLE retry_blocked ADD COLUMN applied integer;`,
       }
     }, 180_000);
 
-  test("1890 takes ACCESS EXCLUSIVE on sessions before its foreign key", () => {
+  test("1890 takes ACCESS EXCLUSIVE on sessions before its foreign key", async () => {
     expect(LOCK_FIRST_MIGRATIONS["1890_session_opening_search.sql"]).toEqual(["sessions"]);
+    const sent: string[] = [];
+    const recorder = {
+      unsafe: async (text: string) => {
+        sent.push(text);
+      },
+    } as unknown as postgres.Sql;
+    await executeMigrationFile(recorder, "1890_session_opening_search.sql", "SELECT 1;");
+    await executeMigrationFile(recorder, "1891_other.sql", "SELECT 1;");
+    expect(sent[0]).toEndWith(`;\nLOCK TABLE "sessions" IN ACCESS EXCLUSIVE MODE;\nSELECT 1;`);
+    expect(sent[1]).not.toContain("LOCK TABLE");
   });
 
   test("a migration-specific SET LOCAL overrides the default within its body", async () => {

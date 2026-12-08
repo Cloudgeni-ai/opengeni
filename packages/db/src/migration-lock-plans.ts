@@ -13,8 +13,10 @@
  * ORDINARY_MIGRATION_FINAL_LOCK_TIMEOUT, the single wait the runner allowed
  * before retries, so a lock holder that outlasts the short attempts fails the
  * file no sooner than it used to. A body may still SET LOCAL its own
- * lock_timeout; on hot tables the guard accepts at most
- * HOT_TABLE_MAX_LOCK_TIMEOUT_MS.
+ * lock_timeout (on hot tables the guard accepts at most
+ * HOT_TABLE_MAX_LOCK_TIMEOUT_MS); it then gets that one wait after a lock
+ * timeout, since rerunning would multiply how long it stalls traffic, and is
+ * still rerun after a deadlock.
  */
 export const ORDINARY_MIGRATION_LOCK_TIMEOUT = "300ms";
 export const ORDINARY_MIGRATION_FINAL_LOCK_TIMEOUT = "5s";

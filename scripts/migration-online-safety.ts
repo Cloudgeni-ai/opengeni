@@ -73,8 +73,8 @@ export const RULES = {
   "multi-table-policy":
     "Change the row policies of one existing table per migration: CREATE/ALTER/DROP POLICY holds ACCESS EXCLUSIVE until commit, so policy changes on several live tables in one transaction queue traffic behind each other and can deadlock application transactions.",
   "hot-table-lock-upgrade":
-    "Take the strongest lock on a hot table first. While the file holds a lock that blocks writers (foreign key, trigger, index or row change) and waits for EXCLUSIVE or ACCESS EXCLUSIVE on the same table, any transaction that has read the table and then writes it closes a deadlock, and PostgreSQL aborts the migration or the application's write. Put the policy, ALTER TABLE or DROP TRIGGER statement before the weaker ones, or move one of them to another migration.",
-  "hot-table-lock-timeout": `Leave lock_timeout to the migrator on hot tables, or keep it at ${HOT_TABLE_MAX_LOCK_TIMEOUT_MS / 1000}s or less. The migrator waits at most ${ORDINARY_MIGRATION_LOCK_TIMEOUT} for each lock and reruns the whole file when a lock is busy; an unlimited, reset or longer lock_timeout lets one waiting lock stall all traffic on the table.`,
+    "Take the strongest lock on a hot table first. While the file holds a lock that blocks writers (foreign key, trigger or index: SHARE or stronger) and then waits for EXCLUSIVE or ACCESS EXCLUSIVE on the same table, any transaction that has read the table and then writes it closes a deadlock; after row changes (UPDATE, DELETE, upsert, SELECT FOR UPDATE), waiting for SHARE or stronger does the same with a transaction that wrote another row. PostgreSQL aborts the migration or the application's write. Dropping a foreign key (DROP CONSTRAINT, DROP COLUMN, DROP TABLE) or an index takes ACCESS EXCLUSIVE on the table it references. Put the policy, ALTER TABLE, DROP or trigger statement before the weaker ones, or move one of them to another migration.",
+  "hot-table-lock-timeout": `Leave lock_timeout to the migrator on hot tables, or keep it at ${HOT_TABLE_MAX_LOCK_TIMEOUT_MS / 1000}s or less. The migrator waits at most ${ORDINARY_MIGRATION_LOCK_TIMEOUT} for each lock and reruns the whole file when a lock is busy; a file that sets its own lock_timeout gets one wait of that length instead, so an unlimited, reset or longer lock_timeout lets one waiting lock stall all traffic on the table.`,
   "maintenance-concurrent-index":
     "Move concurrent index construction to a separate rolling migration before parking or after release; keep the maintenance window short.",
   "maintenance-batched-backfill":
@@ -95,8 +95,17 @@ type Relation = { name: string; end: number; qualified: boolean };
 type Schema = {
   keys: Map<string, string[][]>;
   indexes: Map<string, { table: string; columns: string[]; concurrent: boolean }>;
+  /** Foreign keys by owning table, for the tables a drop locks. */
+  foreignKeys: Map<string, { name: string; columns: string[]; references: string }[]>;
+  /** The table of every index created by name. */
+  indexTables: Map<string, string>;
 };
-const schemaState = (): Schema => ({ keys: new Map(), indexes: new Map() });
+const schemaState = (): Schema => ({
+  keys: new Map(),
+  indexes: new Map(),
+  foreignKeys: new Map(),
+  indexTables: new Map(),
+});
 const word = (t: Token | undefined, value: string): boolean =>
   t?.kind === "word" && t.value.toUpperCase() === value;
 const isName = (t: Token | undefined): t is Token => t?.kind === "word" || t?.kind === "identifier";
@@ -249,6 +258,7 @@ function constantRegclasses(statement: string): (Relation | null)[] {
 }
 
 // PostgreSQL table lock modes, weakest first.
+const ROW_SHARE = 2;
 const ROW_EXCLUSIVE = 3;
 const SHARE_UPDATE_EXCLUSIVE = 4;
 const SHARE = 5;
@@ -267,12 +277,14 @@ const LOCK_MODE_NAMES = [
   "ACCESS EXCLUSIVE",
 ];
 type TableLock = {
+  /** UNKNOWN_TABLE when the lock may fall on any table (dropped foreign keys, unresolved dynamic targets). */
   table: Relation;
   mode: number;
-  /** UPDATE/DELETE also hold row locks that writers wait for. */
+  /** UPDATE, DELETE, upserts and SELECT FOR UPDATE/SHARE also hold row locks that writers wait for. */
   rowLocks: boolean;
   operation: string;
 };
+const UNKNOWN_TABLE: Relation = { name: "?", end: -1, qualified: true };
 
 /** The lock one ALTER TABLE action takes on its table (PostgreSQL 17 ALTER TABLE). */
 function alterActionMode(c: Token[]): number {
@@ -295,12 +307,26 @@ function alterActionMode(c: Token[]): number {
 
 /**
  * Table locks a statement takes, in order. Dynamic SQL in a DO block's string
- * literals is read too; a placeholder target (%s, %I) resolves to the block's
- * single constant regclass, as for policies.
+ * literals and dollar strings is read too; a placeholder target (%s, %I)
+ * resolves to the block's single constant regclass, as for policies, and
+ * otherwise to UNKNOWN_TABLE. Dropping a foreign key (DROP CONSTRAINT, DROP
+ * COLUMN, DROP TABLE) takes ACCESS EXCLUSIVE on the table it references, and
+ * dropping an index on its table; both resolve through the replayed schema,
+ * and an index of unknown table locks UNKNOWN_TABLE.
  */
-function tableLocks(ts: Token[], procedural: boolean, fallback: Relation | null): TableLock[] {
+function tableLocks(
+  ts: Token[],
+  procedural: boolean,
+  fallback: Relation | null,
+  schema: Schema,
+  dynamicTexts: readonly string[] = [],
+  dynamic = false,
+): TableLock[] {
   const locks: TableLock[] = [];
-  const target = (j: number) => relation(ts, j) ?? (ts[j]?.value === "%" ? fallback : null);
+  const known = (table: string): Relation => ({ name: table, end: -1, qualified: true });
+  const target = (j: number) =>
+    relation(ts, j) ??
+    (ts[j]?.value === "%" ? (fallback ?? (dynamic ? UNKNOWN_TABLE : null)) : null);
   const push = (table: Relation | null, mode: number, operation: string, rowLocks = false) => {
     if (table) locks.push({ table, mode, rowLocks, operation });
   };
@@ -345,11 +371,34 @@ function tableLocks(ts: Token[], procedural: boolean, fallback: Relation | null)
       const on = ts.findIndex((t, k) => k > i + 1 && k < end && word(t, "ON"));
       if (on >= 0) push(target(on + 1), ACCESS_EXCLUSIVE, "DROP TRIGGER");
     }
+    if (
+      word(ts[i], "CREATE") &&
+      (word(ts[i + 1], "RULE") || at(ts, i + 1, "OR", "REPLACE", "RULE"))
+    ) {
+      const to = ts.findIndex((t, k) => k > i + 1 && k < end && word(t, "TO"));
+      if (to >= 0) push(target(to + 1), ACCESS_EXCLUSIVE, "CREATE RULE");
+    }
+    if (at(ts, i, "DROP", "INDEX") && !word(ts[i + 2], "CONCURRENTLY")) {
+      let j = i + 2;
+      do {
+        const index = relation(ts, j);
+        if (!index) break;
+        const table = schema.indexTables.get(index.name);
+        push(table ? known(table) : UNKNOWN_TABLE, ACCESS_EXCLUSIVE, "DROP INDEX");
+        j = index.end + 1;
+      } while (ts[j - 1]?.value === ",");
+    }
     if (at(ts, i, "ALTER", "TABLE")) {
       const table = target(i + 2);
       const from = table ? (relation(ts, i + 2)?.end ?? i + 4) : end;
       const actions = clauses(ts.slice(from, end));
       push(table, Math.max(...actions.map(alterActionMode)), "ALTER TABLE");
+      for (const fk of table ? droppedForeignKeys(schema, table.name, actions) : [])
+        push(
+          known(fk.references),
+          ACCESS_EXCLUSIVE,
+          `ALTER TABLE … DROP of foreign key ${fk.name}`,
+        );
       references(from, end);
     }
     if (word(ts[i], "LOCK")) {
@@ -375,22 +424,207 @@ function tableLocks(ts: Token[], procedural: boolean, fallback: Relation | null)
         const table = target(j);
         if (!table) break;
         push(table, ACCESS_EXCLUSIVE, word(ts[i], "DROP") ? "DROP TABLE" : "TRUNCATE");
+        if (word(ts[i], "DROP")) {
+          for (const fk of schema.foreignKeys.get(table.name) ?? [])
+            push(
+              known(fk.references),
+              ACCESS_EXCLUSIVE,
+              `DROP TABLE … with foreign key ${fk.name}`,
+            );
+          if (has(ts.slice(i, end), "CASCADE"))
+            for (const [owner, fks] of schema.foreignKeys)
+              if (fks.some((fk) => fk.references === table.name))
+                push(known(owner), ACCESS_EXCLUSIVE, "DROP TABLE … CASCADE");
+        }
         j = (relation(ts, j)?.end ?? j + 2) + 1;
       } while (ts[j - 1]?.value === ",");
     }
     if (word(ts[i], "UPDATE") && !word(ts[i - 1], "FOR"))
       push(target(i + 1), ROW_EXCLUSIVE, "UPDATE", true);
     if (at(ts, i, "DELETE", "FROM")) push(target(i + 2), ROW_EXCLUSIVE, "DELETE", true);
-    if (at(ts, i, "INSERT", "INTO")) push(target(i + 2), ROW_EXCLUSIVE, "INSERT");
+    if (at(ts, i, "INSERT", "INTO")) {
+      const upsert = ts.some((_, k) => k > i && k < end && at(ts, k, "DO", "UPDATE"));
+      push(target(i + 2), ROW_EXCLUSIVE, "INSERT", upsert);
+    }
+    if (["SELECT", "WITH", "PERFORM"].some((w) => word(ts[i], w))) {
+      const locking = ts.some(
+        (t, k) =>
+          k > i &&
+          k < end &&
+          word(t, "FOR") &&
+          (word(ts[k + 1], "UPDATE") ||
+            word(ts[k + 1], "SHARE") ||
+            at(ts, k + 1, "NO", "KEY", "UPDATE") ||
+            at(ts, k + 1, "KEY", "SHARE")),
+      );
+      if (locking)
+        for (let k = i + 1; k < end; k++)
+          if (word(ts[k], "FROM") || word(ts[k], "JOIN"))
+            push(relation(ts, k + 1), ROW_SHARE, "SELECT … FOR UPDATE/SHARE", true);
+    }
   }
   if (procedural)
-    for (const literal of ts) {
-      if (literal.kind !== "literal") continue;
-      const text = literal.value.replace(/^[eE]?'|'$/g, "").replaceAll("''", "'");
+    for (const text of [
+      ...ts
+        .filter((literal) => literal.kind === "literal" && !/^\d/.test(literal.value))
+        .map((literal) => literal.value.replace(/^[eE]?'|'$/g, "").replaceAll("''", "'")),
+      ...dynamicTexts,
+    ]) {
       if (!/\b(?:CREATE|ALTER|DROP|LOCK|TRUNCATE|UPDATE|DELETE|INSERT)\b/i.test(text)) continue;
-      locks.push(...tableLocks(tokens(text), false, fallback));
+      locks.push(...tableLocks(tokens(text), false, fallback, schema, [], true));
     }
   return locks;
+}
+
+/** The foreign keys of `table` that ALTER TABLE actions drop, by constraint or column. */
+function droppedForeignKeys(
+  schema: Schema,
+  table: string,
+  actions: Token[][],
+): { name: string; columns: string[]; references: string }[] {
+  const fks = schema.foreignKeys.get(table) ?? [];
+  const dropped = new Set<(typeof fks)[number]>();
+  for (const c of actions) {
+    if (!word(c[0], "DROP")) continue;
+    if (word(c[1], "CONSTRAINT")) {
+      const at2 = at(c, 2, "IF", "EXISTS") ? 4 : 2;
+      if (isName(c[at2])) for (const fk of fks) if (fk.name === name(c[at2]!)) dropped.add(fk);
+      continue;
+    }
+    if (["TRIGGER", "EXPRESSION", "DEFAULT", "IDENTITY"].some((w) => word(c[1], w))) continue;
+    let k = word(c[1], "COLUMN") ? 2 : 1;
+    if (at(c, k, "IF", "EXISTS")) k += 2;
+    if (isName(c[k])) for (const fk of fks) if (fk.columns.includes(name(c[k]!))) dropped.add(fk);
+  }
+  return [...dropped];
+}
+
+/**
+ * Replay the foreign keys and indexes a statement creates or drops, so that a
+ * later file's drop knows which tables it locks. Unnamed foreign keys get
+ * PostgreSQL's <table>_<columns>_fkey name.
+ */
+function recordForeignKeysAndIndexes(ts: Token[], schema: Schema): void {
+  const add = (table: string, fkName: string, fkColumns: string[], references: Relation | null) => {
+    if (!references) return;
+    const list = schema.foreignKeys.get(table) ?? [];
+    schema.foreignKeys.set(table, [
+      ...list.filter((fk) => fk.name !== fkName),
+      { name: fkName, columns: fkColumns, references: references.name },
+    ]);
+  };
+  const bare = (table: string) => (JSON.parse(table) as string[]).at(-1)!;
+  /** One CREATE TABLE element or ALTER TABLE ADD action, without the ADD. */
+  const element = (table: string, e: Token[]) => {
+    let k = 0;
+    let constraint: string | null = null;
+    if (word(e[k], "CONSTRAINT") && isName(e[k + 1])) {
+      constraint = name(e[k + 1]!);
+      k += 2;
+    }
+    if (at(e, k, "FOREIGN", "KEY")) {
+      const cols = columns(e, k + 2);
+      const ref = e.findIndex((t, n) => n > k && word(t, "REFERENCES"));
+      if (ref >= 0)
+        add(
+          table,
+          constraint ?? `${bare(table)}_${cols.join("_")}_fkey`,
+          cols,
+          relation(e, ref + 1),
+        );
+      return;
+    }
+    if (constraint || ["PRIMARY", "UNIQUE", "CHECK", "EXCLUDE", "LIKE"].some((w) => word(e[k], w)))
+      return;
+    if (word(e[k], "COLUMN")) k++;
+    if (at(e, k, "IF", "NOT", "EXISTS")) k += 3;
+    if (!isName(e[k])) return;
+    const column = name(e[k]!);
+    const ref = e.findIndex((t, n) => n > k && word(t, "REFERENCES"));
+    if (ref < 0) return;
+    const named = word(e[ref - 2], "CONSTRAINT") && isName(e[ref - 1]) ? name(e[ref - 1]!) : null;
+    add(table, named ?? `${bare(table)}_${column}_fkey`, [column], relation(e, ref + 1));
+  };
+  for (let i = 0; i < ts.length; i++) {
+    if (!commandStart(ts, i, false)) continue;
+    const endAt = ts.findIndex((t, k) => k > i && t.value === ";");
+    const end = endAt < 0 ? ts.length : endAt;
+    if (word(ts[i], "CREATE")) {
+      let j = i + 1;
+      while (["GLOBAL", "LOCAL", "TEMP", "TEMPORARY", "UNLOGGED"].some((w) => word(ts[j], w))) j++;
+      if (word(ts[j], "TABLE")) {
+        const table = relation(ts, j + 1);
+        if (table && ts[table.end]?.value === "(") {
+          const close = (() => {
+            let depth = 0;
+            for (let k = table.end; k < end; k++) {
+              if (ts[k]!.value === "(") depth++;
+              if (ts[k]!.value === ")" && --depth === 0) return k;
+            }
+            return end;
+          })();
+          schema.foreignKeys.delete(table.name);
+          for (const e of clauses(ts.slice(table.end + 1, close))) element(table.name, e);
+        }
+      }
+      if (word(ts[j], "UNIQUE")) j++;
+      if (word(ts[j], "INDEX")) {
+        let k = j + 1;
+        if (word(ts[k], "CONCURRENTLY")) k++;
+        const index = word(ts[k], "ON") ? null : relation(ts, k);
+        const on = index?.end ?? k;
+        const table = word(ts[on], "ON") ? relation(ts, on + 1) : null;
+        if (index && table) schema.indexTables.set(indexName(index, table.name), table.name);
+      }
+    }
+    if (at(ts, i, "ALTER", "TABLE")) {
+      const table = relation(ts, i + 2);
+      if (!table) continue;
+      const actions = clauses(ts.slice(table.end, end));
+      const dropped = new Set(droppedForeignKeys(schema, table.name, actions));
+      if (dropped.size)
+        schema.foreignKeys.set(
+          table.name,
+          (schema.foreignKeys.get(table.name) ?? []).filter((fk) => !dropped.has(fk)),
+        );
+      for (const c of actions) {
+        if (word(c[0], "ADD")) element(table.name, c.slice(1));
+        if (at(c, 0, "RENAME", "CONSTRAINT") && isName(c[2]) && word(c[3], "TO") && isName(c[4]))
+          for (const fk of schema.foreignKeys.get(table.name) ?? [])
+            if (fk.name === name(c[2]!)) fk.name = name(c[4]!);
+      }
+    }
+    if (at(ts, i, "DROP", "TABLE")) {
+      let j = i + 2;
+      do {
+        const table = relation(ts, j);
+        if (!table) break;
+        schema.foreignKeys.delete(table.name);
+        for (const [index, owner] of schema.indexTables)
+          if (owner === table.name) schema.indexTables.delete(index);
+        j = table.end + 1;
+      } while (ts[j - 1]?.value === ",");
+    }
+    if (at(ts, i, "DROP", "INDEX")) {
+      let j = word(ts[i + 2], "CONCURRENTLY") ? i + 3 : i + 2;
+      do {
+        const index = relation(ts, j);
+        if (!index) break;
+        schema.indexTables.delete(index.name);
+        j = index.end + 1;
+      } while (ts[j - 1]?.value === ",");
+    }
+  }
+}
+
+/** The contents of dollar strings nested in a DO block, such as EXECUTE format($q$…$q$). */
+function nestedDollarStrings(statement: string): string[] {
+  const block =
+    /^\s*DO\s+(?:LANGUAGE\s+\w+\s+)?(\$\w*\$)([\s\S]*)\1\s*(?:LANGUAGE\s+\w+\s*)?;?\s*$/i.exec(
+      stripComments(statement),
+    );
+  if (!block) return [];
+  return [...block[2]!.matchAll(/(\$\w*\$)([\s\S]*?)\1/g)].map((match) => match[2]!);
 }
 
 /** A lock_timeout the statement sets that is unlimited, reset or above the hot-table bound. */
@@ -649,9 +883,21 @@ function analyze(
   const dataRule = maintenance ? "maintenance-unbatched-data" : "unbatched-data";
   // The strongest lock this file holds on each hot table, starting with the
   // runner's ACCESS EXCLUSIVE preamble for LOCK_FIRST_MIGRATIONS files.
-  const held = new Map<string, { mode: number; blocksWriters: boolean }>();
+  // Writers wait for a table lock of SHARE or stronger (blocksWriters) and
+  // for row locks; the cycle closes when this file then waits for a lock
+  // that conflicts with what such a waiting writer already holds: ACCESS
+  // SHARE from its earlier read (EXCLUSIVE or stronger) or ROW EXCLUSIVE from
+  // its earlier write (SHARE or stronger).
+  type Held = { mode: number; blocksWriters: boolean; rowLocks: boolean };
+  const held = new Map<string, Held>();
   for (const table of LOCK_FIRST_MIGRATIONS[file] ?? [])
-    held.set(table, { mode: ACCESS_EXCLUSIVE, blocksWriters: true });
+    held.set(table, { mode: ACCESS_EXCLUSIVE, blocksWriters: true, rowLocks: false });
+  const upgrades = (prior: Held | undefined, mode: number) =>
+    !!prior &&
+    mode > prior.mode &&
+    ((prior.blocksWriters && mode >= EXCLUSIVE) || (prior.rowLocks && mode >= SHARE));
+  const heldDescription = (prior: Held) =>
+    prior.blocksWriters ? LOCK_MODE_NAMES[prior.mode] : "row locks";
   const hotLocksGoverned = !maintenance && ordinal >= HOT_TABLE_LOCKS_FROM_ORDINAL;
   let writerBlockingHotLock: { table: string; mode: number } | null = null;
   let longTimeout: { statement: number; value: string } | null = null;
@@ -661,23 +907,42 @@ function analyze(
     const procedural = /^\s*DO\b/i.test(statement);
     if (hotLocksGoverned) {
       const fallbacks = constantRegclasses(statement);
+      let upgraded = false;
       for (const lock of tableLocks(
         ts,
         procedural,
         fallbacks.length === 1 ? fallbacks[0]! : null,
+        schema,
+        procedural ? nestedDollarStrings(statement) : [],
       )) {
+        if (lock.table === UNKNOWN_TABLE) {
+          // It may lock any table; check every hot table this file holds.
+          for (const [table, prior] of held)
+            if (!upgraded && upgrades(prior, lock.mode)) {
+              upgraded = true;
+              add(
+                "hot-table-lock-upgrade",
+                number,
+                `${lock.operation} may wait for ${LOCK_MODE_NAMES[lock.mode]} on ${table} (its target is unknown) while this file already holds ${heldDescription(prior)} on it`,
+              );
+            }
+          continue;
+        }
         const table = existing(lock.table) ? hotTable(lock.table) : null;
         if (!table) continue;
         const prior = held.get(table);
-        if (prior?.blocksWriters && lock.mode >= EXCLUSIVE && lock.mode > prior.mode)
+        if (!upgraded && upgrades(prior, lock.mode)) {
+          upgraded = true;
           add(
             "hot-table-lock-upgrade",
             number,
-            `${lock.operation} waits for ${LOCK_MODE_NAMES[lock.mode]} on ${table} while this file already holds ${LOCK_MODE_NAMES[prior.mode]} on it`,
+            `${lock.operation} waits for ${LOCK_MODE_NAMES[lock.mode]} on ${table} while this file already holds ${heldDescription(prior!)} on it`,
           );
+        }
         held.set(table, {
           mode: Math.max(prior?.mode ?? 0, lock.mode),
-          blocksWriters: !!prior?.blocksWriters || lock.mode >= SHARE || lock.rowLocks,
+          blocksWriters: !!prior?.blocksWriters || lock.mode >= SHARE,
+          rowLocks: !!prior?.rowLocks || lock.rowLocks,
         });
         if (lock.mode >= SHARE && !writerBlockingHotLock)
           writerBlockingHotLock = { table, mode: lock.mode };
@@ -685,6 +950,7 @@ function analyze(
       const timeout = longLockTimeout(ts);
       if (timeout !== null && !longTimeout) longTimeout = { statement: number, value: timeout };
     }
+    if (!procedural) recordForeignKeysAndIndexes(ts, schema);
     if (procedural && !maintenance && ordinal >= MULTI_TABLE_POLICY_FROM_ORDINAL)
       for (const table of dynamicPolicyTargets(statement, ts)) {
         if (!table) {

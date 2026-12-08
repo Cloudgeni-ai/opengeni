@@ -339,6 +339,12 @@ export async function executeMigrationFile(
   pg_catalog.set_config('opengeni.sandbox_recovery_protocol_v2', '1', true),
   pg_catalog.set_config('opengeni.session_variable_set_attachments_v1', '1', true);\n${lockFirst}${sqlText}${receipt}`;
     const attempts = Math.max(1, options?.lockAttempts ?? ORDINARY_MIGRATION_LOCK_ATTEMPTS);
+    // A body that sets its own lock_timeout chose how long its waits may
+    // stall traffic; rerunning it after a lock timeout would multiply that
+    // stall, so it gets that one wait, as before retries. A deadlock is still
+    // rerun, and so is a lock-first file, whose first wait is the runner's.
+    // A mention in a comment also counts, which only forgoes retries.
+    const ownLockTimeout = !lockFirst && /\block_timeout\b/i.test(sqlText);
     const started = Date.now();
     for (let attempt = 1; ; attempt += 1) {
       const last = attempt >= attempts || Date.now() - started >= ORDINARY_MIGRATION_LOCK_RETRY_MS;
@@ -348,7 +354,18 @@ export async function executeMigrationFile(
         );
         return;
       } catch (error) {
-        if (last || !isRetryableLockFailure(error)) throw error;
+        if (!isRetryableLockFailure(error)) throw error;
+        const code = (error as { code: string }).code;
+        if (last || (ownLockTimeout && code === "55P03")) {
+          const reason = code === "40P01" ? "deadlock" : "lock timeout";
+          throw Object.assign(
+            new Error(
+              `Migration ${file} failed on a ${reason} after ${attempt} attempt${attempt === 1 ? "" : "s"} in ${Date.now() - started} ms: ${(error as Error).message}`,
+              { cause: error },
+            ),
+            { code },
+          );
+        }
         await new Promise((resolve) =>
           setTimeout(resolve, Math.random() * Math.min(50 * attempt, 400)),
         );
