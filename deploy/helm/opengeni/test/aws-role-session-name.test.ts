@@ -91,4 +91,13 @@ describe("AWS role session name for the pod role", () => {
     expect(code).not.toBe(0);
     expect(stderr).toContain("config.AWS_ROLE_SESSION_NAME must be 2 to 64");
   });
+
+  test("a one-character full name still renders, with an STS-valid derived name", async () => {
+    const { code, stderr, resources } = await render({ fullnameOverride: "x" });
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    const config = resources.find(
+      (item) => item?.kind === "ConfigMap" && item.metadata?.name === "x-config",
+    )!.data!;
+    expect(config["AWS_ROLE_SESSION_NAME"]).toBe("opengeni-x");
+  });
 });
