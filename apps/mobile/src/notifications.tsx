@@ -174,10 +174,13 @@ async function actOnNotification(
  * the person, and delivered notifications whose item was answered, decided or
  * withdrawn (here or anywhere else) leave Notification Center.
  */
-export async function syncInboxBadge(inbox: {
-  items: readonly InboxEntry[];
-  notices?: readonly InboxEntry[] | undefined;
-}, activeSubjectId: string | null = null): Promise<void> {
+export async function syncInboxBadge(
+  inbox: {
+    items: readonly InboxEntry[];
+    notices?: readonly InboxEntry[] | undefined;
+  },
+  activeSubjectId: string | null = null,
+): Promise<void> {
   // Counted as the web rail and the desktop Dock count, notices included;
   // billing notices, which the app does not show, are left out.
   const count = inboxBadgeCount(inboxAttention([...inbox.items, ...(inbox.notices ?? [])]));
