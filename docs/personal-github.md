@@ -646,7 +646,10 @@ process environment only:
   helper first clears the machine's own helpers for the broker origin, so the
   bearer is never stored. When the broker refuses the bearer (typically one
   that expired in a command that ran for minutes before its `git push`), the
-  helper says to run the Git command again on its own;
+  helper says to run the Git command again on its own. Past a 64 KiB budget
+  (about 55 personal repositories) these rules move to `GIT_CONFIG_COUNT`
+  entries as well, which Git before 2.31 ignores; Git there then uses the
+  machine's own credentials for the person's repositories;
 - `GIT_CONFIG_COUNT` entries (Git 2.31 or later) with identity rules that keep
   sibling repositories (`<repo>-ops`, `<repo>.github.io`) off the broker
   route. Git config has no exact-match rewrite, so on a machine with its own
@@ -663,9 +666,11 @@ loopback address a local managed sandbox uses is never sent to a machine.
 Nothing is written to the machine's disk or Git config, and nothing remains
 after the chat's turn: a later command gets the next attempt's values. Other
 chats on the same machine get only their own person's values. Other
-repositories, and SSH remotes, keep the machine's own credentials, as do a
-clone's explicit `remote.<name>.pushurl` and remote spellings in other letter
-case (use the exact remote the prompt lists). A process started by a command
+repositories, and SSH remotes (including an SSH `remote.<name>.pushurl`),
+keep the machine's own credentials, as do remote spellings in other letter
+case (use the exact remote the prompt lists). An explicit https
+`remote.<name>.pushurl` for the person's repository is rewritten like the
+remote, so that push goes through the broker as the person. A process started by a command
 keeps that command's bearer until it expires.
 
 When the person's identity can't be used (the connection needs reconnecting,

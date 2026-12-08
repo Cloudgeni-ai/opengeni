@@ -26,7 +26,7 @@ function repositoryIdentityBlock(context: AgentPromptContext): string | null {
         ),
       ),
       sentences(
-        'So that commits to these repositories appear under the person\'s name, pass their identity on each git command that makes commits (commit, merge, rebase, cherry-pick): `git -c user.name="$OPENGENI_PERSONAL_GIT_NAME" -c user.email="$OPENGENI_PERSONAL_GIT_EMAIL" commit ...`. Don\'t write it to a clone\'s config, which other worktrees of that clone share.',
+        'So that commits to these repositories appear under the person\'s name, pass their identity on each git command that makes commits (commit, merge, rebase, cherry-pick): `git -c user.name="$OPENGENI_PERSONAL_GIT_NAME" -c user.email="$OPENGENI_PERSONAL_GIT_EMAIL" commit ...` (in PowerShell, `$env:OPENGENI_PERSONAL_GIT_NAME` and `$env:OPENGENI_PERSONAL_GIT_EMAIL`). Don\'t write it to a clone\'s config, which other worktrees of that clone share.',
         "Other remotes use the machine's own Git credentials.",
         "For pull requests, reviews and other GitHub API work on these repositories, use the github_personal__* tools; gh and raw GitHub API calls on this machine use its own login, not the person's.",
       ),

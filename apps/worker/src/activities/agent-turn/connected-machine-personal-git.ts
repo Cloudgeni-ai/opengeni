@@ -31,7 +31,8 @@ import type { GitCredentialBindingSeed } from "../environment";
  * identity can't be used, the same repositories are sent to an unavailable
  * broker route whose helper prints why and how to reconnect, so Git fails with
  * an actionable message instead of falling back to the machine's identity.
- * An explicit `remote.<name>.pushurl` in a clone is not rewritten.
+ * `insteadOf` also applies to a clone's explicit https `remote.<name>.pushurl`,
+ * so such a push goes through the broker too; SSH remotes are not rewritten.
  */
 
 export const PERSONAL_GIT_PASS_ENV_PREFIX = "OPENGENI_PERSONAL_GIT_PASS_";
@@ -383,6 +384,9 @@ export function createPersonalGitExecEnvironment(
     usableUntil: number;
   } | null = null;
   let inflight: Promise<Readonly<Record<string, string>>> | null = null;
+  // A mint that outlived its timeout is joined, not repeated, so a stalled
+  // database or broker never piles up mints.
+  let minting: ReturnType<PersonalGitExecEnvironmentDeps["mint"]> | null = null;
 
   const unavailable = (error: unknown): Readonly<Record<string, string>> => {
     deps.onError?.(error);
@@ -412,8 +416,11 @@ export function createPersonalGitExecEnvironment(
     let timer: ReturnType<typeof setTimeout> | undefined;
     const startedAt = now();
     try {
+      const mint = (minting ??= deps.mint().finally(() => {
+        minting = null;
+      }));
       const bindings = await Promise.race([
-        deps.mint(),
+        mint,
         new Promise<never>((_, reject) => {
           timer = setTimeout(
             () => reject(new Error("personal GitHub Git credentials timed out")),

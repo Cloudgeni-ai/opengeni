@@ -518,6 +518,28 @@ describe("the per-command provider", () => {
     );
   });
 
+  test("a mint that outlives its timeout is joined by the recheck, not repeated", async () => {
+    let clock = 1_000_000;
+    let mints = 0;
+    const provider = createPersonalGitExecEnvironment({
+      mint: () => {
+        mints += 1;
+        return new Promise(() => undefined);
+      },
+      repositoryUris: ["https://github.com/octocat/private"],
+      brokerOrigin: ORIGIN,
+      setupUrl: null,
+      now: () => clock,
+      timeoutMs: 10,
+    });
+    expect(hasPassValue(await provider())).toBe(false);
+    clock += 11_000;
+    expect(hasPassValue(await provider())).toBe(false);
+    clock += 11_000;
+    expect(hasPassValue(await provider())).toBe(false);
+    expect(mints).toBe(1);
+  });
+
   test("a quick failure is rechecked in line; a slow one never holds later commands", async () => {
     let clock = 1_000_000;
     let mints = 0;
