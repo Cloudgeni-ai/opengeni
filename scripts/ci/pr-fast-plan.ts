@@ -9,7 +9,12 @@ import {
   sourceUsesExplicitTestConcurrency,
   sourceUsesWallClockPerformanceAssertion,
 } from "./run-unit-shard";
-import { changeDistances, createFileDependencyGraph, importClosure } from "./test-dependency-graph";
+import {
+  changeDistances,
+  createFileDependencyGraph,
+  importClosure,
+  type FileDependencyGraph,
+} from "./test-dependency-graph";
 import {
   createWorkspaceGraph,
   deterministicShards,
@@ -97,6 +102,13 @@ export type PrSelectionSignals = {
    * `importClosure`).
    */
   promptChanged?: boolean;
+  /**
+   * Distance to the nearest file of a workspace whose own package.json the
+   * change edits (its exports decide what importing the package loads, and
+   * the graph does not link an import to the manifest); undefined when it
+   * reaches none.
+   */
+  manifestDistance?: (path: string) => number | undefined;
 };
 
 /**
@@ -729,11 +741,20 @@ export function selectPrFastPlan<T extends Input>(
 export function prSelectionSignals(
   plan: Pick<ImpactPlan, "changedFiles" | "unitTests" | "e2eTests" | "base" | "head">,
   diff?: string,
+  context: { graph?: FileDependencyGraph; workspaces?: Pick<WorkspaceGraph, "byDirectory"> } = {},
 ): { signals?: PrSelectionSignals; warning?: string } {
   try {
-    const graph = createFileDependencyGraph();
+    const graph = context.graph ?? createFileDependencyGraph();
     const distances = changeDistances(graph, plan.changedFiles);
     const harness = changeDistances(graph, plan.changedFiles.filter(isHarnessFile));
+    const manifests = changedManifestWorkspaces(
+      plan.changedFiles,
+      context.workspaces ?? createWorkspaceGraph(),
+    );
+    const manifestOwned = changeDistances(
+      graph,
+      [...graph.files].filter((path) => manifests.some((dir) => path.startsWith(`${dir}/`))),
+    );
     const composition = importClosure(graph, PR_PROMPT_COMPOSITION);
     const promptChanged = plan.changedFiles.some((path) => composition.has(path));
     const text = diff ?? (plan.base && plan.head ? gitDiff(plan.base, plan.head) : "");
@@ -754,6 +775,7 @@ export function prSelectionSignals(
         mention: (path) => scores.get(path) ?? 0,
         harnessDistance: (path) => harness.get(path),
         promptChanged,
+        manifestDistance: (path) => manifestOwned.get(path),
       },
     };
   } catch (error) {
@@ -774,9 +796,26 @@ export function prSelectionSignals(
  */
 export function reactTestReachesChange(
   reactTests: readonly string[],
-  signals: Pick<PrSelectionSignals, "distance"> | undefined,
+  signals: Pick<PrSelectionSignals, "distance" | "manifestDistance"> | undefined,
 ): boolean {
-  return !!signals && reactTests.some((path) => signals.distance(path) !== undefined);
+  return (
+    !!signals &&
+    reactTests.some(
+      (path) =>
+        signals.distance(path) !== undefined || signals.manifestDistance?.(path) !== undefined,
+    )
+  );
+}
+
+/** Workspace directories whose own package.json the change edits. */
+export function changedManifestWorkspaces(
+  changedFiles: readonly string[],
+  workspaces: Pick<WorkspaceGraph, "byDirectory">,
+): string[] {
+  return changedFiles.flatMap((path) => {
+    const dir = path.endsWith("/package.json") ? path.slice(0, -"/package.json".length) : null;
+    return dir !== null && workspaces.byDirectory.has(dir) ? [dir] : [];
+  });
 }
 
 /** The unit files Batch's React warning-free gate runs (scripts/test-react-clean.ts). */

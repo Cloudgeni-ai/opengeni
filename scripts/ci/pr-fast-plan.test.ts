@@ -15,12 +15,14 @@ import {
   PR_UNIT_SAMPLE_SECONDS,
   PR_UNIT_SECONDS,
   browserLaneMatrix,
+  changedManifestWorkspaces,
   closureSuiteTests,
   deferredAuthoredUnitWarning,
   deferredAuthoredWarning,
   estimatedUnitSeconds,
   isHarnessFile,
   isWorkspaceTestSupport,
+  prSelectionSignals,
   reactCleanUnitFiles,
   reactTestReachesChange,
   repositoryHelperImports,
@@ -31,7 +33,7 @@ import {
   type PrSelectionSignals,
 } from "./pr-fast-plan";
 import { BROWSER_ACCEPTANCE_TESTS, createImpactPlan } from "./impact";
-import { changeDistances, createFileDependencyGraph } from "./test-dependency-graph";
+import { createFileDependencyGraph } from "./test-dependency-graph";
 import { createWorkspaceGraph } from "./workspace";
 import { reactCleanTestPlan } from "../test-react-clean";
 
@@ -777,21 +779,42 @@ test("PR CI's React gate selection covers the files Batch's React gate runs", ()
   const tests = ["packages/react/test/a.test.tsx", "packages/react/src/b.test.ts"];
   expect(reactTestReachesChange(tests, reach(["packages/react/src/b.test.ts"]))).toBe(true);
   expect(reactTestReachesChange(tests, reach(["packages/sdk/test/c.test.ts"]))).toBe(false);
+  // A changed manifest reaches the tests that import its package's files.
+  expect(
+    reactTestReachesChange(tests, {
+      distance: () => undefined,
+      manifestDistance: (path) => (path === tests[0] ? 2 : undefined),
+    }),
+  ).toBe(true);
   // Without graph signals the impact plan alone decides.
   expect(reactTestReachesChange(tests, undefined)).toBe(false);
+  const workspaces = { byDirectory: new Map([["packages/events", {} as never]]) };
+  expect(
+    changedManifestWorkspaces(
+      ["packages/events/package.json", "package.json", "packages/x/package.json", "a/b.ts"],
+      workspaces,
+    ),
+  ).toEqual(["packages/events"]);
 });
 
 test("a React test importing an undeclared workspace package reaches its change", () => {
   // React tests import @opengeni/events, which @opengeni/react does not
   // declare, so the impact plan selects no React test for an events change;
-  // Batch's React gate still runs them.
-  const repository = createFileDependencyGraph();
-  const signals = (changed: string[]) => {
-    const distances = changeDistances(repository, changed);
-    return { distance: (path: string) => distances.get(path) };
+  // Batch's React gate still runs them. Its source and its manifest (whose
+  // exports decide what the import loads) both reach them.
+  const context = { graph: createFileDependencyGraph(), workspaces: createWorkspaceGraph() };
+  const signals = (changedFiles: string[]) => {
+    const result = prSelectionSignals(
+      { changedFiles, unitTests: [], e2eTests: [], base: null, head: null },
+      "",
+      context,
+    );
+    expect(result.warning).toBeUndefined();
+    return result.signals;
   };
   const react = reactCleanUnitFiles();
   expect(react).toContain("packages/react/test/timeline-steer-handover-order.test.ts");
   expect(reactTestReachesChange(react, signals(["packages/events/src/coalesce.ts"]))).toBe(true);
+  expect(reactTestReachesChange(react, signals(["packages/events/package.json"]))).toBe(true);
   expect(reactTestReachesChange(react, signals(["docs/main-ci.md"]))).toBe(false);
 }, 60_000);

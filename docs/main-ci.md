@@ -16,9 +16,10 @@ the PR instead of failing a batch of PRs:
   are reusable workflows that `ci.yml` and `pr-ci.yml` both call.
 - React warnings: whenever the change impacts any React unit test (the full
   impacted set, not the capped sample below), or a React unit test imports or
-  names a changed file (the import graph below; React tests also import
-  packages React does not declare, such as `@opengeni/events`), the **PR
-  React warning-free tests** job runs Batch's whole `bun run test:react:clean`
+  names a changed file, or a file of a workspace whose `package.json` changed
+  (the import graph below; React tests also import packages React does not
+  declare, such as `@opengeni/events`), the **PR React warning-free tests**
+  job runs Batch's whole `bun run test:react:clean`
   gate at Batch's test concurrency, beside the fast checks. A React runtime
   warning, such as an update not wrapped in `act`, then fails the PR instead
   of a batch.
