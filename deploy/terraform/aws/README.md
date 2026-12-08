@@ -206,6 +206,10 @@ Kubernetes API were all closed. Conditions:
   Secret named in `computeControl.apiTls.secretName` mounted at
   `/etc/compute-api`, and `dnsPolicy: ClusterFirstWithHostNet`. The
   Service is `opengeni-compute-control` for a release named `opengeni`.
+  With `networkPolicy.enabled`, also let the nodes' subnet reach
+  compute-control on 8080 (an extra NetworkPolicy): the hook calls from
+  the node's address, and without it every try fails and the node shuts
+  down undrained. With `computeControl.apiTls.host` set, call that name.
 - **No autoscaler scale-in.** Cluster Autoscaler and Karpenter see the
   pool's nodes as empty. Keep the pool at a fixed size, or turn off their
   scale-down for it.
