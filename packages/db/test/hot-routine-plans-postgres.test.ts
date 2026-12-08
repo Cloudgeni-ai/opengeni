@@ -488,6 +488,13 @@ test("the wake repair inventories find the same sessions and plan once per conne
           `select count(*) from opengeni_private.${inventory}(100, null, null)`,
         );
       }
+      const combined = await app.begin(async (tx) => {
+        await tx`select set_config('opengeni.session_work_wake_inventory', '1', true)`;
+        return tx<{ session_id: string }[]>`
+          select session_id::text from opengeni_private.list_pending_child_terminal_wake_repairs_v1(100, null, null)`;
+      });
+      expect(combined.map((row) => row.session_id).sort()).toEqual([parent.id, stranded.id].sort());
+      expect(await claims()).toBe(0);
     }
   } finally {
     await shared.admin.unsafe(`alter role "${shared.ownerRole}" nobypassrls`);

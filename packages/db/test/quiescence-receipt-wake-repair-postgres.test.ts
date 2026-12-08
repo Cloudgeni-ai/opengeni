@@ -15,8 +15,8 @@ import {
   QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS,
   QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS,
   reconcileSessionAttemptQuiescence,
+  reconcileMissingSessionWorkWakes,
   recoverSessionDispatch,
-  repairMissingQuiescenceReceiptWakes,
   requestSessionTurnRecovery,
   mutateSessionControlInTransaction,
   stopExpiredWorkerLoss,
@@ -28,6 +28,7 @@ import {
 import {
   classifyQuiescenceReceiptWakeRepairFailure,
   repairMissingQuiescenceReceiptWakesWith,
+  type QuiescenceReceiptWakeRepairCursor,
 } from "../src/quiescence-receipt-wake-repair";
 
 let shared: SharedTestDatabase;
@@ -155,7 +156,7 @@ async function wakeOf(sessionId: string) {
 async function repairAll() {
   let cursor = null;
   do {
-    const lap = await repairMissingQuiescenceReceiptWakes(client.db, 100, cursor);
+    const lap = await reconcileMissingSessionWorkWakes(client.db, 100, cursor);
     expect(lap.failed).toBe(0);
     cursor = lap.cursor;
   } while (cursor);
@@ -540,13 +541,18 @@ describe("missing quiescence-receipt wake repair", () => {
     peek: Parameters<typeof repairMissingQuiescenceReceiptWakesWith>[0] = peekSessionWork,
     processExitDeadlineMs = EXIT_DEADLINE_MS,
   ) {
-    let cursor = null;
+    let cursor: QuiescenceReceiptWakeRepairCursor | null = null;
     let stopped = 0;
     do {
-      const lap = await repairMissingQuiescenceReceiptWakesWith(peek, client.db, 100, cursor, {
-        processExitDeadlineMs,
-        stop: stopExpiredWorkerLoss,
-      });
+      const lap: Awaited<ReturnType<typeof reconcileMissingSessionWorkWakes>> =
+        peek === peekSessionWork
+          ? await reconcileMissingSessionWorkWakes(client.db, 100, cursor, {
+              workerProcessExitDeadlineMs: processExitDeadlineMs,
+            })
+          : await repairMissingQuiescenceReceiptWakesWith(peek, client.db, 100, cursor, {
+              processExitDeadlineMs,
+              stop: stopExpiredWorkerLoss,
+            });
       expect(lap.failed).toBe(0);
       stopped += lap.stopped;
       cursor = lap.cursor;

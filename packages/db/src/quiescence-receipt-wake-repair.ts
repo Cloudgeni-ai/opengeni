@@ -9,7 +9,8 @@ import {
 import * as schema from "./schema";
 
 export type QuiescenceReceiptWakeRepairCursor = { workspaceId: string; sessionId: string };
-type Candidate = QuiescenceReceiptWakeRepairCursor & { accountId: string };
+export type SessionWakeRepairCandidate = QuiescenceReceiptWakeRepairCursor & { accountId: string };
+type Candidate = SessionWakeRepairCandidate;
 
 /**
  * Why one candidate's repair failed, without its IDs or error message (a
@@ -158,7 +159,7 @@ const ACTIONABLE_RECOVERY_PEEK_KINDS = new Set([
  * admission block or a sandbox setup marker. Those are legitimate waits whose
  * unblocking transaction commits its own wake, not lost wakes.
  */
-async function repairCandidate(
+export async function repairSessionRecoveryWakeCandidate(
   db: Database,
   peekSessionWork: QuiescenceRepairWorkPeek,
   candidate: Candidate,
@@ -379,7 +380,7 @@ export async function repairMissingQuiescenceReceiptWakesWith(
   const failures: QuiescenceReceiptWakeRepairFailure[] = [];
   for (const row of rows) {
     try {
-      const outcome = await repairCandidate(
+      const outcome = await repairSessionRecoveryWakeCandidate(
         db,
         peekSessionWork,
         {

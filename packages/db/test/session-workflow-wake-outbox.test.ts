@@ -44,6 +44,7 @@ import {
   reconcileSessionAttemptQuiescence,
   mutateSessionControlInTransaction,
   mutateWorkspaceControlInTransaction,
+  requestSessionCompaction,
   requestSessionTurnRecovery,
   recoverSessionDispatch,
   settleSessionAttemptInterruptions,
@@ -1911,6 +1912,27 @@ describe("transactional session workflow wake outbox", () => {
       wakeRevision: 2,
       deliveredRevision: 1,
       attempts: 0,
+    });
+  });
+
+  test("a closing workflow cannot acknowledge an unclaimed compaction request", async () => {
+    const ctx = await fixture();
+    const requested = await requestSessionCompaction(
+      client.db,
+      ctx.grant.workspaceId!,
+      ctx.session.id,
+    );
+    const claimed = (await claimPendingSessionWorkflowWakes(client.db, 1000)).find(
+      (entry) => entry.sessionId === ctx.session.id,
+    );
+    expect(claimed?.wakeRevision).toBe(requested.wakeRevision);
+    expect(await markSessionWorkflowWakeDelivered(client.db, claimed!)).toEqual({
+      action: "pending_admission",
+      blocker: "pending_compaction",
+    });
+    expect(await wakeRow(ctx.grant.workspaceId!, ctx.session.id)).toMatchObject({
+      wakeRevision: requested.wakeRevision,
+      deliveredRevision: 0,
     });
   });
 
