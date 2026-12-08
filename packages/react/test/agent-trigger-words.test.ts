@@ -294,6 +294,32 @@ test("a trigger that leaves repositories out says so, and its GitHub events read
   expect(agentTriggerSentence(t, shape, context)).toBe(
     "When a pull request opens except in acme/infra",
   );
+  // A saved value that can't be a repository's name (a stray space) excludes
+  // nothing on the server, so the sentence doesn't claim it does.
+  const spaced = agentTriggerShapeOfTask(
+    task({
+      schedule: { type: "manual" },
+      events: {
+        triggers: [
+          {
+            sourceId: "source-gh",
+            eventTypes: ["pull_request.opened"],
+            conditions: [
+              {
+                field: "data.repository.full_name",
+                op: "not_in",
+                value: ["acme/api ", "acme/infra"],
+              },
+            ],
+          },
+        ],
+      },
+    }),
+    [GITHUB],
+  );
+  expect(agentTriggerSentence(t, spaced, context)).toBe(
+    "When a pull request opens except in acme/infra",
+  );
   const anywhere = agentTriggerGitHubShapeAnywhere(shape)!;
   expect(agentTriggerSentence(t, anywhere, context)).toBe("When a pull request opens");
   expect(agentTriggerShortWords(anywhere)).toBe("pull requests");

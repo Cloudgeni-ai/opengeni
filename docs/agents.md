@@ -785,7 +785,9 @@ keeps the other repositories it excludes and no list outgrows 50 names
 values are matched exactly, as the server compares them, and the ones a change
 doesn't name are kept as they are (`repositoryConditionValues`): tidying a
 saved name with a stray space would start excluding a repository it never
-excluded. The
+excluded. The trigger's sentence names only saved values that can be a
+repository's name, so it never says "except in" a repository the server
+still fires in. The
 change is applied to the trigger as freshly read from the server, not as the
 page loaded it, so a change made meanwhile in another tab to a different
 repository is kept. A trigger that was narrowed to chosen repositories

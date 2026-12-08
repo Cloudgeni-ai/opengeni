@@ -252,20 +252,22 @@ export function agentTriggerDetails(shape: AgentTriggerShape): string | null {
    Repositories: where its GitHub triggers start it.
    -------------------------------------------------------------------------- */
 
-/** The repositories (`owner/name`) a repository condition names. */
+/**
+ * The repositories (`owner/name`) a saved repository condition names, for the
+ * trigger's sentence. Only values that can be a repository's name, exactly as
+ * saved: one with a stray space matches no repository on the server, so
+ * "except in acme/api" would claim an exclusion that never happens.
+ */
 export function repositoryConditionNames(condition: Condition): string[] {
-  const list = condition.op === "in" || condition.op === "not_in";
-  const raw = condition.value;
-  return (Array.isArray(raw) ? raw : typeof raw === "string" && list ? raw.split(",") : [raw])
-    .map((entry) => String(entry ?? "").trim())
-    .filter(Boolean);
+  return repositoryConditionValues(condition).filter(
+    (name) => !/\s/u.test(name) && /^[^/]+\/[^/]+$/u.test(name),
+  );
 }
 
 /**
  * The values a saved repository condition compares with, exactly as saved.
- * The server compares them as they are (a trailing space matters), so this,
- * not the tidied {@link repositoryConditionNames}, decides what a condition
- * lets through and what a save keeps.
+ * The server compares them as they are (a trailing space matters), so this
+ * decides what a condition lets through and what a save keeps.
  */
 export function repositoryConditionValues(condition: Condition): string[] {
   const raw = condition.value;
