@@ -167,17 +167,19 @@ export const SessionContextPartId = /* @__PURE__ */ defineSchema(() =>
 export type SessionContextPartId = z.infer<typeof SessionContextPartId>;
 
 /**
- * Content-free summary stored beside each model-context snapshot when it is
- * captured, so a chat's details read one small row and never the snapshot's
- * content. `parts` are local estimates of the provider request (null when its
- * body was unavailable); `unknownItems` counts items of a part whose size
- * cannot be estimated locally (images, files, encrypted reasoning). Readers
+ * Content-free summary of one model call's request, stored with the call's
+ * usage so a chat's Details panel reads one small row. `inputTokens` is the
+ * provider's count for that same request, which pairs the summary with the
+ * chat's latest input tokens. `parts` are local estimates of the request
+ * (items whose size cannot be measured, such as images or encrypted
+ * reasoning, at a nominal size), null when its body was unavailable. Readers
  * accept later versions' extra fields.
  */
 export const ModelContextUsageSummary = /* @__PURE__ */ defineSchema(() =>
   z.object({
     v: z.literal(1),
-    requestIndex: primitives.nonnegativeInteger,
+    /** Provider-reported input tokens of this request, cached included. */
+    inputTokens: primitives.positiveInteger,
     /** The serving model's context window, as the run was configured. */
     windowTokens: primitives.positiveInteger.nullable(),
     /** The effective auto-compaction threshold of the run. */
@@ -187,7 +189,6 @@ export const ModelContextUsageSummary = /* @__PURE__ */ defineSchema(() =>
         z.object({
           id: SessionContextPartId,
           estimatedTokens: primitives.nonnegativeInteger,
-          unknownItems: primitives.nonnegativeInteger,
         }),
       )
       .max(7)
@@ -217,14 +218,15 @@ export const SessionDetailsResponse = /* @__PURE__ */ defineSchema(() =>
         compactAtTokens: primitives.positiveInteger.nullable(),
         /**
          * Largest first, summing exactly to `usedTokens`: local estimates of
-         * the latest request scaled to the provider's count. Null when that
-         * request could not be broken down.
+         * the request `usedTokens` counts, scaled to the provider's count.
+         * Null when that request could not be broken down or its breakdown
+         * was not recorded with its count.
          */
         parts: z
           .array(z.object({ id: SessionContextPartId, tokens: primitives.positiveInteger }))
           .max(7)
           .nullable(),
-        /** When the latest model request was captured; null when none was. */
+        /** When the model call `parts` describes completed; null with `parts`. */
         capturedAt: primitives.dateTime.nullable(),
       })
       .nullable(),
@@ -237,7 +239,10 @@ export const SessionDetailsResponse = /* @__PURE__ */ defineSchema(() =>
       .nullable(),
     /** Instruction layers applied to the chat's latest model request. */
     instructions: z.object({ active: primitives.nonnegativeInteger }).nullable(),
-    /** The Knowledge scopes the chat's agent can search. */
+    /**
+     * The Knowledge scopes the chat's agent can search; `active` is the
+     * number of scopes, not of Knowledge entries.
+     */
     knowledge: z
       .object({
         active: primitives.nonnegativeInteger,

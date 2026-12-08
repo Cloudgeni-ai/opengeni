@@ -85,6 +85,15 @@ export const TOOL_DISCLOSURE_KEY = "opengeni.tool_disclosure.v1";
 export const ARTIFACT_ORIGIN_KEY = "opengeni.artifact_origin.v1";
 const TOOL_DISCLOSURE_TEXT_WITH_INVOKE =
   "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:";
+const TOOL_DISCLOSURE_TEXT_BY_NAME = "These tools are now available: ";
+
+/** Whether a developer message's text is a tool disclosure (see `toolDisclosureItem`). */
+export function isToolDisclosureText(text: string): boolean {
+  return (
+    text.startsWith(TOOL_DISCLOSURE_TEXT_WITH_INVOKE) ||
+    text.startsWith(TOOL_DISCLOSURE_TEXT_BY_NAME)
+  );
+}
 const MACHINE_ORIGIN_PREFIX = "Opengeni tool update (machine-origin input; no new human message).";
 /** Leads a turn-scoped operational notice sent as a user message. */
 const MACHINE_NOTICE_PREFIX =
@@ -129,7 +138,7 @@ export function toolDisclosureItem(
     role: "developer",
     content: options.viaToolInvoke
       ? `${TOOL_DISCLOSURE_TEXT_WITH_INVOKE}\n${JSON.stringify({ tools })}`
-      : `These tools are now available: ${names.join(", ")}. Load them with tool_search using names ${JSON.stringify(names)}, then call them by name.`,
+      : `${TOOL_DISCLOSURE_TEXT_BY_NAME}${names.join(", ")}. Load them with tool_search using names ${JSON.stringify(names)}, then call them by name.`,
     providerData: { [TOOL_DISCLOSURE_KEY]: { tools } },
   };
 }

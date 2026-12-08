@@ -6,6 +6,7 @@ import {
   sessionDetailsContext,
   sessionDetailsInstructions,
   sessionDetailsKnowledge,
+  sessionSearchesKnowledge,
 } from "../src/domain/session-details";
 
 const sum = (parts: { tokens: number }[] | null) =>
@@ -15,9 +16,9 @@ describe("session details", () => {
   test("parts scale to the provider's count exactly, largest first", () => {
     const parts = scaleContextParts(
       [
-        { id: "instructions", estimatedTokens: 1_000, unknownItems: 0 },
-        { id: "tools", estimatedTokens: 3_000, unknownItems: 0 },
-        { id: "conversation", estimatedTokens: 2_001, unknownItems: 0 },
+        { id: "instructions", estimatedTokens: 1_000 },
+        { id: "tools", estimatedTokens: 3_000 },
+        { id: "conversation", estimatedTokens: 2_001 },
       ],
       12_347,
     );
@@ -27,28 +28,25 @@ describe("session details", () => {
     expect(parts![0]!.tokens).toBe(Math.round((3_000 * 12_347) / 6_001));
   });
 
-  test("the unexplained remainder goes to items that could not be estimated", () => {
+  test("every part scales by the same ratio, so estimation error is shared", () => {
     const parts = scaleContextParts(
       [
-        { id: "conversation", estimatedTokens: 1_000, unknownItems: 0 },
-        { id: "files", estimatedTokens: 0, unknownItems: 2 },
-        { id: "tool_results", estimatedTokens: 500, unknownItems: 2 },
+        { id: "conversation", estimatedTokens: 1_000 },
+        { id: "files", estimatedTokens: 1_000 },
       ],
-      5_500,
+      2_200,
     );
-    expect(sum(parts)).toBe(5_500);
     expect(parts).toEqual([
-      { id: "tool_results", tokens: 2_500 },
-      { id: "files", tokens: 2_000 },
-      { id: "conversation", tokens: 1_000 },
+      { id: "conversation", tokens: 1_100 },
+      { id: "files", tokens: 1_100 },
     ]);
   });
 
   test("estimates above the provider's count scale down and drop parts that round to zero", () => {
     const parts = scaleContextParts(
       [
-        { id: "conversation", estimatedTokens: 10_000, unknownItems: 1 },
-        { id: "other", estimatedTokens: 1, unknownItems: 0 },
+        { id: "conversation", estimatedTokens: 10_000 },
+        { id: "other", estimatedTokens: 1 },
       ],
       100,
     );
@@ -58,10 +56,8 @@ describe("session details", () => {
 
   test("nothing to scale is unknown", () => {
     expect(scaleContextParts([], 10)).toBeNull();
-    expect(
-      scaleContextParts([{ id: "files", estimatedTokens: 0, unknownItems: 0 }], 10),
-    ).toBeNull();
-    expect(scaleContextParts([{ id: "tools", estimatedTokens: 5, unknownItems: 0 }], 0)).toBeNull();
+    expect(scaleContextParts([{ id: "files", estimatedTokens: 0 }], 10)).toBeNull();
+    expect(scaleContextParts([{ id: "tools", estimatedTokens: 5 }], 0)).toBeNull();
   });
 
   test("context is null without a provider count and keeps unknown fields null", () => {
@@ -74,15 +70,16 @@ describe("session details", () => {
       parts: null,
       capturedAt: null,
     });
+    const summary = {
+      v: 1 as const,
+      inputTokens: 4_200,
+      windowTokens: 400_000,
+      compactAtTokens: 360_000,
+      parts: [{ id: "tools" as const, estimatedTokens: 10 }],
+    };
     const context = sessionDetailsContext(4_200, {
-      capturedAt: "2026-12-08T10:00:00.000Z",
-      summary: {
-        v: 1,
-        requestIndex: 3,
-        windowTokens: 400_000,
-        compactAtTokens: 360_000,
-        parts: [{ id: "tools", estimatedTokens: 10, unknownItems: 0 }],
-      },
+      occurredAt: "2026-12-08T10:00:00.000Z",
+      summary,
     });
     expect(context).toEqual({
       usedTokens: 4_200,
@@ -90,6 +87,16 @@ describe("session details", () => {
       compactAtTokens: 360_000,
       parts: [{ id: "tools", tokens: 4_200 }],
       capturedAt: "2026-12-08T10:00:00.000Z",
+    });
+    // A breakdown of another request than the one the count is for is never scaled to it.
+    expect(
+      sessionDetailsContext(5_000, { occurredAt: "2026-12-08T10:00:00.000Z", summary }),
+    ).toEqual({
+      usedTokens: 5_000,
+      windowTokens: 400_000,
+      compactAtTokens: 360_000,
+      parts: null,
+      capturedAt: null,
     });
     expect(
       SessionDetailsResponse.parse({
@@ -122,32 +129,62 @@ describe("session details", () => {
     ).toEqual({ active: 1 });
   });
 
-  test("knowledge scopes follow the knowledge_search selection and the chat's audience", () => {
-    const searching = {
-      firstPartyMcpTools: ["knowledge_search" as const],
-      firstPartyMcpPermissions: null,
-    };
-    expect(sessionDetailsKnowledge(searching, "workspace_shared")).toEqual({
+  test("knowledge scopes follow the chat's audience", () => {
+    expect(sessionDetailsKnowledge(true, "workspace_shared")).toEqual({
       active: 2,
       scopes: ["organization", "workspace"],
     });
-    expect(sessionDetailsKnowledge(searching, "user_private")).toEqual({
+    expect(sessionDetailsKnowledge(true, "user_private")).toEqual({
       active: 3,
       scopes: ["organization", "workspace", "personal"],
     });
+    expect(sessionDetailsKnowledge(false, "user_private")).toEqual({ active: 0, scopes: [] });
+    expect(sessionDetailsKnowledge(true, null)).toBeNull();
+  });
+
+  test("knowledge search needs it among the chat's resolved tools, as a new chat gets it", () => {
+    const selected = {
+      firstPartyMcpTools: ["knowledge_search" as const],
+      firstPartyMcpPermissions: null,
+    };
+    const none = new Map();
+    expect(sessionSearchesKnowledge(selected, [{ id: "opengeni" }], none)).toBe(true);
+    // The tool policy dropped the opengeni server, or narrowed it without knowledge_search.
+    expect(sessionSearchesKnowledge(selected, [], none)).toBe(false);
     expect(
-      sessionDetailsKnowledge(
+      sessionSearchesKnowledge(selected, [{ id: "opengeni", allowedTools: ["files_read"] }], none),
+    ).toBe(false);
+    // Not selected, or without the permission.
+    expect(
+      sessionSearchesKnowledge(
         { firstPartyMcpTools: [], firstPartyMcpPermissions: null },
-        "user_private",
+        [{ id: "opengeni" }],
+        none,
       ),
-    ).toEqual({ active: 0, scopes: [] });
+    ).toBe(false);
     expect(
-      sessionDetailsKnowledge(
+      sessionSearchesKnowledge(
         { firstPartyMcpTools: ["knowledge_search"], firstPartyMcpPermissions: ["sessions:read"] },
-        "workspace_shared",
+        [{ id: "opengeni" }],
+        none,
       ),
-    ).toEqual({ active: 0, scopes: [] });
-    expect(sessionDetailsKnowledge(searching, null)).toBeNull();
+    ).toBe(false);
+    // The docs server's knowledge_search.
+    const docs = new Map([["docs", { id: "docs", allowedTools: ["knowledge_search"] }]]);
+    expect(
+      sessionSearchesKnowledge(
+        { firstPartyMcpTools: [], firstPartyMcpPermissions: null },
+        [{ id: "docs" }],
+        docs,
+      ),
+    ).toBe(true);
+    expect(
+      sessionSearchesKnowledge(
+        { firstPartyMcpTools: [], firstPartyMcpPermissions: null },
+        [{ id: "docs" }],
+        new Map([["docs", { id: "docs", allowedTools: ["docs_read"] }]]),
+      ),
+    ).toBe(false);
   });
 
   test("the cache keys by reader and input tokens, expires and stays bounded", () => {
@@ -176,6 +213,11 @@ describe("session details", () => {
     expect(cache.get(bob)).toBeUndefined();
     now = 1_000;
     expect(cache.get(alice)).toBeUndefined();
+    // A result with a failed part is kept briefly.
+    cache.set(bob, value, 100);
+    expect(cache.get(bob)).toBe(value);
+    now = 1_100;
+    expect(cache.get(bob)).toBeUndefined();
     cache.set("a", value);
     cache.set("b", value);
     cache.set("c", value);

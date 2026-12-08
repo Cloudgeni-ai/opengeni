@@ -3,7 +3,7 @@ import { skillCatalogContextItem, SKILL_CATALOG_CONTEXT_PREFIX } from "@opengeni
 import { estimateTextTokens } from "../src/context-compaction";
 import { buildProviderRequestCapture } from "../src/model-context-inspector";
 
-const byId = (parts: { id: string; estimatedTokens: number; unknownItems: number }[] | null) =>
+const byId = (parts: { id: string; estimatedTokens: number }[] | null) =>
   Object.fromEntries((parts ?? []).map((part) => [part.id, part]));
 
 describe("provider request context parts", () => {
@@ -43,19 +43,74 @@ describe("provider request context parts", () => {
     expect(parts.tools!.estimatedTokens).toBe(snapshot.tokens.tools);
     expect(parts.skills!.estimatedTokens).toBeGreaterThan(0);
     expect(parts.tool_results!.estimatedTokens).toBeGreaterThan(100);
-    // The image cannot be estimated locally; encrypted reasoning neither.
-    expect(parts.files).toEqual({ id: "files", estimatedTokens: 0, unknownItems: 1 });
-    expect(parts.conversation!.unknownItems).toBe(1);
+    // The image and the encrypted reasoning get nominal sizes, not zero.
+    // (The image's nominal size plus its message's "user" role.)
+    expect(parts.files!.estimatedTokens).toBe(1_000 + estimateTextTokens("user"));
     // Request settings are not context.
     expect(parts.other).toBeUndefined();
-    // Every known input item is accounted for exactly once.
+    // Every measured input item is accounted for exactly once, plus the nominal ones.
     const input = snapshot.providerRequest!.parts.find((part) => part.key === "input")!;
     const knownItems = input.itemEstimatedTokens!.reduce<number>((sum, n) => sum + (n ?? 0), 0);
+    expect(input.itemEstimatedTokens!.filter((n) => n === null)).toHaveLength(2);
     expect(
       parts.skills!.estimatedTokens +
         parts.tool_results!.estimatedTokens +
         parts.conversation!.estimatedTokens,
-    ).toBe(knownItems);
+    ).toBeGreaterThan(knownItems);
+  });
+
+  test("encrypted content is sized by its length and an image beside text keeps the text", () => {
+    const { contextParts } = buildProviderRequestCapture({
+      provider: "openai",
+      body: JSON.stringify({
+        input: [
+          { type: "reasoning", encrypted_content: "e".repeat(5_000), summary: [] },
+          {
+            type: "message",
+            role: "user",
+            content: [
+              { type: "input_text", text: "look ".repeat(400) },
+              { type: "input_image", image_url: `data:image/png;base64,${"A".repeat(50_000)}` },
+            ],
+          },
+        ],
+      }),
+      requestIndex: 1,
+    });
+    const parts = byId(contextParts);
+    expect(parts.conversation!.estimatedTokens).toBe(1_000);
+    // The base64 image data is not counted as text.
+    expect(parts.files!.estimatedTokens).toBe(
+      1_000 + estimateTextTokens("look ".repeat(400)) + estimateTextTokens("user"),
+    );
+  });
+
+  test("tool definitions loaded by tool search count as tools, not tool results", () => {
+    const loaded = JSON.stringify({ tools: [{ name: "x", parameters: { a: "b".repeat(400) } }] });
+    const { contextParts } = buildProviderRequestCapture({
+      provider: "openai",
+      body: JSON.stringify({
+        tools: [{ type: "function", name: "tool_search", parameters: {} }],
+        input: [
+          { type: "tool_search_call", call_id: "s1", arguments: {} },
+          { type: "tool_search_output", call_id: "s1", tools: [{ name: "a", parameters: {} }] },
+          { type: "function_call", call_id: "s2", name: "tool_search", arguments: "{}" },
+          { type: "function_call_output", call_id: "s2", output: loaded },
+          {
+            type: "message",
+            role: "developer",
+            content:
+              "These tools are now available. Call one by its name, or through tool_invoke with its name and a nested arguments object. Definitions:\n{}",
+          },
+          { type: "function_call", call_id: "r", name: "read", arguments: "{}" },
+          { type: "function_call_output", call_id: "r", output: "file ".repeat(50) },
+        ],
+      }),
+      requestIndex: 1,
+    });
+    const parts = byId(contextParts);
+    expect(parts.tools!.estimatedTokens).toBeGreaterThan(estimateTextTokens(loaded));
+    expect(parts.tool_results!.estimatedTokens).toBeLessThan(estimateTextTokens(loaded));
   });
 
   test("an Anthropic body puts tool results, system instructions and a folded skill catalog in their parts", () => {
@@ -123,6 +178,13 @@ describe("provider request context parts", () => {
       buildProviderRequestCapture({
         provider: "x",
         body: JSON.stringify({ previous_response_id: "resp_1", input: [] }),
+        requestIndex: 1,
+      }).contextParts,
+    ).toBeNull();
+    expect(
+      buildProviderRequestCapture({
+        provider: "x",
+        body: JSON.stringify({ conversation: "conv_1", input: [] }),
         requestIndex: 1,
       }).contextParts,
     ).toBeNull();

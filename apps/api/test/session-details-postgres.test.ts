@@ -11,7 +11,7 @@ import {
   createWorkspace,
   ensureExternalIdentity,
   initializeSessionStartAtomically,
-  persistModelContextSnapshot,
+  recordModelCallFact,
   withSessionRlsActorContext,
   type DbClient,
 } from "@opengeni/db";
@@ -59,7 +59,19 @@ async function fixture() {
   const app = createApp({
     db: db.db,
     bus: new MemoryEventBus(),
-    settings: testSettings({ productAccessMode: "configured", sandboxBackend: "none" }),
+    settings: testSettings({
+      productAccessMode: "configured",
+      sandboxBackend: "none",
+      // Every deployment lists its own first-party server.
+      mcpServers: [
+        {
+          id: "opengeni",
+          name: "Opengeni",
+          url: "http://127.0.0.1:1/mcp",
+          cacheToolsList: false,
+        },
+      ],
+    }),
     workflowClient: {
       signalUserMessage: noop,
       wakeSessionWorkflow: noop,
@@ -209,27 +221,34 @@ test("a chat's details come from its latest captured request and the provider's 
       ],
     }),
   });
-  await persistModelContextSnapshot(db.db, {
+  // What the worker records with the response's usage: the request's summary,
+  // paired with the provider's count that becomes the chat's input tokens.
+  await recordModelCallFact(db.db, {
     accountId: f.accountId,
     workspaceId: f.workspace.id,
     sessionId,
-    ...attempt,
-    snapshot: capture.snapshot,
+    turnId: attempt.turnId,
+    sourceKey: "response:1",
+    provider: "openai",
+    providerApi: "responses",
+    model: "test-model",
+    billingPath: "external",
+    pricedCostMicros: 0,
+    inputTokens: 9_123,
+    contextContributions: [
+      { source: "workspace_instruction_policy", items: 2, utf8Bytes: 100, estimatedTokens: 25 },
+      { source: "runtime_skill_catalog", items: 4, utf8Bytes: 100, estimatedTokens: 25 },
+    ],
     contextSummary: {
       v: 1,
-      requestIndex: 1,
+      inputTokens: 9_123,
       windowTokens: 272_000,
       compactAtTokens: 244_800,
       parts: capture.contextParts,
     },
+    occurredAt: new Date("2026-12-08T10:00:00.000Z"),
   });
   await shared.admin`update sessions set last_input_tokens = 9_123 where id = ${sessionId}`;
-  await shared.admin`insert into model_call_facts (account_id, workspace_id, session_id, turn_id, source_key, provider, provider_api, model, billing_path, occurred_at, context_contributions)
-    values (${f.accountId}, ${f.workspace.id}, ${sessionId}, ${attempt.turnId}, 'response:1', 'openai', 'responses', 'test-model', 'external', now(),
-      ${shared.admin.json([
-        { source: "workspace_instruction_policy", items: 2, utf8Bytes: 100, estimatedTokens: 25 },
-        { source: "runtime_skill_catalog", items: 4, utf8Bytes: 100, estimatedTokens: 25 },
-      ])})`;
 
   const read = await details(f, sessionId, f.owner);
   expect(read.status).toBe(200);
@@ -237,7 +256,7 @@ test("a chat's details come from its latest captured request and the provider's 
   expect(body.context?.usedTokens).toBe(9_123);
   expect(body.context?.windowTokens).toBe(272_000);
   expect(body.context?.compactAtTokens).toBe(244_800);
-  expect(body.context?.capturedAt).toBe(capture.snapshot.capturedAt);
+  expect(body.context?.capturedAt).toBe("2026-12-08T10:00:00.000Z");
   const parts = body.context!.parts!;
   expect(parts.reduce((sum, part) => sum + part.tokens, 0)).toBe(9_123);
   expect([...parts].sort((a, b) => b.tokens - a.tokens)).toEqual(parts);
@@ -253,17 +272,37 @@ test("a chat's details come from its latest captured request and the provider's 
   expect(peer.status).toBe(200);
   expect(peer.body).toEqual(read.body);
 
-  // A summary of an older request than the row's latest is unknown, not reused.
-  await shared.admin`update session_attempt_model_context_snapshots set request_index = 2 where attempt_id = ${attempt.attemptId}`;
+  // A count from another request (a compaction reset, a later call that
+  // recorded no summary) is never paired with this breakdown.
   await shared.admin`update sessions set last_input_tokens = 9_124 where id = ${sessionId}`;
-  const stale = SessionDetailsResponse.parse((await details(f, sessionId, f.owner)).body);
-  expect(stale.context).toEqual({
+  const unpaired = SessionDetailsResponse.parse((await details(f, sessionId, f.owner)).body);
+  expect(unpaired.context).toEqual({
     usedTokens: 9_124,
-    windowTokens: null,
-    compactAtTokens: null,
+    windowTokens: 272_000,
+    compactAtTokens: 244_800,
     parts: null,
-    capturedAt: capture.snapshot.capturedAt,
+    capturedAt: null,
   });
+
+  // A summary that does not validate is stored as unknown and never costs the fact.
+  const unknown = await recordModelCallFact(db.db, {
+    accountId: f.accountId,
+    workspaceId: f.workspace.id,
+    sessionId,
+    turnId: attempt.turnId,
+    sourceKey: "response:2",
+    provider: "openai",
+    providerApi: "responses",
+    model: "test-model",
+    billingPath: "external",
+    pricedCostMicros: 0,
+    inputTokens: 9_124,
+    contextSummary: { v: 1, inputTokens: -1 } as never,
+  });
+  expect(unknown.inputTokens).toBe(9_124);
+  const [stored] =
+    await shared.admin`select context_summary from model_call_facts where source_key = 'response:2' and session_id = ${sessionId}`;
+  expect(stored!.context_summary).toBeNull();
 }, 120_000);
 
 test("a private chat's details are its owner's only", async () => {
@@ -312,4 +351,14 @@ test("a connector whose shared account stopped working counts as needing reconne
   await shared.admin`update sessions set tool_policy_version = tool_policy_version + 1 where id = ${sessionId}`;
   const after = SessionDetailsResponse.parse((await details(f, sessionId, f.owner)).body);
   expect(after.connections).toEqual({ total: 2, needsReconnect: 1 });
+
+  // Two connectors of one provider each count.
+  await shared.admin`insert into session_mcp_servers (account_id, workspace_id, session_id, server_id, name, url, connection_ref)
+    values (${f.accountId}, ${f.workspace.id}, ${sessionId}, 'crm-eu', 'CRM EU', 'https://crm.example.com/eu/mcp',
+      ${shared.admin.json({ providerDomain: "crm.example.com", kind: "oauth2" })})`;
+  await shared.admin`update sessions set tools = tools || ${shared.admin.json([
+    { kind: "mcp", id: "crm-eu" },
+  ])}, tool_policy_version = tool_policy_version + 1 where id = ${sessionId}`;
+  const both = SessionDetailsResponse.parse((await details(f, sessionId, f.owner)).body);
+  expect(both.connections).toEqual({ total: 3, needsReconnect: 2 });
 }, 120_000);

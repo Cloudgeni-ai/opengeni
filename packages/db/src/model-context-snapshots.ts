@@ -5,7 +5,7 @@ import {
   ModelContextUsageSummary,
   SessionModelContextResponse,
 } from "@opengeni/contracts";
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { Database } from "./database";
 import { withRlsContext } from "./database";
 import * as schema from "./schema";
@@ -37,8 +37,6 @@ export async function persistModelContextSnapshot(
     attemptId: string;
     executionGeneration: number;
     snapshot: ModelContextSnapshot;
-    /** The request's content-free summary; omitted leaves the row's null. */
-    contextSummary?: ModelContextUsageSummary | undefined;
     /**
      * One run's memo of repeated snapshot content (see
      * ModelContextSnapshotContentCache); results are identical without it.
@@ -47,11 +45,6 @@ export async function persistModelContextSnapshot(
   },
 ): Promise<void> {
   const snapshot = ModelContextSnapshot.parse(input.snapshot);
-  // A summary that does not validate is unknown; it never costs the snapshot.
-  const parsedSummary = input.contextSummary
-    ? ModelContextUsageSummary.safeParse(input.contextSummary)
-    : null;
-  const contextSummary = parsedSummary?.success ? parsedSummary.data : null;
   if (
     modelContextSnapshotJsonUtf8Bytes(snapshot, input.contentCache) >
     MODEL_CONTEXT_SNAPSHOT_MAX_UTF8_BYTES
@@ -113,7 +106,6 @@ export async function persistModelContextSnapshot(
             capturedAt: now,
             snapshot: encoded.stored,
             contentRefs: encoded.refs,
-            contextSummary,
             createdAt: now,
             updatedAt: now,
           })
@@ -124,7 +116,6 @@ export async function persistModelContextSnapshot(
               capturedAt: now,
               snapshot: encoded.stored,
               contentRefs: encoded.refs,
-              contextSummary,
               updatedAt: now,
             },
             setWhere: sql`${schema.sessionAttemptModelContextSnapshots.requestIndex} <= ${snapshot.requestIndex}`,
@@ -132,6 +123,9 @@ export async function persistModelContextSnapshot(
       }),
   );
 }
+
+/** How many of a chat's most recently captured snapshots the latest is chosen from. */
+const LATEST_SNAPSHOT_CANDIDATES = 16;
 
 export async function getLatestSessionModelContext(
   db: Database,
@@ -144,37 +138,63 @@ export async function getLatestSessionModelContext(
       // The next request replaces this snapshot and the collector may then
       // delete chunks only it named; hold them until they are read.
       await lockSessionContentShared(scopedDb, input.sessionId);
-      const [row] = await scopedDb
+      const snapshots = schema.sessionAttemptModelContextSnapshots;
+      // The latest snapshot is among the most recently captured ones (one row
+      // per attempt, refreshed by each request), so order only those few by
+      // turn position: the (workspace, session, captured_at) index finds them
+      // without reading the chat's other snapshots.
+      const recent = scopedDb
         .select({
-          attemptId: schema.sessionAttemptModelContextSnapshots.attemptId,
-          turnId: schema.sessionAttemptModelContextSnapshots.turnId,
-          snapshot: schema.sessionAttemptModelContextSnapshots.snapshot,
-          contentRefs: schema.sessionAttemptModelContextSnapshots.contentRefs,
+          attemptId: snapshots.attemptId,
+          turnId: snapshots.turnId,
+          executionGeneration: snapshots.executionGeneration,
+          requestIndex: snapshots.requestIndex,
         })
-        .from(schema.sessionAttemptModelContextSnapshots)
+        .from(snapshots)
+        .where(
+          and(
+            eq(snapshots.workspaceId, input.workspaceId),
+            eq(snapshots.sessionId, input.sessionId),
+          ),
+        )
+        .orderBy(desc(snapshots.capturedAt))
+        .limit(LATEST_SNAPSHOT_CANDIDATES)
+        .as("recent_snapshots");
+      const [latest] = await scopedDb
+        .select({ attemptId: recent.attemptId })
+        .from(recent)
         .innerJoin(
           schema.sessionTurns,
           and(
-            eq(schema.sessionTurns.id, schema.sessionAttemptModelContextSnapshots.turnId),
-            eq(
-              schema.sessionTurns.workspaceId,
-              schema.sessionAttemptModelContextSnapshots.workspaceId,
-            ),
-            eq(schema.sessionTurns.sessionId, schema.sessionAttemptModelContextSnapshots.sessionId),
-          ),
-        )
-        .where(
-          and(
-            eq(schema.sessionAttemptModelContextSnapshots.workspaceId, input.workspaceId),
-            eq(schema.sessionAttemptModelContextSnapshots.sessionId, input.sessionId),
+            eq(schema.sessionTurns.id, recent.turnId),
+            eq(schema.sessionTurns.workspaceId, input.workspaceId),
+            eq(schema.sessionTurns.sessionId, input.sessionId),
           ),
         )
         .orderBy(
           desc(schema.sessionTurns.position),
-          desc(schema.sessionAttemptModelContextSnapshots.executionGeneration),
-          desc(schema.sessionAttemptModelContextSnapshots.requestIndex),
+          desc(recent.executionGeneration),
+          desc(recent.requestIndex),
         )
         .limit(1);
+      const [row] = latest
+        ? await scopedDb
+            .select({
+              attemptId: snapshots.attemptId,
+              turnId: snapshots.turnId,
+              snapshot: snapshots.snapshot,
+              contentRefs: snapshots.contentRefs,
+            })
+            .from(snapshots)
+            .where(
+              and(
+                eq(snapshots.attemptId, latest.attemptId),
+                eq(snapshots.workspaceId, input.workspaceId),
+                eq(snapshots.sessionId, input.sessionId),
+              ),
+            )
+            .limit(1)
+        : [];
       if (!row) {
         return {
           sessionId: input.sessionId,
@@ -199,90 +219,64 @@ export async function getLatestSessionModelContext(
   );
 }
 
-/**
- * The chat's latest captured model request, as its Details panel needs it:
- * when it was captured and its content-free summary. Reads one small row of
- * the same latest snapshot `getLatestSessionModelContext` returns, never its
- * content. The summary is null for captures before 1931 or when it does not
- * parse (a later version's change is read leniently, a broken one as unknown).
- */
-export async function getLatestSessionModelContextUsage(
-  db: Database,
-  input: { accountId: string; workspaceId: string; sessionId: string },
-): Promise<{ capturedAt: string; summary: ModelContextUsageSummary | null } | null> {
-  return await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scopedDb) => {
-      const [row] = await scopedDb
-        .select({
-          capturedAt: schema.sessionAttemptModelContextSnapshots.capturedAt,
-          requestIndex: schema.sessionAttemptModelContextSnapshots.requestIndex,
-          contextSummary: schema.sessionAttemptModelContextSnapshots.contextSummary,
-        })
-        .from(schema.sessionAttemptModelContextSnapshots)
-        .innerJoin(
-          schema.sessionTurns,
-          and(
-            eq(schema.sessionTurns.id, schema.sessionAttemptModelContextSnapshots.turnId),
-            eq(
-              schema.sessionTurns.workspaceId,
-              schema.sessionAttemptModelContextSnapshots.workspaceId,
-            ),
-            eq(schema.sessionTurns.sessionId, schema.sessionAttemptModelContextSnapshots.sessionId),
-          ),
-        )
-        .where(
-          and(
-            eq(schema.sessionAttemptModelContextSnapshots.workspaceId, input.workspaceId),
-            eq(schema.sessionAttemptModelContextSnapshots.sessionId, input.sessionId),
-          ),
-        )
-        .orderBy(
-          desc(schema.sessionTurns.position),
-          desc(schema.sessionAttemptModelContextSnapshots.executionGeneration),
-          desc(schema.sessionAttemptModelContextSnapshots.requestIndex),
-        )
-        .limit(1);
-      if (!row) return null;
-      const parsed = ModelContextUsageSummary.safeParse(row.contextSummary);
-      return {
-        capturedAt: row.capturedAt.toISOString(),
-        // A summary of another request than the row's latest one is not this request's.
-        summary:
-          parsed.success && parsed.data.requestIndex === row.requestIndex ? parsed.data : null,
-      };
-    },
-  );
-}
+/** How many of a chat's latest model calls its Details panel reads from. */
+const LATEST_MODEL_CALL_CANDIDATES = 16;
 
 /**
- * The model-visible Agent Knowledge contributions of the chat's latest model
- * call that recorded them; null when no call did.
+ * What a chat's Details panel needs from its latest model calls, in one read
+ * of at most a few small rows through the (workspace, session, occurred)
+ * index, never the chat's whole history:
+ * - `contributions`: the model-visible Agent Knowledge contributions of the
+ *   latest call that recorded them;
+ * - `contextSummary`: the latest call that recorded a context summary, when
+ *   it happened and its summary, paired with the input tokens the provider
+ *   reported for it. The summary is null when it does not parse (a later
+ *   version's extra fields are read leniently, a broken one as unknown).
+ * Either is null when none of those calls recorded one.
  */
-export async function getLatestSessionContextContributions(
+export async function getLatestSessionModelCallContext(
   db: Database,
   input: { accountId: string; workspaceId: string; sessionId: string },
-): Promise<readonly ModelContextContributionSummary[] | null> {
+): Promise<{
+  contributions: readonly ModelContextContributionSummary[] | null;
+  contextSummary: { occurredAt: string; summary: ModelContextUsageSummary | null } | null;
+}> {
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => {
-      const [row] = await scopedDb
-        .select({ contributions: schema.modelCallFacts.contextContributions })
+      const rows = await scopedDb
+        .select({
+          occurredAt: schema.modelCallFacts.occurredAt,
+          contributions: schema.modelCallFacts.contextContributions,
+          contextSummary: schema.modelCallFacts.contextSummary,
+        })
         .from(schema.modelCallFacts)
         .where(
           and(
             eq(schema.modelCallFacts.workspaceId, input.workspaceId),
             eq(schema.modelCallFacts.sessionId, input.sessionId),
-            isNotNull(schema.modelCallFacts.contextContributions),
           ),
         )
         .orderBy(desc(schema.modelCallFacts.occurredAt))
-        .limit(1);
-      if (!row?.contributions) return null;
-      const parsed = ModelContextContributionSummary.array().safeParse(row.contributions);
-      return parsed.success ? parsed.data : null;
+        .limit(LATEST_MODEL_CALL_CANDIDATES);
+      const withContributions = rows.find((row) => row.contributions != null);
+      const parsedContributions = withContributions
+        ? ModelContextContributionSummary.array().safeParse(withContributions.contributions)
+        : null;
+      const withSummary = rows.find((row) => row.contextSummary != null);
+      const parsedSummary = withSummary
+        ? ModelContextUsageSummary.safeParse(withSummary.contextSummary)
+        : null;
+      return {
+        contributions: parsedContributions?.success ? parsedContributions.data : null,
+        contextSummary: withSummary
+          ? {
+              occurredAt: withSummary.occurredAt.toISOString(),
+              summary: parsedSummary?.success ? parsedSummary.data : null,
+            }
+          : null,
+      };
     },
   );
 }

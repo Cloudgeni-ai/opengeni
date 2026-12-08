@@ -9089,11 +9089,6 @@ export const sessionAttemptModelContextSnapshots = pgTable(
       skills: string;
       body: string[] | null;
     }>(),
-    /**
-     * Content-free ModelContextUsageSummary of the captured request (1931);
-     * null for captures of earlier releases. Parsed leniently by readers.
-     */
-    contextSummary: jsonb("context_summary").$type<unknown>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
   },
@@ -13897,6 +13892,12 @@ export const modelCallFacts = pgTable(
     listCostIsApprox: boolean("list_cost_is_approx"),
     contextContributions:
       jsonb("context_contributions").$type<readonly ModelContextContributionSummary[]>(),
+    /**
+     * Content-free ModelContextUsageSummary of the call's request, paired with
+     * the input tokens the provider reported for it (1931); null for calls of
+     * earlier releases and calls without one. Parsed leniently by readers.
+     */
+    contextSummary: jsonb("context_summary").$type<unknown>(),
     // Worker-measured call timing in milliseconds (see ModelCallTiming); null
     // for calls before 0802 and calls the worker did not stream.
     preDispatchMs: integer("pre_dispatch_ms"),

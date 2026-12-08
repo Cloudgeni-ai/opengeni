@@ -219,6 +219,7 @@ import {
   processModelResponseTerminalEvent,
   processSessionTitleModelUsageEvent,
   settleRecordedModelUsage,
+  type ModelCallContextSummaryDraft,
   type ResponseItemsCommit,
   emitModelCallUsage,
   recordModelUsageAndDebitCredits,
@@ -1177,6 +1178,9 @@ export async function runTurnStreamAttempt(
     // for the previous response's settlement, so the response being settled
     // always belongs to the latest dispatched request (as for streamTiming).
     let latestPromptCacheRequest: Promise<PromptCacheRequestFingerprint | null> | null = null;
+    // Content-free summary of the latest main request, recorded with its
+    // response's usage (same pairing as latestPromptCacheRequest).
+    let latestContextSummary: ModelCallContextSummaryDraft | null = null;
     let fallbackProviderRequestStartedAt: number | null = null;
     let fallbackProviderRequestLifecycleStartedAt: number | null = null;
     let fallbackProviderRequestIsStartup = true;
@@ -1400,6 +1404,15 @@ export async function runTurnStreamAttempt(
           searchRecordForm: searchRecords.form,
           onModelVisibleContext: async (snapshot, capture) => {
             const requestSettings = eventing.modelRunSettings;
+            latestContextSummary = {
+              v: 1,
+              windowTokens:
+                requestSettings.contextWindowTokens > 0
+                  ? requestSettings.contextWindowTokens
+                  : null,
+              compactAtTokens: compactionThresholdTokens(requestSettings) || null,
+              parts: capture?.contextParts ?? null,
+            };
             await persistModelContextSnapshot(db, {
               accountId: input.accountId,
               workspaceId: input.workspaceId,
@@ -1408,17 +1421,6 @@ export async function runTurnStreamAttempt(
               attemptId: input.attemptId,
               executionGeneration: attempt.executionGeneration,
               snapshot,
-              // The chat Details panel reads this instead of the snapshot.
-              contextSummary: {
-                v: 1,
-                requestIndex: snapshot.requestIndex,
-                windowTokens:
-                  requestSettings.contextWindowTokens > 0
-                    ? requestSettings.contextWindowTokens
-                    : null,
-                compactAtTokens: compactionThresholdTokens(requestSettings) || null,
-                parts: capture?.contextParts ?? null,
-              },
               contentCache: modelContextContentCache,
             });
           },
@@ -1808,6 +1810,11 @@ export async function runTurnStreamAttempt(
             : {}),
           contextContributions: eventing.companyBrainContextContributions,
           responseTiming: () => streamTiming.completeResponse(),
+          contextSummary: () => {
+            const summary = latestContextSummary;
+            latestContextSummary = null;
+            return summary;
+          },
           promptCacheRequest: () => {
             const request = latestPromptCacheRequest;
             latestPromptCacheRequest = null;

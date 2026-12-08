@@ -15,7 +15,8 @@ import {
   SKILL_CATALOG_CONTEXT_PREFIX,
 } from "@opengeni/contracts";
 import { estimateTextTokens } from "./context-compaction";
-import { lazyToolRuntimeForAgent } from "./lazy-tool-transport";
+import { lazyToolRuntimeForAgent, TOOL_SEARCH_NAME } from "./lazy-tool-transport";
+import { isToolDisclosureText } from "./provider-history-adapter";
 import type { EffectiveSkillSelection } from "./runtime-skills";
 
 export type PersistentAgentInstructionLayerDraft = {
@@ -172,7 +173,7 @@ export function buildProviderRequestCapture(input: ProviderRequestSnapshotInput)
             payload,
             parts,
             layers,
-            anthropicInstructions: anthropic?.instructions ?? null,
+            anthropicInstructionsTokens: anthropic ? instructionsTokens : null,
           });
   } catch {
     // An unexpected body shape leaves the breakdown unknown, never the snapshot.
@@ -220,6 +221,41 @@ const SKILL_LAYER_IDS = new Set<ModelContextInstructionLayerId>([
   "builtin_skills",
 ]);
 const FILE_PART_TYPES = new Set(["input_image", "input_file", "image_url", "image", "document"]);
+const IMAGE_PART_TYPES = new Set(["input_image", "image_url", "image", "input_audio"]);
+const DOCUMENT_PART_TYPES = new Set(["input_file", "document"]);
+/**
+ * Nominal sizes of what cannot be measured locally. Providers count images
+ * by resolution and documents by pages, neither of which the body states;
+ * these are typical sizes, and the provider's total then scales every part.
+ */
+const NOMINAL_IMAGE_TOKENS = 1_000;
+const NOMINAL_DOCUMENT_TOKENS = 2_000;
+/** Base64 ciphertext of reasoning or compaction: about 0.75 bytes per character, 4 bytes per token. */
+const ENCRYPTED_CHARACTERS_PER_TOKEN = 5;
+
+/**
+ * A size for an item the text estimate cannot measure: its text at the usual
+ * rate, images and documents at a nominal size, encrypted content by length.
+ */
+function nominalContextTokens(value: unknown, depth = 0): number {
+  if (typeof value === "string") return estimateTextTokens(value);
+  if (depth > 12 || !value || typeof value !== "object") return 0;
+  if (Array.isArray(value))
+    return value.reduce<number>((sum, part) => sum + nominalContextTokens(part, depth + 1), 0);
+  const record = value as Record<string, unknown>;
+  const type = String(record.type);
+  if (IMAGE_PART_TYPES.has(type)) return NOMINAL_IMAGE_TOKENS;
+  if (DOCUMENT_PART_TYPES.has(type)) return NOMINAL_DOCUMENT_TOKENS;
+  let total = 0;
+  for (const [key, child] of Object.entries(record)) {
+    if (key === "type") continue;
+    total +=
+      key === "encrypted_content" && typeof child === "string"
+        ? Math.ceil(child.length / ENCRYPTED_CHARACTERS_PER_TOKEN)
+        : nominalContextTokens(child, depth + 1);
+  }
+  return total;
+}
 
 function containsFilePart(value: unknown, depth = 0): boolean {
   if (depth > 4 || !value || typeof value !== "object") return false;
@@ -244,10 +280,58 @@ function isToolResultItem(record: Record<string, unknown>): boolean {
   );
 }
 
-function historyItemPart(item: unknown, index: number): SessionContextPartId {
+function messageText(record: Record<string, unknown>): string {
+  if (typeof record.content === "string") return record.content;
+  if (!Array.isArray(record.content)) return "";
+  const first = record.content[0] as { text?: unknown } | undefined;
+  return typeof first?.text === "string" ? first.text : "";
+}
+
+/** Call ids of the generic tool search, whose results carry tool definitions. */
+function toolSearchCallIds(items: readonly unknown[]): Set<string> {
+  const ids = new Set<string>();
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    // Responses
+    if (
+      record.type === "function_call" &&
+      record.name === TOOL_SEARCH_NAME &&
+      typeof record.call_id === "string"
+    )
+      ids.add(record.call_id);
+    // Chat Completions
+    if (Array.isArray(record.tool_calls))
+      for (const call of record.tool_calls as { id?: unknown; function?: { name?: unknown } }[])
+        if (call?.function?.name === TOOL_SEARCH_NAME && typeof call.id === "string")
+          ids.add(call.id);
+  }
+  return ids;
+}
+
+/** Items that load tool definitions into the conversation, rather than a tool's result. */
+function isToolLoadItem(record: Record<string, unknown>, searchCallIds: Set<string>): boolean {
+  if (record.type === "tool_search_output") return true;
+  if (
+    (record.type === "function_call_output" && searchCallIds.has(String(record.call_id))) ||
+    (record.role === "tool" && searchCallIds.has(String(record.tool_call_id)))
+  )
+    return true;
+  return (
+    (record.role === "developer" || record.role === "system") &&
+    isToolDisclosureText(messageText(record))
+  );
+}
+
+function historyItemPart(
+  item: unknown,
+  index: number,
+  searchCallIds: Set<string>,
+): SessionContextPartId {
   if (!item || typeof item !== "object" || Array.isArray(item)) return "conversation";
   const record = item as Record<string, unknown>;
   if (readSkillCatalogContext(record) !== null) return "skills";
+  if (isToolLoadItem(record, searchCallIds)) return "tools";
   if (isToolResultItem(record)) return "tool_results";
   // Chat Completions carry the instructions as the leading system message.
   if (index === 0 && (record.role === "system" || record.role === "developer"))
@@ -259,7 +343,8 @@ function historyItemPart(item: unknown, index: number): SessionContextPartId {
 /**
  * Break one provider request down by what its context is spent on, from the
  * estimates the snapshot already holds. Content-free; null when the request
- * continues server-side state this body does not carry.
+ * continues server-side state this body does not carry. An item the text
+ * estimate cannot measure gets a nominal size (see `nominalContextTokens`).
  */
 export function providerRequestContextParts(input: {
   payload: Record<string, unknown>;
@@ -269,40 +354,38 @@ export function providerRequestContextParts(input: {
     itemEstimatedTokens?: readonly (number | null)[];
   }[];
   layers: readonly Pick<ModelContextInstructionLayer, "id" | "estimatedTokens">[];
-  /** The agent instructions of an Anthropic `system`, when the body is one. */
-  anthropicInstructions: string | null;
+  /** Estimated tokens of an Anthropic `system`'s agent instructions, when the body is one. */
+  anthropicInstructionsTokens: number | null;
 }): ModelContextParts | null {
   const { payload } = input;
-  if (payload.previous_response_id !== undefined && payload.previous_response_id !== null)
+  if (
+    (payload.previous_response_id !== undefined && payload.previous_response_id !== null) ||
+    (payload.conversation !== undefined && payload.conversation !== null)
+  )
     return null;
-  const totals = new Map<SessionContextPartId, { estimatedTokens: number; unknownItems: number }>();
-  const add = (id: SessionContextPartId, tokens: number | null) => {
-    const current = totals.get(id) ?? { estimatedTokens: 0, unknownItems: 0 };
-    if (tokens === null) current.unknownItems += 1;
-    else current.estimatedTokens += Math.max(0, tokens);
-    totals.set(id, current);
+  const totals = new Map<SessionContextPartId, number>();
+  const add = (id: SessionContextPartId, tokens: number | null, value: unknown) => {
+    const estimate = tokens ?? nominalContextTokens(value);
+    totals.set(id, (totals.get(id) ?? 0) + Math.max(0, estimate));
   };
   const skillLayerTokens = input.layers
     .filter((layer) => SKILL_LAYER_IDS.has(layer.id))
     .reduce((sum, layer) => sum + layer.estimatedTokens, 0);
   const splitInstructions = (tokens: number) => {
     const skills = Math.min(tokens, skillLayerTokens);
-    add("instructions", tokens - skills);
-    if (skills > 0) add("skills", skills);
+    add("instructions", tokens - skills, null);
+    if (skills > 0) add("skills", skills, null);
   };
   for (const part of input.parts) {
     const value = payload[part.key];
     if (PROVIDER_REQUEST_SETTING_KEYS.has(part.key) || part.key === "previous_response_id")
       continue;
     if (part.key === "instructions") {
-      splitInstructions(part.estimatedTokens ?? 0);
+      splitInstructions(part.estimatedTokens ?? nominalContextTokens(value));
     } else if (part.key === "system") {
       // Anthropic: the agent instructions, then history folded into `system`.
-      const total = part.estimatedTokens ?? 0;
-      const instructions = Math.min(
-        total,
-        input.anthropicInstructions ? estimateTextTokens(input.anthropicInstructions) : 0,
-      );
+      const total = part.estimatedTokens ?? nominalContextTokens(value);
+      const instructions = Math.min(total, input.anthropicInstructionsTokens ?? 0);
       const catalog = Math.min(
         total - instructions,
         (Array.isArray(value) ? value : []).reduce<number>((sum, block) => {
@@ -313,23 +396,29 @@ export function providerRequestContextParts(input: {
         }, 0),
       );
       splitInstructions(instructions);
-      if (catalog > 0) add("skills", catalog);
-      if (total - instructions - catalog > 0) add("conversation", total - instructions - catalog);
+      if (catalog > 0) add("skills", catalog, null);
+      if (total - instructions - catalog > 0)
+        add("conversation", total - instructions - catalog, null);
     } else if (part.key === "tools") {
-      add("tools", part.estimatedTokens);
+      add("tools", part.estimatedTokens, value);
     } else if ((part.key === "input" || part.key === "messages") && Array.isArray(value)) {
+      const searchCallIds = toolSearchCallIds(value);
       value.forEach((item, index) => {
-        add(historyItemPart(item, index), part.itemEstimatedTokens?.[index] ?? null);
+        add(
+          historyItemPart(item, index, searchCallIds),
+          part.itemEstimatedTokens?.[index] ?? null,
+          item,
+        );
       });
     } else if (part.key === "input" && typeof value === "string") {
-      add("conversation", part.estimatedTokens);
+      add("conversation", part.estimatedTokens, value);
     } else {
-      add("other", part.estimatedTokens);
+      add("other", part.estimatedTokens, value);
     }
   }
   return [...totals.entries()]
-    .filter(([, total]) => total.estimatedTokens > 0 || total.unknownItems > 0)
-    .map(([id, total]) => ({ id, ...total }));
+    .filter(([, estimatedTokens]) => estimatedTokens > 0)
+    .map(([id, estimatedTokens]) => ({ id, estimatedTokens }));
 }
 
 /**

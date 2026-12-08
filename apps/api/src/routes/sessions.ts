@@ -607,6 +607,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   };
   const workspaceCaptureManifestCache = new WorkspaceCaptureManifestCache();
   const sessionDetailsCache = new SessionDetailsCache();
+  const PARTIAL_DETAILS_TTL_MS = 2_000;
   const realtimeVoiceBilling = createRealtimeVoiceBilling({ db, settings });
   /** Credit refusal / unavailable deployment voice as an HTTP response, else null. */
   const realtimeVoiceRefusalResponse = async (
@@ -1782,7 +1783,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         error: error instanceof Error ? error.message : String(error),
       });
     });
-    if (complete) sessionDetailsCache.set(cacheKey, details);
+    // A part that failed is retried soon, without every panel open rerunning all parts.
+    sessionDetailsCache.set(cacheKey, details, complete ? undefined : PARTIAL_DETAILS_TTL_MS);
     return c.json(details);
   });
 

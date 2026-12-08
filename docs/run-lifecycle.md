@@ -6283,16 +6283,24 @@ the server cannot know honestly is null.
 - `context.usedTokens` is the session's `lastInputTokens`: the provider-reported
   input tokens (cached included) of the latest terminal model response. Null
   before the first response and after a context transition clears it.
-- When the worker captures a provider request it also stores a content-free
-  `context_summary` beside the snapshot (`ModelContextUsageSummary`): the run's
-  context window, its effective auto-compaction threshold and the request's
-  local estimates by part (instructions, tools, skills, conversation, tool
-  results, files, other), from the one parse the snapshot already makes. The
-  read takes that one small row, never the snapshot content. Parts are scaled
-  to `usedTokens` exactly (items without a local estimate, such as images or
-  encrypted reasoning, take the unexplained remainder) and listed largest
-  first. A body that continues server-side state (`previous_response_id`), an
-  unavailable body and captures from before migration 1931 have no parts.
+- When the worker captures a provider request it keeps a content-free summary
+  of it (`ModelContextUsageSummary`): the run's context window, its effective
+  auto-compaction threshold and the request's local estimates by part
+  (instructions, tools, skills, conversation, tool results, files, other),
+  from the one parse the snapshot already makes. Items the text estimate
+  cannot measure get a nominal size (images and documents a typical size,
+  encrypted reasoning by its length); tool definitions loaded by tool search
+  count as tools. The summary is recorded on that response's
+  `model_call_facts.context_summary` together with the provider-reported input
+  tokens that become `lastInputTokens`, in the same usage write.
+- The read takes the latest fact row with a summary, one small row by the
+  (workspace, session, occurred) index. Window and threshold come from it.
+  Parts (and `capturedAt`) are shown only when its recorded input tokens equal
+  `usedTokens`, so a breakdown is never scaled to another request's count;
+  they are then scaled to `usedTokens` exactly, every part by the same ratio,
+  and listed largest first. A body that continues server-side state
+  (`previous_response_id`, `conversation`), an unavailable body and calls
+  recorded before migration 1931 have no parts.
 - `connections` counts the chat's effective connectors (built-in Opengeni
   servers excluded) and those with an account of the reader, or a shared one,
   that needs reconnecting, using the same pairing as the turn's reconnect
@@ -6301,8 +6309,11 @@ the server cannot know honestly is null.
   legacy workspace instructions) the latest recorded model call applied, plus
   the chat's own instructions.
 - `knowledge.scopes` lists what the chat's agent can search: none without
-  `knowledge_search`, otherwise organization and workspace Knowledge, plus the
-  owner's personal Knowledge in an Only me chat.
+  `knowledge_search` among its resolved tools (through the opengeni server with
+  the documents:search permission, or the docs server, as a new chat is given
+  it), otherwise organization and workspace Knowledge, plus the owner's
+  personal Knowledge in an Only me chat. `knowledge.active` is the number of
+  scopes.
 
 The API memoizes a computed summary per reader for ten seconds, keyed also by
 the latest input tokens and tool-policy version; authorization is checked on
