@@ -810,7 +810,7 @@ person attaches are imported like other Slack attachments and follow the chat's
 audience: private to them in their own Slack-private chat, visible to the
 workspace in a workspace-shared chat, and private to its owner in an Only-me
 chat. Sending records the bot's conversation and thread in
-`slack_bot_direct_messages` (migration `1920`); a reply into an existing thread
+`slack_bot_direct_messages` (migration `1922`); a reply into an existing thread
 records it only when the same chat holds that thread. Slack can show the message
 before the send records its thread; a reply arriving in between waits for the
 record through the inbox's retries (about 15 seconds) and is then handled
