@@ -227,13 +227,21 @@ export function prefixBreaks(
 async function runTransition(wire: Wire, transition: Transition) {
   const chat = prefixChat(wire);
   const before: SessionState = { ...INITIAL_STATE, ...transition.before };
-  // Two turns before the transition, so the compared request carries a
+  // Three turns before the transition, so the compared request carries a
   // conversation of earlier turns, not only the first message. Each takes
-  // screenshots: every transition must also keep history images in place.
+  // screenshots and reads a large output; the third follows a long pause, so
+  // some images are already omitted: every transition must also keep history
+  // images, omission notes and whole tool output in place.
   await chat.turn(before, { kind: "message", text: "Hello." });
   for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-1-${index}`);
+  chat.addToolResult("call-read-1", "exec_command", "line 1\n".repeat(2_000));
   await chat.turn(before, MESSAGE);
   for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-2-${index}`);
+  chat.addToolResult("call-read-2", "exec_command", "line 2\n".repeat(2_000));
+  chat.wait(31 * 60_000);
+  await chat.turn(before, MESSAGE);
+  chat.addToolResult("call-read-3", "exec_command", "line 3\n".repeat(2_000));
+  expect(chat.requests.at(-1)!.prefix.items.join("\n")).toContain("An earlier image was omitted");
   chat.transition(transition.name);
   transition.act?.(chat);
   await chat.turn({ ...before, ...transition.after }, transition.trigger ?? MESSAGE);
