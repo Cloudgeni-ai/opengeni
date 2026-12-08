@@ -159,6 +159,7 @@ resource "google_storage_bucket_object" "stack_env" {
     bedrock_model  = ""
     bedrock_models = ""
     agent_roles    = ""
+    app_config     = ""
   })
 }
 

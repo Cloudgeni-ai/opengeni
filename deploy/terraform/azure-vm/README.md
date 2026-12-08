@@ -329,12 +329,12 @@ Postgres's disk moved to the other node; the sandbox and its files on the
 VM host were not touched. With managed Postgres, as for production, only
 the stateless replicas move.
 
-### Sandbox hosts as an AKS node pool: not recommended
+### Sandbox hosts as an AKS node pool: not supported
 
 AKS can run hosts on a node pool of a nested-virtualization size (the
 compute host DaemonSet), and a sandbox there starts as fast. Tested, it
-does not hold up as a place for sandboxes, so use VM hosts from this
-module:
+does not hold up as a place for sandboxes (see
+[deploy/README.md](../../README.md)), so use VM hosts from this module:
 
 - AKS nodes have no managed data disk of their own: the state is on the
   node's temporary disk, which a node image upgrade (weekly with the
