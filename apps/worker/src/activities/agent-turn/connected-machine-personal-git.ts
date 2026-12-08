@@ -78,6 +78,8 @@ const PASS_REFRESH_LEAD_MS = 3 * 60_000;
 const PASS_MIN_REMAINING_MS = 2 * 60_000;
 const EMPTY_RECHECK_MS = 60_000;
 const FAILURE_RECHECK_MS = 10_000;
+/** A failed mint at least this slow is rechecked in the background, so an outage never holds every command. */
+const SLOW_FAILURE_MS = 2_000;
 const DEFAULT_PREPARE_TIMEOUT_MS = 15_000;
 /**
  * Linux refuses to start a program with any one environment string over
@@ -408,6 +410,7 @@ export function createPersonalGitExecEnvironment(
       return environment;
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const startedAt = now();
     try {
       const bindings = await Promise.race([
         deps.mint(),
@@ -456,7 +459,16 @@ export function createPersonalGitExecEnvironment(
       }
       const environment = unavailable(error);
       const recheckAt = now() + FAILURE_RECHECK_MS;
-      cached = { environment, freshUntil: recheckAt, usableUntil: recheckAt };
+      // A quick failure (not connected, no access) is cheap to recheck, so
+      // the first command after the window waits for it and a retry after
+      // the fix works. A slow one (timeout, stalled broker) is rechecked in
+      // the background instead, so it never makes every command wait.
+      const slow = now() - startedAt >= SLOW_FAILURE_MS;
+      cached = {
+        environment,
+        freshUntil: recheckAt,
+        usableUntil: slow ? Number.POSITIVE_INFINITY : recheckAt,
+      };
       return environment;
     } finally {
       if (timer) clearTimeout(timer);

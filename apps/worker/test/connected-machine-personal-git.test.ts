@@ -71,6 +71,10 @@ function git(args: string[], env: Record<string, string>, input?: string, cwd?: 
   };
 }
 
+function hasPassValue(environment: Readonly<Record<string, string>>): boolean {
+  return Object.keys(environment).some((name) => name.startsWith("OPENGENI_PERSONAL_GIT_PASS"));
+}
+
 /** The push URL Git uses for a clone whose origin is `remote`. */
 function pushUrl(remote: string, env: Record<string, string>): string {
   const repository = mkdtempSync(join(scratch, "clone-"));
@@ -512,6 +516,51 @@ describe("the per-command provider", () => {
     expect(Object.values(await provider()).join("\n")).toContain(
       "the person’s GitHub credentials could not be prepared",
     );
+  });
+
+  test("a quick failure is rechecked in line; a slow one never holds later commands", async () => {
+    let clock = 1_000_000;
+    let mints = 0;
+    let slow = false;
+    let healthy = false;
+    let stalled = false;
+    const provider = createPersonalGitExecEnvironment({
+      mint: async () => {
+        mints += 1;
+        if (stalled) return await new Promise<never>(() => undefined);
+        if (slow) clock += 15_000; // the mint took as long as the timeout
+        if (!healthy) throw new Error("personal GitHub Git connection is unavailable");
+        return [binding(`pass-${mints}`, routes, new Date(clock + 5 * 60_000).toISOString())];
+      },
+      repositoryUris: ["https://github.com/octocat/private"],
+      brokerOrigin: ORIGIN,
+      setupUrl: SETUP_URL,
+      now: () => clock,
+      timeoutMs: 60_000,
+    });
+    expect(hasPassValue(await provider())).toBe(false);
+    // Quick failure: after the recheck window the next command waits for it,
+    // so retrying after connecting works on the first try.
+    healthy = true;
+    clock += 11_000;
+    expect((await provider()).OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-2");
+
+    // Slow failure: later commands get the cached reason at once while the
+    // recheck runs in the background.
+    healthy = false;
+    slow = true;
+    clock += 5 * 60_000;
+    expect(hasPassValue(await provider())).toBe(false);
+    expect(mints).toBe(3);
+    stalled = true;
+    clock += 11_000;
+    const served = await Promise.race([
+      provider(),
+      new Promise<"waited">((resolve) => setTimeout(() => resolve("waited"), 20)),
+    ]);
+    expect(served).not.toBe("waited");
+    expect(hasPassValue(served as Readonly<Record<string, string>>)).toBe(false);
+    expect(mints).toBe(4);
   });
 
   test("two chats on one machine each carry only their own person's pass", async () => {
