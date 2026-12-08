@@ -508,8 +508,7 @@ engine again.
 **Edges.** An in-flight Temporal job finishes on Temporal. A job started
 right at a move boundary can start on both engines only if two processes
 route it at different sides of the boundary within one 5 s refresh; jobs
-are idempotent by workflow id on each engine, not across them. Without the
-marker `opengeni_orchestrator_coordinator_seen_seconds` reads -1. The
+are idempotent by workflow id on each engine, not across them. The
 per-workspace work count scans the session and dispatch tables by
 workspace and runs only while a move is unsettled.
 
@@ -607,7 +606,8 @@ profile.
 `opengeni_orchestrator_due_sessions`, `..._oldest_due_seconds`,
 `..._active_loops`, `..._parked_sessions` (per control queue, every 15 s),
 `..._listen_connected`, `..._purge_backlog`, `..._coordinator_seen_seconds`
-(API), `..._events_total{event}` (`lost_dispatch`, `purged_dispatch`,
+(API: since a control process with the engine last registered in
+`orchestrator_processes`, -1 when none is registered), `..._events_total{event}` (`lost_dispatch`, `purged_dispatch`,
 `takeover`, `claim_error`, `renew_error`, `turn_renew_error`, `sweep_error`,
 `read_error`, `session_failed`), `..._hint_statements_total{outcome}`,
 `..._hints_total`, and the drain gauges of §3.
@@ -630,7 +630,7 @@ pg-boss and activities use the shared pool.
 
 | Symptom | Check | Action |
 | --- | --- | --- |
-| Messages accepted, no turn starts | `due_sessions`, `coordinator_seen_seconds` | Control workers not running the Postgres engine: check their setting or the marker (§1) |
+| Messages accepted, no turn starts | `due_sessions`, `coordinator_seen_seconds` | Control workers not running the Postgres engine: check they run this release with `DRAIN=auto` (`orchestrator-workspace-engine.ts status` lists the processes) |
 | Turns queued, not started | turn backlog gauges, turn worker readiness | Turn workers saturated or not running the engine |
 | `lost_dispatch` rising | turn worker restarts, `turn_renew_error` | Workers dying or losing the database; turns recover through `recoverDispatch` |
 | `postgres_overdue_work` above 0 | which `kind` | No tick or job lane runs: a worker with `DRAIN=false` or an older release |

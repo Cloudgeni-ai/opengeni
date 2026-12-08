@@ -16,7 +16,6 @@ import {
   orchestratorCoordinatorStatus,
   orchestratorSessionFenceHolds,
   readOrchestratorSession,
-  recordOrchestratorCoordinatorSeen,
   readOrchestratorTurnDispatches,
   releaseOrchestratorSession,
   removeIdleOrchestratorSessions,
@@ -978,8 +977,8 @@ export class PostgresSessionCoordinator {
   }
 
   /**
-   * On a slow cadence: record that a coordinator is alive (the API warns when
-   * due sessions wait and none was seen), report claim lag, and remove idle
+   * On a slow cadence: report claim lag (the API warns when due sessions wait
+   * and no control process runs the engine), and remove idle
    * rows of sessions that no longer exist (deleted sessions, workspaces or
    * accounts; a live loop removes its own row when it sees the deletion).
    */
@@ -987,7 +986,6 @@ export class PostgresSessionCoordinator {
     if (this.reporting || this.stopping) return;
     this.reporting = true;
     try {
-      await recordOrchestratorCoordinatorSeen(this.db);
       const status = await orchestratorCoordinatorStatus(this.db, {
         taskQueue: this.taskQueue,
         ...(this.sweepBacklogged ? { retentionMs: this.options.dispatchRetentionMs } : {}),

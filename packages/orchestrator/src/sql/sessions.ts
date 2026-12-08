@@ -1148,14 +1148,6 @@ export async function recordOrchestratorCutoverMarker(
   return { existed: row?.existed === true, temporalEngineSeen: row?.temporal_engine_seen === true };
 }
 
-/** A session coordinator is alive (coordinators refresh this on a cadence). */
-export async function recordOrchestratorCoordinatorSeen(db: Database): Promise<void> {
-  await rawRows(
-    db,
-    sql`update orchestrator_cutover_marker set coordinator_seen_at = now() returning singleton`,
-  );
-}
-
 /**
  * A Postgres-primary process runs the schedule handover sweep (refreshed on
  * every pass): Temporal-primary sweeps defer to it (docs/postgres-orchestrator.md §3).
@@ -1185,8 +1177,10 @@ export async function orchestratorPostgresPrimarySeen(
 
 /**
  * Saturation and liveness of the session engine on one control queue: due
- * sessions no loop has claimed (claim lag) and when a coordinator was last
- * seen. Reads the due index only.
+ * sessions no loop has claimed (claim lag) and when a session coordinator was
+ * last seen: a control process with the Postgres engine running registers in
+ * orchestrator_processes every 30 s, in every mode (marker, drain or listed
+ * workspaces). Reads the due index only.
  */
 export async function orchestratorCoordinatorStatus(
   db: Database,
@@ -1234,8 +1228,8 @@ export async function orchestratorCoordinatorStatus(
       (select (extract(epoch from (now() - min(next_wake_at))) * 1000)::float8 from orchestrator_sessions
         where backend = 'postgres' and task_queue = ${input.taskQueue}
           and lease_owner is null and next_wake_at is not null and next_wake_at <= now()) as oldest_ms,
-      (select (extract(epoch from (now() - coordinator_seen_at)) * 1000)::float8
-        from orchestrator_cutover_marker limit 1) as seen_ms,
+      (select (extract(epoch from (now() - max(seen_at))) * 1000)::float8
+        from orchestrator_processes where role = 'control' and engine_running) as seen_ms,
       ${
         input.parked === false
           ? sql`null::float8`

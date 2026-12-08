@@ -304,7 +304,7 @@ export async function reportOrchestratorOverdueWork(
   ];
   (observability?.error ?? observability?.warn)?.call(
     observability,
-    `Postgres orchestrator work is overdue: ${parts.join(", ")}. Check that control workers run the Postgres engine (OPENGENI_ORCHESTRATOR=postgres or OPENGENI_ORCHESTRATOR_DRAIN) with its schedule tick and job lanes, and are not saturated.`,
+    `Postgres orchestrator work is overdue: ${parts.join(", ")}. Check that control workers run this release with OPENGENI_ORCHESTRATOR_DRAIN=auto (or OPENGENI_ORCHESTRATOR=postgres), with the schedule tick and job lanes, and are not saturated.`,
     { surface: SURFACE },
   );
 }

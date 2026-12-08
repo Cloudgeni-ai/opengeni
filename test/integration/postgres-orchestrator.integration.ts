@@ -28,7 +28,6 @@ import {
 import {
   signalOrchestratorSession,
   orchestratorTemporalDrainCounts,
-  orchestratorCoordinatorStatus,
   recordOrchestratorCutoverMarker,
   recordOrchestratorTemporalEngineSeen,
 } from "@opengeni/orchestrator";
@@ -2032,9 +2031,6 @@ describe("Postgres orchestrator", () => {
         expect(await readOrchestratorSession(db, timed.sessionId)).not.toBeNull();
         expect(gauges).toContain("opengeni_orchestrator_due_sessions");
         expect(gauges).toContain("opengeni_orchestrator_oldest_due_seconds");
-        const status = await orchestratorCoordinatorStatus(db, { taskQueue });
-        expect(status.coordinatorSeenAgeMs).not.toBeNull();
-        expect(status.coordinatorSeenAgeMs!).toBeLessThan(5_000);
       } finally {
         worker.shutdown();
         await run;

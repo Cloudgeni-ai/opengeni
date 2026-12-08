@@ -15,7 +15,9 @@ import {
   forgetSettledOrchestratorWorkspaces,
   listOrchestratorWorkspaceEngines,
   listPostgresOwnedOrchestratorSessions,
+  orchestratorCoordinatorStatus,
   orchestratorEngineActivation,
+  registerOrchestratorProcess,
   orchestratorWorkspaceWork,
   requestOrchestratorWorkspaceEngine,
   settleOrchestratorWorkspaceEngine,
@@ -203,6 +205,29 @@ describe("orchestrator workspace engines", () => {
          grant select, insert, update on ${shared!.schema}.orchestrator_cutover_marker to opengeni_app`,
       );
     }
+  });
+
+  test("a session coordinator is seen while a control process runs the engine, without the cutover marker", async () => {
+    if (!client) return;
+    await clear();
+    const db = client.db;
+    const seen = async () =>
+      (await orchestratorCoordinatorStatus(db, { taskQueue: "q", parked: false }))
+        .coordinatorSeenAgeMs;
+    expect(await orchestratorEngineActivation(db)).toMatchObject({ marker: false });
+    expect(await seen()).toBeNull();
+    // An API with the engine, or a control worker without it, runs no coordinator.
+    const api = proc("api");
+    const dormant = proc("control");
+    await registerOrchestratorProcess(db, api, { engineRunning: true, listReadAtMs: "now" });
+    await registerOrchestratorProcess(db, dormant, { engineRunning: false, listReadAtMs: null });
+    expect(await seen()).toBeNull();
+    const control = proc("control");
+    await registerOrchestratorProcess(db, control, { engineRunning: true, listReadAtMs: "now" });
+    expect(await seen()).toBeLessThan(5_000);
+    await deregisterOrchestratorProcess(db, control);
+    expect(await seen()).toBeNull();
+    await clear();
   });
 
   test("routing keeps its last view when the list cannot be read, and a Postgres primary reads nothing", async () => {
