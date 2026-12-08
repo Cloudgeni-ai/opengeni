@@ -9,6 +9,7 @@ import {
   browserReadText,
   browserTabsText,
   type BrowserTextObservation,
+  failedRequestUrl,
 } from "../src/browser-model-text";
 
 const target = {
@@ -100,6 +101,46 @@ describe("browser model text", () => {
     expect(browserObservationText(observation)).toContain(
       "- generic [e00000011] scrollable=up,down",
     );
+  });
+
+  test("names the requests that failed since the model's last reading", () => {
+    const text = browserObservationText({
+      target,
+      diagnostics: {
+        consoleErrorCount: 0,
+        failedRequestCount: 4,
+        downloadCount: 0,
+        pageErrorCount: 0,
+      },
+      diagnosticsSinceLastReading: true,
+      failedRequests: [
+        {
+          method: "POST",
+          url: "https://upload.example/status",
+          message: "net::ERR_NETWORK_CHANGED",
+        },
+        { method: "GET", url: "https://shop.example/api/cart", message: "HTTP 503" },
+        { method: null, url: null, message: "net::ERR_FAILED" },
+      ],
+      agentView: { sourceKind: "snapshot", nodes: [] },
+    });
+    expect(text).toContain(
+      [
+        "Since your last reading, the page reported 4 failed requests",
+        "- failed request: POST https://upload.example/status: net::ERR_NETWORK_CHANGED",
+        "- failed request: GET https://shop.example/api/cart: HTTP 503",
+        "- failed request: a request: net::ERR_FAILED",
+        "- and 1 more failed request (browser_debug lists them)",
+      ].join("\n"),
+    );
+  });
+
+  test("a failed request's URL keeps no query, fragment or credentials", () => {
+    expect(failedRequestUrl("https://user:pw@upload.example/a/b?token=secret#x")).toBe(
+      "https://upload.example/a/b",
+    );
+    expect(failedRequestUrl("data:image/png;base64,AAAA")).toBe("data:…");
+    expect(failedRequestUrl(null)).toBeNull();
   });
 
   test("reports dialogs, diagnostics, diffs, redaction and removals", () => {
