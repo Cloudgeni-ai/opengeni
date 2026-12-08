@@ -259,9 +259,10 @@ export function managedAuthSignupRuleRefusal(
 
 /**
  * Whether Google vouches for the address. One the deployment admits only by
- * its domain needs a Google Workspace account of that domain (`hd`): a
- * consumer Google account made with a company address stays verified after
- * its owner leaves the company.
+ * its domain needs a Google Workspace account (`hd`, the Workspace's primary
+ * domain, so it may differ for an address on a secondary domain; a Workspace
+ * address is always on a domain its organization verified). A consumer Google
+ * account made with a company address stays verified after its owner leaves.
  */
 export function managedGoogleEmailVerified(
   settings: {
@@ -272,11 +273,7 @@ export function managedGoogleEmailVerified(
 ): boolean {
   if (profile.email_verified !== true) return false;
   if (managedUserEmailAdmission(settings, profile.email) !== "domain") return true;
-  const email = String(profile.email).trim().toLowerCase();
-  return (
-    typeof profile.hd === "string" &&
-    profile.hd.trim().toLowerCase() === email.slice(email.lastIndexOf("@") + 1)
-  );
+  return typeof profile.hd === "string" && profile.hd.trim() !== "";
 }
 
 /**
