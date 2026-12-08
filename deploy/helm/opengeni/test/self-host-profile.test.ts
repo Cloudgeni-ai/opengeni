@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { resolve } from "node:path";
+import { X509Certificate, createPrivateKey } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 import {
   natsAccountKeyPair,
@@ -510,5 +513,199 @@ describe("generated secrets", () => {
       publicKey: "ADVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZW22",
     });
     expect(() => natsAccountPublicKey("SUAAOBYHA4DQOBYHA4DQ")).toThrow("not a NATS account seed");
+  });
+
+  const compute = {
+    runtime: { secret: "runtime" },
+    compute: {
+      database: { secret: "compute-db", key: "COMPUTE_DATABASE_PASSWORD" },
+      keys: {
+        secret: "compute-keys",
+        key: "keys",
+        opengeniTeam: "opengeni",
+        operatorTeam: "operator",
+      },
+      link: { secret: "compute-link", key: "link.pem" },
+      hostsTls: { secret: "compute-hosts-tls" },
+      apiTls: { secret: "compute-api-tls", host: "t-opengeni-compute-control.ns.svc" },
+    },
+  };
+
+  test("compute-control's Secrets are made complete and consistent", () => {
+    const writes = planSecretWrites(compute, {});
+    expect(writes["compute-db"]!.COMPUTE_DATABASE_PASSWORD).toMatch(/^[0-9a-f]{64}$/u);
+    const lines = writes["compute-keys"]!.keys!.split("\n").map((line) => line.split(" "));
+    expect(lines.map(([team]) => team)).toEqual(["opengeni", "operator"]);
+    expect(writes.runtime!.OPENGENI_COMPUTE_API_KEY).toBe(lines[0]![1]);
+    expect(createPrivateKey(writes["compute-link"]!["link.pem"]!).asymmetricKeyType).toBe(
+      "ed25519",
+    );
+
+    const hosts = new X509Certificate(writes["compute-hosts-tls"]!["ca.crt"]!);
+    expect(hosts.ca).toBe(true);
+    expect(hosts.subject).toBe("O=Opengeni compute\nCN=Opengeni compute hosts");
+    expect(hosts.verify(hosts.publicKey)).toBe(true);
+    expect(hosts.checkPrivateKey(createPrivateKey(writes["compute-hosts-tls"]!["ca.key"]!))).toBe(
+      true,
+    );
+    expect(writes["compute-hosts-tls"]!["ca.key"]).toStartWith("-----BEGIN PRIVATE KEY-----");
+
+    const api = writes["compute-api-tls"]!;
+    const server = new X509Certificate(api["tls.crt"]!);
+    const authority = new X509Certificate(api["ca.crt"]!);
+    expect(server.ca).toBe(false);
+    expect(server.checkIssued(authority)).toBe(true);
+    expect(server.verify(authority.publicKey)).toBe(true);
+    expect(server.checkPrivateKey(createPrivateKey(api["tls.key"]!))).toBe(true);
+    expect(server.checkHost("t-opengeni-compute-control.ns.svc.cluster.local")).toBeDefined();
+    expect(server.checkHost("other.ns.svc")).toBeUndefined();
+    expect(new Date(server.validTo).getTime()).toBeGreaterThan(Date.now() + 9 * 365 * 86_400_000);
+
+    expect(planSecretWrites(compute, writes)).toEqual({});
+  });
+
+  test("the certificates pass openssl's checks", async () => {
+    const openssl = Bun.which("openssl");
+    if (!openssl) return;
+    const writes = planSecretWrites(compute, {});
+    const dir = await mkdtemp(join(tmpdir(), "opengeni-generated-certs-"));
+    try {
+      const write = async (file: string, text: string) => {
+        await Bun.write(join(dir, file), text);
+        return join(dir, file);
+      };
+      const hosts = await write("hosts.pem", writes["compute-hosts-tls"]!["ca.crt"]!);
+      const authority = await write("api-ca.pem", writes["compute-api-tls"]!["ca.crt"]!);
+      const server = await write("api.pem", writes["compute-api-tls"]!["tls.crt"]!);
+      for (const args of [
+        ["verify", "-x509_strict", "-CAfile", hosts, hosts],
+        ["verify", "-x509_strict", "-purpose", "sslserver", "-CAfile", authority, server],
+      ]) {
+        const run = Bun.spawnSync([openssl, ...args]);
+        expect(run.stdout.toString() + run.stderr.toString()).toContain(": OK");
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an existing compute key is reused in the other Secret", () => {
+    const fromList = planSecretWrites(compute, {
+      "compute-keys": { keys: "operator op1\nopengeni kept" },
+    });
+    expect(fromList["compute-keys"]).toBeUndefined();
+    expect(fromList.runtime!.OPENGENI_COMPUTE_API_KEY).toBe("kept");
+
+    const fromRuntime = planSecretWrites(compute, {
+      runtime: { OPENGENI_COMPUTE_API_KEY: "kept" },
+    });
+    expect(fromRuntime["compute-keys"]!.keys).toStartWith("opengeni kept\noperator ");
+
+    expect(() => planSecretWrites(compute, { "compute-keys": { keys: "operator op1" } })).toThrow(
+      "no key of the opengeni team",
+    );
+    expect(() =>
+      planSecretWrites(compute, {
+        "compute-keys": { keys: "opengeni one" },
+        runtime: { OPENGENI_COMPUTE_API_KEY: "two" },
+      }),
+    ).toThrow("is not one of the opengeni keys");
+    // Mid-rotation: the list holds the old and the new key, the runtime the new.
+    const rotating = planSecretWrites(compute, {
+      "compute-keys": { keys: "opengeni old\nopengeni new\noperator op" },
+      runtime: { OPENGENI_COMPUTE_API_KEY: "new" },
+    });
+    expect(rotating["compute-keys"]).toBeUndefined();
+    expect(rotating.runtime?.OPENGENI_COMPUTE_API_KEY).toBeUndefined();
+  });
+
+  test("a runtime Secret outside the chart gets no key it could not deliver", () => {
+    const external = { compute: compute.compute };
+    expect(() => planSecretWrites(external, {})).toThrow("managed outside the chart");
+    const writes = planSecretWrites(external, { "compute-keys": { keys: "opengeni kept" } });
+    expect(writes["compute-keys"]).toBeUndefined();
+    expect(writes.runtime).toBeUndefined();
+  });
+
+  test("half a certificate set is an error, not a silent new set", () => {
+    const { "compute-api-tls": api } = planSecretWrites(compute, {});
+    expect(() =>
+      planSecretWrites(compute, { "compute-api-tls": { "tls.crt": api!["tls.crt"]! } }),
+    ).toThrow("Secret compute-api-tls has tls.crt but not tls.key, ca.crt");
+  });
+});
+
+describe("generated compute-control secrets in the chart", () => {
+  const computeControl = [
+    "--set",
+    "computeControl.enabled=true",
+    "--set",
+    "computeControl.image.tag=sha-0123456789abcdef0123456789abcdef01234567",
+    "--set",
+    "computeControl.database.existingSecret=compute-db",
+    "--set",
+    "computeControl.keys.existingSecret=compute-keys",
+    "--set",
+    "computeControl.link.existingSecret=compute-link",
+    "--set",
+    "computeControl.hostsTls.secretName=compute-hosts-tls",
+    "--set",
+    "computeControl.apiTls.secretName=compute-api-tls",
+    "--set",
+    "computeControl.hostUrl=https://compute-control.example.com:8443",
+    "--set",
+    "computeControl.archive=gs://example-archive/archive",
+  ];
+  const planOf = (manifests: Manifest[]) => {
+    const job = find(manifests, "Job", "t-opengeni-generated-secrets");
+    const env = job.spec!.template!.spec!.containers!.flatMap((c) => c.env ?? []);
+    return JSON.parse(env.find((e) => e.name === "OPENGENI_SECRET_PLAN")!.value!);
+  };
+
+  test("the hook fills compute-control's five Secrets, and only those", async () => {
+    const manifests = await render([...selfHost, ...required, ...computeControl]);
+    const plan = planOf(manifests);
+    expect(plan.compute).toEqual({
+      database: { secret: "compute-db", key: "COMPUTE_DATABASE_PASSWORD" },
+      keys: {
+        secret: "compute-keys",
+        key: "keys",
+        opengeniTeam: "opengeni",
+        operatorTeam: "operator",
+      },
+      link: { secret: "compute-link", key: "link.pem" },
+      hostsTls: { secret: "compute-hosts-tls" },
+      apiTls: { secret: "compute-api-tls", host: "t-opengeni-compute-control.default.svc" },
+    });
+    const role = find(manifests, "Role", "t-opengeni-generated-secrets");
+    expect(role.rules!.flatMap((rule) => rule.resourceNames ?? []).sort()).toEqual([
+      "compute-api-tls",
+      "compute-db",
+      "compute-hosts-tls",
+      "compute-keys",
+      "compute-link",
+      "opengeni-garage",
+      "opengeni-migrations",
+      "opengeni-postgres",
+      "opengeni-runtime",
+    ]);
+  });
+
+  test("the gcp-compute module's host authority is never generated", async () => {
+    const manifests = await render([
+      ...selfHost,
+      ...required,
+      ...computeControl,
+      "--set",
+      "computeControl.hostIdentity.gcpProject=p",
+      "--set",
+      "computeControl.hostIdentity.gcpAccount=a@p.iam.gserviceaccount.com",
+      "--set",
+      "computeControl.database.provision=false",
+      "--set",
+      "computeControl.database.host=db.example.com",
+    ]);
+    const plan = planOf(manifests);
+    expect(Object.keys(plan.compute).sort()).toEqual(["apiTls", "keys", "link"]);
   });
 });

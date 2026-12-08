@@ -80,6 +80,26 @@ run "refuses_open_access" {
   expect_failures = [var.allowed_cidrs]
 }
 
+run "refuses_any_address" {
+  command = plan
+
+  variables {
+    allowed_cidrs = ["203.0.113.10/32", "::/0"]
+  }
+
+  expect_failures = [var.allowed_cidrs]
+}
+
+run "refuses_addresses_that_are_not_cidrs" {
+  command = plan
+
+  variables {
+    allowed_cidrs = ["203.0.113.10"]
+  }
+
+  expect_failures = [var.allowed_cidrs]
+}
+
 run "metal_hosts_get_no_nested_virtualization_option" {
   command = plan
 
@@ -444,6 +464,17 @@ run "refuses_an_open_dial_range" {
 
   variables {
     existing_control = { url = "https://compute.example.com:8443", dial_cidrs = ["0.0.0.0/0"] }
+  }
+
+  expect_failures = [var.existing_control]
+}
+
+run "refuses_dial_cidrs_that_are_not_cidrs" {
+  command   = plan
+  state_key = "hosts_only"
+
+  variables {
+    existing_control = { url = "https://compute.example.com:8443", dial_cidrs = ["198.51.100.7"] }
   }
 
   expect_failures = [var.existing_control]

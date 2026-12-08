@@ -2489,6 +2489,8 @@ export const FORCE_RLS_TABLES = [
   "remember_knowledge_confirmation_receipts",
   "remember_knowledge_memory_materializations",
   "retained_screenshot_artifacts",
+  // 1884: retired group IDs must not be admitted again after tree deletion.
+  "retired_session_sandbox_groups",
   "rig_changes",
   "rig_versions",
   "rigs",
@@ -3274,6 +3276,7 @@ export const RUNTIME_READ_INSERT_TABLES = [
   "preference_registry_revisions",
   "promotion_machine_proofs",
   "recording_events",
+  "retired_session_sandbox_groups",
   "session_attempt_tool_catalogs",
   "session_content_blobs",
   "session_goal_revisions",

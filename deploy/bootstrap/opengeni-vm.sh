@@ -25,6 +25,14 @@ valid_setup_code() {
   local LC_ALL=C
   [[ $1 =~ ^[!-~]{16,}$ ]]
 }
+# The chart values on stdin with APP_CONFIG (a JSON object of app
+# configuration from the deployment's root, such as a model provider that
+# signs in with the machine's identity; empty for none) over their config.
+# tests/test.sh runs it.
+with_app_config() {
+  jq -e --argjson c "${APP_CONFIG:-null}" \
+    'if ($c // {} | type) == "object" then .config += ($c // {}) else error("APP_CONFIG is not a JSON object") end'
+}
 . /etc/opengeni/cloud.sh
 
 HELM_VERSION=v3.22.1
@@ -352,7 +360,7 @@ stack_values() {
     }
   }'
 }
-stack_values >/root/stack/values.json
+stack_values | with_app_config >/root/stack/values.json
 
 log "helm upgrade --install"
 chart=/root/stack/src/deploy/helm/opengeni

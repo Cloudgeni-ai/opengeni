@@ -26,6 +26,9 @@ spec:
           labels:
             {{- include "opengeni.selectorLabels" . | nindent 12 }}
             app.kubernetes.io/component: compute-sweep
+            {{- with $cc.podLabels }}
+            {{- include "opengeni.podLabels" . | nindent 12 }}
+            {{- end }}
         spec:
           restartPolicy: OnFailure
           serviceAccountName: {{ include "opengeni.computeControl.serviceAccountName" . }}

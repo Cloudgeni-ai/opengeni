@@ -176,8 +176,10 @@ resource "google_storage_bucket_object" "stack_env" {
     setup_code_secret = google_secret_manager_secret.setup_code.id
     admin_email       = var.admin_email
     model_secret      = var.model == null ? "" : google_secret_manager_secret.model[0].id
-    # A new key version changes this file, so the stack applies it.
-    model_version  = var.model == null ? "" : google_secret_manager_secret_version.model[0].version
+    # A new key changes this file, so the stack applies it. The write-only
+    # version number is known at plan time; the replaced version's own
+    # number is not, which failed the first apply after a key change.
+    model_version  = var.model == null ? "" : google_secret_manager_secret_version.model[0].secret_data_wo_version
     model_url      = nonsensitive(var.model == null ? "" : var.model.base_url)
     model_name     = nonsensitive(var.model == null ? "" : var.model.name)
     bedrock_region = ""
@@ -190,7 +192,8 @@ resource "google_storage_bucket_object" "stack_env" {
     microsoft_tenant_id   = nonsensitive(var.microsoft_sign_in == null ? "" : var.microsoft_sign_in.tenant_id)
     microsoft_only        = nonsensitive(var.microsoft_sign_in == null ? "" : (var.microsoft_sign_in.only_microsoft_sign_up ? "true" : ""))
     microsoft_secret      = var.microsoft_sign_in == null ? "" : google_secret_manager_secret.microsoft[0].id
-    microsoft_version     = var.microsoft_sign_in == null ? "" : google_secret_manager_secret_version.microsoft[0].version
+    microsoft_version     = var.microsoft_sign_in == null ? "" : google_secret_manager_secret_version.microsoft[0].secret_data_wo_version
+    app_config            = ""
   })
 }
 

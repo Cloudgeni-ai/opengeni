@@ -91,13 +91,16 @@ const IP_OPTIONS_DROP: &str = "ip protocol tcp ip hdrlength != 5 drop";
 const NETNS_DIR: &str = "/run/netns";
 
 /// Ranges no guest may reach on any host: this network, loopback,
-/// link-local (including cloud metadata services), the IETF and
-/// documentation ranges, benchmarking (the default link pool), multicast,
-/// reserved and broadcast.
+/// link-local (including cloud metadata services), Azure's `WireServer`
+/// (168.63.129.16), the IETF and documentation ranges, benchmarking (the
+/// default link pool), multicast, reserved and broadcast.
 const ALWAYS_BLOCKED: &[&str] = &[
     "0.0.0.0/8",
     "127.0.0.0/8",
     "169.254.0.0/16",
+    // Azure's WireServer and host agent endpoint, reachable from any VM
+    // though public: neither link-local nor private.
+    "168.63.129.16/32",
     "192.0.0.0/24",
     "192.0.2.0/24",
     "198.18.0.0/15",

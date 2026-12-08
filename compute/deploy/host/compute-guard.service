@@ -25,6 +25,16 @@
 # the stop times out). The new guard goes on from what the lease file and
 # the freezer show, as any guard starting does, well inside the watchdog's
 # timeout.
+#
+# A machine going down (a power-off or restart, which systemd stops this
+# service for after the agent) needs far longer than the watchdog's 3 s
+# to finish. So a guard stopped as its machine goes down first stops the
+# VMs, as before a suspend, then lengthens the watchdog to 10 minutes as
+# it ends; systemd's own shutdown watchdog takes over from there. The
+# machine powers off or restarts as asked, once. A guard that hangs, or
+# one stopped while the machine stays up, still lets the watchdog reset
+# it within 3 s, and the next boot's guard sets a lengthened watchdog
+# back to 3 s as it opens it.
 # Installed by install.sh.
 [Unit]
 Description=Opengeni compute host guard: stops the VMs when the fleet lease ends

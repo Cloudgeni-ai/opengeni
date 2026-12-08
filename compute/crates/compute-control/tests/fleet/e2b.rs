@@ -1505,3 +1505,68 @@ async fn a_filesystem_snapshot_is_a_template_creates_start_from() {
     let (_, listed) = door.get("/snapshots").await;
     assert_eq!(listed, json!([]));
 }
+
+/// An E2B create in a new fleet, from a template whose image the release
+/// is still building for the first time, waits for that build before the
+/// sandbox is recorded: the wait never counts against the create's
+/// deadline, which the host's create and the init fill on their own.
+/// Before, the sandbox was recorded first, so the wait ate into the ten
+/// minutes the sweeper gives a create.
+#[tokio::test]
+async fn an_e2b_create_waits_for_its_image_before_its_deadline_starts() {
+    const SOURCE: &str = "registry.example/sandbox@sha256:\
+        00000000000000000000000000000000000000000000000000000000000000ab";
+    let fleet = Fleet::start_with_sources(&[("sandbox", SOURCE)], |_| {}).await;
+    let mut settings = Settings::default();
+    settings.templates.insert(
+        "sandbox".into(),
+        Template {
+            image: "sandbox".into(),
+            vcpus: 2,
+            memory_mib: 1024,
+            memory_request_mib: None,
+            cpu_request_millis: None,
+            disk: None,
+            disk_mib: 4096,
+        },
+    );
+    let door = Door::start_with(&fleet, settings).await;
+    let seen = Arc::new(Seen::default());
+    let create = door.post("/v2/sandboxes", json!({"templateID": "sandbox"}));
+    let join = async {
+        // The create waits with no host to build its image, and nothing
+        // is recorded for it meanwhile.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (_, listed) = door.get("/v2/sandboxes").await;
+        assert_eq!(listed, json!([]), "recorded while it waits");
+        let joined = e2b::wire::rfc3339(now_ms());
+        let host = host(&fleet, &seen).await;
+        (host, joined)
+    };
+    let ((status, sandbox), ((host, _levels), joined)) = tokio::join!(create, join);
+    assert_eq!(status, 201, "create: {sandbox}");
+    let id = sandbox["sandboxID"].as_str().unwrap();
+    let (status, detail) = door.get(&format!("/sandboxes/{id}")).await;
+    assert_eq!(status, 200, "{detail}");
+    // Both in the same fixed RFC 3339 form, which sorts as the times do.
+    let started = detail["startedAt"].as_str().unwrap();
+    assert!(
+        *started >= *joined,
+        "recorded at {started}, before the host joined at {joined}"
+    );
+    let created = host
+        .seen()
+        .into_iter()
+        .find_map(|seen| match seen.envelope.request {
+            Request::Create { config, .. } => Some(config.image),
+            _ => None,
+        });
+    assert_eq!(created, Some(Some(crate::support::built_from(SOURCE))));
+}
+
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    u64::try_from(since.as_millis()).unwrap()
+}

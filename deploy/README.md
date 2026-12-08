@@ -27,9 +27,6 @@ each cloud's resources around them.
 | GCP | `terraform/gcp-vm` | `terraform/gcp` (GKE) | `terraform/gcp-compute` (a group compute-control grows; steps in `terraform/gcp/README.md`) |
 | Azure | `terraform/azure-vm` | `terraform/azure` (AKS) | `terraform/azure-vm` with `existing_control` |
 
-`terraform/azure-vm` is being added; until it lands, use the AWS root's
-layout as the reference.
-
 Compute hosts inside the cluster, as a nested-virtualization node pool,
 are not supported. Sandboxes there can't reach the ingress's load balancer
 address: the node forwards it to pod addresses, which sandboxes may not
@@ -65,7 +62,9 @@ them. Run hosts as separate machines.
    `docs/self-hosting.md#email` and
    `docs/self-hosting.md#sign-in-with-microsoft--entra-id`.
 6. **Which model provider?** See `docs/self-hosting.md#models`. On AWS
-   the `vm` root can grant the machine's role Bedrock (`bedrock`).
+   the `vm` root can grant the machine's role Bedrock (`bedrock`); on
+   Azure it can point Opengeni at an Azure OpenAI deployment through the
+   VM's managed identity, with no key (`azure_openai`).
 7. **Must agents reach private systems** (a database, internal APIs)? Give
    the hosts exact destinations with the host agent's `--reach` (every
    sandbox on that host may then reach them). Per-workspace choice is not
@@ -109,9 +108,13 @@ sandbox hosts ([Compute hosts](#compute-hosts)).
 
 Sandboxes run as Firecracker microVMs on compute hosts: Linux machines
 with KVM, so a nested-virtualization type (on AWS C8i, M8i or R8i, on GCP
-N2 or similar with nested virtualization on, on Azure Dv5 or Ev5) or bare
-metal. Each host keeps its sandboxes on its own data disk (never a
-temporary disk) and archives them to the cloud's bucket.
+N2 or similar with nested virtualization on, on Azure Dv5, Ev5 or Dsv6,
+without Trusted Launch) or bare metal. Each host keeps its sandboxes on
+its own data disk (never a temporary disk) and archives them to the
+cloud's bucket. On Azure, the host's built-in blocks miss the public
+platform address 168.63.129.16 (WireServer): azure-vm has every host
+block it (`BLOCK`), and any other compute host on Azure needs `--block
+168.63.129.16/32` in its `COMPUTE_HOST_ARGS`.
 
 - **On the Opengeni VM** (`opengeni_vm_runs_sandboxes = true`): the host
   shares the machine. Its huge pages
@@ -119,7 +122,9 @@ temporary disk) and archives them to the cloud's bucket.
   Kubernetes cannot use, and the host runs in shared mode, so its watchdog
   never resets the whole machine.
 - **Separate host VMs** (`host_count`): behind the Opengeni VM they reach
-  it privately.
+  it privately. Drain a host through compute-control before you stop or
+  reboot it, until the drain answers `left` 0 (the root's README has the
+  command); a host stopped with sandboxes running is reset by its watchdog.
 - **For a control plane elsewhere** (EKS, GKE, AKS or the customer's
   cluster): on GCP, use `terraform/gcp-compute`, whose hosts join with
   instance identity tokens (no certificate step) and which compute-control
@@ -131,9 +136,14 @@ temporary disk) and archives them to the cloud's bucket.
 2. Apply `terraform/<cloud>-vm` with `existing_control` (its URL and the
    addresses compute-control dials from). It creates the hosts, the
    archive bucket and each host's certificate secret, and prints the
-   archive policy for compute-control's workload identity.
+   archive policy for compute-control's workload identity (on Azure, the
+   archive container to grant it).
 3. Issue each host's first certificate into its secret (the root's README
    has the commands).
+
+On EKS, [terraform/aws/README.md](terraform/aws/README.md#opengeni-with-sandbox-hosts-on-eks)
+has the tested apply order, the two IRSA roles and the ingress, Postgres
+and `dial_cidrs` notes.
 
 On a machine that also runs Docker, `sandbox-host.sh` lets the sandboxes
 through Docker's forward chain at every boot. Without a Terraform root,

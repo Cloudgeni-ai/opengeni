@@ -132,7 +132,8 @@ No stack machine, model or Opengeni image is created then; `host_bundle` and
    address, which compute-control dials on 7443 from `dial_cidrs`.
 2. Set `computeControl.archive` to `terraform output archive` and give
    compute-control's IRSA or Pod Identity role `terraform output
-   control_archive_policy`. Set the bucket's region for it, too:
+   control_archive_policy` (with `terraform/aws`, as
+   `compute_control.policies.archive`). Set the bucket's region for it, too:
    `computeControl.extraEnv: [{name: AWS_REGION, value: <region>}]`.
 3. Admit the hosts' addresses (`terraform output host_public_ips`) at
    Opengeni's ingress: sandboxes and the agent link reach Opengeni's public
@@ -160,6 +161,8 @@ No stack machine, model or Opengeni image is created then; `host_bundle` and
 
 Hosts then reach compute-control over the internet (mutual TLS); placing them
 in the cluster's VPC instead is not supported by this module yet.
+[`../aws/README.md`](../aws/README.md#opengeni-with-sandbox-hosts-on-eks)
+has the apply order, identities and EKS notes as tested.
 
 ## Limits
 

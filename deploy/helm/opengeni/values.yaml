@@ -63,14 +63,17 @@ selfHost:
 
 # Creates the Secrets this release reads, with random values, before install
 # and upgrade: the in-cluster Postgres passwords and connection strings, Garage
-# keys, and the runtime Secret's signing, encryption and Connected Machine keys.
+# keys, the runtime Secret's signing, encryption and Connected Machine keys,
+# and with computeControl its Secrets (database password, API keys, link key,
+# API certificate, and the hosts' authority unless hostIdentity is set).
 # Off by default. It only creates missing Secrets and adds missing keys, never
 # changing a value that is set, so keys you add yourself (model API keys) stay.
 # The Secrets are kept on `helm uninstall`, with the data they unlock.
 # Uses the names set in postgres.auth.existingSecret,
 # postgres.runtime.existingSecret, migrations.secret.existingSecret,
-# garage.auth.existingSecret and secret.existingSecret; runtime keys are
-# skipped when secret.create or externalSecret.enabled is true.
+# garage.auth.existingSecret, secret.existingSecret and computeControl's;
+# runtime keys are skipped when secret.create or externalSecret.enabled is
+# true (then make computeControl's keys yourself).
 generatedSecrets:
   enabled: false
   # The restricted database login the API and workers use.
@@ -377,6 +380,12 @@ api:
       drop:
         - ALL
   podAnnotations: {}
+  # Labels added to the pods, for example `azure.workload.identity/use:
+  # "true"` for AKS workload identity. Each component here has its own (not
+  # the app runtime, which runs untrusted code). Keys the chart sets on its
+  # pods (app.kubernetes.io/name, instance and component, and
+  # opengeni.ai/worker-role) are refused.
+  podLabels: {}
   priorityClassName: ""
   # After SIGTERM the API drains: responses close their keep-alive connections, idle
   # ones close, live streams end and in-flight requests finish, all within the grace
@@ -547,6 +556,7 @@ worker:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   # Worker shutdown stops polling at once. Turn workers then let in-flight
   # turns finish naturally (default 90s, worker.turns.shutdown) before the
@@ -658,6 +668,7 @@ artifactMaterializer:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   terminationGracePeriodSeconds: 150
   nodeSelector: {}
@@ -731,6 +742,7 @@ artifactOutboxDispatcher:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   terminationGracePeriodSeconds: 60
   nodeSelector: {}
@@ -793,6 +805,7 @@ web:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   terminationGracePeriodSeconds: 30
   # Seconds a terminating pod keeps serving in-flight requests after it leaves the Service
@@ -932,6 +945,7 @@ relay:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   # In-flight streams drain on SIGTERM (the relay's own handler stops the listener
   # then drains). Give the pod real room so resumable streams keep splicing through
@@ -1652,6 +1666,9 @@ selfhosted:
 # Disabled by default; enabling it changes no session's backend
 # (config.OPENGENI_SANDBOX_BACKEND stays as set). The hosts themselves run
 # outside the cluster (compute/deploy). See compute/docs/operations.md.
+# With generatedSecrets.enabled, the chart creates the Secrets named below
+# that don't exist yet (hostsTls only without hostIdentity) and never changes
+# their values.
 computeControl:
   enabled: false
   replicaCount: 2
@@ -1863,6 +1880,10 @@ computeControl:
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
+  # Labels added to compute-control's pods and its sweep's, for example
+  # `azure.workload.identity/use: "true"` for its archive identity on AKS.
+  # Never reuse a selector key such as app.kubernetes.io/component.
+  podLabels: {}
   serviceAccount:
     # A ServiceAccount of its own, for the cloud identity that reads the
     # archive and manages the host group; nothing else in the chart uses it.
