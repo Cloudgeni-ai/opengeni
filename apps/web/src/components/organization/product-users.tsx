@@ -18,7 +18,7 @@ import { joinNames } from "./organization-people-model";
 import { PersonAvatar, WorkspaceChips } from "./people-parts";
 
 /* ----------------------------------------------------------------------------
-   Organization settings > People > Product users: the end users a product
+   Organization settings > Members > Product users: the end users a product
    manages through the API (`external_user:` subjects). They are not members:
    the server leaves them out of the member list, seats and pickers, and this
    list reads them page by page from their own endpoint.

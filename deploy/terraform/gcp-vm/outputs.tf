@@ -12,9 +12,9 @@ output "stack_service_account" {
   value       = google_service_account.stack.email
 }
 
-output "access_key_command" {
-  description = "Prints the access key the web app and API ask for (x-opengeni-access-key)."
-  value       = "gcloud secrets versions access latest --project ${var.project} --secret ${google_secret_manager_secret.access_key.secret_id}"
+output "setup_code_command" {
+  description = "Prints the setup code that creating the first account (for admin_email) asks for."
+  value       = "gcloud secrets versions access latest --project ${var.project} --secret ${google_secret_manager_secret.setup_code.secret_id}"
 }
 
 output "host_names" {

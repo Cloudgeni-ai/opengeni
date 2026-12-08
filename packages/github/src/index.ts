@@ -517,15 +517,27 @@ export function verifySignedState(
 }
 
 export function envLinesFromGitHubManifestConversion(payload: Record<string, unknown>): string[] {
-  const privateKey = String(payload.pem ?? "").replace(/\n/g, "\\n");
-  return [
-    `OPENGENI_GITHUB_APP_ID=${payload.id ?? ""}`,
-    `OPENGENI_GITHUB_CLIENT_ID=${payload.client_id ?? ""}`,
-    `OPENGENI_GITHUB_CLIENT_SECRET=${payload.client_secret ?? ""}`,
-    `OPENGENI_GITHUB_APP_SLUG=${payload.slug ?? ""}`,
-    `OPENGENI_GITHUB_WEBHOOK_SECRET=${payload.webhook_secret ?? ""}`,
-    `OPENGENI_GITHUB_APP_PRIVATE_KEY="${privateKey}"`,
-  ];
+  const settings = githubAppSettingsFromManifestConversion(payload);
+  return Object.entries(settings).map(([key, value]) =>
+    key === "OPENGENI_GITHUB_APP_PRIVATE_KEY"
+      ? `${key}="${value.replace(/\n/g, "\\n")}"`
+      : `${key}=${value}`,
+  );
+}
+
+/** The settings a new App from the manifest flow needs, by setting name. */
+export function githubAppSettingsFromManifestConversion(
+  payload: Record<string, unknown>,
+): Record<string, string> {
+  const text = (value: unknown) => (value === undefined || value === null ? "" : String(value));
+  return {
+    OPENGENI_GITHUB_APP_ID: text(payload.id),
+    OPENGENI_GITHUB_CLIENT_ID: text(payload.client_id),
+    OPENGENI_GITHUB_CLIENT_SECRET: text(payload.client_secret),
+    OPENGENI_GITHUB_APP_SLUG: text(payload.slug),
+    OPENGENI_GITHUB_WEBHOOK_SECRET: text(payload.webhook_secret),
+    OPENGENI_GITHUB_APP_PRIVATE_KEY: text(payload.pem),
+  };
 }
 
 export async function convertGitHubAppManifest(code: string): Promise<Record<string, unknown>> {
