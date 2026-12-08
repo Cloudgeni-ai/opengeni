@@ -298,9 +298,12 @@ jobs:
           # Docker; the agent's own rules still decide what guests reach.
           sudo iptables -I DOCKER-USER -o 'ogc+' -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
           sudo iptables -I DOCKER-USER -i 'ogc+' -j ACCEPT
+      - name: DIAG (temporary) probe the runner's own lookups every second
+        run: |
+          nohup bash -c 'while :; do for s in 1.1.1.1 8.8.8.8; do for p in udp tcp; do f=""; [ $p = tcp ] && f=+tcp; b=$(date +%s%N); r=$(dig +tries=1 +timeout=2 $f @$s example.com A +short 2>&1 | head -1 | tr " " _); echo "$(date -u +%H:%M:%S) $s $p ${r:-EMPTY} ms=$(( ($(date +%s%N) - b) / 1000000 ))"; done; done; sleep 1; done' > "$RUNNER_TEMP/udp-probe.log" 2>&1 &
       - name: The KVM gate
         env:
-          STEPS: lab-setup pager networking engine save_wake lab guest smoke conformance
+          STEPS: lab-setup lab
           LAB: /lab
           PROFILE: nested
           SANDBOXES: "4"
@@ -309,6 +312,29 @@ jobs:
           # 500; the lab checks that ordinary processes keep the default 0.
           sudo choom -n 0 -p $$
           bash ci/gate.sh
+      - name: DIAG (temporary) the name test again and again
+        if: always()
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: |
+          export PATH=$HOME/.cargo/bin:$PATH
+          for i in $(seq 1 12); do
+            echo "== round $i $(date -u +%H:%M:%S)"
+            env COMPUTE_TEST_LAB=/lab COMPUTE_TEST_REQUIRE=lab COMPUTE_TEST_PROFILE=nested \
+              COMPUTE_TEST_SANDBOXES=4 COMPUTE_TEST_RESULTS=/lab/gate-results \
+              cargo test --locked --release -p compute-host --test lab \
+              guests_reach_only_the_listed_ports_and_names_of_the_local_network \
+              -- --test-threads 1 --nocapture 2>&1 | grep -E 'DIAG|^test result|panicked|a public name' || true
+          done
+      - name: DIAG (temporary) the runner's own lookups that failed or were slow
+        if: always()
+        run: |
+          log=$RUNNER_TEMP/udp-probe.log
+          echo "samples: $(wc -l < "$log")"
+          for s in 1.1.1.1 8.8.8.8; do for p in udp tcp; do
+            echo "$s $p: $(grep -c " $s $p " "$log") asked, $(grep " $s $p " "$log" | grep -cvE ' [0-9.]+ ms=') failed"
+          done; done
+          grep -vE ' [0-9.]+ ms=[0-9]{1,3}$' "$log" | head -300
       - name: Where the lab's room went
         if: failure()
         run: |

@@ -1192,6 +1192,9 @@ async fn check_names(client: &Client, service: &LocalService, listed: bool) {
     let script =
         format!("cat /etc/resolv.conf\npython3 -c '{RESOLVE}' {name} {hidden} example.com");
     let (output, _) = exec(client, id(0), &script).await;
+    for line in output.lines().filter(|line| line.starts_with("tries ")) {
+        eprintln!("DIAG listed={listed} {line}");
+    }
     assert!(
         output
             .lines()
