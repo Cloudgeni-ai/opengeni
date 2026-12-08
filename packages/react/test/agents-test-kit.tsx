@@ -37,6 +37,8 @@ export function makeAgent(patch: Partial<Agent> = {}): Agent {
     visibility: "workspace",
     ownerSubjectId: null,
     editAccess: "everyone",
+    model: null,
+    reasoningEffort: null,
     origin: "app",
     sourceSessionId: null,
     createdBySubjectId: "user-me",
@@ -127,6 +129,8 @@ export function fakeAgentsClient(
     eventTypes?: { type: string; description: string }[];
     /** The server's readiness check, per agent id or template key. */
     readiness?: Record<string, unknown>;
+    /** The workspace's model catalog, for an agent's own model. */
+    modelCatalog?: { models: unknown[]; defaultSelection?: unknown };
   } = {},
 ) {
   const agents = new Map(initial.map((agent) => [agent.id, agent]));
@@ -179,6 +183,9 @@ export function fakeAgentsClient(
       });
       agents.set(created.id, created);
       return created;
+    },
+    async getWorkspaceModelCatalog() {
+      return options.modelCatalog ?? { models: [] };
     },
     async updateAgent(workspaceId: string, id: string, request: UpdateAgentRequest) {
       calls.push(["updateAgent", workspaceId, id, request]);

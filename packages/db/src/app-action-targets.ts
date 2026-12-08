@@ -1053,8 +1053,8 @@ const agentLookup = (kind: string): Lookup =>
           db,
           where.values
             ? sql`select a.name, a.created_at, a.description, a.avatar, a.visibility,
-                a.organization_access, a.edit_access, a.memory_enabled, a.tool_permissions,
-                a.skills, a.version, r.instructions
+                a.organization_access, a.edit_access, a.model, a.reasoning_effort,
+                a.memory_enabled, a.tool_permissions, a.skills, a.version, r.instructions
               from agents a
               left join agent_revisions r on r.agent_id = a.id and r.revision = a.current_revision
               where a.id = ${id}::uuid and a.workspace_id = ${workspaceId}::uuid
@@ -1087,6 +1087,8 @@ const agentLookup = (kind: string): Lookup =>
                       ? "organization"
                       : "workspace",
                 editAccess: row.edit_access === "everyone" ? "everyone" : "creator_and_admins",
+                model: row.model || null,
+                reasoningEffort: row.reasoning_effort || null,
                 memoryEnabled: row.memory_enabled === true,
                 toolPermissions: Array.isArray(row.tool_permissions) ? row.tool_permissions : [],
                 skills: Array.isArray(row.skills) ? row.skills : [],
@@ -1107,6 +1109,8 @@ type AgentTargetRow = {
   visibility?: string;
   organization_access?: boolean | null;
   edit_access?: string | null;
+  model?: string | null;
+  reasoning_effort?: string | null;
   memory_enabled?: boolean | null;
   tool_permissions?: unknown;
   skills?: unknown;

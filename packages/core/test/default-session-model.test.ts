@@ -35,6 +35,8 @@ import {
   loadWorkspaceClaudeSubscriptionReadiness,
   resolveDefaultSessionModel,
   resolveDefaultSessionModelForSelections,
+  selectAgentSessionModel,
+  withAgentReasoningEffort,
   selectDefaultSessionModel,
 } from "../src/default-session-model";
 import { createSessionForRequest } from "../src/domain/sessions";
@@ -175,6 +177,73 @@ function decide(
     creditsAvailable: state.credits === true,
   });
 }
+
+describe("an agent's own model", () => {
+  const settings = testSettings({});
+  const choose = (agent: { model: string | null; reasoningEffort: string | null } | null) =>
+    selectAgentSessionModel({ settings, selections: selections(settings), agent });
+
+  test("comes with its reasoning level, or the model's own default", () => {
+    expect(choose({ model: "gpt-5.6-sol", reasoningEffort: "low" })).toEqual({
+      model: "gpt-5.6-sol",
+      reasoningEffort: "low",
+      source: "agent",
+    });
+    expect(choose({ model: "gpt-5.6-sol", reasoningEffort: null })?.reasoningEffort).toBe("high");
+    // A level the model doesn't offer comes down to one it does; a stored
+    // value that is no level at all reads as none.
+    expect(choose({ model: "gpt-5.6-sol", reasoningEffort: "minimal" })?.reasoningEffort).toBe(
+      "high",
+    );
+    expect(choose({ model: "gpt-5.6-sol", reasoningEffort: "loud" })?.reasoningEffort).toBe("high");
+  });
+
+  test("its reasoning level alone goes with the workspace default model", () => {
+    const resolved = {
+      model: "scripted-model",
+      reasoningEffort: "high",
+      source: "deployment",
+    } as const;
+    const withLevel = (agent: { reasoningEffort: string | null } | null) =>
+      withAgentReasoningEffort(resolved, { settings, selections: selections(settings), agent });
+    expect(withLevel({ reasoningEffort: "low" })).toEqual({ ...resolved, reasoningEffort: "low" });
+    // A level the model doesn't offer keeps the default's own level.
+    expect(withLevel({ reasoningEffort: "minimal" })).toEqual(resolved);
+    // No agent, no level, or a stored value that is no level: unchanged.
+    expect(withLevel(null)).toBe(resolved);
+    expect(withLevel({ reasoningEffort: null })).toBe(resolved);
+    expect(withLevel({ reasoningEffort: "loud" })).toBe(resolved);
+    // A default model the catalog doesn't list is left alone.
+    const unlisted = { ...resolved, model: "no-such-model" };
+    expect(
+      withAgentReasoningEffort(unlisted, {
+        settings,
+        selections: selections(settings),
+        agent: { reasoningEffort: "low" },
+      }),
+    ).toBe(unlisted);
+  });
+
+  test("is skipped when there is none or the workspace can't select it", () => {
+    expect(choose(null)).toBeNull();
+    expect(choose({ model: null, reasoningEffort: "low" })).toBeNull();
+    expect(choose({ model: "no-such-model", reasoningEffort: null })).toBeNull();
+    // A subscription model nobody connected.
+    const codexSettings = testSettings({ codexSubscriptionEnabled: true });
+    const codexModel = selections(codexSettings).find(
+      (selection) => !selection.availability.selectable,
+    );
+    if (codexModel) {
+      expect(
+        selectAgentSessionModel({
+          settings: codexSettings,
+          selections: selections(codexSettings),
+          agent: { model: codexModel.model.id, reasoningEffort: null },
+        }),
+      ).toBeNull();
+    }
+  });
+});
 
 describe("default model precedence", () => {
   test("neither a subscription nor credits keeps the free deployment default", () => {

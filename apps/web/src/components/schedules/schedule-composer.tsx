@@ -306,7 +306,8 @@ export interface ComposerFieldProps {
   update: (patch: Partial<ScheduleDraft>) => void;
   disabled?: boolean;
   modelRows: PickerModelRow[];
-  defaultModelSelection: DefaultModelSelection | null;
+  /** What a default-following automation runs on: its agent's model, or the workspace's. */
+  defaultModelSelection: Pick<DefaultModelSelection, "model" | "reasoningEffort"> | null;
   modelsLoading: boolean;
   modelsError: string | null;
   /** The existing tools and attachments stay with the chat a run posts into. */

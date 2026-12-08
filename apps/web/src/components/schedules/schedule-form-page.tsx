@@ -75,6 +75,7 @@ import {
 import { sessionDisplayTitle } from "@opengeni/react/app/lib/session-rename";
 import { listAgentChats } from "@opengeni/react/app/lib/agent-chats";
 import { useAgents } from "@opengeni/react/app/lib/agents";
+import { followedModelSelection } from "@opengeni/react/app/lib/composer-agent-model";
 import {
   ComposerAgentChip,
   composerAgentSelectionFor,
@@ -821,8 +822,27 @@ function AgentScheduleForm({
     });
   }, [formSources]);
 
-  // Keep following the workspace default as the catalog resolves it.
-  const followedDefault = draft.modelFollowsDefault ? modelCatalog.defaultSelection : null;
+  // Keep following the default as the catalog resolves it: the model of the
+  // agent the automation runs with when it has one, else the workspace's.
+  const workspaceAgents = useAgents(workspaceId);
+  const followedAgent = draft.agentId
+    ? workspaceAgents.agents?.find((entry) => entry.id === draft.agentId)
+    : undefined;
+  const followedModel = followedAgent?.model ?? null;
+  const followedEffort = followedAgent?.reasoningEffort ?? null;
+  const defaultModelSelection = useMemo(
+    () =>
+      followedModelSelection({
+        agent:
+          followedModel || followedEffort
+            ? { model: followedModel, reasoningEffort: followedEffort }
+            : null,
+        rows: modelCatalog.rows,
+        defaultSelection: modelCatalog.defaultSelection,
+      }),
+    [followedEffort, followedModel, modelCatalog.defaultSelection, modelCatalog.rows],
+  );
+  const followedDefault = draft.modelFollowsDefault ? defaultModelSelection : null;
   useEffect(() => {
     if (!followedDefault) return;
     setDraft((current) =>
@@ -856,7 +876,6 @@ function AgentScheduleForm({
   }, [draft.executionTarget, draft.machineSandboxId, inheritsChatSettings, sharedMachines]);
 
   /* ----- destination chats */
-  const workspaceAgents = useAgents(workspaceId);
   const [sessions, setSessions] = useState<Session[]>([]);
   // An agent's automation posts only into that agent's chats, read filtered by
   // the server; the chosen chat is always read in full into `sessions`.
@@ -1799,7 +1818,7 @@ function AgentScheduleForm({
               draft={draft}
               update={update}
               modelRows={modelCatalog.rows}
-              defaultModelSelection={modelCatalog.defaultSelection}
+              defaultModelSelection={defaultModelSelection}
               modelsLoading={modelCatalog.loading}
               modelsError={modelCatalog.error}
               existingChat={draft.runMode === "existing_session"}

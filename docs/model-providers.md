@@ -2242,6 +2242,14 @@ catalog, but it is only the last resort for new work that names no model. The
 server resolves the default in `packages/core/src/default-session-model.ts`,
 first match wins:
 
+0. `agent`: when the work is with an agent that has its own model (a chat's
+   `agentId`, or an automation's `agentConfig.agentId`), that model with the
+   agent's reasoning level or the model's own default, while whoever the work
+   runs as can select it. Otherwise the steps below apply as for any other
+   work, and an agent's own reasoning level, when it has one, replaces the
+   level of whichever step matched (fitted to that model). See
+   [agents](agents.md#model). The workspace catalog's `defaultSelection` is
+   not about any agent and never reports this step.
 1. `workspace`: the saved workspace default (`settings.sessionDefaults`), while
    it is selectable in the workspace. Its saved reasoning is clamped to the
    highest effort the model supports today at or below it.

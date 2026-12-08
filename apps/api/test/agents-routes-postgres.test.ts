@@ -1,7 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Permission } from "@opengeni/contracts";
 import { signDelegatedAccessToken } from "@opengeni/contracts";
-import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
+import {
+  resolveScheduledTaskDefaultModel,
+  resolveScheduledTaskPreflightModel,
+  type ApiRouteDeps,
+  type SessionWorkflowClient,
+} from "@opengeni/core";
+import type { Settings } from "@opengeni/config";
 import { createDb, createSession, listSlackAgentChats, type DbClient } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -18,6 +24,7 @@ const DELEGATION_SECRET = "agents-api-test-secret";
 let shared: SharedTestDatabase | null = null;
 let client: DbClient;
 let app: ReturnType<typeof createApp>;
+let settings: Settings;
 
 type Workspace = { accountId: string; workspaceId: string };
 
@@ -101,13 +108,14 @@ beforeAll(async () => {
   shared = await acquireSharedTestDatabase("api-agents");
   if (!shared) return;
   client = createDb(shared.appUrl);
+  settings = testSettings({
+    databaseUrl: shared.appUrl,
+    productAccessMode: "managed",
+    delegationSecret: DELEGATION_SECRET,
+    sandboxBackend: "none",
+  });
   const deps = {
-    settings: testSettings({
-      databaseUrl: shared.appUrl,
-      productAccessMode: "managed",
-      delegationSecret: DELEGATION_SECRET,
-      sandboxBackend: "none",
-    }),
+    settings,
     db: client.db,
     bus: new MemoryEventBus(),
     workflowClient: new WorkflowStub(),
@@ -474,6 +482,147 @@ describe("agents through the API (real PostgreSQL)", () => {
     ).toMatchObject({ name: "Plain agent", setupInstructions: "Be brief." });
     expect((await call(alice, "DELETE", `${templates}/${id}`)).status).toBe(200);
     expect(await shared.admin`select id from agents where id = ${id}`).toHaveLength(0);
+  }, 180_000);
+
+  test("an agent's own model: saved, validated, and used by a chat that names none", async () => {
+    if (!shared) return;
+    const workspace = await freshWorkspace("agents model");
+    await member(workspace, "user:alice");
+    const alice = await bearer(workspace, "user:alice", PERSON);
+    const agents = `/v1/workspaces/${workspace.workspaceId}/agents`;
+    const sessions = `/v1/workspaces/${workspace.workspaceId}/sessions`;
+
+    // No model of its own: it follows the workspace default, as before.
+    const plain = (await call(alice, "POST", agents, { name: "Planner" })).json.agent;
+    expect(plain).toMatchObject({ model: null, reasoningEffort: null });
+    const followsDefault = await call(alice, "POST", sessions, {
+      initialMessage: "Plan the week",
+      agentId: plain.id,
+    });
+    expect(followsDefault.status).toBe(202);
+    expect(followsDefault.json.model).toBe("scripted-model");
+
+    // A reasoning level of its own, on the workspace default model: its
+    // chats and its triggers' runs use that model with the agent's level.
+    const levelOnly = await call(alice, "PATCH", `${agents}/${plain.id}`, {
+      expectedVersion: 1,
+      reasoningEffort: "low",
+    });
+    expect(levelOnly.status).toBe(200);
+    expect(levelOnly.json.agent).toMatchObject({ model: null, reasoningEffort: "low" });
+    expect(followsDefault.json.reasoningEffort).not.toBe("low");
+    const defaultWithLevel = await call(alice, "POST", sessions, {
+      initialMessage: "Plan the week",
+      agentId: plain.id,
+    });
+    expect(defaultWithLevel.json).toMatchObject({
+      model: "scripted-model",
+      reasoningEffort: "low",
+    });
+
+    // A model the workspace doesn't offer, and a reasoning level the chosen
+    // model doesn't offer, are refused.
+    expect(
+      (await call(alice, "POST", agents, { name: "Ghost", model: "no-such-model" })).status,
+    ).toBe(422);
+    expect(
+      (
+        await call(alice, "PATCH", `${agents}/${plain.id}`, {
+          expectedVersion: 2,
+          model: "gpt-5.6-sol",
+          reasoningEffort: "none",
+        })
+      ).status,
+    ).toBe(422);
+
+    // Choosing a model keeps the level, which that model offers too.
+    const withModel = await call(alice, "PATCH", `${agents}/${plain.id}`, {
+      expectedVersion: 2,
+      model: "gpt-5.6-sol",
+    });
+    expect(withModel.status).toBe(200);
+    expect(withModel.json.agent).toMatchObject({ model: "gpt-5.6-sol", reasoningEffort: "low" });
+    expect(
+      (await call(alice, "GET", agents)).json.agents.find(
+        (entry: { id: string }) => entry.id === plain.id,
+      ),
+    ).toMatchObject({ model: "gpt-5.6-sol", reasoningEffort: "low" });
+
+    // A chat with the agent that names no model runs on the agent's.
+    const own = await call(alice, "POST", sessions, {
+      initialMessage: "Plan the week",
+      agentId: plain.id,
+    });
+    expect(own.status).toBe(202);
+    expect(own.json).toMatchObject({ model: "gpt-5.6-sol", reasoningEffort: "low" });
+    // So does a trigger's run that names none; without an agent, or with a
+    // model of its own, a run is untouched.
+    const run = {
+      id: crypto.randomUUID(),
+      ...workspace,
+      ownerSubjectId: "user:alice",
+      createdBy: { subjectId: "user:alice" },
+    } as never as Parameters<typeof resolveScheduledTaskDefaultModel>[2];
+    expect(
+      await resolveScheduledTaskDefaultModel(client.db, settings, {
+        ...run,
+        agentConfig: { agentId: plain.id },
+      }),
+    ).toMatchObject({ model: "gpt-5.6-sol", reasoningEffort: "low", source: "agent" });
+    expect(await resolveScheduledTaskDefaultModel(client.db, settings, run)).toMatchObject({
+      model: "scripted-model",
+      reasoningEffort: followsDefault.json.reasoningEffort,
+    });
+    expect(
+      await resolveScheduledTaskPreflightModel(client.db, settings, {
+        ...run,
+        runMode: "new_session_per_run",
+        targetSessionId: null,
+        reusableSessionId: null,
+        agentConfig: { agentId: plain.id },
+      } as never),
+    ).toBe("gpt-5.6-sol");
+    // A chat that names one keeps its own.
+    const explicit = await call(alice, "POST", sessions, {
+      initialMessage: "Plan the week",
+      agentId: plain.id,
+      model: "scripted-model",
+    });
+    expect(explicit.json.model).toBe("scripted-model");
+    // A chat without the agent is untouched.
+    const other = await call(alice, "POST", sessions, { initialMessage: "Hello" });
+    expect(other.json.model).toBe("scripted-model");
+
+    // Another edit leaves both; a new model keeps a level it offers; each
+    // goes back to the workspace default on its own.
+    const renamed = await call(alice, "PATCH", `${agents}/${plain.id}`, {
+      expectedVersion: 3,
+      name: "Week planner",
+    });
+    expect(renamed.json.agent).toMatchObject({ model: "gpt-5.6-sol", reasoningEffort: "low" });
+    const swapped = await call(alice, "PATCH", `${agents}/${plain.id}`, {
+      expectedVersion: 4,
+      model: "gpt-5.6-luna",
+    });
+    expect(swapped.json.agent).toMatchObject({ model: "gpt-5.6-luna", reasoningEffort: "low" });
+    const cleared = await call(alice, "PATCH", `${agents}/${plain.id}`, {
+      expectedVersion: 5,
+      model: null,
+    });
+    expect(cleared.json.agent).toMatchObject({ model: null, reasoningEffort: "low" });
+    const plainAgain = await call(alice, "PATCH", `${agents}/${plain.id}`, {
+      expectedVersion: 6,
+      reasoningEffort: null,
+    });
+    expect(plainAgain.json.agent).toMatchObject({ model: null, reasoningEffort: null });
+    const again = await call(alice, "POST", sessions, {
+      initialMessage: "Plan the week",
+      agentId: plain.id,
+    });
+    expect(again.json).toMatchObject({
+      model: "scripted-model",
+      reasoningEffort: followsDefault.json.reasoningEffort,
+    });
   }, 180_000);
 
   test("a chat started with an agent runs on its current revision; chats list by privacy", async () => {

@@ -252,6 +252,7 @@ import { ComposerAgentChip } from "../components/agents/composer-agent-chip";
 import { agentAvatar } from "../lib/agent-avatar";
 import { useAgents } from "../lib/agents";
 import { AGENT_ONLY_ME_CHAT, useComposerAgent } from "../lib/composer-agent";
+import { composerAgentModelStep } from "../lib/composer-agent-model";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
 
 const useCommitSynchronousEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -1216,6 +1217,49 @@ function SessionsIndexRouteContent({
     context.latencyMode,
     modelCatalog.rows,
     pendingFallbackModel,
+    setLatencyMode,
+    setModel,
+    setReasoningEffort,
+  ]);
+  // A chat started with an agent that has its own model or reasoning level
+  // shows them until the person chooses another; leaving the agent returns
+  // to the workspace default (see composerAgentModelStep).
+  const agentModelAppliedRef = useRef(false);
+  const composerAgentOwnModel = composerAgent.agent?.model ?? null;
+  const composerAgentOwnEffort = composerAgent.agent?.reasoningEffort ?? null;
+  useEffect(() => {
+    if (modelCatalog.loading || newSessionDraft.loading) return;
+    const step = composerAgentModelStep({
+      agent:
+        composerAgentOwnModel || composerAgentOwnEffort
+          ? { model: composerAgentOwnModel, reasoningEffort: composerAgentOwnEffort }
+          : null,
+      agentLoading: composerAgent.loading,
+      modelProvided,
+      rows: modelCatalog.rows,
+      current: { model: context.model, effort: context.reasoningEffort },
+      defaultSelection: modelCatalog.defaultSelection,
+      applied: agentModelAppliedRef.current,
+    });
+    agentModelAppliedRef.current = step.applied;
+    if (!step.set) return;
+    setModel(step.set.row.id);
+    setReasoningEffort(step.set.effort);
+    // Keep the speed only where the model runs it, as any other swap does.
+    const fitted = coveredModelChoice(step.set.row, step.set.effort, context.latencyMode);
+    if (fitted?.latencyMode) setLatencyMode(fitted.latencyMode);
+  }, [
+    composerAgent.loading,
+    composerAgentOwnEffort,
+    composerAgentOwnModel,
+    context.latencyMode,
+    context.model,
+    context.reasoningEffort,
+    modelCatalog.defaultSelection,
+    modelCatalog.loading,
+    modelCatalog.rows,
+    modelProvided,
+    newSessionDraft.loading,
     setLatencyMode,
     setModel,
     setReasoningEffort,
