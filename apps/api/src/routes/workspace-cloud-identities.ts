@@ -227,12 +227,15 @@ export function registerWorkspaceCloudIdentityRoutes(
       return;
     }
     // A private install's clouds read the issuer from the static location;
-    // each save publishes it again, so a new bucket fills on the next save.
+    // each save publishes it again, so a new bucket fills on the next save
+    // (an organization admin's, when the copy had lost the next key).
     // Read again just before writing, so a rotation that committed meanwhile
     // is not overwritten with older keys.
     await publishOrganizationIdentityIssuerQuietly(
+      deps.db,
       deps.settings,
       (await getOrganizationIdentityIssuerKey(deps.db, accountId)) ?? key,
+      () => authorizeOrganizationIntegrationAdministration(c, deps, accountId, true),
     );
   };
 

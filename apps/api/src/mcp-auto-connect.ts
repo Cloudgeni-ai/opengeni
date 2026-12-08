@@ -60,7 +60,6 @@ import {
   connectMemberToOrganizationConnector,
   identityIssuerListsKey,
   identityIssuerServedLive,
-  publishOrganizationIdentityIssuer,
   publishOrganizationIdentityIssuerAndRecord,
   requireAccessContext,
   requireAccessGrantAuthorization,
@@ -747,62 +746,60 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
           identityIssuerBaseUrl(deps.settings)!,
           actor.accountId,
         );
-        const listed = await identityIssuerListsKey(deps.settings, actor.accountId, nextKeyId);
         if (deps.settings.identityIssuerBucket) {
-          const publication = await publishOrganizationIdentityIssuer(deps.settings, current);
+          // Only what the public URL serves is what clouds see: a write that
+          // may have restored a lost next key starts its day again.
+          const publication = await administrationResponse(() =>
+            publishOrganizationIdentityIssuerAndRecord(deps.db, deps.settings, current, authorize),
+          );
           if (!publication.published) {
             throw new HTTPException(409, {
               message:
                 `Not rotated: the next key must be published first. ${publication.message ?? ""}`.trim(),
             });
           }
-          // A write is not proof: only what the public URL serves is what
-          // clouds see. Unverified, the write may have repaired a lost key,
-          // so the next key waits a day from now.
-          if (listed === null) {
-            const recorded = await administrationResponse(() =>
-              markOrganizationIdentityNextKeyPublished(
-                deps.db,
-                { accountId: actor.accountId },
-                nextKeyId,
-                authorize,
-                { restart: true },
-              ),
-            );
+          if (publication.restarted) {
             const after = new Date(
-              (recorded?.nextPublishedAt ?? new Date()).getTime() +
+              (publication.restarted.nextPublishedAt ?? new Date()).getTime() +
                 IDENTITY_KEY_ROTATION_SPACING_HOURS * 3_600_000,
             );
             throw new HTTPException(409, {
-              message: `Not rotated: Opengeni wrote the issuer documents again, but could not read ${jwksUri} to check that it lists the next key ${nextKeyId}. Make that URL publicly readable, then rotate after ${after.toISOString()}.`,
+              message:
+                publication.restarted.listed === false
+                  ? `Not rotated: ${jwksUri} did not list the next key ${nextKeyId}, so Opengeni wrote it again. Check that this URL is publicly readable, then rotate after ${after.toISOString()}.`
+                  : `Not rotated: Opengeni wrote the issuer documents again, but could not read ${jwksUri} to check that it lists the next key ${nextKeyId}. Make that URL publicly readable, then rotate after ${after.toISOString()}.`,
             });
           }
-        } else if (listed !== true) {
-          throw new HTTPException(409, {
-            message:
-              listed === false
-                ? `Not rotated: ${jwksUri} does not list the next key ${nextKeyId} yet. Copy the issuer documents there (GET this deployment's own …/identity/jwks.json and …/.well-known/openid-configuration), then rotate a day later.`
-                : `Not rotated: Opengeni could not read ${jwksUri} to check that it lists the next key ${nextKeyId}. Make it reachable, then rotate again.`,
-          });
-        }
-        // A copy that had lost the next key restarts its day.
-        const recorded = await administrationResponse(() =>
-          markOrganizationIdentityNextKeyPublished(
-            deps.db,
-            { accountId: actor.accountId },
-            nextKeyId,
-            authorize,
-            { restart: listed === false },
-          ),
-        );
-        if (listed === false) {
-          const after = new Date(
-            (recorded?.nextPublishedAt ?? new Date()).getTime() +
-              IDENTITY_KEY_ROTATION_SPACING_HOURS * 3_600_000,
+        } else {
+          const listed = await identityIssuerListsKey(deps.settings, actor.accountId, nextKeyId);
+          if (listed !== true) {
+            // A copy that lost the key starts its day again once it lists it.
+            if (current.nextPublishedAt) {
+              await administrationResponse(() =>
+                markOrganizationIdentityNextKeyPublished(
+                  deps.db,
+                  { accountId: actor.accountId },
+                  nextKeyId,
+                  authorize,
+                  { clear: true },
+                ),
+              );
+            }
+            throw new HTTPException(409, {
+              message:
+                listed === false
+                  ? `Not rotated: ${jwksUri} does not list the next key ${nextKeyId} yet. Copy the issuer documents there (GET this deployment's own …/identity/jwks.json and …/.well-known/openid-configuration), then rotate a day later.`
+                  : `Not rotated: Opengeni could not read ${jwksUri} to check that it lists the next key ${nextKeyId}. Make it reachable, then rotate a day later.`,
+            });
+          }
+          await administrationResponse(() =>
+            markOrganizationIdentityNextKeyPublished(
+              deps.db,
+              { accountId: actor.accountId },
+              nextKeyId,
+              authorize,
+            ),
           );
-          throw new HTTPException(409, {
-            message: `Not rotated: ${jwksUri} did not list the next key ${nextKeyId}, so Opengeni wrote it again. Check that this URL is publicly readable, then rotate after ${after.toISOString()}.`,
-          });
         }
       }
     }

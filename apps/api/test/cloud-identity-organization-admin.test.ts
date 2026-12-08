@@ -243,6 +243,7 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
     // A stand-in for the public bucket: it keeps what Opengeni writes, or refuses.
     const written = new Map<string, string>();
     let refuse = false;
+    let refuseDiscovery = false;
     let unreadable = false;
     const bucket = Bun.serve({
       port: 0,
@@ -258,6 +259,8 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
         }
         if (refuse)
           return new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 });
+        if (refuseDiscovery && path.includes("/.well-known/"))
+          return new Response("<Error><Code>InternalError</Code></Error>", { status: 500 });
         if (request.method === "PUT") written.set(path, await request.text());
         return new Response("", { status: 200, headers: { etag: '"x"' } });
       },
@@ -352,6 +355,50 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
       expect(retried.status).toBe(409);
       expect(retried.text).toContain("Rotate after");
       expect((await keys()).key_id).toBe(after.key_id);
+
+      // A partial write that restores the lost key but fails on the
+      // discovery documents leaves it unpublished: no retry promotes it.
+      written.set(jwks, JSON.stringify({ keys: [] }));
+      await shared.admin`update organization_identity_issuers
+        set next_published_at = now() - interval '25 hours' where account_id = ${accountId}::uuid`;
+      refuseDiscovery = true;
+      const partial = await send(owner, "POST", `/v1/organizations/${accountId}/identity/rotate`);
+      expect(partial.status).toBe(409);
+      expect(partial.text).toContain("next key must be published first");
+      expect(written.get(jwks)).toContain(after.next_key_id);
+      expect((await keys()).next_published_at).toBeNull();
+      const partialRetry = await send(
+        owner,
+        "POST",
+        `/v1/organizations/${accountId}/identity/rotate`,
+      );
+      expect(partialRetry.status).toBe(409);
+      expect((await keys()).key_id).toBe(after.key_id);
+      refuseDiscovery = false;
+      const recovered = await send(owner, "POST", `/v1/organizations/${accountId}/identity/rotate`);
+      expect(recovered.status).toBe(409);
+      expect(recovered.text).toContain("Rotate after");
+      expect((await keys()).key_id).toBe(after.key_id);
+
+      // Publishing again repairs a lost key the same way: its day restarts.
+      written.set(jwks, JSON.stringify({ keys: [] }));
+      await shared.admin`update organization_identity_issuers
+        set next_published_at = now() - interval '25 hours' where account_id = ${accountId}::uuid`;
+      const republished = await send(
+        owner,
+        "POST",
+        `/v1/organizations/${accountId}/identity/publish`,
+      );
+      expect(republished.status, republished.text).toBe(200);
+      expect(written.get(jwks)).toContain(after.next_key_id);
+      const afterPublish = await send(
+        owner,
+        "POST",
+        `/v1/organizations/${accountId}/identity/rotate`,
+      );
+      expect(afterPublish.status).toBe(409);
+      expect(afterPublish.text).toContain("Rotate after");
+      expect((await keys()).key_id).toBe(after.key_id);
     } finally {
       bucket.stop(true);
     }
@@ -395,6 +442,20 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
       const tooSoon = await rotate();
       expect(tooSoon.status).toBe(409);
       expect(tooSoon.text).toContain("Rotate after");
+
+      // A copy that loses the key starts its day again once it lists it.
+      const documents = copied.get(`/issuer${path}`)!;
+      copied.delete(`/issuer${path}`);
+      await shared.admin`update organization_identity_issuers
+        set next_published_at = now() - interval '25 hours' where account_id = ${accountId}::uuid`;
+      const lost = await rotate();
+      expect(lost.status).toBe(409);
+      expect(lost.text).toContain(`does not list the next key ${created!.next_key_id}`);
+      copied.set(`/issuer${path}`, documents);
+      const recopied = await rotate();
+      expect(recopied.status).toBe(409);
+      expect(recopied.text).toContain("Rotate after");
+
       await shared.admin`update organization_identity_issuers
         set next_published_at = now() - interval '25 hours' where account_id = ${accountId}::uuid`;
       const rotated = await rotate();

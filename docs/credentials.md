@@ -357,9 +357,13 @@ never signs with a key a cloud has not fetched. With
 `OPENGENI_IDENTITY_ISSUER_URL`, the next key counts as published once the
 public `jwks.json` there lists it: rotate checks that copy first, writes the
 current keys when Opengeni has the bucket (refusing if the write fails),
-and starts the day again if the copy had lost the next key. Without a
+and starts the day again if the copy had lost the next key or could not be
+read. Every write (rotate, publish, a save) does the same, and a partial
+write leaves the next key unpublished until a complete one. Without a
 bucket the operator copies the documents, and rotate says which key is
-missing until they do. Google Cloud providers that were given uploaded keys
+missing until they do; a copy restored later starts its day again only if a
+rotate saw it missing, so after restoring one wait a day before rotating.
+Google Cloud providers that were given uploaded keys
 (`--jwk-json-path`) need the new `jwks.json` uploaded after each rotation and
 before the next one; providers that fetch the issuer need nothing.
 

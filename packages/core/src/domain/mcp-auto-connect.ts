@@ -254,7 +254,7 @@ export async function ensureOrganizationIdentityIssuer(input: {
     { nextPublished: identityIssuerServedLive(input.settings) },
   );
   const issuerBase = identityIssuerBaseUrl(input.settings)!;
-  await publishOrganizationIdentityIssuerQuietly(input.settings, key);
+  await publishOrganizationIdentityIssuerQuietly(input.db, input.settings, key, input.authorize);
   return {
     issuer: organizationIdentityIssuerUrl(issuerBase, input.accountId),
     jwksUri: organizationIdentityJwksUrl(issuerBase, input.accountId),

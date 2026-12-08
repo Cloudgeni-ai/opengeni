@@ -120,38 +120,75 @@ export async function identityIssuerListsKey(
   }
 }
 
+/** A publication, and whether it restarted the next key's day. */
+export type RecordedIssuerPublication = IssuerPublication & {
+  /**
+   * The public copy did not list (false) or could not be read to check
+   * (null) a next key already recorded as published, so this write may have
+   * restored it: its day starts again from a complete write.
+   */
+  restarted: { listed: false | null; nextPublishedAt: Date | null } | null;
+};
+
 /**
  * Publishes, then records that the next key reached the static location, so
- * it may start signing a day later. Organization admins only.
+ * it may start signing a day later. Every write to the bucket goes through
+ * here: one that may restore a lost next key first forgets when it was
+ * published, so a partial or failed write leaves it unpublished and only a
+ * complete one starts its day again. Organization admins only.
  */
 export async function publishOrganizationIdentityIssuerAndRecord(
   db: Database,
   settings: Settings,
   key: OrganizationIdentityIssuerKey,
   authorize: AuthorizeOrganizationConnectorAdministration,
-): Promise<IssuerPublication> {
+): Promise<RecordedIssuerPublication> {
+  const nextKeyId = key.nextKeyId;
+  let listedBefore: boolean | null = true;
+  if (settings.identityIssuerBucket && nextKeyId && key.nextPublishedAt) {
+    listedBefore = await identityIssuerListsKey(settings, key.accountId, nextKeyId);
+    if (listedBefore !== true) {
+      await markOrganizationIdentityNextKeyPublished(
+        db,
+        { accountId: key.accountId },
+        nextKeyId,
+        authorize,
+        { clear: true },
+      );
+    }
+  }
+  const unrecorded = !key.nextPublishedAt || listedBefore !== true;
   const publication = await publishOrganizationIdentityIssuer(settings, key);
-  if (publication.published && key.nextKeyId && !key.nextPublishedAt) {
-    await markOrganizationIdentityNextKeyPublished(
+  let nextPublishedAt = unrecorded ? null : key.nextPublishedAt;
+  if (publication.published && nextKeyId && unrecorded) {
+    const recorded = await markOrganizationIdentityNextKeyPublished(
       db,
       { accountId: key.accountId },
-      key.nextKeyId,
+      nextKeyId,
       authorize,
     );
+    nextPublishedAt = recorded?.nextPublishedAt ?? null;
   }
-  return publication;
+  return {
+    ...publication,
+    restarted: listedBefore === true ? null : { listed: listedBefore, nextPublishedAt },
+  };
 }
 
 /**
  * Publishes after a key is created or used for a new trust, without failing
- * the caller: the admin can publish again from the organization's issuer.
+ * the caller. It records like an admin's publish; for anyone else, a write
+ * that would need the record is skipped and the admin publishes again from
+ * the organization's issuer.
  */
 export async function publishOrganizationIdentityIssuerQuietly(
+  db: Database,
   settings: Settings,
   key: OrganizationIdentityIssuerKey,
+  authorize: AuthorizeOrganizationConnectorAdministration,
 ): Promise<void> {
   try {
-    const result = await publishOrganizationIdentityIssuer(settings, key);
+    const result = await publishOrganizationIdentityIssuerAndRecord(db, settings, key, authorize);
     if (result.message) {
       console.warn("[identity-issuer] issuer documents not published", {
         accountId: key.accountId,
@@ -159,7 +196,7 @@ export async function publishOrganizationIdentityIssuerQuietly(
       });
     }
   } catch (error) {
-    console.warn("[identity-issuer] issuer documents not published", {
+    console.warn("[identity-issuer] issuer documents not published or not recorded", {
       accountId: key.accountId,
       error: error instanceof Error ? error.message : String(error),
     });
