@@ -674,11 +674,11 @@ keep the machine's own credentials, as do remote spellings in other letter
 case (use the exact remote the prompt lists). An explicit https
 `remote.<name>.pushurl` for the person's repository is rewritten like the
 remote, so that push goes through the broker as the person. A machine Git
-rule (`insteadOf` or `pushInsteadOf`) for exactly the repository's https
-URL is the one exception Git config can't override: two rules that match
-equally long go to the one Git read first, which is the machine's, so such a
-deliberate per-repository machine setting keeps working as the machine set
-it. A process started by a command keeps that command's bearer until it
+rule for exactly the repository's https URL is the one exception Git config
+can't override: two rules that match equally long go to the one Git read
+first, which is the machine's. An exact machine `pushInsteadOf` therefore
+sends pushes along the machine's route; an exact machine `insteadOf` takes
+over fetches only, and pushes still go through the broker. A process started by a command keeps that command's bearer until it
 expires.
 
 When the person's identity can't be used (the connection needs reconnecting,
