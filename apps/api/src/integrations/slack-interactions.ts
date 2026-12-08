@@ -5945,7 +5945,9 @@ async function acceptSlackReactionTask(
  * message continuing a chat passes: their linked identity, their access to the
  * chat's workspace, and to the chat itself, and the bot still serving that
  * workspace. A refused reply says so in the thread; a reply from anyone else,
- * is dropped. False when no chat sent the thread's direct message.
+ * is dropped. Only a message the person wrote counts as a reply: a shortcut on
+ * a message there takes its usual path. False when no chat sent the thread's
+ * direct message.
  */
 async function continueSlackBotDirectMessageThread(
   deps: ApiRouteDeps,
@@ -5954,6 +5956,7 @@ async function continueSlackBotDirectMessageThread(
   botUserId: string,
   entry: SlackInteractionInboxEntry,
 ): Promise<boolean> {
+  if (entry.triggerKind !== "thread_reply" && entry.triggerKind !== "app_mention") return false;
   if (!entry.slackThreadTs || !slackChannelIsDirectMessage(entry.slackChannelId)) return false;
   const sent = await findSlackBotDirectMessageThread(deps.db, {
     ...home,

@@ -797,7 +797,8 @@ still starts the person's own chat.
 
 A reply in the thread of a direct message a chat sent reaches that chat as a new
 message, whether or not it mentions the bot; it never starts a chat of its own,
-and a thread that already has its own Slack chat keeps it. Only the person the
+and a thread that already has its own Slack chat keeps it. A message shortcut on
+a message there takes its usual path. Only the person the
 message went to can reply into it, and only under
 the checks any Slack message continuing a chat passes: a linked Slack identity
 (otherwise the reply gets a link prompt), access to the chat's workspace with
@@ -805,11 +806,14 @@ the checks any Slack message continuing a chat passes: a linked Slack identity
 messages only from its owner, an open agent's chat only as the agent), and, for a
 chat in a workspace the bot is shared with, a share that is still active. A
 refused reply gets one line in the thread saying it couldn't be added. Images the
-person attaches are imported like other Slack attachments and are private to
-them. Sending records the bot's conversation and thread in
+person attaches are imported like other Slack attachments and follow the chat's
+audience: private to them in their own Slack-private chat, visible to the
+workspace in a workspace-shared chat, and left out with a notice in an Only-me
+chat started outside Slack. Sending records the bot's conversation and thread in
 `slack_bot_direct_messages` (migration `1920`); a reply into an existing thread
 records it only when the same chat holds that thread. A server on the previous
-release drops such replies, as before.
+release drops a plain reply, as before; given a reply that mentions the bot, it
+starts the person's own chat, which then keeps the thread.
 
 The read tools (`slack_bot_channel_history`, `slack_bot_thread_replies`,
 `slack_bot_list_files`, `slack_bot_file_info`, `slack_bot_file_content`) read a

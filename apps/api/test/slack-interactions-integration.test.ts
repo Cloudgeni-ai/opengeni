@@ -2302,6 +2302,34 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     await reply(recipient, "1730000000.000999", "Still about the new thing");
     expect(await userMessages(started[0]!.session_id)).toHaveLength(startedBefore + 1);
     expect(await userMessages(sharedChat.id)).toHaveLength(before + 3);
+
+    // A message shortcut on a message in a sent thread isn't a reply the person
+    // wrote: it takes its usual path and never reaches the sending chat.
+    value.slack.reactionContexts.set("D0SENTDM01:1730000000.000100", {
+      messages: [{ ts: "1730000000.000100", user: value.botUserId, text: "Can the import wait?" }],
+    });
+    await enqueueSlackInteractionInbox(client.db, {
+      accountId: value.owner.accountId,
+      workspaceId: value.owner.workspaceId,
+      connectionId: value.connectionId,
+      providerEventId: `shortcut:dm-${crypto.randomUUID()}`,
+      providerMessageId: `shortcut:dm-${crypto.randomUUID()}`,
+      slackTeamId: value.teamId,
+      slackUserId: recipient,
+      slackChannelId: "D0SENTDM01",
+      slackMessageTs: "1730000000.000100",
+      slackThreadTs: "1730000000.000100",
+      triggerKind: "message_shortcut",
+      text: "Can the import wait?",
+      hasFiles: false,
+    });
+    await drainAll(value.deps);
+    expect(await userMessages(sharedChat.id)).toHaveLength(before + 3);
+    expect(
+      (await userMessages(sharedChat.id)).some((message) =>
+        String(message.text).includes("Can the import wait?"),
+      ),
+    ).toBe(false);
   }, 60_000);
 
   test("App Home publishes only currently authorized tasks from the linked workspace", async () => {
