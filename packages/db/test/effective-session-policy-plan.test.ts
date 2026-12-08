@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import type { SessionTurnSource } from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import type postgres from "postgres";
 import { sqlParameterLiteral } from "./helpers/sql-literal";
@@ -331,7 +332,7 @@ async function policySession(grant: { accountId: string; workspaceId: string }) 
   });
 }
 
-type SyntheticTurn = { id: string; sessionId: string; source: string; model: string };
+type SyntheticTurn = { id: string; sessionId: string; source: SessionTurnSource; model: string };
 type SyntheticEvent = {
   sessionId: string;
   turnId: string | null;
@@ -472,7 +473,7 @@ test("after a settings write, a schedule's long run of automated turns is not wa
   const quietTurns: SyntheticTurn[] = [];
   for (let index = 0; index < AUTOMATED_RUNS; index += 1) {
     const id = crypto.randomUUID();
-    quietTurns.push({ id, sessionId: quiet.id, source: "event_trigger", model: "automated-model" });
+    quietTurns.push({ id, sessionId: quiet.id, source: "system", model: "automated-model" });
     quietEvents.push(
       { sessionId: quiet.id, turnId: id, sequence: 2000 + index * 2, type: "turn.queued" },
       { sessionId: quiet.id, turnId: id, sequence: 2001 + index * 2, type: "turn.started" },
@@ -497,7 +498,7 @@ test("the bounded read picks the same turn as the full walk for any history", as
     seed = (seed * 1103515245 + 12345) % 2147483648;
     return seed / 2147483648;
   };
-  const sources = ["user", "api", "scheduled_task", "event_trigger", "agent"];
+  const sources = ["user", "api", "scheduled_task", "system", "goal"] as const;
   const sessions: string[] = [];
   const turns: SyntheticTurn[] = [];
   const events: SyntheticEvent[] = [];
@@ -597,7 +598,7 @@ test("the bounded read picks the same turn as the full walk for any history", as
       const session = await policySession(grant);
       sessions.push(session.id);
       let sequence = 1000;
-      const turn = (source: string, model: string) => {
+      const turn = (source: SessionTurnSource, model: string) => {
         const id = crypto.randomUUID();
         turns.push({ id, sessionId: session.id, source, model });
         return id;
@@ -680,7 +681,7 @@ async function personHeavyChat(personTurns: number, runs: number) {
   const turns: SyntheticTurn[] = [];
   const events: SyntheticEvent[] = [];
   let sequence = 1000;
-  const add = (source: string, model: string) => {
+  const add = (source: SessionTurnSource, model: string) => {
     const id = crypto.randomUUID();
     turns.push({ id, sessionId: session.id, source, model });
     events.push(
