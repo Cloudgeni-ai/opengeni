@@ -1,13 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import type {
   Recording,
+  RecordingImage,
   RecordingSpeaker,
   RecordingTranscriptPage,
   RecordingTranscriptSegment,
   RecordingTranscriptVersion,
 } from "@opengeni/contracts";
 
-import { isKeepingRecordingAudio, useRecording, useTranscript } from "../src/hooks/use-recordings";
+import {
+  isKeepingRecordingAudio,
+  useRecording,
+  useRecordingImages,
+  useTranscript,
+} from "../src/hooks/use-recordings";
 import { WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderHook } from "./render-hook";
 
@@ -275,5 +281,52 @@ describe("useRecording", () => {
       isKeepingRecordingAudio(meeting({ audioDeletedAt: "2026-10-24T10:00:00.000Z" }), ended),
     ).toBe(false);
     expect(isKeepingRecordingAudio(meeting({ state: "processing" }), ended)).toBe(false);
+  });
+});
+
+describe("useRecordingImages", () => {
+  test("fetches new links before the first one runs out, without polling", async () => {
+    let lists = 0;
+    const image = (expiresInMs: number): RecordingImage => ({
+      id: "44444444-4444-4444-8444-444444444444",
+      positionMilliseconds: 12_000,
+      capturedAt: "2026-12-08T10:00:00.000Z",
+      source: "screenshot",
+      mimeType: "image/png",
+      byteLength: 1_000,
+      width: 100,
+      height: 100,
+      context: null,
+      state: "uploaded",
+      createdBy: "subject",
+      createdAt: "2026-12-08T10:00:00.000Z",
+      url: `https://storage.example/image?read=${lists}`,
+      urlExpiresAt: new Date(Date.now() + expiresInMs).toISOString(),
+    });
+    const recordings = {
+      listRecordingImages: async () => {
+        lists += 1;
+        // The first link runs out in 2 s; the next one lasts an hour.
+        return { images: [image(lists === 1 ? 2_000 : 3_600_000)] };
+      },
+      createRecordingImage: async () => {
+        throw new Error("unused");
+      },
+      completeRecordingImage: async () => {
+        throw new Error("unused");
+      },
+      deleteRecordingImage: async () => undefined,
+    };
+    const hook = await renderHook(
+      () => useRecordingImages(RECORDING_ID, { recordings, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+    await flush();
+    expect(lists).toBe(1);
+    await actRun(async () => await new Promise((resolve) => setTimeout(resolve, 1_300)));
+    await flush();
+    expect(lists).toBe(2);
+    expect(hook.result.current.images[0]?.url).toBe("https://storage.example/image?read=2");
+    await hook.unmount();
   });
 });

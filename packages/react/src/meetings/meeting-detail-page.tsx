@@ -22,6 +22,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CreditCardIcon,
+  ImagePlusIcon,
   LayersIcon,
   LoaderCircleIcon,
   LockIcon,
@@ -36,6 +37,7 @@ import {
   recordingTranscriptImported,
   type Recording,
   type RecordingNote,
+  type RecordingImage,
   type RecordingPerson,
   type RecordingTranscriptVersion,
   type RecordingTranscriptionModel,
@@ -62,6 +64,7 @@ import {
   useRecording,
   useRecordingModels,
   useRecordingNotes,
+  useRecordingImages,
   useRecordingPeople,
   useRecordingsClient,
   useLiveTranscript,
@@ -138,6 +141,17 @@ import {
 import { useMeetingRecorder, type MeetingRecorder } from "./recorder-context";
 import { MeetingsOverlayScope } from "./overlay-scope";
 import { StickyBarEdge, useStuckToTop } from "./sticky-bar-edge";
+import { LightboxProvider } from "../timeline/screenshot-lightbox";
+import {
+  AddMeetingImageButton,
+  MeetingImageGrid,
+  useMeetingImageAdder,
+  useMeetingImagePaste,
+  useMeetingImagePicker,
+} from "./meeting-images";
+
+/** While a meeting records, its images are checked this often, for ones added on another device. */
+const IMAGES_CAPTURING_POLL_MS = 15_000;
 
 const defaultText = createOpenGeniText();
 
@@ -766,6 +780,7 @@ function PhaseNotice({
   modelOf,
   fixes,
   onRetry,
+  onAddImage,
 }: {
   recording: Recording;
   recorder: MeetingRecorder | null;
@@ -777,13 +792,15 @@ function PhaseNotice({
   modelOf: (version: RecordingTranscriptVersion) => ModelAbout | null;
   fixes: TranscriptFixes;
   onRetry: (() => void) | undefined;
+  /** Pins a picture to the moment being recorded; absent when this viewer can't. */
+  onAddImage?: (() => void) | undefined;
 }) {
   const msg = useOpenGeniText();
   const showPurchasePrompts = useShowPurchasePrompts();
   const online = useOnline();
   const phase = meetingPhase(recording);
   if (phase.kind === "uploading" && recorder && (here === "recording" || here === "paused")) {
-    return <RecordingBar recorder={recorder} />;
+    return <RecordingBar recorder={recorder} onAddImage={onAddImage} />;
   }
   if (phase.kind === "uploading" && here === "waiting_for_connection") {
     const upload =
@@ -1131,6 +1148,39 @@ function MeetingDetailPageForRecording({
   const [namingFromAside, setNamingFromAside] = useState<string | null>(null);
   const [rememberingVoice, setRememberingVoice] = useState<RecordingPerson | null>(null);
   const notes = useRecordingNotes(recordingId, override);
+  // Images pinned to moments: added by the person who recorded the meeting,
+  // while it records (at the recorded time) or afterwards (where playback is).
+  const images = useRecordingImages(recordingId, {
+    ...override,
+    pollIntervalMs: recording?.state === "capturing" ? IMAGES_CAPTURING_POLL_MS : 0,
+  });
+  const addsImages = images.supported && recording?.ownerSubjectId === viewerSubjectId;
+  const imageAdder = useMeetingImageAdder(addsImages ? images.add : null);
+  const imageMoment = useRef<() => number>(() => 0);
+  // The recorded time while this device records it (with or without the live
+  // preview), otherwise where playback is.
+  imageMoment.current = () =>
+    recorder?.recordingId === recordingId &&
+    (recorder.state === "recording" || recorder.state === "paused")
+      ? recorder.elapsedMilliseconds
+      : Math.round(position);
+  const imagePosition = useCallback(() => imageMoment.current(), []);
+  useMeetingImagePaste(addsImages ? imageAdder : null, imagePosition);
+  const imagePicker = useMeetingImagePicker(addsImages ? imageAdder : null, imagePosition);
+  const removeImage = images.remove;
+  const deleteImage = useCallback(
+    (image: RecordingImage) =>
+      void removeImage(image.id).then(
+        () => toast.success(msg("meetings.images.removed")),
+        (error: unknown) =>
+          toast.error(msg("meetings.images.couldntRemoveImage"), { description: errorText(error) }),
+      ),
+    [removeImage, msg],
+  );
+  const imageMarkers = useMemo(
+    () => images.images.map((image) => image.positionMilliseconds),
+    [images.images],
+  );
   // The notes name a meeting nobody named: show that name once they arrive.
   // The name is written just after the notes, so it is read again shortly.
   const notesRevision = notes.notes?.revision ?? 0;
@@ -1834,6 +1884,12 @@ function MeetingDetailPageForRecording({
                     : msg("meetings.detailPage.transcribeAgain")}
                 </DropdownMenuItem>
               ) : null}
+              {addsImages ? (
+                <DropdownMenuItem onSelect={imagePicker.open}>
+                  <ImagePlusIcon aria-hidden="true" />
+                  {msg("meetings.images.addImage")}
+                </DropdownMenuItem>
+              ) : null}
               {owner ? (
                 <>
                   <DropdownMenuSeparator />
@@ -1859,6 +1915,22 @@ function MeetingDetailPageForRecording({
             {detail.content}
           </DetailAsideItem>
         ))}
+        {images.images.length > 0 || imageAdder.pending.length > 0 ? (
+          <DetailAsideItem label={msg("meetings.images.images")}>
+            <MeetingImageGrid
+              images={images.images}
+              pending={imageAdder.pending}
+              onSeek={sources.length > 0 ? (ms) => player.current?.playFrom(ms) : null}
+              paged={tab !== "transcript"}
+              onDelete={addsImages ? deleteImage : null}
+              action={
+                addsImages ? (
+                  <AddMeetingImageButton adder={imageAdder} position={imagePosition} />
+                ) : null
+              }
+            />
+          </DetailAsideItem>
+        ) : null}
         {speakerLabels.length > 0 ? (
           <DetailAsideItem label={msg("meetings.detailPage.speakers")}>
             <div className="grid w-full min-w-0 gap-1">
@@ -2068,210 +2140,229 @@ function MeetingDetailPageForRecording({
           actions={actions}
           readOnly={readOnly}
           onSeek={sources.length > 0 ? (ms) => player.current?.playFrom(ms) : null}
+          images={images.images}
+          pendingImages={imageAdder.pending}
+          onDeleteImage={addsImages ? deleteImage : undefined}
         />
       )}
     </>
   );
 
   return (
-    <DetailPage back={{ label: msg("meetings.detailPage.meetings"), onClick: onBack }}>
-      {header}
-      <div className="mt-6 grid gap-4 empty:hidden">
-        <PhaseNotice
-          recording={recording}
-          recorder={recorder}
-          here={here}
-          recordingElsewhere={previewing && !recordingHere}
-          modelOf={modelOf}
-          fixes={fixes}
-          onRetry={readOnly ? undefined : () => setRerunning(true)}
-        />
-        {phase.kind === "ready" ? (
-          <RerunNotice
-            versions={meeting.versions}
-            shownVersionNumber={phase.version.versionNumber}
-            modelName={modelName}
+    <LightboxProvider>
+      <DetailPage back={{ label: msg("meetings.detailPage.meetings"), onClick: onBack }}>
+        {header}
+        {imagePicker.input}
+        <div className="mt-6 grid gap-4 empty:hidden">
+          <PhaseNotice
+            recording={recording}
+            recorder={recorder}
+            here={here}
+            recordingElsewhere={previewing && !recordingHere}
             modelOf={modelOf}
             fixes={fixes}
             onRetry={readOnly ? undefined : () => setRerunning(true)}
+            onAddImage={addsImages ? imagePicker.open : undefined}
           />
-        ) : null}
-        {audioGone ? (
-          <Notice tone="muted">
-            {recording.audioDeletedAt
-              ? msg("meetings.detailPage.theAudioWasDeletedOn", {
-                  formatAbsoluteTime: formatAbsoluteTime(recording.audioDeletedAt, { text: msg }),
-                })
-              : msg("meetings.detailPage.theAudioForThisMeeting")}
-          </Notice>
-        ) : null}
-      </div>
-      {sources.length > 0 && !recording.audioDeletedAt ? (
-        // A direct child of the page, so it stays in view through the whole transcript.
-        <div ref={setPlayerBar} className="sticky top-0 z-10 -mx-1 mt-4 bg-bg px-1 pt-2 pb-2">
-          {playerPinned ? <StickyBarEdge edge="top" /> : null}
-          <MeetingPlayer
-            ref={player}
-            sources={sources}
-            durationMilliseconds={recording.durationMilliseconds}
-            onTime={setPosition}
-            onSourceError={reload}
-          />
-        </div>
-      ) : null}
-      <DetailPageBody aside={aside}>
-        {tabbed ? (
-          // One column under the tabs; Ask keeps its draft across Summary and
-          // Transcript. The Summary stays mounted while hidden, so an edit in
-          // progress survives a look at the transcript.
-          <div className="flex min-w-0 flex-col">
-            {tab === null ? (
-              <DetailSection>
-                <div aria-busy="true" className="grid gap-3">
-                  <Skeleton className="h-4 w-2/3" />
-                  <Skeleton className="h-4 w-full" />
-                  <Skeleton className="h-4 w-1/2" />
-                </div>
-              </DetailSection>
-            ) : (
-              <>
-                <div hidden={tab !== "summary"} data-meeting-tab="summary">
-                  <DetailSection className={askable ? "pb-2" : undefined}>
-                    <MeetingSummary
-                      notes={notes}
-                      // The chat that wrote the notes stays its owner's.
-                      onOpenChat={readOnly ? undefined : onOpenChat}
-                      mentions={mentions}
-                      readOnly={readOnly}
-                      transcript={notesTranscript}
-                      transcriptReadyAt={transcriptReadyAt}
-                    />
-                  </DetailSection>
-                </div>
-                {tab === "transcript" ? (
-                  <DetailSection key="transcript" className={askable ? "pb-2" : undefined}>
-                    {transcriptBody}
-                  </DetailSection>
-                ) : tab === "notepad" ? (
-                  <DetailSection key="notepad">
-                    <MeetingNotepad notes={notes} readOnly={readOnly} />
-                  </DetailSection>
-                ) : null}
-              </>
-            )}
-            {askable && onAsk && tab !== "notepad" ? (
-              <MeetingAsk
-                onAsk={(question) => onAsk(recording.id, question)}
-                request={askRequest}
-                onRequestTaken={() => setAskRequest(null)}
-              />
-            ) : null}
-          </div>
-        ) : (
-          // Recording here: the notepad first, then the live preview, as one page.
-          <>
-            <MeetingNotesSection
-              notes={notes}
-              capturing={recording.state === "capturing"}
-              onOpenChat={onOpenChat}
-              mentions={mentions}
+          {phase.kind === "ready" ? (
+            <RerunNotice
+              versions={meeting.versions}
+              shownVersionNumber={phase.version.versionNumber}
+              modelName={modelName}
+              modelOf={modelOf}
+              fixes={fixes}
+              onRetry={readOnly ? undefined : () => setRerunning(true)}
             />
-            <DetailSection title={msg("meetings.detailPage.transcript")}>
-              {transcriptBody}
-            </DetailSection>
-          </>
-        )}
-      </DetailPageBody>
-      <RenameDialog
-        open={renaming}
-        title={shownTitle}
-        onClose={() => setRenaming(false)}
-        onRename={async (title) =>
-          await update({ title }, msg("meetings.detailPage.couldnTRenameThisMeeting2"))
-        }
-      />
-      {reachable ? (
-        <MeetingReachDialog
-          open={choosingReach}
+          ) : null}
+          {audioGone ? (
+            <Notice tone="muted">
+              {recording.audioDeletedAt
+                ? msg("meetings.detailPage.theAudioWasDeletedOn", {
+                    formatAbsoluteTime: formatAbsoluteTime(recording.audioDeletedAt, { text: msg }),
+                  })
+                : msg("meetings.detailPage.theAudioForThisMeeting")}
+            </Notice>
+          ) : null}
+        </div>
+        {sources.length > 0 && !recording.audioDeletedAt ? (
+          // A direct child of the page, so it stays in view through the whole transcript.
+          <div ref={setPlayerBar} className="sticky top-0 z-10 -mx-1 mt-4 bg-bg px-1 pt-2 pb-2">
+            {playerPinned ? <StickyBarEdge edge="top" /> : null}
+            <MeetingPlayer
+              ref={player}
+              sources={sources}
+              durationMilliseconds={recording.durationMilliseconds}
+              onTime={setPosition}
+              onSourceError={reload}
+              markers={imageMarkers}
+            />
+          </div>
+        ) : null}
+        <DetailPageBody aside={aside}>
+          {tabbed ? (
+            // One column under the tabs; Ask keeps its draft across Summary and
+            // Transcript. The Summary stays mounted while hidden, so an edit in
+            // progress survives a look at the transcript.
+            <div className="flex min-w-0 flex-col">
+              {tab === null ? (
+                <DetailSection>
+                  <div aria-busy="true" className="grid gap-3">
+                    <Skeleton className="h-4 w-2/3" />
+                    <Skeleton className="h-4 w-full" />
+                    <Skeleton className="h-4 w-1/2" />
+                  </div>
+                </DetailSection>
+              ) : (
+                <>
+                  <div hidden={tab !== "summary"} data-meeting-tab="summary">
+                    <DetailSection className={askable ? "pb-2" : undefined}>
+                      <MeetingSummary
+                        notes={notes}
+                        // The chat that wrote the notes stays its owner's.
+                        onOpenChat={readOnly ? undefined : onOpenChat}
+                        mentions={mentions}
+                        readOnly={readOnly}
+                        transcript={notesTranscript}
+                        transcriptReadyAt={transcriptReadyAt}
+                      />
+                    </DetailSection>
+                  </div>
+                  {tab === "transcript" ? (
+                    <DetailSection key="transcript" className={askable ? "pb-2" : undefined}>
+                      {transcriptBody}
+                    </DetailSection>
+                  ) : tab === "notepad" ? (
+                    <DetailSection key="notepad">
+                      <MeetingNotepad notes={notes} readOnly={readOnly} />
+                    </DetailSection>
+                  ) : null}
+                </>
+              )}
+              {askable && onAsk && tab !== "notepad" ? (
+                <MeetingAsk
+                  onAsk={(question) => onAsk(recording.id, question)}
+                  request={askRequest}
+                  onRequestTaken={() => setAskRequest(null)}
+                />
+              ) : null}
+            </div>
+          ) : (
+            // Recording here: the notepad first, then the live preview, as one page.
+            <>
+              <MeetingNotesSection
+                notes={notes}
+                capturing={recording.state === "capturing"}
+                onOpenChat={onOpenChat}
+                mentions={mentions}
+              />
+              {images.images.length > 0 || imageAdder.pending.length > 0 ? (
+                <DetailSection title={msg("meetings.images.images")}>
+                  <MeetingImageGrid
+                    images={images.images}
+                    pending={imageAdder.pending}
+                    onSeek={null}
+                    columns={4}
+                    onDelete={addsImages ? deleteImage : null}
+                  />
+                </DetailSection>
+              ) : null}
+              <DetailSection title={msg("meetings.detailPage.transcript")}>
+                {transcriptBody}
+              </DetailSection>
+            </>
+          )}
+        </DetailPageBody>
+        <RenameDialog
+          open={renaming}
+          title={shownTitle}
+          onClose={() => setRenaming(false)}
+          onRename={async (title) =>
+            await update({ title }, msg("meetings.detailPage.couldnTRenameThisMeeting2"))
+          }
+        />
+        {reachable ? (
+          <MeetingReachDialog
+            open={choosingReach}
+            recording={recording}
+            hereId={workspaceId}
+            workspaces={reachWorkspaces ?? []}
+            organizationName={organizationName ?? msg("meetings.detailPage.thisOrganization")}
+            onClose={() => setChoosingReach(false)}
+            onSave={async (reachWorkspaceIds, leavesHere) => {
+              if (!leavesHere) {
+                await meeting.update({ reachWorkspaceIds });
+                return;
+              }
+              // It no longer works here: save without reading it back, then leave.
+              await client.updateRecording(workspaceId, recording.id, { reachWorkspaceIds });
+              toast.success(msg("meetings.detailPage.itNoLongerShowsHere"));
+              onBack();
+            }}
+          />
+        ) : null}
+        <TranscribeAgainDialog
+          open={rerunning}
           recording={recording}
-          hereId={workspaceId}
-          workspaces={reachWorkspaces ?? []}
-          organizationName={organizationName ?? msg("meetings.detailPage.thisOrganization")}
-          onClose={() => setChoosingReach(false)}
-          onSave={async (reachWorkspaceIds, leavesHere) => {
-            if (!leavesHere) {
-              await meeting.update({ reachWorkspaceIds });
-              return;
-            }
-            // It no longer works here: save without reading it back, then leave.
-            await client.updateRecording(workspaceId, recording.id, { reachWorkspaceIds });
-            toast.success(msg("meetings.detailPage.itNoLongerShowsHere"));
-            onBack();
+          models={models.models}
+          defaultModel={models.defaultModel}
+          replacesPending={rerunPending}
+          onClose={() => setRerunning(false)}
+          onRun={async (options) => {
+            await meeting.rerun(options);
+            toast.success(msg("meetings.detailPage.transcribingAgain2"), {
+              description: msg("meetings.detailPage.theNewVersionReplacesThis"),
+            });
           }}
         />
-      ) : null}
-      <TranscribeAgainDialog
-        open={rerunning}
-        recording={recording}
-        models={models.models}
-        defaultModel={models.defaultModel}
-        replacesPending={rerunPending}
-        onClose={() => setRerunning(false)}
-        onRun={async (options) => {
-          await meeting.rerun(options);
-          toast.success(msg("meetings.detailPage.transcribingAgain2"), {
-            description: msg("meetings.detailPage.theNewVersionReplacesThis"),
-          });
-        }}
-      />
-      <NewSpeakerNameDialog
-        label={namingFromAside}
-        displayName={
-          namingFromAside
-            ? speakerDisplayName(namingFromAside, transcript.speakers, recording.tracks, msg)
-            : ""
-        }
-        actions={actions}
-        onClose={() => setNamingFromAside(null)}
-      />
-      <ConfirmDialog
-        open={rememberingVoice !== null}
-        onOpenChange={(open) => {
-          if (!open) setRememberingVoice(null);
-        }}
-        destructive={false}
-        title={msg("meetings.detailPage.rememberValueSVoice", {
-          value: rememberingVoice?.displayName ?? msg("meetings.detailPage.their"),
-        })}
-        description={msg("meetings.detailPage.onlyDoThisIfValue", {
-          value: rememberingVoice?.displayName ?? msg("meetings.detailPage.they"),
-        })}
-        confirmLabel={msg("meetings.detailPage.theyAgreedRemember")}
-        pendingLabel={msg("meetings.detailPage.saving")}
-        onConfirm={async () => {
-          const person = rememberingVoice;
-          if (!person) return;
-          try {
-            await rememberVoice(person.id, "attested");
-            toast.success(
-              msg("meetings.detailPage.displaynameSVoiceWillBe", {
-                displayName: person.displayName,
-              }),
-            );
-          } catch (error) {
-            toast.error(msg("meetings.detailPage.couldnTRememberThisVoice"), {
-              description: errorText(error),
-            });
-            return false;
+        <NewSpeakerNameDialog
+          label={namingFromAside}
+          displayName={
+            namingFromAside
+              ? speakerDisplayName(namingFromAside, transcript.speakers, recording.tracks, msg)
+              : ""
           }
-        }}
-      />
-      <DeleteMeetingDialog
-        recording={deleting ? { id: recording.id, title: shownTitle } : null}
-        onClose={() => setDeleting(false)}
-        onDelete={async () => await meeting.remove()}
-        onDeleted={onBack}
-      />
-    </DetailPage>
+          actions={actions}
+          onClose={() => setNamingFromAside(null)}
+        />
+        <ConfirmDialog
+          open={rememberingVoice !== null}
+          onOpenChange={(open) => {
+            if (!open) setRememberingVoice(null);
+          }}
+          destructive={false}
+          title={msg("meetings.detailPage.rememberValueSVoice", {
+            value: rememberingVoice?.displayName ?? msg("meetings.detailPage.their"),
+          })}
+          description={msg("meetings.detailPage.onlyDoThisIfValue", {
+            value: rememberingVoice?.displayName ?? msg("meetings.detailPage.they"),
+          })}
+          confirmLabel={msg("meetings.detailPage.theyAgreedRemember")}
+          pendingLabel={msg("meetings.detailPage.saving")}
+          onConfirm={async () => {
+            const person = rememberingVoice;
+            if (!person) return;
+            try {
+              await rememberVoice(person.id, "attested");
+              toast.success(
+                msg("meetings.detailPage.displaynameSVoiceWillBe", {
+                  displayName: person.displayName,
+                }),
+              );
+            } catch (error) {
+              toast.error(msg("meetings.detailPage.couldnTRememberThisVoice"), {
+                description: errorText(error),
+              });
+              return false;
+            }
+          }}
+        />
+        <DeleteMeetingDialog
+          recording={deleting ? { id: recording.id, title: shownTitle } : null}
+          onClose={() => setDeleting(false)}
+          onDelete={async () => await meeting.remove()}
+          onDeleted={onBack}
+        />
+      </DetailPage>
+    </LightboxProvider>
   );
 }

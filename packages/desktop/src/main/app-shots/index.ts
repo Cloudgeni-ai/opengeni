@@ -27,8 +27,18 @@ export interface AppShotsDeps {
   };
   /** Bring the app's window to the front. */
   reveal(): void;
-  /** Hand the capture (or why there is none) to the web app in the window. */
-  deliver(result: DesktopAppShotResult): void;
+  /**
+   * The meeting this app is recording, as the recorded time now; null when
+   * none. A capture during one leaves the window where it is (the person is
+   * in the meeting) and goes to the meeting at that time.
+   */
+  meeting?(): { positionMilliseconds: number; target?: unknown } | null;
+  /**
+   * Hand the capture (or why there is none) to the web app in the window;
+   * `meeting` is the `target` of the meeting recording when the shortcut was
+   * pressed, so a meeting that starts while the window is read never gets it.
+   */
+  deliver(result: DesktopAppShotResult, meeting?: unknown): void;
   /** Settings, permissions or the shortcut's state changed. */
   onChange(): void;
   now?: () => Date;
@@ -90,6 +100,8 @@ export class AppShots {
     if (!platform || this.capturing) return;
     this.capturing = true;
     const capturedAt = (this.deps.now?.() ?? new Date()).toISOString();
+    // When the shortcut was pressed, not when the window's text was read.
+    const meeting = this.deps.meeting?.() ?? null;
     let revealed = false;
     const reveal = () => {
       if (revealed) return;
@@ -98,25 +110,36 @@ export class AppShots {
     };
     try {
       // The app comes forward once the picture is taken, while the window's
-      // text is still being read, so the shortcut feels immediate.
-      const window = await platform.capture({ onPicture: reveal });
-      reveal();
-      this.deps.deliver({
-        ok: true,
-        shot: {
-          image: window.image,
-          mimeType: "image/png",
-          app: window.app,
-          ...(window.bundleId ? { bundleId: window.bundleId } : {}),
-          title: window.title,
-          capturedAt,
-          platform: platform.platform,
-          ...(window.text ? { text: window.text } : {}),
-          ...(window.textTruncated ? { textTruncated: true } : {}),
-          ...(window.window ? { window: window.window } : {}),
-          ...(window.browser ? { browser: window.browser } : {}),
+      // text is still being read, so the shortcut feels immediate. Not
+      // during a meeting: the page adds it there and the app says so quietly.
+      const window = await platform.capture(meeting ? {} : { onPicture: reveal });
+      if (!meeting) reveal();
+      this.deps.deliver(
+        {
+          ok: true,
+          shot: {
+            image: window.image,
+            mimeType: "image/png",
+            app: window.app,
+            ...(window.bundleId ? { bundleId: window.bundleId } : {}),
+            title: window.title,
+            capturedAt,
+            platform: platform.platform,
+            ...(window.text ? { text: window.text } : {}),
+            ...(window.textTruncated ? { textTruncated: true } : {}),
+            ...(window.window ? { window: window.window } : {}),
+            ...(window.browser ? { browser: window.browser } : {}),
+          },
+          ...(meeting
+            ? {
+                meeting: {
+                  positionMilliseconds: Math.max(0, Math.round(meeting.positionMilliseconds)),
+                },
+              }
+            : {}),
         },
-      });
+        meeting?.target,
+      );
     } catch (caught) {
       this.deps.log?.("app-shot capture failed", caught);
       reveal();

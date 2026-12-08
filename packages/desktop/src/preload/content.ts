@@ -168,6 +168,11 @@ if (origin && window.location.origin === origin) {
           if (appShotListener === listener) appShotListener = null;
         };
       },
+      meetingImage: (result) => ipcRenderer.send(DESKTOP_IPC.appShotsMeetingImage, result),
+      onSendToChat: (listener) =>
+        subscribe(DESKTOP_IPC.appShotsSendToChat, (imageId) => {
+          if (typeof imageId === "string") listener(imageId);
+        }),
       onChange: (listener) => subscribe(DESKTOP_IPC.appShotsChanged, () => listener()),
     },
     updates: {

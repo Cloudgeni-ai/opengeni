@@ -1420,6 +1420,52 @@ checklist with each owner and due date when one was said, in the names,
 terms and language people used, without small talk. Speakers and people are
 written as the mentions above, with the labels and ids `meeting_read` gives.
 
+## Images
+
+A meeting can hold pictures pinned to moments of its recording: a screenshot
+of what was on screen, a photo of a whiteboard, a file someone added. Each one
+shows in the transcript where it was taken, as a tick on the player, and in
+the meeting's Images list. The person who recorded the meeting adds and
+removes them; everyone who can read the meeting sees them.
+
+On the meeting's page they are added with the image button beside Pause and
+Stop while it records (at the recorded time), with **Add image** afterwards
+(at the playback position), or by pasting a screenshot anywhere outside a
+text field. In the desktop app, the app-shot shortcut adds the window in front
+to the meeting while this computer records one: the app's window stays where
+it is, a system notification says when in the meeting it landed, and clicking
+it moves the screenshot to a chat instead. A screenshot keeps its app, window
+title, window text and page address with it.
+
+Adding one is the same three steps as audio: reserve it, `PUT` its bytes to
+the presigned URL, confirm.
+
+```http
+POST   …/recordings/:recordingId/images                    { imageId, positionMilliseconds, capturedAt, source, mimeType, byteLength, sha256, width?, height?, context? }
+POST   …/recordings/:recordingId/images/:imageId/complete
+GET    …/recordings/:recordingId/images
+DELETE …/recordings/:recordingId/images/:imageId
+```
+
+- `imageId` is chosen by the device, so a retry after a lost connection
+  returns the same image.
+- `positionMilliseconds` is recorded time; paused time doesn't count.
+- `source` is `camera`, `screenshot` or `upload`.
+- Images are JPEG, PNG or WebP, at most 20 MB each and 500 a meeting.
+- `context` is `{ app?, title?, text?, textTruncated?, url? }`; `text` keeps
+  at most 32,000 characters.
+- Listing returns them in recording order with links that last a few
+  minutes; ask again for fresh ones.
+
+The SDK's `addRecordingImage({ client, workspaceId, recordingId, image,
+positionMilliseconds, source })` does all three steps. In React,
+`useRecordingImages(recordingId)` returns `images`, `add` and `remove`, and
+refreshes every open view of the meeting when one is added or removed.
+
+Each change is a `recording.images.updated` event with `imageId`,
+`imageChange` (`added` or `removed`) and `imageCount`. Deleting the meeting
+deletes its images.
+
 ## Recognizing people by voice
 
 Off by default. A workspace admin turns it on with
@@ -1481,9 +1527,10 @@ Recording events go out through the existing signed
 [workspace and organization webhooks](workspace-integrations.md#webhooks):
 `recording.started`, `recording.finished`, `recording.transcript.ready`,
 `recording.transcript.failed`, `recording.transcript.current_changed`,
-`recording.speakers.updated`, `recording.notes.updated` and
-`recording.deleted`. The payload carries ids and states (plus the product's
-own `externalRef`), never a title, audio, transcript or note text. A
+`recording.speakers.updated`, `recording.notes.updated`,
+`recording.images.updated` and `recording.deleted`. The payload carries ids
+and states (plus the product's own `externalRef`), never a title, audio,
+transcript, note text or image. A
 `recording.transcript.failed` whose `errorCode` is `superseded` is a version
 someone replaced on purpose, not a failure to retry:
 

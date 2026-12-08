@@ -18,6 +18,7 @@ import {
 import {
   ChevronDownIcon,
   CircleIcon,
+  ImagePlusIcon,
   InfoIcon,
   LanguagesIcon,
   MicIcon,
@@ -898,10 +899,13 @@ function RecordingControls({
 export function RecordingBar({
   recorder,
   onStopped,
+  onAddImage,
 }: {
   recorder: MeetingRecorder;
   /** After Stop, with the recording that stopped. */
   onStopped?: ((recordingId: string) => void) | undefined;
+  /** Pins a picture to this moment; absent when this viewer can't add one. */
+  onAddImage?: (() => void) | undefined;
 }) {
   const msg = useOpenGeniText();
   const online = useOnline();
@@ -914,6 +918,19 @@ export function RecordingBar({
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <RecordingClock recorder={recorder} stalled={stalled} />
         <div className="flex shrink-0 items-center gap-2 max-sm:w-full">
+          {onAddImage ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              onClick={onAddImage}
+              aria-label={msg("meetings.images.addImage")}
+              title={msg("meetings.images.addImageOrPaste")}
+              className="rounded-[10px] pointer-coarse:size-11"
+            >
+              <ImagePlusIcon aria-hidden="true" />
+            </Button>
+          ) : null}
           <RecordingControls recorder={recorder} onStopped={onStopped} />
         </div>
       </div>
