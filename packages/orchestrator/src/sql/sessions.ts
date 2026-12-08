@@ -360,20 +360,40 @@ export async function signalOrchestratorSession(
  */
 export async function claimDueOrchestratorSessions(
   db: Database,
-  input: {
-    taskQueue: string;
-    owner: string;
-    leaseMs: number;
-    limit: number;
-    /**
-     * Also take over rows whose lease expired. The caller asks only after its
-     * own database connectivity was healthy for a full lease, so an owner that
-     * merely lost the database for a while gets a full lease to renew first.
-     */
-    takeoverExpired?: boolean;
-  },
+  input: ClaimDueOrchestratorSessionsInput,
 ): Promise<Array<OrchestratorSessionRow & { takeover: boolean }>> {
-  if (input.limit <= 0) return [];
+  return (await claimDueOrchestratorSessionsAndNext(db, input)).rows;
+}
+
+type ClaimDueOrchestratorSessionsInput = {
+  taskQueue: string;
+  owner: string;
+  leaseMs: number;
+  limit: number;
+  /**
+   * Also take over rows whose lease expired. The caller asks only after its
+   * own database connectivity was healthy for a full lease, so an owner that
+   * merely lost the database for a while gets a full lease to renew first.
+   */
+  takeoverExpired?: boolean;
+  /** Also report the earliest unleased wake-up due within this many ms (0: none). */
+  lookaheadMs?: number;
+};
+
+/**
+ * claimDueOrchestratorSessions, plus in the same statement how soon (ms from
+ * the database's now) the earliest unleased row of the queue falls due within
+ * `lookaheadMs`, read from the due index: a parked durable timer the caller
+ * arms locally so it does not wait for the next claim poll.
+ */
+export async function claimDueOrchestratorSessionsAndNext(
+  db: Database,
+  input: ClaimDueOrchestratorSessionsInput,
+): Promise<{
+  rows: Array<OrchestratorSessionRow & { takeover: boolean }>;
+  nextDueInMs: number | null;
+}> {
+  if (input.limit <= 0) return { rows: [], nextDueInMs: null };
   // Unleased due rows come from the due index, which holds no leased row, so
   // a poll never walks the sessions other loops are running. Expired leases
   // come from the leased index (keyed on the queue only, so renewals stay HOT)
@@ -387,7 +407,7 @@ export async function claimDueOrchestratorSessions(
         for update skip locked`
     : sql`select session_id, now() as due_at from orchestrator_sessions where false`;
   // FOR UPDATE is not allowed in a UNION branch, so each path locks in its own CTE.
-  const rows = await rawRows<SessionSqlRow & { takeover: boolean }>(
+  const rows = await rawRows<SessionSqlRow & { takeover: boolean; next_due_in_ms: number | null }>(
     db,
     sql`with unleased as (
       select session_id, next_wake_at as due_at from orchestrator_sessions
@@ -400,17 +420,30 @@ export async function claimDueOrchestratorSessions(
     candidates as (
       select session_id, due_at, false as takeover from unleased
       union all select session_id, due_at, true as takeover from expired),
-    due as (select session_id, takeover from candidates order by due_at limit ${input.limit})
-    update orchestrator_sessions s set
-      epoch = s.epoch + 1,
-      lease_owner = ${input.owner},
-      lease_expires_at = now() + ${input.leaseMs} * interval '1 millisecond',
-      run_id = 'pg:' || gen_random_uuid()::text,
-      updated_at = now()
-    from due where s.session_id = due.session_id
-    returning ${SESSION_COLUMNS}, due.takeover`,
+    due as (select session_id, takeover from candidates order by due_at limit ${input.limit}),
+    claimed as (
+      update orchestrator_sessions s set
+        epoch = s.epoch + 1,
+        lease_owner = ${input.owner},
+        lease_expires_at = now() + ${input.leaseMs} * interval '1 millisecond',
+        run_id = 'pg:' || gen_random_uuid()::text,
+        updated_at = now()
+      from due where s.session_id = due.session_id
+      returning ${SESSION_COLUMNS}, due.takeover),
+    next_due as (
+      select (extract(epoch from min(next_wake_at) - now()) * 1000)::float8 as next_due_in_ms
+      from orchestrator_sessions
+      where backend = 'postgres' and task_queue = ${input.taskQueue}
+        and lease_owner is null and next_wake_at > now()
+        and next_wake_at <= now() + ${input.lookaheadMs ?? 0} * interval '1 millisecond')
+    select claimed.*, next_due.next_due_in_ms from next_due left join claimed on true`,
   );
-  return rows.map((row) => ({ ...sessionRow(row), takeover: row.takeover === true }));
+  return {
+    rows: rows
+      .filter((row) => row.session_id !== null)
+      .map((row) => ({ ...sessionRow(row), takeover: row.takeover === true })),
+    nextDueInMs: rows[0]?.next_due_in_ms ?? null,
+  };
 }
 
 /**

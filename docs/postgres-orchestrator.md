@@ -155,7 +155,11 @@ Temporal workflow file is unchanged in behaviour.
   never two loops of one session.
 - **Parking.** A wait longer than 60 s whose deadline is durable releases
   the lease with `next_wake_at = deadline`; the next claim restarts the loop
-  and its peek re-derives the same wait. A loop that only waits for its
+  and its peek re-derives the same wait. Each claim statement also returns
+  the earliest unleased `next_wake_at` of its queue within the next two
+  polls (from the same due index), and the coordinator keeps one local timer
+  that claims again at that moment, so a durable timer fires within a few
+  milliseconds instead of at the next 1 s poll. A loop that only waits for its
   running turn parks after 2 s with a safety-net timer (heartbeat timeout
   plus three turn leases, 5 minutes by default): the turn's settlement bumps
   `dispatch_settled_seq` and makes the session due. The next claim

@@ -5,7 +5,7 @@ import { flushOrchestratorHints } from "../wake/hints";
 import {
   describeOrchestratorError,
   abandonOrchestratorSessionLease,
-  claimDueOrchestratorSessions,
+  claimDueOrchestratorSessionsAndNext,
   findUnprocessedOrchestratorTurnDispatch,
   insertOrchestratorTurnDispatch,
   listIdleOrchestratorSessions,
@@ -257,6 +257,9 @@ export class PostgresSessionCoordinator {
   private claimAgain = false;
   /** A hint-triggered claim waiting out its random delay. */
   private hintClaimTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The one local timer for the earliest parked wake-up before the next poll. */
+  private wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  private wakeAtMs = Number.POSITIVE_INFINITY;
   /**
    * The current bound of that delay: doubled (up to four times the base)
    * while hint-triggered claims find nothing (another worker won), reset when
@@ -392,6 +395,7 @@ export class PostgresSessionCoordinator {
     for (const timer of this.timers) clearInterval(timer);
     clearTimeout(this.renewRetry);
     clearTimeout(this.hintClaimTimer);
+    clearTimeout(this.wakeTimer);
     // A claim in flight may still start loops: let it finish (it abandons
     // what it claims once stopping) before the loops are collected.
     await this.claiming?.catch(() => undefined);
@@ -571,14 +575,17 @@ export class PostgresSessionCoordinator {
           }
           // Local lease deadlines use the monotonic clock.
           const requestedAtMs = performance.now();
-          const rows = await claimDueOrchestratorSessions(this.db, {
+          const { rows, nextDueInMs } = await claimDueOrchestratorSessionsAndNext(this.db, {
             taskQueue: this.taskQueue,
             owner: this.owner,
             leaseMs: this.options.leaseMs,
             limit,
             takeoverExpired,
+            // Past the next (jittered, at most 1.2x) poll: later ones are seen by it.
+            lookaheadMs: 2 * this.options.claimPollMs,
           });
           this.dbHealthy();
+          if (nextDueInMs !== null) this.armWake(nextDueInMs);
           if (fromHint) {
             this.hintClaimFound(rows.length > 0);
             fromHint = false;
@@ -592,6 +599,26 @@ export class PostgresSessionCoordinator {
         this.claiming = null;
       }
     })();
+  }
+
+  /**
+   * Claim again when the earliest parked wake-up falls due, instead of at
+   * the next claim poll (up to 1.2 s later). One timer per process: an
+   * earlier deadline replaces it, a later one waits for the claim it kicks.
+   */
+  private armWake(inMs: number): void {
+    if (this.stopping) return;
+    const atMs = Date.now() + inMs;
+    if (this.wakeTimer !== undefined && atMs >= this.wakeAtMs) return;
+    clearTimeout(this.wakeTimer);
+    this.wakeAtMs = atMs;
+    // +1 ms: next_wake_at <= now() must hold when the claim runs.
+    this.wakeTimer = setTimeout(() => {
+      this.wakeTimer = undefined;
+      this.wakeAtMs = Number.POSITIVE_INFINITY;
+      this.kickClaim();
+    }, inMs + 1);
+    this.wakeTimer.unref?.();
   }
 
   /** Loop slots this process has free (the stuck-work checker skips a saturated queue). */
