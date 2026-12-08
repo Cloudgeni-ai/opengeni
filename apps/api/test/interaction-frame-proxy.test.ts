@@ -187,6 +187,53 @@ describe("interaction frame proxy", () => {
       )?.status,
     ).toBe(401);
   });
+
+  test("during a rotation a grant sealed under the retired root secret still opens", () => {
+    const retiredRoot = "retired-root-secret-with-enough-entropy-for-proxy-tests";
+    const retiredGrant = createInteractionFrameProxyAttachment({
+      requestUrl: `${publicOrigin}/v1/workspaces/workspace/attachments`,
+      rootSecret: retiredRoot,
+      upstreamUrl: "ws://browser-sandbox:7682/frames",
+      upstreamProtocols: ["opengeni-browser-v1", "secret-view-grant"],
+      origin: publicOrigin,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect(
+      new InteractionFrameProxyTransport(rootSecret).upgrade(
+        proxyRequest(retiredGrant, publicOrigin),
+        rejectingUpgradeServer(),
+      )?.status,
+    ).toBe(401);
+    let upgraded = false;
+    const acceptingUpgradeServer: ApiWebSocketUpgradeServer = {
+      upgrade() {
+        upgraded = true;
+        return true;
+      },
+    };
+    expect(
+      new InteractionFrameProxyTransport([rootSecret, retiredRoot]).upgrade(
+        proxyRequest(retiredGrant, publicOrigin),
+        acceptingUpgradeServer,
+      ),
+    ).toBeUndefined();
+    expect(upgraded).toBe(true);
+    // The ring never opens a grant sealed under neither secret.
+    const foreign = createInteractionFrameProxyAttachment({
+      requestUrl: `${publicOrigin}/v1/workspaces/workspace/attachments`,
+      rootSecret: "foreign-root-secret-with-enough-entropy-for-proxy-tests",
+      upstreamUrl: "ws://browser-sandbox:7682/frames",
+      upstreamProtocols: ["opengeni-browser-v1", "secret-view-grant"],
+      origin: publicOrigin,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect(
+      new InteractionFrameProxyTransport([rootSecret, retiredRoot]).upgrade(
+        proxyRequest(foreign, publicOrigin),
+        rejectingUpgradeServer(),
+      )?.status,
+    ).toBe(401);
+  });
 });
 
 class TestSocket implements ApiWebSocketLike {

@@ -1,6 +1,12 @@
 import { assertGoogleConnectorSetupEnabled } from "./google-connector-availability";
 import { sql } from "drizzle-orm";
 import { safeReturnPath } from "./oauth-return-path";
+import {
+  oauthStateTtlMs,
+  referenceOAuthState,
+  requireIntegrationsStateSecret,
+  resolveOAuthStateReference,
+} from "./oauth-state-reference";
 import { buildConnectionTokenResolver, transitionConnectionState } from "@opengeni/db";
 import { reverifyLoginsBlockingNewAccount } from "./oauth-account-reverify";
 import {
@@ -57,11 +63,9 @@ import {
   isConnectionAccountIdentityConflict,
   listConnectionsMetadata,
   loadIntegrationOAuthClient,
-  loadIntegrationOAuthPendingState,
   normalizeBearerScheme,
   replaceIntegrationOAuthClientIfCurrent,
   storeIntegrationOAuthClient,
-  storeIntegrationOAuthPendingState,
   updateConnection,
   withDatabaseStatementTimeout,
   type Database,
@@ -147,7 +151,7 @@ import {
 } from "./oauth-account-identity";
 import { errorMessage, isRecord } from "@opengeni/contracts/values";
 
-export const oauthStateTtlMs = 10 * 60 * 1000;
+export { oauthStateTtlMs, requireIntegrationsStateSecret };
 
 /**
  * Workspace-free landing for a callback whose state names no trustworthy
@@ -846,25 +850,15 @@ async function startMcpOAuthWithinDeadline(
     ...(existing ? { connectionId: existing.id, connectionVersion: existing.version } : {}),
   });
   const expiresAt = new Date(Date.now() + oauthStateTtlMs);
-  // Providers cap `state` length (Stripe at 1024 characters), so only a short
-  // signed reference leaves; the full context waits encrypted at rest.
-  const stateId = randomUUID();
-  const state = createSignedState(requireIntegrationsStateSecret(settings), {
-    kind: "mcp_oauth_reference",
-    id: stateId,
-    accountId: context.accountId,
-    workspaceId: context.workspaceId,
-  });
-  if (state.length > 512) {
-    throw new Error("MCP OAuth reference state exceeded its provider-safe length");
-  }
-  await deadline.run("state_persist", async () =>
-    storeIntegrationOAuthPendingState(db, {
-      id: stateId,
+  // Only a short signed reference leaves; the full state waits encrypted at rest.
+  const state = await deadline.run("state_persist", async () =>
+    referenceOAuthState(db, settings, {
+      flow: "mcp",
+      state: fullState,
       accountId: context.accountId,
       workspaceId: context.workspaceId,
-      stateEncrypted: encryptEnvironmentValue(key, fullState),
-      expiresAt,
+      subjectId: context.subjectId,
+      connectAttemptId: context.connectAttemptId,
     }),
   );
   const extraAuthorizeParams = authorizeParamsFor(profile, existing?.metadata);
@@ -1776,16 +1770,6 @@ function microsoftAuthorizationFailure(
 
 export function integrationBaseUrl(publicBaseUrl: string | undefined, requestUrl: string): string {
   return (publicBaseUrl ?? new URL(requestUrl).origin).replace(/\/+$/, "");
-}
-
-export function requireIntegrationsStateSecret(settings: Settings): string {
-  const secret = settings.integrationsStateSecret?.trim();
-  if (!secret) {
-    throw new HTTPException(503, {
-      message: "integrations OAuth requires OPENGENI_INTEGRATIONS_STATE_SECRET",
-    });
-  }
-  return secret;
 }
 
 async function requireOAuthCallbackGrant(
@@ -2849,33 +2833,10 @@ async function resolveMcpOAuthState(
   state: string,
   deadline: OAuthCallbackDeadline,
 ): Promise<OAuthStatePayload> {
-  const reference = readSignedState(state, requireIntegrationsStateSecret(settings)) as Record<
-    string,
-    unknown
-  > | null;
-  if (reference?.kind !== "mcp_oauth_reference") {
-    // In-flight grants from the previous release remain valid for their
-    // normal ten-minute lifetime during a rolling deployment.
-    return readOAuthState(state, settings);
-  }
-  const accountId = requiredString(reference.accountId, "state.accountId");
-  const workspaceId = requiredString(reference.workspaceId, "state.workspaceId");
-  const id = requiredString(reference.id, "state.id");
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) {
-    throw new HTTPException(400, { message: "invalid OAuth state reference" });
-  }
-  const encrypted = await runCallbackDatabaseStage(deadline, "state_verify", db, (scopedDb) =>
-    loadIntegrationOAuthPendingState(scopedDb, { accountId, workspaceId, id }),
+  const full = await runCallbackDatabaseStage(deadline, "state_verify", db, (scopedDb) =>
+    resolveOAuthStateReference(scopedDb, settings, state),
   );
-  if (!encrypted) {
-    throw new HTTPException(400, { message: "invalid or expired OAuth state" });
-  }
-  const fullState = decryptEnvironmentValue(requireEnvironmentEncryption(settings), encrypted);
-  const resolved = readOAuthState(fullState, settings);
-  if (resolved.accountId !== accountId || resolved.workspaceId !== workspaceId) {
-    throw new HTTPException(400, { message: "OAuth state reference mismatch" });
-  }
-  return resolved;
+  return readOAuthState(full ?? state, settings);
 }
 
 function readOAuthState(state: string, settings: Settings): OAuthStatePayload {

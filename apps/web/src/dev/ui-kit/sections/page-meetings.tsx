@@ -234,8 +234,19 @@ export default function PageMeetingsSection() {
   // teammate shared the ready meeting from their Personal workspace, read only.
   const shareParam = initial.get("share");
   const sharePersonal = shareParam === "personal" || shareParam === "shared";
+  // ?notes=writing|slow|failed|finished: the ready meeting has no notes yet,
+  // and its notes chat is writing them, has been for a while, failed, or
+  // finished without saving any.
+  const notesParam = initial.get("notes");
+  const notesChat =
+    notesParam === "writing" ||
+    notesParam === "slow" ||
+    notesParam === "failed" ||
+    notesParam === "finished"
+      ? notesParam
+      : null;
   const fixture = useMemo(() => {
-    const base = createMeetingsFixture({
+    const created = createMeetingsFixture({
       state: data,
       pinned,
       otherWorkspaces,
@@ -243,6 +254,40 @@ export default function PageMeetingsSection() {
       subscription,
       sharedFromPersonal: shareParam === "member",
     });
+    const base = notesChat
+      ? {
+          ...created,
+          client: {
+            ...created.client,
+            listRecordingNotes: async (workspaceId: string, id: string) => {
+              const listed = await created.client.listRecordingNotes(workspaceId, id);
+              if (id !== created.readyId) return listed;
+              const recording = await created.client.getRecording(workspaceId, id);
+              const readyAt = Date.parse(recording.transcript?.completedAt ?? "") || Date.now();
+              const startedAt =
+                notesChat === "writing"
+                  ? Date.now() - 20_000
+                  : notesChat === "slow"
+                    ? Date.now() - 12 * 60_000
+                    : readyAt + 5_000;
+              return {
+                notes: listed.notes.filter((note) => note.kind !== "notes"),
+                summary: {
+                  automatic: true,
+                  chat: {
+                    sessionId: "6f1e2d3c-4b5a-4968-8776-655443322110",
+                    state:
+                      notesChat === "writing" || notesChat === "slow"
+                        ? ("writing" as const)
+                        : notesChat,
+                    startedAt: new Date(Math.max(startedAt, readyAt)).toISOString(),
+                  },
+                },
+              };
+            },
+          },
+        }
+      : created;
     if (sharePersonal) {
       // The fixture applies the change before its first await.
       void base.client.updateRecording(
@@ -307,6 +352,7 @@ export default function PageMeetingsSection() {
     gapsParam,
     shareParam,
     sharePersonal,
+    notesChat,
   ]);
   const reachWorkspaces = sharePersonal
     ? [

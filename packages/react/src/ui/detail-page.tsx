@@ -157,7 +157,12 @@ export function DetailPageBody({
   );
 }
 
-/** The quiet metadata card: label/value items, no border, surface fill. */
+/**
+ * The quiet metadata card: label/value items inside a hairline, on the page's
+ * own background. No fill: controls in it (inputs, outline buttons) use the
+ * Surface 1 fill, which in dark mode is darker than a raised card and read as
+ * grey holes in grey.
+ */
 export function DetailAside({
   children,
   label = "Details",
@@ -175,7 +180,7 @@ export function DetailAside({
       aria-label={label}
       data-slot="detail-aside"
       className={cn(
-        "flex min-w-0 flex-col gap-5 rounded-[14px] bg-surface-2/70 p-5 @[620px]/detail:sticky @[620px]/detail:top-6",
+        "flex min-w-0 flex-col gap-5 rounded-[14px] border border-border p-5 @[620px]/detail:sticky @[620px]/detail:top-6",
         className,
       )}
     >

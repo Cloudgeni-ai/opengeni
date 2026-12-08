@@ -19,6 +19,7 @@ test("API and worker final images ship assembled runtime closures, never the sou
     expect(runtime).toContain("install -d -o bun -g bun -m 0755 /workspace");
   }
   expect(source).toContain("RUN bun artifact-runtime-doctor.js doctor --json");
+  expect(source).toContain("await import('/app/apps/api/src/reencrypt-managed-auth-tokens.ts')");
   expect(source).toContain("COPY --from=api-build --chown=root:root /app/artifact-runtime/");
 });
 
@@ -101,6 +102,9 @@ if (process.env.OPENGENI_VERIFY_SERVER_RUNTIME === "1") {
             if (!rootManifest.scripts['model-catalog:upsert']?.includes('scripts/upsert-model-catalog.ts')) throw new Error('missing model catalog upsert command');
             const upsert = await import('./scripts/upsert-model-catalog.ts');
             if (typeof upsert.runModelCatalogUpsert !== 'function') throw new Error('missing model catalog upsert');
+            if (!rootManifest.scripts['auth:reencrypt-tokens']?.includes('apps/api/src/reencrypt-managed-auth-tokens.ts')) throw new Error('missing token re-encryption command');
+            const reencrypt = await import('./apps/api/src/reencrypt-managed-auth-tokens.ts');
+            if (typeof reencrypt.runReencryptManagedAuthTokens !== 'function') throw new Error('missing token re-encryption');
             const upsertHelp = Bun.spawnSync([process.execPath, '--no-env-file', 'run', 'model-catalog:upsert', '--', '--help'], { env: { PATH: process.env.PATH } });
             if (upsertHelp.exitCode !== 0 || !upsertHelp.stdout.toString().includes('--expected-version')) throw new Error('model catalog upsert usage failed: '+upsertHelp.stderr.toString());
             const upsertMisuse = Bun.spawnSync([process.execPath, '--no-env-file', 'run', 'model-catalog:upsert'], { env: { PATH: process.env.PATH } });

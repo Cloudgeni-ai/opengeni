@@ -236,6 +236,17 @@ describe("sessionChromeGoalPillState", () => {
     expect(sessionChromeGoalPillState("completed", continuation, "running")).toBe("completed");
     expect(sessionChromeGoalPillState("paused", continuation, "running")).toBe("paused");
     expect(sessionChromeGoalPillState("active", continuation, "failed")).toBe("session_failed");
+    // A failure pause in a chat that failure stopped continues through the
+    // chat, not goal Resume; other pauses keep their own state.
+    expect(
+      sessionChromeGoalPillState("paused", continuation, "failed", "continuation_failed"),
+    ).toBe("session_failed");
+    expect(sessionChromeGoalPillState("paused", continuation, "failed", "user_pause")).toBe(
+      "paused",
+    );
+    expect(sessionChromeGoalPillState("paused", continuation, "idle", "continuation_failed")).toBe(
+      "paused",
+    );
     for (const reason of [
       "approval_required",
       "provider_backpressure",
@@ -1297,6 +1308,9 @@ describe("SessionChrome goal pill reasons", () => {
     for (const [reason, label] of [
       ["model_unavailable", "model"],
       ["model_policy", "policy"],
+      ["model_plan", "plan"],
+      ["continuation_failed", "failed"],
+      ["continuation_failure_limit", "repeated failures"],
       ["credits", "credits"],
       ["budget", "budget"],
       ["usage_limit", "usage limit"],
@@ -1336,6 +1350,29 @@ describe("SessionChrome goal pill reasons", () => {
     expect(sessionChromeGoalPillExplanation(englishText, "paused", paused("agent").goal)).toContain(
       "human decision",
     );
+    expect(
+      sessionChromeGoalPillExplanation(englishText, "paused", paused("model_plan").goal),
+    ).toContain("then resume");
+    expect(
+      sessionChromeGoalPillExplanation(englishText, "paused", paused("continuation_failed").goal),
+    ).toContain("Send a message or resume the goal");
+    expect(
+      sessionChromeGoalPillExplanation(
+        englishText,
+        "paused",
+        paused("continuation_failure_limit").goal,
+      ),
+    ).toContain("kept failing");
+    // The server's own rationale, as the pause stores it, leads with Resume too.
+    const serverRationale =
+      "None of the Codex subscriptions available to this goal can run GPT-6 Astra. Choose another model or connect a subscription whose plan includes it, then resume the goal.";
+    expect(
+      sessionChromeGoalPillExplanation(englishText, "paused", {
+        status: "paused",
+        pausedReason: "model_plan",
+        rationale: serverRationale,
+      }),
+    ).toBe(serverRationale);
     expect(sessionChromeGoalPillExplanation(englishText, "pursuing", goal().goal)).toBeNull();
   });
 
@@ -2039,7 +2076,7 @@ test("a failed session blocks only active goal presentation", () => {
     "Blocked by session failure",
   );
   expect(sessionChromeGoalPillExplanation(englishText, failedState, goal().goal)).toContain(
-    "Continue",
+    "Retry",
   );
   expect(sessionChromeGoalPillState("completed", continuation, "failed")).toBe("completed");
   expect(sessionChromeGoalPillState("paused", continuation, "failed")).toBe("paused");
@@ -2070,7 +2107,7 @@ test("failed-session goal chip and panel explain the block without changing the 
   expect(mounted.container.textContent).toContain("Goal · Blocked by session failure");
   expect(
     mounted.container.querySelector("[data-og-session-chrome-goal-explanation]")?.textContent,
-  ).toContain("use Continue or send a message");
+  ).toContain("Send a message or use Retry");
   expect(mounted.container.textContent).not.toContain("Waiting to continue automatically");
   expect(activeGoal.goal?.status).toBe("active");
 });

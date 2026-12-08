@@ -6,9 +6,15 @@ const RULES: Shrinking = Shrinking {
     drain_within: Duration::from_secs(6 * 3600),
     adopt_after: None,
     quiet: Duration::from_secs(600),
+    rotate_after: None,
 };
 const ADOPTING: Shrinking = Shrinking {
     adopt_after: Some(Duration::from_secs(3600)),
+    ..RULES
+};
+/// Hosts may run two weeks.
+const ROTATING: Shrinking = Shrinking {
+    rotate_after: Some(Duration::from_secs(14 * 24 * 3600)),
     ..RULES
 };
 const GIB: u64 = 1024;
@@ -23,13 +29,17 @@ enum Is {
     Ours(u64),
     /// Drained by someone else.
     Theirs,
+    /// Live, taken back by a leader as too slow to drain, at this time by
+    /// the service's clock.
+    TakenBack(u64),
 }
 
-use Is::{Live, Ours, Theirs};
+use Is::{Live, Ours, TakenBack, Theirs};
 
 fn member(name: &str) -> Member {
     Member {
         name: name.to_owned(),
+        id: None,
         stopped: false,
         idle: true,
         leaving: false,
@@ -38,14 +48,18 @@ fn member(name: &str) -> Member {
 
 fn host(free_gib: u64, is: Is) -> GroupHost {
     GroupHost {
-        draining: !matches!(is, Live),
+        draining: !matches!(is, Live | TakenBack(_)),
         memory_mib: 30 * GIB,
         free_memory_mib: free_gib * GIB,
         unreclaimed_free_mib: free_gib * GIB,
         sandboxes: 0,
         leader_drained_ms: match is {
             Ours(at_ms) => Some(at_ms),
-            Live | Theirs => None,
+            Live | Theirs | TakenBack(_) => None,
+        },
+        taken_back_ms: match is {
+            TakenBack(at_ms) => Some(at_ms),
+            Live | Ours(_) | Theirs => None,
         },
         keeps_memory: true,
         cpu_millis: 7500,
@@ -77,6 +91,9 @@ fn look(at: Instant, now_ms: u64, decision: ScaleDecision, group: &Group) -> Loo
         members: &group.members,
         hosts: &group.hosts,
         min_hosts: 1,
+        aged: &[],
+        unread: &[],
+        coming: 0,
     }
 }
 
@@ -435,6 +452,7 @@ fn a_drain_is_taken_back_when_the_group_would_grow_or_takes_too_long() {
         ),
         Step::TakeBack("h-b".into())
     );
+    assert!(!shrinker.slow("h-b"), "taken back to grow: nothing to note");
     assert_eq!(shrinker.outgoing(), Some("h-b"), "until it holds");
     shrinker.taken_back("h-b", Err("the store is away".into()));
     assert_eq!(
@@ -462,8 +480,70 @@ fn a_drain_is_taken_back_when_the_group_would_grow_or_takes_too_long() {
         ),
         Step::TakeBack("h-b".into())
     );
+    assert!(shrinker.slow("h-b"), "noted in the store as too slow");
     shrinker.taken_back("h-b", Ok(()));
     assert_eq!(shrinker.seen(start).taken_back, [0, 1]);
+}
+
+/// A host a leader took back as too slow to drain is left be for a drain
+/// window by the leaders after it too: the store notes when it was taken
+/// back. A new leader used to forget, and drained such a host again half
+/// an hour after the service restarted (staging, 5 Dec 2026).
+#[test]
+fn a_new_leader_leaves_a_host_taken_back_as_too_slow_be() {
+    let start = Instant::now();
+    let at = |shrinker: &mut Shrinker, after: u64, group: &Group| {
+        shrinker.plan(
+            &RULES,
+            &look(
+                start + secs(after),
+                NOW_MS + after * 1000,
+                ScaleDecision::Shrink,
+                group,
+            ),
+        )
+    };
+    // Taken back an hour ago: five hours of its window are left.
+    let held = group(&[
+        ("h-a", 10, Live),
+        ("h-b", 25, TakenBack(NOW_MS - 3600 * 1000)),
+        ("h-c", 20, Live),
+    ]);
+    let mut shrinker = Shrinker::default();
+    assert_eq!(at(&mut shrinker, 0, &held), Step::Hold);
+    assert_eq!(shrinker.seen(start).skipped, 1);
+    assert_eq!(
+        at(&mut shrinker, 1800, &held),
+        Step::Drain("h-c".into()),
+        "the roomiest host it may drain"
+    );
+
+    // Once the window is over, it may go: the period has long passed.
+    let mut shrinker = Shrinker::default();
+    assert_eq!(at(&mut shrinker, 0, &held), Step::Hold);
+    let after = 5 * 3600;
+    assert_eq!(
+        at(&mut shrinker, after - 1, &held),
+        Step::Drain("h-c".into())
+    );
+    let mut shrinker = Shrinker::default();
+    assert_eq!(at(&mut shrinker, 0, &held), Step::Hold);
+    assert_eq!(at(&mut shrinker, after, &held), Step::Drain("h-b".into()));
+    assert_eq!(shrinker.seen(start + secs(after)).skipped, 0);
+
+    // Taken back longer ago than a window: never held.
+    let long_ago = group(&[
+        ("h-a", 10, Live),
+        ("h-b", 25, TakenBack(NOW_MS - 6 * 3600 * 1000)),
+        ("h-c", 20, Live),
+    ]);
+    let mut shrinker = Shrinker::default();
+    at(&mut shrinker, 0, &long_ago);
+    assert_eq!(shrinker.seen(start).skipped, 0);
+    assert_eq!(
+        at(&mut shrinker, 1800, &long_ago),
+        Step::Drain("h-b".into())
+    );
 }
 
 /// A host taken back because its sandboxes would not leave in time is not
@@ -806,4 +886,619 @@ fn a_host_undrained_by_someone_else_is_left_alone() {
         Step::Hold
     );
     assert_eq!(shrinker.outgoing(), None);
+}
+
+/// `name`, past the two weeks [`ROTATING`] allows by `days_over` days,
+/// which the group can spare or not.
+fn aged(name: &str, days_over: u64, spare_without: bool) -> Aged {
+    Aged {
+        name: name.to_owned(),
+        age: secs((14 + days_over) * 24 * 3600),
+        stale: false,
+        spare_without,
+    }
+}
+
+fn rotate(shrinker: &mut Shrinker, at: Instant, group: &Group, aged: &[Aged]) -> Step {
+    rotate_with(shrinker, at, ScaleDecision::Hold, group, aged, 0, 1)
+}
+
+fn rotate_with(
+    shrinker: &mut Shrinker,
+    at: Instant,
+    decision: ScaleDecision,
+    group: &Group,
+    aged: &[Aged],
+    coming: u32,
+    min_hosts: u32,
+) -> Step {
+    let mut seen = look(at, NOW_MS, decision, group);
+    seen.aged = aged;
+    seen.coming = coming;
+    seen.min_hosts = min_hosts;
+    shrinker.plan(&ROTATING, &seen)
+}
+
+/// Hosts never had their kernel updates applied: nothing replaced a host,
+/// however long it ran (staging hosts ran a kernel with a reboot pending
+/// for over a month). Now the oldest host past the group's age is drained
+/// at once when the group can spare it, without waiting for a shrink
+/// period, and removed once it owns nothing, as a rotation.
+#[test]
+fn the_oldest_host_past_its_age_is_drained_and_removed_when_the_group_can_spare_it() {
+    let start = Instant::now();
+    let mut shrinker = Shrinker::default();
+    let old = [aged("h-c", 9, true), aged("h-a", 2, true)];
+    assert_eq!(
+        rotate(&mut shrinker, start, &three(), &old),
+        Step::Drain("h-c".into()),
+        "the oldest first, though h-b has the most spare"
+    );
+    let seen = shrinker.seen(start);
+    assert!(seen.rotating);
+    assert_eq!(seen.aged, 2);
+    let drained = group(&[
+        ("h-a", 10, Live),
+        ("h-b", 25, Live),
+        ("h-c", 20, Ours(NOW_MS)),
+    ]);
+    shrinker.drained("h-c", start + secs(10), Ok(Drained::default()));
+    assert_eq!(
+        rotate(&mut shrinker, start + secs(610), &drained, &old),
+        Step::Remove("h-c".into())
+    );
+    shrinker.removed("h-c", Ok(()));
+    let seen = shrinker.seen(start);
+    assert_eq!((seen.removals, seen.rotated), (1, 1));
+}
+
+/// Without rotation, or with no host past its age, nothing is drained
+/// for age: the group only shrinks for spare, after its period.
+#[test]
+fn no_rotation_without_its_age_set() {
+    let start = Instant::now();
+    let mut shrinker = Shrinker::default();
+    let hosts = three();
+    let mut seen = look(start, NOW_MS, ScaleDecision::Hold, &hosts);
+    let old = [aged("h-c", 9, true)];
+    seen.aged = &old;
+    assert_eq!(shrinker.plan(&RULES, &seen), Step::Hold);
+    assert_eq!(shrinker.seen(start).aged, 0);
+    assert_eq!(rotate(&mut shrinker, start, &three(), &[]), Step::Hold);
+}
+
+/// A group that would run short, or fall below its minimum, without the
+/// old host grows by one first, and drains the old host only once the new
+/// one has registered: capacity never dips for a rotation.
+#[test]
+fn a_host_the_group_cannot_spare_is_replaced_before_it_is_drained() {
+    let start = Instant::now();
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        rotate(&mut shrinker, start, &three(), &[aged("h-a", 1, false)]),
+        Step::Replace("h-a".into())
+    );
+    assert_eq!(shrinker.outgoing(), None, "nothing drains yet");
+    shrinker.replaced("h-a", Ok(()));
+    assert_eq!(shrinker.seen(start).replacements, 1);
+    // The new host is booting: nothing more is asked meanwhile.
+    assert_eq!(
+        rotate_with(
+            &mut shrinker,
+            start + secs(10),
+            ScaleDecision::Hold,
+            &three(),
+            &[aged("h-a", 1, true)],
+            1,
+            1,
+        ),
+        Step::Hold
+    );
+    let four = group(&[
+        ("h-a", 10, Live),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+        ("h-d", 30, Live),
+    ]);
+    assert_eq!(
+        rotate(
+            &mut shrinker,
+            start + secs(120),
+            &four,
+            &[aged("h-a", 1, true)]
+        ),
+        Step::Drain("h-a".into()),
+        "the new host registered, not the roomiest h-d drained"
+    );
+
+    // At its minimum, a group the policy says can spare it grows first too.
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        rotate_with(
+            &mut shrinker,
+            start,
+            ScaleDecision::Hold,
+            &three(),
+            &[aged("h-a", 1, true)],
+            0,
+            3,
+        ),
+        Step::Replace("h-a".into())
+    );
+}
+
+/// One rotation grows the group by one host at most: once its replacement
+/// has registered, the old host is drained even if the group still could
+/// not spare it (admissions took the new room, or the new host offers
+/// less), rather than growing the group again and again.
+#[test]
+fn a_rotation_asks_for_one_replacement_at_most() {
+    let start = Instant::now();
+    let four = group(&[
+        ("h-a", 10, Live),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+        ("h-d", 30, Live),
+    ]);
+    let not_spare = [aged("h-a", 1, false)];
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        rotate(&mut shrinker, start, &three(), &not_spare),
+        Step::Replace("h-a".into())
+    );
+    shrinker.replaced("h-a", Ok(()));
+    assert_eq!(
+        rotate(&mut shrinker, start + secs(30), &three(), &not_spare),
+        Step::Hold,
+        "growth acknowledged, but no new host listed yet: nothing drains, nothing more is asked"
+    );
+    assert_eq!(
+        rotate(&mut shrinker, start + secs(120), &four, &not_spare),
+        Step::Drain("h-a".into()),
+        "the new host registered: the old one goes, with no second replacement"
+    );
+    assert_eq!(shrinker.seen(start).replacements, 1);
+
+    // Above its minimum, a live host counted before the growth is no
+    // replacement: only a host that was not there.
+    let five = group(&[
+        ("h-a", 10, Live),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+        ("h-d", 30, Live),
+        ("h-e", 30, Live),
+    ]);
+    let at_three = |shrinker: &mut Shrinker, at: Instant, group: &Group| {
+        rotate_with(shrinker, at, ScaleDecision::Hold, group, &not_spare, 0, 3)
+    };
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        at_three(&mut shrinker, start, &four),
+        Step::Replace("h-a".into())
+    );
+    shrinker.replaced("h-a", Ok(()));
+    assert_eq!(at_three(&mut shrinker, start + secs(30), &four), Step::Hold);
+    assert_eq!(
+        at_three(&mut shrinker, start + secs(120), &five),
+        Step::Drain("h-a".into())
+    );
+
+    // A host lost and made again under another name meanwhile is no
+    // replacement: the group has no more live hosts than it had.
+    let remade = group(&[
+        ("h-a", 10, Live),
+        ("h-x", 25, Live),
+        ("h-c", 20, Live),
+        ("h-d", 30, Live),
+    ]);
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        at_three(&mut shrinker, start, &four),
+        Step::Replace("h-a".into())
+    );
+    shrinker.replaced("h-a", Ok(()));
+    assert_eq!(
+        at_three(&mut shrinker, start + secs(60), &remade),
+        Step::Hold
+    );
+
+    // A group already a host past its maximum (an earlier leader's
+    // replacement) is not grown again: that host stands in.
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        rotate(&mut shrinker, start, &four, &not_spare),
+        Step::Replace("h-a".into())
+    );
+    shrinker.already_replaced("h-a", 3);
+    assert_eq!(
+        rotate(&mut shrinker, start + secs(1), &four, &not_spare),
+        Step::Drain("h-a".into())
+    );
+    assert_eq!(shrinker.seen(start).replacements, 0);
+
+    // A failed growth is asked again; it is no replacement.
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        rotate(&mut shrinker, start, &three(), &not_spare),
+        Step::Replace("h-a".into())
+    );
+    shrinker.replaced("h-a", Err("quota".into()));
+    assert_eq!(
+        rotate(&mut shrinker, start + secs(30), &three(), &not_spare),
+        Step::Replace("h-a".into())
+    );
+}
+
+/// A replacement that does not come into service (listed but never
+/// registering, so always coming) is given up on after a drain window:
+/// the old host keeps serving and is left be as long, then asked for again.
+#[test]
+fn a_replacement_that_never_comes_into_service_is_given_up_on() {
+    let start = Instant::now();
+    let four = group(&[
+        ("h-a", 10, Live),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+        ("h-d", 30, Live),
+    ]);
+    let not_spare = [aged("h-a", 1, false)];
+    let at_three = |shrinker: &mut Shrinker, at: Instant, group: &Group| {
+        rotate_with(shrinker, at, ScaleDecision::Hold, group, &not_spare, 0, 3)
+    };
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        at_three(&mut shrinker, start, &four),
+        Step::Replace("h-a".into())
+    );
+    shrinker.replaced("h-a", Ok(()));
+    let stalled = |shrinker: &mut Shrinker, at: Instant| {
+        rotate_with(shrinker, at, ScaleDecision::Hold, &four, &not_spare, 1, 3)
+    };
+    assert_eq!(
+        stalled(
+            &mut shrinker,
+            start + RULES.drain_within.saturating_sub(secs(1))
+        ),
+        Step::Hold
+    );
+    assert_eq!(
+        stalled(&mut shrinker, start + RULES.drain_within),
+        Step::Hold
+    );
+    assert_eq!(
+        at_three(&mut shrinker, start + RULES.drain_within + secs(30), &four),
+        Step::Hold,
+        "left be, not asked for again at once"
+    );
+    assert_eq!(
+        at_three(&mut shrinker, start + RULES.drain_within * 2, &four),
+        Step::Replace("h-a".into())
+    );
+    assert_eq!(shrinker.seen(start).replacements, 1);
+}
+
+/// A rotation waits while the group grows anyway, and while a host of it
+/// is booting or another host drains: one host goes at a time.
+#[test]
+fn a_rotation_waits_for_growth_booting_hosts_and_other_drains() {
+    let start = Instant::now();
+    let old = [aged("h-a", 1, true)];
+    let mut shrinker = Shrinker::default();
+    assert_eq!(
+        rotate_with(
+            &mut shrinker,
+            start,
+            ScaleDecision::Grow { to: 4 },
+            &three(),
+            &old,
+            0,
+            1,
+        ),
+        Step::Hold
+    );
+    assert_eq!(
+        rotate_with(
+            &mut shrinker,
+            start,
+            ScaleDecision::Hold,
+            &three(),
+            &old,
+            1,
+            1,
+        ),
+        Step::Hold
+    );
+    let theirs = group(&[("h-a", 10, Live), ("h-b", 25, Theirs), ("h-c", 20, Live)]);
+    assert_eq!(rotate(&mut shrinker, start, &theirs, &old), Step::Hold);
+    assert_eq!(shrinker.outgoing(), None);
+    // A host of an earlier release would end idle sandboxes' programs.
+    let mut lacking = three();
+    lacking.hosts.get_mut("h-b").unwrap().keeps_memory = false;
+    assert_eq!(rotate(&mut shrinker, start, &lacking, &old), Step::Hold);
+    // While one host rotates out, no other is chosen.
+    assert_eq!(
+        rotate(&mut shrinker, start, &three(), &old),
+        Step::Drain("h-a".into())
+    );
+    let both = [aged("h-a", 1, true), aged("h-c", 1, true)];
+    let draining_a = group(&[
+        ("h-a", 10, Ours(NOW_MS)),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+    ]);
+    assert_eq!(
+        rotate(&mut shrinker, start + secs(10), &draining_a, &both),
+        Step::Hold
+    );
+    assert_eq!(shrinker.outgoing(), Some("h-a"));
+}
+
+/// A shrink's drain is taken back when the group would grow; a rotation's
+/// is not: the group grows around it, and it goes on, so a host past its
+/// age always gets replaced. That holds for a leader that goes on with a
+/// drain a leader before it began, too.
+#[test]
+fn a_rotation_is_not_taken_back_when_the_group_would_grow() {
+    let start = Instant::now();
+    let old = [aged("h-a", 1, true)];
+    let mut shrinker = Shrinker::default();
+    rotate(&mut shrinker, start, &three(), &old);
+    let draining_a = group(&[
+        ("h-a", 10, Ours(NOW_MS)),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+    ]);
+    assert_eq!(
+        rotate_with(
+            &mut shrinker,
+            start + secs(30),
+            ScaleDecision::Grow { to: 3 },
+            &draining_a,
+            &old,
+            0,
+            1,
+        ),
+        Step::Drain("h-a".into())
+    );
+
+    let mut new_leader = Shrinker::default();
+    assert_eq!(
+        rotate_with(
+            &mut new_leader,
+            start,
+            ScaleDecision::Grow { to: 3 },
+            &draining_a,
+            &old,
+            0,
+            1,
+        ),
+        Step::Drain("h-a".into()),
+        "a leader's drain of a host past its age goes on as a rotation"
+    );
+    assert!(new_leader.seen(start).rotating);
+    // A leader's drain of a host not past its age is a shrink's, as before.
+    let mut new_leader = Shrinker::default();
+    assert_eq!(
+        rotate_with(
+            &mut new_leader,
+            start,
+            ScaleDecision::Grow { to: 3 },
+            &draining_a,
+            &[],
+            0,
+            1,
+        ),
+        Step::TakeBack("h-a".into())
+    );
+}
+
+/// A leader that takes over a drain before it has read the host's age
+/// (its age cache starts empty, and the reads go beside its loop) does
+/// not take the drain back when the group would grow: it may be a
+/// rotation. Once the age is read it settles: a host past its age goes on
+/// as a rotation, and still is not taken back; one that is not is a
+/// shrink's, taken back on growth as before.
+#[test]
+fn a_new_leader_does_not_take_back_a_drain_before_it_knows_the_hosts_age() {
+    let start = Instant::now();
+    let draining_a = group(&[
+        ("h-a", 10, Ours(NOW_MS)),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+    ]);
+    let unread = ["h-a".to_owned(), "h-b".to_owned(), "h-c".to_owned()];
+    let look_at =
+        |at: Instant, decision: ScaleDecision, aged: &'static [Aged], unread: &'static [String]| {
+            let mut seen = look(at, NOW_MS, decision, &draining_a);
+            seen.aged = aged;
+            seen.unread = unread;
+            seen.min_hosts = 1;
+            seen
+        };
+    let unread: &'static [String] = Vec::leak(unread.to_vec());
+    let old: &'static [Aged] = Vec::leak(vec![aged("h-a", 1, true)]);
+
+    // Taken over with nothing read, the group asking to grow: not taken
+    // back, then or at the next look.
+    let mut leader = Shrinker::default();
+    let grow = ScaleDecision::Grow { to: 3 };
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(start, grow, &[], unread)),
+        Step::Drain("h-a".into())
+    );
+    assert_ne!(
+        leader.plan(&ROTATING, &look_at(start + secs(1), grow, &[], unread)),
+        Step::TakeBack("h-a".into())
+    );
+    // Its age read, past it: a rotation, still not taken back.
+    assert_ne!(
+        leader.plan(&ROTATING, &look_at(start + secs(30), grow, old, &[])),
+        Step::TakeBack("h-a".into())
+    );
+    assert!(leader.seen(start + secs(30)).rotating);
+
+    // A first look that holds, then the age read and not past it: a
+    // shrink's drain, taken back once the group would grow.
+    let mut leader = Shrinker::default();
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(start, ScaleDecision::Hold, &[], unread)),
+        Step::Drain("h-a".into())
+    );
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(start + secs(30), grow, &[], &[])),
+        Step::TakeBack("h-a".into())
+    );
+    assert!(!leader.seen(start + secs(30)).rotating);
+
+    // A first look that holds, then the age read and past it: a rotation,
+    // not taken back.
+    let mut leader = Shrinker::default();
+    leader.plan(&ROTATING, &look_at(start, ScaleDecision::Hold, &[], unread));
+    assert_ne!(
+        leader.plan(&ROTATING, &look_at(start + secs(30), grow, old, &[])),
+        Step::TakeBack("h-a".into())
+    );
+    assert!(leader.seen(start + secs(30)).rotating);
+
+    // With rotation off, a drain is a shrink's at once.
+    let mut leader = Shrinker::default();
+    assert_eq!(
+        leader.plan(&RULES, &look_at(start, grow, &[], &[])),
+        Step::TakeBack("h-a".into())
+    );
+}
+
+/// A drain a new leader goes on with is not removed while its reason is
+/// unknown, however long the host's age stays unread (its reads keep
+/// failing): it may be a shrink's, which would be taken back. Through the
+/// group asking to grow, a drain that finds the host empty, and its quiet
+/// period, it holds; once the age is read and the host is not past it,
+/// the drain is a shrink's and is taken back.
+#[test]
+fn a_drain_whose_reason_is_unknown_is_never_removed() {
+    let start = Instant::now();
+    let draining_a = group(&[
+        ("h-a", 10, Ours(NOW_MS)),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+    ]);
+    let unread = vec!["h-a".to_owned()];
+    let look_at = |at: Instant, decision: ScaleDecision, unread: &'static [String]| {
+        let mut seen = look(at, NOW_MS, decision, &draining_a);
+        seen.unread = unread;
+        seen
+    };
+    let unread: &'static [String] = Vec::leak(unread);
+    let grow = ScaleDecision::Grow { to: 3 };
+    let mut leader = Shrinker::default();
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(start, grow, unread)),
+        Step::Drain("h-a".into())
+    );
+    leader.drained("h-a", start + secs(1), Ok(Drained::default()));
+    for at in [secs(30), RULES.quiet, RULES.quiet * 2, RULES.quiet * 5] {
+        let step = leader.plan(&ROTATING, &look_at(start + at, grow, unread));
+        assert_ne!(step, Step::Remove("h-a".into()), "at {at:?}");
+        assert_ne!(step, Step::TakeBack("h-a".into()), "at {at:?}");
+        let step = leader.plan(&ROTATING, &look_at(start + at, ScaleDecision::Hold, unread));
+        assert_ne!(step, Step::Remove("h-a".into()), "at {at:?}");
+    }
+    // Read, and not past its age: a shrink's, taken back on growth.
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(start + RULES.quiet * 6, grow, &[])),
+        Step::TakeBack("h-a".into())
+    );
+}
+
+/// An empty drain whose host's age never reads does not hold up rotation
+/// for ever: past its drain window it is taken back and left be, never
+/// removed, and the next host past its age goes.
+#[test]
+fn a_drain_whose_reason_stays_unknown_is_taken_back_after_its_window() {
+    let start = Instant::now();
+    let draining_a = group(&[
+        ("h-a", 10, Ours(NOW_MS)),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+    ]);
+    let unread = ["h-a".to_owned()];
+    let old = [aged("h-c", 1, true)];
+    let look_at = |at: Instant, group| {
+        let mut seen = look(at, NOW_MS, ScaleDecision::Hold, group);
+        seen.unread = &unread;
+        seen.aged = &old;
+        seen
+    };
+    let mut leader = Shrinker::default();
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(start, &draining_a)),
+        Step::Drain("h-a".into())
+    );
+    leader.drained("h-a", start + secs(1), Ok(Drained::default()));
+    for at in [
+        RULES.quiet * 2,
+        RULES.drain_within / 2,
+        RULES.drain_within.saturating_sub(secs(1)),
+    ] {
+        assert_eq!(
+            leader.plan(&ROTATING, &look_at(start + at, &draining_a)),
+            Step::Hold,
+            "at {at:?}"
+        );
+    }
+    let late = start + RULES.drain_within;
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(late, &draining_a)),
+        Step::TakeBack("h-a".into())
+    );
+    leader.taken_back("h-a", Ok(()));
+    assert_eq!(
+        leader.plan(&ROTATING, &look_at(late + secs(10), &three())),
+        Step::Drain("h-c".into())
+    );
+}
+
+/// A rotation whose sandboxes do not leave in time (one stays in use) is
+/// taken back and left be for a drain window, like a shrink's: the next
+/// host past its age goes meanwhile.
+#[test]
+fn a_rotation_too_slow_to_drain_is_taken_back_and_the_next_host_goes() {
+    let start = Instant::now();
+    let old = [aged("h-a", 3, true), aged("h-c", 1, true)];
+    let mut shrinker = Shrinker::default();
+    rotate(&mut shrinker, start, &three(), &old);
+    shrinker.drained("h-a", start + secs(10), Ok(Drained { moved: 0, left: 1 }));
+    let draining_a = group(&[
+        ("h-a", 10, Ours(NOW_MS)),
+        ("h-b", 25, Live),
+        ("h-c", 20, Live),
+    ]);
+    let late = start + RULES.drain_within;
+    assert_eq!(
+        rotate(&mut shrinker, late, &draining_a, &old),
+        Step::TakeBack("h-a".into())
+    );
+    shrinker.taken_back("h-a", Ok(()));
+    assert_eq!(
+        rotate(&mut shrinker, late + secs(10), &three(), &old),
+        Step::Drain("h-c".into())
+    );
+}
+
+/// The flags: rotation alone builds the shrinker's rules without
+/// shrinking for spare; neither builds none.
+#[test]
+fn rotation_alone_never_shrinks_for_spare() {
+    assert_eq!(Shrinking::from_seconds(0, 3600, 0, 0), None);
+    let rotating = Shrinking::from_seconds(0, 3600, 0, 86_400).expect("rotation is on");
+    assert_eq!(rotating.after, Duration::MAX);
+    assert_eq!(rotating.rotate_after, Some(Duration::from_secs(86_400)));
+    let both = Shrinking::from_seconds(1800, 3600, 7200, 86_400).expect("both are on");
+    assert_eq!(both.after, Duration::from_secs(1800));
+    assert_eq!(both.drain_within, Duration::from_secs(3600));
+    assert_eq!(both.adopt_after, Some(Duration::from_secs(7200)));
+    assert_eq!(
+        Shrinking::from_seconds(1800, 3600, 0, 0).map(|rules| rules.rotate_after),
+        Some(None)
+    );
 }

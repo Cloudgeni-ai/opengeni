@@ -85,6 +85,7 @@ export {
 } from "@opengeni/react/app/app-state";
 import { desktopCapability } from "@opengeni/react/app/lib/desktop";
 import { passkeysNeedBrowser } from "@/lib/passkeys";
+import { AppearanceAccountSync } from "@/lib/appearance-account-sync";
 
 const AnalyticsManager = lazy(() =>
   import("@/components/analytics-consent").then((module) => ({
@@ -304,6 +305,8 @@ export function RootRouteComponent() {
     setCreditRequired,
     mutationBusy,
   } = useAppState(webAppStateHost, { bootstrapSuspended: isPublicDevHarness });
+  const managedSetupCodeRequired =
+    clientConfig?.auth.mode === "managedSession" && clientConfig.auth.setupCodeRequired === true;
   // Keys the meeting recorder on the browser-accounts actor (see below).
   const [browserActorGeneration, handleRecordedBrowserActorTransition] = useBrowserActorGeneration(
     handleBrowserActorTransition,
@@ -394,6 +397,7 @@ export function RootRouteComponent() {
                     onSubmit={async (_mode, input) => await handleManagedSessionSetSignup(input)}
                     emailVerificationRequired={managedEmailVerificationRequired}
                     newSignupsEnabled={managedNewSignupsEnabled}
+                    setupCodeRequired={managedSetupCodeRequired}
                     heedeo={
                       clientConfig?.auth.mode === "managedSession"
                         ? clientConfig.auth.heedeo
@@ -422,6 +426,7 @@ export function RootRouteComponent() {
                   onSubmit={handleManagedAuth}
                   emailVerificationRequired={managedEmailVerificationRequired}
                   newSignupsEnabled={managedNewSignupsEnabled}
+                  setupCodeRequired={managedSetupCodeRequired}
                   heedeo={
                     clientConfig?.auth.mode === "managedSession"
                       ? clientConfig.auth.heedeo
@@ -456,6 +461,7 @@ export function RootRouteComponent() {
               onSubmit={handleManagedAuth}
               emailVerificationRequired={managedEmailVerificationRequired}
               newSignupsEnabled={managedNewSignupsEnabled}
+              setupCodeRequired={managedSetupCodeRequired}
               heedeo={
                 clientConfig?.auth.mode === "managedSession" ? clientConfig.auth.heedeo : undefined
               }
@@ -615,6 +621,14 @@ export function RootRouteComponent() {
       <SiteToolConsentProvider>
         <Outlet />
       </SiteToolConsentProvider>
+      {/* A signed-in person's appearance follows them to every device. */}
+      {managedAuthRequired && authSession ? (
+        <AppearanceAccountSync
+          key={authSession.user.id}
+          accountId={authSession.user.id}
+          client={client}
+        />
+      ) : null}
       {/* The dictation shortcut works in every app, so it records here, above
       the workspace pages: switching workspace never stops a dictation. */}
       {desktopCapability("dictation") ? (

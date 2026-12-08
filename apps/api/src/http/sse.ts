@@ -772,6 +772,7 @@ export type WorkspaceInteractionSseOptions = SseDeliveryOptions & {
         source: SessionListChangeSource;
         subjectId: string;
         authorizeIds: (ids: string[]) => Promise<SessionListHintIds>;
+        authorizeBadgeApps?: (appIds: string[] | null) => Promise<boolean>;
       }
     | undefined;
 };

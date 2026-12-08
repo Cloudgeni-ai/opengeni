@@ -1,0 +1,28 @@
+# Production values for the upstream cert-manager chart (reviewed with
+# v1.21.1, https://charts.jetstack.io) on a cluster with at least two nodes:
+#
+#   helm upgrade --install cert-manager jetstack/cert-manager \
+#     --namespace cert-manager --create-namespace \
+#     -f cert-manager.production.values.yaml
+crds:
+  enabled: true
+# The admission webhook validates every cert-manager resource write, so one
+# evicted webhook pod blocks certificate and issuer changes until it is
+# rescheduled. Run two, on different nodes, behind a disruption budget.
+webhook:
+  replicaCount: 2
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: DoNotSchedule
+      # Count only the current ReplicaSet's pods.
+      matchLabelKeys:
+        - pod-template-hash
+      labelSelector:
+        matchLabels:
+          app.kubernetes.io/name: webhook
+          app.kubernetes.io/instance: cert-manager
+          app.kubernetes.io/component: webhook

@@ -7,6 +7,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { excludedWorkspaceDirectories } from "./publishable-workspaces";
+import { DEPLOYED_RELEASE_IMAGE_ROLES, RELEASE_IMAGE_ROLES } from "./release-candidate";
 
 const root = resolve(import.meta.dir, "..");
 const exactCiSource =
@@ -21,6 +22,8 @@ type WorkflowStep = {
   run?: string;
   with?: Record<string, unknown>;
   "working-directory"?: string;
+  "continue-on-error"?: boolean;
+  "timeout-minutes"?: number;
 };
 
 type ParsedWorkflow = {
@@ -149,6 +152,62 @@ function stepIndex(parsed: ParsedWorkflow, jobName: string, name: string): numbe
 }
 
 describe("release image workflow contract", () => {
+  test("every release image loop carries exactly the release candidate roles", async () => {
+    // One role list (scripts/release-candidate.ts) for every workflow that
+    // builds or audits the released images. The candidate and hotfix loops
+    // also carry the Modal desktop box the chart pins. Release and embedded
+    // release promote exactly the roles in the receipt, so a hotfix of a
+    // source that predates the app runtime promotes the rest. Staging never
+    // deploys self-hosted-only roles.
+    const roles = RELEASE_IMAGE_ROLES.join(" ");
+    const receiptLoop = `roles="$(jq -er '.images | keys | join(" ")' evidence/release-candidate.json)"\n          for role in $roles; do`;
+    const expected: Array<[string, number, string]> = [
+      ["release-candidate.yml", 1, `for role in ${roles}; do`],
+      ["release-candidate.yml", 2, `for role in ${roles} desktop; do`],
+      ["release.yml", 3, receiptLoop],
+      ["release-embedded.yml", 3, receiptLoop],
+      ["verify-public-container-packages.yml", 1, `for role in ${roles}; do`],
+      [
+        "staging-canary-dispatch.yml",
+        1,
+        `for image in ${DEPLOYED_RELEASE_IMAGE_ROLES.join(" ")}; do`,
+      ],
+    ];
+    for (const [name, count, loop] of expected) {
+      const text = await workflow(name);
+      expect(text.split(loop).length - 1, `${name}: ${loop}`).toBe(count);
+    }
+    for (const name of ["release.yml", "release-embedded.yml"]) {
+      expect(await workflow(name), name).not.toContain(`for role in ${roles}; do`);
+    }
+    const candidate = await workflow("release-candidate.yml");
+    expect(candidate).toContain(
+      "api|worker|sandbox|relay|artifact-materializer|artifact-outbox-dispatcher|app-runtime|desktop) ;;",
+    );
+    expect(candidate).toContain(
+      "for role in api worker sandbox relay artifact-materializer artifact-outbox-dispatcher app-runtime desktop; do",
+    );
+    for (const role of RELEASE_IMAGE_ROLES) {
+      const digestVar = `${role.toUpperCase().replaceAll("-", "_")}_DIGEST`;
+      // Both the anonymous pull proof and the receipt read the role's digest.
+      expect(
+        candidate.split(`${digestVar}: \${{ steps.${role}.outputs.digest }}`).length - 1,
+        role,
+      ).toBe(2);
+    }
+    expect(candidate).toContain('"app-runtime":$appRuntime');
+    // A hotfix source that predates the app runtime builds no app runtime and
+    // its receipt omits the role.
+    expect(candidate.split("hashFiles('docker/app-runtime.Dockerfile') != ''").length - 1).toBe(2);
+    expect(candidate).toContain(
+      'if [ "$role" = app-runtime ] && [ -z "$expected" ] && [ ! -f docker/app-runtime.Dockerfile ]; then',
+    );
+    // Old per-commit app-runtime sha- tags never block an embedded release.
+    expect(await workflow("release-embedded.yml")).toContain(
+      'if [ "$role" = app-runtime ] && [ "$tag" != "$RELEASE_VERSION" ]; then',
+    );
+  });
+
   test("the CI image build wrapper forwards every input to one pinned build and one retry", async () => {
     const wrapper = Bun.YAML.parse(await action("docker-build-retry")) as {
       inputs: Record<string, unknown>;
@@ -199,14 +258,14 @@ describe("release image workflow contract", () => {
     const wrapped = Object.values(ci.jobs).flatMap((job) =>
       (job.steps ?? []).filter((step) => step.uses === "./.github/actions/docker-build-retry"),
     );
-    // Eight image roles, the batch API image and the two sandbox warm builds.
-    expect(wrapped).toHaveLength(11);
+    // Nine image roles, the batch API image and the two sandbox warm builds.
+    expect(wrapped).toHaveLength(12);
     for (const step of wrapped) {
       for (const name of Object.keys(step.with ?? {})) expect(wrapper.inputs).toHaveProperty(name);
     }
   });
 
-  test("both agent bake consumers install source dependencies and bind the checked-out source identity", async () => {
+  test("both agent bake consumers install source dependencies, derive the input identity and reuse only signed bakes", async () => {
     const [ci, candidate] = await Promise.all([
       workflow("ci.yml"),
       workflow("release-candidate.yml"),
@@ -222,7 +281,8 @@ describe("release image workflow contract", () => {
         build: ciJobs["api-agent-bake"]!.steps!,
         sign: ciJobs["api-image"]!.steps!,
         checkout: "${{ github.sha }}",
-        buildId: "${{ github.sha }}",
+        fingerprint: "inputs",
+        reuseTargets: ["${{ matrix.arch }}-unknown-linux-musl"],
         installName: "Install canary interaction dependencies",
         buildTools: "scripts/install-agent-build-tools.sh zigbuild",
         signTools: "scripts/install-agent-build-tools.sh rsign",
@@ -231,7 +291,8 @@ describe("release image workflow contract", () => {
         build: candidateSteps,
         sign: candidateSteps,
         checkout: "${{ inputs.source_sha }}",
-        buildId: "${{ inputs.source_sha }}",
+        fingerprint: "agent-inputs",
+        reuseTargets: ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"],
         installName: "Install source interaction dependencies",
         buildTools: "scripts/install-agent-build-tools.sh zigbuild rsign",
         signTools: "scripts/install-agent-build-tools.sh zigbuild rsign",
@@ -239,6 +300,45 @@ describe("release image workflow contract", () => {
     ];
     const keyed = (step: WorkflowStep | undefined) =>
       JSON.stringify(step ?? {}).includes("OPENGENI_AGENT_MINISIGN_KEY");
+    const reusePath = (target: string) => `\${{ runner.temp }}/agent-bake-reuse/${target}`;
+    const validReuse = (consumer: (typeof consumers)[number], bake: number, sign: number) => {
+      const steps = consumer.build;
+      const fingerprint = steps.findIndex((step) => step.id === consumer.fingerprint);
+      const setup = steps.findIndex((step) => step.uses?.startsWith("oven-sh/setup-bun@"));
+      const rust = steps.findIndex((step) => /rustup toolchain install/.test(step.run ?? ""));
+      const digest = `\${{ steps.${consumer.fingerprint}.outputs.digest }}`;
+      const restores = steps
+        .map((step, index) => ({ step, index }))
+        .filter(({ step }) => step.uses?.startsWith("actions/cache/restore@"));
+      const saves = consumer.sign
+        .map((step, index) => ({ step, index }))
+        .filter(({ step }) => step.uses?.startsWith("actions/cache/save@"));
+      return (
+        fingerprint > setup &&
+        fingerprint > rust &&
+        steps[fingerprint]?.run?.includes('digest="$(scripts/bake-agent.sh inputs)"') === true &&
+        restores.length === consumer.reuseTargets.length &&
+        consumer.reuseTargets.every((target) =>
+          restores.some(
+            ({ step, index }) =>
+              index > fingerprint &&
+              index < bake &&
+              step.with?.path === reusePath(target) &&
+              step.with?.key === `opengeni-agent-bake-${target}-${digest}`,
+          ),
+        ) &&
+        // Only signed bakes are kept, under their own target and digest.
+        saves.length === 2 &&
+        ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"].every((target) =>
+          saves.some(
+            ({ step, index }) =>
+              index > sign &&
+              step.with?.path === reusePath(target) &&
+              String(step.with?.key ?? "").startsWith(`opengeni-agent-bake-${target}-\${{ `),
+          ),
+        )
+      );
+    };
     const validConsumer = (consumer: (typeof consumers)[number]) => {
       const steps = consumer.build;
       const signSteps = consumer.sign;
@@ -266,7 +366,12 @@ describe("release image workflow contract", () => {
         [undefined, "."].includes(steps[install]?.["working-directory"]) &&
         steps[install]?.if === steps[bake]?.if &&
         steps[setup]?.if === steps[bake]?.if &&
-        steps[bake]?.env?.OPENGENI_RUNTIME_BUILD_ID === consumer.buildId &&
+        // The bake's identity is its input digest, which the bake derives
+        // itself; an earlier signed bake of the same digest is offered for
+        // reuse, and each newly signed bake is kept for the next.
+        steps[bake]?.env?.OPENGENI_RUNTIME_BUILD_ID === undefined &&
+        steps[bake]?.env?.OGE_BAKE_REUSE_DIR === "${{ runner.temp }}/agent-bake-reuse" &&
+        validReuse(consumer, bake, sign) &&
         // Pinned tools install and the build runs before, and without, the
         // signing key; the signing step alone receives it.
         tools > install &&
@@ -309,7 +414,24 @@ describe("release image workflow contract", () => {
         },
         ({ build: steps }: (typeof consumers)[number]) => {
           const bake = steps.find((step) => step.run === "scripts/bake-agent.sh build")!;
-          delete bake.env!.OPENGENI_RUNTIME_BUILD_ID;
+          bake.env!.OPENGENI_RUNTIME_BUILD_ID = "${{ github.sha }}";
+        },
+        ({ build: steps }: (typeof consumers)[number]) => {
+          // Offered only after the bake, a restored bake could never be reused.
+          const restore = steps.findIndex((step) =>
+            step.uses?.startsWith("actions/cache/restore@"),
+          );
+          steps.push(...steps.splice(restore, 1));
+        },
+        ({ sign: steps }: (typeof consumers)[number]) => {
+          // Kept before signing, an unsigned bake would be offered.
+          const save = steps.findIndex((step) => step.uses?.startsWith("actions/cache/save@"));
+          const sign = steps.findIndex((step) => step.run === "scripts/bake-agent.sh sign");
+          steps.splice(sign, 0, ...steps.splice(save, 1));
+        },
+        ({ build: steps }: (typeof consumers)[number]) => {
+          const restore = steps.find((step) => step.uses?.startsWith("actions/cache/restore@"))!;
+          restore.with!.key = "opengeni-agent-bake-x86_64-unknown-linux-musl-${{ github.sha }}";
         },
         ({ build: steps }: (typeof consumers)[number]) => {
           const bake = steps.find((step) => step.run === "scripts/bake-agent.sh build")!;
@@ -353,11 +475,11 @@ describe("release image workflow contract", () => {
     const compilingSigner = structuredClone(consumers[0]!);
     compilingSigner.sign.splice(1, 0, { run: "scripts/bake-agent.sh build" });
     expect(validConsumer(compilingSigner)).toBe(false);
-    const wrongControllerIdentity = structuredClone(consumers[1]!);
-    wrongControllerIdentity.build.find(
+    const sourceIdentity = structuredClone(consumers[1]!);
+    sourceIdentity.build.find(
       (step) => step.run === "scripts/bake-agent.sh build",
-    )!.env!.OPENGENI_RUNTIME_BUILD_ID = "${{ github.sha }}";
-    expect(validConsumer(wrongControllerIdentity)).toBe(false);
+    )!.env!.OPENGENI_RUNTIME_BUILD_ID = "${{ inputs.source_sha }}";
+    expect(validConsumer(sourceIdentity)).toBe(false);
   });
 
   test("runs controller and source phases with their owner-specific Bun pins", async () => {
@@ -869,20 +991,21 @@ describe("release image workflow contract", () => {
       "target: artifact-outbox-dispatcher",
       "file: docker/sandbox.Dockerfile",
       "file: agent/crates/opengeni-relay/Dockerfile",
+      "file: docker/app-runtime.Dockerfile",
     ]) {
       expect(candidate).toContain(identity);
     }
     expect(candidate).toContain("docker/setup-qemu-action@");
-    expect(candidate.match(/platforms: linux\/amd64,linux\/arm64/g)).toHaveLength(7);
-    // The seven BOM roles plus the amd64 Modal desktop box the chart pins.
+    expect(candidate.match(/platforms: linux\/amd64,linux\/arm64/g)).toHaveLength(8);
+    // The eight BOM roles plus the amd64 Modal desktop box the chart pins.
     expect(
       candidate.match(/org\.opencontainers\.image\.revision=\$\{\{ inputs\.source_sha \}\}/g),
-    ).toHaveLength(8);
+    ).toHaveLength(9);
     expect(
       candidate.match(
         /org\.opencontainers\.image\.source=https:\/\/github\.com\/\$\{\{ github\.repository \}\}/g,
       ),
-    ).toHaveLength(8);
+    ).toHaveLength(9);
     expect(candidate).toContain(
       "candidate-${SOURCE_SHA}-run-${GITHUB_RUN_ID}-attempt-${GITHUB_RUN_ATTEMPT}",
     );
@@ -920,6 +1043,8 @@ describe("release image workflow contract", () => {
     expect(candidate).not.toContain('map(select(.name == "@opengeni/sdk"))');
     expect(candidate).toContain("Refuse an occupied product release version");
     expect(candidate.match(/bun scripts\/package-release-chart\.ts/g)).toHaveLength(2);
+    expect(candidate.match(/--deployment-revision "\$SOURCE_SHA"/g)).toHaveLength(2);
+    expect(candidate).toContain("packaged chart config.OPENGENI_DEPLOYMENT_REVISION is not");
     expect(candidate).not.toContain("helm push");
     expect(candidate).toContain("release-chart.sha256");
     expect(candidate).toContain("Refuse to rerun a completed immutable candidate");
@@ -976,6 +1101,59 @@ describe("release image workflow contract", () => {
     const candidateSteps = parsed.jobs.candidate?.steps ?? [];
     const candidateStepIndex = (id: string) => candidateSteps.findIndex((step) => step.id === id);
     expect(candidateStepIndex("reuse")).toBeGreaterThan(-1);
+    // lane=release promotes only the three images main CI builds with the
+    // candidate's exact inputs, behind the rollback variable; the rest, and
+    // every hotfix image, never take a main CI digest.
+    const mainReuse = candidateSteps[candidateStepIndex("main-reuse")];
+    expect(mainReuse?.if).toBe(
+      "${{ inputs.lane == 'release' && vars.RELEASE_REUSE_MAIN_CI_IMAGES == 'true' }}",
+    );
+    expect(mainReuse?.run).toContain(
+      'bun scripts/release/plan-main-image-reuse.ts "$GITHUB_WORKSPACE/evidence/release-candidate-reuse.json"',
+    );
+    expect(mainReuse?.run).toContain("cd .release/controller");
+    // Reuse is optional: a crash, hang or failed attestation rebuilds.
+    expect(mainReuse?.["continue-on-error"]).toBe(true);
+    expect(mainReuse?.["timeout-minutes"]).toBe(10);
+    // The source's ci.yml and the controller's candidate recipe are compared.
+    expect(mainReuse?.env).toMatchObject({
+      SOURCE_CI_WORKFLOW: "${{ github.workspace }}/.github/workflows/ci.yml",
+      CANDIDATE_WORKFLOW:
+        "${{ github.workspace }}/.release/controller/.github/workflows/release-candidate.yml",
+    });
+    const promotionAttest = candidateSteps[candidateStepIndex("attest-main-promotion")];
+    expect(promotionAttest?.name).toBe("Attest the main CI image promotion");
+    expect(promotionAttest?.uses).toBe(
+      "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+    );
+    expect(promotionAttest?.with?.["subject-path"]).toBe("evidence/release-candidate-reuse.json");
+    expect(promotionAttest?.if).toBe(
+      "${{ steps.main-reuse.outcome == 'success' && (steps.main-reuse.outputs.sandbox == 'true' || steps.main-reuse.outputs.relay == 'true' || steps.main-reuse.outputs.desktop == 'true') }}",
+    );
+    expect(promotionAttest?.["continue-on-error"]).toBe(true);
+    expect(candidateStepIndex("attest-main-promotion")).toBeGreaterThan(
+      candidateStepIndex("main-reuse"),
+    );
+    // Only an attested promotion is accepted; otherwise its record is dropped.
+    const promoted = candidateSteps[candidateStepIndex("main-promoted")];
+    expect(promoted?.if).toBe(
+      "${{ steps.main-reuse.outcome == 'success' && steps.attest-main-promotion.outcome == 'success' }}",
+    );
+    expect(promoted?.["continue-on-error"]).toBe(true);
+    expect(candidateStepIndex("main-promoted")).toBeGreaterThan(
+      candidateStepIndex("attest-main-promotion"),
+    );
+    const dropRecord = candidateSteps.find(
+      (step) => step.name === "Drop an unattested main CI promotion record",
+    );
+    expect(dropRecord?.if).toBe(
+      "${{ inputs.lane == 'release' && steps.main-promoted.outcome != 'success' }}",
+    );
+    expect(dropRecord?.run).toBe("rm -f evidence/release-candidate-reuse.json");
+    expect(candidateSteps.indexOf(dropRecord!)).toBeGreaterThan(
+      candidateStepIndex("main-promoted"),
+    );
+    const mainReusable = new Set(["sandbox", "relay", "desktop"]);
     for (const role of [
       "api",
       "worker",
@@ -984,16 +1162,76 @@ describe("release image workflow contract", () => {
       "relay",
       "artifact-materializer",
       "artifact-outbox-dispatcher",
+      "app-runtime",
       "desktop",
     ]) {
       const key = role.replaceAll("-", "_");
       expect(candidateStepIndex(`build-${role}`)).toBeGreaterThan(candidateStepIndex("reuse"));
+      expect(candidateStepIndex(`build-${role}`)).toBeGreaterThan(candidateStepIndex("main-reuse"));
       expect(candidateSteps[candidateStepIndex(`build-${role}`)]?.if).toBe(
-        `\${{ steps.reuse.outputs.${key} != 'true' }}`,
+        mainReusable.has(role)
+          ? `\${{ steps.reuse.outputs.${key} != 'true' && steps.main-promoted.outputs.${key} != 'true' }}`
+          : role === "app-runtime"
+            ? `\${{ steps.reuse.outputs.${key} != 'true' && hashFiles('docker/app-runtime.Dockerfile') != '' }}`
+            : `\${{ steps.reuse.outputs.${key} != 'true' }}`,
       );
       expect(candidateSteps[candidateStepIndex(role)]?.env?.REUSED_DIGEST).toBe(
-        `\${{ steps.reuse.outputs.${key}_digest }}`,
+        mainReusable.has(role)
+          ? `\${{ steps.reuse.outputs.${key}_digest || steps.main-promoted.outputs.${key}_digest }}`
+          : `\${{ steps.reuse.outputs.${key}_digest }}`,
       );
+    }
+    // A promoted relay still frees the runner unless the sandbox was promoted too.
+    expect(
+      candidateSteps.find((step) => step.name === "Make room for the relay candidate")?.if,
+    ).toBe(
+      "${{ steps.reuse.outputs.relay != 'true' && (steps.main-promoted.outputs.relay != 'true' || steps.main-promoted.outputs.sandbox != 'true') }}",
+    );
+    // Main CI signs the provenance the candidate requires, only on main pushes.
+    const ciParsed = Bun.YAML.parse(await workflow("ci.yml")) as {
+      jobs: Record<
+        string,
+        {
+          if?: string;
+          needs?: string[];
+          permissions?: unknown;
+          steps?: WorkflowStep[];
+          "continue-on-error"?: boolean;
+        }
+      >;
+    };
+    const provenanceJob = ciParsed.jobs["canary-image-provenance"];
+    expect(provenanceJob?.if).toBe(
+      "${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.sandbox-image.result == 'success' || needs.relay-image.result == 'success' || needs.desktop-image.result == 'success') }}",
+    );
+    expect(provenanceJob?.needs).toEqual(["plan", "sandbox-image", "relay-image", "desktop-image"]);
+    expect(provenanceJob?.permissions).toEqual({
+      contents: "read",
+      attestations: "write",
+      "id-token": "write",
+    });
+    // Canary and artifact runtime publication need a green main run; a failed
+    // attestation must only cost the reuse, never main CI.
+    expect(provenanceJob?.["continue-on-error"]).toBe(true);
+    // The whole run (and so canary admission) waits for it: keep it short.
+    expect((provenanceJob as { "timeout-minutes"?: number })?.["timeout-minutes"]).toBe(5);
+    expect(
+      (provenanceJob?.steps ?? []).map((step) => [
+        step.uses,
+        step.with?.["subject-name"],
+        step.with?.["subject-digest"],
+      ]),
+    ).toEqual(
+      ["sandbox", "relay", "desktop"].map((role) => [
+        "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+        `ghcr.io/cloudgeni-ai/opengeni-${role}`,
+        `\${{ needs.${role}-image.outputs.${role}_digest }}`,
+      ]),
+    );
+    // Nothing in CI waits on the provenance job.
+    for (const [name, job] of Object.entries(ciParsed.jobs)) {
+      if (name === "canary-image-provenance") continue;
+      expect([job.needs ?? []].flat()).not.toContain("canary-image-provenance");
     }
     expect(parsed.jobs["artifact-runtime"]?.needs).toBe("admission");
     expect(parsed.jobs.candidate?.needs).toEqual(["admission", "artifact-runtime"]);
@@ -1158,13 +1396,13 @@ describe("release image workflow contract", () => {
 
     const occupied =
       steps[stepIndex(parsed, "candidate", "Refuse occupied run-scoped candidate tags")];
-    expect(occupied.run).toContain("artifact-outbox-dispatcher desktop; do");
+    expect(occupied.run).toContain("artifact-outbox-dispatcher app-runtime desktop; do");
     const resolveDigest = steps[stepIndex(parsed, "candidate", "Resolve desktop candidate digest")];
     expect(resolveDigest.env?.BUILT_DIGEST).toBe("${{ steps.build-desktop.outputs.digest }}");
     const anonymous =
       steps[stepIndex(parsed, "candidate", "Verify candidate images support anonymous pull")];
     expect(anonymous.env?.DESKTOP_DIGEST).toBe("${{ steps.desktop.outputs.digest }}");
-    expect(anonymous.run).toContain("artifact-outbox-dispatcher desktop; do");
+    expect(anonymous.run).toContain("artifact-outbox-dispatcher app-runtime desktop; do");
 
     const chart =
       steps[
@@ -1210,6 +1448,7 @@ describe("release image workflow contract", () => {
       "web-image",
       "artifact-materializer-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
       "sandbox-image",
       "desktop-image",
@@ -1218,6 +1457,7 @@ describe("release image workflow contract", () => {
       "worker-image",
       "web-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
     ]) {
       expect(parsed.jobs[jobName]?.needs).toEqual(["automation-admission", "plan"]);
@@ -1251,6 +1491,7 @@ describe("release image workflow contract", () => {
       "web-image",
       "artifact-materializer-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
       "sandbox-image",
       "desktop-image",
@@ -1279,6 +1520,7 @@ describe("release image workflow contract", () => {
       "worker-image",
       "web-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
     ]) {
       expect(parsed.jobs[jobName]?.if).toBe(parsed.jobs["worker-image"]?.if);
@@ -1286,8 +1528,8 @@ describe("release image workflow contract", () => {
     expect(parsed.jobs.images?.if).toBe(
       "${{ always() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') }}",
     );
-    // Seven image jobs, the batch API image and the speaker models publish job.
-    expect(images.match(/packages: write/g)).toHaveLength(9);
+    // Eight image jobs, the batch API image and the speaker models publish job.
+    expect(images.match(/packages: write/g)).toHaveLength(10);
     for (const jobName of leafNames) {
       const login = parsed.jobs[jobName]?.steps?.find((step) => step.name === "Log in to GHCR");
       expect(login?.with).toEqual({
@@ -1321,14 +1563,19 @@ describe("release image workflow contract", () => {
     expect(bakeJob.outputs).toEqual({
       bake_sha256_x86_64: "${{ steps.pack.outputs.bake_sha256_x86_64 }}",
       bake_sha256_aarch64: "${{ steps.pack.outputs.bake_sha256_aarch64 }}",
+      bake_inputs_x86_64: "${{ steps.inputs.outputs.bake_inputs_x86_64 }}",
+      bake_inputs_aarch64: "${{ steps.inputs.outputs.bake_inputs_aarch64 }}",
     });
     const bakeSteps = bakeJob.steps ?? [];
     expect(bakeSteps.every((step) => step.if === undefined)).toBe(true);
     const bake = bakeSteps.find((step) => step.name === "Bake exact-SHA canary agent");
     expect(bake?.env).toEqual({
-      OPENGENI_RUNTIME_BUILD_ID: "${{ github.sha }}",
       OGE_BAKE_TARGETS: "${{ matrix.arch }}-unknown-linux-musl",
+      OGE_BAKE_REUSE_DIR: "${{ runner.temp }}/agent-bake-reuse",
     });
+    const fingerprint = bakeSteps.find((step) => step.id === "inputs");
+    expect(fingerprint?.env).toEqual({ ARCH: "${{ matrix.arch }}" });
+    expect(fingerprint?.run).toContain('echo "bake_inputs_$ARCH=$digest" >> "$GITHUB_OUTPUT"');
     expect(bake?.run).toBe("scripts/bake-agent.sh build");
     expect(bakeSteps.some((step) => step.run === "scripts/bake-agent.sh sign")).toBe(false);
     const pack = bakeSteps.find((step) => step.id === "pack");
@@ -1350,6 +1597,8 @@ describe("release image workflow contract", () => {
         (step) => step.name === `Download unsigned ${arch} canary agent bake`,
       );
       expect(download?.if).toBe(mainPush);
+      // A missing bake reaches the staging step's fail-closed recovery message.
+      expect(download?.["continue-on-error"]).toBe(true);
       expect(download?.with).toEqual({
         name: `api-agent-bake-${arch}-\${{ github.sha }}`,
         path: `\${{ runner.temp }}/api-agent-bake/${arch}`,
@@ -1359,6 +1608,12 @@ describe("release image workflow contract", () => {
       (step) => step.name === "Stage verified unsigned canary agent bakes",
     );
     expect(stage?.if).toBe(mainPush);
+    expect(stage?.["continue-on-error"]).toBeUndefined();
+    // The verbose listing is captured before grep, so grep exiting early can
+    // never SIGPIPE tar into a pipefail "no match".
+    expect(stage?.run).toContain('listing="$(tar -tvf "$archive")"');
+    expect(stage?.run).toContain("grep -qv '^-' <<<\"$listing\"");
+    expect(stage?.run).not.toMatch(/tar -tvf "\$archive" \|/);
     expect(stage?.env).toEqual({
       BAKE_ARCHIVE_DIR: "${{ runner.temp }}/api-agent-bake",
       BAKE_SHA256_X86_64: "${{ needs.api-agent-bake.outputs.bake_sha256_x86_64 }}",
@@ -1389,6 +1644,21 @@ describe("release image workflow contract", () => {
     expect(apiSteps.indexOf(requireBake!)).toBeLessThan(
       apiSteps.findIndex((step) => step.name === "Build API image"),
     );
+    // Only the complete signed cohort is kept for later bakes of the same
+    // inputs, each target under the digest its own bake leg reported.
+    for (const arch of ["x86_64", "aarch64"]) {
+      const save = apiSteps.find(
+        (step) => step.name === `Save the signed ${arch} canary agent bake`,
+      );
+      expect(save?.if).toBe(
+        `\${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.api-agent-bake.outputs.bake_inputs_${arch} != '' }}`,
+      );
+      expect(save?.with).toEqual({
+        path: `\${{ runner.temp }}/agent-bake-reuse/${arch}-unknown-linux-musl`,
+        key: `opengeni-agent-bake-${arch}-unknown-linux-musl-\${{ needs.api-agent-bake.outputs.bake_inputs_${arch} }}`,
+      });
+      expect(apiSteps.indexOf(requireBake!)).toBeLessThan(apiSteps.indexOf(save!));
+    }
     expect(images).toContain("Require every workload image build");
     expect(images).toContain(
       "API_IMAGE_RESULT: ${{ startsWith(github.ref, 'refs/heads/batch/') && needs.batch-api-image.result || needs.api-image.result }}",
@@ -1401,6 +1671,7 @@ describe("release image workflow contract", () => {
     expect(images).toContain(
       "ARTIFACT_OUTBOX_DISPATCHER_IMAGE_RESULT: ${{ needs.artifact-outbox-dispatcher-image.result }}",
     );
+    expect(images).toContain("APP_RUNTIME_IMAGE_RESULT: ${{ needs.app-runtime-image.result }}");
     expect(images).toContain("RELAY_IMAGE_RESULT: ${{ needs.relay-image.result }}");
     expect(images).toContain("SANDBOX_IMAGE_RESULT: ${{ needs.sandbox-image.result }}");
     expect(images).toContain("DESKTOP_IMAGE_RESULT: ${{ needs.desktop-image.result }}");
@@ -1415,6 +1686,7 @@ describe("release image workflow contract", () => {
       ARTIFACT_MATERIALIZER_IMAGE_RESULT: "${{ needs.artifact-materializer-image.result }}",
       ARTIFACT_OUTBOX_DISPATCHER_IMAGE_RESULT:
         "${{ needs.artifact-outbox-dispatcher-image.result }}",
+      APP_RUNTIME_IMAGE_RESULT: "${{ needs.app-runtime-image.result }}",
       RELAY_IMAGE_RESULT: "${{ needs.relay-image.result }}",
       SANDBOX_IMAGE_RESULT: "${{ needs.sandbox-image.result }}",
       DESKTOP_IMAGE_RESULT: "${{ needs.desktop-image.result }}",
@@ -1428,15 +1700,16 @@ describe("release image workflow contract", () => {
           WEB_IMAGE_RESULT: results[2],
           ARTIFACT_MATERIALIZER_IMAGE_RESULT: results[3],
           ARTIFACT_OUTBOX_DISPATCHER_IMAGE_RESULT: results[4],
-          RELAY_IMAGE_RESULT: results[5],
-          SANDBOX_IMAGE_RESULT: results[6],
-          DESKTOP_IMAGE_RESULT: results[7],
+          APP_RUNTIME_IMAGE_RESULT: results[5],
+          RELAY_IMAGE_RESULT: results[6],
+          SANDBOX_IMAGE_RESULT: results[7],
+          DESKTOP_IMAGE_RESULT: results[8],
         },
       }).exitCode;
-    expect(aggregateResult(...(Array(8).fill("success") as string[]))).toBe(0);
+    expect(aggregateResult(...(Array(9).fill("success") as string[]))).toBe(0);
     for (const result of ["failure", "skipped", "cancelled", ""]) {
-      for (let index = 0; index < 8; index += 1) {
-        const results = Array(8).fill("success") as string[];
+      for (let index = 0; index < 9; index += 1) {
+        const results = Array(9).fill("success") as string[];
         results[index] = result;
         expect(aggregateResult(...results)).not.toBe(0);
       }
@@ -1445,16 +1718,17 @@ describe("release image workflow contract", () => {
       images.match(
         /push: \$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \}\}/g,
       ),
-    ).toHaveLength(8);
-    expect(images.match(/:canary-sha-\{0\}', github\.sha\)/g)).toHaveLength(8);
+    ).toHaveLength(9);
+    // The app runtime smoke test runs the pushed canary by digest.
+    expect(images.match(/:canary-sha-\{0\}', github\.sha\)/g)).toHaveLength(9);
     expect(images).not.toMatch(/format\('ghcr\.io\/cloudgeni-ai\/opengeni-[^']+:sha-\{0\}'/);
-    // Eight roles plus the never-pushed batch API image.
-    expect(images.split(`org.opencontainers.image.revision=${exactCiSource}`).length - 1).toBe(9);
+    // Nine roles plus the never-pushed batch API image.
+    expect(images.split(`org.opencontainers.image.revision=${exactCiSource}`).length - 1).toBe(10);
     expect(
       images.match(
         /org\.opencontainers\.image\.source=https:\/\/github\.com\/\$\{\{ github\.repository \}\}/g,
       ),
-    ).toHaveLength(9);
+    ).toHaveLength(10);
     expect(images.split(`OPENGENI_SERVER_VERSION=sha-${exactCiSource}`).length - 1).toBe(6);
     expect(images).toContain(`OPENGENI_DEPLOYMENT_REVISION=${exactCiSource}`);
     expect(images).toContain("Write exact-main-SHA canary receipt");
@@ -1470,6 +1744,12 @@ describe("release image workflow contract", () => {
     expect(images).toContain(
       "ARTIFACT_OUTBOX_DISPATCHER_DIGEST: ${{ needs.artifact-outbox-dispatcher-image.outputs.artifact_outbox_dispatcher_digest }}",
     );
+    expect(images).toContain(
+      "APP_RUNTIME_DIGEST: ${{ needs.app-runtime-image.outputs.app_runtime_digest }}",
+    );
+    expect(images).toContain(
+      '"app-runtime": { repository: "ghcr.io/cloudgeni-ai/opengeni-app-runtime", digest: $appRuntimeDigest }',
+    );
     expect(images).toContain("DESKTOP_DIGEST: ${{ needs.desktop-image.outputs.desktop_digest }}");
     expect(images).toContain(
       'desktop: { repository: "ghcr.io/cloudgeni-ai/opengeni-desktop", digest: $desktopDigest }',
@@ -1480,6 +1760,75 @@ describe("release image workflow contract", () => {
     expect(images).toContain("canary-images.sha256");
     expect(images).toContain("'^sha256:[0-9a-f]{64}$'");
     expect(images).not.toMatch(/:latest(?:['"}\s]|$)/);
+  });
+
+  test("api-image stages only exact regular-file agent bakes and explains a missing one", async () => {
+    const parsed = Bun.YAML.parse(await workflow("ci.yml")) as ParsedWorkflow;
+    const stage = (parsed.jobs["api-image"]?.steps ?? []).find(
+      (step) => step.name === "Stage verified unsigned canary agent bakes",
+    );
+    expect(stage?.run).toBeDefined();
+    const dir = mkdtempSync(join(tmpdir(), "api-agent-bake-stage-"));
+    try {
+      const script = join(dir, "stage.sh");
+      writeFileSync(script, stage!.run!);
+      // One archive per arch; `link` makes the checksum a symlink instead of
+      // a regular file, with otherwise identical names.
+      const stageWith = (
+        options: { link?: boolean; missing?: boolean; tampered?: boolean } = {},
+      ) => {
+        const work = mkdtempSync(join(dir, "run-"));
+        const bakes = join(work, "bakes");
+        mkdirSync(join(work, "agent/install/baked"), { recursive: true });
+        const env: Record<string, string> = { BAKE_ARCHIVE_DIR: bakes };
+        for (const arch of ["x86_64", "aarch64"]) {
+          const asset = `opengeni-agent-${arch}-unknown-linux-musl`;
+          const src = join(work, `src-${arch}`);
+          mkdirSync(src);
+          mkdirSync(join(bakes, arch), { recursive: true });
+          writeFileSync(join(src, asset), `agent ${arch}\n`);
+          const sum = createHash("sha256").update(`agent ${arch}\n`).digest("hex");
+          if (options.link) {
+            writeFileSync(join(src, "real.sha256"), `${sum}  ${asset}\n`);
+            spawnSync("ln", ["-s", "real.sha256", `${asset}.sha256`], { cwd: src });
+          } else {
+            writeFileSync(join(src, `${asset}.sha256`), `${sum}  ${asset}\n`);
+          }
+          const archive = join(bakes, arch, `agent-${arch}.tar`);
+          spawnSync("tar", ["-cf", archive, "-C", src, asset, `${asset}.sha256`]);
+          const digest = createHash("sha256").update(readFileSync(archive)).digest("hex");
+          env[`BAKE_SHA256_${arch.toUpperCase()}`] = digest;
+          if (options.missing && arch === "aarch64") rmSync(archive);
+          // Replaced after api-agent-bake reported its digest.
+          if (options.tampered && arch === "x86_64") writeFileSync(archive, "tampered");
+        }
+        return spawnSync("bash", ["-e", "-o", "pipefail", script], {
+          cwd: work,
+          env: { PATH: process.env.PATH ?? "", ...env },
+          encoding: "utf8",
+        });
+      };
+      const good = stageWith();
+      expect(good.stderr + good.stdout).toContain(
+        "Staged unsigned opengeni-agent-aarch64-unknown-linux-musl",
+      );
+      expect(good.status).toBe(0);
+      const linked = stageWith({ link: true });
+      expect(linked.status).not.toBe(0);
+      expect(linked.stdout).toContain(
+        "the x86_64 bake archive must hold exactly opengeni-agent-x86_64-unknown-linux-musl and its checksum as regular files",
+      );
+      const missing = stageWith({ missing: true });
+      expect(missing.status).not.toBe(0);
+      const tampered = stageWith({ tampered: true });
+      expect(tampered.status).not.toBe(0);
+      expect(tampered.stdout).toContain("refusing to sign it");
+      expect(missing.stdout).toContain(
+        "the unsigned aarch64 bake from this run is missing or expired, or its download step above failed; if that download failed, re-run failed jobs, otherwise re-run all jobs",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("final release promotes accepted manifests and has no image build boundary", async () => {
@@ -2142,7 +2491,7 @@ ${parser}`,
     expect(invalidResult.status).not.toBe(0);
   });
 
-  test("ordinary CI builds the same seven physical image roles", async () => {
+  test("ordinary CI builds the same eight physical image roles", async () => {
     const ci = await workflow("ci.yml");
     const parsed = Bun.YAML.parse(ci) as { jobs: Record<string, { steps: Array<unknown> }> };
     const imagesJob = ci.slice(ci.indexOf("\n  api-image:\n"));
@@ -2155,6 +2504,7 @@ ${parser}`,
       "target: artifact-outbox-dispatcher",
       "file: docker/sandbox.Dockerfile",
       "file: agent/crates/opengeni-relay/Dockerfile",
+      "file: docker/app-runtime.Dockerfile",
     ]) {
       expect(imagesJob).toContain(identity);
     }
@@ -2164,8 +2514,8 @@ ${parser}`,
     // behind the exact main-push condition that restores both platforms.
     const bothPlatforms =
       /platforms: (?:linux\/amd64,linux\/arm64|\$\{\{ github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && 'linux\/amd64,linux\/arm64' \|\| 'linux\/amd64' \}\})\n/g;
-    // Seven roles, plus the sandbox image's runtime-independent warm build.
-    expect(imagesJob.match(bothPlatforms)).toHaveLength(8);
+    // Eight roles, plus the sandbox image's runtime-independent warm build.
+    expect(imagesJob.match(bothPlatforms)).toHaveLength(9);
 
     const imageSteps = [
       "api-image",
@@ -2173,6 +2523,7 @@ ${parser}`,
       "web-image",
       "artifact-materializer-image",
       "artifact-outbox-dispatcher-image",
+      "app-runtime-image",
       "relay-image",
       "sandbox-image",
     ].flatMap((jobName) =>
@@ -2216,6 +2567,11 @@ ${parser}`,
         jobName: "artifact-outbox-dispatcher-image",
         name: "Build artifact outbox dispatcher image",
         fingerprint: "aa4f30a4e0931f9585de0395bfa73392c7ea9501c0326f217d49a5b9abb17809",
+      },
+      {
+        jobName: "app-runtime-image",
+        name: "Build app runtime image",
+        fingerprint: "5dd61ed97d396b6db8309dcaaf28e4ef8619ea7f9dcdca140209ae35db0e45ea",
       },
       {
         jobName: "relay-image",
@@ -2282,6 +2638,7 @@ ${parser}`,
       ["Build worker image", "opengeni-ci-worker"],
       ["Build artifact materializer image", "opengeni-ci-artifact-materializer"],
       ["Build artifact outbox dispatcher image", "opengeni-ci-artifact-outbox-dispatcher"],
+      ["Build app runtime image", "opengeni-ci-app-runtime"],
       ["Build web image", "opengeni-ci-web"],
       ["Build relay image", "opengeni-ci-relay"],
       ["Build headless sandbox image", "opengeni-ci-sandbox"],

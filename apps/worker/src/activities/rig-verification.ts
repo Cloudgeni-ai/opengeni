@@ -8,7 +8,7 @@ import type {
   SandboxBackend,
 } from "@opengeni/contracts";
 import {
-  paidSandboxPlanLimit,
+  sandboxPlanLimitForStanding,
   sandboxFleetLimits,
   sandboxLifecycleTransitionWaitMs,
   sandboxPlanLimits,
@@ -42,7 +42,6 @@ import {
   releaseLeaseHolder,
   resolveSandboxComputeStanding,
   sandboxOrganizationBoxLimitMessage,
-  sandboxPlanLimitFor,
   touchLeaseHolder,
   updateRigChangeStatus,
   SandboxCheckpointArtifactRegistrationConflictError,
@@ -464,11 +463,11 @@ export async function assertRigVerificationComputeAdmitted(
 ): Promise<void> {
   if (settings.sandboxBackend === "selfhosted") return;
   const limits = sandboxPlanLimits(settings);
+  const plans = { subscriptionPlansEnabled: settings.subscriptionPlansEnabled };
   let closed = false;
   try {
-    const standing = await resolveStanding(db, { accountId, limits });
-    const tierLimit = sandboxPlanLimitFor(limits, standing.tier);
-    const limit = standing.paidHistory ? paidSandboxPlanLimit(tierLimit) : tierLimit;
+    const standing = await resolveStanding(db, { accountId, limits, ...plans });
+    const limit = sandboxPlanLimitForStanding(limits, standing, plans);
     closed = limit.runningBoxesPerOrganization === 0;
   } catch {
     return;

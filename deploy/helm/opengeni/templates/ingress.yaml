@@ -1,3 +1,5 @@
+{{- $ingressHosts := include "opengeni.ingressHosts" . | fromJsonArray }}
+{{- $ingressTls := include "opengeni.ingressTls" . | fromJsonArray }}
 {{- if and (eq .Values.config.OPENGENI_ORGANIZATION_USER_SETUP_EMAIL_TOKEN_TRANSPORT "query") (ne (toString .Values.config.OPENGENI_ORGANIZATION_USER_SETUP_QUERY_EDGE_SANITIZATION_CONFIRMED) "true") }}
 {{- fail "config.OPENGENI_ORGANIZATION_USER_SETUP_QUERY_EDGE_SANITIZATION_CONFIRMED must be true before enabling setup-account query transport" }}
 {{- end }}
@@ -5,7 +7,7 @@
 {{- fail "ingress.setupAccountIngress.enabled must be true before enabling setup-account query transport; otherwise /setup-account falls through the primary Ingress logging and tracing policy" }}
 {{- end }}
 {{- $setupAccountHosts := list }}
-{{- range .Values.ingress.hosts }}
+{{- range $ingressHosts }}
   {{- $host := . }}
   {{- $hasWebRoute := false }}
   {{- range .paths }}
@@ -36,12 +38,12 @@ spec:
   {{- if .Values.ingress.className }}
   ingressClassName: {{ .Values.ingress.className }}
   {{- end }}
-  {{- with .Values.ingress.tls }}
+  {{- with $ingressTls }}
   tls:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   rules:
-    {{- range .Values.ingress.hosts }}
+    {{- range $ingressHosts }}
     - host: {{ .host | quote }}
       http:
         paths:
@@ -78,7 +80,7 @@ spec:
   {{- if .Values.ingress.className }}
   ingressClassName: {{ .Values.ingress.className }}
   {{- end }}
-  {{- with .Values.ingress.tls }}
+  {{- with $ingressTls }}
   tls:
     {{- toYaml . | nindent 4 }}
   {{- end }}
@@ -115,7 +117,7 @@ service, so this Ingress never changes where a request goes.
 {{- /* ingress-nginx merges every entry for one host, so judge each host as a whole. */}}
 {{- $credentialUrlHosts := list }}
 {{- $credentialUrlHostPaths := dict }}
-{{- range .Values.ingress.hosts }}
+{{- range $ingressHosts }}
   {{- $hostName := .host | default "" | toString }}
   {{- if not (hasKey $credentialUrlHostPaths $hostName) }}
     {{- $credentialUrlHosts = append $credentialUrlHosts $hostName }}
@@ -177,7 +179,7 @@ spec:
   {{- if .Values.ingress.className }}
   ingressClassName: {{ .Values.ingress.className }}
   {{- end }}
-  {{- with .Values.ingress.tls }}
+  {{- with $ingressTls }}
   tls:
     {{- toYaml . | nindent 4 }}
   {{- end }}
@@ -248,7 +250,7 @@ spec:
 {{- end }}
 {{- $mcpOAuthEnabled := has (lower (trim (toString (.Values.config.OPENGENI_MCP_OAUTH_ENABLED | default "false")))) (list "true" "1" "yes" "y" "on") }}
 {{- $mcpOAuthHosts := list }}
-{{- range .Values.ingress.hosts }}
+{{- range $ingressHosts }}
   {{- $host := . }}
   {{- $hasApiRoute := false }}
   {{- range .paths }}
@@ -281,7 +283,7 @@ spec:
   {{- if .Values.ingress.className }}
   ingressClassName: {{ .Values.ingress.className }}
   {{- end }}
-  {{- with .Values.ingress.tls }}
+  {{- with $ingressTls }}
   tls:
     {{- toYaml . | nindent 4 }}
   {{- end }}
@@ -319,7 +321,7 @@ spec:
 {{- /* ingress-nginx merges every entry for one host, so judge each host as a whole. */}}
 {{- $webAssetHosts := list }}
 {{- $webAssetHostPaths := dict }}
-{{- range .Values.ingress.hosts }}
+{{- range $ingressHosts }}
   {{- /* A host-less entry is a catch-all rule; key it as "" and render no host. */}}
   {{- $hostName := .host | default "" | toString }}
   {{- if not (hasKey $webAssetHostPaths $hostName) }}
@@ -412,7 +414,7 @@ spec:
   {{- if .Values.ingress.className }}
   ingressClassName: {{ .Values.ingress.className }}
   {{- end }}
-  {{- with .Values.ingress.tls }}
+  {{- with $ingressTls }}
   tls:
     {{- toYaml . | nindent 4 }}
   {{- end }}

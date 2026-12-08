@@ -127,8 +127,8 @@ export const QUEUE_EARLIEST_DUE_QUEUES = [
  * Relative, like a hint's `in`, so replica clock skew doesn't matter. A pump
  * reads it when its listener (re)connects, as the hints that announced those
  * times may have been sent while it wasn't listening. Null when nothing is
- * due later, and while the runtime can't execute the reader yet (it is
- * withheld for one release; checked first, so no call errors on the server)
+ * due later, when the runtime can't execute the reader (a database before
+ * migration 1715 grants it; checked first, so no call errors on the server)
  * or the query fails: the pump's idle cap then covers it.
  */
 export async function queueEarliestDueInMs(
@@ -165,6 +165,13 @@ export type SessionListDatabaseChange = {
    * streams act on it; it is never a session-list change.
    */
   draft?: true;
+  /**
+   * The app (Site) whose sidebar badge may have changed: its badge records
+   * were written, or (with `subjectId`) that person opened it or muted it.
+   * Streams recheck that the viewer sees the app before hinting a re-read.
+   * Older readers treat it as a change of nothing.
+   */
+  appBadges?: string;
 };
 export type SessionListNotification =
   | { type: "connected" | "disconnected" }
@@ -205,7 +212,8 @@ function parseChange(payload: string): SessionListDatabaseChange | null {
     (row.subjectId !== null && typeof row.subjectId !== "string") ||
     typeof row.all !== "boolean" ||
     (row.draft !== undefined && row.draft !== true) ||
-    (row.draft === true && typeof row.subjectId !== "string")
+    (row.draft === true && typeof row.subjectId !== "string") ||
+    (row.appBadges !== undefined && typeof row.appBadges !== "string")
   )
     return null;
   return row as SessionListDatabaseChange;
@@ -259,6 +267,24 @@ export async function notifyActorDraftChanged(
       'schema', current_schema(), 'workspaceId', ${input.workspaceId}::text,
       'sessionId', ${input.sessionId}::text, 'subjectId', ${input.subjectId}::text,
       'all', false, 'draft', true)::text)`,
+  );
+}
+
+/**
+ * Hint, when this transaction commits, that an app's sidebar badge may have
+ * changed: for everyone who sees the app, or with `subjectId` only for that
+ * person (they opened it or muted it). The hint names only the app; streams
+ * check the viewer sees it, and clients read their own badges again.
+ */
+export async function notifyAppBadgesChanged(
+  db: Database,
+  input: { workspaceId: string; siteId: string; subjectId?: string | null },
+): Promise<void> {
+  await db.execute(
+    sql`select pg_notify(${SESSION_LIST_NOTIFICATION_CHANNEL}, json_build_object(
+      'schema', current_schema(), 'workspaceId', ${input.workspaceId}::text,
+      'sessionId', null, 'subjectId', ${input.subjectId ?? null}::text,
+      'all', false, 'appBadges', ${input.siteId}::text)::text)`,
   );
 }
 

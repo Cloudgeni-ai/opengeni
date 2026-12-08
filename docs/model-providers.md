@@ -297,6 +297,10 @@ key for that turn. Revocation or an identity mismatch fails closed. Missing
 customer connections never fall back to deployment credentials. Customer routes
 use conservative text/function capabilities; hosted tools and reasoning controls
 are not enabled implicitly for an arbitrary Azure deployment name.
+A model whose price basis is a reviewed GPT model takes that model's image
+input, structured output and reasoning-effort control (the deployment's allowed
+efforts and default, sent as `reasoning.effort`), as the deployment's own GPT
+models do. The model name itself is never used to infer capabilities.
 
 #### A workspace's own OpenAI-compatible endpoint
 
@@ -1056,6 +1060,12 @@ connection's "Available in" (migration 1092; never another organization's
 workspaces). Workspace provider
 connections coexist under their existing IDs; no payer rail falls back or
 migrates implicitly.
+
+An organization custom Vercel AI Gateway, OpenRouter or Opper slug that names
+a route the deployment has reviewed (its curated catalogue) takes that route's
+reviewed definition: capabilities such as image and file input, reasoning,
+structured output and prompt caching, and its context limits. Any other slug
+keeps the conservative declaration described for workspace custom IDs.
 
 The table describes credential and upstream-settlement identity, not the
 workspace-facing price. Deployment models—including anonymous and managed
@@ -1921,7 +1931,9 @@ Provider 400 invalid-request answers are counted, for monitoring only, as
 `opengeni_model_invalid_requests_total{provider,path,code}` with the request
 path the provider names and every index collapsed (`input[].tools[].name`).
 A new path is a new class of malformed request; the Runtime Failures
-dashboard shows it. Nothing is blocked or retried because of it.
+dashboard shows it. Nothing is blocked or retried because of it. A Claude 400
+refusing an account with no credits left (or at its own API usage limit) is
+the provider account, not a malformed request, and is not counted there.
 
 Static prompt/control-schema changes at upgrade invalidate the old cached prefix
 once for existing sessions; this is not a zero-cache-miss deployment. After that
@@ -2140,6 +2152,11 @@ later). It is independent of the allowlist layers: a workspace that follows its
 organization's allowlist keeps following it, and saving, deleting or following
 an allowlist never changes the switch. The model-policy `GET`, `PUT` and
 `DELETE` responses report it as `allowCreditModels`; `PUT` ignores the field if sent.
+The switch only applies where the deployment bills credits
+(`OPENGENI_BILLING_MODE=stripe` or `OPENGENI_USAGE_LIMITS_MODE=managed`). Elsewhere
+nothing spends credits, so it blocks nothing, the policy responses report
+`creditBilling: false`, and the Models page hides it. Models the deployment
+pays for, such as Amazon Bedrock, keep the cost `credits`.
 It is enforced everywhere the allowlists are: the API edges (422, naming
 credits), the omitted-model default, goal resume and continuation, and the
 worker's post-resolution gate, which classifies the frozen turn with the same
@@ -2994,12 +3011,13 @@ When Anthropic refuses a key because its organization can't pay (HTTP 402, a
 `billing_error`, a spend-limit error, or HTTP 400 "credit balance is too low"),
 the same request goes to the session's next key, and the worker records the
 refusal (`api_key_credit_refusals`), so later turns leave that key out. A
-refused key stays out until an admin chooses **Serve again** (after adding
-credits) or adds it again; there is no timed recheck, because promotional and
-prepaid credits don't come back by themselves. Rate limits and overload are
-not refusals and keep their ordinary handling on the same key. When every key
-is refused the request fails without being sent, with
-`anthropic_api_keys_out_of_credits`. Nothing buys credits, enables top-ups or
+refused key stays out of ordinary allocation until an admin chooses **Serve
+again**, or a parked turn proves it can serve by completing a real request.
+When every key is refused, the first request is not sent and the resulting
+`anthropic_api_keys_out_of_credits` refusal parks the turn. On the existing
+capacity recheck timer it reads current keys; if they are all still marked
+refused, that exact turn may try them in its usual key order. Rate limits and
+overload keep their ordinary handling. Nothing buys credits, enables top-ups or
 extra usage: each key's spending is governed by its own Anthropic
 organization's billing settings.
 

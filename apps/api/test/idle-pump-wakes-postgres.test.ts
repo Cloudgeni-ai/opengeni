@@ -454,15 +454,18 @@ test("an idle webhook pump sends each newly due delivery no later than the old 2
   }
 }, 120_000);
 
-const earliestDueReader = "opengeni_private.queue_earliest_due_v1(text)";
-
-test("each pump reads when its work next comes due, once the reader is granted", async () => {
+test("each pump reads when its work next comes due with the runtime role", async () => {
   if (!shared || !client) return;
-  // Withheld for one release: the runtime reads nothing, and the pump's idle cap covers it.
-  for (const queue of QUEUE_EARLIEST_DUE_QUEUES) {
-    expect(await queueEarliestDueInMs(client.db, queue)).toBeNull();
+  // The runtime holds the reader as migration 1715 and role provisioning
+  // grant it (no longer withheld); nothing here grants it.
+  const runtime = postgres(shared.appUrl, { max: 1 });
+  try {
+    const [row] = await runtime`select current_user as role,
+      has_function_privilege(to_regprocedure('opengeni_private.queue_earliest_due_v1(text)'), 'EXECUTE') as granted`;
+    expect(row).toEqual({ role: "opengeni_app", granted: true });
+  } finally {
+    await runtime.end();
   }
-  await shared.admin.unsafe(`grant execute on function ${earliestDueReader} to opengeni_app`);
   const sql = shared.admin;
   const ids = { org: crypto.randomUUID(), task: crypto.randomUUID(), feed: crypto.randomUUID() };
   try {
@@ -504,16 +507,16 @@ test("each pump reads when its work next comes due, once the reader is granted",
     await sql`delete from opengeni_private.usage_maintenance_due where source_id in ('receipt-due', 'allowance-due')`;
     await sql`delete from scheduled_task_event_settings where task_id = ${ids.task}`;
     await sql`delete from event_source_feeds where source_id = ${ids.feed}`;
-    await sql.unsafe(`revoke execute on function ${earliestDueReader} from opengeni_app`);
   }
 });
 
 test("a pump that starts after a retry was hinted still sends it when it is due", async () => {
   if (!shared || !client) return;
-  await shared.admin.unsafe(`grant execute on function ${earliestDueReader} to opengeni_app`);
   const hooks = receiver();
   // A retry due in 9 s, hinted while no pump listened (a deploy, a
-  // reconnect). Backing off (4, then 8 s) the pump would next look at 12 s.
+  // reconnect). Backing off (4, then 8 s) the pump would next look at 12 s;
+  // it is sent on time only because the pump reads the due time on start,
+  // as the runtime, through the reader it now holds.
   const id = crypto.randomUUID();
   await shared.admin`insert into workspace_webhook_deliveries
     (id, account_id, workspace_id, webhook_id, event_id, event_type, payload, next_attempt_at)
@@ -531,7 +534,6 @@ test("a pump that starts after a retry was hinted still sends it when it is due"
     expect(latency).toBeLessThan(OLD_POLL_MS / 2);
   } finally {
     await stop();
-    await shared.admin.unsafe(`revoke execute on function ${earliestDueReader} from opengeni_app`);
   }
 }, 60_000);
 

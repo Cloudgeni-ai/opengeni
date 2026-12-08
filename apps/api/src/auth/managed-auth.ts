@@ -8,6 +8,12 @@ import {
 } from "./password-breach";
 import { heedeoSignupAdmission, recordHeedeoSignupAfterCreate } from "./heedeo-signup";
 import { requireSignupChallenge } from "./signup-challenge";
+import {
+  createDatabaseFirstAccountSetupGate,
+  firstAccountSetupCodeMatches,
+  ManagedAuthSetupCodeRequiredError,
+  type FirstAccountSetupGate,
+} from "./first-account-setup";
 import { canonicalPublicOrigin, managedUserEmailAllowed, type Settings } from "@opengeni/config";
 import {
   MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE,
@@ -61,6 +67,7 @@ import {
   MANAGED_AUTH_BETTER_AUTH_RATE_LIMIT_RULES,
 } from "./managed-auth-rate-limits";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
+import { managedAuthSecretOptions } from "./managed-auth-secret-rotation";
 import { managedAppleProviderOptions } from "./apple-sign-in";
 import { managedMicrosoftProviderOptions } from "./microsoft-sign-in";
 import {
@@ -78,6 +85,7 @@ import {
   managedSignUpOfVerificationRequest,
   managedSignUpRequestFields,
   managedSignUpVerificationClaims,
+  refuseChangeEmailVerificationLink,
   replaceManagedSignUpPassword,
   verifyManagedSignUpEmail,
 } from "./managed-sign-up-verification";
@@ -335,6 +343,40 @@ export const MANAGED_AUTH_DATABASE_POOL_OPTIONS = {
   keepAlive: true,
 } as const satisfies PoolConfig;
 
+// libpq's encrypt-without-verifying modes, which plain `pg` reads as
+// verify-full. Every other mode keeps `pg`'s reading: `verify-ca` without a URL
+// CA would throw under libpq compatibility, and a URL CA keeps full
+// verification as before.
+const UNVERIFIED_LIBPQ_SSL_MODES = new Set(["prefer", "require"]);
+
+/**
+ * The connection fields of OPENGENI_DATABASE_URL for Better Auth's `pg` pool,
+ * reading `sslmode=require` and `prefer` as libpq and the application's own
+ * database pools do: encrypt without verifying the server certificate. Plain
+ * `pg` would verify them, so a URL the rest of Opengeni connects with would
+ * fail sign-in against a private CA such as Amazon RDS's. `verify-ca` and
+ * `verify-full` still verify (trust a private CA with NODE_EXTRA_CA_CERTS). A
+ * URL that sets `uselibpqcompat` or `sslrootcert`, or uses `pg`'s own
+ * `sslmode=no-verify`, keeps `pg`'s reading.
+ */
+export function managedAuthConnectionConfig(databaseUrl: string): PoolConfig {
+  let query: URLSearchParams | null = null;
+  try {
+    query = new URL(databaseUrl).searchParams;
+  } catch {
+    // Not a URL `pg-connection-string` reads with query parameters.
+  }
+  const libpq =
+    query !== null &&
+    !query.has("uselibpqcompat") &&
+    !query.has("sslrootcert") &&
+    UNVERIFIED_LIBPQ_SSL_MODES.has(query.get("sslmode") ?? "");
+  return parseConnectionString(
+    databaseUrl,
+    libpq ? { useLibpqCompat: true } : undefined,
+  ) as unknown as PoolConfig;
+}
+
 /**
  * Better Auth's `pg` pool. When the server closes a connection (a restart,
  * failover, or maintenance window) `pg` emits `error`: on the pool for an idle
@@ -365,11 +407,11 @@ export function createManagedAuthDatabasePool(
           // function, so pass the parsed fields instead, merged the way `pg`
           // merges them, with the file-backed password read on every new
           // connection.
-          ...(parseConnectionString(databaseUrl) as unknown as PoolConfig),
+          ...managedAuthConnectionConfig(databaseUrl),
           password: () => credential.password(),
           Client: rotatingPasswordClient(credential) as unknown as PoolConfig["Client"],
         }
-      : { connectionString: databaseUrl, ...MANAGED_AUTH_DATABASE_POOL_OPTIONS },
+      : { ...managedAuthConnectionConfig(databaseUrl), ...MANAGED_AUTH_DATABASE_POOL_OPTIONS },
   );
   if (credential) retryConnectAfterAuthenticationFailure(pool, credential);
   const checkedOut = new WeakSet<object>();
@@ -491,6 +533,7 @@ export function createManagedAuth(
   options: {
     observability?: ManagedAuthPoolObservability;
     newSignupsGate?: ManagedAuthNewSignupsGate;
+    firstAccountSetupGate?: FirstAccountSetupGate;
     /** Breached-password lookup; Have I Been Pwned unless a test replaces it. */
     passwordBreachLookup?: PasswordBreachLookup;
     /** Heedeo signup scoring's HTTP client; fetch unless a test replaces it. */
@@ -521,11 +564,13 @@ export function createManagedAuth(
   const newSignupsGate =
     options.newSignupsGate ??
     createManagedAuthNewSignupsGate({ db, settings, observability: options.observability });
+  const firstAccountSetupGate =
+    options.firstAccountSetupGate ?? createDatabaseFirstAccountSetupGate(db, settings);
   const auth = betterAuth({
     appName: "Opengeni",
     baseURL: betterAuthBaseUrl(settings),
     basePath: "/v1/auth",
-    secret: settings.betterAuthSecret,
+    ...managedAuthSecretOptions(settings),
     database: {
       dialect: new PostgresDialect({ pool }),
       type: "postgres",
@@ -543,7 +588,11 @@ export function createManagedAuth(
       before: createManagedAuthEmailThrottleHook(
         db,
         settings.betterAuthSecret ?? MANAGED_AUTH_EMAIL_THROTTLE_FALLBACK_KEY,
-        async ({ path, body }) => {
+        async ({ path, body, query }) => {
+          if (path === "/verify-email") {
+            refuseChangeEmailVerificationLink((query as { token?: unknown } | undefined)?.token);
+            return;
+          }
           // A new password found in a breach is refused before Better Auth
           // hashes it (sign-up, including a repeated unverified sign-up, and
           // password reset).
@@ -586,6 +635,12 @@ export function createManagedAuth(
           const email = (body as { email?: unknown } | undefined)?.email;
           if (typeof email === "string" && managedAuthSignupEmailNotAllowed(settings, email)) {
             throw new ManagedAuthSignupEmailNotAllowedError();
+          }
+          if (
+            (await firstAccountSetupGate.required()) &&
+            !firstAccountSetupCodeMatches(settings, (body as { setupCode?: unknown })?.setupCode)
+          ) {
+            throw new ManagedAuthSetupCodeRequiredError();
           }
           if (!(await newSignupsGate.signupsOpen())) throw new ManagedAuthNewSignupsPausedError();
         },

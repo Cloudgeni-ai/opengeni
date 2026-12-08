@@ -68,6 +68,26 @@ export function cachedArtifact(
   return null;
 }
 
+/**
+ * One artifact's row on screen (the viewer, a chat card), held for the client
+ * (account and sign-in) that read it. After an account switch the old row
+ * never shows: the new client's kept row, or nothing, until its own read.
+ */
+export function useHeldArtifact(
+  client: object,
+  kept: () => ArtifactCatalogItem | null,
+): [ArtifactCatalogItem | null, (next: ArtifactCatalogItem) => void] {
+  const [held, setHeld] = useState<{ client: object; item: ArtifactCatalogItem | null }>(() => ({
+    client,
+    item: kept(),
+  }));
+  const hold = useCallback(
+    (next: ArtifactCatalogItem) => setHeld({ client, item: next }),
+    [client],
+  );
+  return [held.client === client ? held.item : kept(), hold];
+}
+
 export type ArtifactItemClient = Pick<
   ChatClient<OpenGeniClient>,
   "getWorkspaceArtifact" | "getRetainedArtifact" | "getEditableArtifact" | "listArtifactCatalog"
@@ -132,6 +152,7 @@ export async function loadArtifactItem(
       status: artifact.lifecycle,
       ...(artifact.visibility ? { visibility: artifact.visibility } : {}),
       ...(artifact.ownedByViewer !== undefined ? { ownedByViewer: artifact.ownedByViewer } : {}),
+      ...(artifact.exportFormats ? { exportFormats: artifact.exportFormats } : {}),
     };
   }
   try {
@@ -210,7 +231,15 @@ export function useArtifactCatalog(
     client: object;
     value: ListSnapshot | null;
   }>(() => ({ key, client, value: lists.get(key) ?? null }));
-  const [error, setError] = useState<string | null>(null);
+  // An error belongs to the read that failed: a late failure of an earlier
+  // search or account never shows over the current list's first load.
+  const [failure, setFailure] = useState<{
+    key: string;
+    client: object;
+    message: string;
+  } | null>(null);
+  const error =
+    failure && failure.key === key && failure.client === client ? failure.message : null;
   const loadingMore = useRef(false);
   const current =
     snapshot.key === key && snapshot.client === client ? snapshot.value : (lists.get(key) ?? null);
@@ -237,15 +266,19 @@ export function useArtifactCatalog(
       const next = { items: page.items, nextCursor: page.nextCursor };
       lists.set(key, next);
       setSnapshot({ key, client, value: next });
-      setError(null);
+      setFailure((shown) => (shown && shown.key === key && shown.client === client ? null : shown));
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
+      setFailure({
+        key,
+        client,
+        message: caught instanceof Error ? caught.message : String(caught),
+      });
     }
   }, [client, fetchPage, key, lists]);
 
   useEffect(() => {
     setSnapshot({ key, client, value: lists.get(key) ?? null });
-    setError(null);
+    setFailure(null);
     void refresh();
   }, [client, key, lists, refresh]);
 

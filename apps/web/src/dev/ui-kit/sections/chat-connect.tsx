@@ -43,6 +43,26 @@ const CATALOG = [
     authKind: "api_key",
     runtime: { available: true, mcpServerId: "acme-crm" },
   }),
+  // A server added by hand whose site icon is a one-colour mark: Opengeni's
+  // own (black on transparent). It must stay visible in both themes.
+  CapabilityCatalogItem.parse({
+    id: "mcp:opengeni-production",
+    kind: "mcp",
+    source: "manual",
+    name: "Opengeni Production",
+    description: "Work in the Opengeni Production organization.",
+    providerDomain: "app.opengeni.ai",
+    mcpUrl: "https://app.opengeni.ai/v1/workspaces/00000000-0000-4000-8000-000000000001/mcp",
+    authKind: "oauth2",
+    metadata: {
+      // The kit has no image proxy, so it serves the same icon itself.
+      originalLogoUrl:
+        typeof window === "undefined"
+          ? "https://app.opengeni.ai/favicon.ico"
+          : new URL("/favicon.ico", window.location.origin).href,
+    },
+    runtime: { available: true, mcpServerId: "opengeni-production" },
+  }),
 ];
 
 /** The environment the Microsoft Dynamics card adds when the person presses Connect. */
@@ -247,6 +267,22 @@ const CARDS: Record<string, { label: string; item: AuthNeededItem; ask: [string,
     ask: [
       "What deals does Northwind have open?",
       "Acme CRM isn't connected yet. Add a key below and I'll look it up.",
+    ],
+  },
+  oneColourLogo: {
+    label: "Server with a one-colour logo (Opengeni)",
+    item: notice("opengeni-production", {
+      providerDomain: "app.opengeni.ai",
+      capability: capability(
+        "mcp:opengeni-production",
+        "Opengeni Production",
+        "mcp",
+        "Connect Opengeni Production so I can check the release there.",
+      ),
+    }),
+    ask: [
+      "Check the release in production.",
+      "Once it's connected, I can work in Opengeni Production.",
     ],
   },
   custom: {

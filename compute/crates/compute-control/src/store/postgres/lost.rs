@@ -4,13 +4,26 @@
 
 use compute_fleet::{HostId, OwnerEpoch, Ownership};
 use deadpool_postgres::Transaction;
+use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 
-use super::{PostgresStore, big, database, optional, small};
-use crate::store::{Forsaken, Gone, LostCopy, Result};
+use super::{PostgresStore, big, corrupt, database, optional, small};
+use crate::store::{Forsaken, Gone, Left, LostCopy, Result};
+
+/// The note in a sandbox `row` of who last left it without an owner.
+pub(super) fn left_of(row: &Row) -> Result<Option<Left>> {
+    let host: Option<String> = row.try_get("left_by").map_err(corrupt)?;
+    Ok(host
+        .zip(optional(row, "left_at")?)
+        .map(|(host, epoch)| Left {
+            host,
+            epoch: OwnerEpoch(epoch),
+        }))
+}
 
 /// Writes `ownership` and the loss `lost` over sandbox `name`'s row in
-/// `tx`, raising its version.
+/// `tx`, raising its version, and notes who left it if this takes it from
+/// an owner to none ([`left`]).
 pub(super) async fn write(
     tx: &Transaction<'_>,
     name: &str,
@@ -19,8 +32,11 @@ pub(super) async fn write(
 ) -> Result<()> {
     let owner = ownership.owner.map(|host| big(host.0)).transpose()?;
     tx.execute(
-        "update compute_sandboxes set owner = $2, epoch = $3, taken = $4, \
-         whole_epoch = $5, lost = $6, version = version + 1 where id = $1",
+        &format!(
+            "update compute_sandboxes set owner = $2, epoch = $3, taken = $4, \
+             whole_epoch = $5, lost = $6, {}, version = version + 1 where id = $1",
+            left(2, 3)
+        ),
         &[
             &name,
             &owner,
@@ -33,6 +49,20 @@ pub(super) async fn write(
     .await
     .map_err(database)?;
     Ok(())
+}
+
+/// The assignments of an update of `compute_sandboxes` that note who left
+/// the sandbox (`Left`), given the parameters of its new owner and epoch:
+/// if the update takes the sandbox from an owner to none, that owner's
+/// name and the new epoch; otherwise the note as it was. Every value on
+/// the right of an update's assignments is the row's before the update.
+pub(super) fn left(owner: usize, epoch: usize) -> String {
+    let leaves = format!("${owner}::bigint is null and compute_sandboxes.owner is not null");
+    format!(
+        "left_by = case when {leaves} then (select h.name from compute_hosts h \
+         where h.id = compute_sandboxes.owner) else compute_sandboxes.left_by end, \
+         left_at = case when {leaves} then ${epoch}::bigint else compute_sandboxes.left_at end"
+    )
 }
 
 impl PostgresStore {

@@ -1,9 +1,20 @@
 import {
+  attributedTurnRecoveryCause,
   recordSettledTurnFailureOrigin,
   settledTurnFailureOrigin,
   turnFailureOriginMetricFields,
 } from "../src/activities/agent-turn/failure-attribution";
 import { expect, test } from "bun:test";
+
+test("a tool retry caused by a customer's own tool server is theirs; other causes keep theirs", () => {
+  const customer = { customerToolServerFailure: true };
+  const ours = { customerToolServerFailure: false };
+  expect(attributedTurnRecoveryCause("tool", customer)).toBe("customer_tool_server");
+  expect(attributedTurnRecoveryCause("tool", ours)).toBe("tool");
+  expect(attributedTurnRecoveryCause("tool", {})).toBe("tool");
+  for (const cause of ["provider", "sandbox", "worker", "other"] as const)
+    expect(attributedTurnRecoveryCause(cause, customer)).toBe(cause);
+});
 import { APIError } from "openai";
 import { failureOrigin, createObservability, type FailureOrigin } from "@opengeni/observability";
 import { CompactionProviderResponseError } from "@opengeni/runtime";
@@ -241,6 +252,40 @@ test("Vercel AI Gateway credit and budget refusals on a customer's gateway are c
   expect(settledTurnFailureOrigin(deploymentBilling, "failed", keyLimitEvents)).toBe("platform");
 });
 
+test("model-call metrics attribute a customer's provider account out of credits to the customer", async () => {
+  // Claude answers an organization key with no credits left with HTTP 400.
+  // Every capacity-wait recheck meets the same refusal until someone tops up.
+  const obs = createObservability(testSettings(), { component: "worker" });
+  const hooks = runtimeMetricsHooksForObservability(obs);
+  for (const provider of ["organization-anthropic", "workspace-anthropic", "anthropic"])
+    hooks.onModelCall!({
+      provider,
+      outcome: "failed",
+      httpStatus: 400,
+      providerAccountRefusal: "credits_exhausted",
+      durationSeconds: 1,
+    });
+  // An ordinary 400 on the same customer provider is still our request.
+  hooks.onModelCall!({
+    provider: "organization-openai",
+    outcome: "failed",
+    httpStatus: 400,
+    durationSeconds: 1,
+  });
+  const lines = (await obs.prometheusMetrics())
+    .split("\n")
+    .filter((line) => line.startsWith("opengeni_model_calls_total{"));
+  const origin = (provider: string) =>
+    /failure_origin="([a-z_]+)"/.exec(
+      lines.find((line) => line.includes(`provider="${provider}"`)) ?? "",
+    )?.[1];
+  expect(origin("organization-anthropic")).toBe("customer_provider");
+  expect(origin("workspace-anthropic")).toBe("customer_provider");
+  // The deployment's own Claude account out of credits is ours to fix.
+  expect(origin("anthropic")).toBe("platform");
+  expect(origin("organization-openai")).toBe("platform");
+});
+
 test("model-call metrics exclude a customer's BYOK restriction only on customer providers", async () => {
   const obs = createObservability(testSettings(), { component: "worker" });
   const hooks = runtimeMetricsHooksForObservability(obs);
@@ -323,4 +368,66 @@ test("settlement attribution reaches the terminal turn counter through the turn 
   expect(lines.filter((line) => line.includes('failure_origin="platform"'))).toEqual([
     expect.stringMatching(/ 1$/),
   ]);
+});
+
+test("a turn a customer's own tool server failed is not ours; provider attribution keeps precedence", async () => {
+  const observability = createObservability(testSettings(), { component: "worker" });
+  const tracker = new TurnLifecycleMetrics(observability);
+  const transport = [{ type: "turn.failed", payload: { code: "mcp_transport_unavailable" } }];
+  const quota = [{ type: "turn.failed", payload: { code: "provider_quota_exhausted" } }];
+  const cases = [
+    // A customer's required tool server could not be set up.
+    { attemptId: "tool", flag: true, events: transport, payer: "deployment" as const },
+    // The same failure from one of our servers stays ours.
+    { attemptId: "ours", flag: false, events: transport, payer: "deployment" as const },
+    // A customer provider failure keeps its own attribution.
+    { attemptId: "provider", flag: true, events: quota, payer: "organization" as const },
+  ];
+  const origins: Record<string, FailureOrigin> = {};
+  for (const { attemptId, flag, events, payer } of cases) {
+    const control: { turnFailureOrigin?: FailureOrigin; customerToolServerFailure?: boolean } = {
+      customerToolServerFailure: flag,
+    };
+    tracker.start({ attemptId });
+    origins[attemptId] = recordSettledTurnFailureOrigin(
+      control,
+      { upstreamPayer: payer, metering: "external" },
+      "failed",
+      events,
+    );
+    tracker.finish({ attemptId, outcome: "failed", ...turnFailureOriginMetricFields(control) });
+  }
+  expect(origins).toEqual({
+    tool: "customer_tool_server",
+    ours: "platform",
+    provider: "customer_provider",
+  });
+  // A completed turn is never attributed, whatever the flag says.
+  expect(
+    recordSettledTurnFailureOrigin(
+      { customerToolServerFailure: true },
+      { upstreamPayer: "deployment", metering: "external" },
+      "completed",
+      [],
+    ),
+  ).toBe("none");
+  // The flag is one settlement's evidence: a later settlement in the same
+  // attempt that took another path does not inherit it.
+  const reused: { turnFailureOrigin?: FailureOrigin; customerToolServerFailure?: boolean } = {
+    customerToolServerFailure: true,
+  };
+  const billing = { upstreamPayer: "deployment" as const, metering: "external" as const };
+  expect(recordSettledTurnFailureOrigin(reused, billing, "failed", transport)).toBe(
+    "customer_tool_server",
+  );
+  expect(recordSettledTurnFailureOrigin(reused, billing, "failed", transport)).toBe("platform");
+  const lines = (await observability.prometheusMetrics())
+    .split("\n")
+    .filter(
+      (line) => line.startsWith("opengeni_turns_total{") && line.includes('outcome="failed"'),
+    );
+  for (const origin of ["customer_tool_server", "platform", "customer_provider"])
+    expect(lines.filter((line) => line.includes(`failure_origin="${origin}"`))).toEqual([
+      expect.stringMatching(/ 1$/),
+    ]);
 });

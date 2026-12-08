@@ -70,18 +70,18 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
 > = {
   // Upstream affine matrix field names in the generated desktop schema.
   "packages/contracts/src/cua-desktop-tools.gen.json": {
-    bytes: 235_293,
-    sha256: "2e8ac52c0a24ba70713ee5da5dedafa33a0fbaaee4bf43f516ea4c98b9d2e24a",
+    bytes: 245_748,
+    sha256: "ac594a810383d3f5b83f7f4357881c2a72309aaf6e66458ee9c99de98fe70460",
     offsets: "all",
   },
   "packages/contracts/src/cua-desktop-tools.linux.gen.json": {
-    bytes: 240_708,
-    sha256: "1c6e616e1213731500f719a1ee88671593290f2bfa4d26953a490949e2ac82ad",
+    bytes: 246_549,
+    sha256: "64bb9016da22befeabde45d1df84c6347076165072f8c2773bd2a9e12a92bab0",
     offsets: "all",
   },
   "packages/contracts/src/cua-desktop-tools.windows.gen.json": {
-    bytes: 249_245,
-    sha256: "97c5235a12b36015a27ec1876e2d8878c4ad0f2e1fb6642bb7c36746966ffbaf",
+    bytes: 256_161,
+    sha256: "26bc43ab835ae0385791ac538c00e4e19ead1ec84ed0dbfa8cd04dc7215c299d",
     offsets: "all",
   },
   // Lucide's SVG path data for the bot avatar icons; its move-to commands look like labels.

@@ -69,6 +69,7 @@ export type BundledSkillId =
   | "builtin:opengeni-client"
   | "builtin:visualize"
   | "builtin:document-parsing"
+  | "builtin:code-review"
   | "builtin:skill-management"
   | "builtin:projects"
   | "builtin:schedules"
@@ -999,11 +1000,13 @@ export type UpdateSessionToolPolicyRequest =
  * that needed the capability. Name the capability from an agent's
  * recommendation card, or the connected account from that account's own card
  * (for example after allowing more access); the account continues only once
- * it is active and holds the access the card asked for.
+ * it is active and holds the access the card asked for. `alreadyDone`: the
+ * card found setup already finished when it loaded while its chat still waited
+ * on it; only the person the card asked can settle that wait.
  */
 export type ContinueAfterCapabilitySetupRequest =
-  | { capabilityId: string }
-  | { connectionId: string };
+  | { capabilityId: string; alreadyDone?: boolean | undefined }
+  | { connectionId: string; alreadyDone?: boolean | undefined };
 
 /** Why no continuation was sent. Each is a normal outcome, not an error. */
 export type CapabilitySetupContinuationSkipReason =
@@ -1012,7 +1015,8 @@ export type CapabilitySetupContinuationSkipReason =
   | "not_ready"
   | "not_applicable"
   | "not_requester"
-  | "session_closed";
+  | "session_closed"
+  | "not_waiting";
 
 export type ContinueAfterCapabilitySetupResponse =
   | { outcome: "queued" | "already_queued"; updateId: string }
@@ -5596,6 +5600,11 @@ export type WorkspaceModelAccessPolicy = {
    * whichever allowlist applies. Absent from older servers; treat as true.
    */
   allowCreditModels?: boolean | undefined;
+  /**
+   * Whether this deployment bills Opengeni credits. When false nothing spends
+   * credits, so the switch blocks nothing. Absent from older servers.
+   */
+  creditBilling?: boolean | undefined;
 };
 
 /**
@@ -6489,6 +6498,8 @@ export type ClientAuthConfig =
       signupChallengeSiteKey?: string | undefined;
       /** Email sign-in also needs the challenge (same site key); omitted means no. */
       signInChallengeRequired?: boolean | undefined;
+      /** Email sign-up for the first account needs the install's setup code; omitted means no. */
+      setupCodeRequired?: boolean | undefined;
       /** Heedeo signup scoring's browser script; present only while scoring is on. */
       heedeo?: { publishableKey: string; scriptUrl: string } | undefined;
       /** Sign in with a passkey, and add passkeys in Security; omitted (false) by older deployments. */
@@ -7058,6 +7069,40 @@ export type OrganizationAdministrationMember = {
   createdAt: string;
   updatedAt: string;
 };
+/**
+ * An end user an embedding product manages through the API (`asUser`). Not an
+ * organization member: never in the member list, seats or people pickers.
+ * Suspend or remove one with `updateOrganizationMember` and its `id`.
+ */
+export type OrganizationProductUser = {
+  /** The organization membership id. */
+  id: string;
+  organizationId: string;
+  subjectId: string;
+  /** The product's namespace for its ids (`identity.source`). */
+  source: string | null;
+  /** The product's own id for the user (`asUser(id)`), when known. */
+  externalId: string | null;
+  /** The name the product sent; display only. */
+  displayName: string | null;
+  /** The email the product sent, as given; display only. */
+  email: string | null;
+  status: "provisioning" | "active" | "suspended";
+  authorizationRevision: number;
+  /** The first shared-workspace grants in name order (at most 50). */
+  sharedWorkspaceAccess: OrganizationAdministrationMemberWorkspaceAccess[];
+  /** How many shared workspaces the product user can use; may exceed the preview. */
+  sharedWorkspaceCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+/** One page of product users, by source and then name. */
+export type ListOrganizationProductUsersResponse = {
+  productUsers: OrganizationProductUser[];
+  nextCursor: string | null;
+  /** Every product user the query matches, across pages. */
+  total: number;
+};
 export type OrganizationSummary = {
   id: string;
   name: string;
@@ -7407,6 +7452,45 @@ export type MemberDefaultExecutionTarget = {
   usable: boolean;
 };
 
+/**
+ * `/v1/workspaces/:id/personal-instructions`: the caller's own standing
+ * instruction text in the workspace (Knowledge > Instructions > Personal).
+ * Only they can read or change it.
+ */
+export type PersonalInstructionRevision = {
+  id: string;
+  content: string;
+  source: "human" | "agent" | "undo";
+  status: "applied" | "pending" | "dismissed";
+  baseRevisionId: string | null;
+  sessionId: string | null;
+  reason: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+};
+
+export type PersonalInstructions = {
+  content: string;
+  revisionId: string | null;
+  /** Compare-and-set version for the next save. */
+  version: number;
+  changedAt: string | null;
+  /** Agent suggestions waiting for Apply or Dismiss, newest first. */
+  pending: PersonalInstructionRevision[];
+};
+
+export type PersonalInstructionHistory = {
+  currentRevisionId: string | null;
+  revisions: PersonalInstructionRevision[];
+};
+
+export type PersonalInstructionChange = {
+  revision: PersonalInstructionRevision;
+  state: "applied" | "pending" | "dismissed" | "undone" | "superseded";
+  /** The text this change replaced (or would replace, while pending). */
+  previousContent: string;
+};
+
 export type WorkspaceSettings = {
   /** Exact product-model preferences. Invalid/newer values are ignored per model. */
   modelCompactionThresholds?: unknown;
@@ -7426,6 +7510,12 @@ export type WorkspaceSettings = {
   maxNestedAgentDepth?: number | null | undefined;
   /** Default for new Codex sessions; absent ⇒ remote_v2. */
   codexCompactionDefault?: "remote_v2" | "portable" | undefined;
+  /**
+   * Earlier turns' tool output in the model's copy of a chat: `clear` replaces
+   * larger outputs of earlier turns with a note on how to read them again;
+   * absent or null follows the deployment default (`keep`).
+   */
+  earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   /** Whether agents may invoke the built-in structured human-input tool. */
   agentHumanInputEnabled?: boolean | undefined;
   /**
@@ -7549,6 +7639,8 @@ export type UpdateWorkspaceSettingsRequest = {
   transcription?: WorkspaceTranscriptionPolicy | undefined;
   maxNestedAgentDepth?: number | null | undefined;
   codexCompactionDefault?: "remote_v2" | "portable" | undefined;
+  /** null returns the workspace to the deployment default. */
+  earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   agentHumanInputEnabled?: boolean | undefined;
   busySend?: "queue" | "steer" | undefined;
   codeSearchEnabled?: boolean | null | undefined;
@@ -11015,6 +11107,8 @@ export type ApiIntegrationInstallationSummary = {
   connected: boolean;
   requiresConnection: boolean;
   connectionId: string | null;
+  /** True when the bound connection was revoked. */
+  connectionRevoked?: true;
   /** When the bound connection was last used, or null when never or unbound. */
   connectionLastUsedAt?: string | null;
   ownership: "workspace" | "personal" | "none";
@@ -12676,6 +12770,12 @@ export type VaultPolicy = { mode: "all" } | { mode: "selected"; vaultIds: string
 
 export type WorkspaceAgentDefaults = {
   capabilities?: AgentCapabilities | undefined;
+  /**
+   * @deprecated Accepted but ignored: new chats no longer take a workspace
+   * agent identity. Put standing guidance in workspace instructions, and give a
+   * distinct agent its own identity through Agents or the per-chat
+   * `agent.identity`.
+   */
   identity?: string | null | undefined;
   renderer?: AgentRenderer | undefined;
 };

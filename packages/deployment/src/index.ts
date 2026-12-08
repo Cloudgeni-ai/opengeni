@@ -1678,7 +1678,9 @@ export function requiredRuntimeEnvVars(
       "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
       ...(env.OPENGENI_MANAGED_EMAIL_DELIVERY === "disabled"
         ? ["OPENGENI_MANAGED_EMAIL_DELIVERY"]
-        : ["OPENGENI_RESEND_API_KEY", "OPENGENI_EMAIL_FROM"]),
+        : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "ses"
+          ? ["OPENGENI_MANAGED_EMAIL_DELIVERY", "OPENGENI_SES_REGION", "OPENGENI_EMAIL_FROM"]
+          : ["OPENGENI_RESEND_API_KEY", "OPENGENI_EMAIL_FROM"]),
       "OPENGENI_GITHUB_APP_ID",
       "OPENGENI_GITHUB_CLIENT_ID",
       "OPENGENI_GITHUB_CLIENT_SECRET",
@@ -2005,14 +2007,18 @@ function helmApplicationDrainCommands(input: {
   env: Record<string, string | undefined>;
 }): string[] {
   const wait = helmApplicationDrainWaitCommand(input.namespace, input.release);
-  const needsBootstrapRevision =
-    input.contract.database.mode === "inCluster" ||
-    input.contract.temporal.mode === "inCluster" ||
-    input.contract.nats.mode === "inCluster" ||
-    input.contract.objectStorage.mode === "inCluster";
-  if (!needsBootstrapRevision) return [];
+  // Every first install gets a revision without the application. The schema
+  // Job is post-install (it needs the chart's ServiceAccount and, with
+  // in-cluster dependencies, a running Postgres), so a first `helm install
+  // --wait` of the full application waits for API/workers that cannot become
+  // ready before that Job runs. The second command is then an upgrade whose
+  // pre-upgrade Job migrates before the application starts. Later deploys skip
+  // this: the release already exists. Only a successful, empty release listing
+  // proves that; `helm status` also fails on timeouts and expired credentials,
+  // and draining a live release on such an error would be an outage. A failed
+  // listing stops the plan instead.
   return [
-    `if ! helm status ${input.release} --namespace ${input.namespace} >/dev/null 2>&1; then ${input.drainUpgradeCommand} && ${wait}; fi`,
+    `existing_release="$(helm list --namespace ${input.namespace} --all --short --filter '^${input.release}$')" && if [ -z "$existing_release" ]; then ${input.drainUpgradeCommand} && ${wait}; fi`,
   ];
 }
 
@@ -2671,13 +2677,25 @@ function runtimeEnvValues(
         : []),
     ...(contract.product.accessMode === "managed" ||
     (contract.product.accessMode === "configured" && contract.access.mode !== "sharedKey")
-      ? [requiredEnv("OPENGENI_DELEGATION_SECRET", env.OPENGENI_DELEGATION_SECRET)]
+      ? [
+          requiredEnv("OPENGENI_DELEGATION_SECRET", env.OPENGENI_DELEGATION_SECRET),
+          // Set only while the secret rotates (docs/deployment.md).
+          valueEnv("OPENGENI_DELEGATION_SECRET_PREVIOUS", env.OPENGENI_DELEGATION_SECRET_PREVIOUS),
+        ]
       : []),
     valueEnv("OPENGENI_DEFAULT_FIRST_PARTY_MCP_TOOLS", env.OPENGENI_DEFAULT_FIRST_PARTY_MCP_TOOLS),
     valueEnv("OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS", env.OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS),
     ...(contract.product.accessMode === "managed"
       ? [
           requiredEnv("OPENGENI_BETTER_AUTH_SECRET", env.OPENGENI_BETTER_AUTH_SECRET),
+          valueEnv(
+            "OPENGENI_BETTER_AUTH_SECRET_PREVIOUS",
+            env.OPENGENI_BETTER_AUTH_SECRET_PREVIOUS,
+          ),
+          valueEnv(
+            "OPENGENI_BETTER_AUTH_SECRET_VERSIONED",
+            env.OPENGENI_BETTER_AUTH_SECRET_VERSIONED,
+          ),
           valueEnv(
             "OPENGENI_SIGNUP_CHALLENGE_ENABLED",
             env.OPENGENI_SIGNUP_CHALLENGE_ENABLED ?? "false",
@@ -2736,13 +2754,22 @@ function runtimeEnvValues(
           ),
           ...(env.OPENGENI_MANAGED_EMAIL_DELIVERY === "disabled"
             ? [valueEnv("OPENGENI_MANAGED_EMAIL_DELIVERY", "disabled")]
-            : [
-                requiredEnv("OPENGENI_RESEND_API_KEY", env.OPENGENI_RESEND_API_KEY),
-                valueEnv(
-                  "OPENGENI_EMAIL_FROM",
-                  env.OPENGENI_EMAIL_FROM ?? "Opengeni <auth@mail.opengeni.ai>",
-                ),
-              ]),
+            : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "ses"
+              ? [
+                  // Amazon SES with the pod's AWS identity: no stored key.
+                  valueEnv("OPENGENI_MANAGED_EMAIL_DELIVERY", "ses"),
+                  requiredEnv("OPENGENI_SES_REGION", env.OPENGENI_SES_REGION),
+                  requiredEnv("OPENGENI_EMAIL_FROM", env.OPENGENI_EMAIL_FROM),
+                  valueEnv("OPENGENI_SES_ENDPOINT_URL", env.OPENGENI_SES_ENDPOINT_URL),
+                  valueEnv("OPENGENI_SES_CONFIGURATION_SET", env.OPENGENI_SES_CONFIGURATION_SET),
+                ]
+              : [
+                  requiredEnv("OPENGENI_RESEND_API_KEY", env.OPENGENI_RESEND_API_KEY),
+                  valueEnv(
+                    "OPENGENI_EMAIL_FROM",
+                    env.OPENGENI_EMAIL_FROM ?? "Opengeni <auth@mail.opengeni.ai>",
+                  ),
+                ]),
           valueEnv(
             "OPENGENI_GITHUB_APP_MANIFEST_BASE_URL",
             env.OPENGENI_GITHUB_APP_MANIFEST_BASE_URL ?? publicBaseUrl,
@@ -2750,6 +2777,10 @@ function runtimeEnvValues(
           requiredEnv(
             "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET",
             env.OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET,
+          ),
+          valueEnv(
+            "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS",
+            env.OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS,
           ),
           requiredEnv("OPENGENI_GITHUB_APP_ID", env.OPENGENI_GITHUB_APP_ID),
           requiredEnv("OPENGENI_GITHUB_CLIENT_ID", env.OPENGENI_GITHUB_CLIENT_ID),

@@ -72,6 +72,7 @@ import {
   recordUserMessageAccepted,
   scheduledOccurrenceEvents,
   WORKSPACE_DEFAULT_PERSONAL_MACHINE_SCHEDULE_MESSAGE,
+  fitInheritedReasoningEffort,
   type ProductUsageMetricsSink,
 } from "@opengeni/core";
 import {
@@ -750,7 +751,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       const reasoningEffort =
         task.agentConfig.reasoningEffort ??
         resolvedDefault?.reasoningEffort ??
-        settings.openaiReasoningEffort;
+        fitInheritedReasoningEffort(settings, model, settings.openaiReasoningEffort);
       let sandboxBackend = task.agentConfig.sandboxBackend ?? settings.sandboxBackend;
       let sandboxOs: "linux" | "macos" | "windows" = "linux";
       // A schedule that follows the workspace defaults gets them as they are
@@ -1413,6 +1414,15 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         },
       );
       if (admissionDenial) {
+        if (admissionDenial === "account_denied") {
+          // Skipped, never failed: the task keeps its status and runs again
+          // as soon as the decision is reversed.
+          return await refuseAdmission(
+            "account_denied",
+            true,
+            "the organization is denied after a review",
+          );
+        }
         if (admissionDenial === "subscription_api_unavailable") {
           return await refuseAdmission(
             "scheduled_model_unavailable",

@@ -44,7 +44,22 @@ A stopping command (Stop, Pause or Cancel) is still claimed, because that
 claim delivers the cancellation to the agent. A Stop of one command also
 sends the cancellation from the API at once, so the process ends without
 waiting for the next maintenance pass; the claim delivers it when that
-attempt fails.
+attempt fails. The claim may wake the sandbox for it during the first 15
+minutes after the stop was requested (`CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS`),
+aged by the database's clock, and never after that, even while the sandbox
+has a holder: a held sandbox may still nap. A working agent answers the first waking
+delivery, and a few retries cover a wake refused while its host is full or the
+sandbox moves. Otherwise the claim sends the cancellation without waking
+(`Opengeni-No-Wake`), with its usual back-off: a running sandbox's agent
+receives it, and the host answers it unanswered at once for a sleeping one,
+without queueing it. When the host reports the sandbox awake again, for any
+reason, `recordComputeSandboxPower` makes the stops pending on its agent
+connection due at once, so the next pass (within the reaper period) delivers
+them while it runs; the back-off retry is only a safety net. So a stop whose
+agent is gone or hung (one killed and never started again, say, which the
+host's session outlives while the sandbox sleeps) leaves the sandbox asleep
+instead of waking it every few minutes for good. The command stays stopping
+meanwhile; it does not run while its sandbox sleeps.
 
 A finished command's output, foreground or background, is released where it
 is stored, while the agent is live from the command: one `OpRelease` for the
@@ -66,14 +81,18 @@ the sandbox's enrollment is revoked or another agent process holds its
 connection, because that agent retains nothing.
 
 Every request Opengeni sends on its own behalf (the release itself, the
-collection of output an inventory answer kept, and the reconciler's recovery
-query) is a no-wake request (`Opengeni-No-Wake: 1`). The host delivers it only
+collection of output an inventory answer kept, the reconciler's recovery
+query, and its delivery of a stop past the wake window above) is a no-wake
+request (`Opengeni-No-Wake: 1`). The host
+delivers it only
 while the sandbox runs and its agent holds the link, and otherwise answers
 `Opengeni-Agent-Unanswered` itself, so housekeeping never wakes a sandbox. An
 unanswered release or collection records nothing and is left to the agent's
 next inventory; an unanswered recovery query defers its command
 (`provider_unanswered`) until the agent reports again, so nothing contacts the
-sandbox or its host again on a timer. The transport never depends on what the
+sandbox or its host again on a timer. Only a stop the agent has not answered is
+retried on its back-off (at most every five minutes), as a no-wake request the
+host answers at once while the sandbox sleeps. The transport never depends on what the
 database says about the runner, so a failed read cannot turn a recovery query
 into a waking one. The gateway logs such a request to a
 sandbox it last saw asleep at debug, never as a wake.

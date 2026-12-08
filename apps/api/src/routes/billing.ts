@@ -20,6 +20,7 @@ import {
   type Permission,
   type PromotionalCreditScope,
 } from "@opengeni/contracts";
+import { BillingCreditDailySpendQuery } from "@opengeni/contracts/billing-credit-spend";
 import { OrganizationModelUsageQuery } from "@opengeni/contracts/organization-model-usage";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { configuredEntitlements, promotionalCreditScope } from "@opengeni/config";
@@ -27,6 +28,7 @@ import { creditScopeMetadata, creditScopeFromMetadata } from "../credit-promotio
 import {
   applyCreditLedgerEntry,
   getBillingAlertSettings,
+  getBillingCreditDailySpend,
   updateBillingAlertSettings,
   listBillingCreditNotifications,
   markBillingCreditNotificationRead,
@@ -108,6 +110,16 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
         }),
       }),
     );
+  });
+  app.get("/v1/billing/credit-spend", async (c) => {
+    const context = await requireAccessContext(c, deps);
+    const query = parseRequestQuery(BillingCreditDailySpendQuery, c.req.query(), {
+      status: 400,
+      message: "invalid credit spend query",
+    });
+    const accountId = requireSelectedAccount(context, query.accountId, "billing:read");
+    c.header("cache-control", "private, no-store");
+    return c.json(await getBillingCreditDailySpend(deps.db, { ...query, accountId }));
   });
   app.post("/v1/billing/notifications/:notificationId/read", async (c) => {
     const context = await requireAccessContext(c, deps);

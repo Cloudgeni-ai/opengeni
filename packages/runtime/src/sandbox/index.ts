@@ -510,6 +510,13 @@ export {
   withCodemodeTokenClient,
 } from "./codemode-token";
 
+// Platform credential files (Git tokens, Codemode bearer) live outside the
+// workspace; commands on older boxes select that directory off-manifest.
+export {
+  SANDBOX_PLATFORM_CREDENTIALS_DIR,
+  platformCredentialSelectionLine,
+} from "./platform-credentials";
+
 // Per-chat Git credential directories on a shared box: every chat's commands
 // select their own broker pass, routes, helper and provider CLI selection.
 export {
@@ -669,6 +676,7 @@ export {
 export {
   AGENT_LINK_LOST_HEADER,
   AGENT_UNANSWERED_HEADER,
+  ANSWER_IF_FULL_HEADER,
   NO_WAKE_HEADER,
 } from "./selfhosted/control-replay";
 // The transport-agnostic per-op observation seam (out-of-band telemetry — metrics

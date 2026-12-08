@@ -3024,8 +3024,11 @@ function verifyReceiptBody(receipt, file, sha, runId, runAttempt) {
     "relay",
     "artifact-materializer",
     "artifact-outbox-dispatcher",
+    "app-runtime",
     "desktop",
   ]) {
+    // Main runs from before the app runtime was released carry no image for it.
+    if (role === "app-runtime" && receipt.images?.[role] === undefined) continue;
     const image = record(receipt.images?.[role], `canary ${role} image`);
     invariant(
       image.repository === `ghcr.io/cloudgeni-ai/opengeni-${role}` &&

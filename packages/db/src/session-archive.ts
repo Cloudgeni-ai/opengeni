@@ -1033,6 +1033,8 @@ async function lockSessionTree(
  * The sub-chats among `sessionIds` that are still in use, in a stable order:
  * running or holding running commands, waiting for input or an answer,
  * working on an active goal, or messaged directly by a person recently.
+ * A failed sub-chat is not working on its goal: an active goal there reads as
+ * paused until a message revives the chat (projectGoalStoppedBySessionFailure).
  */
 async function readActiveSubChats(
   tx: Database,
@@ -1068,6 +1070,7 @@ async function readActiveSubChats(
             then 'waiting'
           when exists (select 1 from session_goals g
               where g.workspace_id = s.workspace_id and g.session_id = s.id and g.status = 'active')
+            and s.status <> 'failed'
             then 'goal'
           -- A prompt a person sent directly (the same predicate as
           -- sessionTurnHumanPromptSql): not an agent, schedule or automation.

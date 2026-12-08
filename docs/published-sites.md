@@ -594,6 +594,13 @@ gateway falls back to the API for host lookups. Without Publishing, Apps still o
 sidebar and get Opengeni's look inside Opengeni; only the gateway's
 `/__opengeni/ui.css` for published pages is missing.
 
+Self-hosted installs get Site SQL, live hints and app server code from the
+Helm chart's `appRuntime`, the same gateway on workerd in the cluster
+([self-hosted-app-runtime.md](self-hosted-app-runtime.md)). It sets
+`OPENGENI_SITES_DOMAIN` so apps open from `og.<sitesDomain>`; publishing to
+`<name>.<sitesDomain>` additionally needs a wildcard DNS name and certificate
+routed to the gateway.
+
 | Setting                                                    | Default             | Purpose                                              |
 | ---------------------------------------------------------- | ------------------- | ---------------------------------------------------- |
 | `OPENGENI_SITES_DOMAIN`                                    | unset (off)         | The Sites domain; publishing is off without it       |

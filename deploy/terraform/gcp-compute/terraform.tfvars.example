@@ -24,6 +24,17 @@ control_workload_identity = {
 # assign_external_ip       = true
 # advertise_public_address = true
 # control_source_ranges    = ["203.0.113.10/32"]
+# Such a service reaches Google Cloud with no key through workload identity
+# federation from its cluster's OIDC issuer (the control_federation output
+# configures computeControl.gcpFederation):
+# control_federated_identity = {
+#   issuer_uri      = "https://oidc.example.com/cluster/"
+#   namespace       = "opengeni"
+#   service_account = "opengeni-compute-control"
+# }
+
+# Spread hosts over zones in one regional group (replaces a zonal group):
+# distribution_policy_zones = ["europe-west4-a", "europe-west4-b", "europe-west4-c"]
 
 machine_type  = "n2-standard-16"
 initial_hosts = 3

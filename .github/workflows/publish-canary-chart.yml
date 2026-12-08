@@ -95,7 +95,8 @@ jobs:
           bun scripts/package-release-chart.ts --chart deploy/helm/opengeni \
             --output ".release/opengeni-${version}.tgz" --version "$version" \
             --app-version "canary-sha-${SOURCE_SHA}" \
-            --desktop-image-ref "$DESKTOP_IMAGE_REF"
+            --desktop-image-ref "$DESKTOP_IMAGE_REF" \
+            --deployment-revision "$SOURCE_SHA"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Authenticate publishing authority

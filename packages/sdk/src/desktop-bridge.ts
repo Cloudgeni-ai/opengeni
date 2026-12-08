@@ -513,6 +513,11 @@ export type DesktopDictationReport =
       startedAt: number;
       /** The microphone's level from 0 to 1, when it is metered. */
       level: number | null;
+      /**
+       * A plain sentence shown while it records, when something is wrong
+       * with the speech coming in (the microphone sends no sound).
+       */
+      warning?: string;
     }
   | { dictationId: string; phase: "transcribing" }
   | {

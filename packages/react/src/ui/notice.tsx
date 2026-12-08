@@ -57,6 +57,7 @@ export function Notice({
   actionLayout,
   live,
   className,
+  "data-testid": testId,
 }: {
   tone?: NoticeTone | undefined;
   /** Short bolded lead. Omit for a single-sentence notice. */
@@ -87,6 +88,7 @@ export function Notice({
    */
   live?: "polite" | "assertive" | undefined;
   className?: string | undefined;
+  "data-testid"?: string | undefined;
 }) {
   const meta = TONE[tone];
   const Glyph = meta.glyph();
@@ -94,6 +96,7 @@ export function Notice({
     <div
       data-slot="notice"
       data-tone={tone}
+      data-testid={testId}
       role={live === "assertive" ? "alert" : live === "polite" ? "status" : undefined}
       className={cn(
         "flex items-start gap-2.5 rounded-lg border p-3 text-sm",

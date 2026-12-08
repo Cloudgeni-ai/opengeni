@@ -4,6 +4,7 @@ import {
   getOrganizationModelDefaults,
   getFilesForSubject,
   getWorkspace,
+  getSessionFirstRequestToolsRevision,
   resolveCompanyBrainContextSelection,
   getGeneratedVideoArtifact,
   listSessionSystemUpdatesForTurn,
@@ -13,18 +14,23 @@ import {
   PreferenceRegistryInitiatorError,
   resolveSessionAttemptPersonalResources,
   freezeAgentLearningPolicy,
+  pinSessionPromptWorkspacePersona,
+  readPersonalInstructionsForPrompt,
 } from "@opengeni/db";
 import {
   restoreGenericDispatchHistoryItems,
   projectModelInputForCapabilities,
   hasActiveWorkspaceInstructionPolicy,
   renderWorkspaceGovernanceContext,
+  renderPromptPersonaChangeNote,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
 import {
   codeSearchDeploymentPolicy,
+  modelSpendsCredits,
   policyChargesCreditsForModel,
   settingsWithResolvedModelContext,
+  workspaceCreditSwitchAllows,
   type Settings,
 } from "@opengeni/config";
 import { projectReasoningConfigurations, supportsReasoningConfiguration } from "@opengeni/codex";
@@ -37,6 +43,7 @@ import {
 import { requestStaleRigProviderImageRefresh } from "../rig-provider-image-refresh";
 import type { StartRigProviderImageRefresh } from "../types";
 import { createModelHistoryAttachmentProjector } from "../run-input";
+import { effectiveEarlierTurnToolOutput } from "../earlier-turn-tool-output";
 import {
   loadTurnSearchRecords,
   projectTurnHistoryForProvider,
@@ -63,7 +70,7 @@ import { assertTurnModelInferenceResidency } from "./inference-residency-gate";
 import {
   evaluateWorkspaceModelPolicy,
   resolveWorkspaceAgentHumanInputEnabled,
-  resolveWorkspaceDefaultAgentIdentity,
+  resolveWorkspaceEarlierTurnToolOutput,
   type MediaGenerationResult,
 } from "@opengeni/contracts";
 import { codeSearchEnabledForTurn } from "@opengeni/contracts/code-search";
@@ -122,12 +129,19 @@ export type GovernanceModelOk = {
   codeSearchEnabled: boolean;
   workspaceAgentInstructions: string | null | undefined;
   /**
-   * Modular composer identity tier: the explicit workspace default identity,
-   * else the frozen legacy persona without `{{core}}`. Never dropped by
-   * instruction policies (only read for sessions with an agent configuration).
+   * Modular composer identity tier, as this chat pinned it on its first turn.
+   * The workspace agent identity is retired, so only a chat that started
+   * before the retirement still carries one (only read for sessions with an
+   * agent configuration).
    */
   workspaceAgentIdentity: string | null;
   workspaceGovernance: ReturnType<typeof renderWorkspaceGovernanceContext>;
+  /**
+   * The personal instructions of the person this turn works for (its own
+   * history channel, so the governance item does not depend on who starts a
+   * turn); null when there are none.
+   */
+  personalInstructions: string | null;
   structuredWorkspacePolicyActive: boolean;
   /** False when the workspace turned Opengeni credits off (model policy). */
   workspaceCreditModelsAllowed: boolean;
@@ -260,6 +274,8 @@ export async function prepareGovernanceAndModel(
       : Promise.resolve(null),
     Promise.all([
       getWorkspace(db, input.workspaceId),
+      // The organization profile is retired and never reaches the model; the
+      // turn's context-selection receipt still records its snapshot.
       getOrCreateCompanyProfileSnapshot(db, governanceClaims),
       getOrCreateWorkspaceInstructionPolicySnapshot(db, governanceClaims),
       preferenceSnapshotForTurn(
@@ -340,30 +356,59 @@ export async function prepareGovernanceAndModel(
     codeSearchDeploymentPolicy(capabilitySettings),
   );
   const contextSelection = await contextSelectionRead;
-  const workspaceAgentInstructions = contextSelection.legacyWorkspaceInstructions;
-  const workspaceAgentIdentity = resolveWorkspaceDefaultAgentIdentity(
-    workspace.settings,
-    workspaceAgentInstructions,
-  ).identity;
+  // The system prompt is built from the persona this chat pinned on its first
+  // turn; a later edit arrives as a note in the governance item below, so the
+  // prompt's start (and its provider cache) never changes mid-chat. The
+  // workspace agent identity is retired (its text moved into the workspace
+  // instructions), so no chat takes a custom identity from the workspace any
+  // more: a chat pinned with one keeps its prompt and gets the change note once.
+  const currentPersona = {
+    identity: null,
+    template: hasActiveWorkspaceInstructionPolicy(instructionPolicySnapshot)
+      ? null
+      : contextSelection.legacyWorkspaceInstructions || null,
+  };
+  const pinnedPersona = await pinSessionPromptWorkspacePersona(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    current: currentPersona,
+  });
+  const workspaceAgentInstructions = pinnedPersona.template;
+  const workspaceAgentIdentity = pinnedPersona.identity;
+  const promptPersonaChangeNote = renderPromptPersonaChangeNote({
+    agentComposition: Boolean(session.agent),
+    sessionIdentity: session.agent?.identity,
+    pinned: pinnedPersona,
+    current: currentPersona,
+  });
   const memoryPromptMode = contextSelection.receipt.memoryPromptMode;
   assertWorkspaceHumanInputAllowed(agentHumanInputEnabled, "resume", humanInputResume !== null);
-  const companyProfileIncluded = contextSelection.receipt.companyProfileIncluded;
-  const workspaceGovernance = renderWorkspaceGovernanceContext(
+  const renderedGovernance = renderWorkspaceGovernanceContext(
     {
       // Learning settings only steer an agent that can save Knowledge,
       // instructions or Skills; a configured agent without those is not told them.
       ...(agentCanLearn(session.agent) ? { learningPolicy: deps.learningPolicy } : {}),
-      companyProfile: companyProfileSnapshot,
       instructionPolicy: instructionPolicySnapshot,
       preferences: preferenceSnapshot,
     },
-    {
-      includeCompanyProfile: companyProfileIncluded,
-      sharedSkillReader: true,
-    },
+    { sharedSkillReader: true },
   );
-  const structuredWorkspacePolicyActive =
-    hasActiveWorkspaceInstructionPolicy(instructionPolicySnapshot);
+  // The person this turn works for (a worker's turn carries the person who
+  // started its chat) brings their own instructions; nobody else's apply. The
+  // agent's instruction tools resolve the same frozen person.
+  const personalSubjectId = turn.initiatingHumanSubjectId ?? null;
+  const personalInstructions = personalSubjectId
+    ? await readPersonalInstructionsForPrompt(db, {
+        workspaceId: input.workspaceId,
+        subjectId: personalSubjectId,
+      })
+    : null;
+  const workspaceGovernance =
+    [renderedGovernance, promptPersonaChangeNote].filter(Boolean).join("\n\n") || null;
+  // The pinned prompt keeps its earlier-settings instructions until the chat
+  // ends; an instruction policy activated since then is in the governance item.
+  const structuredWorkspacePolicyActive = workspaceAgentInstructions === null;
   const workspaceMemory = contextSelection.workspaceMemory;
   const buildCompanyBrainContributionReceiptFor = (skillCatalogText: string) =>
     buildCompanyBrainContributionReceipt({
@@ -375,8 +420,7 @@ export async function prepareGovernanceAndModel(
       instructionPolicy: instructionPolicySnapshot,
       workspaceAgentInstructions,
       preferences: preferenceSnapshot,
-      companyProfile: companyProfileSnapshot,
-      companyProfileIncluded,
+      companyProfileSnapshotId: companyProfileSnapshot.id,
       workspaceMemory,
       skillActivations: [],
       skillCatalogText,
@@ -507,7 +551,7 @@ export async function prepareGovernanceAndModel(
   // raw window, effective ceiling, and auto-compact limit are distinct live
   // catalog values and must reach pre-turn compaction, history guards, and
   // every model call together.
-  eventing.modelRunSettings = resolvedModel
+  const modelRunSettings = resolvedModel
     ? settingsWithResolvedModelContext(
         runSettings,
         resolvedModel.configured,
@@ -515,6 +559,20 @@ export async function prepareGovernanceAndModel(
         organizationModelDefaults,
       )
     : runSettings;
+  const earlierTurnToolOutput = resolveWorkspaceEarlierTurnToolOutput(
+    workspace.settings,
+    runSettings.earlierTurnToolOutput,
+  );
+  eventing.modelRunSettings = {
+    ...modelRunSettings,
+    earlierTurnToolOutput:
+      earlierTurnToolOutput === "clear"
+        ? effectiveEarlierTurnToolOutput(
+            earlierTurnToolOutput,
+            await getSessionFirstRequestToolsRevision(db, input.workspaceId, input.sessionId),
+          )
+        : earlierTurnToolOutput,
+  };
   // EU-ONLY INFERENCE — the attempt's settings were narrowed right after the
   // claim (settingsWithTurnInferenceResidency), so resolution above already
   // refused a non-EU route; refuse an unresolved one too, before any model call.
@@ -539,7 +597,7 @@ export async function prepareGovernanceAndModel(
         // The same cost class the claim bills (`chargesOpenGeniCredits`):
         // the resolved definition when present, else the frozen product id.
         chargesCredits: resolvedModel
-          ? resolvedModel.configured.cost === "credits"
+          ? modelSpendsCredits(capabilitySettings, resolvedModel.configured)
           : policyChargesCreditsForModel(capabilitySettings, turnExecutionPolicy.productModelId),
       });
       if (!verdict.allowed) {
@@ -595,8 +653,12 @@ export async function prepareGovernanceAndModel(
       workspaceAgentInstructions,
       workspaceAgentIdentity,
       workspaceGovernance,
+      personalInstructions,
       structuredWorkspacePolicyActive,
-      workspaceCreditModelsAllowed: workspaceModelPolicy?.allowCreditModels !== false,
+      workspaceCreditModelsAllowed: workspaceCreditSwitchAllows(
+        capabilitySettings,
+        workspaceModelPolicy?.allowCreditModels,
+      ),
       hostedToolsBillCredits,
       workspaceMemory,
       buildCompanyBrainContributionReceiptFor,

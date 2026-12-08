@@ -1,6 +1,7 @@
 import {
   currentWebhookAdapter,
   DEFAULT_EVENT_RUNS_PER_HOUR,
+  EVENT_QUIET_MAX_WAIT_FACTOR,
   EventCondition,
   InboundEventSummary,
   type BillingOrigin,
@@ -1063,10 +1064,17 @@ async function queueMatchingEvents(
   );
   await tx.insert(schema.scheduledTaskEventInbox).values(rows).onConflictDoNothing();
   const taskIds = [...queued.keys()];
+  // Without a quiet period the run is due a few seconds after the first
+  // pending event. With one, a group of events is ready once its quiet period
+  // has passed; the claim works out which groups are ready, so the due time
+  // only needs to be no later than the earliest a group can be.
   await tx.execute(
     sql`update scheduled_task_event_settings
-      set dispatch_due_at = coalesce(dispatch_due_at,
-        now() + make_interval(secs => ${settleMs / 1000}::double precision)),
+      set dispatch_due_at = case when quiet_seconds is null
+          then coalesce(dispatch_due_at,
+            now() + make_interval(secs => ${settleMs / 1000}::double precision))
+          else least(dispatch_due_at, now() + make_interval(secs => quiet_seconds))
+        end,
         updated_at = now()
       where workspace_id = ${input.workspaceId}
         and task_id in (${sql.join(
@@ -1358,6 +1366,8 @@ export async function getScheduledTaskEvents(
           .map((entry) => mapTrigger(entry.trigger, entry.sourceKind as EventSourceKind)),
         maxRunsPerHour: row.maxRunsPerHour,
         once: row.once,
+        runPerSubject: row.runPerSubject,
+        quietSeconds: row.quietSeconds,
         completedAt: row.completedAt?.toISOString() ?? null,
         throttledSince: row.throttledSince?.toISOString() ?? null,
       });
@@ -1382,6 +1392,9 @@ export async function setScheduledTaskEvents(
     triggers: Array<ParsedEventTriggerInput & { streamKey?: string }>;
     maxRunsPerHour?: number | undefined;
     once?: boolean | undefined;
+    runPerSubject?: boolean | undefined;
+    /** Null goes back to the default settle delay; undefined keeps what is stored. */
+    quietSeconds?: number | null | undefined;
   },
 ): Promise<ScheduledTaskEvents | null> {
   await withWorkspaceRls(db, input.workspaceId, async (scoped) =>
@@ -1433,11 +1446,15 @@ export async function setScheduledTaskEvents(
           workspaceId: input.workspaceId,
           maxRunsPerHour: input.maxRunsPerHour ?? DEFAULT_EVENT_RUNS_PER_HOUR,
           once: input.once ?? false,
+          runPerSubject: input.runPerSubject ?? false,
+          quietSeconds: input.quietSeconds ?? null,
         })
         .onConflictDoUpdate({
           target: schema.scheduledTaskEventSettings.taskId,
           set: {
             ...(input.maxRunsPerHour !== undefined ? { maxRunsPerHour: input.maxRunsPerHour } : {}),
+            ...(input.runPerSubject !== undefined ? { runPerSubject: input.runPerSubject } : {}),
+            ...(input.quietSeconds !== undefined ? { quietSeconds: input.quietSeconds } : {}),
             ...(input.once !== undefined
               ? input.once
                 ? { once: true, completedAt: null, armedAt: sql`now()` }
@@ -1853,7 +1870,214 @@ type DispatchFacts = {
   task_run_mode: string;
   /** The visibility of the chat the automation continues, when it has one. */
   kept_chat_visibility: string | null;
+  run_per_subject: boolean;
+  quiet_seconds: number | null;
+  /** The transaction's database time, which every readiness check uses. */
+  now: Date | string;
 };
+
+/** A pending inbox event with what a run needs to carry it. */
+type PendingInboxEvent = {
+  inbox: typeof schema.scheduledTaskEventInbox.$inferSelect;
+  event: {
+    id: string;
+    sourceId: string;
+    type: string;
+    occurredAt: Date;
+    subject: string | null;
+    summary: string;
+    url: string | null;
+    actorKind: string;
+    actorName: string | null;
+    gapBefore: boolean;
+    chainDepth: number;
+    visibility: string | null;
+  };
+  sourceKind: string;
+  sourceVisibility: string;
+  sourceOwner: string | null;
+};
+
+/** Events that become one run, and when they may start it. */
+type EventRunGroup = {
+  /** The subject the run is about; null when runs are not per subject or the events have none. */
+  subject: string | null;
+  entries: PendingInboxEvent[];
+  readyAtMs: number;
+};
+
+/** How often a subject whose previous run's chat still works is checked again. */
+export const EVENT_SUBJECT_BUSY_RECHECK_MS = 30_000;
+/**
+ * A subject waits for its previous run's chat at most this long after that
+ * run was created, so a chat that never settles does not hold it forever.
+ */
+export const EVENT_SUBJECT_BUSY_HOLD_MS = 2 * 3_600_000;
+
+/**
+ * Split pending events into the runs they start. Without `runPerSubject` all
+ * of them make one run; with it, events about the same subject do, ordered by
+ * the first event's arrival. Without a quiet period a group is ready at once
+ * (the settle delay already passed); with one, once no event about it arrived
+ * for that long, or at the latest `EVENT_QUIET_MAX_WAIT_FACTOR` times that
+ * after its first event.
+ */
+export function eventRunGroups(
+  pending: readonly PendingInboxEvent[],
+  policy: { runPerSubject: boolean; quietSeconds: number | null },
+): EventRunGroup[] {
+  const bySubject = new Map<string, PendingInboxEvent[]>();
+  for (const entry of pending) {
+    const key = policy.runPerSubject ? (entry.event.subject ?? "") : "";
+    const entries = bySubject.get(key);
+    if (entries) entries.push(entry);
+    else bySubject.set(key, [entry]);
+  }
+  const groups = [...bySubject].map(([key, entries]) => {
+    const arrivals = entries.map((entry) => entry.inbox.createdAt.getTime());
+    const first = Math.min(...arrivals);
+    const last = Math.max(...arrivals);
+    const quietMs = policy.quietSeconds === null ? null : policy.quietSeconds * 1000;
+    return {
+      subject: policy.runPerSubject && key !== "" ? key : null,
+      entries,
+      firstMs: first,
+      readyAtMs:
+        quietMs === null
+          ? first
+          : Math.min(last + quietMs, first + quietMs * EVENT_QUIET_MAX_WAIT_FACTOR),
+    };
+  });
+  return groups
+    .sort((a, b) => a.firstMs - b.firstMs)
+    .map(({ subject, entries, readyAtMs }) => ({
+      subject,
+      entries,
+      readyAtMs,
+    }));
+}
+
+/**
+ * The subjects among `subjects` whose previous run of this automation has
+ * not settled: its run is still being started, or its chat is still working.
+ * A chat the dispatcher's workspace scope can't read (an Only me chat) counts
+ * as settled, so its subject runs as it would without the policy. The
+ * subject comes from the carried events themselves, not the run history's
+ * summary, which leaves it out for another person's private source.
+ * Only for a new chat per run: a kept chat works on every subject, and the
+ * automation's overlap policy already decides what happens while it works.
+ */
+async function busyEventSubjects(
+  tx: Database,
+  input: { workspaceId: string; taskId: string; subjects: readonly string[] },
+): Promise<Set<string>> {
+  if (input.subjects.length === 0) return new Set();
+  const rows = await rawRows<{ subject: string }>(
+    tx,
+    sql`select distinct event.subject as subject
+      from scheduled_task_event_occurrences occurrence
+      cross join lateral unnest(occurrence.event_ids) carried(event_id)
+      join inbound_events event on event.id = carried.event_id
+      left join scheduled_task_runs run
+        on run.workspace_id = occurrence.workspace_id
+        and run.producer_key = 'scheduled-task-event:' || occurrence.id::text
+      left join sessions chat
+        on chat.workspace_id = run.workspace_id and chat.id = run.session_id
+      where occurrence.workspace_id = ${input.workspaceId}
+        and occurrence.task_id = ${input.taskId}
+        and occurrence.created_at > now() - make_interval(secs => ${EVENT_SUBJECT_BUSY_HOLD_MS / 1000})
+        and event.subject in (${sql.join(
+          input.subjects.map((subject) => sql`${subject}`),
+          sql`, `,
+        )})
+        and (occurrence.status = 'pending' or run.status = 'queued'
+          or chat.status in ('queued', 'running', 'recovering', 'waiting_capacity'))`,
+  );
+  return new Set(rows.map((row) => row.subject));
+}
+
+/**
+ * One occurrence for a group of pending events, in the claim's transaction:
+ * the run history keeps a bounded summary of each event it carries, and every
+ * event of the group is marked batched into it.
+ */
+async function createEventOccurrence(
+  tx: Database,
+  context: { workspaceId: string; taskId: string; facts: DispatchFacts },
+  group: EventRunGroup,
+): Promise<EventOccurrenceToStart> {
+  const { workspaceId, taskId, facts } = context;
+  const pending = group.entries;
+  const summaries: InboundEventSummary[] = [];
+  const carried: string[] = [];
+  let summaryBytes = 2;
+  for (const entry of pending) {
+    if (carried.length >= EVENT_OCCURRENCE_CARRIED_EVENTS_MAX) break;
+    // Another person's private source (a personal sync's subscriber):
+    // the run history, which the automation's readers see, keeps only
+    // which event it was, never its content.
+    const othersPrivate =
+      entry.sourceVisibility === "private" &&
+      entry.sourceOwner !== null &&
+      entry.sourceOwner !== facts.task_owner &&
+      entry.sourceOwner !== facts.sync_owner;
+    const ownerOnly = workspaceEventOwnerOnly(entry.sourceKind, entry.event.visibility);
+    const summary = InboundEventSummary.parse({
+      id: entry.event.id,
+      sourceId: entry.event.sourceId,
+      sourceKind: entry.sourceKind,
+      type: entry.event.type,
+      occurredAt: entry.event.occurredAt.toISOString(),
+      ...(othersPrivate
+        ? REDACTED_EVENT_SUMMARY
+        : {
+            subject: entry.event.subject,
+            summary: entry.event.summary,
+            url: entry.event.url,
+            actor: { kind: entry.event.actorKind, name: entry.event.actorName },
+          }),
+      // Stated for every This workspace event, so history from before
+      // the field existed is told apart (and kept from other readers).
+      ...(entry.sourceKind === "workspace" ? { ownerOnly } : {}),
+    });
+    const size = byteLength(summary) + 1;
+    if (summaryBytes + size > EVENT_OCCURRENCE_SUMMARIES_MAX_BYTES) break;
+    summaryBytes += size;
+    summaries.push(summary);
+    carried.push(entry.event.id);
+  }
+  const triggerIds = [...new Set(pending.flatMap((entry) => entry.inbox.triggerIds))].slice(0, 16);
+  const [occurrence] = await tx
+    .insert(schema.scheduledTaskEventOccurrences)
+    .values({
+      accountId: facts.account_id,
+      workspaceId,
+      taskId,
+      triggerIds,
+      eventCount: pending.length,
+      eventIds: carried,
+      events: summaries,
+      gapBefore: pending.some((entry) => entry.event.gapBefore),
+    })
+    .returning();
+  if (!occurrence) throw new Error("event occurrence was not created");
+  await tx
+    .update(schema.scheduledTaskEventInbox)
+    .set({ status: "batched", occurrenceId: occurrence.id })
+    .where(
+      inArray(
+        schema.scheduledTaskEventInbox.id,
+        pending.map((entry) => entry.inbox.id),
+      ),
+    );
+  return {
+    id: occurrence.id,
+    accountId: occurrence.accountId,
+    workspaceId,
+    taskId,
+    startAttempts: 0,
+  };
+}
 
 function byteLength(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value), "utf8");
@@ -1912,6 +2136,7 @@ export async function claimEventTriggerDispatch(
                 and run.session_id is not null
               order by run.created_at desc limit 1)) as session_id,
             settings.max_runs_per_hour, settings.once, settings.completed_at, settings.armed_at,
+            settings.run_per_subject, settings.quiet_seconds, now() as now,
             settings.throttled_since, settings.throttle_notified,
             (exists (select 1 from scheduled_task_runs run
                 where run.workspace_id = task.workspace_id and run.task_id = task.id
@@ -2125,12 +2350,63 @@ export async function claimEventTriggerDispatch(
         await clearDue();
         return { start: retry, throttleNotice: null, chainLimitNotice, ownerOnlyNotice };
       }
-      if (facts.recent_occurrences >= facts.max_runs_per_hour) {
+      const nowMs = asDate(facts.now).getTime();
+      const groups = eventRunGroups(pending, {
+        // A once-automation finishes after one run, so it takes every event.
+        runPerSubject: facts.run_per_subject && !facts.once,
+        quietSeconds: facts.quiet_seconds,
+      });
+      const busy =
+        facts.task_run_mode === "new_session_per_run"
+          ? await busyEventSubjects(tx, {
+              workspaceId,
+              taskId,
+              subjects: groups.flatMap((group) => (group.subject === null ? [] : [group.subject])),
+            })
+          : new Set<string>();
+      const ready = groups.filter(
+        (group) => group.readyAtMs <= nowMs && !(group.subject !== null && busy.has(group.subject)),
+      );
+      const waiting = groups.filter((group) => !ready.includes(group));
+      // When the first group still waiting can run: once its quiet period
+      // ends, or, while its subject's previous run is still working, after a
+      // short recheck.
+      const nextDue = waiting.reduce<number | null>((earliest, group) => {
+        const at =
+          group.subject !== null && busy.has(group.subject)
+            ? Math.max(group.readyAtMs, nowMs + EVENT_SUBJECT_BUSY_RECHECK_MS)
+            : group.readyAtMs;
+        return earliest === null ? at : Math.min(earliest, at);
+      }, null);
+      if (ready.length === 0) {
+        await tx.execute(
+          sql`update scheduled_task_event_settings
+            set dispatch_due_at = ${new Date(nextDue ?? nowMs).toISOString()}::timestamptz,
+              updated_at = now()
+            where workspace_id = ${workspaceId} and task_id = ${taskId}`,
+        );
+        return {
+          start: retry,
+          throttleNotice: null,
+          chainLimitNotice,
+          ownerOnlyNotice,
+        };
+      }
+      const allowed = Math.max(0, facts.max_runs_per_hour - facts.recent_occurrences);
+      const startable = ready.slice(0, allowed);
+      if (startable.length < ready.length) {
+        // The storm guard: the groups past the hour's allowance wait in the
+        // inbox for the next allowed run (each its own run when runs are
+        // per subject, otherwise all together).
         const oldest = facts.oldest_recent_occurrence_at
           ? asDate(facts.oldest_recent_occurrence_at)
           : new Date();
         const resumesAt = new Date(oldest.getTime() + 3_600_000);
         const notify = !facts.throttle_notified && facts.session_id !== null;
+        const started: EventOccurrenceToStart[] = [];
+        for (const group of startable) {
+          started.push(await createEventOccurrence(tx, { workspaceId, taskId, facts }, group));
+        }
         await tx.execute(
           sql`update scheduled_task_event_settings
             set throttled_since = coalesce(throttled_since, now()),
@@ -2139,7 +2415,7 @@ export async function claimEventTriggerDispatch(
             where workspace_id = ${workspaceId} and task_id = ${taskId}`,
         );
         return {
-          start: retry,
+          start: [...retry, ...started],
           throttleNotice: notify
             ? {
                 taskId,
@@ -2153,88 +2429,19 @@ export async function claimEventTriggerDispatch(
           ownerOnlyNotice,
         };
       }
-      const summaries: InboundEventSummary[] = [];
-      const carried: string[] = [];
-      let summaryBytes = 2;
-      for (const entry of pending) {
-        if (carried.length >= EVENT_OCCURRENCE_CARRIED_EVENTS_MAX) break;
-        // Another person's private source (a personal sync's subscriber):
-        // the run history, which the automation's readers see, keeps only
-        // which event it was, never its content.
-        const othersPrivate =
-          entry.sourceVisibility === "private" &&
-          entry.sourceOwner !== null &&
-          entry.sourceOwner !== facts.task_owner &&
-          entry.sourceOwner !== facts.sync_owner;
-        const ownerOnly = workspaceEventOwnerOnly(entry.sourceKind, entry.event.visibility);
-        const summary = InboundEventSummary.parse({
-          id: entry.event.id,
-          sourceId: entry.event.sourceId,
-          sourceKind: entry.sourceKind,
-          type: entry.event.type,
-          occurredAt: entry.event.occurredAt.toISOString(),
-          ...(othersPrivate
-            ? REDACTED_EVENT_SUMMARY
-            : {
-                subject: entry.event.subject,
-                summary: entry.event.summary,
-                url: entry.event.url,
-                actor: { kind: entry.event.actorKind, name: entry.event.actorName },
-              }),
-          // Stated for every This workspace event, so history from before
-          // the field existed is told apart (and kept from other readers).
-          ...(entry.sourceKind === "workspace" ? { ownerOnly } : {}),
-        });
-        const size = byteLength(summary) + 1;
-        if (summaryBytes + size > EVENT_OCCURRENCE_SUMMARIES_MAX_BYTES) break;
-        summaryBytes += size;
-        summaries.push(summary);
-        carried.push(entry.event.id);
+      const started: EventOccurrenceToStart[] = [];
+      for (const group of startable) {
+        started.push(await createEventOccurrence(tx, { workspaceId, taskId, facts }, group));
       }
-      const triggerIds = [...new Set(pending.flatMap((entry) => entry.inbox.triggerIds))].slice(
-        0,
-        16,
-      );
-      const [occurrence] = await tx
-        .insert(schema.scheduledTaskEventOccurrences)
-        .values({
-          accountId: facts.account_id,
-          workspaceId,
-          taskId,
-          triggerIds,
-          eventCount: pending.length,
-          eventIds: carried,
-          events: summaries,
-          gapBefore: pending.some((entry) => entry.event.gapBefore),
-        })
-        .returning();
-      if (!occurrence) throw new Error("event occurrence was not created");
-      await tx
-        .update(schema.scheduledTaskEventInbox)
-        .set({ status: "batched", occurrenceId: occurrence.id })
-        .where(
-          inArray(
-            schema.scheduledTaskEventInbox.id,
-            pending.map((entry) => entry.inbox.id),
-          ),
-        );
       await tx.execute(
         sql`update scheduled_task_event_settings
-          set dispatch_due_at = null, throttled_since = null, throttle_notified = false,
+          set dispatch_due_at = ${nextDue === null ? null : new Date(nextDue).toISOString()}::timestamptz,
+            throttled_since = null, throttle_notified = false,
             completed_at = case when once then now() else completed_at end, updated_at = now()
           where workspace_id = ${workspaceId} and task_id = ${taskId}`,
       );
       return {
-        start: [
-          ...retry,
-          {
-            id: occurrence.id,
-            accountId: occurrence.accountId,
-            workspaceId,
-            taskId,
-            startAttempts: 0,
-          },
-        ],
+        start: [...retry, ...started],
         throttleNotice: null,
         chainLimitNotice,
         ownerOnlyNotice,

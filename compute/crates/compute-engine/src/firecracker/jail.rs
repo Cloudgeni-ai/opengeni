@@ -180,9 +180,14 @@ pub fn jailer_args(spec: &VmSpec, jail: &Jail, launch: &Launch<'_>) -> Vec<OsStr
         "--cgroup",
         format!("cpu.weight={}", spec.cpu_weight.clamp(1, 10_000)).into(),
     );
-    if let Some(limit) = spec.memory_limit {
-        push("--cgroup", format!("memory.max={limit}").into());
-    }
+    // Every VM has a ceiling, its guest memory and what running it takes
+    // besides, so a VMM taken over from inside can never take the host's
+    // memory; a ready-pool fill is held lower, to what it booked.
+    let ceiling = spec.memory_ceiling();
+    let limit = spec
+        .memory_limit
+        .map_or(ceiling, |limit| limit.min(ceiling));
+    push("--cgroup", format!("memory.max={limit}").into());
     if let Some(netns) = launch.netns {
         push("--netns", netns.into());
     }
@@ -310,7 +315,7 @@ mod tests {
         let mut spec = spec("/srv/vm/firecracker/abc/root", "abc");
         spec.memory_request_mib = 128;
         spec.cpu_weight = 50;
-        spec.memory_limit = Some(1 << 30);
+        spec.memory_limit = Some(1 << 28);
         let jail = Jail::new(&spec).unwrap();
         let args = jailer_args(
             &spec,
@@ -333,9 +338,37 @@ mod tests {
              --chroot-base-dir /srv/vm --cgroup-version 2 --parent-cgroup compute \
              --cgroup memory.zswap.writeback=0 --cgroup memory.zswap.max=0 \
              --cgroup memory.swap.max=0 --cgroup memory.low=134217728 --cgroup cpu.weight=50 \
-             --cgroup memory.max=1073741824 --netns /run/netns/ogc-abc --new-pid-ns \
+             --cgroup memory.max=268435456 --netns /run/netns/ogc-abc --new-pid-ns \
              -- --api-sock /api.sock"
         );
+    }
+
+    #[test]
+    fn every_vm_gets_a_memory_ceiling_that_no_limit_exceeds() {
+        let mut spec = spec("/srv/vm/firecracker/abc/root", "abc");
+        let jail = Jail::new(&spec).unwrap();
+        let launch = Launch {
+            binary: Path::new("/opt/bin/firecracker"),
+            cgroup_parent: Path::new("compute"),
+            netns: None,
+            compress_running: false,
+            protection: Protection::Low,
+        };
+        let max = |spec: &VmSpec| -> Vec<String> {
+            jailer_args(spec, &jail, &launch)
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .filter(|arg| arg.starts_with("memory.max="))
+                .collect()
+        };
+        // 256 MiB of guest memory, the fixed overhead and 1/32 of it.
+        let ceiling = (256 << 20) + crate::VMM_OVERHEAD + (8 << 20);
+        assert_eq!(spec.memory_ceiling(), ceiling);
+        assert_eq!(max(&spec), [format!("memory.max={ceiling}")]);
+        spec.memory_limit = Some(128 << 20);
+        assert_eq!(max(&spec), [format!("memory.max={}", 128 << 20)]);
+        spec.memory_limit = Some(64 << 30);
+        assert_eq!(max(&spec), [format!("memory.max={ceiling}")]);
     }
 
     #[test]

@@ -158,9 +158,84 @@ describe("dedicated editable artifact materializer", () => {
     });
   }, 30_000);
 
-  test("grants only the four functions and denies generic-app/function and direct-table access", async () => {
+  test("claims a document job, whose source snapshot carries no CRDT versions", async () => {
+    if (!available || !shared) return;
+    const fixture = await createArtifact("public durable export document", "document");
+    const actor = {
+      kind: "human" as const,
+      subjectId: "materializer-test-user",
+      replicaId: "9999999999999999",
+    };
+    const authorityKey = JSON.stringify(["human", actor.subjectId]);
+    const scope = { accountId: fixture.accountId, workspaceId: fixture.workspaceId };
+    const versionId = nextId();
+    const pinned = await durableExports.pinVersion({
+      scope,
+      artifactId: fixture.artifactId,
+      actor,
+      expectedAuthorizationRevision: 1,
+      authorityKey,
+      receiptId: nextId(),
+      versionId,
+      idempotencyKey: `pin:${fixture.artifactId}`,
+      requestHash: hash("1"),
+      name: "Verified document v1",
+      snapshot: {
+        modality: "document" as const,
+        snapshotId: fixture.snapshotId,
+        coveredHeadSequence: 0,
+        stateHash: fixture.stateHash,
+        coveredCausalFrontier: null,
+        nativeRevision: 0,
+      },
+    });
+    expect(pinned).toMatchObject({ kind: "result" });
+    const jobId = nextId();
+    const enqueued = await durableExports.enqueueMaterialization({
+      scope,
+      artifactId: fixture.artifactId,
+      actor,
+      expectedAuthorizationRevision: 1,
+      authorityKey,
+      receiptId: nextId(),
+      jobId,
+      idempotencyKey: `docx:${fixture.artifactId}`,
+      requestHash: hash("3"),
+      versionId,
+      profile: {
+        modality: "document" as const,
+        format: "docx" as const,
+        codecId: "opengeni.docx",
+        codecVersion: "test-codec-1",
+        kernelVersion: "test-kernel-1",
+        fontRegistryHash: hash("4"),
+        policyHash: hash("5"),
+        normalizedOptions: "{}",
+      },
+    });
+    expect(enqueued).toMatchObject({ kind: "result", value: { job: { id: jobId } } });
+
+    const [claim] = await materializer.claim({
+      owner: "durable-export-document-test",
+      leaseDurationMs: 30_000,
+      limit: 1,
+    });
+    expect(claim).toMatchObject({
+      jobId,
+      modality: "document",
+      format: "docx",
+      codecId: "opengeni.docx",
+      modelSchemaVersion: 1,
+      operationProtocolVersion: null,
+      snapshotProtocolVersion: null,
+    });
+    await materializer.fail({ ...leaseFrom(claim!), errorCode: "test.completed" });
+  }, 30_000);
+
+  test("grants only its six functions and denies generic-app/function and direct-table access", async () => {
     if (!available || !shared || !materializerClient) return;
     const expectedFunctions = [
+      "claim_editable_artifact_conversions(text, integer, integer, name)",
       "claim_editable_artifact_materializations(text, integer, integer, name)",
       "fail_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, name)",
       "renew_editable_artifact_materialization(uuid, uuid, text, text, text, integer, integer, name)",
@@ -234,6 +309,15 @@ describe("dedicated editable artifact materializer", () => {
           limit: 1,
         }),
       "claim_editable_artifact_materializations",
+    );
+    await expectPermissionDenied(
+      () =>
+        forbiddenAppMaterializer.claimConversions({
+          owner: "forbidden-app",
+          leaseDurationMs: 1_000,
+          limit: 1,
+        }),
+      "claim_editable_artifact_conversions",
     );
     await expectPermissionDenied(() => {
       const client = materializerClient;
@@ -404,6 +488,306 @@ describe("dedicated editable artifact materializer", () => {
   }, 30_000);
 });
 
+describe("PDF conversion jobs", () => {
+  test("enqueues a PDF as its DOCX job plus a conversion job the materializer never claims", async () => {
+    if (!available || !shared) return;
+    const fixture = await createArtifact("pdf export document", "document");
+    const context = await pinDocument(fixture);
+    const pdfJobId = nextId();
+    const sourceJobId = nextId();
+    const pdfRequest = {
+      ...context,
+      receiptId: nextId(),
+      jobId: pdfJobId,
+      sourceJobId,
+      idempotencyKey: `pdf:${fixture.artifactId}`,
+      requestHash: hash("6"),
+      profile: pdfProfile(),
+    };
+    const enqueued = await durableExports.enqueueMaterialization(pdfRequest);
+    expect(enqueued).toMatchObject({
+      kind: "result",
+      value: { replayed: false, job: { id: pdfJobId } },
+    });
+    // The same request again replays it and adds no jobs.
+    expect(
+      await durableExports.enqueueMaterialization({
+        ...pdfRequest,
+        receiptId: nextId(),
+        jobId: nextId(),
+        sourceJobId: nextId(),
+      }),
+    ).toMatchObject({ kind: "result", value: { replayed: true, job: { id: pdfJobId } } });
+    const rows = await jobRows(fixture);
+    expect([...rows]).toEqual(
+      [
+        { id: sourceJobId, format: "docx", sourceJobId: null, state: "pending" },
+        { id: pdfJobId, format: "pdf", sourceJobId, state: "pending" },
+      ].sort((left, right) => left.id.localeCompare(right.id)),
+    );
+
+    // The conversion waits for its source; the materializer only sees the DOCX.
+    expect(await claimConversion(fixture, "converter-early")).toBeUndefined();
+    const office = await claimMaterialization(fixture, "materializer-docx");
+    expect(office).toMatchObject({ jobId: sourceJobId, format: "docx" });
+    expect(await claimMaterialization(fixture, "materializer-again")).toBeUndefined();
+    expect(await claimConversion(fixture, "converter-running")).toBeUndefined();
+
+    const docx = {
+      ...materializationResultFacts(fixture.artifactId, sourceJobId, "a"),
+      objectReference: `editable-artifacts/materializations/v1/sha256/${"a".repeat(64)}`,
+      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" as const,
+    };
+    await materializer.succeed({ ...leaseFrom(office!), ...docx });
+
+    const conversion = await claimConversion(fixture, "converter");
+    expect(conversion).toMatchObject({
+      jobId: pdfJobId,
+      format: "pdf",
+      modality: "document",
+      codecId: "opengeni.office-pdf",
+      sourceJobId,
+      attemptCount: 1,
+      source: {
+        format: "docx",
+        state: "succeeded",
+        errorCode: null,
+        inputSnapshotId: fixture.snapshotId,
+        stateHash: fixture.stateHash,
+        codecId: "opengeni.docx",
+        optionsHash: sha256Text("{}"),
+        result: {
+          objectReference: docx.objectReference,
+          byteSize: docx.byteSize,
+          contentHash: docx.contentHash,
+          mimeType: docx.mimeType,
+        },
+      },
+    });
+    expect(conversion!.normalizedOptions).toBe(pdfProfile().normalizedOptions);
+    const pdf = await materializer.succeed({
+      scope: conversion!.scope,
+      artifactId: conversion!.artifactId,
+      jobId: conversion!.jobId,
+      owner: conversion!.leaseOwner,
+      attemptCount: conversion!.attemptCount,
+      ...materializationResultFacts(fixture.artifactId, pdfJobId, "b"),
+      objectReference: `editable-artifacts/materializations/v1/sha256/${"b".repeat(64)}`,
+      mimeType: "application/pdf",
+    });
+    expect(pdf.replayed).toBe(false);
+
+    // A second PDF request reuses both cached jobs; the DOCX export reuses its job too.
+    const again = await durableExports.enqueueMaterialization({
+      ...context,
+      receiptId: nextId(),
+      jobId: nextId(),
+      sourceJobId: nextId(),
+      idempotencyKey: `pdf-again:${fixture.artifactId}`,
+      requestHash: hash("7"),
+      profile: pdfProfile(),
+    });
+    expect(again).toMatchObject({
+      kind: "result",
+      value: { job: { id: pdfJobId, state: "succeeded" } },
+    });
+    const docxAgain = await durableExports.enqueueMaterialization({
+      ...context,
+      receiptId: nextId(),
+      jobId: nextId(),
+      idempotencyKey: `docx-again:${fixture.artifactId}`,
+      requestHash: hash("8"),
+      profile: docxProfile(),
+    });
+    expect(docxAgain).toMatchObject({ kind: "result", value: { job: { id: sourceJobId } } });
+    expect(await jobRows(fixture)).toHaveLength(2);
+
+    // The source is fixed at insert, and only a PDF job may name one.
+    await expect(
+      shared.admin`update editable_artifact_materialization_jobs
+        set source_job_id = ${nextId()}
+        where account_id = ${fixture.accountId} and workspace_id = ${fixture.workspaceId}
+          and artifact_id = ${fixture.artifactId} and id = ${pdfJobId}`,
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(
+      shared.admin`update editable_artifact_materialization_jobs
+        set source_job_id = ${pdfJobId}
+        where account_id = ${fixture.accountId} and workspace_id = ${fixture.workspaceId}
+          and artifact_id = ${fixture.artifactId} and id = ${sourceJobId}`,
+    ).rejects.toMatchObject({ code: "23514" });
+  }, 60_000);
+
+  test("hands a failed source to the conversion so it fails at once", async () => {
+    if (!available || !shared) return;
+    const fixture = await createArtifact("pdf export failed source", "document");
+    const context = await pinDocument(fixture);
+    const pdfJobId = nextId();
+    const sourceJobId = nextId();
+    await durableExports.enqueueMaterialization({
+      ...context,
+      receiptId: nextId(),
+      jobId: pdfJobId,
+      sourceJobId,
+      idempotencyKey: `pdf:${fixture.artifactId}`,
+      requestHash: hash("6"),
+      profile: pdfProfile(),
+    });
+    const office = await claimMaterialization(fixture, "materializer-failing");
+    expect(office?.jobId).toBe(sourceJobId);
+    await materializer.fail({ ...leaseFrom(office!), errorCode: "codec.render_failed" });
+    const conversion = await claimConversion(fixture, "converter-failed-source");
+    expect(conversion).toMatchObject({
+      jobId: pdfJobId,
+      source: { state: "failed", errorCode: "codec.render_failed", result: null },
+    });
+  }, 60_000);
+
+  test("terminally fails a conversion job whose claims are exhausted", async () => {
+    if (!available || !shared) return;
+    const fixture = await createArtifact("pdf export exhausted", "document");
+    const context = await pinDocument(fixture);
+    const pdfJobId = nextId();
+    const sourceJobId = nextId();
+    await durableExports.enqueueMaterialization({
+      ...context,
+      receiptId: nextId(),
+      jobId: pdfJobId,
+      sourceJobId,
+      idempotencyKey: `pdf:${fixture.artifactId}`,
+      requestHash: hash("6"),
+      profile: pdfProfile(),
+    });
+    const office = await claimMaterialization(fixture, "materializer-failing");
+    await materializer.fail({ ...leaseFrom(office!), errorCode: "codec.render_failed" });
+    expect((await claimConversion(fixture, "converter-crashing"))?.jobId).toBe(pdfJobId);
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update editable_artifact_materialization_jobs
+        set attempt_count = 1000,
+            started_at = now() - interval '2 seconds',
+            lease_expires_at = now() - interval '1 second'
+        where account_id = ${fixture.accountId} and workspace_id = ${fixture.workspaceId}
+          and artifact_id = ${fixture.artifactId} and id = ${pdfJobId}`;
+    });
+    expect(await claimConversion(fixture, "converter-next")).toBeUndefined();
+    const [terminal] = await shared.admin<
+      Array<{ state: string; errorCode: string; attemptCount: number }>
+    >`
+      select state, error_code as "errorCode", attempt_count::int as "attemptCount"
+      from editable_artifact_materialization_jobs
+      where account_id = ${fixture.accountId} and workspace_id = ${fixture.workspaceId}
+        and artifact_id = ${fixture.artifactId} and id = ${pdfJobId}`;
+    expect(terminal).toEqual({
+      state: "failed",
+      errorCode: "attempts_exhausted",
+      attemptCount: 1000,
+    });
+  }, 60_000);
+});
+
+async function pinDocument(fixture: ArtifactFixture) {
+  const actor = {
+    kind: "human" as const,
+    subjectId: "materializer-test-user",
+    replicaId: "9999999999999999",
+  };
+  const authorityKey = JSON.stringify(["human", actor.subjectId]);
+  const scope = { accountId: fixture.accountId, workspaceId: fixture.workspaceId };
+  const versionId = nextId();
+  const pinned = await durableExports.pinVersion({
+    scope,
+    artifactId: fixture.artifactId,
+    actor,
+    expectedAuthorizationRevision: 1,
+    authorityKey,
+    receiptId: nextId(),
+    versionId,
+    idempotencyKey: `pin:${fixture.artifactId}`,
+    requestHash: hash("1"),
+    name: "Verified document v1",
+    snapshot: {
+      modality: "document" as const,
+      snapshotId: fixture.snapshotId,
+      coveredHeadSequence: 0,
+      stateHash: fixture.stateHash,
+      coveredCausalFrontier: null,
+      nativeRevision: 0,
+    },
+  });
+  expect(pinned).toMatchObject({ kind: "result" });
+  return {
+    scope,
+    artifactId: fixture.artifactId,
+    actor,
+    expectedAuthorizationRevision: 1,
+    authorityKey,
+    versionId,
+  };
+}
+
+function docxProfile() {
+  return {
+    modality: "document" as const,
+    format: "docx" as const,
+    codecId: "opengeni.docx",
+    codecVersion: "test-codec-1",
+    kernelVersion: "test-kernel-1",
+    fontRegistryHash: hash("4"),
+    policyHash: hash("5"),
+    normalizedOptions: "{}",
+  };
+}
+
+function pdfProfile() {
+  const source = docxProfile();
+  return {
+    ...source,
+    format: "pdf" as const,
+    codecId: "opengeni.office-pdf",
+    codecVersion: "1",
+    normalizedOptions: JSON.stringify({
+      source: {
+        codecId: source.codecId,
+        codecVersion: source.codecVersion,
+        format: source.format,
+        optionsHash: sha256Text(source.normalizedOptions),
+      },
+    }),
+    source,
+  };
+}
+
+async function jobRows(fixture: ArtifactFixture) {
+  if (!shared) throw new Error("missing PostgreSQL harness");
+  return await shared.admin<
+    Array<{ id: string; format: string; sourceJobId: string | null; state: string }>
+  >`
+    select id, format, source_job_id as "sourceJobId", state
+    from editable_artifact_materialization_jobs
+    where account_id = ${fixture.accountId} and workspace_id = ${fixture.workspaceId}
+      and artifact_id = ${fixture.artifactId}
+    order by id`;
+}
+
+/** Claims this fixture's due materializer job; other tests' jobs are left to expire. */
+async function claimMaterialization(fixture: ArtifactFixture, owner: string) {
+  const claimed = await materializer.claim({ owner, leaseDurationMs: 30_000, limit: 8 });
+  return claimed.find((job) => job.artifactId === fixture.artifactId);
+}
+
+async function claimConversion(fixture: ArtifactFixture, owner: string) {
+  const claimed = await materializer.claimConversions({
+    owner,
+    leaseDurationMs: 30_000,
+    limit: 8,
+  });
+  return claimed.find((job) => job.artifactId === fixture.artifactId);
+}
+
+function sha256Text(value: string): string {
+  return `sha256:${new Bun.CryptoHasher("sha256").update(value).digest("hex")}`;
+}
+
 async function expectPermissionDenied(
   action: () => Promise<unknown>,
   resource: string,
@@ -439,7 +823,10 @@ type ArtifactFixture = Readonly<{
   stateHash: string;
 }>;
 
-async function createArtifact(title: string): Promise<ArtifactFixture> {
+async function createArtifact(
+  title: string,
+  modality: "spreadsheet" | "document" = "spreadsheet",
+): Promise<ArtifactFixture> {
   if (!shared) throw new Error("missing PostgreSQL harness");
   const [account] = await shared.admin<Array<{ id: string }>>`
     insert into managed_accounts (name) values (${`${title} account`}) returning id`;
@@ -471,7 +858,7 @@ async function createArtifact(title: string): Promise<ArtifactFixture> {
     idempotencyKey: `create:${artifactId}`,
     requestHash: hash("f"),
     operationKind: "create",
-    modality: "spreadsheet",
+    modality,
     title,
     expectedScopeAuthorizationRevision: 1,
     initialArtifactAuthorizationRevision: 1,
@@ -479,21 +866,25 @@ async function createArtifact(title: string): Promise<ArtifactFixture> {
     genesisSnapshot: {
       scope,
       artifactId,
-      modality: "spreadsheet",
       snapshotId,
       blobReference: `editable-artifacts/${artifactId}/${snapshotId}`,
       byteSize: 256,
       contentHash: hash("e"),
       mimeType: "application/vnd.opengeni.editable-artifact-snapshot",
       coveredHeadSequence: 0,
-      coveredCausalFrontier: [],
       stateHash,
-      modelSchemaVersion: 2,
-      operationProtocolVersion: 2,
       kernelVersion: "test-kernel-1",
-      crdtStateVersion: 2,
       verifiedAt: publishedAt,
       publishedAt,
+      ...(modality === "spreadsheet"
+        ? {
+            modality,
+            coveredCausalFrontier: [],
+            modelSchemaVersion: 2,
+            operationProtocolVersion: 2,
+            crdtStateVersion: 2,
+          }
+        : { modality, modelSchemaVersion: 1, nativeRevision: 0 }),
     },
     outbox: {
       outboxId: nextId(),
@@ -502,12 +893,11 @@ async function createArtifact(title: string): Promise<ArtifactFixture> {
         schemaVersion: 1,
         scope,
         artifactId,
-        modality: "spreadsheet",
         snapshotId,
         coveredHeadSequence: 0,
         stateHash,
-        operationProtocolVersion: 2,
         publishedAt,
+        ...(modality === "spreadsheet" ? { modality, operationProtocolVersion: 2 } : { modality }),
       },
       state: "pending",
       attemptCount: 0,

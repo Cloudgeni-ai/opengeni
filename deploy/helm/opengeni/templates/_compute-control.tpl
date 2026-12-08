@@ -98,6 +98,20 @@ round to a revision another value also gives. */ -}}
 {{- if ne (empty $cc.hostIdentity.gcpProject) (empty $cc.hostIdentity.gcpAccount) -}}
 {{- fail "computeControl.hostIdentity needs both gcpProject and gcpAccount, or neither" -}}
 {{- end -}}
+{{- if and $cc.hostIdentity.gcpZones (not $cc.hostIdentity.gcpProject) -}}
+{{- fail "computeControl.hostIdentity.gcpZones needs gcpProject and gcpAccount" -}}
+{{- end -}}
+{{- $federation := $cc.gcpFederation | default dict -}}
+{{- if $federation.enabled -}}
+{{- if not (regexMatch "^//iam\\.googleapis\\.com/projects/[0-9]+/locations/global/workloadIdentityPools/[^/]+/providers/[^/]+$" ($federation.audience | default "")) -}}
+{{- fail "computeControl.gcpFederation.audience must be the pool provider, //iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider> (the Terraform module's control_federation output)" -}}
+{{- end -}}
+{{- range $cc.extraEnv -}}
+{{- if eq .name "GOOGLE_APPLICATION_CREDENTIALS" -}}
+{{- fail "computeControl.gcpFederation sets GOOGLE_APPLICATION_CREDENTIALS itself: remove it from computeControl.extraEnv, with the key it names" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if and $cc.teamLinks (not $cc.link.existingSecret) -}}
 {{- fail "computeControl.teamLinks needs computeControl.link.existingSecret, the key link tokens are signed with" -}}
 {{- end -}}
@@ -240,5 +254,60 @@ when compute trust would otherwise replace the workload's existing CA path. */}}
     - {name: compute-control-ca, mountPath: /etc/opengeni/compute-control-ca, readOnly: true}
     - {name: additional-ca, mountPath: /etc/opengeni/additional-ca, readOnly: true}
     - {name: runtime-ca, mountPath: /etc/opengeni/runtime-ca}
+{{- end }}
+{{- end -}}
+
+{{/*
+Keyless Google Cloud access (computeControl.gcpFederation): the pod's
+Kubernetes service account token, projected for the pool provider, and the
+workload identity federation credentials file that names it, mounted
+together for the service and its sweep. GOOGLE_APPLICATION_CREDENTIALS names
+the file.
+*/}}
+{{- define "opengeni.computeControl.gcpFederation.configName" -}}
+{{- printf "%s-gcp-federation" (include "opengeni.computeControl.name" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "opengeni.computeControl.gcpFederation.credentials" -}}
+{{- $federation := .Values.computeControl.gcpFederation -}}
+{{- $config := dict "type" "external_account" "audience" $federation.audience "subject_token_type" "urn:ietf:params:oauth:token-type:jwt" "token_url" "https://sts.googleapis.com/v1/token" "credential_source" (dict "file" "/var/run/compute-gcp/token" "format" (dict "type" "text")) -}}
+{{- with $federation.serviceAccount -}}
+{{- $_ := set $config "service_account_impersonation_url" (printf "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/%s:generateAccessToken" .) -}}
+{{- end -}}
+{{- toPrettyJson $config -}}
+{{- end -}}
+
+{{- define "opengeni.computeControl.gcpFederation.env" -}}
+{{- if (.Values.computeControl.gcpFederation | default dict).enabled }}
+- name: GOOGLE_APPLICATION_CREDENTIALS
+  value: /var/run/compute-gcp/credentials.json
+{{- end }}
+{{- end -}}
+
+{{- define "opengeni.computeControl.gcpFederation.mount" -}}
+{{- if (.Values.computeControl.gcpFederation | default dict).enabled }}
+- name: gcp-federation
+  mountPath: /var/run/compute-gcp
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "opengeni.computeControl.gcpFederation.volume" -}}
+{{- $federation := .Values.computeControl.gcpFederation | default dict -}}
+{{- if $federation.enabled }}
+- name: gcp-federation
+  projected:
+    defaultMode: 0440
+    sources:
+      - serviceAccountToken:
+          # The pool provider's default allowed audience.
+          audience: {{ $federation.tokenAudience | default (printf "https:%s" $federation.audience) | quote }}
+          expirationSeconds: {{ int64 ($federation.tokenExpirationSeconds | default 3600) }}
+          path: token
+      - configMap:
+          name: {{ include "opengeni.computeControl.gcpFederation.configName" . }}
+          items:
+            - key: credentials.json
+              path: credentials.json
 {{- end }}
 {{- end -}}

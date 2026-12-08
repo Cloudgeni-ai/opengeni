@@ -12,7 +12,7 @@ import {
 } from "@opengeni/contracts";
 import { readBodyCapped } from "./api";
 import { sha256Hex, timingSafeEqual } from "./crypto";
-import type { GatewayConfig, GatewayEnv } from "./env";
+import { internalTransportAllowed, type GatewayConfig, type GatewayEnv } from "./env";
 import { applySecurityHeaders, jsonError } from "./headers";
 import {
   canEmulateJurisdiction,
@@ -136,7 +136,7 @@ export async function handleSiteDbInternal(
   const security = { noindex: true, hsts: !config.development };
   const namespace = env.SITE_DB as DurableObjectNamespaceLike | undefined;
   if (!namespace) return jsonError(404, { code: "not_found", message: "Not found" }, security);
-  if (!config.development && url.protocol !== "https:")
+  if (!internalTransportAllowed(config, url))
     return jsonError(400, { code: "https_required", message: "Use https" }, security);
   const target = parseSiteDbPath(url.pathname);
   if (!target || url.search)

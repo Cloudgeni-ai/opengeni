@@ -1,4 +1,5 @@
 import { collectSessionContentGarbagePass, compactLegacySessionContent } from "@opengeni/db";
+import { withActivityLivenessHeartbeat, type ActivityLivenessOptions } from "./activity-liveness";
 import type { ControlActivityServices } from "./types";
 
 /** Rows per content kind rewritten by one compaction batch. */
@@ -17,6 +18,8 @@ export type SessionStorageActivityOptions = {
   collectContentGarbage?: typeof collectSessionContentGarbagePass;
   timeBudgetMs?: number;
   now?: () => number;
+  /** Liveness heartbeat (tests inject the activity context). */
+  liveness?: ActivityLivenessOptions;
 };
 
 /**
@@ -38,9 +41,24 @@ export function createSessionStorageActivities(
   const now = options.now ?? Date.now;
 
   async function maintainSessionStorage(): Promise<MaintainSessionStorageResult> {
+    const contentCompaction = { scanned: 0, compacted: 0, skipped: 0, failed: 0 };
+    let phase: "compaction" | "collection" = "compaction";
+    return await withActivityLivenessHeartbeat(
+      () => ({ phase, ...contentCompaction }),
+      async () =>
+        await maintainSessionStoragePass(contentCompaction, () => {
+          phase = "collection";
+        }),
+      options.liveness,
+    );
+  }
+
+  async function maintainSessionStoragePass(
+    contentCompaction: MaintainSessionStorageResult["contentCompaction"],
+    collecting: () => void,
+  ): Promise<MaintainSessionStorageResult> {
     const { db, observability } = await services();
     const deadline = now() + timeBudgetMs;
-    const contentCompaction = { scanned: 0, compacted: 0, skipped: 0, failed: 0 };
     do {
       const batch = await compactLegacyContent(db, {
         maxRows: rowsPerPass,
@@ -64,6 +82,7 @@ export function createSessionStorageActivities(
       observability.info("session content compaction pass finished", contentCompaction);
     }
 
+    collecting();
     const contentCollection = await collectContentGarbage(db, {
       deadline,
       now,

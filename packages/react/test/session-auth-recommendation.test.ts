@@ -3,9 +3,46 @@ import type { CapabilityCatalogItem, SessionEvent } from "@opengeni/sdk";
 import { CapabilityCatalogItem as CapabilitySchema } from "@opengeni/contracts";
 import { buildTimeline } from "../src/timeline/projection";
 import { sessionAuthRecommendation } from "../src/session-auth-recommendation";
+import { capabilityReconnectConnectionId } from "../src/auth-needed-presentation";
 import { createOpenGeniText } from "../src/messages/runtime";
 
 const englishText = createOpenGeniText();
+
+test("a bare notice for a lapsed account resolves to a card that reconnects that account", () => {
+  const [item] = buildTimeline(englishText, [
+    {
+      id: "event",
+      workspaceId: "workspace",
+      sessionId: "session",
+      sequence: 1,
+      type: "tool.auth_needed",
+      occurredAt: "2026-09-20T00:00:00Z",
+      turnId: "turn",
+      payload: {
+        serverId: "mail",
+        toolName: "send",
+        providerDomain: "example.test",
+        connectionId: "account",
+        reason: "expired",
+      },
+    } as SessionEvent,
+  ]);
+  if (item?.kind !== "auth-needed") throw new Error("auth event not projected");
+  const catalog: CapabilityCatalogItem[] = [
+    CapabilitySchema.parse({
+      id: "mail-capability",
+      name: "Mail",
+      kind: "mcp",
+      source: "manual",
+      runtime: { mcpServerId: "mail", available: true },
+      connectionRef: { subjectScope: "subject", providerDomain: "example.test", kind: "oauth2" },
+    }),
+  ];
+  // SessionConnectionRequest settles the resolved card by this account.
+  const resolved = sessionAuthRecommendation(englishText, item, catalog);
+  expect(resolved?.capability?.id).toBe("mail-capability");
+  expect(capabilityReconnectConnectionId(resolved!)).toBe("account");
+});
 
 test("personal alias recovery uses explicit canonical identity with hidden connection ids", () => {
   const [item] = buildTimeline(englishText, [

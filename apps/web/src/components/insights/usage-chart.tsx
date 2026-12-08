@@ -97,6 +97,10 @@ export function StackedBarChart(props: {
   height?: number;
   /** Hide the legend for one series (the title names it). */
   showLegend?: boolean;
+  /** A dashed level across the bars, such as a usual day's spend. */
+  reference?: { value: number; label: string };
+  /** The key of the bucket to stand out; the others recede. */
+  emphasis?: string | undefined;
   className?: string;
 }) {
   const [frameRef, width] = useWidth();
@@ -111,7 +115,8 @@ export function StackedBarChart(props: {
   const totals = props.buckets.map((bucket) =>
     props.series.reduce((sum, series) => sum + Math.max(0, bucket.values[series.id] ?? 0), 0),
   );
-  const scale = niceScale(Math.max(0, ...totals));
+  const reference = props.reference && props.reference.value > 0 ? props.reference : null;
+  const scale = niceScale(Math.max(0, reference?.value ?? 0, ...totals));
   const band = innerW / Math.max(1, props.buckets.length);
   const barWidth = Math.max(2, Math.min(28, band * 0.62));
   const ticks: number[] = [];
@@ -210,7 +215,7 @@ export function StackedBarChart(props: {
           viewBox={`0 0 ${width} ${height}`}
           className="block h-auto w-full touch-pan-y rounded-md outline-none focus-visible:ring-2 focus-visible:ring-fg/30"
           role="img"
-          aria-label={`${props.label}. ${empty ? "No usage." : "Use the arrow keys to read each bar."}`}
+          aria-label={`${props.label}. ${reference ? `${reference.label}: ${props.formatValue(reference.value)}. ` : ""}${empty ? "No usage." : "Use the arrow keys to read each bar."}`}
           tabIndex={empty ? -1 : 0}
           onPointerMove={onMove}
           onPointerDown={onMove}
@@ -254,8 +259,20 @@ export function StackedBarChart(props: {
             const x = padLeft + band * index + (band - barWidth) / 2;
             let base = 0;
             const visible = props.series.filter((series) => (bucket.values[series.id] ?? 0) > 0);
+            const opacity =
+              active !== null
+                ? active === index
+                  ? 1
+                  : 0.55
+                : props.emphasis !== undefined && props.emphasis !== bucket.key
+                  ? 0.4
+                  : 1;
             return (
-              <g key={bucket.key} opacity={active === null || active === index ? 1 : 0.55}>
+              <g
+                key={bucket.key}
+                opacity={opacity}
+                {...(props.emphasis === bucket.key ? { "data-emphasis": "" } : {})}
+              >
                 {visible.map((series, segment) => {
                   const value = bucket.values[series.id] ?? 0;
                   const top = y(base + value);
@@ -278,6 +295,29 @@ export function StackedBarChart(props: {
               </g>
             );
           })}
+          {reference ? (
+            <g data-chart-reference aria-hidden="true">
+              <line
+                x1={padLeft}
+                x2={width - padRight}
+                y1={y(reference.value)}
+                y2={y(reference.value)}
+                className="stroke-fg-muted"
+                strokeWidth={1}
+                strokeDasharray="4 3"
+              />
+              <text
+                x={padLeft + 4}
+                y={y(reference.value) - 4}
+                textAnchor="start"
+                className="fill-fg-muted stroke-canvas"
+                strokeWidth={3}
+                style={{ fontSize: 10, fontVariantNumeric: "tabular-nums", paintOrder: "stroke" }}
+              >
+                {`${reference.label} ${props.formatValue(reference.value)}`}
+              </text>
+            </g>
+          ) : null}
           {axisLabels(props.buckets, labelStride).map(({ index, text }) => (
             <text
               key={`label-${props.buckets[index]!.key}`}

@@ -30,6 +30,13 @@ api:
     # orchestration or machine-control plumbing is temporarily unavailable.
     readiness:
       path: /traffic-readyz
+    # After a machine boots, every dependency starts at once. The API listens
+    # only once Postgres, NATS and Temporal answer, so liveness waits for it
+    # (up to 5 minutes) instead of restarting it with growing back-off.
+    startup:
+      enabled: true
+      periodSeconds: 2
+      failureThreshold: 150
   service:
     type: NodePort
     port: 8000
@@ -44,6 +51,12 @@ worker:
       valueFrom:
         fieldRef:
           fieldPath: status.hostIP
+  # As for the API: liveness waits until the worker has reached its dependencies.
+  probes:
+    startup:
+      enabled: true
+      periodSeconds: 2
+      failureThreshold: 150
   control:
     replicaCount: 1
     resources: null
@@ -110,7 +123,9 @@ config:
   # connection can then reach private addresses (including in-cluster
   # services) from the API and workers; set "false" if you don't trust them.
   OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS: "true"
-  OPENGENI_DEPLOYMENT_REVISION: single-node
+  # OPENGENI_DEPLOYMENT_REVISION comes from the chart: packaged charts set it to
+  # the source commit their web image was built from. Set it only for images
+  # you build yourself, to that build's OPENGENI_DEPLOYMENT_REVISION.
   OPENGENI_API_HOST: 0.0.0.0
   OPENGENI_API_PORT: "8000"
   OPENGENI_WORKER_HTTP_PORT: "8001"

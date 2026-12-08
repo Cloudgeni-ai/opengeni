@@ -456,6 +456,13 @@ const PUBLIC_TELEMETRY_ATTRIBUTE_KEYS = new Set([
   // the request's span budget dropped, and a query's returned row count.
   "opengeni.child_spans_dropped",
   "db.response.returned_rows",
+  // Statement summary on database transaction and savepoint spans (packages/db
+  // database-spans.ts): counts and milliseconds only.
+  "opengeni.db.statements",
+  "opengeni.db.statements_duration_ms",
+  "opengeni.db.slowest_statement_duration_ms",
+  "opengeni.db.first_statement_delay_ms",
+  "opengeni.db.statement_spans_dropped",
   "error.type",
   "error.status_code",
   "method",
@@ -546,6 +553,14 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["callerCorrelationId", /^turn_[0-9a-f]{32}$/],
   ["callerCredentialKey", /^cred_[0-9a-f]{32}$/],
   ["callerAgent", /^[A-Za-z][A-Za-z0-9._-]{0,47}(?:\/[0-9A-Za-z][0-9A-Za-z.+_-]{0,31})?$/],
+  // A request's delegated bearer (apps/api delegatedRequestLogAttributes): its
+  // signed principal kind, which Opengeni minter's subject prefix it carries,
+  // its envelope, and which delegation secret verified it (current or one
+  // being retired). Closed values only. Log only, never a metric label.
+  ["delegatedPrincipalKind", /^(?:human_session|agent_attempt|service)$/],
+  ["delegatedMintedBy", /^(?:worker|sandbox|site|service|user|other)$/],
+  ["delegatedEnvelope", /^(?:standard|service_initiator|developer_setup)$/],
+  ["delegatedKey", /^(?:current|previous|none)$/],
   // Which target a refused request named (apps/api rejectedTargetLogAttributes):
   // domain-separated hashes of the request path and of its workspace id, so
   // one target refused many times can be told from many targets. Never the
@@ -580,6 +595,9 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["db.operation.name", /^[A-Z]{2,16}$/],
   ["db.collection.name", /^[a-z_][a-z0-9_]{0,62}$/],
   ["db.response.status_code", /^[0-9A-Z]{5}$/],
+  // The slowest statement of a transaction or savepoint, by the same shape:
+  // its leading keyword and optional first table or routine name.
+  ["opengeni.db.slowest_statement", /^[A-Z]{2,16}(?: [a-z_][a-z0-9_]{0,62})?$/],
   // Instrumented clients (client-spans.ts): a code-chosen client name and the
   // method called on it.
   ["opengeni.client", /^[a-z][a-z0-9_]{0,31}$/],
@@ -614,6 +632,9 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["recordingKey", /^rec_[0-9a-f]{32}$/],
   ["recordingTimingSource", /^(?:client|capture_timestamp)$/],
   ["recordingProviderRegion", /^[a-z0-9][a-z0-9-]{0,63}$/],
+  // A dictation's microphone as its client saw it up to Stop: `silent` when
+  // it sent no sound at all, so an empty transcript can be told apart.
+  ["recordingMicrophone", /^(?:silent|sound)$/],
 ]);
 
 const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
@@ -632,6 +653,12 @@ const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
   "transcribeWallSeconds",
   "segmentWallSeconds",
   "finishWallSeconds",
+  // How much a completed transcript holds (never its words), so an empty one
+  // stands out, and how long refused audio was against what it declared.
+  "transcriptSegments",
+  "transcriptCharacters",
+  "audioMeasuredMilliseconds",
+  "audioDeclaredMilliseconds",
 ]);
 
 /** Worker per-activity memory (apps/worker activity-memory-telemetry.ts): the
@@ -2487,7 +2514,9 @@ function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes)
       ? { deliveryErrorClass }
       : {}),
     ...(typeof emailKind === "string" && MANAGED_EMAIL_KINDS.has(emailKind) ? { emailKind } : {}),
-    ...(emailProvider === "resend" || emailProvider === "none" ? { emailProvider } : {}),
+    ...(emailProvider === "resend" || emailProvider === "ses" || emailProvider === "none"
+      ? { emailProvider }
+      : {}),
     ...(typeof providerErrorName === "string" &&
     MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN.test(providerErrorName)
       ? { providerErrorName }

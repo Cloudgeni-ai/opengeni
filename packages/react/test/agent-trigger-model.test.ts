@@ -428,6 +428,33 @@ test("it saves as a new chat with the agent each run, shared like the agent", ()
   expect(personal.schedule.type).toBe("calendar");
 });
 
+test("a suggestion's run policy reaches the saved automation, and only when it sets one", () => {
+  const perPullRequest: AgentTemplateTrigger = {
+    ...SUGGESTION,
+    runPerSubject: true,
+    quietSeconds: 120,
+  };
+  const draft = agentTriggerDraftFromSuggestion(perPullRequest, { sources: [GITHUB] });
+  expect(draft.events).toMatchObject({ runPerSubject: true, quietSeconds: 120 });
+  const request = agentTriggerCreateRequest(t, {
+    agent: { ...AGENT, visibility: "workspace" },
+    suggestion: perPullRequest,
+    draft,
+    sources: [GITHUB],
+    now: NOW,
+  }) as Record<string, any>;
+  expect(request.events).toMatchObject({ runPerSubject: true, quietSeconds: 120 });
+  const plain = agentTriggerCreateRequest(t, {
+    agent: { ...AGENT, visibility: "workspace" },
+    suggestion: SUGGESTION,
+    draft: agentTriggerDraftFromSuggestion(SUGGESTION, { sources: [GITHUB] }),
+    sources: [GITHUB],
+    now: NOW,
+  }) as Record<string, any>;
+  expect("runPerSubject" in plain.events).toBe(false);
+  expect("quietSeconds" in plain.events).toBe(false);
+});
+
 test("a trigger's runs can keep one chat or continue one of the agent's chats", () => {
   const draft = agentTriggerDraftFromSuggestion(SUGGESTION, { sources: [GITHUB] });
   const agent = { ...AGENT, visibility: "workspace" as const };

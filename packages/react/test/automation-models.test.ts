@@ -121,6 +121,19 @@ describe("event trigger drafts and requests", () => {
     });
   });
 
+  test("one run per subject and the quiet period round-trip, and turning them off is sent", () => {
+    const saved = { ...savedEvents, runPerSubject: true, quietSeconds: 120 };
+    const draft = eventTriggersDraftFrom(saved);
+    expect(eventTriggersInputFrom(draft)).toMatchObject({ runPerSubject: true, quietSeconds: 120 });
+    expect(
+      eventTriggersInputFrom({ ...draft, runPerSubject: false, quietSeconds: null }),
+    ).toMatchObject({ runPerSubject: false, quietSeconds: null });
+    // A new automation leaves them to the server's defaults.
+    const fresh = eventTriggersInputFrom(emptyEventTriggersDraft());
+    expect("runPerSubject" in fresh).toBe(false);
+    expect("quietSeconds" in fresh).toBe(false);
+  });
+
   test("MCP subscription settings are edited as JSON and sent only when filled in", () => {
     const trigger = newEventTriggerDraft(MCP_SOURCE_ID);
     trigger.eventTypes = ["order.created"];
@@ -275,6 +288,26 @@ describe("event trigger validation", () => {
       validateEventTriggers(t, { ...emptyEventTriggersDraft(), maxRunsPerHour: 1 }, sources)
         .maxRunsPerHour,
     ).toBeUndefined();
+  });
+
+  test("a quiet period is empty or a whole number of seconds within the limit", () => {
+    for (const quietSeconds of [-1, 1.5, 901, Number.NaN]) {
+      const issues = validateEventTriggers(
+        t,
+        { ...emptyEventTriggersDraft(), quietSeconds },
+        sources,
+      );
+      expect(issues.quietSeconds).toBe(
+        "Enter a whole number of seconds from 0 to 900, or leave it empty.",
+      );
+      expect(hasEventTriggerIssues(issues)).toBe(true);
+    }
+    for (const quietSeconds of [null, undefined, 0, 120, 900]) {
+      expect(
+        validateEventTriggers(t, { ...emptyEventTriggersDraft(), quietSeconds }, sources)
+          .quietSeconds,
+      ).toBeUndefined();
+    }
   });
 
   test("event types have no spaces and a bounded length", () => {

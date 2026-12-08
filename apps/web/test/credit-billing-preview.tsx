@@ -227,7 +227,7 @@ const rootRoute = createRootRoute({
                     notifications={inboxNotices}
                     workspaces={[{ id: workspaceId, accountId }]}
                     markRead={async () => {}}
-                    onManageBilling={() => {}}
+                    onOpen={() => {}}
                   />
                 ) : composer ? (
                   <EmptyCreditsNotice

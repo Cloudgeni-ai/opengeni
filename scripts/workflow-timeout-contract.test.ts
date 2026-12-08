@@ -147,6 +147,7 @@ const EXPECTED_CAPS = [
     7,
     "run",
   ],
+  ["release-candidate.yml", "candidate", "Plan main CI image reuse", 10, "run"],
   [
     "release-embedded.yml",
     "source-verification",
@@ -228,7 +229,7 @@ const EXPECTED_CAPS = [
     "ci.yml",
     "browserd-real-e2e",
     "Verify managed recovery in an owned process namespace",
-    2,
+    4,
     "run",
   ],
   ["ci.yml", "browserd-real-e2e", "Run headless browserd end-to-end suite", 13, "run"],
@@ -262,7 +263,7 @@ const EXPECTED_JOB_BUDGETS = {
   "ci.yml:test-suite": { stepCaps: 25, needed: 26, jobCap: 30 },
   "ci-browser-acceptance.yml:browser-acceptance": { stepCaps: 72, needed: 73, jobCap: 73 },
   "ci.yml:package-contracts": { stepCaps: 45, needed: 46, jobCap: 55 },
-  "ci.yml:browserd-real-e2e": { stepCaps: 37, needed: 38, jobCap: 40 },
+  "ci.yml:browserd-real-e2e": { stepCaps: 39, needed: 40, jobCap: 42 },
   "desktop-e2e.yml:desktop-image": { stepCaps: 36, needed: 37, jobCap: 45 },
 } as const;
 
@@ -297,7 +298,7 @@ describe("workflow timeout contract", () => {
     expect(validJobCap("ci.yml", "automation-admission", { ...job, steps: [] })).toBe(false);
     expect(validJobCap("other.yml", "plan", job)).toBe(false);
   });
-  test("all jobs and the exact 52 run plus 5 action steps use static native caps", async () => {
+  test("all jobs and the exact 53 run plus 5 action steps use static native caps", async () => {
     const workflows = await loadWorkflows();
     const capped: Array<readonly [string, string, string, number, "run" | "action"]> = [];
     const budgets: Record<string, { stepCaps: number; needed: number; jobCap: number }> = {};
@@ -337,7 +338,7 @@ describe("workflow timeout contract", () => {
       right: readonly [string, string, string, number, "run" | "action"],
     ) => left.slice(0, 3).join("\0").localeCompare(right.slice(0, 3).join("\0"));
     expect(capped.toSorted(byIdentity)).toEqual(EXPECTED_CAPS.toSorted(byIdentity));
-    expect(capped.filter((row) => row[4] === "run")).toHaveLength(52);
+    expect(capped.filter((row) => row[4] === "run")).toHaveLength(53);
     expect(capped.filter((row) => row[4] === "action")).toHaveLength(5);
     for (const [job, expected] of Object.entries(EXPECTED_JOB_BUDGETS)) {
       expect(budgets[job], job).toEqual(expected);
