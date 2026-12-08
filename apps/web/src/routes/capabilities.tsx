@@ -790,6 +790,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
             description: personalExtensionOrigin(item)
               ? `From ${personalExtensionOrigin(item)}`
               : (capabilityDescription(item) ?? undefined),
+            detail: item.providerDomain ? connectionAddressLabel(item.providerDomain) : undefined,
             ...connectorRowStatus(item),
             connected: item.enabled,
             onOpen: () => openItem(item),
@@ -2770,27 +2771,44 @@ export function integrationQuickConnect(
  * name and one status line ("Connected"), and what needs you first.
  */
 function ConnectedServiceList({ services }: { services: ConnectionCatalogService[] }) {
+  const rows = services.flatMap((service) =>
+    service.options.map((option) => ({
+      service,
+      option,
+      name:
+        service.options.length > 1 && option.name !== service.name
+          ? `${service.name} · ${option.name}`
+          : service.name,
+    })),
+  );
+  // Two connections with one name read the same; their address tells them apart.
+  const shared = new Set(
+    rows.map((row) => row.name).filter((name, index, names) => names.indexOf(name) !== index),
+  );
   return (
     <ConnectionInstalled
       title="Connected"
-      items={services.flatMap((service) =>
-        service.options.map((option) => {
-          const name =
-            service.options.length > 1 && option.name !== service.name
-              ? `${service.name} · ${option.name}`
-              : service.name;
-          return {
-            id: `${service.id}/${option.id}`,
-            name,
-            icon: service.logo ?? <LogoTile name={name} />,
-            status: option.status,
-            needsAttention: option.state === "attention" || option.state === "unavailable",
-            onOpen: option.onOpen,
-          };
-        }),
-      )}
+      items={rows.map(({ service, option, name }) => {
+        const needsAttention = option.state === "attention" || option.state === "unavailable";
+        return {
+          id: `${service.id}/${option.id}`,
+          name,
+          icon: service.logo ?? <LogoTile name={name} />,
+          status: option.status,
+          detail: shared.has(name) ? option.detail : undefined,
+          needsAttention,
+          // The row's one fix sits on the row: no second trip to its page.
+          action: needsAttention ? option.action : undefined,
+          onOpen: option.onOpen,
+        };
+      })}
     />
   );
+}
+
+/** "opengeni-sales-demo.crm17.dynamics.com" reads "opengeni-sales-demo". */
+function connectionAddressLabel(domain: string): string {
+  return domain.split(".")[0] || domain;
 }
 
 /** The Plugins page MCP OAuth dialog with its consent-gated connect journey. */

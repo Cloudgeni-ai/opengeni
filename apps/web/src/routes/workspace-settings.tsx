@@ -478,16 +478,7 @@ function WorkspaceGeneralSettings({
             </RowValue>
           }
         />
-        {allSettings ? (
-          <SettingRow
-            label="Workspace ID"
-            description={
-              <span className="mt-0.5 flex min-w-0">
-                <CopyField value={workspaceId} label="workspace ID" truncate="middle" />
-              </span>
-            }
-          />
-        ) : null}
+        {/* The workspace ID lives on the Developer page, with the API keys that need it. */}
       </Section>
       <RenameWorkspaceDialog
         open={renaming}

@@ -16,6 +16,8 @@ import { invalidateAppPackageStatus } from "../../lib/use-app-package-status";
 import { invalidateArtifactCatalog } from "../../lib/use-artifact-catalog";
 import { userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
+import { DropdownMenuItem } from "../../../ui/dropdown-menu";
+import { MoreMenu } from "../../../ui/page-actions";
 import { FormDialog } from "../../../ui/form-dialog";
 import { Notice } from "../../../ui/notice";
 import { SettingRow } from "../../../ui/setting-row";
@@ -450,7 +452,14 @@ export function notInstalledSummary(problems: readonly AppPackageProblem[]): str
  * The Apps page's "Install from file": choose a package file, then install it
  * as a new app here and open it. Shown to people who can publish.
  */
-export function InstallAppButton({ workspaceId }: { workspaceId: string }) {
+export function InstallAppButton({
+  workspaceId,
+  inMenu = false,
+}: {
+  workspaceId: string;
+  /** Offer it behind the header's ⋯ instead of as its own button. */
+  inMenu?: boolean | undefined;
+}) {
   const fileInput = useRef<HTMLInputElement | null>(null);
   const [chosen, setChosen] = useState<ChosenAppPackage | null>(null);
   const onInstalled = useOpenInstalledApp(workspaceId);
@@ -477,15 +486,24 @@ export function InstallAppButton({ workspaceId }: { workspaceId: string }) {
           });
         }}
       />
-      <Button
-        type="button"
-        variant="outline"
-        className="pointer-coarse:h-11"
-        onClick={() => fileInput.current?.click()}
-      >
-        <UploadIcon aria-hidden="true" />
-        Install from file
-      </Button>
+      {inMenu ? (
+        <MoreMenu label="More app actions">
+          <DropdownMenuItem onSelect={() => fileInput.current?.click()}>
+            <UploadIcon />
+            Install from file
+          </DropdownMenuItem>
+        </MoreMenu>
+      ) : (
+        <Button
+          type="button"
+          variant="outline"
+          className="pointer-coarse:h-11"
+          onClick={() => fileInput.current?.click()}
+        >
+          <UploadIcon aria-hidden="true" />
+          Install from file
+        </Button>
+      )}
       <InstallAppDialog
         workspaceId={workspaceId}
         chosen={chosen}

@@ -16,6 +16,16 @@ export type ConnectionInstalledItem = {
   showStatus?: boolean;
   icon?: ReactNode;
   needsAttention?: boolean;
+  /**
+   * Tells apart items that share a name, such as the address of the account
+   * each one uses. It leads the status line.
+   */
+  detail?: string | undefined;
+  /**
+   * The one fix for an item that needs attention, such as Reconnect. It
+   * replaces the warning glyph: the status line already says what is wrong.
+   */
+  action?: ReactNode;
   disabled?: boolean;
   onOpen: () => void;
 };
@@ -52,20 +62,34 @@ export function ConnectionInstalled({
         </h2>
       ) : null}
       <div className="og-connection-catalog" data-columns="2">
-        {items.map((item) => (
-          <CapabilityCatalogRow
-            key={item.id}
-            name={item.name}
-            icon={item.icon}
-            status={item.needsAttention ? "attention" : "added"}
-            statusLabel={item.needsAttention ? t("connectionInstalled.needsAttention") : undefined}
-            statusLine={item.status}
-            onOpen={item.onOpen}
-            disabled={item.disabled}
-            title={item.status}
-            data-status-tone={item.statusTone === "description" ? "description" : undefined}
-          />
-        ))}
+        {items.map((item) => {
+          const statusLine = item.detail ? `${item.detail} · ${item.status}` : item.status;
+          const row = (
+            <CapabilityCatalogRow
+              key={item.id}
+              name={item.name}
+              icon={item.icon}
+              status={item.needsAttention ? "attention" : "added"}
+              statusLabel={
+                item.needsAttention ? t("connectionInstalled.needsAttention") : undefined
+              }
+              statusLine={statusLine}
+              hideIndicator={Boolean(item.action)}
+              onOpen={item.onOpen}
+              disabled={item.disabled}
+              title={statusLine}
+              data-status-tone={item.statusTone === "description" ? "description" : undefined}
+            />
+          );
+          return item.action ? (
+            <div key={item.id} className="og-connection-catalog-action-row">
+              {row}
+              <span className="og-connection-installed-action">{item.action}</span>
+            </div>
+          ) : (
+            row
+          );
+        })}
       </div>
     </section>
   );

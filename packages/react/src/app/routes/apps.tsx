@@ -193,8 +193,8 @@ function AppsPage({
         description="Your team's apps, and ready-made ones to add"
         actions={
           <>
-            {canPublish ? <InstallAppButton workspaceId={workspaceId} /> : null}
             {newAppButton}
+            {canPublish ? <InstallAppButton workspaceId={workspaceId} inMenu /> : null}
           </>
         }
       />

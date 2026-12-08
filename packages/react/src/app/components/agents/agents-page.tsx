@@ -6,14 +6,7 @@
  * so their old pages land here, with a one-time note saying so.
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import {
-  BotIcon,
-  ChevronDownIcon,
-  FilePlusIcon,
-  MessageSquarePlusIcon,
-  PlusIcon,
-  UploadIcon,
-} from "lucide-react";
+import { BotIcon, MessageSquarePlusIcon, PlusIcon, UploadIcon } from "lucide-react";
 import {
   agentInitialsAvatar,
   type AgentListFilter,
@@ -24,21 +17,18 @@ import type { EventSource, ScheduledTask } from "@opengeni/sdk";
 
 import { apiErrorDetails, userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
-import { DetailPage, DetailPageHeader } from "../../../ui/detail-page";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "../../../ui/dropdown-menu";
 import { EmptyState } from "../../../ui/empty-state";
 import { ErrorMessage } from "../../../ui/error-message";
 import { ListRow, ListRowSkeleton, RowList, type ListRowProps } from "../../../ui/list-row";
-import { LogoTile } from "../../../ui/logo-tile";
 import { MetaChip } from "../../../ui/meta-chip";
 import { Notice } from "../../../ui/notice";
+import { MoreMenu } from "../../../ui/page-actions";
+import { PageHeader } from "../../../ui/page-header";
 import { RelativeTime } from "../../../ui/relative-time";
 import { Section } from "../../../ui/section";
 import { SegmentedControl } from "../../../ui/segmented-control";
@@ -198,11 +188,20 @@ export function AgentsPage({
         onPreview={preview}
         showReadyMade={!readyMadeSection}
         onChat={canAdd ? onCreateWithChat : undefined}
-        onBlank={create}
         onImport={() => fileInput.current?.click()}
       />
     </>
   );
+  // While nothing is here yet the empty state holds the one create action,
+  // and there is nothing to filter.
+  const noAgents = filter === "all" && agents !== undefined && agents.length === 0;
+  const newAgentButton =
+    canAdd && !noAgents ? (
+      <Button type="button" onClick={create} className="pointer-coarse:h-11" data-new-agent="">
+        <PlusIcon aria-hidden="true" />
+        New agent
+      </Button>
+    ) : null;
 
   // The notes show only while the moved agents are here to see.
   const showTemplatesNote =
@@ -212,12 +211,19 @@ export function AgentsPage({
   const duplicates = duplicateAgentNames(agents ?? []);
 
   return (
-    <DetailPage>
-      <DetailPageHeader
-        leading={<LogoTile name="Agents" icon={<BotIcon />} />}
+    <>
+      <PageHeader
+        icon={<BotIcon />}
         title="Agents"
-        meta={[AGENTS_SUBTITLE]}
-        actions={state.supported ? actions : undefined}
+        description={AGENTS_SUBTITLE}
+        actions={
+          state.supported && !noAgents ? (
+            <>
+              {newAgentButton}
+              {actions}
+            </>
+          ) : undefined
+        }
       />
       {showTemplatesNote || showSlackNote || duplicates.length > 0 ? (
         <div className="mt-6 grid gap-3">
@@ -239,16 +245,20 @@ export function AgentsPage({
       ) : (
         <Section
           title={listedFilter === "yours" ? "Yours" : "Your agents"}
-          variant="group"
+          // An empty state is its own box: never a card inside the section's card.
+          variant={noAgents ? "open" : "group"}
+          className="mt-4"
           data-agents-list=""
           action={
-            <SegmentedControl
-              size="sm"
-              aria-label="Show"
-              options={FILTER_OPTIONS}
-              value={filter}
-              onValueChange={setFilter}
-            />
+            noAgents ? undefined : (
+              <SegmentedControl
+                size="sm"
+                aria-label="Show"
+                options={FILTER_OPTIONS}
+                value={filter}
+                onValueChange={setFilter}
+              />
+            )
           }
         >
           <ContentSwap swapKey={listed.key} stale={listed.stale}>
@@ -284,10 +294,13 @@ export function AgentsPage({
                   title="No agents yet"
                   description="Make one here, or from a chat with Make this an agent."
                   action={
-                    <Button type="button" size="sm" onClick={create}>
-                      <PlusIcon />
-                      New agent
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Button type="button" size="sm" onClick={create}>
+                        <PlusIcon />
+                        New agent
+                      </Button>
+                      {noAgents ? actions : null}
+                    </div>
                   }
                 />
               )
@@ -345,7 +358,7 @@ export function AgentsPage({
         <ReadyMadeAgents workspaceId={workspaceId} readyMade={readyMade} onPreview={preview} />
       ) : null}
       {state.supported && facts.withoutAgent > 0 ? (
-        <p className="mt-2 mb-0 text-sm text-fg-muted" data-agents-automations-without="">
+        <p className="mt-4 mb-0 text-sm text-fg-muted" data-agents-automations-without="">
           {facts.withoutAgent === 1
             ? "1 automation runs without an agent. "
             : `${facts.withoutAgent} automations run without an agent. `}
@@ -365,7 +378,7 @@ export function AgentsPage({
         </p>
       ) : null}
       {after}
-    </DetailPage>
+    </>
   );
 }
 
@@ -537,6 +550,7 @@ function ReadyMadeAgents({
       title="Ready-made"
       description="Open one to see what it does and what it needs before you add it."
       variant="group"
+      className="mt-8"
       data-ready-made-agents=""
     >
       <RowList label="Ready-made agents" variant="resource">
@@ -574,10 +588,10 @@ function ReadyMadeAgents({
 }
 
 /**
- * The one way to add an agent: by chat (when the host offers it), ready-made
- * agents (each added as an ordinary agent the person then sets up on its
- * page; one already added here is not offered), then a new agent from the
- * form or one imported from a file.
+ * The other ways to add an agent, behind the header's ⋯ (New agent is the
+ * header's one button): by chat (when the host offers it), ready-made agents
+ * (each added as an ordinary agent the person then sets up on its page; one
+ * already added here is not offered), then one imported from a file.
  */
 function AddAgentMenu({
   workspaceId,
@@ -585,7 +599,6 @@ function AddAgentMenu({
   onPreview,
   showReadyMade,
   onChat,
-  onBlank,
   onImport,
 }: {
   workspaceId: string;
@@ -595,20 +608,12 @@ function AddAgentMenu({
   /** False while the page's own Ready-made section lists them. */
   showReadyMade: boolean;
   onChat?: (() => void) | undefined;
-  onBlank: () => void;
   onImport: () => void;
 }) {
   const { offered } = readyMade;
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button type="button" size="sm" className="pointer-coarse:h-11" data-add-agent="">
-          <PlusIcon />
-          Add agent
-          <ChevronDownIcon className="opacity-70" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-80">
+    <MoreMenu label="More ways to add an agent">
+      <div className="w-72" data-add-agent="">
         {onChat ? (
           <>
             <DropdownMenuItem onSelect={onChat} data-agent-create-with-chat="">
@@ -642,15 +647,11 @@ function AddAgentMenu({
             <DropdownMenuSeparator />
           </>
         ) : null}
-        <DropdownMenuItem onSelect={onBlank}>
-          <FilePlusIcon />
-          New agent
-        </DropdownMenuItem>
         <DropdownMenuItem onSelect={onImport} title="Import an .agent.json or .bot.json file">
           <UploadIcon />
           Import from file
         </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </div>
+    </MoreMenu>
   );
 }

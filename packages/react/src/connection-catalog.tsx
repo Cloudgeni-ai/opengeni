@@ -17,6 +17,8 @@ export type ConnectionCatalogOption = {
   state?: CapabilityCatalogStatus;
   onOpen: () => void;
   action?: ReactNode;
+  /** What tells it apart from another entry of the same name, such as its address. */
+  detail?: string | undefined;
 };
 export type ConnectionCatalogService = {
   id: string;

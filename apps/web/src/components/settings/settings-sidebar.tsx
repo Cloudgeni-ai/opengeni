@@ -567,21 +567,26 @@ export function SettingsShell({
       >
         <ArrowLeftIcon aria-hidden="true" className="size-4" />
       </LinkShell>
+      {/* Which settings, once; the page's own title says which page. A page
+          that brings no title keeps its name here. */}
       <div className="min-w-0 flex-1">
-        <p className="truncate text-xs leading-4.5 text-fg-muted">{currentScope ?? label}</p>
-        <p className="truncate text-sm font-medium text-fg">{currentPage}</p>
+        <p className="truncate text-sm font-medium text-fg">
+          {page ? (currentScope ?? label) : currentPage}
+        </p>
+        {page ? null : (
+          <p className="truncate text-xs leading-4.5 text-fg-muted">{currentScope ?? label}</p>
+        )}
       </div>
       <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
         <SheetTrigger asChild>
           <Button
             type="button"
-            variant="outline"
-            size="sm"
-            className="shrink-0 pointer-coarse:h-11"
+            variant="ghost"
+            size="icon"
+            className="shrink-0 pointer-coarse:size-11"
             aria-label={`Open ${label.toLowerCase()} menu`}
           >
             <MenuIcon aria-hidden="true" />
-            Menu
           </Button>
         </SheetTrigger>
         <SheetContent
