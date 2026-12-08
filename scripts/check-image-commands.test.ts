@@ -44,3 +44,8 @@ test("fails when a command exits on import before the rest are checked", async (
 test("fails when no commands are listed", async () => {
   expect(checkImageCommands(await runtime({}))).toContain("lists no commands");
 });
+
+test("fails instead of hanging when a command's import never finishes", async () => {
+  const dir = await runtime({ a: `await new Promise(() => setInterval(() => {}, 1000));\n` });
+  expect(checkImageCommands(dir, 1_000)).toContain("did not finish loading");
+});

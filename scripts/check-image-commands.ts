@@ -13,6 +13,7 @@ import { join, resolve } from "node:path";
 export const COMMAND_ENTRIES_MANIFEST = "command-entries.json";
 const LOADED_MARKER = "opengeni-commands-loaded";
 const IMPORT_EACH = "--import-each";
+const DEFAULT_TIMEOUT_MS = 120_000;
 
 type CommandEntry = { command: string; path: string };
 
@@ -40,14 +41,20 @@ async function importEach(runtimeRoot: string): Promise<void> {
 }
 
 /** Returns why the runtime's commands don't all load, or null when they do. */
-export function checkImageCommands(runtimeRoot: string): string | null {
+export function checkImageCommands(
+  runtimeRoot: string,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): string | null {
   const entries = readEntries(runtimeRoot);
   if (entries.length === 0) return `${COMMAND_ENTRIES_MANIFEST} lists no commands`;
   const child = Bun.spawnSync(
     [process.execPath, "--no-env-file", import.meta.path, IMPORT_EACH, runtimeRoot],
-    { cwd: runtimeRoot, stdout: "pipe", stderr: "inherit" },
+    { cwd: runtimeRoot, stdout: "pipe", stderr: "inherit", timeout: timeoutMs },
   );
   const output = child.stdout.toString();
+  if (child.exitedDueToTimeout) {
+    return `a command did not finish loading within ${timeoutMs / 1000}s`;
+  }
   if (child.exitCode !== 0) return `a command failed to load (exit ${child.exitCode})`;
   const report = output.trimEnd().split("\n").at(-1) ?? "";
   if (report !== `${LOADED_MARKER} ${entries.length}`) {
