@@ -26,6 +26,7 @@ export const WORKSPACE_WEBHOOK_EVENT_TYPES = [
   "recording.transcript.current_changed",
   "recording.speakers.updated",
   "recording.notes.updated",
+  "recording.images.updated",
   "recording.deleted",
   "app.record.added",
   "app.record.changed",

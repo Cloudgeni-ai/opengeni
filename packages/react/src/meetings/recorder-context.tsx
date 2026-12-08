@@ -22,6 +22,7 @@ import {
   createContext,
   lazy,
   Suspense,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -395,6 +396,63 @@ export function useMeetingRecorderState(): MeetingRecorder["state"] | null {
     () => store?.get()?.state ?? null,
     () => null,
   );
+}
+
+/** A meeting this tab recorded, from when to when (null while it still records). */
+type RecordedStretch = {
+  recordingId: string;
+  workspaceId: string;
+  from: number;
+  until: number | null;
+};
+
+/** How many recent meetings `useMeetingRecordingAt` remembers. */
+const RECORDED_STRETCHES_KEPT = 4;
+
+/**
+ * Reads, when called, the meeting this tab was recording at a moment (epoch
+ * milliseconds), even if it has stopped since; null when none was. For work
+ * that started at one moment and finishes later, such as a screenshot whose
+ * window text takes a while to read: it belongs to the meeting of the moment
+ * the shortcut was pressed, never to one started afterwards.
+ */
+export function useMeetingRecordingAt(): (
+  at: number,
+) => { recordingId: string; workspaceId: string } | null {
+  const store = useContext(MeetingRecorderContext);
+  const stretches = useRef<RecordedStretch[]>([]);
+  useEffect(() => {
+    if (!store) return;
+    const note = () => {
+      const recorder = store.get();
+      const workspaceId = store.workspaceId?.() ?? null;
+      const live =
+        recorder?.recordingId &&
+        workspaceId &&
+        (recorder.state === "recording" || recorder.state === "paused")
+          ? recorder.recordingId
+          : null;
+      const list = stretches.current;
+      const open = list.at(-1)?.until === null ? list.at(-1)! : null;
+      if (open && open.recordingId === live) return;
+      const now = Date.now();
+      if (open) open.until = now;
+      if (live) list.push({ recordingId: live, workspaceId: workspaceId!, from: now, until: null });
+      stretches.current = list.slice(-RECORDED_STRETCHES_KEPT);
+    };
+    note();
+    return store.subscribe(note);
+  }, [store]);
+  return useCallback((at: number) => {
+    const list = stretches.current;
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      const stretch = list[index]!;
+      if (stretch.from <= at && (stretch.until === null || at <= stretch.until)) {
+        return { recordingId: stretch.recordingId, workspaceId: stretch.workspaceId };
+      }
+    }
+    return null;
+  }, []);
 }
 
 /** A track whose source went away while recording: which, and whether it comes back by itself. */

@@ -38,7 +38,11 @@ docs: the PR's own added or changed test files (up to
 (`PR_CLOSURE_SUITES`: aggregate locks such as the composed prompt, run for
 any change to a module `PR_PROMPT_COMPOSITION` imports, followed by
 `importClosure`, and otherwise when the nearest is within
-`PR_CLOSURE_SUITE_DISTANCE`), and a sample of
+`PR_CLOSURE_SUITE_DISTANCE`), the direct tests of a narrowly used changed
+file (every unit test depending directly on a changed file that at most
+`PR_DIRECT_TEST_FAN_IN` unchanged unit test files depend on directly, up to
+`PR_DIRECT_UNIT_CAP` files and `PR_DIRECT_UNIT_SECONDS`; `changedTestFanIn`),
+and a sample of
 at most `PR_UNIT_FILE_CAP` files and `PR_UNIT_SAMPLE_SECONDS` estimated
 seconds (less for a full-mode PR): tests mentioning the change (at most half),
 then by dependency distance, then the touched packages' tests, with ties to a

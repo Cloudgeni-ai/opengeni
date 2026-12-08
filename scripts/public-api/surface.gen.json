@@ -8933,6 +8933,51 @@
     },
     {
       "method": "GET",
+      "path": "/v1/workspaces/:workspaceId/recordings/:recordingId/images",
+      "sdk": [
+        "OpenGeniRecordingsClient.listRecordingImages"
+      ],
+      "request": [],
+      "response": [
+        "ListRecordingImagesResponse"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/recordings/:recordingId/images",
+      "sdk": [
+        "OpenGeniRecordingsClient.createRecordingImage"
+      ],
+      "request": [
+        "CreateRecordingImageRequest"
+      ],
+      "response": [
+        "CreateRecordingImageResponse"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/workspaces/:workspaceId/recordings/:recordingId/images/:imageId",
+      "sdk": [
+        "OpenGeniRecordingsClient.deleteRecordingImage"
+      ],
+      "request": [],
+      "response": []
+    },
+    {
+      "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/recordings/:recordingId/images/:imageId/complete",
+      "sdk": [
+        "OpenGeniRecordingsClient.completeRecordingImage"
+      ],
+      "request": [],
+      "response": [
+        "RecordingImage",
+        "RecordingImageResponse"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/v1/workspaces/:workspaceId/recordings/:recordingId/live-segments",
       "sdk": [
         "OpenGeniRecordingsClient.listRecordingLiveSegments"
@@ -19389,6 +19434,40 @@
         "$.title": "string!"
       }
     },
+    "CreateRecordingImageRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.byteLength": "integer!",
+        "$.capturedAt": "string?",
+        "$.context": "ref(RecordingImageContext)?",
+        "$.height": "integer?",
+        "$.imageId": "string!",
+        "$.mimeType": "ref(RecordingImageMimeType)!",
+        "$.positionMilliseconds": "integer!",
+        "$.sha256": "string!",
+        "$.source": "ref(RecordingImageSource)!",
+        "$.width": "integer?"
+      }
+    },
+    "CreateRecordingImageResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.image": "ref(RecordingImage)!",
+        "$.upload": "object!",
+        "$.upload.expiresAt": "string! null",
+        "$.upload.headers": "object!",
+        "$.upload.headers{}": "string",
+        "$.upload.method": "const!=[\"\\\"PUT\\\"\"]",
+        "$.upload.uploaded": "boolean!",
+        "$.upload.url": "string! null"
+      }
+    },
     "CreateRecordingLiveSessionRequest": {
       "io": [
         "input"
@@ -24951,6 +25030,16 @@
         "$.selection": "ref(PersonalGitHubRepositorySelectionState)!"
       }
     },
+    "ListRecordingImagesResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.images": "array!",
+        "$.images[]": "ref(RecordingImage)"
+      }
+    },
     "ListRecordingLiveSegmentsResponse": {
       "io": [
         "output"
@@ -29307,6 +29396,69 @@
       ],
       "shape": {
         "$": "enum=[\"\\\"auto\\\"\",\"\\\"ours\\\"\"]"
+      }
+    },
+    "RecordingImage": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.byteLength": "integer!",
+        "$.capturedAt": "string!",
+        "$.context": "ref(RecordingImageContext)! null",
+        "$.createdAt": "string!",
+        "$.createdBy": "string!",
+        "$.height": "integer! null",
+        "$.id": "string!",
+        "$.mimeType": "ref(RecordingImageMimeType)!",
+        "$.positionMilliseconds": "integer!",
+        "$.source": "ref(RecordingImageSource)!",
+        "$.state": "enum!=[\"\\\"pending\\\"\",\"\\\"uploaded\\\"\"]",
+        "$.url": "string! null",
+        "$.urlExpiresAt": "string! null",
+        "$.width": "integer! null"
+      }
+    },
+    "RecordingImageContext": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.app": "string?",
+        "$.text": "string?",
+        "$.textTruncated": "boolean?",
+        "$.title": "string?",
+        "$.url": "string?"
+      }
+    },
+    "RecordingImageMimeType": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"image/jpeg\\\"\",\"\\\"image/png\\\"\",\"\\\"image/webp\\\"\"]"
+      }
+    },
+    "RecordingImageResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.image": "ref(RecordingImage)!"
+      }
+    },
+    "RecordingImageSource": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"camera\\\"\",\"\\\"screenshot\\\"\",\"\\\"upload\\\"\"]"
       }
     },
     "RecordingLiveProtocol": {
@@ -39935,7 +40087,7 @@
         "output"
       ],
       "shape": {
-        "$": "enum=[\"\\\"app.record.added\\\"\",\"\\\"app.record.changed\\\"\",\"\\\"app.record.removed\\\"\",\"\\\"app.sql.changed\\\"\",\"\\\"recording.deleted\\\"\",\"\\\"recording.finished\\\"\",\"\\\"recording.notes.updated\\\"\",\"\\\"recording.speakers.updated\\\"\",\"\\\"recording.started\\\"\",\"\\\"recording.transcript.current_changed\\\"\",\"\\\"recording.transcript.failed\\\"\",\"\\\"recording.transcript.ready\\\"\",\"\\\"session.agentCall.ringing\\\"\",\"\\\"session.agentCall.settled\\\"\",\"\\\"session.humanInput.requested\\\"\",\"\\\"session.notification.posted\\\"\",\"\\\"session.notification.withdrawn\\\"\",\"\\\"session.requiresAction\\\"\",\"\\\"session.status.changed\\\"\",\"\\\"turn.cancelled\\\"\",\"\\\"turn.completed\\\"\",\"\\\"turn.failed\\\"\",\"\\\"turn.superseded\\\"\",\"\\\"usage.exhausted\\\"\",\"\\\"usage.period_reset\\\"\",\"\\\"usage.threshold_reached\\\"\"]"
+        "$": "enum=[\"\\\"app.record.added\\\"\",\"\\\"app.record.changed\\\"\",\"\\\"app.record.removed\\\"\",\"\\\"app.sql.changed\\\"\",\"\\\"recording.deleted\\\"\",\"\\\"recording.finished\\\"\",\"\\\"recording.images.updated\\\"\",\"\\\"recording.notes.updated\\\"\",\"\\\"recording.speakers.updated\\\"\",\"\\\"recording.started\\\"\",\"\\\"recording.transcript.current_changed\\\"\",\"\\\"recording.transcript.failed\\\"\",\"\\\"recording.transcript.ready\\\"\",\"\\\"session.agentCall.ringing\\\"\",\"\\\"session.agentCall.settled\\\"\",\"\\\"session.humanInput.requested\\\"\",\"\\\"session.notification.posted\\\"\",\"\\\"session.notification.withdrawn\\\"\",\"\\\"session.requiresAction\\\"\",\"\\\"session.status.changed\\\"\",\"\\\"turn.cancelled\\\"\",\"\\\"turn.completed\\\"\",\"\\\"turn.failed\\\"\",\"\\\"turn.superseded\\\"\",\"\\\"usage.exhausted\\\"\",\"\\\"usage.period_reset\\\"\",\"\\\"usage.threshold_reached\\\"\"]"
       }
     }
   },
@@ -43319,6 +43471,8 @@
       "SILENT_MICROPHONE_REOPENS": "value"
     },
     "@opengeni/sdk/recordings": {
+      "addRecordingImage": "value",
+      "AddRecordingImageOptions": "type",
       "audioFileCreatedAt": "value",
       "audioFileDurationMilliseconds": "value",
       "BrowserRecorder": "type",
@@ -45827,6 +45981,7 @@
     },
     "@opengeni/react/recordings": {
       "activeSegmentIndex": "value",
+      "AddRecordingImageInput": "type",
       "defaultMeetingTitle": "value",
       "defaultSpeakerName": "value",
       "formatClock": "value",
@@ -45834,6 +45989,7 @@
       "groupLiveTurns": "value",
       "groupTranscriptTurns": "value",
       "ImportRecordingAudioInput": "type",
+      "interleaveAtMoments": "value",
       "interleaveUnrecordedMarks": "value",
       "languageName": "value",
       "LiveRecordingCapture": "type",
@@ -45883,6 +46039,9 @@
       "UseRecorderOptions": "type",
       "UseRecorderResult": "type",
       "useRecording": "value",
+      "useRecordingImages": "value",
+      "UseRecordingImagesOptions": "type",
+      "UseRecordingImagesResult": "type",
       "useRecordingModels": "value",
       "useRecordingNotes": "value",
       "UseRecordingNotesOptions": "type",
@@ -50575,18 +50734,22 @@
     "OpenGeniRecordingsClient": [
       "appendRecordingLiveSegments",
       "completeRecordingChunks",
+      "completeRecordingImage",
       "createRecording",
+      "createRecordingImage",
       "createRecordingLiveSession",
       "createRecordingPerson",
       "createRecordingTranscript",
       "createRecordingUploads",
       "deleteRecording",
+      "deleteRecordingImage",
       "finalizeRecording",
       "forgetRecordingPersonVoice",
       "getRecording",
       "getRecordingTrackAudio",
       "getRecordingTranscript",
       "importRecordingTranscript",
+      "listRecordingImages",
       "listRecordingLiveSegments",
       "listRecordingModels",
       "listRecordingNotes",
@@ -66060,8 +66223,14 @@
       "completeRecordingChunks": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CompleteRecordingChunksRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"purpose\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":false,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"RecordingCapturePurpose\",\"optional\":false,\"type\":\"Identifier\"}}},{\"computed\":false,\"key\":{\"name\":\"puts\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":false,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"operator\":\"readonly\",\"type\":\"TSTypeOperator\",\"typeAnnotation\":{\"elementTypes\":[{\"elementType\":{\"type\":\"TSNumberKeyword\"},\"label\":{\"name\":\"chunkNumber\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":false,\"type\":\"TSNamedTupleMember\"},{\"elementType\":{\"type\":\"TSNumberKeyword\"},\"label\":{\"name\":\"durationMs\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":false,\"type\":\"TSNamedTupleMember\"}],\"type\":\"TSTupleType\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"ReadonlyArray\",\"optional\":false,\"type\":\"Identifier\"}}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CompleteRecordingChunksResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "completeRecordingImage": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"RecordingImage\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "createRecording": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CreateRecordingRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"Recording\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "createRecordingImage": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CreateRecordingImageRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CreateRecordingImageResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "createRecordingLiveSession": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"CreateRecordingLiveSessionRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"RecordingLiveSession\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -66077,6 +66246,9 @@
       ],
       "deleteRecording": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSVoidKeyword\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "deleteRecordingImage": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSVoidKeyword\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "finalizeRecording": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"FinalizeRecordingRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"FinalizeRecordingResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -66095,6 +66267,9 @@
       ],
       "importRecordingTranscript": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ImportRecordingTranscriptRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"Recording\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "listRecordingImages": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ListRecordingImagesResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "listRecordingLiveSegments": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"after\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSNumberKeyword\"}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"ListRecordingLiveSegmentsResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
