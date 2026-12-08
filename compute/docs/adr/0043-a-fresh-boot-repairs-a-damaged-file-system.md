@@ -2,6 +2,9 @@
 
 Status: Accepted, 2026-11-13. Amends
 [10](0010-crash-safety-bar.md) (what a sandbox's files are trusted to).
+Narrowed by [47](0047-a-sandboxs-disk-passes-its-guests-flushes-on.md):
+drives pass the guest's flushes on, so a host losing power no longer tears
+file systems, and the repair stays as the backstop.
 
 ## Context
 

@@ -336,8 +336,9 @@ pick a VM.
   stay held: what a guest writes to its disk is held until the host
   writes it back, which it starts only once the data has been dirty for
   its writeback delay (`vm.dirty_expire_centisecs`, 30 s by default) or
-  dirty memory runs high: the drives pass guests no flush, so a guest's
-  own sync does not hasten it. The two counters are separate reads, so cache added
+  dirty memory runs high, or once the guest flushes its disk, which its
+  drive passes on since [ADR 47](0047-a-sandboxs-disk-passes-its-guests-flushes-on.md).
+  The two counters are separate reads, so cache added
   between them could make the subtraction leave out memory still held; a
   reading is therefore never less than what `memory.stat` alone names as
   held (anonymous, kernel, socket and huge-page memory and the cache that

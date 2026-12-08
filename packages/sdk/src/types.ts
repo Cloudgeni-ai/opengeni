@@ -1456,6 +1456,17 @@ export type AvailableOpenGeniSlackBots = {
   connections: ConnectionMetadata[];
   organizationSharedConnectionIds: string[];
 };
+/** "Create Slack app" for a self-hosted install's admins; `open` only while
+ * the deployment has no Slack app and opted in. */
+export type OpenGeniSlackAppSetup = {
+  open: boolean;
+  /** Slack's create-from-manifest page with this deployment's manifest. */
+  createUrl: string | null;
+  /** The same manifest as JSON text, to paste into Slack by hand. */
+  manifest: string | null;
+  /** Deployment settings still to set, such as OPENGENI_SLACK_CLIENT_ID. */
+  missingSettings: string[];
+};
 export type UpdateOpenGeniSlackBotOrganizationAccess = {
   enabled: boolean;
   workspaceIds?: string[] | null;
@@ -6500,6 +6511,8 @@ export type ClientAuthConfig =
       signInChallengeRequired?: boolean | undefined;
       /** Email sign-up for the first account needs the install's setup code; omitted means no. */
       setupCodeRequired?: boolean | undefined;
+      /** New accounts are created only with Microsoft sign-in; omitted means no. */
+      signUpMicrosoftOnly?: boolean | undefined;
       /** Heedeo signup scoring's browser script; present only while scoring is on. */
       heedeo?: { publishableKey: string; scriptUrl: string } | undefined;
       /** Sign in with a passkey, and add passkeys in Security; omitted (false) by older deployments. */
@@ -7511,9 +7524,8 @@ export type WorkspaceSettings = {
   /** Default for new Codex sessions; absent ⇒ remote_v2. */
   codexCompactionDefault?: "remote_v2" | "portable" | undefined;
   /**
-   * Earlier turns' tool output in the model's copy of a chat: `clear` replaces
-   * larger outputs of earlier turns with a note on how to read them again;
-   * absent or null follows the deployment default (`keep`).
+   * @deprecated No longer has any effect: chats always keep every earlier
+   * turn's tool output.
    */
   earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   /** Whether agents may invoke the built-in structured human-input tool. */
@@ -7639,7 +7651,7 @@ export type UpdateWorkspaceSettingsRequest = {
   transcription?: WorkspaceTranscriptionPolicy | undefined;
   maxNestedAgentDepth?: number | null | undefined;
   codexCompactionDefault?: "remote_v2" | "portable" | undefined;
-  /** null returns the workspace to the deployment default. */
+  /** @deprecated Accepted but ignored; chats always keep every earlier turn's tool output. */
   earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   agentHumanInputEnabled?: boolean | undefined;
   busySend?: "queue" | "steer" | undefined;

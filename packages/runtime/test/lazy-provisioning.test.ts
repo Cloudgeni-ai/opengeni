@@ -109,6 +109,7 @@ describe("lazy provisioning synthetic manifest", () => {
         sandboxEnvironment: environment,
         codemodeTokenSeed: "fixture-token",
         codemodeTokenSessionId: "fixture-session",
+        codemodeTokenAttemptId: "attempt-fixture",
       });
       const backend = {
         state: { manifest: buildManifest(settings, [], environment) },
@@ -255,6 +256,7 @@ describe("lazy provisioning synthetic manifest", () => {
       sandboxEnvironment: environment,
       codemodeTokenSeed: "ogd_turn_start",
       codemodeTokenSessionId: "session-lazy",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     const commands: string[] = [];
     const backend = {
@@ -293,6 +295,7 @@ describe("lazy provisioning synthetic manifest", () => {
         sandboxEnvironment: environment,
         codemodeTokenSeed: "ogd_seed",
         codemodeTokenSessionId: "session-overlap",
+        codemodeTokenAttemptId: "attempt-fixture",
       },
     );
     let releaseSeed!: () => void;

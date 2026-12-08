@@ -47,11 +47,12 @@ cp terraform.tfvars.example terraform.tfvars   # fill it in
 terraform init
 terraform apply
 terraform output url                           # about 10 minutes later
-eval "$(terraform output -raw access_key_command)"   # the access key
+eval "$(terraform output -raw setup_code_command)"   # the setup code
 ```
 
-The web app asks for the access key once; API clients send it as
-`x-opengeni-access-key`. Each machine's sync logs to
+Open the url, choose Create account with `admin_email` and a password, and
+enter the setup code. The code is asked for only while no account exists.
+Each machine's sync logs to
 `/var/log/opengeni-sync.log`, the Opengeni VM's install to
 `/var/log/opengeni-stack-init.log`, each host to
 `/var/log/compute-host-init.log`; `/var/log/opengeni-init.times` has the
@@ -107,13 +108,13 @@ holds 3 awake sandboxes beside Opengeni.
   inbound path inside the network denied.
 - A storage account (no shared keys) with a `config` container (each
   machine's settings and scripts) and an `archive` container (sandbox
-  archives), and a Key Vault (RBAC) holding the access key, the model key
-  and one first-certificate secret per host.
+  archives), and a Key Vault (RBAC) holding the setup code, the model key,
+  the Microsoft client secret and one first-certificate secret per host.
 - One user-assigned managed identity per machine, each allowed only its
   own secrets: a host may read its own certificate secret and the
   `config` container (every machine's settings, no secrets) and write
   archives; the Opengeni VM may write the hosts' certificate secrets and
-  the access key. Terraform writes those two secrets once, empty and
+  the setup code. Terraform writes those two secrets once, empty and
   write-only, so their values never reach Terraform state.
 - Each VM with a static public IP (its outbound address too) and, for a
   sandbox host, a Premium SSD state disk at LUN 0.
@@ -363,10 +364,27 @@ does not hold up as a place for sandboxes (see
 
 ## Limits
 
-- Local access mode behind one access key: whoever has the key is the one
-  built-in person. `allowed_cidrs` limits who reaches the URL at all;
-  per-person sign-in (Microsoft Entra ID and others) needs further
-  configuration, see `docs/self-hosting.md`.
+- Sign-in: only `admin_email` can sign up with email and a password,
+  because the Opengeni VM sends no email, so nothing would prove a colleague
+  owns the address they sign up with (`docs/self-hosting.md#email`). To let
+  colleagues in, set `microsoft_sign_in` (register the redirect URI in its
+  description) and your company's domain in `allowed_email_domains`:
+  Microsoft proves they own the address, and `only_microsoft_sign_up` makes
+  Microsoft the only way to create an account. Both need an `opengeni_ref`
+  and images from main after they landed. `allowed_cidrs` limits who
+  reaches the URL at all. To change the setup code before the first account
+  exists, add a new version (16 or more letters, digits or symbols, no
+  spaces) to its secret; within 5 minutes the machine applies it. Installs
+  made with the earlier access key start again with no accounts after this
+  upgrade, and their chats are not carried over.
+- GitHub: the Opengeni VM answers only `allowed_cidrs`, so GitHub can't
+  deliver a GitHub App's webhooks to it. Run the commands **Create app**
+  shows on the Opengeni VM, after `sudo -i`; it needs an `opengeni_ref` and
+  images from main after it landed, otherwise create the GitHub App by hand
+  (`docs/self-hosting.md#github-on-a-self-hosted-install`).
+- Slack: the bot needs Slack to reach `/v1/integrations/slack/*`, which the
+  Opengeni VM answers only for `allowed_cidrs`, so the Slack bot doesn't
+  work here and the VM doesn't offer **Create Slack app**.
 - Hosts are fixed VMs; compute-control grows only a GCP managed instance
   group today, so add hosts by raising `host_count`.
 - The Opengeni VM is one machine: no failover, and its disk holds

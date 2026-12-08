@@ -16,7 +16,7 @@
 //      bun test ./test/live/sandbox-ownership.live.ts
 
 import { describe, expect, test } from "bun:test";
-import { getSettings } from "@opengeni/config";
+import { admitSandboxCreate, getSettings } from "@opengeni/config";
 import {
   buildOpenGeniAgent,
   configureOpenAI,
@@ -44,6 +44,15 @@ describe("P1.2 live Modal keystone re-confirm (gated)", () => {
         sessionId: `live-keystone-${crypto.randomUUID()}`,
         recovery: "create-or-restore",
         backendOverride: "modal",
+        // This test owns the box itself, outside any lease.
+        admission: admitSandboxCreate({
+          accountId: "live-keystone",
+          workspaceId: "live-keystone",
+          sandboxGroupId: "live-keystone",
+          leaseId: "live-keystone",
+          leaseEpoch: 1,
+          bounded: false,
+        }),
       });
       const session = established.session as {
         running?: () => Promise<boolean>;
