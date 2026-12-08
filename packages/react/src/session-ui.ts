@@ -122,6 +122,7 @@ export type {
 export type { QueueSurfaceProps } from "./components/queue-surface";
 export {
   SessionChrome,
+  SessionWaitLine,
   sessionChromeGoalPillExplanation,
   sessionChromeGoalPillLabel,
   sessionChromeGoalPillState,
