@@ -205,6 +205,7 @@ import {
   resolveFirstPartyDelegationSecret,
   resolveFirstPartyDelegationVerificationSecrets,
   sandboxLifecycleHookIds,
+  unownedSandboxCreateIssue,
 } from "@opengeni/config";
 import {
   AttemptToolApprovalRequiredError,
@@ -697,7 +698,11 @@ import {
   sandboxHookOperationPurpose,
   withSandboxOperationPurpose,
 } from "./sandbox/operation-purpose";
-import { shellCodemodePath } from "./sandbox/codemode-token";
+import {
+  expiredCodemodeTokenFileCleanupLines,
+  shellCodemodePath,
+  type CodemodeTokenOwner,
+} from "./sandbox/codemode-token";
 import {
   ensurePlatformCredentialsDirectoryLines,
   GIT_BROKER_SEED_ROOT,
@@ -3110,10 +3115,13 @@ export type BuildAgentOptions = {
   // manifest/env delta and is written into the sandbox filesystem by a lifecycle
   // hook before the agent starts.
   codemodeTokenSeed?: string;
-  // Durable Opengeni session identity used only to derive the off-manifest,
-  // per-session token file. Required together with codemodeTokenSeed so two
-  // sessions sharing one box never overwrite the same pointer.
+  // Durable Opengeni session and turn-attempt identity used only to derive the
+  // off-manifest, per-attempt token file. Required together with
+  // codemodeTokenSeed: two sessions sharing one box never overwrite the same
+  // pointer, and a process an earlier attempt started never reads a later
+  // attempt's bearer.
   codemodeTokenSessionId?: string;
+  codemodeTokenAttemptId?: string;
   // Signed, digest-addressed URL for the release's managed Codemode client so a
   // fresh box fetches it in one command. Absent: the bytes are staged as before.
   codemodeClientDownload?: ManagedCodemodeClientDownload;
@@ -3882,7 +3890,7 @@ const agentArtifactRuntimeHooks = new WeakMap<object, SandboxLifecycleHook[]>();
 const agentGitTokenSeeds = new WeakMap<object, GitTokenSeeds>();
 const agentGitCredentialBindings = new WeakMap<object, GitCredentialBindingSeed[]>();
 const agentCodemodeTokenSeed = new WeakMap<object, string>();
-const agentCodemodeTokenSessionId = new WeakMap<object, string>();
+const agentCodemodeTokenOwner = new WeakMap<object, CodemodeTokenOwner>();
 const agentGitSessionKey = new WeakMap<object, string>();
 const agentCodemodeClientDownload = new WeakMap<object, ManagedCodemodeClientDownload>();
 // A missing title is requested in the turn's operational notice (see
@@ -4156,8 +4164,13 @@ export function buildOpenGeniAgent(
     const { skillActivations: _disabledActivations, ...withoutSkills } = options;
     options = { ...withoutSkills, skillCatalog: [] };
   }
-  if (Boolean(options.codemodeTokenSeed) !== Boolean(options.codemodeTokenSessionId)) {
-    throw new Error("codemodeTokenSeed and codemodeTokenSessionId must be supplied together");
+  if (
+    Boolean(options.codemodeTokenSeed) !== Boolean(options.codemodeTokenSessionId) ||
+    Boolean(options.codemodeTokenSeed) !== Boolean(options.codemodeTokenAttemptId)
+  ) {
+    throw new Error(
+      "codemodeTokenSeed, codemodeTokenSessionId and codemodeTokenAttemptId must be supplied together",
+    );
   }
   if (options.codemodeAvailable === false && options.codemodeTokenSeed) {
     throw new Error("codemodeAvailable cannot be false when a Codemode token seed is supplied");
@@ -4656,7 +4669,10 @@ export function buildOpenGeniAgent(
   }
   if (options.codemodeTokenSeed && options.activeSandboxBackend !== "selfhosted") {
     agentCodemodeTokenSeed.set(agent, options.codemodeTokenSeed);
-    agentCodemodeTokenSessionId.set(agent, options.codemodeTokenSessionId!);
+    agentCodemodeTokenOwner.set(agent, {
+      sessionId: options.codemodeTokenSessionId!,
+      attemptId: options.codemodeTokenAttemptId!,
+    });
     if (options.codemodeClientDownload) {
       agentCodemodeClientDownload.set(agent, options.codemodeClientDownload);
     }
@@ -13531,6 +13547,13 @@ async function runAgentStreamInternal(
     );
   }
 
+  // UNOWNED PATH: the SDK creates this run's box with no lease, so no compute
+  // admission applies. Refuse it while the deployment configures compute bounds
+  // (getSettings refuses the same configuration at startup).
+  if (!overrides.sandboxClient) {
+    const unownedCreateIssue = unownedSandboxCreateIssue(settings);
+    if (unownedCreateIssue) throw new Error(unownedCreateIssue);
+  }
   const rawClient = overrides.sandboxClient ?? createSandboxClient(settings, environment);
   const refreshedClient = rawClient
     ? withManifestRefreshOnResume(
@@ -15694,8 +15717,8 @@ export function bindAgentGitCredentialSession(agent: Agent<any, any>, sessionId:
   agentGitSessionKey.set(agent, gitSessionKey(sessionId));
 }
 
-function codemodeTokenSessionIdForAgent(agent: Agent<any, any>): string | undefined {
-  return agentCodemodeTokenSessionId.get(agent);
+function codemodeTokenOwnerForAgent(agent: Agent<any, any>): CodemodeTokenOwner | undefined {
+  return agentCodemodeTokenOwner.get(agent);
 }
 
 /** The backend an agent's commands run on: the turn's active one, else the deployment's. */
@@ -15712,11 +15735,11 @@ function codemodeTokenFileForAgent(
   sandboxBackend: Settings["sandboxBackend"],
 ): string | undefined {
   if (!codemodeTokenSeedForAgent(agent)) return undefined;
-  const sessionId = codemodeTokenSessionIdForAgent(agent);
-  if (!sessionId) {
-    throw new Error("Codemode token seed is missing its session identity");
+  const owner = codemodeTokenOwnerForAgent(agent);
+  if (!owner) {
+    throw new Error("Codemode token seed is missing its session and attempt identity");
   }
-  return codemodeTokenFileFromEnvironment(environment, sessionId, sandboxBackend);
+  return codemodeTokenFileFromEnvironment(environment, owner, sandboxBackend);
 }
 
 /**
@@ -18544,6 +18567,9 @@ export function codemodeTokenSeedCommand(
     '  if [ -n "$legacy_token_file" ] && [ "$legacy_token_file" != "$token_file" ]; then',
     '    rm -f -- "$legacy_token_file"',
     "  fi",
+    // Each attempt writes only its own file; the expired files of earlier
+    // attempts go once their bearers can no longer be used.
+    ...(options.tokenFile ? expiredCodemodeTokenFileCleanupLines().map((line) => `  ${line}`) : []),
     '  umask "$seed_umask"',
     "fi",
   ].join("\n");

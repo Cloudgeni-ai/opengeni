@@ -35,6 +35,7 @@ spec:
         {{- end }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- include "opengeni.natsComponentUsersAnnotation" . | nindent 8 }}
         {{- if .Values.secret.create }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
         {{- end }}
@@ -81,7 +82,8 @@ spec:
                 name: {{ include "opengeni.secretName" . }}
           {{- $computeTrusted := include "opengeni.computeControl.trusted" . }}
           {{- $databasePasswordFiles := include "opengeni.databasePasswordFiles.enabled" . }}
-          {{- if or $extraEnv $apiShutdownGrace .Values.api.metricsPort .Values.config.OPENGENI_DEPLOYMENT_REVISION .Values.postgres.enabled .Values.temporal.enabled .Values.garage.enabled .Values.minio.enabled $computeTrusted $databasePasswordFiles }}
+          {{- $natsMask := include "opengeni.natsSecretMask" (dict "root" . "component" "api") }}
+          {{- if or $extraEnv $apiShutdownGrace .Values.api.metricsPort .Values.config.OPENGENI_DEPLOYMENT_REVISION .Values.postgres.enabled .Values.temporal.enabled .Values.garage.enabled .Values.minio.enabled $computeTrusted $databasePasswordFiles $natsMask }}
           env:
             {{- with .Values.api.metricsPort }}
             - name: OPENGENI_API_METRICS_PORT
@@ -95,6 +97,7 @@ spec:
             {{- include "opengeni.generatedRuntimeEnv" . | nindent 12 }}
             {{- with include "opengeni.computeControl.trustEnv" . }}{{ . | nindent 12 }}{{- end }}
             {{- with include "opengeni.databasePasswordFiles.env" . }}{{ . | nindent 12 }}{{- end }}
+            {{- with $natsMask }}{{ . | nindent 12 }}{{- end }}
             {{- with $extraEnv }}
             {{- . | nindent 12 }}
             {{- end }}

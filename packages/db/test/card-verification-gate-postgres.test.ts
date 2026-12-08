@@ -125,7 +125,11 @@ function acquire(
     holderId: `${kind}-${crypto.randomUUID()}`,
     backend: options.backend ?? "modal",
     leaseTtlMs: 90_000,
-    sandboxPlanLimits: options.limits ?? NO_TRIAL_LIMITS,
+    computePolicy: {
+      planLimits: options.limits ?? NO_TRIAL_LIMITS,
+      subscriptionPlansEnabled: true,
+      fleetLimits: {},
+    },
     ...(options.subjectId
       ? {
           actingSubjectId: options.subjectId,
@@ -246,6 +250,7 @@ describe("card verification gate (real PostgreSQL)", () => {
     const standing = await resolveSandboxComputeStanding(db, {
       accountId: two.accountId,
       limits: NO_TRIAL_LIMITS,
+      subscriptionPlansEnabled: true,
       actingSubjectId: subjectId,
     });
     expect(standing.cardRequired).toBe(false);
@@ -264,6 +269,7 @@ describe("card verification gate (real PostgreSQL)", () => {
       const standing = await resolveSandboxComputeStanding(db, {
         accountId: org.accountId,
         limits,
+        subscriptionPlansEnabled: true,
       });
       expect(standing).toMatchObject({
         cardRequired: true,
@@ -317,7 +323,11 @@ describe("card verification gate (real PostgreSQL)", () => {
       values (${org.accountId}, ${org.workspaceId}, 'sandbox.warm_seconds', 600, 'seconds',
         ${crypto.randomUUID()}, now() - interval '2 days')`;
     await setGate(true);
-    const standing = await resolveSandboxComputeStanding(db, { accountId: org.accountId, limits });
+    const standing = await resolveSandboxComputeStanding(db, {
+      accountId: org.accountId,
+      limits,
+      subscriptionPlansEnabled: true,
+    });
     expect(standing).toMatchObject({
       cardRequired: true,
       cardTrial: false,

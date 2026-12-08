@@ -4,9 +4,12 @@ import {
   managedAuthRequiresEmailVerification,
   isolatedManagedAuthOAuthCallbackRequest,
   managedAuthSignupEmailNotAllowed,
+  managedAuthSignInEmailNotAllowed,
+  managedAuthSignupRuleRefusal,
   managedAuthSocialSignupOptions,
   managedAuthUserCreateAdmission,
   managedAuthUserCreateOverride,
+  managedGoogleEmailVerified,
   resolveManagedAuthOAuthAttempt,
 } from "../src/auth/managed-auth";
 import {
@@ -309,6 +312,206 @@ describe("managed user allowlist", () => {
         "outsider@example.com",
       ),
     ).toBe(false);
+  });
+});
+
+describe("company domain and Microsoft-only sign-up", () => {
+  const domain = {
+    environment: "production" as const,
+    allowedUserEmails: ["admin@example.com"],
+    allowedUserEmailDomains: ["example.com"],
+  };
+  const noEmail = { ...domain, managedAuthRequireEmailVerification: false };
+
+  test("admits an exact domain match only for an address its provider verified", () => {
+    for (const provider of ["microsoft", "google"]) {
+      expect(
+        managedAuthUserCreateAdmission(
+          domain,
+          { email: "Colleague@Example.com", emailVerified: true },
+          provider,
+        ),
+      ).toBeUndefined();
+      expect(
+        managedAuthUserCreateAdmission(
+          domain,
+          { email: "colleague@example.com", emailVerified: false },
+          provider,
+        ),
+      ).toBe(false);
+    }
+    for (const email of ["x@team.example.com", "x@example.com.evil.test", "x@notexample.com"]) {
+      expect(
+        managedAuthUserCreateAdmission(domain, { email, emailVerified: true }, "microsoft"),
+      ).toBe(false);
+      expect(managedAuthSignupEmailNotAllowed(domain, email)).toBe(true);
+      expect(managedAuthSignInEmailNotAllowed(domain, email)).toBe(true);
+    }
+    expect(managedAuthSignInEmailNotAllowed(domain, "colleague@example.com")).toBe(false);
+  });
+
+  test("GitHub, Apple and passkey never admit an address by its domain", () => {
+    const withMicrosoft = { ...noEmail, managedAuthMicrosoftClientId: "client" };
+    for (const providerId of ["github", "apple", "passkey"]) {
+      expect(
+        managedAuthUserCreateAdmission(
+          domain,
+          { email: "colleague@example.com", emailVerified: true },
+          providerId,
+        ),
+      ).toBe(false);
+      const input = { email: "colleague@example.com", providerId, firstAccountSetup: false };
+      expect(managedAuthSignupRuleRefusal(domain, input)).toBe("email_not_allowed");
+      // Where Microsoft is set up, the refusal points there.
+      expect(managedAuthSignupRuleRefusal(withMicrosoft, input)).toBe("microsoft_only");
+      // A listed address is unaffected.
+      expect(
+        managedAuthSignupRuleRefusal(domain, { ...input, email: "admin@example.com" }),
+      ).toBeUndefined();
+    }
+    // Microsoft or Google with an unverified address gets the typed refusal.
+    expect(
+      managedAuthSignupRuleRefusal(domain, {
+        email: "colleague@example.com",
+        providerId: "microsoft",
+        firstAccountSetup: false,
+        emailVerified: false,
+      }),
+    ).toBe("email_not_allowed");
+  });
+
+  test("Google admits a domain address only from a Workspace account", () => {
+    const workspace = { email: "colleague@example.com", email_verified: true, hd: "Example.com" };
+    expect(managedGoogleEmailVerified(domain, workspace)).toBe(true);
+    // A consumer Google account made with the work address has no `hd`.
+    const { hd: _hd, ...consumer } = workspace;
+    expect(managedGoogleEmailVerified(domain, consumer)).toBe(false);
+    // `hd` is the Workspace's primary domain, so a secondary-domain address is admitted.
+    expect(managedGoogleEmailVerified(domain, { ...workspace, hd: "primary.example" })).toBe(true);
+    expect(managedGoogleEmailVerified(domain, { ...workspace, hd: " " })).toBe(false);
+    expect(managedGoogleEmailVerified(domain, { ...workspace, email_verified: false })).toBe(false);
+    // A listed address, or a deployment without a list, keeps Google's own verification.
+    expect(managedGoogleEmailVerified(domain, { ...consumer, email: "admin@example.com" })).toBe(
+      true,
+    );
+    expect(managedGoogleEmailVerified({}, consumer)).toBe(true);
+    // The refusal then answers email_not_allowed.
+    expect(
+      managedAuthSignupRuleRefusal(domain, {
+        email: consumer.email,
+        providerId: "google",
+        firstAccountSetup: false,
+        emailVerified: managedGoogleEmailVerified(domain, consumer),
+      }),
+    ).toBe("email_not_allowed");
+  });
+
+  test("email sign-up at the domain needs email verification", () => {
+    const input = { email: "colleague@example.com", providerId: "credential" };
+    expect(managedAuthSignupRuleRefusal(domain, { ...input, firstAccountSetup: false })).toBe(
+      undefined,
+    );
+    expect(managedAuthSignupRuleRefusal(noEmail, { ...input, firstAccountSetup: false })).toBe(
+      "email_not_allowed",
+    );
+    // With Microsoft set up, the person is told to use it.
+    expect(
+      managedAuthSignupRuleRefusal(
+        { ...noEmail, managedAuthMicrosoftClientId: "client" },
+        { ...input, firstAccountSetup: false },
+      ),
+    ).toBe("microsoft_only");
+    expect(
+      managedAuthUserCreateAdmission(
+        noEmail,
+        { email: "colleague@example.com", emailVerified: false },
+        "credential",
+      ),
+    ).toBe(false);
+    // A listed address keeps working without email, as before.
+    expect(
+      managedAuthSignupRuleRefusal(noEmail, {
+        email: "admin@example.com",
+        providerId: "credential",
+        firstAccountSetup: false,
+      }),
+    ).toBeUndefined();
+    // Passkey sign-up never proves an address.
+    expect(
+      managedAuthSignupRuleRefusal(domain, {
+        email: "colleague@example.com",
+        providerId: "passkey",
+        firstAccountSetup: false,
+      }),
+    ).toBe("email_not_allowed");
+  });
+
+  test("only the setup code or a listed address creates the first account", () => {
+    expect(
+      managedAuthUserCreateAdmission(
+        domain,
+        { email: "colleague@example.com", emailVerified: true },
+        "microsoft",
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      managedAuthUserCreateAdmission(
+        domain,
+        { email: "admin@example.com", emailVerified: true },
+        "microsoft",
+        true,
+      ),
+    ).toBeUndefined();
+    expect(
+      managedAuthSignupRuleRefusal(noEmail, {
+        email: "colleague@example.com",
+        providerId: "credential",
+        firstAccountSetup: true,
+      }),
+    ).toBeUndefined();
+  });
+
+  test("Microsoft-only refuses every other way to create an account but the setup code", () => {
+    const only = { ...noEmail, managedAuthSignUpMicrosoftOnly: true };
+    for (const providerId of ["credential", "google", "github", "passkey"]) {
+      expect(
+        managedAuthSignupRuleRefusal(only, {
+          email: "admin@example.com",
+          providerId,
+          firstAccountSetup: false,
+        }),
+      ).toBe("microsoft_only");
+    }
+    expect(
+      managedAuthSignupRuleRefusal(only, {
+        email: "admin@example.com",
+        providerId: "credential",
+        firstAccountSetup: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      managedAuthUserCreateAdmission(
+        only,
+        { email: "colleague@example.com", emailVerified: true },
+        "microsoft",
+      ),
+    ).not.toBe(false);
+    // An address that isn't admitted at all names the address, not the method.
+    expect(
+      managedAuthSignupRuleRefusal(only, {
+        email: "outsider@elsewhere.test",
+        providerId: "google",
+        firstAccountSetup: false,
+      }),
+    ).toBe("email_not_allowed");
+    // Hosted and other installs: nothing changes without the settings.
+    expect(
+      managedAuthSignupRuleRefusal(
+        { environment: "production", allowedUserEmails: undefined },
+        { email: "anyone@x.test", providerId: "google", firstAccountSetup: false },
+      ),
+    ).toBeUndefined();
   });
 });
 

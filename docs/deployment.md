@@ -443,6 +443,13 @@ or limited, and self-hosted backends are exempt. Without subscription plans
 organization ever gets a plan row there, so `none` is every organization's
 ordinary tier.
 
+Plan and fleet limits are applied by lease admission, so they need
+`OPENGENI_SANDBOX_OWNERSHIP_ENABLED`: without it a turn's box is created per
+run outside any lease, where no limit can apply. Startup refuses a deployment
+that sets `OPENGENI_SUBSCRIPTION_PLANS_ENABLED`,
+`OPENGENI_SANDBOX_PLAN_LIMITS_JSON` or `OPENGENI_SANDBOX_FLEET_LIMITS_JSON`
+with ownership off.
+
 - Admission checks the fleet only when it elects a new box (cold to warming) or wakes a sleeping compute sandbox no turn holds, for every holder kind; joining a running box, so a turn already on a warm awake box, is never refused. A refusal is `sandbox_capacity_unpaid_busy` (HTTP 429 for terminals, viewers and Browser/ComputerSessions); an agent turn fails with the same message instead of retrying. The young-organization running limit is the organization's running limit, so a turn beyond it waits for its box like any running-box limit; a spent young box time fails the turn with its reason (`sandbox_compute_unavailable`).
 - The running cap counts under one transaction advisory lock, so concurrent admissions cannot overshoot it. Boxes are marked unpaid (`sandbox_leases.compute_unpaid`) when elected.
 - Pressure reads the live count of starting or warm boxes on managed providers (`opengeni_private.sandbox_fleet_warm_boxes_v1()`) at most every 15 seconds per process. Managed compute spend is watched outside the application, so this count is the in-application proxy for it. Self-hosted (Connected Machine) boxes cost the deployment nothing and are exempt, so they never count toward pressure. Migration 1492 created that function withheld and 1575 grants it; 1574 leaves sleeping compute sandboxes out of it. A runtime whose database does not grant it yet reads the count of every lease (`opengeni_private.count_sandbox_leases_by_liveness()`, the source of `opengeni:sandbox_leases:fresh_max`), self-hosted ones included.
@@ -826,6 +833,27 @@ Likewise, an API from before the other flows sent references cannot read
 theirs: during that rollout, a non-MCP sign-in started on a new replica whose
 callback lands on an old replica returns with an invalid-state error once, and
 the person starts it again.
+
+## GitHub App on a self-hosted install
+
+A self-hosted install can create its GitHub App from the app: with
+`OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED=true` (the self-host profile sets
+it), an organization owner or admin gets **Create app** in the repository
+picker while no `OPENGENI_GITHUB_APP_ID` or private key is configured. It
+uses GitHub's manifest flow and shows the settings to add, as in local mode.
+See [GitHub on a self-hosted install](self-hosting.md#github-on-a-self-hosted-install).
+
+## Slack app on a self-hosted install
+
+Likewise, with `OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED=true` (the self-host
+profile sets it) and none of `OPENGENI_SLACK_CLIENT_ID`,
+`OPENGENI_SLACK_CLIENT_SECRET` or `OPENGENI_SLACK_SIGNING_SECRET` configured,
+a workspace admin who also administers the organization gets **Create Slack
+app** on the Slack page. It opens Slack's create-from-manifest page with this
+deployment's manifest (`GET
+/v1/workspaces/{workspaceId}/connections/slack-bot/app-setup`) and names the
+settings still to set. See
+[Slack on a self-hosted install](self-hosting.md#slack-on-a-self-hosted-install).
 
 ## Personal GitHub OAuth
 
@@ -4532,10 +4560,103 @@ Connected Machines:
 - `OPENGENI_ENROLLMENT_SIGNING_SECRET` — HMAC the control plane signs the
   enrollment bearer with (falls back to `OPENGENI_DELEGATION_SECRET`).
 - `OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED`,
-  `OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY`,
-  `OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD`, and
+  `OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY` and
   `OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD` — the NATS auth-callout account
-  seed/public key and the control/callout logins.
+  seed/public key and the callout responder's login.
+- `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED` and
+  `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY` — the curve key pair
+  nats-server seals authorization requests to (`nk -gen curve -pubout`). Only
+  the API needs the seed.
+- `OPENGENI_NATS_API_PASSWORD`, `OPENGENI_NATS_WORKER_PASSWORD` and
+  `OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD` — each component's own NATS login
+  (the user names are `OPENGENI_NATS_API_USER`, `OPENGENI_NATS_WORKER_USER`
+  and `OPENGENI_NATS_ARTIFACT_OUTBOX_USER`; the chart sets them).
+- `OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY` — the Ed25519 private key (PKCS#8
+  PEM, or its base64 body) the API and workers sign control requests to
+  machine agents with.
+
+`OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD`, the shared login of earlier
+releases, is only read while upgrading (see NATS least privilege below).
+
+### NATS least privilege
+
+Every component signs in to NATS as its own user and may publish and subscribe
+only the subjects it uses (`packages/events/src/nats-permissions.ts`; the chart
+ships the same lists as `files/nats-permissions.json`):
+
+| User | May use |
+| --- | --- |
+| `auth` (callout responder) | read `$SYS.REQ.USER.AUTH`, answer each request once |
+| `api` | session and workspace live events, the compute agent gateway, Codemode dispatch, Office relay, editable-artifact hints, its reply inboxes |
+| `worker` (both tiers) | session and workspace events, Connected Machine control requests and op streams, Codemode dispatch, its reply inboxes |
+| `artifact-outbox` | publish editable-artifact hints only |
+
+No user but `auth` may touch `$SYS`, so no component sees the bearers machines
+present when they connect, and those authorization requests are sealed to the
+API's curve key (`xkey`). A machine agent may use only its own process
+subjects and answers each request delivered to it once, through a NATS response
+permission; it can neither read nor write any other reply inbox. The API and
+workers sign every control request they send to a machine agent; once a
+deployment enforces signatures, agents learn the verification key at enrollment
+and credential renewal and refuse unsigned requests.
+
+**Upgrading an existing deployment.** Older pods sign in with the shared
+`control` login and cannot open sealed requests, so the chart moves in two
+`helm upgrade` steps and keeps old and new pods working at every point:
+
+1. Make sure the runtime Secret has the new keys:
+   `OPENGENI_NATS_API_PASSWORD`, `OPENGENI_NATS_WORKER_PASSWORD`,
+   `OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD`,
+   `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED`,
+   `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY` and
+   `OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY`. With `generatedSecrets.enabled`
+   the chart adds them before anything starts. Otherwise the render fails and
+   names the missing keys. If the artifact outbox dispatcher reads a separate
+   `artifactOutboxDispatcher.credentialsSecret`, put
+   `OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD` there too, with the same value. The
+   setting `artifactOutboxDispatcher.natsControlPasswordSecretKey` is now
+   `natsPasswordSecretKey`; remove the old one from your values.
+2. `helm upgrade`. NATS restarts with the component users and keeps the shared
+   `control` login, now limited to the components' subjects and without
+   `$SYS`. New pods sign in as their own component and sign control requests;
+   older pods keep working until they are replaced. `xkey` and signature
+   enforcement stay off.
+3. When that rollout has finished (`kubectl rollout status` for the API,
+   worker, worker-turns and artifact outbox dispatcher Deployments),
+   `helm upgrade` again with the same values. The chart sees that every client
+   runs this release, drops the shared login, turns on `xkey` and tells agents
+   to enforce signatures; machines pick up the key at their next credential
+   renewal or enrollment. Later upgrades stay in this state.
+4. Optionally delete `OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD` from the
+   runtime Secret.
+
+The chart decides between steps 2 and 3 by looking up the live Deployments
+(`nats.authCallout.legacyControlUser`, `nats.authCallout.xkey` and
+`selfhosted.controlSignatures`, all `auto`). Renders without cluster access
+(`helm template`, Argo CD, Flux with offline rendering) look like a fresh
+install, so set `legacyControlUser: true`, `xkey: false` and
+`controlSignatures: false` for the first sync and, after it has rolled out,
+`legacyControlUser: false`, `xkey: true` and `controlSignatures: true`.
+
+Rolling back below this release after step 3 leaves machines holding a
+verification key that older senders do not sign for: they refuse control
+requests until their next credential renewal. Set
+`selfhosted.controlSignatures: false` and let machines renew before rolling
+back.
+
+**NATS you run yourself.** Fold the users and permissions from
+`deploy/nats/auth-callout.conf` (generated from the same source) into your
+server, in the same two steps: first add the component users beside a
+`control` user limited to `legacyControl` from `files/nats-permissions.json`
+and set `OPENGENI_NATS_API_USER`, `OPENGENI_NATS_WORKER_USER` and
+`OPENGENI_NATS_ARTIFACT_OUTBOX_USER` in config; once every pod runs this
+release, remove `control`, add `xkey` and set
+`OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED=true`. nats-server reads an
+empty `allow` list as no limit, so write an empty list as `deny: [">"]`.
+
+The API and the workers read the same runtime Secret; the chart blanks the
+other components' NATS secrets in each pod's environment, which keeps them out
+of ordinary reach but is not a hard boundary between those two components.
 
 Non-secret wiring goes in config/values: `OPENGENI_SELFHOSTED_NATS_URL` and
 `OPENGENI_SELFHOSTED_RELAY_URL` (the public wss URLs the agent dials, matching the
@@ -5441,6 +5562,29 @@ code, and the client config reports `setupCodeRequired` so the sign-up form
 asks for it. Once any account exists the code is neither asked for nor
 accepted. Microsoft, Google, GitHub and Apple sign-up prove the address and
 need no code. The Helm self-host profile generates it in the runtime Secret.
+
+`OPENGENI_ALLOWED_USER_EMAIL_DOMAINS` (comma-separated, such as `example.com`)
+also admits addresses at those domains, an exact match (`example.com` does not
+admit `team.example.com`). A domain match needs proof that the person owns the
+address: Microsoft or Google sign-up with a verified email, or email sign-up
+with email verification on. Microsoft must be a work or school account whose
+tenant verified the domain, and Google a Workspace account (`hd`). Personal
+Microsoft accounts, consumer Google accounts, GitHub, Apple and
+passkey sign-up never admit a domain match, since an address verified there
+stays verified after its owner leaves the company; where Microsoft is
+configured, a refused domain sign-up
+answers `SIGNUP_MICROSOFT_ONLY` so the person is told to use it. While no
+account exists, only email sign-up with the setup code creates the first one.
+With domains set,
+`OPENGENI_ALLOWED_USER_EMAILS` may be empty.
+
+`OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY=true` creates new accounts only with
+Microsoft sign-in (it needs Microsoft sign-in configured, and the client config
+reports `signUpMicrosoftOnly`). Other sign-up methods answer `403
+SIGNUP_MICROSOFT_ONLY`, and OAuth callbacks redirect with
+`error=signup_microsoft_only`. The first account, made with the setup code, and
+invited-user account setup are unaffected, and existing accounts sign in as
+before.
 
 This is deployment admission, not an organization membership grant. It does not
 change organization API keys, external-user authentication, sandbox credentials,

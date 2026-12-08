@@ -23,8 +23,8 @@ import {
   type IntegrationDefinition,
 } from "@opengeni/capabilities";
 import {
+  findIntegrationsOauthClientEntry,
   parseIntegrationsOauthClientsJson,
-  type IntegrationOAuthClientConfig,
   type Settings,
 } from "@opengeni/config";
 import {
@@ -47,6 +47,8 @@ import {
   decryptEnvironmentValue,
   encryptEnvironmentValue,
   getConnectionMetadata,
+  integrationsOperatorOAuthClientKey,
+  legacyOperatorClientSecretCopy,
   loadConnectionCredentialForBroker,
   persistProviderOAuthConnection,
   getConnectAttempt,
@@ -102,6 +104,8 @@ type ProviderOAuthClient = {
   clientId: string;
   clientSecret?: string;
   tokenEndpointAuthMethod: "none" | "client_secret_post" | "client_secret_basic";
+  /** Its key in OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON. */
+  configKey: string;
 };
 
 type ProviderOAuthState = {
@@ -547,11 +551,10 @@ export async function completeApiIntegrationProviderOAuth(
         scope: grantedScopes.join(" "),
         token_endpoint: definition.authentication.tokenUrl,
         client_id: client.clientId,
+        // Refresh reads the configured client's current secret through the
+        // connection's oauth_client binding; this copy only serves earlier releases.
         ...(client.clientSecret
-          ? {
-              client_secret: client.clientSecret,
-              token_endpoint_auth_method: client.tokenEndpointAuthMethod,
-            }
+          ? legacyOperatorClientSecretCopy(client.clientSecret, client.tokenEndpointAuthMethod)
           : { token_endpoint_auth_method: "none" }),
       }),
     );
@@ -580,6 +583,12 @@ export async function completeApiIntegrationProviderOAuth(
       kind: "oauth2",
       status: "active",
       credentialEncrypted,
+      oauthClient: {
+        source: "operator",
+        key: integrationsOperatorOAuthClientKey(client.configKey),
+        clientId: client.clientId,
+        tokenEndpoint: definition.authentication.tokenUrl,
+      },
       grantedScopes,
       expiresAt: token.expiresAt,
       metadata,
@@ -812,28 +821,21 @@ function providerClientForDefinition(
   // Google Drive connects through its MCP connection, never provider OAuth.
   if (definition.id === "google-drive")
     throw new HTTPException(410, { message: "Google Drive connects through its MCP connection." });
-  const configured = parseIntegrationsOauthClientsJson(settings.integrationsOauthClientsJson);
-  const candidates = providerClientKeys(definition);
-  let entry: IntegrationOAuthClientConfig | undefined;
-  for (const candidate of candidates) {
-    entry = configured[candidate] ?? configured[candidate.replace(/\/+$/, "")];
-    if (entry) break;
-  }
-  if (!entry) {
-    const normalized = new Set(candidates.map((value) => value.replace(/\/+$/, "")));
-    entry = Object.entries(configured).find(([key]) =>
-      normalized.has(key.replace(/\/+$/, "")),
-    )?.[1];
-  }
-  if (!entry) {
+  const configured = findIntegrationsOauthClientEntry(
+    parseIntegrationsOauthClientsJson(settings.integrationsOauthClientsJson),
+    providerClientKeys(definition),
+  );
+  if (!configured) {
     throw new HTTPException(503, {
       message: `${definition.name} requires an operator OAuth client configuration`,
     });
   }
+  const { key, entry } = configured;
   return {
     clientId: entry.clientId,
     ...(entry.clientSecret ? { clientSecret: entry.clientSecret } : {}),
     tokenEndpointAuthMethod: entry.tokenEndpointAuthMethod,
+    configKey: key,
   };
 }
 

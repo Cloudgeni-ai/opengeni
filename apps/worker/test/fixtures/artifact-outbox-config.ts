@@ -27,8 +27,11 @@ const environment = {
   OPENGENI_ARTIFACT_OUTBOX_DATABASE_URL: "postgres://opengeni_artifact_outbox_dispatcher:fixture@db.example.test/outbox",
   OPENGENI_DB_SCHEMA: "artifact_test",
   OPENGENI_NATS_URL: "nats://broker.example.test:4222",
-  OPENGENI_SELFHOSTED_NATS_CONTROL_USER: "outbox",
-  OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD: "synthetic-password",
+  // The dispatcher's own login wins over the shared login of earlier releases.
+  OPENGENI_SELFHOSTED_NATS_CONTROL_USER: "control",
+  OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD: "synthetic-control-password",
+  OPENGENI_NATS_ARTIFACT_OUTBOX_USER: "outbox",
+  OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD: "synthetic-password",
 };
 const result = await createOutboxSidecarFromEnvironment(environment);
 assert(result);

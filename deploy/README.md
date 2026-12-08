@@ -56,8 +56,9 @@ them. Run hosts as separate machines.
    it. For managed Postgres or storage, use the `kubernetes` platform's
    `postgres.mode = "managed"` and the cloud's object storage. Sandbox
    archives always go to the cloud's own bucket.
-5. **How do people sign in?** An access key behind `allowed_cidrs` (the
-   `vm` roots' default, fine for a pilot), or personal accounts: see
+5. **Who signs in first?** Their email address (`admin_email` on the `vm`
+   roots): they create the first account with the setup code the install
+   generates. Colleagues need email or Microsoft sign-in: see
    `docs/self-hosting.md#email` and
    `docs/self-hosting.md#sign-in-with-microsoft--entra-id`.
 6. **Which model provider?** See `docs/self-hosting.md#models`. On AWS
@@ -98,8 +99,8 @@ them. Run hosts as separate machines.
 2. Fill `terraform.tfvars` from the answers; keep keys out of the file
    (`TF_VAR_model='{...}'`). Use a remote state backend for anything kept.
 3. `terraform init && terraform apply`. About 10 minutes later
-   `terraform output url` answers; the access key comes from
-   `terraform output access_key_command`.
+   `terraform output url` answers; the first account's setup code comes
+   from `terraform output setup_code_command`.
 4. Verify (below).
 
 **`kubernetes`, a new cluster** (`terraform/<cloud>`): apply the root, install

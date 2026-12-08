@@ -229,7 +229,7 @@ describe("settings rail", () => {
       // environments: each is one row whose pages open as tabs.
       expect(linkLabels(workspaceSection)).toEqual([
         "General",
-        "People",
+        "Who has access",
         "Usage",
         "Secrets",
         "Machines",
@@ -248,7 +248,7 @@ describe("settings rail", () => {
       expect(organizationSection?.firstElementChild?.textContent).toBe("Organization");
       expect(linkLabels(organizationSection)).toEqual([
         "General",
-        "People",
+        "Members",
         "Workspaces",
         // Every model setting, each workspace's included, lives on Organization > Models.
         "Models",
@@ -275,6 +275,14 @@ describe("settings rail", () => {
       const workspaceIcon = iconOf(workspaceSection, "General");
       expect(workspaceIcon).toBeDefined();
       expect(iconOf(organizationSection, "General")).toBe(workspaceIcon);
+      // Who can use this workspace and everyone in the organization are
+      // different lists: never the same name or icon in one rail.
+      expect(iconOf(workspaceSection, "Who has access")).toBeDefined();
+      expect(iconOf(organizationSection, "Members")).toBeDefined();
+      expect(iconOf(workspaceSection, "Who has access")).not.toBe(
+        iconOf(organizationSection, "Members"),
+      );
+      expect(view.rail().textContent).not.toContain("People");
 
       // Advanced is folded until opened, then lists its pages under their scope.
       const advanced = view.section("advanced")!;
@@ -321,9 +329,11 @@ describe("settings rail", () => {
       }
       // No separate jump out to an organization shell any more.
       expect(view.rail().textContent).not.toContain("Organization settings for");
-      for (const label of ["Members", "Memory", "Danger zone", "Capabilities"]) {
+      for (const label of ["Memory", "Danger zone", "Capabilities"]) {
         expect(view.rail().textContent).not.toContain(label);
       }
+      // Members is the organization's page only.
+      expect(workspaceSection?.textContent).not.toContain("Members");
     } finally {
       await view.unmount();
     }
@@ -336,8 +346,8 @@ describe("settings rail", () => {
     try {
       // Models shows a member their own Personal workspace's model settings.
       expect(linkLabels(view.section("organization"))).toEqual([
-        // People lists everyone by name only; General (renaming) is for admins.
-        "People",
+        // Members lists everyone by name only; General (renaming) is for admins.
+        "Members",
         "Models",
       ]);
       // A member's two pages stay one group.
@@ -359,9 +369,9 @@ describe("settings rail", () => {
     const view = await renderShell({ kind: "organization", section: "people" });
     try {
       const current = view.rail().querySelector('a[aria-current="page"]');
-      expect(current?.textContent).toBe("People");
+      expect(current?.textContent).toBe("Members");
       expect(view.section("organization")?.contains(current)).toBe(true);
-      const content = view.container.querySelector('section[aria-label="People"]');
+      const content = view.container.querySelector('section[aria-label="Members"]');
       expect(content).not.toBeNull();
       expect(content?.querySelector("h1")).toBeNull();
       expect(content?.textContent).toContain("Settings content");
@@ -458,7 +468,7 @@ describe("settings rail", () => {
     acmeRole = "member";
     const view = await renderShell({ kind: "organization", section: "workspaces" });
     try {
-      expect(view.rail().querySelector('a[aria-current="page"]')?.textContent).toBe("People");
+      expect(view.rail().querySelector('a[aria-current="page"]')?.textContent).toBe("Members");
     } finally {
       await view.unmount();
     }
@@ -634,7 +644,7 @@ describe("settings rail", () => {
       expect(rendered.rail().querySelector('button[aria-haspopup="menu"]')).toBeNull();
       const workspaceSection = rendered.section("workspace");
       expect(workspaceSection?.textContent).toContain("Managed without content access");
-      expect(linkLabels(workspaceSection)).toEqual(["General", "People"]);
+      expect(linkLabels(workspaceSection)).toEqual(["General", "Who has access"]);
       for (const link of Array.from(workspaceSection!.querySelectorAll("a"))) {
         expect(link.getAttribute("href")).toBe(`/workspaces/${managed}/settings`);
       }

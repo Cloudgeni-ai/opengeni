@@ -3507,6 +3507,7 @@ function clientAuthConfig(
         : {}),
       ...(emailSignInChallengeRequired(settings) ? { signInChallengeRequired: true } : {}),
       ...(setupCodeRequired ? { setupCodeRequired: true } : {}),
+      ...(settings.managedAuthSignUpMicrosoftOnly ? { signUpMicrosoftOnly: true } : {}),
       ...(heedeo ? { heedeo } : {}),
       socialProviders: ManagedSignInProvider.options.filter((provider) =>
         managedSocialClientId(settings, provider),

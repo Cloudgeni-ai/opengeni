@@ -28,7 +28,7 @@ export {
 // `export * from "./sandbox"`, so existing consumers (apps/worker) are
 // unchanged.
 
-import type { Settings } from "@opengeni/config";
+import type { SandboxCreateAdmission, Settings } from "@opengeni/config";
 import {
   collectSandboxEnvironment,
   deploymentSandboxBackend,
@@ -112,6 +112,7 @@ import { sandboxBackendForSdkBackendId } from "./select";
 import {
   SandboxBackendNotServedError,
   SandboxConfigError,
+  SandboxCreateNotAdmittedError,
   SandboxExactResumeReplacedError,
   SandboxProviderContinuityUnavailableError,
   SandboxResumeIdentityMismatchError,
@@ -185,6 +186,7 @@ export {
   SANDBOX_BACKEND_NOT_SERVED_CODE,
   SandboxBackendNotServedError,
   SandboxConfigError,
+  SandboxCreateNotAdmittedError,
   SandboxExactResumeInstanceUnavailableError,
   SandboxExactResumeReplacedError,
   SandboxProviderContinuityUnavailableError,
@@ -499,16 +501,18 @@ export {
   type CredentialEnvironmentResult,
 } from "./credential-profile-delivery";
 
-// Session-specific Codemode token routing. The manifest retains one stable
-// legacy pointer for warm-box env parity; every session command selects its own
-// hashed token file off-manifest.
+// Attempt-specific Codemode token routing. The manifest retains one stable
+// legacy pointer for warm-box env parity; every command selects the hashed
+// token file of the turn attempt that started it, off-manifest.
 export {
   CodemodeTokenPathError,
-  codemodeTokenFileForSession,
+  NO_CODEMODE_TOKEN_FILE,
+  codemodeTokenFileForAttempt,
   codemodeTokenFileFromEnvironment,
   withCodemodeTokenEnvironment,
   withCodemodeTokenSession,
   withCodemodeTokenClient,
+  type CodemodeTokenOwner,
 } from "./codemode-token";
 
 // Platform credential files (Git tokens, Codemode bearer) live outside the
@@ -2206,47 +2210,91 @@ function settingsForWorkspaceArchiveRestore(
  *  - warm reattach: deserialize the envelope sessionState → client.resume(state)
  *    (no lock; R4-safe). `resume-only` propagates provider NotFound.
  *  - `create-or-restore`: the elected owner may replace a missing warm instance,
- *    or create directly from a cold/null envelope.
+ *    or create directly from a cold/null envelope. Only the holder lease
+ *    admission elected may create, so this mode requires its
+ *    SandboxCreateAdmission.
  */
 export async function establishSandboxSessionFromEnvelope(
   settings: Settings,
   envelope: Record<string, unknown> | null,
-  opts: {
-    sessionId: string;
+  opts: EstablishSandboxSessionOptions,
+): Promise<EstablishedSandboxSession> {
+  const admission = opts.recovery === "create-or-restore" ? opts.admission : null;
+  // Checked at run time too: an untyped caller must not create unadmitted.
+  if (opts.recovery === "create-or-restore" && !admission) {
+    throw new SandboxCreateNotAdmittedError(
+      opts.backendOverride ??
+        (envelope?.backendId as string | undefined) ??
+        settings.sandboxBackend,
+    );
+  }
+  return await establishAdmittedSandboxSession(settings, envelope, { ...opts, admission });
+}
+
+/** How establishSandboxSessionFromEnvelope may reach a box: `resume-only`
+ * never creates one; `create-or-restore` may, and requires the
+ * SandboxCreateAdmission lease admission issued to the elected spawner. */
+export type EstablishSandboxSessionOptions = EstablishSandboxSessionCommonOptions &
+  (
+    | { recovery: "resume-only" }
+    | {
+        recovery: "create-or-restore";
+        /** The permission to create this box (AcquireLeaseResult spawner's
+         * createAdmission). A compute sandbox's agent is enrolled under its
+         * lease identity. */
+        admission: SandboxCreateAdmission;
+      }
+  );
+
+type EstablishSandboxSessionCommonOptions = {
+  sessionId: string;
+  loadHostWorkspaceArchive?: (ref: WorkspaceArchiveObjectRef) => Promise<WorkspaceArchiveSpool>;
+  backendOverride?: SandboxBackend;
+  environment?: Record<string, string>;
+  onSandboxCreated?: SandboxCreatedCallback;
+  /** Durable lease owners fence the attempt before invoking a provider create.
+   * Called for each physical attempt, including logical-image fallback. A
+   * rejected hook prevents dispatch; a lost create reply is never permission
+   * to invoke the fallback under the same unresolved operation. */
+  onBeforeSandboxCreate?: (
+    settings: Settings,
+    intent?: ModalCreateIntent,
+    providerContext?: unknown,
+  ) => Promise<void>;
+  /** Called after archive hydration but immediately before the exact workspace
+   * fingerprint probe. Lease-aware callers persist `verifying` here so a box
+   * is never observable as ready while verification is in flight. */
+  onWorkspaceRestoreVerifying?: (descriptor: WorkspaceArchiveDescriptor) => Promise<void>;
+  metrics?: RuntimeMetricsHooks;
+  /** Exact pre-optimization sandbox settings. When a provider-immutable rig
+   * image is missing, retry from this logical image identity rather than
+   * guessing from a possibly absent tag or falling through to provider
+   * defaults. */
+  logicalFallbackSettings?: Settings;
+  /** Isolated conformance-test/embedding seam. Ordinary runtime callers use
+   * the validated provider registry. */
+  clientFactory?: (
+    backend: SandboxBackend,
+    settings: Settings,
+    environment: Record<string, string>,
+  ) => unknown;
+};
+
+/** The lease a created compute box's agent is enrolled under. */
+function computeCreateIdentity(admission: SandboxCreateAdmission): ComputeCreateIdentity {
+  return {
+    accountId: admission.accountId,
+    workspaceId: admission.workspaceId,
+    sandboxGroupId: admission.sandboxGroupId,
+  };
+}
+
+async function establishAdmittedSandboxSession(
+  settings: Settings,
+  envelope: Record<string, unknown> | null,
+  opts: EstablishSandboxSessionCommonOptions & {
     recovery: "create-or-restore" | "resume-only";
-    loadHostWorkspaceArchive?: (ref: WorkspaceArchiveObjectRef) => Promise<WorkspaceArchiveSpool>;
-    backendOverride?: SandboxBackend;
-    environment?: Record<string, string>;
-    /** The lease a created box belongs to. A compute sandbox's agent is
-     * enrolled under it, so creating one requires it; other backends ignore it. */
-    createIdentity?: ComputeCreateIdentity;
-    onSandboxCreated?: SandboxCreatedCallback;
-    /** Durable lease owners fence the attempt before invoking a provider create.
-     * Called for each physical attempt, including logical-image fallback. A
-     * rejected hook prevents dispatch; a lost create reply is never permission
-     * to invoke the fallback under the same unresolved operation. */
-    onBeforeSandboxCreate?: (
-      settings: Settings,
-      intent?: ModalCreateIntent,
-      providerContext?: unknown,
-    ) => Promise<void>;
-    /** Called after archive hydration but immediately before the exact workspace
-     * fingerprint probe. Lease-aware callers persist `verifying` here so a box
-     * is never observable as ready while verification is in flight. */
-    onWorkspaceRestoreVerifying?: (descriptor: WorkspaceArchiveDescriptor) => Promise<void>;
-    metrics?: RuntimeMetricsHooks;
-    /** Exact pre-optimization sandbox settings. When a provider-immutable rig
-     * image is missing, retry from this logical image identity rather than
-     * guessing from a possibly absent tag or falling through to provider
-     * defaults. */
-    logicalFallbackSettings?: Settings;
-    /** Isolated conformance-test/embedding seam. Ordinary runtime callers use
-     * the validated provider registry. */
-    clientFactory?: (
-      backend: SandboxBackend,
-      settings: Settings,
-      environment: Record<string, string>,
-    ) => unknown;
+    admission: SandboxCreateAdmission | null;
   },
 ): Promise<EstablishedSandboxSession> {
   const envelopeBackend =
@@ -2319,6 +2367,9 @@ export async function establishSandboxSessionFromEnvelope(
   // entering this seam. This is the SOLE archive-replay path, shared by the
   // NotFound warm-reattach path and the cold-restore branch (b) below.
   const coldRestore = async (resumeFallbackState?: unknown): Promise<EstablishedSandboxSession> => {
+    // Only the holder lease admission elected may create a box.
+    const admission = opts.admission;
+    if (!admission) throw new SandboxCreateNotAdmittedError(backend);
     // Parse/verify lazily: a warm resume-by-id does not consume its retained
     // archive, so a legacy live box remains resumable. Creation/restoration is
     // the boundary that requires complete durable metadata.
@@ -2454,7 +2505,7 @@ export async function establishSandboxSessionFromEnvelope(
         if (backend === "compute") {
           return await candidate.create!(
             { manifest: createManifest },
-            opts.createIdentity ? { opengeniCreateIdentity: opts.createIdentity } : undefined,
+            { opengeniCreateIdentity: computeCreateIdentity(admission) },
           );
         }
         return await candidate.create!({ manifest: createManifest });

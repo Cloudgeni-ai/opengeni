@@ -2507,6 +2507,8 @@ export const FORCE_RLS_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
+  // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
+  "scheduled_task_fire_state",
   "scheduled_task_personal_resource_authorities",
   "scheduled_task_personal_resource_snapshots",
   "scheduled_task_reusable_connection_materializations",
@@ -2545,6 +2547,7 @@ export const FORCE_RLS_TABLES = [
   "session_list_snapshots",
   "session_mcp_servers",
   "session_message_search_texts",
+  "session_opening_search",
   "session_pending_tool_calls",
   "session_pins",
   "session_realtime_connections",
@@ -2974,6 +2977,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
+  // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
+  "scheduled_task_fire_state",
   "scheduled_task_schedule_outbox",
   "scheduled_task_start_pacing",
   "secret_approval_rules",
@@ -3349,6 +3354,7 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "scheduled_tasks",
   "session_attempt_codemode_calls",
   "session_attempt_model_context_snapshots",
+  "session_opening_search",
   "session_turn_startup_milestones",
   "site_auth_connections",
   // 1557_sticky_tool_data_marks: when a manager last reset a target.

@@ -4,7 +4,7 @@ import {
   dbSearchPath,
   getSettings,
   environmentsEncryptionKeyBytes,
-  resolveNatsControlPlaneAuth,
+  resolveNatsComponentAuth,
 } from "@opengeni/config";
 import {
   configureChildLifecycleNotices,
@@ -25,6 +25,7 @@ import {
 import { createObjectStorage } from "@opengeni/storage";
 import type { ActivityDependencies, SharedActivityServices } from "./activities/types";
 import { observabilityEventBusOptions } from "./observability-metrics";
+import { controlSignedEventBusOptions } from "./control-signing";
 import { buildPersonalGitHubGitCredentials } from "./personal-github-git-credentials";
 import { createStandaloneConnectionCredentialsPort } from "./standalone-git-credentials";
 import { loadOnePasswordVaultProvider } from "./onepassword-vault-provider";
@@ -59,7 +60,7 @@ export function createSharedActivityServices(
             ...databasePasswordFileOptions(settings),
             onCredentialEvent: observeDatabaseCredentialEvents("worker-activities", observability),
           });
-      const controlPlaneAuth = resolveNatsControlPlaneAuth(settings);
+      const controlPlaneAuth = resolveNatsComponentAuth(settings, "worker");
       const db = dependencies.db ?? dbClient!.db;
       const resolvedSettings = (await resolveCatalogSettings(db, settings)).settings;
       // Child lifecycle notice producers are process-global in @opengeni/db;
@@ -82,7 +83,7 @@ export function createSharedActivityServices(
           controlPlaneAuth
             ? { user: controlPlaneAuth.user, pass: controlPlaneAuth.password }
             : undefined,
-          observabilityEventBusOptions(observability),
+          controlSignedEventBusOptions(settings, observabilityEventBusOptions(observability)),
         ));
       // Compute sandboxes reach their agent over this process's bus and database.
       installComputeAgentPlane({ db, bus });

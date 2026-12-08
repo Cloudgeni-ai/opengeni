@@ -685,7 +685,7 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
       `${publicOrigin}/workspaces/${personalWorkspaceId}/organization?section=people`,
       { waitUntil: "domcontentloaded" },
     );
-    await ownerPage.getByRole("heading", { name: "People", exact: true }).first().waitFor();
+    await ownerPage.getByRole("heading", { name: "Members", exact: true }).first().waitFor();
     await ownerPage.getByRole("button", { name: "Invite people", exact: true }).first().click();
     await ownerPage.getByRole("heading", { name: "Invite people", exact: true }).waitFor();
     const inviteEmail = ownerPage.getByRole("textbox", { name: "Email addresses" });
