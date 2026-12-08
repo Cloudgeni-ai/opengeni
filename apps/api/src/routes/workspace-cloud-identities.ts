@@ -235,7 +235,7 @@ export function registerWorkspaceCloudIdentityRoutes(
       deps.db,
       deps.settings,
       (await getOrganizationIdentityIssuerKey(deps.db, accountId)) ?? key,
-      () => authorizeOrganizationIntegrationAdministration(c, deps, accountId, true),
+      () => authorizeOrganizationAdministrator(c, deps, accountId),
     );
   };
 

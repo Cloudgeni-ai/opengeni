@@ -16,6 +16,7 @@ import {
   resolveWorkspaceCredentialProvider,
   updateOrganizationWebhook,
   upsertOrganizationCredentialProvider,
+  upsertWorkspaceAwsRole,
   type DbClient,
 } from "@opengeni/db";
 import {
@@ -289,6 +290,23 @@ describe("workspace integration routes", () => {
       awsRole: { externalId: string };
     };
     expect(recreated.awsRole.externalId).not.toBe(awsRole.externalId);
+
+    // A web-identity role is changed only through its cloud identity: the
+    // external-ID route would silently keep web identity.
+    await upsertWorkspaceAwsRole(client.db, {
+      accountId,
+      workspaceId,
+      roleArn,
+      externalId: recreated.awsRole.externalId,
+      region: "eu-north-1",
+      durationSeconds: null,
+      enabled: true,
+      federation: "web_identity",
+      createdBySubjectId: subjectId,
+    });
+    const legacy = await call("PUT", "/aws-role", { roleArn, region: "eu-west-1" }, target);
+    expect(legacy.status).toBe(409);
+    expect(await legacy.text()).toContain("/cloud-identities/aws");
     await call("DELETE", "/aws-role", undefined, target);
   });
 

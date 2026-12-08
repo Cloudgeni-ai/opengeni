@@ -714,15 +714,21 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
     const publication = await administrationResponse(() =>
       publishOrganizationIdentityIssuerAndRecord(deps.db, deps.settings, key, authorize),
     );
+    const jwksUri = organizationIdentityJwksUrl(issuerBase, key.accountId);
+    // Written is not seen: say when the next key's day has not started.
+    const unseen =
+      publication.published && key.nextKeyId && !publication.nextPublishedAt
+        ? `Written, but ${jwksUri} ${publication.listed.after === false ? "does not list the next key yet" : "could not be read"}. Make it publicly readable; the next key signs a day after it first shows there.`
+        : null;
     return {
       issuer: organizationIdentityIssuerUrl(issuerBase, key.accountId),
-      jwksUri: organizationIdentityJwksUrl(issuerBase, key.accountId),
+      jwksUri,
       signingKeyId: key.keyId,
       nextKeyId: key.nextKeyId,
       previousKeyId: key.previousKeyId,
       rotatedAt: key.rotatedAt?.toISOString() ?? null,
       published: publication.published,
-      message: publication.message,
+      message: publication.message ?? unseen,
     };
   };
   const noIssuer = () =>

@@ -368,6 +368,13 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
       await shared.admin`update organization_identity_issuers
         set next_published_at = null where account_id = ${accountId}::uuid`;
       serveStale = true;
+      const lagPublish = await send(
+        owner,
+        "POST",
+        `/v1/organizations/${accountId}/identity/publish`,
+      );
+      expect(lagPublish.status, lagPublish.text).toBe(200);
+      expect(JSON.parse(lagPublish.text).message).toContain("does not list the next key yet");
       const lagging = await send(owner, "POST", `/v1/organizations/${accountId}/identity/rotate`);
       expect(lagging.status).toBe(409);
       expect(lagging.text).toContain(`does not list the next key ${after.next_key_id} yet`);

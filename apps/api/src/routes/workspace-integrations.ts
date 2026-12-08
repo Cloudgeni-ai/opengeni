@@ -335,6 +335,18 @@ export function registerWorkspaceIntegrationRoutes(
     }
     const request = await integrationBody(c, PutWorkspaceAwsRoleRequest);
     await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, "aws");
+    // This route only knows external IDs: a web-identity role keeps its mode
+    // on an update, so changing it here would either break it or be ignored.
+    const existing = await getWorkspaceAwsRole(deps.db, {
+      accountId: grant.accountId,
+      workspaceId,
+    });
+    if (existing?.federation === "web_identity") {
+      throw new HTTPException(409, {
+        message:
+          'This workspace\'s AWS role uses web identity. Change it with PUT /v1/workspaces/{workspaceId}/cloud-identities/aws (with "federation": "external_id" to switch to an external ID).',
+      });
+    }
     const { row, created } = await upsertWorkspaceAwsRole(deps.db, {
       accountId: grant.accountId,
       workspaceId,
