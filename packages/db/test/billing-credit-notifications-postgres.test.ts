@@ -352,14 +352,13 @@ test("the inbox read leaves out used-up and low credits once over, and a failed 
   const low = await raise("low_balance");
   const exhausted = await raise("exhausted");
   const spend = await raise("unusual_spend");
-  // Before any balance check, and while the credits are still used up, all stay.
-  expect(await listed(true)).toEqual([spend, exhausted, low, failed]);
+  // Before any balance check, and while the credits are still used up, they
+  // stay; the low balance they ended does not.
+  expect(await listed(true)).toEqual([spend, exhausted, failed]);
   await balance(true, true);
-  expect(await listed(true)).toEqual([spend, exhausted, low, failed]);
-  // A plan refill or purchase ends "used up"; above the threshold, "low" too.
+  expect(await listed(true)).toEqual([spend, exhausted, failed]);
+  // A plan refill or purchase ends "used up"; the earlier low balance stays ended.
   await balance(true, false);
-  expect(await listed(true)).toEqual([spend, low, failed]);
-  await balance(false, false);
   expect(await listed(true)).toEqual([spend, failed]);
   // Only a credit purchase after the failed top-up ends it.
   await ledger(a.accountId, 10_000_000, "credit_topup", 1);
@@ -368,6 +367,38 @@ test("the inbox read leaves out used-up and low credits once over, and a failed 
   expect(await listed(true)).toEqual([spend]);
   // The billing listing still reads every undismissed notice.
   expect(await listed(false)).toEqual([spend, exhausted, low, failed]);
+});
+
+test("the inbox read shows only the current balance incident as the detector runs", async () => {
+  if (!client) return;
+  const a = await account();
+  const current = async () =>
+    (await listBillingCreditNotifications(client!.db, { ...a, currentOnly: true })).map(
+      (notice) => notice.id,
+    );
+  const step = async (amount: number, type = "grant") => {
+    await ledger(a.accountId, amount, type);
+    await due(a.accountId);
+    return evaluateBillingCreditAlerts(client!.db, a.accountId);
+  };
+  await step(20_000_000);
+  // $5 left, below the $10 threshold: low.
+  const low = await step(-15_000_000, "model_usage");
+  expect(await current()).toEqual(low);
+  // A grant back above the threshold ends it, with no notice of its own.
+  expect(await step(10_000_000)).toEqual([]);
+  expect(await current()).toEqual([]);
+  // Used up, refilled part-way (still low), used up again: only the newest shows.
+  const first = await step(-15_000_000, "model_usage");
+  expect(await current()).toEqual(first);
+  expect(await step(3_000_000)).toEqual([]);
+  expect(await current()).toEqual([]);
+  const second = await step(-3_000_000, "model_usage");
+  expect(second).toHaveLength(1);
+  expect(await current()).toEqual(second);
+  expect((await listBillingCreditNotifications(client.db, a)).map((notice) => notice.kind)).toEqual(
+    ["exhausted", "exhausted", "low_balance"],
+  );
 });
 
 test("pending plan expiry is exhausted before maintenance writes an expiry debit", async () => {

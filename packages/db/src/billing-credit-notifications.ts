@@ -419,10 +419,14 @@ export async function listBillingCreditNotifications(
     accountId: string;
     subjectId: string;
     /**
-     * Leave out notices whose state is over: used-up or low credits once the
-     * organization's latest balance check no longer finds it so (a purchase,
-     * plan refill or grant), and a failed top-up once a later credit purchase
-     * went through. The inbox reads this; the billing listing reads all.
+     * Leave out notices whose state is over. Used-up and low credits show
+     * only for the current incident: while the organization's latest balance
+     * check still finds it so (a purchase, plan refill or grant creates no
+     * notice of its own), and only the newest crossing, unless a later notice
+     * ended it (credits added; used-up credits after low ones, a low balance
+     * after used-up ones). A failed top-up stops showing once a later credit
+     * purchase went through. The inbox reads this; the billing listing reads
+     * every undismissed notice.
      */
     currentOnly?: boolean;
   },
@@ -445,8 +449,12 @@ export async function listBillingCreditNotifications(
       left join billing_credit_alert_settings s on s.account_id=n.account_id
       where n.account_id=${input.accountId}::uuid and d.subject_id=${input.subjectId} and d.dismissed_at is null
       and (not ${currentOnly}::boolean or (
-        not (n.kind='exhausted' and s.exhausted_active is false)
-        and not (n.kind='low_balance' and s.low_active is false)
+        not (n.kind='exhausted' and (s.exhausted_active is false
+          or exists(select 1 from billing_credit_notifications l where l.account_id=n.account_id
+            and l.kind in ('exhausted','low_balance','topup_success') and (l.created_at,l.id)>(n.created_at,n.id))))
+        and not (n.kind='low_balance' and (s.low_active is false
+          or exists(select 1 from billing_credit_notifications l where l.account_id=n.account_id
+            and l.kind in ('low_balance','exhausted','topup_success') and (l.created_at,l.id)>(n.created_at,n.id))))
         and not (n.kind='topup_failed' and exists(select 1 from credit_ledger_entries e
           where e.account_id=n.account_id and e.type='credit_topup' and e.amount_micros>0 and e.created_at>n.created_at))))
       order by n.created_at desc,n.id desc limit 100`,
