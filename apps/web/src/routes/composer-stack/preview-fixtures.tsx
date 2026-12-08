@@ -171,6 +171,14 @@ export function previewSession(state: StackPreviewState): Session {
 }
 
 export function previewGoal(state: StackPreviewState) {
+  // `?goal=done`: a goal the agent already completed (its landmark is in the transcript).
+  if (new URLSearchParams(window.location.search).get("goal") === "done") {
+    return galleryGoal({
+      status: "completed",
+      text: "Make the status stack above the composer compact",
+      evidence: "Status row shipped and verified in light and dark.",
+    });
+  }
   return state === "all"
     ? galleryGoal({
         text: "Make the status stack above the composer compact",

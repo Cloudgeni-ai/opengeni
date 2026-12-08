@@ -6,6 +6,7 @@
 //   theme = dark | light
 //   desktop = macos | windows   (the desktop shell's platform attribute)
 //   skill = new | update | remove   (a pending Skill review after the last message)
+//   goal = done   (a completed goal)
 //   scenario = a lab scenario id for the idle timeline (default long), e.g. history
 // Screenshots and measurements for the composer-stack design review use this page.
 import {
