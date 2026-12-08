@@ -290,31 +290,35 @@ No Opengeni VM, model or Opengeni image is created then; `host_bundle` and
 
    ```bash
    name=<host name> secret=<terraform output host_certificate_secrets[name]> ns=<namespace>
-   # In a private directory that is removed on exit: it holds the key.
-   ( set -e; umask 077; work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; cd "$work"
+   # In a private directory, with this attempt's own pod and secret; all are
+   # removed on exit, so a failed attempt can simply be run again.
+   ( set -eo pipefail; umask 077; work=$(mktemp -d); run=issue-$(date +%s)
+   trap 'kubectl -n "$ns" delete pod/$run secret/$run --ignore-not-found >/dev/null; rm -rf "$work"' EXIT
+   cd "$work"
    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
      -keyout host.key -subj "/CN=$name" -out host.csr
-   kubectl -n "$ns" create secret generic issue-csr --from-file=host.csr
+   kubectl -n "$ns" create secret generic "$run" --from-file=host.csr
    kubectl -n "$ns" apply -f - <<EOF
    apiVersion: v1
    kind: Pod
-   metadata: {name: issue}
+   metadata: {name: $run}
    spec:
      restartPolicy: Never
      securityContext: {runAsUser: 65532, runAsGroup: 65532}
      volumes:
        - {name: a, secret: {secretName: <computeControl.hostsTls.secretName>}}
-       - {name: csr, secret: {secretName: issue-csr}}
+       - {name: csr, secret: {secretName: $run}}
      containers:
        - name: issue
          image: ghcr.io/cloudgeni-ai/opengeni-compute-control:<tag>
          args: [issue-host-certificate, --name, "$name", --csr, /csr/host.csr, --authority, /a]
          volumeMounts: [{name: a, mountPath: /a}, {name: csr, mountPath: /csr}]
    EOF
-   kubectl -n "$ns" wait pod issue --for=jsonpath='{.status.phase}'=Succeeded
-   kubectl -n "$ns" logs issue | grep -v '^issued' >host.pem
-   kubectl -n "$ns" delete pod issue; kubectl -n "$ns" delete secret issue-csr
-   kubectl -n "$ns" get secret <computeControl.hostsTls.secretName> -o jsonpath='{.data.ca\.crt}' | base64 -d >ca.crt
+   kubectl -n "$ns" wait "pod/$run" --for=jsonpath='{.status.phase}'=Succeeded
+   kubectl -n "$ns" logs "$run" | grep -v '^issued' >host.pem
+   ca=$(kubectl -n "$ns" get secret <computeControl.hostsTls.secretName> -o jsonpath='{.data.ca\.crt}')
+   printf %s "$ca" | base64 -d >ca.crt
+   test -s host.pem && test -s ca.crt
    jq -n --rawfile ca ca.crt --rawfile key host.key --rawfile cert host.pem \
      '{ca: $ca, key: $key, cert: $cert}' >handoff.json
    az keyvault secret set --vault-name <terraform output key_vault> --name "$secret" \
