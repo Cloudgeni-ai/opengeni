@@ -1,5 +1,12 @@
 # @opengeni/artifact-tool
 
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+
 ## 6.46.1
 
 ### Patch Changes

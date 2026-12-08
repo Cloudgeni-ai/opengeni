@@ -39,6 +39,12 @@ export type SessionIntegrationCapabilityCardProps = {
   /** Exact host route the provider returns to after a full-page redirect. */
   returnUrl: string;
   onConfigured?: (() => void | Promise<void>) | undefined;
+  /**
+   * The chat card this is (its timeline item id): a card that finds setup
+   * already done settles its own wait once, apart from earlier cards for the
+   * same capability in the chat.
+   */
+  cardId?: string | undefined;
 };
 
 /**
@@ -66,6 +72,7 @@ function ScopedCard({
   rationale = "",
   returnUrl,
   onConfigured,
+  cardId,
 }: SessionIntegrationCapabilityCardProps) {
   const t = useOpenGeniText();
   const definitionId = integrationDefinitionIdFromCapabilityId(capabilityId) ?? capabilityId;
@@ -80,6 +87,7 @@ function ScopedCard({
     returnUrl,
     windows,
     onConfigured,
+    cardId,
   });
   const { availability, attempt, busy, waiting, error, chatAccessFailed, notRequester } = flow;
   // The button the person pressed disappears as the card changes step; move
@@ -220,7 +228,10 @@ function ScopedCard({
       expanded={false}
       complete={availability.kind === "connected"}
       completeLabel={t("sessionIntegrationCapabilityCard.connected")}
-      actionLabel={t("sessionIntegrationCapabilityCard.connectName", { name: presentation.name })}
+      actionLabel={t("sessionIntegrationCapabilityCard.connect")}
+      actionAriaLabel={t("sessionIntegrationCapabilityCard.connectName", {
+        name: presentation.name,
+      })}
       opensDialog={false}
       busy={busy || availability.kind === "loading"}
       note={t("sessionIntegrationCapabilityCard.note")}

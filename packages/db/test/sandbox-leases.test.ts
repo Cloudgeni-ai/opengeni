@@ -57,6 +57,7 @@ import {
   requestDueSandboxRotationsGlobal,
   touchLeaseHolder,
   withWorkspaceSessionActivityRls,
+  withRlsContext,
   workspaceArchiveCaptureDeadlineElapsed,
   SandboxCheckpointArtifactRegistrationConflictError,
   SandboxImageConflictError,
@@ -2980,6 +2981,52 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     expect(roles).toEqual(["attached", "spawner"]);
     const row = await readRow(fresh.workspaceId, fresh.groupId);
     expect(row?.refcount).toBe(2);
+  }, 60_000);
+
+  test("only first materialization waits for the sandbox group admission advisory fence", async () => {
+    if (!available) return;
+    const { accountId, workspaceId, groupId: sandboxGroupId } = await freshWorkspace();
+    const absentGroupId = crypto.randomUUID();
+    const input = {
+      accountId,
+      workspaceId,
+      sandboxGroupId,
+      kind: "turn",
+      holderId: "first",
+      backend: "modal",
+      leaseTtlMs: 45_000,
+      sandboxPlanLimits: "unbounded_test_fixture",
+    } as const;
+    const first = await acquireLease(db, input);
+    expect(first.role).toBe("spawner");
+
+    await admin.begin(async (blocker) => {
+      for (const id of [sandboxGroupId, absentGroupId]) {
+        await blocker`select pg_advisory_xact_lock(hashtextextended(${`sandbox-lease-admission:${workspaceId}:${id}`}, 0))`;
+      }
+      const acquireWithLockTimeout = (groupId: string) =>
+        withRlsContext(db, { accountId, workspaceId }, async (scopedDb) => {
+          await scopedDb.execute(sql`set local lock_timeout = '1s'`);
+          return acquireLease(scopedDb, { ...input, sandboxGroupId: groupId, holderId: "second" });
+        });
+
+      // The absent row really is fenced; nobody may elect a spawner here.
+      await expect(acquireWithLockTimeout(absentGroupId)).rejects.toHaveProperty(
+        "cause.code",
+        "55P03",
+      );
+      // The existing row is its own fence; this attach still checks and
+      // mutates it under the tuple lock, but doesn't join the advisory queue.
+      const attached = await acquireWithLockTimeout(sandboxGroupId);
+      expect(attached.role).toBe("attached");
+      expect(attached.lease.leaseEpoch).toBe(first.lease.leaseEpoch);
+      expect(attached.lease.refcount).toBe(2);
+    });
+
+    expect((await readRow(workspaceId, absentGroupId)) ?? null).toBeNull();
+    expect((await acquireLease(db, { ...input, sandboxGroupId: absentGroupId })).role).toBe(
+      "spawner",
+    );
   }, 60_000);
 
   test("(2) epoch fence on the HEARTBEAT path: a stale-epoch owner self-evicts and does NOT refresh expires_at", async () => {

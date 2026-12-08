@@ -2716,6 +2716,8 @@ export const FORCE_RLS_TABLES = [
   "workspace_artifact_uploads",
   "workspace_artifact_versions",
   "workspace_artifacts",
+  // 1877_workspace_aws_roles: the IAM role a workspace's agent commands assume.
+  "workspace_aws_roles",
   "workspace_captures",
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
@@ -3121,6 +3123,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "video_generation_references",
   "workspace_artifact_uploads",
   "workspace_artifacts",
+  // 1877_workspace_aws_roles: the IAM role a workspace's agent commands assume.
+  "workspace_aws_roles",
   "workspace_captures",
   "workspace_codex_subscription_preferences",
   "workspace_control_events",

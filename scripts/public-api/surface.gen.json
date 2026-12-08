@@ -3260,6 +3260,39 @@
       ]
     },
     {
+      "method": "DELETE",
+      "path": "/v1/workspaces/:workspaceId/aws-role",
+      "sdk": [
+        "deleteWorkspaceAwsRole"
+      ],
+      "request": [],
+      "response": []
+    },
+    {
+      "method": "GET",
+      "path": "/v1/workspaces/:workspaceId/aws-role",
+      "sdk": [
+        "getWorkspaceAwsRole"
+      ],
+      "request": [],
+      "response": [
+        "GetWorkspaceAwsRoleResponse"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/workspaces/:workspaceId/aws-role",
+      "sdk": [
+        "putWorkspaceAwsRole"
+      ],
+      "request": [
+        "PutWorkspaceAwsRoleRequest"
+      ],
+      "response": [
+        "PutWorkspaceAwsRoleResponse"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/v1/workspaces/:workspaceId/bot-templates",
       "sdk": [
@@ -16238,7 +16271,7 @@
         "output"
       ],
       "shape": {
-        "$": "enum=[\"\\\"later_message\\\"\",\"\\\"no_card\\\"\",\"\\\"not_applicable\\\"\",\"\\\"not_ready\\\"\",\"\\\"not_requester\\\"\",\"\\\"session_closed\\\"\"]"
+        "$": "enum=[\"\\\"later_message\\\"\",\"\\\"no_card\\\"\",\"\\\"not_applicable\\\"\",\"\\\"not_ready\\\"\",\"\\\"not_requester\\\"\",\"\\\"not_waiting\\\"\",\"\\\"session_closed\\\"\"]"
       }
     },
     "CapabilitySource": {
@@ -18593,8 +18626,10 @@
       "shape": {
         "$": "union=[\"0\",\"1\"]",
         "$|0": "object",
+        "$|0.alreadyDone": "boolean?",
         "$|0.capabilityId": "string!",
         "$|1": "object",
+        "$|1.alreadyDone": "boolean?",
         "$|1.connectionId": "string!"
       }
     },
@@ -21438,6 +21473,16 @@
         "$.cursor": "string?",
         "$.limit": "integer?",
         "$.period": "ref(UsageAllowancePeriod)?"
+      }
+    },
+    "GetWorkspaceAwsRoleResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.awsRole": "ref(WorkspaceAwsRole)! null",
+        "$.deploymentEnabled": "boolean!"
       }
     },
     "GetWorkspaceCaptureFileResponse": {
@@ -28930,6 +28975,27 @@
         "$|role=custom.permissions": "array!",
         "$|role=custom.permissions[]": "ref(Permission)",
         "$|role=custom.role": "const!=[\"\\\"custom\\\"\"]"
+      }
+    },
+    "PutWorkspaceAwsRoleRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.durationSeconds": "integer? null",
+        "$.enabled": "boolean?",
+        "$.region": "string? null",
+        "$.roleArn": "string!"
+      }
+    },
+    "PutWorkspaceAwsRoleResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.awsRole": "ref(WorkspaceAwsRole)!"
       }
     },
     "PutWorkspaceCredentialProviderRequest": {
@@ -38382,6 +38448,22 @@
         "$.workspaceId": "string!"
       }
     },
+    "WorkspaceAwsRole": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.createdAt": "string!",
+        "$.durationSeconds": "integer! null",
+        "$.enabled": "boolean!",
+        "$.externalId": "string!",
+        "$.region": "string! null",
+        "$.roleArn": "string!",
+        "$.updatedAt": "string!",
+        "$.workspaceId": "string!"
+      }
+    },
     "WorkspaceBotTemplate": {
       "io": [
         "output"
@@ -43477,9 +43559,12 @@
       "CredentialProviderResponse": "type",
       "deleteOrganizationCredentialProvider": "value",
       "deleteOrganizationWebhook": "value",
+      "deleteWorkspaceAwsRole": "value",
       "getOrganizationCredentialProvider": "value",
       "GetOrganizationCredentialProviderResponse": "type",
       "getOrganizationWebhook": "value",
+      "getWorkspaceAwsRole": "value",
+      "GetWorkspaceAwsRoleResponse": "type",
       "GetWorkspaceCredentialProviderResponse": "type",
       "getWorkspaceInheritedIntegrations": "value",
       "getWorkspaceWebhook": "value",
@@ -43505,6 +43590,9 @@
       "putOrganizationCredentialProvider": "value",
       "PutOrganizationCredentialProviderRequest": "type",
       "PutOrganizationCredentialProviderResponse": "type",
+      "putWorkspaceAwsRole": "value",
+      "PutWorkspaceAwsRoleRequest": "type",
+      "PutWorkspaceAwsRoleResponse": "type",
       "PutWorkspaceCredentialProviderRequest": "type",
       "PutWorkspaceCredentialProviderResponse": "type",
       "redeliverOrganizationWebhookDelivery": "value",
@@ -43529,6 +43617,7 @@
       "verifyOpenGeniSignature": "value",
       "verifyWebhookEvent": "value",
       "WORKSPACE_WEBHOOK_EVENT_TYPES": "value",
+      "WorkspaceAwsRole": "type",
       "WorkspaceCredentialProvider": "type",
       "WorkspaceInheritedIntegrationsResponse": "type",
       "WorkspaceSandboxImages": "type",
@@ -45079,6 +45168,7 @@
       "registerCodeEditor": "value"
     },
     "@opengeni/react/in-chat-connect-model": {
+      "addedSetupServer": "value",
       "authNeededPresentation": "value",
       "AuthNeededPresentation": "type",
       "canFinishPreparedMcpSetup": "value",
@@ -45103,6 +45193,7 @@
       "isAgentCapabilityRequest": "value",
       "isInChatConnectRequest": "value",
       "isPreparedMcpSetup": "value",
+      "isServerAddRequest": "value",
       "McpCapabilityConnect": "type",
       "McpCapabilityConnectInput": "type",
       "providerLabel": "value",

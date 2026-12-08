@@ -14,7 +14,22 @@ import {
   selectedSessionRemoteMcpTargets,
   type NormalizedRunCredentialMaterial,
 } from "@opengeni/runtime";
-import { workspaceCredentialProviderResolver } from "./workspace-credential-provider";
+import { workspaceAwsRoleResolver } from "./aws-role-run-credentials";
+import {
+  nextRunCredentialRenewalDelay,
+  RUN_CREDENTIAL_MAX_RETRY_MS,
+  RUN_CREDENTIAL_MIN_REFRESH_MS,
+  runCredentialRenewalExpiry,
+} from "./run-credential-renewal";
+import {
+  CredentialProviderError,
+  workspaceCredentialProviderResolver,
+} from "./workspace-credential-provider";
+
+// Next to an AWS role, a renewal waits at most this long for the provider, so
+// the AWS keys' renewal or withdrawal is written in time; a slower provider
+// answer is used by the next renewal.
+const PROVIDER_RENEWAL_WAIT_MS = 20_000;
 
 export type RunCredentialResolutionContext = {
   db: Database;
@@ -32,12 +47,19 @@ export type RunCredentialResolutionContext = {
   localMcpServerIds?: readonly string[];
   /** Exact execution selection, resolved once at the turn policy boundary. */
   effectiveTools: readonly ToolRef[];
+  /** Test seam: how long a renewal next to an AWS role waits for the provider. */
+  providerRenewalWaitMs?: number;
 };
 
 export type BoundRunCredentialResolver = {
   resolve(input: {
     purpose: "provision" | "renewal";
     forceRefresh: boolean;
+    /**
+     * A timer renewal: a source that is not due keeps its material. Without
+     * it (an explicit refresh), every source renews.
+     */
+    scheduled?: boolean;
   }): Promise<NormalizedRunCredentialMaterial | null>;
 };
 
@@ -137,7 +159,16 @@ export async function bindRunCredentialResolver(
     (input.effectiveSandboxBackend === "none"
       ? undefined
       : input.connectionCredentials?.runCredentials);
-  if (!resolver) return null;
+  // The workspace's AWS role adds to whichever provider applies; it never
+  // replaces it.
+  const awsRoleResolver =
+    input.settings && input.effectiveSandboxBackend !== "none"
+      ? await workspaceAwsRoleResolver(input.db, input.settings, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+        })
+      : null;
+  if (!resolver && !awsRoleResolver) return null;
   const rootSessionId = await getSessionRootId(input.db, input.workspaceId, input.session.id);
   if (!rootSessionId) {
     throw new Error(`cannot resolve run credentials for missing session ${input.session.id}`);
@@ -162,10 +193,191 @@ export async function bindRunCredentialResolver(
       forceRefresh: false,
     }),
   );
+  const resolveProvided = async (request: RunCredentialsRequest) =>
+    normalizeRunCredentialsResolution(await resolver!(request), scope);
+  if (!awsRoleResolver) {
+    return {
+      resolve: async ({ purpose, forceRefresh }) =>
+        await resolveProvided({ ...frozenRequest, purpose, forceRefresh }),
+    };
+  }
+  // Next to an AWS role, each source renews on its own schedule, and the
+  // generation's renewAt is the earliest of them. A renewal calls the
+  // provider only when it is due (with the caller's forceRefresh), so AWS
+  // retries never call it. A failed provider renewal keeps its material
+  // until that material expires and retries on its own backoff, so it never
+  // holds back the AWS keys' renewal or withdrawal. The AWS resolver re-reads
+  // the role every time and calls STS only when its keys need it.
+  let provided: {
+    material: NormalizedRunCredentialMaterial | null;
+    dueAt: number;
+  } | null = null;
+  let providerRetryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
+  // Set while the provider's last renewal failed.
+  let providerFailure: string | null = null;
+  let providerInFlight: Promise<void> | null = null;
+  const fetchProvided = async (request: RunCredentialsRequest): Promise<void> => {
+    try {
+      const material = await resolveProvided(request);
+      const settledAt = Date.now();
+      provided = {
+        material,
+        dueAt:
+          settledAt +
+          nextRunCredentialRenewalDelay(runCredentialRenewalExpiry(material), settledAt),
+      };
+      providerRetryMs = RUN_CREDENTIAL_MIN_REFRESH_MS;
+      providerFailure = null;
+    } catch (error) {
+      // A failed provision fails as it does without an AWS role.
+      if (request.purpose === "provision") throw error;
+      provided = { material: provided?.material ?? null, dueAt: Date.now() + providerRetryMs };
+      providerRetryMs = Math.min(providerRetryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
+      providerFailure =
+        error instanceof CredentialProviderError
+          ? error.message.slice(0, 300)
+          : error instanceof Error
+            ? error.name
+            : "unknown error";
+    }
+  };
+  const renewProvided = async (
+    request: RunCredentialsRequest,
+    scheduled: boolean,
+  ): Promise<void> => {
+    if (request.purpose === "provision") return await fetchProvided(request);
+    if (scheduled && provided && provided.dueAt - Date.now() > RUN_CREDENTIAL_MIN_REFRESH_MS) {
+      return;
+    }
+    // One provider request at a time; its answer lands whenever it settles.
+    const operation = (providerInFlight ??= fetchProvided(request).finally(() => {
+      providerInFlight = null;
+    }));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = await Promise.race([
+      operation.then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(
+          () => resolve(false),
+          input.providerRenewalWaitMs ?? PROVIDER_RENEWAL_WAIT_MS,
+        );
+      }),
+    ]).finally(() => clearTimeout(timer));
+    if (!waited) {
+      // Still pending: the next renewal comes on the provider's backoff, and
+      // once none of its material is left, the notice says so.
+      provided = { material: provided?.material ?? null, dueAt: Date.now() + providerRetryMs };
+      providerRetryMs = Math.min(providerRetryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
+      providerFailure = "no answer in time";
+    }
+  };
+  // Expired provider material is withdrawn, not served again.
+  const liveProvided = (at: number) => {
+    const material = provided?.material ?? null;
+    return material && (material.expiresAt === null || material.expiresAt.getTime() > at)
+      ? material
+      : null;
+  };
+  let awsRoleRetryMs = 30_000;
+  const resolveAwsRole = async (
+    request: RunCredentialsRequest,
+    scheduled: boolean,
+  ): Promise<{ material: NormalizedRunCredentialMaterial | null; renewAt: number | null }> => {
+    try {
+      const resolution = await awsRoleResolver(request, { scheduled });
+      awsRoleRetryMs = 30_000;
+      return {
+        material: normalizeRunCredentialsResolution(resolution, scope),
+        renewAt: resolution.renewAt ? Date.parse(resolution.renewAt) : null,
+      };
+    } catch (error) {
+      // Unusable AWS material never fails the turn or the provider's renewal.
+      const renewAt = Date.now() + awsRoleRetryMs;
+      awsRoleRetryMs = Math.min(awsRoleRetryMs * 2, RUN_CREDENTIAL_MAX_RETRY_MS);
+      return {
+        material: {
+          ...emptyRunCredentialMaterial(),
+          authNeeded: [
+            {
+              reason: "refresh_failed",
+              providerDomain: "aws.amazon.com",
+              message: `Opengeni could not deliver the workspace's AWS role keys (${error instanceof Error ? error.name : "unknown error"}). It tries again shortly.`,
+            },
+          ],
+        },
+        renewAt,
+      };
+    }
+  };
   return {
-    resolve: async ({ purpose, forceRefresh }) => {
-      const resolution = await resolver({ ...frozenRequest, purpose, forceRefresh });
-      return normalizeRunCredentialsResolution(resolution, scope);
+    resolve: async ({ purpose, forceRefresh, scheduled = false }) => {
+      const request = { ...frozenRequest, purpose, forceRefresh };
+      const [, awsRole] = await Promise.all([
+        resolver ? renewProvided(request, scheduled) : undefined,
+        resolveAwsRole(request, scheduled),
+      ]);
+      const at = Date.now();
+      const base = liveProvided(at);
+      const wakes = [
+        ...(provided ? [provided.dueAt] : []),
+        ...(base?.expiresAt ? [base.expiresAt.getTime()] : []),
+        ...(awsRole.renewAt === null ? [] : [awsRole.renewAt]),
+      ];
+      // An empty generation still withdraws earlier material and carries the
+      // schedule.
+      // Without usable provider material, a failing provider is a notice, so
+      // the renewal is not reported as complete.
+      const providerNotice =
+        providerFailure && !base
+          ? {
+              ...emptyRunCredentialMaterial(),
+              authNeeded: [
+                {
+                  reason: "refresh_failed" as const,
+                  message: `Opengeni could not renew the workspace's credentials from its credential provider (${providerFailure}). It tries again shortly.`,
+                },
+              ],
+            }
+          : null;
+      const merged =
+        mergeRunCredentialMaterial(base ?? providerNotice, awsRole.material) ??
+        (wakes.length ? emptyRunCredentialMaterial() : null);
+      return merged && wakes.length ? { ...merged, renewAt: new Date(Math.min(...wakes)) } : merged;
     },
+  };
+}
+
+function emptyRunCredentialMaterial(): NormalizedRunCredentialMaterial {
+  return { environment: {}, files: [], fileEnvironment: {}, expiresAt: null, authNeeded: [] };
+}
+
+/**
+ * One generation from two independent sources. `overlay` wins for a variable
+ * both set; the earliest expiry drives renewal; notices from both are kept.
+ */
+export function mergeRunCredentialMaterial(
+  base: NormalizedRunCredentialMaterial | null,
+  overlay: NormalizedRunCredentialMaterial | null,
+): NormalizedRunCredentialMaterial | null {
+  if (!base || !overlay) return base ?? overlay;
+  const overlayNames = new Set([
+    ...Object.keys(overlay.environment),
+    ...Object.keys(overlay.fileEnvironment),
+  ]);
+  const keep = (entries: Record<string, string>) =>
+    Object.fromEntries(Object.entries(entries).filter(([name]) => !overlayNames.has(name)));
+  const expiries = [base.expiresAt, overlay.expiresAt].filter(
+    (expiry): expiry is Date => expiry !== null,
+  );
+  const mcp = [...(base.mcp ?? []), ...(overlay.mcp ?? [])];
+  return {
+    environment: { ...keep(base.environment), ...overlay.environment },
+    files: [...base.files, ...overlay.files],
+    fileEnvironment: { ...keep(base.fileEnvironment), ...overlay.fileEnvironment },
+    expiresAt: expiries.length
+      ? new Date(Math.min(...expiries.map((expiry) => expiry.getTime())))
+      : null,
+    authNeeded: [...base.authNeeded, ...overlay.authNeeded],
+    ...(mcp.length ? { mcp } : {}),
   };
 }
