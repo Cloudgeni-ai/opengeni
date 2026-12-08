@@ -39984,12 +39984,37 @@ async function readSessionListForSubject(
                   desc(schema.sessionEventCursors.sessionId),
                 ]
               : [desc(ordinarySortAt), desc(schema.sessions.id)];
-        // Activity lives on the compact event cursor row (1878); every ordinary
-        // page joins it, ordering by its (workspace, activity) index.
+        // Activity lives on the compact event cursor row (1878). For a browse
+        // page in activity order, drive the query from its ordered index and
+        // qualify each candidate against the live session before the limit.
+        // An unrestricted join lets the planner drive from sessions and sort
+        // the entire workspace, even when it only needs the newest few chats.
         const eventCursorJoin = and(
           eq(schema.sessionEventCursors.workspaceId, schema.sessions.workspaceId),
           eq(schema.sessionEventCursors.sessionId, schema.sessions.id),
         );
+        // A specific session, branch, project or search can be much sparser
+        // than the workspace's activity; let those queries start with the
+        // selective session predicates rather than scan past unrelated cursors.
+        const cursorFirst =
+          sortBy === "updatedAt" &&
+          archiveMode === "active" &&
+          !options.authorizationScope &&
+          !options.parentSessionId &&
+          options.channelId === undefined &&
+          !options.search?.trim() &&
+          !options.sessionIds &&
+          !options.originSiteId &&
+          !options.siteAccessId &&
+          !options.createdBy &&
+          !options.createdFrom &&
+          !options.createdBefore &&
+          !options.updatedFrom &&
+          !options.updatedBefore &&
+          !options.scopeSubjectId &&
+          !options.mineOnly &&
+          !options.needsYouOnly &&
+          !options.contentArchivedOnly;
         const listFilter = sessionListFilterIdentity(options);
         const now = new Date();
 
@@ -40048,6 +40073,63 @@ async function readSessionListForSubject(
               else ${PROMPT_PREVIEW_SCAN_MAX_CODE_UNITS}::integer end)`,
             }
           : fullColumns;
+        const readOrdinaryRows = (pageSize: number, boundary?: SQL) => {
+          const columns = {
+            id: schema.sessions.id,
+            session: listColumns,
+            pin: schema.sessionPins,
+            sortAt: exactOrdinarySortAt,
+            archiveAt: exactArchiveSortAt,
+            sortXid: sql<string>`${schema.sessionEventCursors.activityXid}::text`,
+          };
+          const rows = cursorFirst
+            ? tx
+                .select(columns)
+                .from(schema.sessionEventCursors)
+                .innerJoinLateral(
+                  // The session primary key permits at most one match. LIMIT
+                  // 1 keeps the lookup lateral rather than letting the planner
+                  // flatten it into an unordered join. Both tables retain RLS.
+                  tx
+                    .select({
+                      ...getTableColumns(schema.sessions),
+                      ...(!summary && skills === "read"
+                        ? {
+                            skills: schema.sessionSkillColumns.skills,
+                            skillSetDigest: schema.sessionSkillColumns.skillSetDigest,
+                          }
+                        : {}),
+                    })
+                    .from(schema.sessions)
+                    .where(eventCursorJoin)
+                    .limit(1)
+                    .as("sessions"),
+                  sql`true`,
+                )
+            : tx
+                .select(columns)
+                .from(schema.sessions)
+                .innerJoin(schema.sessionEventCursors, eventCursorJoin);
+          return rows
+            .leftJoin(
+              schema.sessionPins,
+              and(
+                eq(schema.sessionPins.workspaceId, workspaceId),
+                eq(schema.sessionPins.subjectId, options.subjectId),
+                eq(schema.sessionPins.sessionId, schema.sessions.id),
+              ),
+            )
+            .where(
+              and(
+                ...(cursorFirst ? [eq(schema.sessionEventCursors.workspaceId, workspaceId)] : []),
+                ...filters,
+                ordinaryPinFilter,
+                boundary,
+              ),
+            )
+            .orderBy(...ordinaryOrder)
+            .limit(pageSize);
+        };
         let pageIds: string[];
         // Keep each selected row in the same MVCC statement as its filters and
         // keyset boundary. A second READ COMMITTED hydration can observe a move
@@ -40158,27 +40240,7 @@ async function readSessionListForSubject(
             });
           }
         } else if (options.materializeSnapshot === false) {
-          const ordinaryIdRows = await tx
-            .select({
-              id: schema.sessions.id,
-              session: listColumns,
-              pin: schema.sessionPins,
-              sortAt: exactOrdinarySortAt,
-              archiveAt: exactArchiveSortAt,
-            })
-            .from(schema.sessions)
-            .innerJoin(schema.sessionEventCursors, eventCursorJoin)
-            .leftJoin(
-              schema.sessionPins,
-              and(
-                eq(schema.sessionPins.workspaceId, workspaceId),
-                eq(schema.sessionPins.subjectId, options.subjectId),
-                eq(schema.sessionPins.sessionId, schema.sessions.id),
-              ),
-            )
-            .where(and(...filters, ordinaryPinFilter))
-            .orderBy(...ordinaryOrder)
-            .limit(limit);
+          const ordinaryIdRows = await readOrdinaryRows(limit);
           pageIds = ordinaryIdRows.map((row) => row.id);
           selectedOrdinaryRows = ordinaryIdRows;
           if (sortBy === "updatedAt" || sortBy === "createdAt") {
@@ -40227,28 +40289,7 @@ async function readSessionListForSubject(
               ? sql`(${schema.sessionEventCursors.activityXid}, ${schema.sessionEventCursors.activityAt}, ${schema.sessionEventCursors.sessionId})
                 < (${cursor.sortXid ?? "0"}::xid8, ${cursor.sortAt}::timestamptz, ${cursor.id}::uuid)`
               : timestampCursorPredicate;
-          const ordinaryIdRows = await tx
-            .select({
-              id: schema.sessions.id,
-              session: listColumns,
-              pin: schema.sessionPins,
-              sortAt: exactOrdinarySortAt,
-              archiveAt: exactArchiveSortAt,
-              sortXid: sql<string>`${schema.sessionEventCursors.activityXid}::text`,
-            })
-            .from(schema.sessions)
-            .innerJoin(schema.sessionEventCursors, eventCursorJoin)
-            .leftJoin(
-              schema.sessionPins,
-              and(
-                eq(schema.sessionPins.workspaceId, workspaceId),
-                eq(schema.sessionPins.subjectId, options.subjectId),
-                eq(schema.sessionPins.sessionId, schema.sessions.id),
-              ),
-            )
-            .where(and(...filters, ordinaryPinFilter, cursorPredicate))
-            .orderBy(...ordinaryOrder)
-            .limit(limit + 1);
+          const ordinaryIdRows = await readOrdinaryRows(limit + 1, cursorPredicate);
           const hasMore = ordinaryIdRows.length > limit;
           const page = ordinaryIdRows.slice(0, limit);
           pageIds = page.map((row) => row.id);
