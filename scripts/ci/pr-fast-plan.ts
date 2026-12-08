@@ -103,10 +103,10 @@ export type PrSelectionSignals = {
    */
   promptChanged?: boolean;
   /**
-   * Distance to the nearest file of a workspace whose own package.json the
-   * change edits (its exports decide what importing the package loads, and
-   * the graph does not link an import to the manifest); undefined when it
-   * reaches none.
+   * Distance to the nearest file a changed workspace package.json can change
+   * (manifestReachRoots: its exports decide what importing the package
+   * loads, and the graph does not link an import to the manifest); undefined
+   * when it reaches none.
    */
   manifestDistance?: (path: string) => number | undefined;
 };
@@ -751,10 +751,7 @@ export function prSelectionSignals(
       plan.changedFiles,
       context.workspaces ?? createWorkspaceGraph(),
     );
-    const manifestOwned = changeDistances(
-      graph,
-      [...graph.files].filter((path) => manifests.some((dir) => path.startsWith(`${dir}/`))),
-    );
+    const manifestOwned = changeDistances(graph, manifestReachRoots(graph, manifests));
     const composition = importClosure(graph, PR_PROMPT_COMPOSITION);
     const promptChanged = plan.changedFiles.some((path) => composition.has(path));
     const text = diff ?? (plan.base && plan.head ? gitDiff(plan.base, plan.head) : "");
@@ -807,15 +804,43 @@ export function reactTestReachesChange(
   );
 }
 
-/** Workspace directories whose own package.json the change edits. */
+/** Workspaces whose own package.json the change edits. */
 export function changedManifestWorkspaces(
   changedFiles: readonly string[],
   workspaces: Pick<WorkspaceGraph, "byDirectory">,
-): string[] {
+): { dir: string; name: string }[] {
   return changedFiles.flatMap((path) => {
     const dir = path.endsWith("/package.json") ? path.slice(0, -"/package.json".length) : null;
-    return dir !== null && workspaces.byDirectory.has(dir) ? [dir] : [];
+    const pkg = dir === null ? undefined : workspaces.byDirectory.get(dir);
+    return dir !== null && pkg ? [{ dir, name: pkg.name }] : [];
   });
+}
+
+/**
+ * The files changed workspace manifests can change: every file of those
+ * workspaces, and every source file that imports one of them by package
+ * name, which the file graph cannot link once a manifest's exports no longer
+ * resolve.
+ */
+export function manifestReachRoots(
+  graph: Pick<FileDependencyGraph, "files" | "dependencies">,
+  manifests: readonly { dir: string; name: string }[],
+  read: (path: string) => string | null = (path) => {
+    try {
+      return readFileSync(path, "utf8");
+    } catch {
+      return null;
+    }
+  },
+): string[] {
+  if (manifests.length === 0) return [];
+  const names = manifests.map(({ name }) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const specifier = new RegExp(`["'](?:${names.join("|")})(?:/[^"'\\s]*)?["']`);
+  return [...graph.files].filter(
+    (path) =>
+      manifests.some(({ dir }) => path.startsWith(`${dir}/`)) ||
+      (graph.dependencies.has(path) && specifier.test(read(path) ?? "")),
+  );
 }
 
 /** The unit files Batch's React warning-free gate runs (scripts/test-react-clean.ts). */
@@ -834,6 +859,7 @@ if (import.meta.main) {
   const { signals, warning: signalWarning } = prSelectionSignals(
     plan,
     diffFile ? readFileSync(diffFile, "utf8") : undefined,
+    { workspaces: graph },
   );
   if (signalWarning) console.log(signalWarning);
   const selected = selectPrFastPlan(

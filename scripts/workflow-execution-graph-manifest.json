@@ -90,7 +90,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "a23c00734523adf19d38c931fb35bb165007ec0cb8c754e6dd87730aa140246b"
+      "sha256": "6faf6844c0a2134068139f2c9b0a6c66c55d07e166f717b0f63bbaa29b4b9c61"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -1641,7 +1641,7 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
       "step": "Plan all affected files",
-      "sha256": "af241f36858565bcd1fa64224851cbdcdb051197fc70b6024e37ccdfb9bd69fd"
+      "sha256": "9151322ca396d1cfd18354317f67796274d50ba46fd1aa0ec2bde86ea43b30ad"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",

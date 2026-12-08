@@ -22,6 +22,7 @@ import {
   estimatedUnitSeconds,
   isHarnessFile,
   isWorkspaceTestSupport,
+  manifestReachRoots,
   prSelectionSignals,
   reactCleanUnitFiles,
   reactTestReachesChange,
@@ -788,13 +789,44 @@ test("PR CI's React gate selection covers the files Batch's React gate runs", ()
   ).toBe(true);
   // Without graph signals the impact plan alone decides.
   expect(reactTestReachesChange(tests, undefined)).toBe(false);
-  const workspaces = { byDirectory: new Map([["packages/events", {} as never]]) };
+  const workspaces = {
+    byDirectory: new Map([["packages/events", { name: "@opengeni/events" } as never]]),
+  };
   expect(
     changedManifestWorkspaces(
       ["packages/events/package.json", "package.json", "packages/x/package.json", "a/b.ts"],
       workspaces,
     ),
-  ).toEqual(["packages/events"]);
+  ).toEqual([{ dir: "packages/events", name: "@opengeni/events" }]);
+  // A manifest change reaches its workspace's files and every source file
+  // importing the package by name, even when the import no longer resolves
+  // (the graph then holds no edge from the importer).
+  const sources: Record<string, string> = {
+    "packages/events/src/index.ts": "export const a = 1;",
+    "packages/react/test/x.test.ts": 'import { a } from "@opengeni/events";',
+    "packages/react/test/sub.test.ts": "import('@opengeni/events/coalesce');",
+    "packages/react/test/other.test.ts": 'import { b } from "@opengeni/events-extra";',
+    "packages/react/README.md": 'Uses "@opengeni/events".',
+  };
+  const files = new Set(Object.keys(sources));
+  const graph = {
+    files,
+    dependencies: new Map(
+      [...files].filter((path) => path.endsWith(".ts")).map((path) => [path, new Set<string>()]),
+    ),
+  };
+  expect(
+    manifestReachRoots(
+      graph,
+      [{ dir: "packages/events", name: "@opengeni/events" }],
+      (path) => sources[path] ?? null,
+    ).sort(),
+  ).toEqual([
+    "packages/events/src/index.ts",
+    "packages/react/test/sub.test.ts",
+    "packages/react/test/x.test.ts",
+  ]);
+  expect(manifestReachRoots(graph, [], (path) => sources[path] ?? null)).toEqual([]);
 });
 
 test("a React test importing an undeclared workspace package reaches its change", () => {

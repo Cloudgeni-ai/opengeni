@@ -68,7 +68,8 @@ jobs:
           echo "unit_count=$(jq '.unitTests | length' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
           # Batch's whole React warning-free gate runs when the full impacted
           # set (not the capped unit sample) holds a React test, or a React
-          # test imports a changed file through a package React does not declare.
+          # test imports a changed file or changed workspace manifest through
+          # a package React does not declare.
           echo "react_clean=$(jq -n --slurpfile impact "$RUNNER_TEMP/pr-impact.json" --slurpfile pr "$RUNNER_TEMP/pr-plan.json" 'any($impact[0].unitTests[]?; startswith("packages/react/")) or $pr[0].prReactTestReachesChange == true')" >> "$GITHUB_OUTPUT"
           echo "web_bundle=$(jq '.prWebBundle == true' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
           # The plan runs the PR head's pr-fast-plan.ts. A head older than the PR
