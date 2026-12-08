@@ -39,6 +39,7 @@ import { canStartRecording } from "../../../meetings/recorder-state";
 import type { ActionSurface, Chord, ChordPlatform } from "./chords";
 import type { ChatOperations } from "./chat-operations";
 import { CHOOSE_MODEL_ACTION_ID } from "./composer-model-picker";
+import { PANEL_TOOL_CHORDS } from "../panel-tools";
 
 export type ActionGroup = "chat" | "meetings" | "navigate" | "view" | "help";
 
@@ -103,8 +104,13 @@ export type ActionEnv = {
   subjectId: string;
   surface: ActionSurface;
   platform: ChordPlatform;
-  /** The chat on screen, if any. */
+  /** The chat on screen, if any: with two side by side, the one the person works in. */
   currentChat: SessionListRow | null;
+  /**
+   * The page's own chat (the main pane), which the panel and the next and
+   * previous chat follow. Omitted: the same as `currentChat`.
+   */
+  pageChat?: SessionListRow | null | undefined;
   /** The Site on screen, if any. */
   currentSiteId: string | null;
   ops: ChatOperations;
@@ -112,6 +118,8 @@ export type ActionEnv = {
   chatList: boolean;
   /** Whether chats have the right-hand workspace panel on this surface. */
   workspacePanel: boolean;
+  /** Whether the chat's panel opens its tools by number (the calm workbench). */
+  panelTools: boolean;
   /** Every workspace open to the person, in the workspace picker's order. */
   workspaces: readonly WorkspaceChoice[];
   /** Whether the person may fork the chat on screen. */
@@ -138,6 +146,8 @@ export type ActionEnv = {
   openInbox(): void;
   toggleSidebar(): void;
   toggleWorkspacePanel(): void;
+  /** Opens the chat's panel on its tool at `index` (0-based). */
+  openPanelTool(index: number): void;
   findInChat(): void;
   searchMessages(query?: string): void;
   renameCurrentChat(): void;
@@ -198,10 +208,15 @@ export function actionIcon(action: AppAction, chat: SessionListRow | null): Luci
 
 const ALWAYS = () => true;
 
+function pageChatOf(env: ActionEnv): SessionListRow | null {
+  return env.pageChat === undefined ? env.currentChat : env.pageChat;
+}
+
 function stepChat(env: ActionEnv, direction: 1 | -1): void {
   const order = env.sidebarOrder();
   if (order.length === 0) return;
-  const index = env.currentChat ? order.indexOf(env.currentChat.id) : -1;
+  const page = pageChatOf(env);
+  const index = page ? order.indexOf(page.id) : -1;
   const next = index < 0 ? (direction === 1 ? 0 : order.length - 1) : index + direction;
   if (next < 0 || next >= order.length) return;
   env.openChat(order[next]!);
@@ -608,8 +623,22 @@ export function appActions(): readonly AppAction[] {
       // The second sidebar's key in VS Code and Cursor.
       chords: [{ code: "KeyB", mod: true, alt: true }],
       desktopMenu: "view",
-      available: (env) => env.workspacePanel && env.currentChat !== null,
+      available: (env) => env.workspacePanel && pageChatOf(env) !== null,
       run: (env) => env.toggleWorkspacePanel(),
+    },
+    {
+      id: "view.panelTool",
+      title: "Panel tool 1 to 9",
+      group: "view",
+      icon: PanelRightIcon,
+      chords: PANEL_TOOL_CHORDS,
+      chordSummary: (platform) => (platform === "mac" ? "⌥⌘1 – ⌥⌘9" : "Ctrl+Alt+1 – Ctrl+Alt+9"),
+      inCommandMenu: false,
+      available: (env) => env.panelTools && pageChatOf(env) !== null,
+      run: (env, _chat, chord) => {
+        const index = chord ? Number(chord.code.slice(5)) - 1 : 0;
+        env.openPanelTool(index);
+      },
     },
     {
       id: "help.shortcuts",

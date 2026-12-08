@@ -40,6 +40,14 @@ export type SessionUiFeatures = Readonly<{
    * when the chosen model's credits run out.
    */
   addCredits: boolean;
+  /**
+   * The calm workbench: a chat header with only Share, the panel and "…"
+   * (no status; model, machine and Find in "…"), a session panel that opens
+   * one tool at a time from a short list (with the chat's Details), and
+   * chats side by side where the surface has room. Off: the header shows
+   * the model, machine, Find and status, and the panel has a tab strip.
+   */
+  workbench: boolean;
 }>;
 
 export type SessionUiPreset = "app" | "companion" | "embed";
@@ -55,6 +63,7 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     starters: true,
     shareLinks: true,
     addCredits: true,
+    workbench: true,
   },
   /**
    * First-party side panes (the Excel add-in): everything but admin access,
@@ -69,11 +78,13 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     starters: true,
     shareLinks: true,
     addCredits: false,
+    workbench: true,
   },
   /**
    * A customer product page (the default): the chat list, chats and composer,
    * without Opengeni's brand and suggested tasks, the session panel, admin
-   * access, share links or page-wide shortcuts until the host turns them on.
+   * access, share links, page-wide shortcuts or the workbench layout until
+   * the host turns them on.
    */
   embed: {
     chatList: true,
@@ -84,6 +95,7 @@ export const SESSION_UI_PRESETS: Readonly<Record<SessionUiPreset, SessionUiFeatu
     starters: false,
     shareLinks: false,
     addCredits: true,
+    workbench: false,
   },
 };
 

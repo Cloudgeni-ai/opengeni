@@ -3710,10 +3710,10 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       expect(await parentLink.count()).toBe(1);
       const parentBox = await parentLink.boundingBox();
       expect(parentBox?.width ?? 0).toBeGreaterThanOrEqual(40);
+      // The calm header shows no state: the composer says who paused it.
       await desktopPage
-        .getByRole("button", {
-          name: /^Paused by .*\. Open workstream controls$/,
-        })
+        .getByRole("button", { name: /^Paused by \S/ })
+        .first()
         .waitFor();
       await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
       await expectContainedInViewport(ancestry, 1280);

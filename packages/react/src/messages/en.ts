@@ -7073,6 +7073,7 @@ export const englishMessages = {
   "workspaceDock.openWorkspace": "Open workspace",
   "workspaceDock.restoreDock": "Restore dock",
   "workspaceDock.restoreEsc": "Restore (Esc)",
+  "workspaceDock.switchTool": "Switch tool",
   "workspaceDock.workspace": "Workspace",
   "workspaceDock.workspacePanels": "Workspace panels",
 } as const;

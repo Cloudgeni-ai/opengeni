@@ -69,13 +69,19 @@ export type PageGraph = Readonly<{
  * The Console pages were measured again on 9 Dec 2026, when the shared list
  * rows learned a desktop column header and page headers a sized ⋯ menu (calm
  * management pages): about 2.5 KB raw (0.6 KB gzip) on main's 2.73 MB raw then.
+ * The two chat pages were measured again on 10 Dec 2026 for the calm
+ * workbench (chats side by side, the one-tool session panel,
+ * the calm chat header and the Details tool). It adds about 5.7 KB raw (0.9 KB
+ * gzip) to the first load and every page on it, and about 37-40 KB raw (14 KB
+ * gzip, 4 files) to the chat pages, the side pane and Details loading on
+ * demand.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_201_189, gzip: 1_529_581, files: 147 },
+    measured: { raw: 5_238_317, gzip: 1_543_473, files: 151 },
   },
   {
     name: "new chat in a workspace",
@@ -84,7 +90,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_479_247, gzip: 1_621_223, files: 166 },
+    measured: { raw: 5_519_464, gzip: 1_635_843, files: 170 },
   },
   {
     name: "sign-in page",

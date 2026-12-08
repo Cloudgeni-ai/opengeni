@@ -262,7 +262,8 @@ describe("responsive production session header", () => {
       await waitStatus.click();
       const waitPanel = page.locator('[data-og-session-chrome-panel="wait"]');
       expect(await waitPanel.innerText()).toContain("resumes sooner if an update arrives");
-      expect(await header.locator("[data-session-wait-badge]").innerText()).toBe("Waiting");
+      // The calm header shows no status; the wait chip and the sidebar say it.
+      expect(await header.locator("[data-session-wait-badge]").count()).toBe(0);
       const waitLabel = page
         .locator(`a[href="/workspaces/${fixture.workspaceId}/sessions/${session.id}"]`)
         .first();
@@ -279,12 +280,11 @@ describe("responsive production session header", () => {
         disposition: "timeout",
       });
       await publishDurableSessionEvents(bus, fixture.workspaceId, session.id, settled.events);
-      // The visible queued status badge reads "Starting" while the turn awaits a
-      // worker (#2979), and its startup feedback lives in the conversation (#3530).
-      await header.locator('[data-status="queued"]:visible', { hasText: /^Starting$/ }).waitFor();
-      await waitStatus.waitFor({ state: "detached" });
-      await header.locator("[data-session-wait-badge]").waitFor({ state: "detached" });
+      // The turn awaiting a worker shows its startup feedback in the
+      // conversation (#3530); the calm header shows no status.
       await page.locator(".og-genie-loading").waitFor();
+      await waitStatus.waitFor({ state: "detached" });
+      expect(await header.locator("[data-status], [data-session-wait-badge]").count()).toBe(0);
       expect(await header.innerText()).not.toContain("Waiting ·");
       expect(await header.innerText()).not.toContain("Done");
     } finally {
@@ -292,7 +292,7 @@ describe("responsive production session header", () => {
     }
   }, 60_000);
 
-  test("the Waiting pill has the same type, height, padding, border and dot as Running", async () => {
+  test("the calm header shows neither Running nor Waiting; the chat says it below", async () => {
     const session = await createSession(dbClient.db, {
       accountId: fixture.accountId,
       workspaceId: fixture.workspaceId,
@@ -331,12 +331,9 @@ describe("responsive production session header", () => {
       const page = await context.newPage();
       await page.goto(sessionUrl({ ...fixture, sessionId: session.id }));
       const header = page.locator("header");
-      const running = header.locator('[data-status="running"]:visible');
-      await running.waitFor();
-      // Measure both pills in the same (dark) theme so the colour check means something.
-      await setTheme(page, "dark");
-      const runningMetrics = await statusPillMetrics(running);
-      await captureStatusPill(page, "running");
+      await header.locator("button[title$='click to rename']").waitFor();
+      expect(await header.locator("[data-status], [data-compact-session-status]").count()).toBe(0);
+      await captureHeader(page, "running");
 
       await waitForSessionInputWithEvent(dbClient.db, fixture.workspaceId, session.id, {
         reason: "Waiting for review",
@@ -364,15 +361,18 @@ describe("responsive production session header", () => {
         events: [{ type: "turn.completed", payload: { reason: "wait_for_input" } }],
       });
       await page.reload();
-      const waiting = header.locator("[data-session-wait-badge]:visible");
-      await waiting.waitFor();
-      expect(await waiting.innerText()).toBe("Waiting");
-      await captureStatusPill(page, "waiting");
-      // Only the colour may differ: the pill's geometry and type match exactly.
-      const { color: waitingColor, ...waitingShape } = await statusPillMetrics(waiting);
-      const { color: runningColor, ...runningShape } = runningMetrics;
-      expect(waitingShape).toEqual(runningShape);
-      expect(waitingColor).not.toBe(runningColor);
+      // The wait is the first chip above the composer, not a header pill.
+      await page
+        .getByTestId("session-chrome-wait")
+        .getByText("Waiting for review", { exact: true })
+        .waitFor();
+      expect(
+        await header
+          .locator("[data-status], [data-compact-session-status], [data-session-wait-badge]")
+          .count(),
+      ).toBe(0);
+      expect(await header.innerText()).not.toMatch(/Waiting|Running|Working|Done/);
+      await captureHeader(page, "waiting");
     } finally {
       await context.close();
     }
@@ -885,36 +885,15 @@ async function setTheme(page: Page, theme: "light" | "dark"): Promise<void> {
   }, theme);
 }
 
-/** Everything about a status pill except its colour. */
-async function statusPillMetrics(pill: ReturnType<Page["locator"]>) {
-  return await pill.evaluate((element) => {
-    const style = getComputedStyle(element);
-    const dot = element.firstElementChild?.getBoundingClientRect();
-    return {
-      color: style.color,
-      fontFamily: style.fontFamily,
-      fontSize: style.fontSize,
-      lineHeight: style.lineHeight,
-      fontWeight: style.fontWeight,
-      height: element.getBoundingClientRect().height,
-      padding: [style.paddingTop, style.paddingRight, style.paddingBottom, style.paddingLeft],
-      borderWidth: style.borderTopWidth,
-      borderRadius: style.borderTopLeftRadius,
-      gap: style.columnGap,
-      dot: dot ? [dot.width, dot.height] : null,
-    };
-  });
-}
-
 /** Light and dark crops of the header's right side, for before/after review. */
-async function captureStatusPill(page: Page, state: string): Promise<void> {
+async function captureHeader(page: Page, state: string): Promise<void> {
   const box = await page.locator("header").boundingBox();
   if (!box) throw new Error("missing header box");
   const width = Math.min(560, box.width);
   for (const theme of ["dark", "light"] as const) {
     await setTheme(page, theme);
     await page.screenshot({
-      path: `${screenshotDir}/session-header-${screenshotPhase}-pill-${state}-${theme}.png`,
+      path: `${screenshotDir}/session-header-${screenshotPhase}-${state}-${theme}.png`,
       clip: { x: box.x + box.width - width, y: box.y, width, height: box.height },
     });
   }
