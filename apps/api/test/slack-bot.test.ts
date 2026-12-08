@@ -3962,13 +3962,27 @@ describe("Opengeni Slack bot connection", () => {
       hasText: false,
     });
     // A direct message is deleted by the person's user ID; the conversation
-    // id stays server-side.
+    // id stays server-side. A server on the previous release that took the
+    // first attempt treats the person's id as a channel and refuses it; the
+    // same operationId then deletes on this release.
+    const directDeleteId = crypto.randomUUID();
+    await expect(
+      bot["deleteConversationMessage"]({
+        operationId: directDeleteId,
+        channelId: "U0MEMBER1",
+        timestamp: "4.000",
+      }),
+    ).rejects.toThrow("channel_not_found");
     const deletedDirect = await bot.deleteMessage({
-      operationId: crypto.randomUUID(),
+      operationId: directDeleteId,
       channelId: "U0MEMBER1",
       timestamp: "4.000",
     });
-    expect(deletedDirect).toMatchObject({ channelId: "U0MEMBER1", deleted: true });
+    expect(deletedDirect).toMatchObject({
+      channelId: "U0MEMBER1",
+      deleted: true,
+      receipt: { operationId: directDeleteId },
+    });
     expect(JSON.stringify(deletedDirect)).not.toContain("D_MEMBER");
     expect(slack.calls.filter((call) => call.method === "chat.delete").at(-1)).toMatchObject({
       channel: "D_MEMBER",

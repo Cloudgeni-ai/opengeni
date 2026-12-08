@@ -863,9 +863,21 @@ function isPersonTarget(channelId: string) {
  * returns its conversation id; that server refuses the person's id instead.
  */
 export function slackBotDirectMessageOperationId(messageId: string) {
-  const hash = createHash("sha256")
-    .update(`opengeni:slack-bot-direct-message:${messageId}`)
-    .digest();
+  return derivedSlackBotOperationId("slack-bot-direct-message", messageId);
+}
+
+/**
+ * The delete-ledger operation id of a delete that names a person. A server on
+ * the previous release treats the person's id as a channel and may leave its
+ * claim on the caller's operation id; a separate id keeps the same-id retry
+ * working on this release.
+ */
+export function slackBotDirectMessageDeleteOperationId(operationId: string) {
+  return derivedSlackBotOperationId("slack-bot-direct-message-delete", operationId);
+}
+
+function derivedSlackBotOperationId(namespace: string, id: string) {
+  const hash = createHash("sha256").update(`opengeni:${namespace}:${id}`).digest();
   hash[6] = (hash[6]! & 0x0f) | 0x50;
   hash[8] = (hash[8]! & 0x3f) | 0x80;
   const hex = hash.subarray(0, 16).toString("hex");
@@ -2397,8 +2409,16 @@ export class OpenGeniSlackBotClient {
     // id stays server-side (see prepareSlackBotPost).
     if (/^[UW][A-Z0-9]{2,63}$/.test(input.channelId)) {
       const { channelId } = await this.openDirectMessage(input.channelId);
-      const deleted = await this.deleteConversationMessage({ ...input, channelId });
-      return { ...deleted, channelId: input.channelId };
+      const deleted = await this.deleteConversationMessage({
+        ...input,
+        channelId,
+        operationId: slackBotDirectMessageDeleteOperationId(input.operationId),
+      });
+      return {
+        ...deleted,
+        channelId: input.channelId,
+        receipt: this.receipt("message.delete", input.operationId),
+      };
     }
     return await this.deleteConversationMessage(input);
   }
