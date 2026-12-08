@@ -26,6 +26,7 @@ import {
   previewGoal,
   previewSession,
   previewState,
+  useInteractivePreview,
   usePreviewTheme,
 } from "./preview-fixtures";
 import { PreviewSkillReview, previewSkillReview } from "./skill-review-fixture";
@@ -40,8 +41,12 @@ export function ComposerStackPreviewRoute() {
   const running = session.status === "running";
   // As on the session route: Pause, Queue and Steer while the agent works,
   // and Pause also while a timed wait can wake the chat.
-  const composer = useMemo<ComposerState>(() => idleComposer({ working: running }), [running]);
-  const attachments = useMemo(() => previewAttachments(state === "all"), [state]);
+  const fixtureComposer = useMemo<ComposerState>(
+    () => idleComposer({ working: running }),
+    [running],
+  );
+  const fixtureAttachments = useMemo(() => previewAttachments(state === "all"), [state]);
+  const { composer, attachments } = useInteractivePreview(fixtureComposer, fixtureAttachments);
   const pendingWake = session.status === "idle" && session.inputWait != null;
   const paused = state === "paused";
   const events = useMemo(() => {
