@@ -644,9 +644,9 @@ rollout phase, so chart tests can substitute it.
 
 {{/*
 The live pods of the NATS client Deployments, terminating ones included, as a
-JSON list of their names and annotations: "[]" in offline renders. Replica
-counts leave out terminating pods, which still hold their NATS login while
-they drain. Chart tests substitute it.
+JSON list of their names, annotations and phases: "[]" in offline renders.
+Replica counts leave out terminating pods, which still hold their NATS login
+while they drain. Chart tests substitute it.
 */}}
 {{- define "opengeni.natsLivePods" -}}
 {{- $root := . -}}
@@ -655,7 +655,7 @@ they drain. Chart tests substitute it.
 {{- range $pod := (lookup "v1" "Pod" .Release.Namespace "").items | default list -}}
 {{- $labels := ($pod.metadata).labels | default dict -}}
 {{- if and (eq (toString (index $labels "app.kubernetes.io/instance")) $root.Release.Name) (has (toString (index $labels "app.kubernetes.io/component")) $clients) -}}
-{{- $found = append $found (dict "metadata" (dict "name" $pod.metadata.name "annotations" (($pod.metadata).annotations | default dict))) -}}
+{{- $found = append $found (dict "metadata" (dict "name" $pod.metadata.name "annotations" (($pod.metadata).annotations | default dict)) "status" (dict "phase" (($pod.status).phase | default ""))) -}}
 {{- end -}}
 {{- end -}}
 {{- $found | toJson -}}
@@ -699,11 +699,12 @@ Never while a key it needs is missing (opengeni.natsLeastPrivilegeMissingKeys).
 {{- $ready = false -}}
 {{- end -}}
 {{- end -}}
-{{- /* Looked up only when about to switch; never once switched, so it never steps back. */ -}}
+{{- /* Looked up only when about to switch; never once switched, so it never steps back. Pods that have stopped (evicted, node shutdown) hold no NATS login. */ -}}
 {{- if and $ready (not $alreadyOn) -}}
 {{- range $pod := include "opengeni.natsLivePods" . | fromJsonArray -}}
 {{- $annotations := ($pod.metadata).annotations | default dict -}}
-{{- if not (and (eq (toString (index $annotations "opengeni.ai/nats-component-users")) "true") (eq (toString (index $annotations "opengeni.ai/nats-control-keys")) "true")) -}}
+{{- $stopped := has (toString (($pod.status).phase)) (list "Succeeded" "Failed") -}}
+{{- if and (not $stopped) (not (and (eq (toString (index $annotations "opengeni.ai/nats-component-users")) "true") (eq (toString (index $annotations "opengeni.ai/nats-control-keys")) "true"))) -}}
 {{- $ready = false -}}
 {{- end -}}
 {{- end -}}

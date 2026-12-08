@@ -151,15 +151,30 @@ describe("NATS least privilege rollout", () => {
 
   test("stays in the first step while a pod of an older template still drains", async () => {
     const workloads = CLIENTS.map((name) => workload(name));
-    const pod = (annotations: Record<string, string>) => ({
+    const pod = (annotations: Record<string, string>, phase = "Running") => ({
       metadata: { name: "t-opengeni-worker-turns-old", annotations },
+      status: { phase },
     });
     // Replica counts leave out terminating pods: an older pod may still hold the shared login.
-    for (const pods of [[pod({})], [pod({ "opengeni.ai/nats-component-users": "true" })]]) {
+    for (const pods of [
+      [pod({})],
+      [pod({}, "Pending")],
+      [pod({}, "Unknown")],
+      [pod({ "opengeni.ai/nats-component-users": "true" })],
+    ]) {
       expect(natsState(await render(["--is-upgrade"], { workloads, pods }))).toMatchObject(
         PHASE_ONE,
       );
     }
+    // Stopped pods (evicted, ended by a node shutdown) hold no NATS login and never block the switch.
+    expect(
+      natsState(
+        await render(["--is-upgrade"], {
+          workloads,
+          pods: [pod({}, "Failed"), pod({}, "Succeeded")],
+        }),
+      ),
+    ).toMatchObject(PHASE_TWO);
     // Pods rendered before nats-control-keys (#8639's first step) may lack the xkey seed and signing key.
     expect(
       natsState(
