@@ -1,17 +1,16 @@
 import { availableParallelism } from "node:os";
 import postgres from "postgres";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { createDb } from "@opengeni/db";
 import {
-  createDb,
   createOrchestratorNotificationSource,
-  ORCHESTRATOR_CHANNELS,
-  signalOrchestratorSession,
-} from "../../packages/db/src/index";
-import { PostgresSessionCoordinator } from "../../apps/worker/src/orchestrator/coordinator";
-import {
   fixedTurnAdmission,
+  PostgresSessionCoordinator,
   PostgresTurnRunner,
-} from "../../apps/worker/src/orchestrator/turn-runner";
+  signalOrchestratorSession,
+} from "@opengeni/orchestrator";
+import { ORCHESTRATOR_CHANNELS } from "@opengeni/orchestrator/testing";
+import { runSessionLoop } from "../../apps/worker/src/orchestrator/session-loop";
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
 
 // Hot-path benchmark of the Postgres orchestrator on a real PostgreSQL with
@@ -74,6 +73,7 @@ async function runChild(childRole: "control" | "turn"): Promise<void> {
       notifications,
       observability,
       wakeOutboxPump: false,
+      workflow: runSessionLoop,
       activities: {
         peekSessionWork: async (input: { sessionId: string }) => {
           const [row] = await work<{ pending: number }[]>`
@@ -294,6 +294,13 @@ async function runParent(): Promise<void> {
     clearInterval(poller);
     const elapsedMs = performance.now() - startedAt;
     const load = await engineStats();
+    const topStatements = await admin<{ query: string; calls: number; wal: number }[]>`
+      select left(regexp_replace(query, '\\s+', ' ', 'g'), 90) as query,
+        sum(calls)::float8 as calls, coalesce(sum(wal_bytes), 0)::float8 as wal
+      from pg_stat_statements
+      where userid = ${appOid} and dbid = (select oid from pg_database where datname = current_database())
+        and query not ilike ${`%${WORK_TABLE}%`}
+      group by 1 order by 2 desc limit 12`;
     const writes = (await tableWrites()) - writesStart;
     const [{ wal: walTotal } = { wal: 0 }] = await admin<{ wal: number }[]>`
       select pg_wal_lsn_diff(pg_current_wal_lsn(), ${walStart}::pg_lsn)::float8 as wal`;
@@ -350,6 +357,11 @@ async function runParent(): Promise<void> {
         dispatch_to_start: stage("dispatch_to_start"),
         settle_to_loop: stage("settle_to_loop"),
       },
+      topStatementsPerTurn: topStatements.map((row) => ({
+        calls: per(row.calls),
+        walBytes: Math.round(row.wal / completed),
+        query: row.query,
+      })),
     };
     console.log(JSON.stringify(result, null, 2));
     if (process.env.BENCH_JSON) await Bun.write(process.env.BENCH_JSON, JSON.stringify(result));

@@ -1,22 +1,22 @@
 import { WorkflowNotFoundError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
+import { createDb, type Database } from "@opengeni/db";
 import {
-  createDb,
   createOrchestratorNotificationSource,
   readOrchestratorSessionByWorkflowId,
   signalOrchestratorSession,
-  type Database,
   type OrchestratorNotificationSource,
   type OrchestratorQuiescenceProof,
-  type OrchestratorSessionSignalKind,
-} from "@opengeni/db";
+} from "@opengeni/orchestrator";
+import type { OrchestratorSessionSignalKind } from "@opengeni/orchestrator/testing";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { PostgresSessionCoordinator } from "../../../apps/worker/src/orchestrator/coordinator";
+import { PostgresSessionCoordinator } from "@opengeni/orchestrator";
 import {
   fixedTurnAdmission,
   PostgresTurnRunner,
   type TurnAdmissionPort,
-} from "../../../apps/worker/src/orchestrator/turn-runner";
+} from "@opengeni/orchestrator";
+import { runSessionLoop } from "../../../apps/worker/src/orchestrator/session-loop";
 import { turnTaskQueue } from "../../../apps/worker/src/workflows/activities";
 
 /**
@@ -178,6 +178,7 @@ export function postgresTestWorker(
   const coordinator = roles.includes("control")
     ? new PostgresSessionCoordinator({
         db: options.db ?? database.db,
+        workflow: runSessionLoop,
         ...(options.maxConcurrentLoops ? { maxConcurrentLoops: options.maxConcurrentLoops } : {}),
         taskQueue,
         activities: controlActivities,

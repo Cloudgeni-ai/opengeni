@@ -6,12 +6,15 @@ import {
   type Settings,
 } from "@opengeni/config";
 import type { ScheduledTask } from "@opengeni/contracts";
-import type { DocumentIndexClient, SessionWorkflowClient } from "@opengeni/core";
+import {
+  ScheduledTaskScheduleUnavailableError,
+  type DocumentIndexClient,
+  type SessionWorkflowClient,
+} from "@opengeni/core";
 import {
   bindOrchestratorHintCounters,
   createOrchestratorSessionRouter,
   describeOrchestratorError,
-  markSessionWorkflowWakeDelivered,
   notifyOrchestratorWakeOutbox,
   orchestratorCoordinatorStatus,
   orchestratorCutoverMarkerExists,
@@ -23,14 +26,15 @@ import {
   recordOrchestratorCutoverMarker,
   signalOrchestratorSession,
   temporalSignalArgs,
-  type Database,
   type OrchestratorSessionIdentity,
   type TemporalSessionSignalPort,
-} from "@opengeni/db";
-import type { OrchestratorJobs } from "@opengeni/db/orchestrator-jobs";
+} from "@opengeni/orchestrator";
+import { markSessionWorkflowWakeDelivered, type Database } from "@opengeni/db";
+import type { OrchestratorJobs } from "@opengeni/orchestrator/jobs";
 import type { ScheduleClient } from "@temporalio/client";
-import type { ScheduledTaskSynchronizer } from "./scheduled-task-sync";
+import type { ScheduledTaskSynchronizer } from "@opengeni/orchestrator/schedules";
 import { scheduledTaskRemovalOf } from "../temporal-schedule-cleanup";
+import { isTemporalUnavailableError } from "../temporal-schedule-sync";
 
 /**
  * The API's session workflow client when the Postgres orchestrator runs
@@ -609,12 +613,8 @@ async function openOrchestratedSchedules(input: {
   logger?: Pick<Console, "info" | "warn" | "error">;
   sweepIntervalMs?: number;
 }): Promise<{ synchronizer: ScheduledTaskSynchronizer; close: () => Promise<void> }> {
-  const [{ createScheduledTaskSynchronizer }, { createTemporalSchedulePort }, handover] =
-    await Promise.all([
-      import("./scheduled-task-sync"),
-      import("./scheduled-task-temporal-port"),
-      import("./scheduled-task-handover"),
-    ]);
+  const schedules = await import("@opengeni/orchestrator/schedules");
+  const { createScheduledTaskSynchronizer, createTemporalSchedulePort } = schedules;
   const port =
     input.engines.temporal && input.temporal ? createTemporalSchedulePort(input.temporal) : null;
   const synchronizer = createScheduledTaskSynchronizer({
@@ -624,11 +624,16 @@ async function openOrchestratedSchedules(input: {
     jobs: input.jobs,
     temporal: port,
     ...(input.logger ? { logger: input.logger } : {}),
+    schedulerError: (error) =>
+      error instanceof schedules.ScheduledTaskHandoverPendingError ||
+      isTemporalUnavailableError(error)
+        ? new ScheduledTaskScheduleUnavailableError(error)
+        : error,
   });
   const sweep =
     input.sweepIntervalMs === 0
       ? undefined
-      : handover.startScheduledTaskHandoverSweep({
+      : schedules.startScheduledTaskHandoverSweep({
           db: input.db,
           jobs: input.jobs,
           temporal: port,

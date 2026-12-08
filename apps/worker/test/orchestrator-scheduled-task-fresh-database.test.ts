@@ -1,24 +1,19 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ScheduledTask } from "@opengeni/contracts";
-import { scheduledActionWorkflowId, scheduleMatchingTimes } from "@opengeni/core";
+import { scheduledActionWorkflowId, scheduleMatchingTimes } from "@opengeni/orchestrator/testing";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
-import {
-  ORCHESTRATOR_JOB_QUEUES,
-  OrchestratorJobs,
-  orchestratorJobsSchema,
-  orchestratorPgBossOptions,
-  PgBoss,
-} from "@opengeni/db/orchestrator-jobs";
+import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
+import { orchestratorJobsSchema, orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
 import {
   readScheduledTaskOrchestration,
   withScheduledTaskScope,
-} from "@opengeni/db/orchestrator-schedules";
+} from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { createScheduledTaskSynchronizer } from "../../api/src/orchestrator/scheduled-task-sync";
-import { runScheduledTaskTick } from "../src/orchestrator/schedules";
+import { createScheduledTaskSynchronizer } from "@opengeni/orchestrator/schedules";
+import { runScheduledTaskTick } from "@opengeni/orchestrator/testing";
 
 // User schedules on the Postgres orchestrator on a database exactly as this
 // release's migrations and provisioning leave it: the restricted runtime

@@ -3,10 +3,9 @@ import { Client, Connection } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import {
   createOrchestratorSessionRouter,
-  readOrchestratorSession,
-  type OrchestratorBackend,
   type OrchestratorSessionIdentity,
-} from "@opengeni/db";
+} from "@opengeni/orchestrator";
+import { readOrchestratorSession, type OrchestratorBackend } from "@opengeni/orchestrator/testing";
 import { startTestServices, type TestServices } from "@opengeni/testing/compose";
 import { waitFor } from "@opengeni/testing/process";
 import {
@@ -17,8 +16,8 @@ import {
   createTemporalSessionSignalPort,
   fenceTemporalSessionActivities,
   lazilyFencedTemporalSessionActivities,
-  runOrchestratorMigrationSweep,
-} from "../../apps/worker/src/orchestrator/cutover";
+} from "@opengeni/orchestrator";
+import { runOrchestratorMigrationSweep } from "@opengeni/orchestrator/testing";
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
 import { rawRows } from "../../packages/db/src/database";
 import { sql } from "drizzle-orm";

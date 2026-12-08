@@ -1,26 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import {
-  bootstrapWorkspace,
-  createDb,
-  createScheduledTask,
-  orchestratorPostgresOwnedWork,
-  type DbClient,
-} from "@opengeni/db";
-import {
-  OrchestratorJobs,
-  orchestratorPgBossOptions,
-  PgBoss,
-} from "@opengeni/db/orchestrator-jobs";
+import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
+import { orchestratorPostgresOwnedWork } from "@opengeni/orchestrator";
+import { OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
+import { orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
 import {
   readScheduledTaskOrchestration,
   withScheduledTaskScope,
-} from "@opengeni/db/orchestrator-schedules";
+} from "@opengeni/orchestrator/testing";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { createScheduledTaskSynchronizer } from "../../api/src/orchestrator/scheduled-task-sync";
+import { createScheduledTaskSynchronizer } from "@opengeni/orchestrator/schedules";
 import { createOrchestratorWorkerRuntime } from "../src/orchestrator/runtime";
 
 // Adapted from the rollout review's round-2 proof (finding B, reviewed

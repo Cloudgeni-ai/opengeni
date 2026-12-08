@@ -10,7 +10,6 @@ import {
 import {
   bindOrchestratorHintCounters,
   createOrchestratorNotificationSource,
-  databaseListenConnectionFor,
   orchestratorCutoverMarkerExists,
   describeOrchestratorError,
   orchestratorPostgresOverdueWork,
@@ -21,10 +20,10 @@ import {
   orchestratorTemporalScheduleDrainCount,
   recordOrchestratorCutoverMarker,
   recordOrchestratorTemporalEngineSeen,
-  type Database,
   type OrchestratorPostgresOwnedWork,
   type OrchestratorNotificationSource,
-} from "@opengeni/db";
+} from "@opengeni/orchestrator";
+import { databaseListenConnectionFor, type Database } from "@opengeni/db";
 import type {
   InspectSessionAttemptActivity,
   SignalCodexCapacityWorkflow,
@@ -46,15 +45,16 @@ import { createPostgresTurnTaskQueueStatsReader } from "../turn-task-queue-reade
 import { combineWorkerRunTargets, type WorkerRunTarget } from "../worker-service-lifecycle";
 import { resolveWorkerShutdownTiming, type WorkerShutdownTiming } from "../worker-shutdown";
 import { turnTaskQueue } from "../workflows/activities";
-import { PostgresSessionCoordinator } from "./coordinator";
+import { runSessionLoop } from "./session-loop";
+import { PostgresSessionCoordinator } from "@opengeni/orchestrator";
 import {
   createTemporalSessionSignalPort,
   fenceTemporalSessionActivities,
   lazilyFencedTemporalSessionActivities,
   startOrchestratorMigrationSweep,
-} from "./cutover";
-import type { OrchestratorObservability } from "./metrics";
-import { createOrchestratorSessionSignals } from "./signaler";
+} from "@opengeni/orchestrator";
+import type { OrchestratorObservability } from "@opengeni/orchestrator";
+import { createOrchestratorSessionSignals } from "@opengeni/orchestrator";
 
 /** Cadence of the transitional processes' liveness record and drain gauge. */
 const TEMPORAL_ENGINE_SEEN_EVERY_MS = 30_000;
@@ -83,7 +83,11 @@ export const ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC =
   "opengeni_orchestrator_postgres_overdue_work";
 /** How late a Postgres-owned schedule fire or job start may be before it counts as overdue. */
 export const ORCHESTRATOR_OVERDUE_GRACE_MS = 5 * 60_000;
-import { fixedTurnAdmission, PostgresTurnRunner, type TurnAdmissionPort } from "./turn-runner";
+import {
+  fixedTurnAdmission,
+  PostgresTurnRunner,
+  type TurnAdmissionPort,
+} from "@opengeni/orchestrator";
 
 /** createWorkerWorkflowSignaler's result (apps/worker/src/index.ts). */
 export type WorkerWorkflowSignaler = {
@@ -409,6 +413,7 @@ async function createActiveOrchestratorWorkerRuntime(
       if (role === "control") {
         const coordinator = new PostgresSessionCoordinator({
           db,
+          workflow: runSessionLoop,
           taskQueue: baseQueue,
           turnTaskQueue: turnQueue,
           activities,

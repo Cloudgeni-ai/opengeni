@@ -2998,7 +2998,7 @@ END $$;
 `);
 }
 
-/** The pg-boss schema of migration 1887 (orchestratorJobsSchema in orchestrator-jobs.ts). */
+/** The pg-boss schema of migration 1887 (orchestratorJobsSchema in packages/orchestrator/src/sql/jobs.ts). */
 function orchestratorJobsSchemaName(schema: string): string {
   return schema === "public" ? "opengeni_jobs" : `${schema}_jobs`;
 }

@@ -5,7 +5,7 @@ import {
   createOrchestratorPgBoss,
   createOrchestratorWorkflowFacade,
   OrchestratorJobs,
-} from "@opengeni/db/orchestrator-jobs";
+} from "@opengeni/orchestrator/jobs";
 import {
   createApiNonSessionWorkflowStarts,
   type ApiNonSessionWorkflowStarts,

@@ -5,7 +5,7 @@ import {
   createOrchestratorActivityExecution,
   isPostgresOrchestratorRunId,
   runInOrchestratorActivityContext,
-} from "../src/orchestrator/activity-context";
+} from "@opengeni/orchestrator/testing";
 
 const identity = {
   activityId: "dispatch-1",

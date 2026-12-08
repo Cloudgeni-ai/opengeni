@@ -5,7 +5,8 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { PostgresSessionCoordinator } from "../src/orchestrator/coordinator";
+import { PostgresSessionCoordinator } from "@opengeni/orchestrator";
+import { runSessionLoop } from "../src/orchestrator/session-loop";
 
 // The coordinator's retention pass (removeDeletedSessions) on real PostgreSQL
 // with the production posture. It removes idle orchestrator rows whose session
@@ -95,6 +96,7 @@ async function rowExists(sessionId: string): Promise<boolean> {
 function coordinator() {
   return new PostgresSessionCoordinator({
     db: client!.db,
+    workflow: runSessionLoop,
     taskQueue: CONTROL_QUEUE,
     activities: {},
     retentionIdleMs: 60 * 60_000,

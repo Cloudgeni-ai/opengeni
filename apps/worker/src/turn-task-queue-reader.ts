@@ -1,5 +1,6 @@
 import { Connection, type ConnectionOptions } from "@temporalio/client";
-import { orchestratorTurnBacklog, type Database } from "@opengeni/db";
+import { orchestratorTurnBacklog } from "@opengeni/orchestrator";
+import type { Database } from "@opengeni/db";
 import {
   normalizeTurnTaskQueueStats,
   type TurnTaskQueueIdentity,

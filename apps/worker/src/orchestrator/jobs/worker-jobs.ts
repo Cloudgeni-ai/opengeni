@@ -6,19 +6,20 @@ import {
   orchestratorWorkflowEntry,
   type OrchestratorJobData,
   type PgBoss,
-} from "@opengeni/db/orchestrator-jobs";
+} from "@opengeni/orchestrator/jobs";
 import type { AttributeValue, Attributes, Observability } from "@opengeni/observability";
 import type { DocumentServices } from "@opengeni/documents";
-import { nudgeScheduledTaskFire } from "@opengeni/db/orchestrator-schedules";
+import { nudgeScheduledTaskFire } from "@opengeni/orchestrator/schedules";
 import { startInternalMaintenanceCadences, type WorkflowStarter } from "../../internal-maintenance";
 import { createWorkerWorkflowStarts } from "../../workflow-starts";
-import type { ScheduledTaskTickHandle } from "../schedules";
-import type { JobActivities } from "./definitions";
+import type { ScheduledTaskTickHandle } from "@opengeni/orchestrator/schedules";
+import type { JobActivities } from "@opengeni/orchestrator/jobs";
+import { jobStepDefinition } from "./definitions";
 import {
   openPostgresJobsRuntime,
   type PostgresJobsRuntime,
   type PostgresJobsRuntimeOptions,
-} from "./runtime";
+} from "@opengeni/orchestrator/jobs";
 
 /**
  * Deployment-wide maintenance that ran on Temporal Schedules (interval,
@@ -120,6 +121,7 @@ export async function openPostgresWorkerJobs(input: {
     settings: input.settings,
     db: input.db,
     role: input.role,
+    definitions: jobStepDefinition,
     log,
     ...input.runtime,
     onWorkflowDone: async (data, outcome) => {
@@ -148,7 +150,7 @@ export async function openPostgresWorkerJobs(input: {
     run: async (activities) => {
       runtime.runLanes(activities);
       if (input.role !== "control" || tick) return;
-      const { startScheduledTaskTick } = await import("../schedules");
+      const { startScheduledTaskTick } = await import("@opengeni/orchestrator/schedules");
       tick = startScheduledTaskTick({
         db: input.db,
         jobs: runtime.jobs,

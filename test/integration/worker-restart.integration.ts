@@ -41,7 +41,7 @@ import {
 } from "../../apps/worker/src/concurrency";
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
 import { submitTestHumanPrompt } from "./helpers/session-control";
-import { createOrchestratorSessionSignals } from "../../apps/worker/src/orchestrator/signaler";
+import { createOrchestratorSessionSignals } from "@opengeni/orchestrator";
 import {
   orchestratorTestBackend,
   orchestratorTestDatabaseAt,

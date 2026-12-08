@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { OrchestratorSessionCounters } from "@opengeni/db";
+import type { OrchestratorSessionCounters } from "@opengeni/orchestrator";
 import { runSessionLoop, type SessionLoopHost } from "../src/orchestrator/session-loop";
 import {
   CAPACITY_TIMER_WAKE_JITTER_MAX_MS,

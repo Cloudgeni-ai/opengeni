@@ -1,14 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ScheduledTask, ScheduledTaskScheduleSpec } from "@opengeni/contracts";
-import { appliedScheduleOf } from "@opengeni/core";
-import { applyScheduledTaskSchedule } from "@opengeni/core/orchestrator-schedules";
+import { appliedScheduleOf } from "@opengeni/orchestrator/testing";
+import { applyScheduledTaskSchedule } from "@opengeni/orchestrator/testing";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
-import { orchestratorJobsSchema } from "@opengeni/db/orchestrator-jobs";
+import { orchestratorJobsSchema } from "@opengeni/orchestrator/testing";
 import {
   databaseClockMs,
   saveScheduledTaskOrchestration,
   withScheduledTaskScope,
-} from "@opengeni/db/orchestrator-schedules";
+} from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
