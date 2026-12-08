@@ -47,6 +47,8 @@ export function orchestratorTestBackend(): OrchestratorTestBackend {
 
 export type OrchestratorTestDatabase = {
   db: Database;
+  /** The operator's connection (superuser): only it may start a workspace move. */
+  operator: Database;
   appUrl: string;
   /** A separate pool (a separate process's connections). */
   pool: () => { db: Database; close: () => Promise<void> };
@@ -66,9 +68,11 @@ export async function acquireOrchestratorTestDatabase(
   const shared = await acquireSharedTestDatabase(label);
   if (!shared) throw new Error("the Postgres orchestrator tests need a real PostgreSQL database");
   const client = createDb(shared.appUrl, { max: 20 });
+  const operator = createDb(shared.adminUrl, { max: 2 });
   const sources: OrchestratorNotificationSource[] = [];
   return {
     db: client.db,
+    operator: operator.db,
     appUrl: shared.appUrl,
     pool: () => createDb(shared.appUrl, { max: 10 }),
     analyze: async (...tables) => {
@@ -82,6 +86,7 @@ export async function acquireOrchestratorTestDatabase(
     close: async () => {
       await Promise.allSettled(sources.map((source) => source.close()));
       await client.close();
+      await operator.close();
       await shared.release();
     },
   };
@@ -101,6 +106,7 @@ export function orchestratorTestDatabaseAt(
   const sources: OrchestratorNotificationSource[] = [];
   return {
     db,
+    operator: db,
     appUrl: databaseUrl,
     pool: () => createDb(databaseUrl, { max: 10 }),
     analyze: async (...tables) => {

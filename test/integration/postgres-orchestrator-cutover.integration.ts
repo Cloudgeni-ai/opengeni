@@ -5,9 +5,9 @@ import {
   createOrchestratorSessionRouter,
   createOrchestratorWorkspaceRouting,
   listOrchestratorWorkspaceEngines,
-  requestOrchestratorWorkspaceEngine,
   type OrchestratorSessionIdentity,
 } from "@opengeni/orchestrator";
+import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
 import {
   forgetSettledOrchestratorWorkspaces,
   readOrchestratorSession,
@@ -749,7 +749,7 @@ describe("Postgres orchestrator cutover", () => {
         }
 
         // Move the first workspace to Postgres (effective at once here).
-        await requestOrchestratorWorkspaceEngine(database.db, {
+        await requestOrchestratorWorkspaceEngine(database.operator, {
           workspaceId: moved.workspaceId,
           engine: "postgres",
           activationMs: 0,
@@ -800,7 +800,7 @@ describe("Postgres orchestrator cutover", () => {
 
         // Per-workspace rollback: back to Temporal once its loop is idle.
         await waitFor(() => postgresIdle(moved.sessionId));
-        await requestOrchestratorWorkspaceEngine(database.db, {
+        await requestOrchestratorWorkspaceEngine(database.operator, {
           workspaceId: moved.workspaceId,
           engine: "temporal",
         });

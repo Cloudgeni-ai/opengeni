@@ -22,6 +22,8 @@ import {
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
+/** The operator's connection: only it may start a move (the runtime role cannot insert). */
+let operator: DbClient | null = null;
 
 beforeAll(async () => {
   shared = await acquireRestrictedRuntimeTestDatabase(
@@ -33,10 +35,12 @@ beforeAll(async () => {
     return;
   }
   client = createDb(shared.appUrl, { max: 4, searchPath: shared.schema });
+  operator = createDb(shared.adminUrl, { max: 2, searchPath: shared.schema });
 }, 300_000);
 
 afterAll(async () => {
   await client?.close();
+  await operator?.close();
   await shared?.release();
 }, 120_000);
 
@@ -50,7 +54,7 @@ describe("orchestrator workspace engines", () => {
     const db = client.db;
     const workspaceId = crypto.randomUUID();
     expect(await orchestratorEngineActivation(db)).toMatchObject({ workspaces: false });
-    const first = await requestOrchestratorWorkspaceEngine(db, {
+    const first = await requestOrchestratorWorkspaceEngine(operator!.db, {
       workspaceId,
       engine: "postgres",
       activationMs: 60_000,
@@ -59,7 +63,7 @@ describe("orchestrator workspace engines", () => {
     expect(first.effectiveAtMs - first.requestedAtMs).toBeCloseTo(60_000, -1);
     expect(await orchestratorEngineActivation(db)).toMatchObject({ workspaces: true });
     // The same target again is a no-op (it does not restart the delay).
-    const again = await requestOrchestratorWorkspaceEngine(db, { workspaceId, engine: "postgres" });
+    const again = await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
     expect(again).toEqual(first);
 
     const routing = await createOrchestratorWorkspaceRouting({
@@ -93,7 +97,7 @@ describe("orchestrator workspace engines", () => {
       expect(await settleOrchestratorWorkspaceEngine(db, { ...first })).toBe(false);
 
       // Back to Temporal: effective at once, a new move.
-      const back = await requestOrchestratorWorkspaceEngine(db, {
+      const back = await requestOrchestratorWorkspaceEngine(operator!.db, {
         workspaceId,
         engine: "temporal",
       });
@@ -117,7 +121,7 @@ describe("orchestrator workspace engines", () => {
     if (!client) return;
     await clear();
     const workspaceId = crypto.randomUUID();
-    await requestOrchestratorWorkspaceEngine(client.db, {
+    await requestOrchestratorWorkspaceEngine(operator!.db, {
       workspaceId,
       engine: "postgres",
       activationMs: 0,

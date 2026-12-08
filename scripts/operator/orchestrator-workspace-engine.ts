@@ -15,9 +15,9 @@ import { createDb, type Database } from "@opengeni/db";
 import {
   listOrchestratorWorkspaceEngines,
   orchestratorWorkspaceWork,
-  requestOrchestratorWorkspaceEngine,
   type OrchestratorWorkspaceEngineRow,
 } from "@opengeni/orchestrator";
+import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
 
 const USAGE =
   "usage: orchestrator-workspace-engine.ts move <workspaceId> postgres|temporal | status [workspaceId]";

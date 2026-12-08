@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ScheduledTask } from "@opengeni/contracts";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
-import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator";
+import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
 import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
 import {
   advanceScheduledTaskFires,
@@ -61,6 +61,8 @@ const suite = postgresShard ? describe.skip : describe;
 let services: TestServices | null = null;
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
+/** The operator's connection: only it may start a move. */
+let operator: DbClient | null = null;
 let boss: PgBoss | null = null;
 let jobs: OrchestratorJobs | null = null;
 let connection: Connection | null = null;
@@ -78,6 +80,7 @@ beforeAll(async () => {
   shared = await acquireRestrictedRuntimeTestDatabase("orchestrator-workspaces", SCHEMA);
   if (!shared) throw new Error("these tests need a real PostgreSQL database");
   client = createDb(shared.appUrl, { max: 8, searchPath: SCHEMA });
+  operator = createDb(shared.adminUrl, { max: 2, searchPath: SCHEMA });
   boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
   await boss.start();
   jobs = new OrchestratorJobs(boss, client.db, { dbSchema: SCHEMA });
@@ -280,7 +283,7 @@ suite("per-workspace engine selection", () => {
       await runtime!.check();
 
       for (let round = 1; round <= 2; round += 1) {
-        await requestOrchestratorWorkspaceEngine(db, {
+        await requestOrchestratorWorkspaceEngine(operator!.db, {
           workspaceId: listed,
           engine: "postgres",
           activationMs: 0,
@@ -387,7 +390,7 @@ suite("per-workspace engine selection", () => {
       // Nothing listed: exactly the Temporal client.
       await deletion(listed, "a");
       expect(calls).toEqual(["temporal:scheduleTransientObjectDeletion"]);
-      await requestOrchestratorWorkspaceEngine(db, {
+      await requestOrchestratorWorkspaceEngine(operator!.db, {
         workspaceId: listed,
         engine: "postgres",
         activationMs: 0,

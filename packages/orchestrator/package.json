@@ -27,6 +27,10 @@
       "types": "./src/jobs/index.ts",
       "default": "./src/jobs/index.ts"
     },
+    "./operator": {
+      "types": "./src/operator.ts",
+      "default": "./src/operator.ts"
+    },
     "./schedules": {
       "types": "./src/schedules/index.ts",
       "default": "./src/schedules/index.ts"
