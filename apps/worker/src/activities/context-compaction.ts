@@ -48,10 +48,6 @@ import { contextInputBudgetTokens, type Settings } from "@opengeni/config";
 import { latestAgentInstructionsContext, type SessionEvent } from "@opengeni/contracts";
 import { projectRejectedProviderArtifacts } from "./run-input";
 import { historyImagesToOmitForTurn } from "./retained-screenshots";
-import {
-  earlierTurnToolOutputsToClear,
-  type EarlierTurnToolOutputPlan,
-} from "./earlier-turn-tool-output";
 import { TurnAttemptFencedError } from "./turn-attempt-fenced";
 import {
   compactionTrimFallbackReason,
@@ -279,10 +275,7 @@ export async function maybeCompactContext(
     /** Materialize retained screenshot receipts only in the attempt-local model view. */
     materializeHistory?: (
       items: CompactionItem[],
-      options: {
-        historyImagesToOmit: number;
-        earlierTurnToolOutputs: () => EarlierTurnToolOutputPlan;
-      },
+      options: { historyImagesToOmit: number },
     ) => Promise<CompactionItem[]>;
     /** Turn-scoped attachment/modality view; canonical persisted rows stay untouched. */
     projectModelInput?: (items: CompactionItem[]) => Promise<CompactionItem[]>;
@@ -405,18 +398,11 @@ export async function maybeCompactContext(
       canonicalTurnIds.push(row.turnId ?? null);
     }
   }
-  // Decided once from the stored rows: every projection below (retention
-  // counts, prefix fitting) reuses them.
-  const historyImagesToOmit = historyImagesToOmitForTurn(active);
-  let earlierTurnToolOutputs: EarlierTurnToolOutputPlan | undefined;
-  const earlierTurnToolOutputPlan = () =>
-    (earlierTurnToolOutputs ??= earlierTurnToolOutputsToClear(active));
   const projectForWire = async (input: CompactionItem[]): Promise<CompactionItem[]> => {
     const materialized = options.materializeHistory
-      ? // The turn's requests omit the same images and outputs, so this one reads their cache.
+      ? // The turn's requests omit the same images, so this one reads their cache.
         await options.materializeHistory(input, {
-          historyImagesToOmit,
-          earlierTurnToolOutputs: earlierTurnToolOutputPlan,
+          historyImagesToOmit: historyImagesToOmitForTurn(active),
         })
       : input;
     return sanitizeHistoryItemsForModel(

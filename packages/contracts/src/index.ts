@@ -2986,10 +2986,8 @@ export const CodexCompactionMode = /* @__PURE__ */ defineSchema(() =>
 export type CodexCompactionMode = z.infer<typeof CodexCompactionMode>;
 
 /**
- * What the model's copy of a chat keeps of earlier turns' tool output:
- * `keep` (the default) keeps every output; `clear` replaces larger outputs of
- * earlier turns with a note on how to read them again, at turn starts where
- * the prompt cache has likely expired. Stored history is never changed.
+ * @deprecated No longer has any effect: chats always keep every earlier
+ * turn's tool output. Still accepted so existing callers keep working.
  */
 export const EarlierTurnToolOutputMode = /* @__PURE__ */ defineSchema(() =>
   z.enum(["keep", "clear"]),
@@ -3641,9 +3639,9 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       codexCompactionDefault: CodexCompactionMode.optional(),
       // Read leniently; each exact-model preference is resolved independently.
       modelCompactionThresholds: z.unknown().optional(),
-      // Earlier turns' tool output in the model's copy of a chat. Absent or
-      // null follows the deployment default (keep). Read leniently so a value
-      // a newer release wrote never fails the bag.
+      // Deprecated and ignored: chats always keep every earlier turn's tool
+      // output. A stored value is left as is and read leniently so it never
+      // fails the bag.
       earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional().catch(undefined),
       // Whether agents may expose and invoke the built-in structured human-input
       // tool. Absent preserves the historical enabled behavior.
@@ -3776,8 +3774,8 @@ export function resolveWorkspaceCodexCompactionDefault(settings: unknown): Codex
 }
 
 /**
- * The workspace's choice for earlier turns' tool output, or `fallback` (the
- * deployment default) when unset, null or unreadable.
+ * @deprecated The `earlierTurnToolOutput` setting no longer has any effect;
+ * nothing reads it. Kept so existing imports keep compiling.
  */
 export function resolveWorkspaceEarlierTurnToolOutput(
   settings: unknown,
@@ -3890,7 +3888,7 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       maxNestedAgentDepth: NestedAgentDepthValue.nullable().optional(),
       codexCompactionDefault: CodexCompactionMode.optional(),
       modelCompactionThresholds: WorkspaceModelCompactionThresholdsPatch.optional(),
-      // null returns the workspace to the deployment default.
+      // Deprecated: accepted (keep, clear or null) and stored, but ignored.
       earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional(),
       agentHumanInputEnabled: primitives.optionalBoolean,
       // null returns the workspace to the deployment default.

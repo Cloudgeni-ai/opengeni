@@ -1138,9 +1138,6 @@ const SettingsSchema = z.object({
   // rest by offset. The request-time safety truncation adds Codex's 1.2x
   // serialization allowance on top, so it never cuts a result within this.
   modelToolOutputTruncationTokens: z.coerce.number().int().positive().default(25_000),
-  // Deployment default for earlier turns' tool output in the model's copy of a
-  // chat (see EarlierTurnToolOutputMode); a workspace setting overrides it.
-  earlierTurnToolOutput: z.enum(["keep", "clear"]).default("keep"),
   authRequired: EnvBoolean.default(false),
   accessKey: z.string().optional(),
   authAllowHealth: EnvBoolean.default(true),
@@ -6835,7 +6832,6 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     contextReservedOutputTokens: optional("OPENGENI_CONTEXT_RESERVED_OUTPUT_TOKENS"),
     contextAutoCompactThresholdTokens: optional("OPENGENI_CONTEXT_AUTO_COMPACT_THRESHOLD_TOKENS"),
     modelToolOutputTruncationTokens: optional("OPENGENI_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS"),
-    earlierTurnToolOutput: optional("OPENGENI_EARLIER_TURN_TOOL_OUTPUT"),
     authRequired: optional("OPENGENI_AUTH_REQUIRED"),
     accessKey: optional("OPENGENI_ACCESS_KEY"),
     authAllowHealth: optional("OPENGENI_AUTH_ALLOW_HEALTH"),
