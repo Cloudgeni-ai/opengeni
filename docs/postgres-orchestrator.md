@@ -431,14 +431,22 @@ engine at their next check unless workspaces are listed (§3.1); `DRAIN=true`
 processes keep it until rolled out with `DRAIN=auto`. Only processes whose
 settings run the engine write the marker, so a cleared marker stays cleared
 until one starts again. Without the marker the missing-drain-phase warning
-(above) relies on the database evidence only.
+(above) relies on the database evidence only. In the same transaction
+`marker clear` sets the closed `postgres` ownership rows of workspaces not
+listed on Postgres back to `temporal`, so those sessions are routed and
+checked like any other Temporal session afterwards.
 
 The Temporal-owned drain gauges come from one control worker: the oldest live
-one in `orchestrator_processes` running the engine.
+one in `orchestrator_processes` running the engine. A process that is not
+registered never leads, and one that stops leading sets its gauges to NaN,
+which the dashboard's `max` skips.
 
 **Image rollback below this release.** Older releases run nothing Postgres
-owns. First roll out `OPENGENI_ORCHESTRATOR=temporal` with `DRAIN=auto` and
-wait for the Postgres-owned drain check to read 0. The older
+owns and ignore the per-workspace list. First move every listed workspace
+back (`move <workspaceId> temporal`) and wait until `status` shows no row
+left (a settled row is deleted two minutes after it settles). Then roll out
+`OPENGENI_ORCHESTRATOR=temporal` with `DRAIN=auto` and wait for the
+Postgres-owned drain check to read 0. The older
 `db:provision-roles` revokes the runtime grants on the seven new tables;
 rolling forward, readiness answers 503 until this release's
 `db:provision-roles` re-grants them (it runs with the migrations), and until
@@ -480,8 +488,9 @@ process is registered.
 
 **Process registry.** Every API and worker process of this release
 registers in `orchestrator_processes` (migration 1899): role, release,
-`OPENGENI_ORCHESTRATOR_DRAIN`, whether its Postgres engine runs, and when it
-last read the list. A dormant process registers with its 30 s check (the
+`OPENGENI_ORCHESTRATOR_DRAIN`, whether its Postgres engine runs, when it
+last read the list and which waiting moves that read contained
+(`moves_seen`). A dormant process registers with its 30 s check (the
 same statement), a process running the engine with its routing refresh
 (every 30 s, every 5 s while a move waits). A process is live while seen in
 the last 90 s and deletes its row when it shuts down.
@@ -498,7 +507,9 @@ ignored (every workspace already runs on Postgres), so there is no
 per-workspace rollback under it.
 
 **Routing.** Each process re-reads the list every 5 s and keeps its last
-view if a read fails. New work of a workspace whose row has engine
+view if a read fails. Once its last successful read is more than 60 s old it
+fails closed: the Temporal peeks of every workspace go through the database
+fence, and routing treats every workspace as fenced, until a read succeeds. New work of a workspace whose row has engine
 `postgres` and `effective_at` in the past goes to Postgres: session starts
 and wakes, turns, background jobs (by the job input's `workspaceId`) and
 user schedules. Everything else goes to Temporal, including deployment-wide
@@ -509,22 +520,27 @@ cutover's fences and handovers, scoped to the workspace.
 
 **Moving in.** `move … postgres` lists the workspace with `effective_at`
 `infinity`. Each dormant process sees it within 30 s, starts its Postgres
-engine and from then registers its list reads. As soon as every live
-process runs its engine and read the list at least a second after the
-request, the next routing refresh of any of them sets `effective_at` (a
-compare-and-set), so no process routes the workspace to Postgres before
-every process fences its sessions. A process whose engine fails to start
+engine and from then registers its list reads, each with the waiting moves
+it contained (by workspace and request time). As soon as every live process
+runs its engine and has read the move itself, the next routing refresh of
+any of them sets `effective_at` (a compare-and-set), so no process routes
+the workspace to Postgres before every process fences its sessions; a read
+that started before the move was visible never counts. A process whose engine fails to start
 still fences the listed workspaces' Temporal sessions (the database-only
 peek fence), holds the move, and reports
 `opengeni_orchestrator_engine_not_running` = 1 (alert
 `OpenGeniOrchestratorEngineNotRunning`). The migration sweep then hands over the workspace's
 idle Temporal sessions and the schedule handover sweep its Temporal
-schedules. One control worker sweeps at a time (an advisory lock per task
-queue). It reads the workspace's sessions from the database, 50 per beat
+schedules. Only the leading control worker sweeps (the oldest live one
+running the engine, as for the drain gauges), under an advisory lock held
+by a transaction with a 2-minute `idle_in_transaction_session_timeout`, so a
+process cut off mid-sweep cannot keep the lock. It reads the workspace's sessions from the database, 50 per beat
 newest first: those known to the fence, waiting on something (not idle, or
 an open input wait) or updated in the last day. It asks each whose Temporal
 run is still open to hand over. A loop it skips keeps running on Temporal
-and moves at the session's next wake. The move settles after a full pass,
+and moves at the session's next wake: the router, delivering a signal to a
+live Temporal run of a workspace that is now on Postgres, asks that run to
+hand over. The move settles after a full pass,
 started at least 10 s (two routing refreshes) after `effective_at`, found
 none of the workspace's loops on Temporal and no session handover or
 schedule is left there; the sweep then stops scanning the workspace.
@@ -534,9 +550,16 @@ sweeps hand over Postgres-owned sessions and schedules as they go idle,
 while Postgres keeps running its queued jobs and their next steps. A
 delayed workflow start (a job at its first step, never attempted, due more
 than a minute later, such as a browser recording's deletion six hours out)
-does not hold the move: the migration sweep starts it on Temporal with its
-remaining delay and cancels the job in the same transaction that locked
-it. A delayed later step of a running job workflow stays on Postgres, and
+does not hold the move: the migration sweep hands it to Temporal one job at
+a time. It parks the job in one statement (`start_after` `infinity`, the
+original start time kept in its output), starts the workflow on Temporal
+with the remaining delay on the queue of the workflow's lane (an existing
+run with that id counts as started), then cancels the job. No row lock or
+connection is held across the Temporal call. If the start fails, the job
+stays parked, the failure is logged and reported, and the next pass tries
+it again; other jobs and workspaces carry on. A parked job never runs on
+Postgres, and a process that stops its engine leaves it parked for the next
+one. A delayed later step of a running job workflow stays on Postgres, and
 `status` lists it with the time of the first one. The move settles when
 the workspace has no Postgres-owned session, unprocessed turn, schedule or
 job. A settled `temporal` row is deleted two minutes
@@ -548,14 +571,24 @@ engine again.
 right at a move boundary can start on both engines only if two processes
 route it at different sides of the boundary within one 5 s refresh; jobs
 are idempotent by workflow id on each engine, not across them. The
-per-workspace work count scans the session and dispatch tables by
-workspace and runs only while a move is unsettled.
+per-workspace work count reads the session and dispatch tables by workspace
+and the job table through pg-boss's index of live jobs (filtered by the
+engine's queue names, never the retained history), and runs only while a
+move is unsettled.
 
 **Cost in the default mode.** The check stays one statement per process
 every 30 s: it registers the process (a HOT update of its own row) and reads
-the marker and the list in one round trip. On PostgreSQL 17 its mean execution time was 3.7 µs with both
-tables empty (2.9 µs for the marker-only read it replaces) and 5.2 µs with
-50 listed workspaces (one buffer hit), over 2,000 calls each.
+the marker and the list in one round trip. On PostgreSQL 17 the read part
+took 3.7 µs mean execution time with both tables empty (2.9 µs for the
+marker-only read it replaces) and 5.2 µs with 50 listed workspaces (one
+buffer hit), over 2,000 calls each. With the registration the statement
+takes 57.5 µs and writes 136 bytes of WAL; as a write it commits, which adds
+about 2 ms of round trip per process every 30 s. The default mode keeps
+registering on purpose: a move needs the set of live processes before it
+can be acknowledged. Without the registry, the first move after an empty
+list would rest on timing (every process checks within 30 s), and a delayed
+or failing process would miss the move and run Temporal peeks unfenced
+while Postgres owns the session, which risks a double run.
 
 **Cost once activated.** A process whose engine started for the list keeps
 it running until the list is empty and its Postgres-owned work is gone,
@@ -571,7 +604,9 @@ marker checks; the 60 s stuck-work checker and the 30 s migration sweep
 polls its turn dispatches (1 per second), its pg-boss lane and the routing.
 Each process also keeps one Temporal connection and one LISTEN connection,
 and a worker's engine pool holds at most 10 connections in a control worker
-and 3 in a turn worker (opened on demand).
+and 3 in a turn worker, opened on demand
+(`OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX`,
+`OPENGENI_ORCHESTRATOR_TURN_POOL_MAX`).
 
 ## 4. Interface and code map
 
