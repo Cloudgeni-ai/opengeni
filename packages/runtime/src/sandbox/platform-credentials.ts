@@ -23,7 +23,7 @@ import {
  * The manifest names the new paths (`@opengeni/config`,
  * `stableSandboxEnvironmentForRun`), so a box created after this change sees
  * them everywhere. A box that was already running keeps the manifest it was
- * created with, because a live box rejects a changed manifest environment, and
+ * created with, because a live box keeps its manifest environment, and
  * that manifest still names the old paths under HOME. So every command
  * Opengeni runs, and every helper the platform installs (askpass, the Git
  * credential helper, the `git`, `gh`, `glab` and `az` wrappers), first

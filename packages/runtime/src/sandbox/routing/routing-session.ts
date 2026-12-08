@@ -1055,6 +1055,19 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     return backendState ?? {};
   }
 
+  /** The backend whose `state` the getter above returns right now: the object
+   *  the SDK's provided-session manifest check reads when a run starts. A
+   *  caller compares it across runs to tell whether the session moved between
+   *  them; `kind` tells a real backend from a placeholder default. */
+  stateBackend():
+    | Readonly<Pick<ResolvedActiveBackend, "session" | "sandboxId" | "kind">>
+    | undefined {
+    const backend = this.lastResolved ?? this.deps.defaultResolved;
+    return backend
+      ? { session: backend.session, sandboxId: backend.sandboxId, kind: backend.kind }
+      : undefined;
+  }
+
   /**
    * Re-read the pointer and resolve the active backend, using the per-epoch cache.
    * The cache is keyed by `activeEpoch`: if the epoch is unchanged we return the

@@ -230,11 +230,10 @@ export type ResumeBoxIds = {
   /**
    * The FULL environment the agent will declare for this run (the SAME object
    * passed to runtime.buildAgent's `sandboxEnvironment`). The box's manifest is
-   * created with this environment so that when the SDK applies the agent's
-   * manifest to this NON-OWNED provided session, the environments match exactly
-   * and `validateNoEnvironmentDelta` finds an empty delta (otherwise it throws
-   * "Live sandbox sessions cannot change manifest environment variables" and the
-   * turn dies). Omitted → the leaf falls back to collectSandboxEnvironment(settings)
+   * created with this environment so the agent's manifest describes this
+   * NON-OWNED provided session (lazy directory recording needs them equal). The
+   * SDK no longer refuses a run over an environment difference; a live box keeps
+   * its own. Omitted → the leaf falls back to collectSandboxEnvironment(settings)
    * (the legacy default; only the resume/spawn-without-an-agent callers rely on it).
    */
   environment?: Record<string, string>;

@@ -1545,10 +1545,10 @@ export function isProvidedSessionManifestRefusal(error: unknown): boolean {
 
 /**
  * A later SDK run of this attempt (after compaction, a final-reply nudge or a
- * withdrawn handover) was refused by the live session's manifest check that
- * the attempt's first run passed with the same agent. The session moved under
- * the attempt (a swap or a home rebound), so the same turn continues in a
- * fresh attempt, which builds its agent for the committed route.
+ * withdrawn handover) was refused by the live session's manifest check on a
+ * different backend than the real box the previous run passed it on. The
+ * session moved under the attempt (a swap or a home rebound), so the same turn
+ * continues in a fresh attempt, which builds its agent for the committed route.
  */
 export class ProvidedSandboxSessionChangedError extends Error {
   readonly code = "provided_session_changed_this_attempt";

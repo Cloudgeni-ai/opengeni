@@ -5211,12 +5211,17 @@ refuses a run: a provided session keeps the environment it was started with
 environment holds only deployment constants. The SDK's other run-start
 refusals (root, users, groups, mounts, existing entries) carry the code
 `provided_session_manifest_refused`. When one refuses a later run of the
-attempt, whose first run passed the same check with the same agent, the
-session moved under the attempt: the stream loop raises
+attempt on a different backend than the real box the previous run checked,
+the session moved under the attempt: the stream loop raises
 `provided_session_changed_this_attempt` and the route recovery boundary
 continues the same logical turn in a fresh attempt built for the committed
-route. A refusal of an attempt's first run is not a move and still fails the
-turn, so this recovery cannot repeat without a new move.
+route. The move is proven by the backend object the check reads, not by run
+count: before a lazy turn's first operation the routing proxy answers from a
+placeholder whose manifest is the agent's own, so that check passes vacuously
+and proves nothing about the box. A refusal of a first run, of a run whose
+previous check was vacuous, or on the backend the previous run checked is the
+agent's own conflict with the box and still fails the turn, so each recovery
+needs a new move and a fresh attempt never repeats it.
 
 Approval-gated MCP execution has an additional provider-side-effect fence.
 Connection-backed actions and legacy per-session MCP servers configured with

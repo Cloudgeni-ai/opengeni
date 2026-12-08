@@ -350,9 +350,9 @@ async function prepareRunCredentialsObserved(
   // (resumeBoxForTurn -> establishSandboxSessionFromEnvelope, below) AND the
   // agent (runtime.buildAgent, below). sandboxEnvironmentForRun mints a FRESH
   // run-scoped git provider tokens on every call, so a second call would
-  // yield DIFFERENT token values and re-introduce the manifest-env delta the
-  // SDK's provided-session guard throws on — the box and the agent MUST share
-  // this same object. A machine-primary turn skips the (inert) token mint entirely
+  // yield DIFFERENT token values and the agent's manifest would no longer
+  // describe the box — the box and the agent MUST share this same object.
+  // A machine-primary turn skips the (inert) token mint entirely
   // (the machine uses its own git creds); the SAME base env still feeds the box +
   // the agent, so env-parity holds.
   // TOKEN-BROKER (B1): sandboxEnvironmentForRun now returns the STABLE manifest

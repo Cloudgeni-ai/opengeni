@@ -472,13 +472,14 @@ export interface SelfhostedSessionDeps {
    * worker turn passes to `runtime.buildAgent`'s `sandboxEnvironment` (and that the
    * agent's TARGET manifest, `buildManifest`, carries). The SDK injects this
    * selfhosted session NON-OWNED and applies the agent's manifest as a provided-
-   * session delta; `validateNoEnvironmentDelta` throws "Live sandbox sessions cannot
-   * change manifest environment variables" on ANY env mismatch. So `state.manifest`'s
-   * `environment` MUST EQUAL the turn's environment for the delta to be empty. The
+   * session delta. `state.manifest`'s `environment` equals the turn's environment
+   * so the agent's manifest describes this session; the SDK no longer refuses a
+   * run over an environment difference (Opengeni's agents-core patch keeps the
+   * live session's). The
    * selfhosted exec routes over NATS and does NOT consume this env (the machine
    * owns its own shell and credentials). The manifest carries the full env only
-   * for provided-session parity. Omitted → `{}` (the negotiation-only
-   * / test path, which never applies a turn manifest, so there is no delta).
+   * for that parity. Omitted → `{}` (the negotiation-only / test path, which
+   * never applies a turn manifest).
    */
   environment?: Record<string, string>;
   /**
@@ -829,11 +830,11 @@ export class SelfhostedSession {
     // is no virtual /workspace alias and no path translation layer. `environment`
     // is the run's declared
     // sandbox environment — the SAME object the worker turn threads into the agent's
-    // TARGET manifest — so the SDK's per-turn provided-session delta
-    // (validateNoEnvironmentDelta) finds NO mismatch. `entries: {}` because the
+    // TARGET manifest — so the agent's manifest describes this session (the SDK no
+    // longer refuses a run over an environment difference). `entries: {}` because the
     // selfhosted machine already owns its filesystem (no SDK materialization; exec
     // routes over NATS). Omitted env (the negotiation-only / test path) defaults to
-    // `{}` — no turn manifest is applied there, so there is no delta to validate.
+    // `{}` — no turn manifest is applied there.
     this.state = {
       agentId: deps.agentId,
       instanceId: deps.agentId,
@@ -2954,8 +2955,8 @@ export class SelfhostedSandboxClient {
     settleBackgroundCommand?: SelfhostedSessionDeps["settleBackgroundCommand"];
     captureBackgroundCommandOutput?: SelfhostedSessionDeps["captureBackgroundCommandOutput"];
     /** The run's declared sandbox environment, threaded into every bound session's
-     *  `state.manifest.environment` so the SDK's per-turn manifest-env delta is
-     *  empty (validateNoEnvironmentDelta). See SelfhostedSessionDeps.environment.
+     *  `state.manifest.environment` so the agent's manifest describes the bound
+     *  session. See SelfhostedSessionDeps.environment.
      *  Omitted → `{}` (the negotiation-only path; no turn manifest is applied). */
     environment?: Record<string, string>;
     /** Attempt-local child-process environment; never persisted or manifested. */

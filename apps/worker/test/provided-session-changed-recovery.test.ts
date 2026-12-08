@@ -1,14 +1,16 @@
 // A live provided session can still refuse an SDK run at run start for reasons
 // other than its environment (root, users, groups, mounts, existing entries).
-// When a later run of the same attempt (after compaction, a final-reply nudge
-// or a withdrawn handover) is refused although the attempt's first run passed
-// the same check with the same agent, the session moved under the attempt.
-// The turn continues in a fresh attempt, never fails. A refusal of the
-// attempt's first run is not a move: it fails as before, so this recovery
-// cannot repeat without a new move.
+// A refusal is a move only when the previous run of the same attempt passed the
+// check against a real box and this run's check reads a different backend (a
+// swap or a home rebound happened between the runs); the turn then continues in
+// a fresh attempt. Run count proves nothing: before a lazy turn's first
+// operation the routing proxy answers from a placeholder whose manifest is the
+// agent's own, so that check passes vacuously. Every other refusal is the
+// agent's own conflict with the box and fails the turn as before, so a fresh
+// attempt never repeats a recovery without a new move.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Manifest } from "@openai/agents/sandbox";
+import { dir, file, Manifest } from "@openai/agents/sandbox";
 import {
   bootstrapWorkspace,
   createDb,
@@ -25,6 +27,11 @@ import {
   createProductionAgentRuntime,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
+import {
+  RoutingSandboxSession,
+  type ActivePointer,
+  type RoutableBackendSession,
+} from "@opengeni/runtime/sandbox";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
@@ -35,6 +42,8 @@ import {
   ProvidedSandboxSessionChangedError,
   sandboxRouteTransitionCode,
 } from "../src/activities/agent-turn/errors";
+import { createProvidedSessionMoveTracker } from "../src/activities/agent-turn/turn-sandbox-access";
+import { UNPROVISIONED_BACKEND_KIND } from "../src/sandbox-routing";
 
 const agentsCoreEntry = import.meta.resolve("@openai/agents-core");
 const { applyManifestToProvidedSession } = (await import(
@@ -80,6 +89,144 @@ describe("provided session refusal classification", () => {
   });
 });
 
+/** The agent's manifest declares `notes` as a directory. */
+const agentEntries = () => ({ notes: dir() });
+/** A live box whose `notes` is a file conflicts with the agent's manifest. */
+const conflictingEntries = () => ({ notes: file({ content: "kept by the box" }) });
+
+/** A backend whose live manifest has the given entries. */
+function box(
+  entries: ConstructorParameters<typeof Manifest>[0]["entries"],
+  environment: Record<string, string> = {},
+): RoutableBackendSession {
+  return {
+    state: { manifest: new Manifest({ root: "/workspace", entries, environment }) },
+    exec: async () => ({ stdout: "/workspace", exitCode: 0 }),
+  } as unknown as RoutableBackendSession;
+}
+
+/**
+ * One attempt on a real routing proxy, wired like the worker's: a lazy turn
+ * starts on the unprovisioned placeholder whose manifest is the agent's own,
+ * and the first operation resolves the active pointer's backend. Each SDK run
+ * starts with the tracker's sample and the SDK's own provided-session check on
+ * the proxy; a refusal converts exactly as the stream loop does.
+ */
+function attempt(input: {
+  agentManifest: Manifest;
+  backends: Record<string, RoutableBackendSession>;
+  pointer: () => ActivePointer;
+  lazy: boolean;
+}) {
+  const homeKey = "home";
+  const backendFor = (pointer: ActivePointer) =>
+    input.backends[pointer.activeSandboxId ?? homeKey]!;
+  const proxy = new RoutingSandboxSession({
+    defaultResolved: input.lazy
+      ? {
+          session: { state: { manifest: input.agentManifest } } as RoutableBackendSession,
+          sandboxId: null,
+          kind: UNPROVISIONED_BACKEND_KIND,
+        }
+      : {
+          session: backendFor(input.pointer()),
+          sandboxId: input.pointer().activeSandboxId,
+          kind: input.pointer().activeSandboxId ? "selfhosted" : "modal",
+        },
+    readPointer: async () => input.pointer(),
+    resolveActiveBackend: async (pointer) => ({
+      session: backendFor(pointer),
+      sandboxId: pointer.activeSandboxId,
+      kind: pointer.activeSandboxId ? "selfhosted" : "modal",
+    }),
+  });
+  const moves = createProvidedSessionMoveTracker(() => proxy);
+  return {
+    /** One SDK run: "passed", "failed" (the turn fails) or "moved" (recovery). */
+    async run(): Promise<"passed" | "failed" | "moved"> {
+      moves.runStarting();
+      const refusal = await applyManifestToProvidedSession(proxy, input.agentManifest).catch(
+        (error: unknown) => error,
+      );
+      if (refusal === undefined) return "passed";
+      if (!isProvidedSessionManifestRefusal(refusal)) throw refusal;
+      return moves.movedSincePreviousRun() ? "moved" : "failed";
+    },
+    /** A tool call during the run: the proxy resolves the active route. */
+    async operate(): Promise<void> {
+      await proxy.exec({ cmd: "pwd" });
+    },
+  };
+}
+
+describe("provided session move proof", () => {
+  const agentManifest = new Manifest({ root: "/workspace", entries: agentEntries() });
+
+  test("a lazy turn's vacuous first check never proves a move for the box's own conflict", async () => {
+    // The provisioned box conflicts with the agent's manifest from the start.
+    const backends = { home: box(conflictingEntries()) };
+    const pointer = (): ActivePointer => ({ activeSandboxId: null, activeEpoch: 0 });
+    for (let freshAttempt = 0; freshAttempt < 2; freshAttempt += 1) {
+      const current = attempt({ agentManifest, backends, pointer, lazy: true });
+      // Run 1 checks the placeholder (the agent's own manifest) and passes.
+      expect(await current.run()).toBe("passed");
+      await current.operate();
+      // Compaction starts run 2 on the real box: its conflict fails the turn.
+      expect(await current.run()).toBe("failed");
+    }
+  });
+
+  test("a refusal on the same real box the previous run checked is not a move", async () => {
+    const home = box(agentEntries());
+    const backends = { home };
+    const pointer = (): ActivePointer => ({ activeSandboxId: null, activeEpoch: 0 });
+    const current = attempt({ agentManifest, backends, pointer, lazy: false });
+    expect(await current.run()).toBe("passed");
+    // The same box's manifest changes under the attempt without a route move.
+    (home as unknown as { state: { manifest: Manifest } }).state.manifest = new Manifest({
+      root: "/workspace",
+      entries: conflictingEntries(),
+    });
+    expect(await current.run()).toBe("failed");
+  });
+
+  test("a swap between runs after a real check is a move, and the fresh attempt cannot repeat it", async () => {
+    // The incident's shape: the home box, a mid-run swap to a Connected
+    // Machine whose session the agent's manifest conflicts with, then a later
+    // run of the same attempt.
+    const backends = {
+      home: box(agentEntries(), { OPENGENI_DEPLOY_REVISION: "old" }),
+      machine: box(conflictingEntries(), { OPENGENI_DEPLOY_REVISION: "new" }),
+    };
+    let activeSandboxId: string | null = null;
+    const pointer = (): ActivePointer => ({
+      activeSandboxId,
+      activeEpoch: activeSandboxId ? 1 : 0,
+    });
+    const lazyTurn = attempt({ agentManifest, backends, pointer, lazy: true });
+    expect(await lazyTurn.run()).toBe("passed");
+    await lazyTurn.operate();
+    // A final-reply nudge runs again on the real home box, whose environment
+    // differs from the agent's: the live session keeps its own, no refusal.
+    expect(await lazyTurn.run()).toBe("passed");
+    activeSandboxId = "machine";
+    await lazyTurn.operate();
+    // Compaction starts another run on the moved route.
+    expect(await lazyTurn.run()).toBe("moved");
+
+    // The fresh attempt is built for the committed route. Its conflict with
+    // that route is its own, so it fails rather than recovering again.
+    for (const lazy of [true, false]) {
+      const fresh = attempt({ agentManifest, backends, pointer, lazy });
+      if (lazy) {
+        expect(await fresh.run()).toBe("passed");
+        await fresh.operate();
+      }
+      expect(await fresh.run()).toBe("failed");
+    }
+  });
+});
+
 describe("provided session refusal inside a turn", () => {
   let shared: SharedTestDatabase;
   let client: ReturnType<typeof createDb>;
@@ -97,8 +244,8 @@ describe("provided session refusal inside a turn", () => {
   }, 60_000);
 
   /** One user turn whose first run needs compaction; `refuseRun` names the SDK
-   * run (1-based) that the live session refuses at run start. */
-  async function runTurn(refuseRun: number) {
+   * run (1-based) that throws `refusal` at run start. */
+  async function runTurn(refuseRun: number, refusal: () => Promise<Error> = sdkRefusal) {
     const suffix = crypto.randomUUID();
     const access = await bootstrapWorkspace(client.db, {
       accountExternalSource: "test",
@@ -202,7 +349,7 @@ describe("provided session refusal inside a turn", () => {
       runStream: async (agent, preparedInput, settings, options) => {
         runStreamCalls += 1;
         // The SDK refuses at run start, before any model request.
-        if (runStreamCalls === refuseRun) throw await sdkRefusal();
+        if (runStreamCalls === refuseRun) throw await refusal();
         return await productionRuntime.runStream(agent, preparedInput, settings, options);
       },
     };
@@ -234,8 +381,12 @@ describe("provided session refusal inside a turn", () => {
     return { workspaceId, session, attemptId, result, events, runStreamCalls };
   }
 
-  test("a later run refused after the session moved continues the same turn in a fresh attempt", async () => {
-    const run = await runTurn(2);
+  test("a refusal proven to follow a move continues the same turn in a fresh attempt", async () => {
+    // What the stream loop raises once the move is proven (see above).
+    const run = await runTurn(
+      2,
+      async () => new ProvidedSandboxSessionChangedError(await sdkRefusal()),
+    );
 
     expect(run.runStreamCalls).toBe(2);
     expect(run.result).toMatchObject({ status: "recovering", attemptId: run.attemptId });
@@ -261,6 +412,16 @@ describe("provided session refusal inside a turn", () => {
         }),
       }),
     );
+  }, 120_000);
+
+  test("a later run's refusal without a proven move fails the turn as before", async () => {
+    // This turn has no live session that could have moved between its runs.
+    const run = await runTurn(2);
+
+    expect(run.runStreamCalls).toBe(2);
+    expect(run.result).toMatchObject({ status: "failed", attemptId: run.attemptId });
+    expect(run.events.map((event) => event.type)).toContain("turn.failed");
+    expect(run.events.map((event) => event.type)).not.toContain("turn.recovery.requested");
   }, 120_000);
 
   test("a refused first run is not a move and fails the turn as before (no recovery loop)", async () => {
