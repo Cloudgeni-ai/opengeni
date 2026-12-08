@@ -724,7 +724,9 @@ role to administrator, and revoke a pending member or administrator invitation
 (migration 1895). Making someone an owner stays owner-only, and an
 administrator still acts only on members: they cannot change, suspend, or
 remove another administrator or an owner, so only an owner can take the
-administrator role away again.
+administrator role away again. A new invitation replaces the pending ones for
+the same person, so an administrator's invitation is refused while an unexpired
+owner invitation for that person is pending.
 Acceptance is bound to the exact authenticated `user:<id>` named by the
 invitation. Pending invitations can be revoked. Role changes, suspension,
 reactivation, offboarding, and retention-policy changes require an exact

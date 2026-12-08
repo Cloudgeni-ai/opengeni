@@ -1,12 +1,14 @@
 /**
  * Migration 1895: an organization admin can make another person an admin (by
  * invitation or by changing a member's role) and revoke a pending admin
- * invitation. Owners stay owner-made, and an admin still cannot act on a
- * person who is already an admin or owner.
+ * invitation. Owners stay owner-made, an admin still cannot act on a person
+ * who is already an admin or owner, and an admin's new invitation never
+ * replaces a pending owner invitation.
  */
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import type { OrganizationMember, OrganizationMembershipRole } from "@opengeni/contracts";
+import { sql } from "drizzle-orm";
 
 import {
   acceptOrganizationInvitation,
@@ -18,6 +20,7 @@ import {
   revokeOrganizationInvitation,
   updateOrganizationMember,
 } from "../src/index";
+import { rawRows, setSubjectRlsContext, withRlsContext } from "../src/database";
 
 setDefaultTimeout(180_000);
 
@@ -102,6 +105,43 @@ async function changeRole(
       operationId,
     },
   });
+}
+
+async function invitationStatus(invitationId: string): Promise<string | undefined> {
+  const [row] = await shared.admin<{ status: string }[]>`
+    select status from organization_membership_invitations where id = ${invitationId}`;
+  return row?.status;
+}
+
+/** The membership command's own invite action, which the app no longer calls. */
+async function commandInvite(
+  org: Organization,
+  actor: string,
+  role: OrganizationMembershipRole,
+  subject: string,
+) {
+  const command = {
+    action: "invite",
+    organizationId: org.organizationId,
+    actorSubjectId: actor,
+    operationId: crypto.randomUUID(),
+    targetSubjectId: subject,
+    targetEmail: `${subject.slice("user:".length)}@example.test`,
+    role,
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+  };
+  return await withRlsContext(
+    client.db,
+    { accountId: org.organizationId, workspaceId: null },
+    async (scopedDb) => {
+      await setSubjectRlsContext(scopedDb, actor);
+      const [row] = await rawRows<{ result: { id: string; role: string } }>(
+        scopedDb,
+        sql`select organization_membership_command(${JSON.stringify(command)}::jsonb) as result`,
+      );
+      return row!.result;
+    },
+  );
 }
 
 async function sqlState(work: Promise<unknown>): Promise<string | null> {
@@ -213,4 +253,40 @@ test("an admin revokes a member or admin invitation, never an owner one", async 
       }),
     ),
   ).toBe("42501");
+});
+
+test("an admin's invitation never replaces a pending owner invitation", async () => {
+  const org = await organization();
+  const admin = await join(org, "admin");
+  const pendingOwner = await invite(org, org.owner, "owner");
+
+  for (const role of ["member", "admin"] as const) {
+    expect(await sqlState(invite(org, admin.subject, role, pendingOwner.subject))).toBe("42501");
+    expect(await sqlState(commandInvite(org, admin.subject, role, pendingOwner.subject))).toBe(
+      "42501",
+    );
+  }
+  expect(await invitationStatus(pendingOwner.invitation.id)).toBe("pending");
+
+  // An owner still replaces it, and an admin replaces what is then a member invitation.
+  const asMember = await invite(org, org.owner, "member", pendingOwner.subject);
+  expect(await invitationStatus(pendingOwner.invitation.id)).toBe("revoked");
+  const asAdmin = await invite(org, admin.subject, "admin", pendingOwner.subject);
+  expect(await invitationStatus(asMember.invitation.id)).toBe("revoked");
+  expect(asAdmin.invitation.role).toBe("admin");
+});
+
+test("an admin's invitation replaces an owner invitation that has expired", async () => {
+  const org = await organization();
+  const admin = await join(org, "admin");
+
+  for (const replace of [invite, commandInvite]) {
+    const expired = await invite(org, org.owner, "owner");
+    // An expired invitation can no longer be accepted, so nothing is taken away.
+    await shared.admin`
+      update organization_membership_invitations
+      set expires_at = now() - interval '1 minute' where id = ${expired.invitation.id}`;
+    await replace(org, admin.subject, "member", expired.subject);
+    expect(await invitationStatus(expired.invitation.id)).toBe("revoked");
+  }
 });
