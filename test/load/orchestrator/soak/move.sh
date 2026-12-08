@@ -19,6 +19,10 @@
 # or, for a move back to Temporal, deleted), and the same counts after. Lost
 # or double work caused by the move shows up in the ordinary per-type
 # invariants of the occurrences that spanned it (soak/report.sh GROUP=move).
+# Resume a watch whose shell died after the move was issued:
+#   MOVE_CMD=: MOVE_T0=<epoch ms of the move> MOVE_FROM=<engine> MOVE_BEFORE='<json>' soak/move.sh …
+# (a resumed watch records settleMs from MOVE_T0 but no switchMs: the switch
+# was not observed).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 source "$HERE/../lib/common.sh"
@@ -44,7 +48,7 @@ inflight() {
     'pending_human_input', (select count(*) from session_human_input_requests h join sessions s on s.id = h.session_id where s.workspace_id = '$WS' and h.status = 'pending'),
     'active_schedules', (select count(*) from scheduled_tasks where workspace_id = '$WS' and status = 'active' and deleted_at is null))"
 }
-from=$(engine_now); before=$(inflight); t0=$(date +%s%3N)
+from=${MOVE_FROM:-$(engine_now)}; before=${MOVE_BEFORE:-$(inflight)}; t0=${MOVE_T0:-$(date +%s%3N)}
 log "move $WS: $from -> $ENGINE; in flight: $before"
 bash -c "$MOVE_CMD"
 deadline=$(( $(date +%s) + ${MOVE_TIMEOUT:-600} ))
@@ -60,9 +64,10 @@ until [ "$(sqlq "select coalesce((select state from orchestrator_workspace_engin
   sleep 5
 done
 t2=$(date +%s%3N); after=$(inflight)
+switch_ms=$((t1 - t0)); [ -z "${MOVE_T0:-}" ] || switch_ms=null
 id="${SOAK_RUN:-soak-a}-move-$WS-$t0"
 psql_tools -d soak -X -q -v ON_ERROR_STOP=1 -c "insert into occurrences (id, run, type, ws, cohort, started_at, deadline_at, status, completed_at, latency_ms, engine, metrics, detail)
-  values ('$id', '${SOAK_RUN:-soak-a}', 'engine.move', '$WS', '$ENGINE', to_timestamp($t0/1000.0), to_timestamp($t1/1000.0), '$status', now(), $((t1 - t0)), '$ENGINE',
-    jsonb_build_object('switchMs', $((t1 - t0)), 'settleMs', $((t2 - t0))), jsonb_build_object('from', '$from', 'to', '$ENGINE', 'before', '$before'::jsonb, 'after', '$after'::jsonb))"
-log "move $WS -> $ENGINE $status: routing switched after $((t1 - t0)) ms, settled after $((t2 - t0)) ms; in flight after: $after"
+  values ('$id', '${SOAK_RUN:-soak-a}', 'engine.move', '$WS', '$ENGINE', to_timestamp($t0/1000.0), to_timestamp($t1/1000.0), '$status', now(), $((t2 - t0)), '$ENGINE',
+    jsonb_strip_nulls(jsonb_build_object('switchMs', $switch_ms, 'settleMs', $((t2 - t0)))), jsonb_build_object('from', '$from', 'to', '$ENGINE', 'before', '$before'::jsonb, 'after', '$after'::jsonb))"
+log "move $WS -> $ENGINE $status: routing switched after $switch_ms ms, settled after $((t2 - t0)) ms; in flight after: $after"
 [ "$status" = completed ]
