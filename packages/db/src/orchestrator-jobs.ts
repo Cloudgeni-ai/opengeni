@@ -386,11 +386,21 @@ export function orchestratorJobsTransaction(tx: Database): PgBossDb {
 
 export type OrchestratorJobsRole = "api" | "control" | "turn";
 
+/** How often control workers run pg-boss's supervisor, which expires dead workers' jobs. */
+export const ORCHESTRATOR_SUPERVISE_INTERVAL_SECONDS = 30;
+
 /**
  * Low-load pg-boss settings. Only control workers supervise (expire timed-out
  * and heartbeat-lost jobs, delete old ones) and run cron; every queue's
  * statistics, warnings, index rebuilds, vacuum checks, instance registry and
  * LISTEN/NOTIFY are off.
+ *
+ * pg-boss 12 expires timed-out and heartbeat-lost jobs only in a supervise
+ * pass that also claims the queue's monitor interval, so the monitor interval
+ * must match the supervise interval: at 600 s a step held by a crashed worker
+ * stayed active for up to ten minutes past its expiry (found by the fault
+ * injection harness, test/fault-injection). The queue-count aggregate that
+ * comes with the claim is an indexed count over this engine's four queues.
  */
 export function orchestratorPgBossOptions(input: {
   db: Database;
@@ -405,9 +415,9 @@ export function orchestratorPgBossOptions(input: {
     createSchema: false,
     supervise: control,
     schedule: control,
-    superviseIntervalSeconds: 30,
+    superviseIntervalSeconds: ORCHESTRATOR_SUPERVISE_INTERVAL_SECONDS,
     maintenanceIntervalSeconds: 300,
-    monitorIntervalSeconds: 600,
+    monitorIntervalSeconds: ORCHESTRATOR_SUPERVISE_INTERVAL_SECONDS,
     queueCacheIntervalSeconds: 60,
     clockMonitorIntervalSeconds: 600,
     cronMonitorIntervalSeconds: 30,

@@ -1,0 +1,162 @@
+# Postgres orchestrator fault injection
+
+A seeded, randomized fault-injection harness for the Postgres orchestrator
+(`docs/postgres-orchestrator.md`): its session coordinator, turn dispatch,
+leases, fencing, wake outbox and NOTIFY, pg-boss jobs, durable timers and the
+global cutover flip. It is black-box: real `apps/api` and worker processes
+(control and turn roles) configured only through their environment, faults
+applied from outside (signals, a TCP proxy, Docker networking), and checks
+made only from SQL, the harness's own record of what it sent and a fake
+model's ledger. Nothing in the engine is changed or hooked.
+
+## Pieces
+
+| File | Role |
+| --- | --- |
+| `run.ts` | CLI: services, cluster, workload, fault plan, supervisor, continuous and final checks, summary |
+| `cluster.ts` | API, control and turn processes (`Bun.spawn`), restart, signals, an MCP balancer over the live APIs |
+| `worker.ts` | A real worker process: the production worker service (`createOpenGeniWorkerService`: orchestrator runtime, pg-boss lanes, schedule tick, cadences) with the ledger model as its model, without the HTTP listener |
+| `ledger-model.ts` | The fake model. User messages carry a directive `FI[key=… ms=… kind=plain\|wait wait=…]`; the model streams for `ms` and answers `ACK <key> <nonce>` (a `wait` first calls `wait_for_input`, a durable timer). Every call is appended to a per-process JSONL ledger with its nonce and the activity identity (activity id, run id, attempt) the engine gave it |
+| `proxy.ts` | One TCP proxy route per process in front of PostgreSQL: latency, partition (bytes held, connections kept), refuse, reset (all connections or only the LISTEN connection) and dropping NOTIFY deliveries |
+| `workload.ts` | Seeded session actors: messages, bursts that queue, timer waits, pause/resume, cancels, jobs (scheduled tasks run by a manual trigger or a one-shot schedule) |
+| `faults.ts` | The seeded fault plan and its executor; `CutoverActuator` is where per-workspace moves plug in |
+| `invariants.ts` | The three invariants, continuous and at quiescence, and the violation dump |
+| `netcut.ts` | The mid-turn network cut of a containerized turn worker |
+| `services.ts` | External services (a fresh database per run on a server you run) or the integration suites' compose services |
+
+## Faults
+
+Planned up front from the seed (`plan.json`), at random gaps, against random
+processes or all of them:
+
+- `kill`: SIGKILL, restart after a random delay.
+- `pause`: SIGSTOP, mostly longer than the turn and session leases (a zombie
+  whose late writes must be fenced), sometimes shorter; then SIGCONT.
+- `listen_reset`: reset only the process's LISTEN connection
+  (`application_name` `opengeni-orchestrator-listen`): hints sent while it
+  reconnects are lost.
+- `notify_drop`: drop NOTIFY deliveries to a process for a while, the LISTEN
+  connection staying up (silently lost wakes).
+- `pg_latency`: added latency per database round trip (20 ms to 1.5 s).
+- `pg_partition`: hold all database traffic of a process, shorter or longer
+  than the leases.
+- `pg_reset`: reset every database connection of one or all processes.
+- `pg_outage`: the database refuses and resets everyone for a while.
+- `cutover_flip` (`--cutover`): the global flip of the cutover procedure:
+  restart one process or all of them, rolling, with the other primary
+  (`OPENGENI_ORCHESTRATOR=temporal|postgres`, drain on, Temporal reachable).
+  The fault has a `scope` (`global` today); a per-workspace move is a new
+  `CutoverActuator` and a `{ kind: "workspace" }` scope.
+
+Faults on one process never overlap; a process that dies on its own is
+restarted by the supervisor and counted as an unexpected exit.
+
+## Invariants
+
+Checked every minute while faults run (fencing, stuck suspects) and in full
+once faults stop, the workload stops and everything had a bounded time to
+settle:
+
+- **No lost turn.** Every accepted message exists once and has exactly one
+  turn, which completes (it may end cancelled only if the workload paused or
+  cancelled its session); its reply is committed exactly once (for a timer
+  message, by the turn the timer wakes). Every accepted job runs once and its
+  turn answers once (a run skipped because the workload paused the session
+  is allowed).
+- **No double execution.** No message has two turns or two committed
+  replies; every committed reply comes from a model call in the ledger made
+  under the attempt that committed it; no attempt commits a `current` event
+  after a newer attempt of its turn started (late writes must be
+  `late_rejected`); no two model calls for one message overlap unless one of
+  their processes was under a fault that could cost it its lease.
+- **No stuck work.** Once faults stop, within the settle bound (counted from
+  the later of the end of faults, the last open timer's deadline and the
+  expiry of a pg-boss job a killed worker still holds, which is when pg-boss
+  may first retry it): no non-terminal turn, no expired orchestrator
+  session lease that nobody took over, no overdue session timer, no
+  unprocessed turn dispatch, no overdue wake outbox row, no pg-boss job left
+  created/retry/active, no agent wait past its deadline that did not wake its
+  session.
+
+Each violation is written to `violations/NNN-<kind>.json` with a minimal
+timeline: the harness events around it, the ledger calls for its message,
+and the session's turns, attempts, events, orchestrator row and dispatches.
+
+A known behaviour is reported under `knownFindings` without failing the run
+(`--strict` fails on it): `rerun_after_committed_reply`, a turn whose
+attempt committed its reply and was then interrupted before the turn
+settled (a pause, a lost lease, a worker death) is run again by its next
+attempt, so the model runs twice and the session shows two replies. Fencing
+holds in that case (each reply belongs to the attempt that was current when
+it was written). See `RESULTS.md`.
+
+## Running
+
+Every run prints its seed and a replay command, and writes
+`<run-dir>/<scenario>-<profile>-seed<seed>-<time>/` with `summary.json`,
+`plan.json`, `timeline.jsonl`, `violations/`, the process logs and the
+ledger. The exit code is 0 when every invariant held, 1 on violations and 2
+on a harness error.
+
+Short (CI, about 10 minutes; the integration suites' compose services):
+
+```sh
+bun test/fault-injection/run.ts --profile short --services compose
+```
+
+Long, against services you run (the dev VM uses `fault-pg` on PG17,
+`fault-nats` and `fault-temporal`):
+
+```sh
+export FAULT_PG_URL=postgres://postgres:<password>@127.0.0.1:15600/postgres
+export FAULT_NATS_URL=nats://127.0.0.1:15601
+export FAULT_TEMPORAL_HOST=127.0.0.1:15602   # for --cutover
+bun test/fault-injection/run.ts --profile long --duration 8h --cutover \
+  --ports 15610-15699 --run-dir /w/fault/runs
+```
+
+Replay a seed with the printed command (`--seed N` and the same profile,
+duration and flags). The plan and the workload's choices are the same for a
+seed; process timing is not, so a replay reproduces the same fault sequence
+and workload against the same code, not the same interleaving.
+
+Other options: `--faults kill,pause` (only these types; `none` for a
+baseline), `--turn-lease-ms` (default 15000, the shortest the engine allows,
+so leases expire often), `--keep-database`, `--verbose`, `--strict`.
+
+### Network cut
+
+Needs Docker, the services on a Docker network (`fault-net` by default) and
+passwordless `sudo` for `nsenter`:
+
+```sh
+bun test/fault-injection/run.ts --scenario netcut --iterations 3 \
+  --ports 15610-15699 --run-dir /w/fault/runs
+```
+
+The victim turn worker runs in a container (`fault-netcut-victim-<pid>`,
+the repository and `bun` mounted, the database and NATS reached directly on
+the Docker network); a rescuer turn worker, a control worker and an API run
+on the host. Each iteration runs two cases, alternating the cut method
+between an iptables DROP in the container's network namespace (a silent
+black hole) and `docker network disconnect`/`connect` (the interface goes
+away):
+
+- `short`: the cut (0.4 × the turn lease) lands mid-stream; the victim must
+  keep the turn and finish it after the network returns.
+- `long`: the cut (3 × the turn lease) outlives the lease; the coordinator
+  must recover the turn onto the rescuer, and when the victim comes back its
+  late writes must be rejected.
+
+Each case checks one completed turn and one committed reply (by the
+expected worker), no accepted late write of the cut-off attempt, and the
+client's SSE stream (it sees the turn complete once and the committed reply
+once, in order, up to the last committed event). The cut is a `netcut` fault
+window on the victim, so its model call overlapping the rescuer's (the
+zombie) is expected; only its writes must be fenced. It measures the takeover time (cut to
+the rescuer's model call), cut to completion, restore to completion and
+restore to the first rejected late write. Results go to `netcut.json`.
+
+Environment: `FAULT_DOCKER_NETWORK`, `FAULT_NETCUT_PG` (`fault-pg:5432`),
+`FAULT_NETCUT_NATS` (`nats://fault-nats:4222`), `FAULT_NETCUT_IMAGE`
+(`ubuntu:24.04`), `FAULT_NETCUT_CONTAINER_PREFIX` (`fault-netcut`).

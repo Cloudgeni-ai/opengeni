@@ -347,7 +347,10 @@ As built:
   Schedules; when Temporal is primary again they are recreated and the crons
   removed.
 - **Load.** Only control workers supervise and run cron (supervise every 30 s,
-  maintenance every 5 min); queue statistics, warnings, reindexing, vacuum
+  maintenance every 5 min). The queue monitor runs with every supervise pass:
+  pg-boss 12 expires a dead worker's jobs only in a monitor pass, so a longer
+  monitor interval would leave them active that much past their expiry.
+  Persisted queue statistics, warnings, reindexing, vacuum
   monitoring, the instance registry and pg-boss's own OpenTelemetry spans are
   off.
 - **Starts.** `createOrchestratorWorkflowFacade` gives the start sites a

@@ -20,6 +20,7 @@ $event == "push" and $mode == "full" and $bakeImages and
 ."browser-acceptance".result == "skipped" and
 ."browserd-real-e2e".result == "skipped" and
 ."package-contracts".result == "skipped" and
+((has("orchestrator-fault-injection") | not) or ."orchestrator-fault-injection".result == "skipped") and
 (if $artifactRuntime then ."artifact-runtime".result == "success" else ."artifact-runtime".result == "skipped" end) and
 .deployment.result == "success" and
 (if $preImage then (has("images") | not) else .images.result == "success" end)
@@ -31,6 +32,10 @@ else
 (if $e2e == 0 then ."e2e-shards".result == "skipped" else ."e2e-shards".result == "success" end) and
 (if $artifactRuntime then ."artifact-runtime".result == "success" else ."artifact-runtime".result == "skipped" end) and
 (if $build == 0 then ."package-contracts".result == "skipped" else ."package-contracts".result == "success" end) and
+# The Postgres orchestrator fault-injection lane runs on every non-docs run.
+((has("orchestrator-fault-injection") | not) or
+ (if $mode == "docs" then ."orchestrator-fault-injection".result == "skipped"
+  else ."orchestrator-fault-injection".result == "success" end)) and
 (if $mode == "docs" and ($bakeImages | not) then
    ."test-suite".result == "skipped" and
    ."browser-acceptance".result == "skipped" and

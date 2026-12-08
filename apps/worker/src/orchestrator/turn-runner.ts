@@ -110,6 +110,11 @@ export const TURN_RUNNER_DEFAULTS = {
 /** Turns one pickup statement takes at most (bounded by free slots). */
 export const TURN_PICKUP_BATCH_MAX = 32;
 
+/** Renewal cadence for a lease: 10 s, or a third of a shorter lease. */
+export function defaultTurnRenewEveryMs(leaseMs: number): number {
+  return Math.min(TURN_RUNNER_DEFAULTS.renewEveryMs, Math.floor(leaseMs / 3));
+}
+
 /**
  * Takes queued turns from `orchestrator_turn_dispatches` while admission
  * allows another one and runs `runAgentTurn` in a Temporal-shaped activity
@@ -152,9 +157,13 @@ export class PostgresTurnRunner {
 
   constructor(private readonly config: PostgresTurnRunnerOptions) {
     this.owner = config.owner ?? defaultOrchestratorOwner("turn");
+    const leaseMs = config.leaseMs ?? TURN_RUNNER_DEFAULTS.leaseMs;
     this.options = {
-      leaseMs: config.leaseMs ?? TURN_RUNNER_DEFAULTS.leaseMs,
-      renewEveryMs: config.renewEveryMs ?? TURN_RUNNER_DEFAULTS.renewEveryMs,
+      leaseMs,
+      // The default cadence keeps at least three renewals per lease, so every
+      // lease the settings allow (OPENGENI_ORCHESTRATOR_TURN_LEASE_MS from
+      // 15 s) starts; the fixed 10 s cadence refused leases up to 20 s.
+      renewEveryMs: config.renewEveryMs ?? defaultTurnRenewEveryMs(leaseMs),
       renewRetryMs: config.renewRetryMs ?? TURN_RUNNER_DEFAULTS.renewRetryMs,
       pollMs: config.pollMs ?? TURN_RUNNER_DEFAULTS.pollMs,
       heartbeatTimeoutMs: config.heartbeatTimeoutMs ?? TURN_RUNNER_DEFAULTS.heartbeatTimeoutMs,

@@ -1011,6 +1011,47 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # Short randomized fault injection of the Postgres orchestrator
+  # (test/fault-injection/README.md): real API, control and turn worker
+  # processes on the Postgres engine and the integration suites' service
+  # containers, under process kills, pauses past the leases, lost NOTIFYs and
+  # database latency, partitions, resets and outages, checking no lost turn,
+  # no double execution and no stuck work. The seed is printed with a replay
+  # command. Blocking: the aggregate requires it (required-results.jq).
+  orchestrator-fault-injection:
+    name: Postgres orchestrator fault injection
+    needs: [automation-admission, plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.mode != 'docs' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && needs.plan.outputs.attested != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run the short fault-injection profile
+        timeout-minutes: 25
+        run: bun test/fault-injection/run.ts --profile short --services compose --seed "$((GITHUB_RUN_ID % 2147483647))" --run-dir fault-runs
+
+      - name: Upload fault-injection timeline and violations
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orchestrator-fault-injection
+          path: fault-runs
+          if-no-files-found: ignore
+          retention-days: 14
+
   # The E2E and browser lanes live in reusable workflows so PR CI (pr-ci.yml)
   # runs exactly the same jobs for a PR's impacted subset.
   e2e-shards:
@@ -1514,7 +1555,7 @@ jobs:
     name: Typecheck and unit tests
     # An intermediate batch member runs no lanes and is never red; with no
     # result here canary admission refuses it (docs/merge-batcher.md).
-    needs: [plan, source-contracts, unit-shards, integration-shards, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, images, batch-receipt]
+    needs: [plan, source-contracts, unit-shards, integration-shards, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, orchestrator-fault-injection, images, batch-receipt]
     if: ${{ always() && !(needs.batch-receipt.result == 'success' && needs.batch-receipt.outputs.kind == 'intermediate') && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1844,7 +1885,7 @@ jobs:
     # skipped lane fails this job. A batch candidate has no approval to order,
     # so it skips this gate and builds the API image alongside the lanes; the
     # final aggregates still require every lane and image.
-    needs: [automation-admission, plan, source-contracts, unit-shards, integration-shards, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime]
+    needs: [automation-admission, plan, source-contracts, unit-shards, integration-shards, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, orchestrator-fault-injection]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && !startsWith(github.ref, 'refs/heads/batch/') && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

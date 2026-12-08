@@ -8,6 +8,7 @@ import {
   createOrchestratorPgBoss,
   ORCHESTRATOR_JOB_QUEUES,
   ORCHESTRATOR_STEP_POLICIES,
+  ORCHESTRATOR_SUPERVISE_INTERVAL_SECONDS,
   ORCHESTRATOR_WORKFLOW_ENTRIES,
   orchestratorJobsSchema,
   orchestratorStepJobOptions,
@@ -566,6 +567,63 @@ describe("job engine on PostgreSQL", () => {
     );
     expect(calls.map((call) => call.name)).toEqual(["settle"]);
     expect(settled[0]).toMatchObject({ errorCode: "worker_stopped", processingOwner: "v" });
+  }, 60_000);
+
+  // Regression (fault injection seed 104): pg-boss 12 expires jobs only in a
+  // supervise pass that also claims the queue's monitor interval. With a
+  // 600 s monitor interval, a step held by a SIGKILLed control worker stayed
+  // active up to ten minutes past its expiry, so its workflow (a scheduled
+  // task's dispatch) looked stuck.
+  test("the next supervise pass retries a step whose worker died past its expiry", async () => {
+    if (skip()) return;
+    const schema = orchestratorJobsSchema(shared!.schema);
+    const workflowId = unique("recording-transcript");
+    const dead = createOrchestratorPgBoss({ db: client!.db, dbSchema: shared!.schema, role: "api" });
+    await dead.start();
+    const { OrchestratorJobs } = await import("@opengeni/db/orchestrator-jobs");
+    await new OrchestratorJobs(dead, client!.db, { dbSchema: shared!.schema }).startWorkflow({
+      workflowType: "recordingTranscriptWorkflow",
+      workflowId,
+      input: {
+        accountId: "a",
+        workspaceId: "w",
+        recordingId: "r",
+        versionId: "v",
+        ownerSubjectId: "s",
+      },
+    });
+    const [claimed] = (await dead.fetch(ORCHESTRATOR_JOB_QUEUES.control, {
+      batchSize: 1,
+    })) as unknown as Array<{ id: string }>;
+    expect(claimed).toBeDefined();
+    // The claiming process dies without settling its job.
+    await dead.stop({ graceful: false, close: false } as never);
+    // Its expiry passed, and the last monitor claim is older than one
+    // supervise interval but well inside the old 600 s monitor interval.
+    await shared!.admin.unsafe(
+      `update ${schema}.job set started_on = now() - make_interval(secs => expire_seconds + 60) where id = $1`,
+      [claimed!.id],
+    );
+    await shared!.admin.unsafe(
+      `update ${schema}.queue set monitor_claim_on = now() - make_interval(secs => $2), monitor_on = now() - make_interval(secs => $2) where name = $1`,
+      [ORCHESTRATOR_JOB_QUEUES.control, ORCHESTRATOR_SUPERVISE_INTERVAL_SECONDS + 15],
+    );
+    const supervisor = createOrchestratorPgBoss({
+      db: client!.db,
+      dbSchema: shared!.schema,
+      role: "control",
+    });
+    await supervisor.start();
+    try {
+      await supervisor.supervise();
+      const [row] = await shared!.admin.unsafe(
+        `select state::text as state from ${schema}.job where id = $1`,
+        [claimed!.id],
+      );
+      expect(row!.state).not.toBe("active");
+    } finally {
+      await supervisor.stop({ graceful: false, close: false } as never);
+    }
   }, 60_000);
 
   test("signalWithStart coalesces requests into a run that has not started yet", async () => {

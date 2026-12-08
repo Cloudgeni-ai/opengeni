@@ -6780,6 +6780,7 @@ describe("workflow contracts", () => {
       "package-contracts",
       "deployment",
       "artifact-runtime",
+      "orchestrator-fault-injection",
       "images",
       // Only to skip an intermediate batch member (docs/merge-batcher.md).
       "batch-receipt",
