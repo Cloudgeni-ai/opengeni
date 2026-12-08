@@ -868,12 +868,24 @@ export class InvariantChecker {
         >`select id::text, task_id::text, status, error, trigger_event_id::text, created_at
           from scheduled_task_runs where task_id = any(${jobs.map((job) => job.taskId!)}::uuid[])`
       : [];
-    // When each task was saved, against its run-once time.
+    // When each task and its schedule were saved, against its run-once
+    // time. The API saves the task row first and registers its schedule
+    // (scheduled_task_orchestration) after, so a slow create can register
+    // the schedule long after the row.
     const saved = jobs.length
-      ? await this.sql<Array<{ id: string; created_at: Date; run_at: Date | null }>>`
-          select id::text, created_at,
-            case when schedule->>'type' = 'once' then (schedule->>'runAt')::timestamptz end as run_at
-          from scheduled_tasks where id = any(${jobs.map((job) => job.taskId!)}::uuid[])`
+      ? await this.sql<
+          Array<{
+            id: string;
+            created_at: Date;
+            schedule_saved_at: Date | null;
+            run_at: Date | null;
+          }>
+        >`
+          select t.id::text, t.created_at, o.created_at as schedule_saved_at,
+            case when t.schedule->>'type' = 'once' then (t.schedule->>'runAt')::timestamptz end as run_at
+          from scheduled_tasks t
+          left join scheduled_task_orchestration o on o.task_id = t.id
+          where t.id = any(${jobs.map((job) => job.taskId!)}::uuid[])`
       : [];
     const savedById = new Map(saved.map((row) => [row.id, row]));
     for (const job of jobs) {
@@ -887,14 +899,17 @@ export class InvariantChecker {
         // nominal time before a schedule's creation; the API accepts any
         // runAt. Reported as a known finding with its margin.
         const task = job.taskId ? savedById.get(job.taskId) : undefined;
-        const marginMs = task?.run_at ? task.run_at.getTime() - task.created_at.getTime() : null;
+        const savedAtMs = task
+          ? Math.max(task.created_at.getTime(), task.schedule_saved_at?.getTime() ?? 0)
+          : 0;
+        const marginMs = task?.run_at ? task.run_at.getTime() - savedAtMs : null;
         if (marginMs !== null && marginMs <= ONCE_SAVE_MARGIN_MS) {
           this.report({
             invariant: "no_lost_turn",
             kind: "once_due_before_saved",
             key: job.key,
             sessionId: job.sessionId ?? undefined,
-            detail: `job ${job.key} (once scheduled task ${job.taskId}) never ran: its runAt was ${marginMs} ms after the task was saved (slow create under faults), so the schedule discarded it`,
+            detail: `job ${job.key} (once scheduled task ${job.taskId}) never ran: its runAt was ${marginMs} ms after the task and its schedule were saved (slow create under faults), so the schedule discarded it`,
             from,
             evidence: { task },
             known: "a run-once time that passed before its schedule was saved is dropped",
