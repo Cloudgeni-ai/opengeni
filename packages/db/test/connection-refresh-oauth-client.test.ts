@@ -280,11 +280,18 @@ describe("a connection bound to a deployment client", () => {
     expect(sentSecret(endpoint.requests[0]!)).toBe("slack-secret-rotated");
   });
 
-  test("a stored token endpoint other than the bound one is refused before any request", async () => {
+  test("a credential replaced under a binding is decided by what it proves, never by the binding", async () => {
+    // An earlier release can replace the credential without touching the
+    // binding. A replacement naming a deployment client at a foreign endpoint
+    // gets no secret.
     const endpoint = fakeTokenEndpoint();
-    const error = await refreshOAuthConnectionCredential(
+    await refreshOAuthConnectionCredential(
       credential(
-        { token_endpoint: FOREIGN_TOKEN_ENDPOINT, client_id: DYNAMICS_CLIENT_ID },
+        {
+          token_endpoint: FOREIGN_TOKEN_ENDPOINT,
+          client_id: DYNAMICS_CLIENT_ID,
+          token_endpoint_auth_method: "client_secret_post",
+        },
         {
           oauthClient: {
             source: "operator",
@@ -297,9 +304,41 @@ describe("a connection bound to a deployment client", () => {
       ref,
       settingsWith(),
       endpoint.transport,
-    ).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(ConnectionNotRefreshableError);
-    expect(endpoint.requests).toHaveLength(0);
+    );
+    expect(endpoint.requests).toHaveLength(1);
+    expect(endpoint.requests[0]!.url).toBe(FOREIGN_TOKEN_ENDPOINT);
+    expect(sentSecret(endpoint.requests[0]!)).toBeNull();
+  });
+
+  test("a credential for another client replaced by an earlier release refreshes as its own client", async () => {
+    // New callback binds the configured client; an earlier release then
+    // replaces the credential with one for a different client; this release
+    // refreshes the replacement with its own stored client.
+    const endpoint = fakeTokenEndpoint();
+    await refreshOAuthConnectionCredential(
+      credential(
+        {
+          token_endpoint: FOREIGN_TOKEN_ENDPOINT,
+          client_id: "replacement-client",
+          client_secret: "replacement-secret",
+          token_endpoint_auth_method: "client_secret_basic",
+        },
+        {
+          oauthClient: {
+            source: "operator",
+            key: "slack",
+            clientId: SLACK_CLIENT_ID,
+            tokenEndpoint: SLACK_TOKEN_ENDPOINT,
+          },
+        },
+      ),
+      ref,
+      settingsWith(),
+      endpoint.transport,
+    );
+    expect(endpoint.requests[0]!.url).toBe(FOREIGN_TOKEN_ENDPOINT);
+    expect(endpoint.requests[0]!.body.get("client_id")).toBe("replacement-client");
+    expect(sentSecret(endpoint.requests[0]!)).toBe("replacement-secret");
   });
 
   test("a bound endpoint outside the provider's origin is refused before any request", async () => {

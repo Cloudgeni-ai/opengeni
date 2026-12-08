@@ -15,6 +15,7 @@ import {
   decryptEnvironmentValue,
   encryptEnvironmentValue,
   loadConnectionCredentialForBroker,
+  refreshOAuthConnectionCredential,
   type ConnectionOAuthClient,
   type DbClient,
 } from "../src";
@@ -286,7 +287,118 @@ describe("connection OAuth client backfill (real PostgreSQL)", () => {
   });
 });
 
+describe("a credential an earlier release replaced under a binding (real PostgreSQL)", () => {
+  test("refreshes as the replacement's own client and the backfill rebinds it", async () => {
+    if (!owned || !client || !ownerSql) return;
+    const tenant = crypto.randomUUID();
+    const grant = (
+      await bootstrapWorkspace(client.db, {
+        accountExternalSource: "oauth-client-rebind",
+        accountExternalId: tenant,
+        accountName: "Rebind tenant",
+        workspaceExternalSource: "oauth-client-rebind",
+        workspaceExternalId: tenant,
+        workspaceName: "Rebind workspace",
+        subjectId: "user:rebind-owner",
+      })
+    ).workspaceGrants[0]!;
+    // Saved by this release's connect flow: bound to the configured client.
+    const created = await createConnection(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId!,
+      subjectId: null,
+      providerDomain: "slack.com",
+      kind: "oauth2",
+      credentialEncrypted: encryptEnvironmentValue(
+        key,
+        JSON.stringify({
+          access_token: "access",
+          refresh_token: "refresh",
+          token_endpoint: SLACK_TOKEN_ENDPOINT,
+          client_id: "slack-client-id",
+        }),
+      ),
+      grantedScopes: [],
+      metadata: {},
+      oauthClient: {
+        source: "operator",
+        key: "slack",
+        clientId: "slack-client-id",
+        tokenEndpoint: SLACK_TOKEN_ENDPOINT,
+      },
+      createdBySubjectId: "user:rebind-owner",
+    });
+    // An earlier release replaces the credential and knows nothing of the binding.
+    await owned.admin`
+      update connections
+      set credential_encrypted = ${encryptEnvironmentValue(
+        key,
+        JSON.stringify({
+          access_token: "replaced-access",
+          refresh_token: "replaced-refresh",
+          token_endpoint: FOREIGN_TOKEN_ENDPOINT,
+          client_id: "replacement-client",
+          client_secret: "replacement-secret",
+          token_endpoint_auth_method: "client_secret_post",
+        }),
+      )}, version = version + 1, expires_at = now() - interval '1 minute'
+      where id = ${created.id}`;
+
+    const loaded = await loadConnectionCredentialForBroker(client.db, settings, {
+      workspaceId: grant.workspaceId!,
+      connectionId: created.id,
+      providerDomain: "slack.com",
+    });
+    expect(loaded?.oauthClient).toMatchObject({ source: "operator", key: "slack" });
+    const requests: { url: string; body: URLSearchParams }[] = [];
+    const refreshed = await refreshOAuthConnectionCredential(
+      loaded!,
+      { providerDomain: "slack.com", kind: "oauth2", subjectScope: "workspace" },
+      settings,
+      {
+        dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+        fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+          requests.push({ url: String(url), body: new URLSearchParams(String(init?.body)) });
+          return Response.json({ access_token: "fresh", expires_in: 3600 });
+        }) as unknown as typeof fetch,
+      },
+    );
+    expect(refreshed.credential).toMatchObject({ access_token: "fresh" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toBe(FOREIGN_TOKEN_ENDPOINT);
+    expect(requests[0]!.body.get("client_id")).toBe("replacement-client");
+    expect(requests[0]!.body.get("client_secret")).toBe("replacement-secret");
+
+    await backfillConnectionOAuthClients(ownerSql, settings, { apply: true });
+    const [row] = await owned.admin<{ oauth_client: unknown }[]>`
+      select oauth_client from connections where id = ${created.id}`;
+    expect(row!.oauth_client).toEqual({ source: "connection" });
+  });
+});
+
 describe("planConnectionOAuthClient", () => {
+  test("replaces a binding an earlier release left on a credential it replaced", () => {
+    const plan = planConnectionOAuthClient(settings, {
+      credential: {
+        token_endpoint: FOREIGN_TOKEN_ENDPOINT,
+        client_id: "replacement-client",
+        client_secret: "replacement-secret",
+      },
+      metadata: {},
+      oauthClient: {
+        source: "operator",
+        key: "slack",
+        clientId: "slack-client-id",
+        tokenEndpoint: SLACK_TOKEN_ENDPOINT,
+      },
+    });
+    expect(plan).toMatchObject({
+      oauthClient: { source: "connection" },
+      bindingChanged: true,
+      credential: null,
+    });
+  });
+
   test("a configured client ID at its provider's endpoint binds without any secret copy", () => {
     const plan = planConnectionOAuthClient(settings, {
       credential: { token_endpoint: SLACK_TOKEN_ENDPOINT, client_id: "slack-client-id" },

@@ -41,9 +41,9 @@ export type ConnectionOAuthClientBackfillReport = {
   apply: boolean;
   /** OAuth connections read. */
   scanned: number;
-  /** Rows that already had a binding (left as they are, apart from a copy). */
+  /** Rows whose binding still held (left as they are, apart from a copy). */
   alreadyBound: number;
-  /** Rows bound to a configured client, by its key. */
+  /** Rows (newly or again) bound to a configured client, by its key. */
   boundToConfiguredClient: Record<string, number>;
   /** Rows bound to their own client. */
   boundToOwnClient: number;
@@ -100,7 +100,9 @@ export function planConnectionOAuthClient(
   }
   return {
     oauthClient,
-    bindingChanged: input.oauthClient === null,
+    // A binding an earlier release left on a credential it replaced is
+    // replaced too (effectiveConnectionOAuthClient).
+    bindingChanged: JSON.stringify(input.oauthClient) !== JSON.stringify(oauthClient),
     credential,
     unprovenConfiguredClientId:
       oauthClient.source === "connection" &&
@@ -159,7 +161,7 @@ export async function backfillConnectionOAuthClients(
           metadata: row.metadata ?? {},
           oauthClient: existing,
         });
-        if (existing) report.alreadyBound += 1;
+        if (existing && !plan.bindingChanged) report.alreadyBound += 1;
         else if (plan.oauthClient.source === "operator")
           report.boundToConfiguredClient[plan.oauthClient.key] =
             (report.boundToConfiguredClient[plan.oauthClient.key] ?? 0) + 1;
@@ -182,7 +184,7 @@ export async function backfillConnectionOAuthClients(
           : await tx`
               update connections
               set oauth_client = ${binding}::text::jsonb
-              where id = ${row.id} and version = ${row.version} and oauth_client is null`;
+              where id = ${row.id} and version = ${row.version}`;
         if (updated.count !== 1) report.raced += 1;
       }
       await tx`alter table connections force row level security`;

@@ -576,7 +576,10 @@ Connections saved before this column existed have no value. Until the backfill
 below records one, refresh decides such a row the same way the backfill does: a
 configured client only when the stored token endpoint lies at that provider's
 fixed origin, or, for clients without one, when the stored secret is that
-client's current secret; otherwise its own client.
+client's current secret; otherwise its own client. A binding to a configured
+client whose client ID or token endpoint no longer matches the stored
+credential (a release from before the column replaced the credential) is
+decided the same way, and the backfill records the new decision.
 
 Releases before migration 1886 refresh only from a copy of the configured
 client's secret in the stored credential. So that they keep working during a
