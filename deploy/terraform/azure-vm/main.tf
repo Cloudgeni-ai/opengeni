@@ -43,7 +43,7 @@ locals {
   # (no_ssh below), so no key works: SSH stays closed and shells go
   # through Run Command (output shell_commands).
   ssh_key = var.ssh_public_key != "" ? var.ssh_public_key : "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBZcE5SyfHaNwupw4hHKj6KXoF5JUXkQvXccwITd4dnz opengeni-no-ssh"
-  no_ssh  = var.ssh_public_key == "" ? "#!/bin/bash\n# No ssh_public_key: drop the placeholder key Azure required.\nrm -f /home/azureuser/.ssh/authorized_keys\n" : ""
+  no_ssh  = var.ssh_public_key == "" ? "#!/bin/bash\n# No ssh_public_key: drop the placeholder key Azure required.\nrm -f ~azureuser/.ssh/authorized_keys\n" : ""
   # Azure's WireServer (168.63.129.16) is public, so the host's built-in
   # private and link-local blocks miss it; sandbox-host.sh passes BLOCK to
   # the host as --block. Guests' DNS goes to the host's own name server

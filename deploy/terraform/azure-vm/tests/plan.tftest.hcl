@@ -127,7 +127,7 @@ run "machines_sync_their_roles_from_the_deployment_container" {
     error_message = "every host blocks Azure's WireServer for its guests"
   }
   assert {
-    condition     = strcontains(local.no_ssh, "rm -f /home/azureuser/.ssh/authorized_keys")
+    condition     = strcontains(local.no_ssh, "rm -f ~azureuser/.ssh/authorized_keys")
     error_message = "without ssh_public_key, the placeholder key is removed at first boot"
   }
   assert {
