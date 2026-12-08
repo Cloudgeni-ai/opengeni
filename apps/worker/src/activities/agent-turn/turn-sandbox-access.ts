@@ -27,34 +27,55 @@ export function ownedTurnSandboxForAgent(sandboxState: TurnSandboxAccessState) {
  * vacuously and proves nothing about the box. */
 export type ProvidedSessionCheck = Readonly<{ backend: object; real: boolean }>;
 
+type BackendIdentity = Readonly<{ session: object; kind: string }> | undefined;
+
+function checkOf(backend: BackendIdentity): ProvidedSessionCheck | null {
+  return backend
+    ? { backend: backend.session, real: backend.kind !== UNPROVISIONED_BACKEND_KIND }
+    : null;
+}
+
 export function providedSessionCheck(session: unknown): ProvidedSessionCheck | null {
-  if (session instanceof RoutingSandboxSession) {
-    const backend = session.stateBackend();
-    return backend
-      ? { backend: backend.session, real: backend.kind !== UNPROVISIONED_BACKEND_KIND }
-      : null;
-  }
+  if (session instanceof RoutingSandboxSession) return checkOf(session.stateBackend());
   return session && typeof session === "object" ? { backend: session, real: true } : null;
 }
 
+/** The first real backend a lazy turn's routing proxy resolved, if any. */
+function firstResolvedRealBackend(session: unknown): object | null {
+  if (!(session instanceof RoutingSandboxSession)) return null;
+  const first = checkOf(session.firstResolvedBackend());
+  return first?.real ? first.backend : null;
+}
+
 /**
- * Records the check each SDK run of an attempt starts with. A run refused by
- * that check after the previous run passed it against a real box, on a
- * different backend, proves the session moved between the runs (a swap or a
- * home rebound). Anything else (a first run, a vacuous previous check, the same
- * backend) is a conflict the agent has with the box itself.
+ * Records where the attempt's live session stood. Its baseline is the first
+ * real backend the attempt reached: the box its first run checked, or, when
+ * that check read a lazy turn's placeholder, the first box its routing proxy
+ * resolved. A later run refused on a real backend that differs from that
+ * baseline, or from the last real backend a run of the attempt checked, proves
+ * the session moved under the attempt (a swap or a home rebound). A refusal on
+ * the baseline itself, with no other real check in between, is the agent's own
+ * conflict with the box. A fresh attempt's baseline is the committed route, so
+ * it cannot recover again without a new move.
  */
 export function createProvidedSessionMoveTracker(readSession: () => unknown) {
-  let previous: ProvidedSessionCheck | null = null;
+  let baseline: object | null = null;
+  let previousReal: object | null = null;
   let current: ProvidedSessionCheck | null = null;
   return {
     /** Call right before each SDK run starts. */
     runStarting(): void {
-      previous = current;
-      current = providedSessionCheck(readSession());
+      const session = readSession();
+      if (current?.real) previousReal = current.backend;
+      current = providedSessionCheck(session);
+      baseline ??= firstResolvedRealBackend(session) ?? (current?.real ? current.backend : null);
     },
-    movedSincePreviousRun(): boolean {
-      return Boolean(previous?.real && current && previous.backend !== current.backend);
+    movedUnderAttempt(): boolean {
+      if (!current?.real) return false;
+      return (
+        (baseline !== null && current.backend !== baseline) ||
+        (previousReal !== null && current.backend !== previousReal)
+      );
     },
   };
 }
