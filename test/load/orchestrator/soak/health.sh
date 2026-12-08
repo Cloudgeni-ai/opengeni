@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # One-screen soak health check: occurrence outcomes per cohort since a time,
 # non-completed and double occurrences, stuck-work checker values and
-# repairs, pod restarts and the exerciser's latest errors.
+# repairs, pod restarts, the exerciser's latest errors and the API's own
+# orchestrator alert gauges (the API metrics listener needs the access key,
+# so the in-cluster Prometheus does not scrape it: read through the exerciser).
 #
 #   SOAK_RUN=soak-b soak/health.sh [since, default 3 hours ago]
 set -euo pipefail
@@ -27,3 +29,8 @@ q "select to_char(at, 'MM-DD HH24:MI') at, data from samples where kind = 'stuck
 q "select to_char(at, 'MM-DD HH24:MI:SS') at, level, left(msg, 200) msg from soak_log
    where level <> 'info' and at >= '$since' order by at desc limit 10"
 kubectl get pods -A --no-headers | awk '$5 != "0" || $4 != "Running" {print}' | grep -v Completed || true
+exerciser=$(kubectl -n "$LOADTEST_NAMESPACE" get pods -l app=soak-exerciser -o name 2>/dev/null | head -1)
+[ -n "$exerciser" ] && kubectl -n "$LOADTEST_NAMESPACE" exec "$exerciser" -- bun -e '
+  const r = await fetch("http://opengeni-api-metrics.opengeni.svc:9464/metrics", { headers: { authorization: `Bearer ${process.env.OPENGENI_ACCESS_KEY}` } });
+  const lines = (await r.text()).split("\n").filter((l) => /^opengeni_orchestrator_(unattended_due_sessions|coordinator_seen_seconds|postgres_overdue_work|engine_not_running)/.test(l));
+  console.log(`api gauges (HTTP ${r.status}): ` + lines.map((l) => l.replace(/\{.*?(kind="[^"]*")?.*\}/, (_m, k) => k ? `{${k}}` : "")).join("; "));' || true
