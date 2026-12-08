@@ -9,8 +9,12 @@ plainly what is unknown.
 
 ## The tool
 
-`privacy_facts` is an always-visible local function with strict empty
-arguments, owned by the `runtime` class (no agent configuration turns it off).
+`privacy_facts` is a local function with strict empty arguments, owned by the
+`runtime` class (no agent configuration turns it off). Sessions created after
+migration 1513 find it through tool search by exact name when the turn has the
+search router for other tools; older sessions, and turns without the router,
+carry it in every request (see the first-request set in
+[architecture](architecture.md)).
 It is built in `apps/worker/src/activities/agent-turn/privacy-facts.ts` and
 returns one text block for the turn's chat model:
 
@@ -97,6 +101,10 @@ workspace and organization OpenAI keys, and the built-in client on
 api.openai.com), and otherwise that storage is not turned off for every request (an
 operator's own provider for api.openai.com, or
 `OPENGENI_OPENAI_PROVIDER_ITEM_IDS=preserve`).
+
+The result never names the product: it says "this deployment" and describes
+requests in the passive voice, so an agent with a host's own identity keeps
+that identity while stating every fact (asserted by test).
 
 ## Not covered
 

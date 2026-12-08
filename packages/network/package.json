@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/network",
-  "version": "6.10.0",
+  "version": "6.47.0",
   "description": "DNS-pinned outbound HTTP transport and shared MCP OAuth discovery primitives.",
   "license": "Apache-2.0",
   "repository": {
@@ -23,9 +23,17 @@
       "types": "./src/azure-entra.ts",
       "default": "./src/azure-entra.ts"
     },
+    "./responses-replay": {
+      "types": "./src/responses-replay.ts",
+      "default": "./src/responses-replay.ts"
+    },
     "./responses-websocket": {
       "types": "./src/responses-websocket.ts",
       "default": "./src/responses-websocket.ts"
+    },
+    "./stream-progress": {
+      "types": "./src/stream-progress.ts",
+      "default": "./src/stream-progress.ts"
     },
     ".": {
       "types": "./src/index.ts",

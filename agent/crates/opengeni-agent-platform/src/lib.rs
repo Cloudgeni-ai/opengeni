@@ -31,6 +31,7 @@
 #![doc(html_root_url = "https://docs.rs/opengeni-agent-platform")]
 
 mod cgroup;
+pub mod command_activity;
 mod continuous_clock;
 mod desktop;
 mod error;
@@ -44,6 +45,9 @@ mod process_cleanup;
 mod pty;
 pub mod run_as;
 pub mod service;
+mod shell_tools;
+#[cfg(target_os = "linux")]
+pub mod signal_sender;
 #[cfg(unix)]
 mod system_shell;
 pub mod transactional_write;
@@ -96,6 +100,7 @@ pub use native::{
     NativePlatform,
 };
 pub use pty::{spawn_pty, PtyProcess};
+pub use shell_tools::{path_with_shell_tools, set_shell_tools_directory, shell_tools_directory};
 
 /// macOS TCC-grant helpers (feature `macos-desktop`, macOS-only): read the Screen
 /// Recording + Accessibility + Input Monitoring state without prompting ([`desktop_grants`])
@@ -817,9 +822,9 @@ pub(crate) fn git_guesses_email() -> Option<bool> {
         let installed = *DEVELOPER_TOOLS.get_or_init(|| {
             std::process::Command::new("xcode-select")
                 .arg("-p")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
+                .stdin(discarded_stdio())
+                .stdout(discarded_stdio())
+                .stderr(discarded_stdio())
                 .status()
                 .is_ok_and(|status| status.success())
         });

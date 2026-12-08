@@ -1,4 +1,5 @@
 import { ORGANIZATION_PROVIDER_META } from "@/components/models/provider-metadata";
+import type { ChatClient } from "@opengeni/sdk";
 import { ClaudeSignInPage } from "@/components/models/claude-signin";
 import { CLAUDE_MODEL_CHOICES, claudeModelLabel } from "@/components/models/claude-setup";
 import { Disclosure } from "@opengeni/react/ui/disclosure";
@@ -58,6 +59,7 @@ import {
   DetailPageHeader,
 } from "@opengeni/react/ui/detail-page";
 import { DetailSection } from "@opengeni/react/ui/detail-sheet";
+import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { Field, FieldStack, TextInput } from "@opengeni/react/ui/field";
@@ -125,16 +127,16 @@ type ProviderConnectionConfig = {
   unavailableModelDescription: string;
   modelToastName: string;
   listCustomModels: (
-    client: OpenGeniBrowserClient,
+    client: ChatClient<OpenGeniBrowserClient>,
     workspaceId: string,
   ) => Promise<{ models: WorkspaceProviderCustomModel[] }>;
   createCustomModel: (
-    client: OpenGeniBrowserClient,
+    client: ChatClient<OpenGeniBrowserClient>,
     workspaceId: string,
     request: CustomModelCreateRequest,
   ) => Promise<WorkspaceProviderCustomModel>;
   deleteCustomModel: (
-    client: OpenGeniBrowserClient,
+    client: ChatClient<OpenGeniBrowserClient>,
     workspaceId: string,
     customModelId: string,
     request: CustomModelDeleteRequest,
@@ -290,7 +292,7 @@ function claudeWorkspaceConfig(
         : "Calls use this workspace connection's Claude subscription limits.",
     connectionManagerDescription:
       "Members with connection-management access manage this workspace connection.",
-    keyPlaceholder: () => (kind === "anthropic" ? "sk-ant-api…" : "sk-ant-oat…"),
+    keyPlaceholder: () => (kind === "anthropic" ? "sk-ant-…" : "sk-ant-oat…"),
     customModelsDescription:
       "Choose models for this workspace. Availability depends on the connected account.",
     customModelConnectedHelp:
@@ -372,6 +374,17 @@ export type ProviderPresentation = Pick<
   /** A non-secret resource endpoint saved with the key (Azure OpenAI). */
   endpointField?: ProviderEndpointField | undefined;
   /**
+   * The first model a new connection serves, asked for on its connect step
+   * and checked with the key before anything is saved (OpenAI: a model ID,
+   * Azure OpenAI: a deployment name). Providers without it add models later.
+   */
+  firstModelField?: ProviderFirstModelField | undefined;
+  /**
+   * The connect step's one sentence when it should read the same wherever
+   * the key is connected (organization or one workspace). Falls back to `summary`.
+   */
+  connectSummary?: string | undefined;
+  /**
    * What a fixed, non-secret endpoint is called on the page's aside when it
    * can't be changed with the key (a compatible endpoint's base URL).
    */
@@ -389,6 +402,23 @@ export interface ProviderEndpointField {
   placeholder: string;
   hint: string;
   /** Why the typed endpoint can't be used, or null when it can. */
+  validate(value: string): string | null;
+  /**
+   * Reads an address the provider shows elsewhere (Azure: a Target URI, or
+   * the resource's Foundry address) as the endpoint to save, and the model it
+   * names, if any. Null when the value isn't such an address.
+   */
+  read?(value: string): { endpoint: string; model?: string | undefined } | null;
+}
+
+/** The first model field of a connect step (see `firstModelField`). */
+export interface ProviderFirstModelField {
+  label: string;
+  hint: string;
+  placeholder: string;
+  /** Prefilled, for providers with an obvious first choice. */
+  initialValue?: string | undefined;
+  /** Why the typed model can't be used, or null when it can. */
   validate(value: string): string | null;
 }
 
@@ -431,6 +461,13 @@ export interface ProviderConnectionView {
   modelSlugExists: boolean;
   modelSlugInvalid: boolean;
   modelSlugHelp: string;
+  /**
+   * What a new custom model serves, where a model can also be an embeddings
+   * model (OpenAI and Azure OpenAI). Absent where every model is a chat model.
+   */
+  modelKind?: { value: "chat" | "embedding"; set(value: "chat" | "embedding"): void } | undefined;
+  /** Replaces the provider's example model id while a different kind is chosen. */
+  modelSlugPlaceholder?: string | undefined;
   removingModelId: string | null;
   modelPendingRemoval: CustomModelLike | null;
   modelInputRef: RefObject<HTMLInputElement | null>;
@@ -454,25 +491,37 @@ export interface ProviderConnectionView {
   signInMethods?: readonly OrganizationModelProviderAuthMethod[] | undefined;
   /**
    * Connects or replaces the credential: the key, or with `authentication`
-   * a Microsoft Entra ID sign-in instead. Resolves true once it's saved;
-   * toasts on failure.
+   * a Microsoft Entra ID sign-in instead, and with `models` the models it
+   * serves first, each checked with it before anything is saved. Resolves
+   * true once it's saved; on failure it calls `reportError` with why, or
+   * toasts when there is none.
    */
   saveKey(
     apiKey: string,
     options?: {
       endpoint?: string | undefined;
       authentication?: OrganizationModelProviderEntraAuthentication | undefined;
+      models?: readonly string[] | undefined;
+      reportError?: ((message: string) => void) | undefined;
     },
   ): Promise<boolean>;
+  /** False when the connection works without a key, so the page offers Add key. */
+  hasKey?: boolean | undefined;
+  /** Keeps the connection but stops sending a key; resolves true once saved. */
+  removeKey?: (() => Promise<boolean>) | undefined;
   /** Resolves true once no active key remains; toasts either way. */
   disconnect(): Promise<boolean>;
   addCustomModel(upstreamModelId?: string): Promise<void>;
   removeCustomModel(model: CustomModelLike): Promise<boolean>;
+  /** A second line under a custom model's readiness, such as its reasoning levels. */
+  customModelDetail?: ((model: CustomModelLike) => ReactNode) | undefined;
+  /** A control before a custom model's Remove button, such as editing its reasoning levels. */
+  customModelAction?: ((model: CustomModelLike) => ReactNode) | undefined;
 }
 
 export function useProviderConnection(
   props: ProviderConnectionProps & {
-    client: OpenGeniBrowserClient;
+    client: ChatClient<OpenGeniBrowserClient>;
     config: ProviderConnectionConfig;
   },
 ): ProviderConnectionView & {
@@ -1232,6 +1281,20 @@ export function ProviderCustomModels({
             defaultOpen={!isClaude}
           >
             <div ref={state.addWorkflowRef} className="flex min-w-0 flex-col gap-1.5">
+              {state.modelKind ? (
+                <SegmentedControl
+                  size="sm"
+                  aria-label={`What the ${noun} serves`}
+                  options={[
+                    { value: "chat", label: "Chat" },
+                    { value: "embedding", label: "Embeddings" },
+                  ]}
+                  value={state.modelKind.value}
+                  onValueChange={state.modelKind.set}
+                  disabled={state.modelBusy}
+                  className="mb-1 self-start"
+                />
+              ) : null}
               <div className="flex min-w-0 gap-2">
                 <TextInput
                   ref={state.modelInputRef}
@@ -1246,7 +1309,7 @@ export function ProviderCustomModels({
                   }}
                   disabled={state.modelBusy}
                   className="min-w-0 flex-1"
-                  placeholder={config.customModelPlaceholder}
+                  placeholder={state.modelSlugPlaceholder ?? config.customModelPlaceholder}
                   aria-label={config.customModelInputAriaLabel}
                   aria-describedby={modelSlugHelpId}
                   aria-invalid={state.modelSlugInvalid || undefined}
@@ -1330,34 +1393,46 @@ export function ProviderCustomModels({
                       (isClaude ? claudeModelLabel(model.upstreamModelId) : model.upstreamModelId)}
                   </span>
                 }
-                description={readiness}
+                description={
+                  state.customModelDetail ? (
+                    <>
+                      <span className="block">{readiness}</span>
+                      <span className="block">{state.customModelDetail(model)}</span>
+                    </>
+                  ) : (
+                    readiness
+                  )
+                }
                 control={
                   state.canManageCustomModels ? (
-                    <Button
-                      ref={(node) => {
-                        if (node) state.removeButtonRefs.current.set(model.id, node);
-                        else state.removeButtonRefs.current.delete(model.id);
-                      }}
-                      type="button"
-                      size="icon-sm"
-                      variant="ghost"
-                      className="-mr-1.5 rounded-[10px] text-fg-subtle hover:text-danger pointer-coarse:size-11"
-                      disabled={state.removingModelId !== null}
-                      aria-label={`Remove ${model.upstreamModelId}`}
-                      onClick={() => {
-                        state.removeFocusTargetRef.current =
-                          state.removeButtonRefs.current.get(model.id) ??
-                          state.modelInputRef.current;
-                        state.restoreRemovalFocusRef.current = true;
-                        state.setModelPendingRemoval(model);
-                      }}
-                    >
-                      {state.removingModelId === model.id ? (
-                        <Loader2Icon aria-hidden="true" className="motion-safe:animate-spin" />
-                      ) : (
-                        <MinusCircleIcon aria-hidden="true" />
-                      )}
-                    </Button>
+                    <span className="flex items-center gap-1">
+                      {state.customModelAction?.(model)}
+                      <Button
+                        ref={(node) => {
+                          if (node) state.removeButtonRefs.current.set(model.id, node);
+                          else state.removeButtonRefs.current.delete(model.id);
+                        }}
+                        type="button"
+                        size="icon-sm"
+                        variant="ghost"
+                        className="-mr-1.5 rounded-[10px] text-fg-subtle hover:text-danger pointer-coarse:size-11"
+                        disabled={state.removingModelId !== null}
+                        aria-label={`Remove ${model.upstreamModelId}`}
+                        onClick={() => {
+                          state.removeFocusTargetRef.current =
+                            state.removeButtonRefs.current.get(model.id) ??
+                            state.modelInputRef.current;
+                          state.restoreRemovalFocusRef.current = true;
+                          state.setModelPendingRemoval(model);
+                        }}
+                      >
+                        {state.removingModelId === model.id ? (
+                          <Loader2Icon aria-hidden="true" className="motion-safe:animate-spin" />
+                        ) : (
+                          <MinusCircleIcon aria-hidden="true" />
+                        )}
+                      </Button>
+                    </span>
                   ) : null
                 }
               />
@@ -1399,18 +1474,21 @@ function ProviderEndpointInput({
   field,
   value,
   onChange,
+  reading = null,
 }: {
   field: ProviderEndpointField;
   value: string;
   onChange: (value: string) => void;
+  /** The endpoint a pasted address amounts to, when it isn't the value itself. */
+  reading?: string | null;
 }) {
   // Judged once the person leaves the field, not while the URL is half typed.
   const [checked, setChecked] = useState(false);
-  const problem = value.trim() ? field.validate(value) : null;
+  const problem = value.trim() ? field.validate(reading ?? value) : null;
   return (
     <Field
       label={field.label}
-      hint={field.hint}
+      hint={reading && !problem ? `Connects to ${reading}.` : field.hint}
       error={checked && problem ? problem : undefined}
       required
     >
@@ -1464,15 +1542,23 @@ export function ReplaceKeyDialog({
           ? "Replace Claude setup token"
           : choosing
             ? `Change how ${config.title} signs in`
-            : `Replace the ${config.title} key`
+            : state.hasKey === false
+              ? `Add a key to ${config.title}`
+              : `Replace the ${config.title} key`
       }
-      description="New work uses the new credential right away. Work already running finishes on the old one."
+      description={
+        state.hasKey === false
+          ? "New work uses the key right away."
+          : "New work uses the new credential right away. Work already running finishes on the old one."
+      }
       submitLabel={
         config.provider === "claude_subscription"
           ? "Replace token"
           : choosing
             ? "Save sign-in"
-            : "Replace key"
+            : state.hasKey === false
+              ? "Add key"
+              : "Replace key"
       }
       pendingLabel="Saving…"
       submitDisabled={!credential.ready || endpointBlocked}
@@ -1540,7 +1626,7 @@ const ENTRA_ROLE_HINT =
 type CredentialDraft = ReturnType<typeof useCredentialDraft>;
 
 /** The credential being typed, and the sign-in it amounts to once complete. */
-function useCredentialDraft(state: ProviderConnection) {
+function useCredentialDraft(state: Pick<ProviderConnection, "signInMethods" | "authMethod">) {
   const choices = state.signInMethods ?? ["api_key"];
   const initial =
     state.authMethod && choices.includes(state.authMethod) ? state.authMethod : "api_key";
@@ -1634,7 +1720,7 @@ function CredentialFields({
   keyLabel,
   storedHint,
 }: {
-  state: ProviderConnection;
+  state: Pick<ProviderConnection, "config">;
   draft: CredentialDraft;
   keyLabel: string;
   storedHint: string;
@@ -1774,12 +1860,15 @@ export function ProviderConnectionPage({
   onConnect,
   onEditAccess,
   footnote,
+  keys,
 }: {
   state: ProviderConnection;
   /** The workspace's or organization's name. */
   scopeName?: ReactNode;
   /** A last quiet section, such as where else a key can be connected. */
   footnote?: ReactNode;
+  /** A section after the models, such as an organization's several Anthropic API keys. */
+  keys?: ReactNode;
   onBack?: (() => void) | undefined;
   onConnect: () => void;
   onEditAccess?: (() => void) | undefined;
@@ -1791,6 +1880,7 @@ export function ProviderConnectionPage({
   const changeSignIn = (state.signInMethods?.length ?? 0) > 1;
   const [replacing, setReplacing] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [removingKey, setRemovingKey] = useState(false);
   const access = useConnectionAccess({
     ...state.accessTarget,
     enabled: state.connected && Boolean(onEditAccess),
@@ -1828,7 +1918,9 @@ export function ProviderConnectionPage({
           ? "Claude plan"
           : signIn && signIn !== "api_key"
             ? SIGN_IN_CHOICES[signIn].title
-            : "API key",
+            : state.hasKey === false
+              ? "No API key"
+              : "API key",
         scopeName ?? state.scopeLabel,
       ]}
       actions={
@@ -1845,12 +1937,19 @@ export function ProviderConnectionPage({
                   ? "Sign in again"
                   : changeSignIn
                     ? "Change sign-in"
-                    : "Replace key"}
+                    : state.hasKey === false
+                      ? "Add key"
+                      : "Replace key"}
               </RowButton>
               <MoreMenu label={`More actions for ${config.title}`}>
                 {config.provider === "claude_subscription" ? (
                   <DropdownMenuItem onSelect={() => setReplacing(true)}>
                     Replace setup token
+                  </DropdownMenuItem>
+                ) : null}
+                {state.removeKey && state.hasKey !== false ? (
+                  <DropdownMenuItem onSelect={() => setRemovingKey(true)}>
+                    Remove key
                   </DropdownMenuItem>
                 ) : null}
                 <DropdownMenuItem variant="destructive" onSelect={() => setDisconnecting(true)}>
@@ -1898,7 +1997,9 @@ export function ProviderConnectionPage({
                   : status.status === "unavailable"
                     ? "Unavailable"
                     : state.connected
-                      ? "Stored encrypted"
+                      ? state.hasKey === false
+                        ? "None"
+                        : "Stored encrypted"
                       : "Not connected"}
               </DetailAsideItem>
             )}
@@ -1940,6 +2041,7 @@ export function ProviderConnectionPage({
         ) : null}
         {state.claudeUsage && state.connected ? <ClaudeUsage state={state.claudeUsage} /> : null}
         <ProviderCustomModels state={state} />
+        {keys ?? null}
         {showAccess && onEditAccess ? (
           <DetailSection title="Access">
             <SettingRowGroup className="-my-3">
@@ -1955,6 +2057,17 @@ export function ProviderConnectionPage({
         {footnote ? <DetailSection>{footnote}</DetailSection> : null}
       </DetailPageBody>
       <ReplaceKeyDialog state={state} open={replacing} onOpenChange={setReplacing} />
+      {state.removeKey ? (
+        <ConfirmDialog
+          open={removingKey}
+          onOpenChange={setRemovingKey}
+          title={`Remove the ${config.title} key?`}
+          description="Opengeni stops sending a key to this endpoint. You can add one again at any time."
+          confirmLabel="Remove key"
+          pendingLabel="Removing…"
+          onConfirm={async () => (await state.removeKey?.()) ?? false}
+        />
+      ) : null}
       <ProviderDisconnectDialog
         state={state}
         open={disconnecting}
@@ -1966,6 +2079,26 @@ export function ProviderConnectionPage({
 }
 
 /** The key step of Connect: one secret field, then the provider's page. */
+/**
+ * What a connect step needs from a provider's connection. The organization
+ * hook, the workspace gateway hook and a workspace's own model keys
+ * (useWorkspaceModelKeyConnect) all provide it, so a provider's connect step
+ * is the same page wherever it is connected.
+ */
+export type ProviderConnectState = Pick<
+  ProviderConnectionView,
+  | "config"
+  | "accessTarget"
+  | "organization"
+  | "connected"
+  | "canManageConnection"
+  | "saveKey"
+  | "refreshConnection"
+  | "signInMethods"
+  | "authMethod"
+  | "endpoint"
+>;
+
 export function ProviderConnectPage({
   state,
   onClose,
@@ -1975,7 +2108,7 @@ export function ProviderConnectPage({
   blockedReason,
   afterSave,
 }: {
-  state: ProviderConnection;
+  state: ProviderConnectState;
   onClose: () => void;
   onConnected: () => void;
   footerStart?: ReactNode;
@@ -1989,8 +2122,19 @@ export function ProviderConnectPage({
   const listLabel = useModelsListLabel();
   const { config } = state;
   const [endpoint, setEndpoint] = useState(state.endpoint ?? "");
+  // A new connection names its first model here; replacing a key keeps its models.
+  const modelField = state.connected ? undefined : config.firstModelField;
+  const [model, setModel] = useState(modelField?.initialValue ?? "");
+  // The model a pasted address named, kept in step with the address until edited.
+  const modelFromEndpoint = useRef<string | null>(null);
+  const [checked, setChecked] = useState({ model: false });
+  const [error, setError] = useState<string | null>(null);
   const credential = useCredentialDraft(state);
-  const endpointBlocked = Boolean(config.endpointField?.validate(endpoint));
+  const endpointField = config.endpointField;
+  const readEndpoint = endpointField?.read?.(endpoint) ?? null;
+  const endpointToSave = readEndpoint?.endpoint ?? endpoint.trim();
+  const endpointBlocked = Boolean(endpointField?.validate(endpointToSave));
+  const modelProblem = modelField ? modelField.validate(model.trim()) : null;
   if (config.provider === "claude_subscription")
     return (
       <ClaudeSignInPage
@@ -2004,6 +2148,7 @@ export function ProviderConnectPage({
         afterSave={afterSave}
       />
     );
+  const checksFirst = Boolean(modelField);
   return (
     <ModelsFormPage
       connectStep
@@ -2016,13 +2161,17 @@ export function ProviderConnectPage({
             : `Replace ${config.title} API key`
           : `Connect ${config.title}`
       }
-      description={config.summary}
+      description={(!state.connected && config.connectSummary) || config.summary}
       onClose={onClose}
       submitLabel={state.connected ? "Save replacement" : `Connect ${config.title}`}
-      pendingLabel="Connecting…"
+      pendingLabel={checksFirst ? "Checking connection…" : "Connecting…"}
       submitAnalyticsAction={config.analyticsAction}
       submitDisabled={
-        !credential.ready || endpointBlocked || !state.canManageConnection || Boolean(blockedReason)
+        !credential.ready ||
+        endpointBlocked ||
+        Boolean(modelProblem) ||
+        !state.canManageConnection ||
+        Boolean(blockedReason)
       }
       disabledReason={
         state.canManageConnection
@@ -2030,15 +2179,22 @@ export function ProviderConnectPage({
           : "Only people who can manage connections can add a key."
       }
       footerStart={
-        footerStart ??
-        (state.organization
-          ? "Shared with your organization’s workspaces. You can limit access on the account page."
-          : undefined)
+        // A key checked before saving always says so, wherever it is connected.
+        (footerStart === false && checksFirst ? undefined : footerStart) ??
+        (checksFirst
+          ? "We’ll check it with a short test message before saving."
+          : state.organization
+            ? "Shared with your organization’s workspaces. You can limit access on the account page."
+            : undefined)
       }
+      error={error}
       onSubmit={async () => {
+        setError(null);
         const saved = await state.saveKey(credential.key, {
-          ...(config.endpointField ? { endpoint: endpoint.trim() } : {}),
+          ...(endpointField ? { endpoint: endpointToSave } : {}),
           ...(credential.authentication ? { authentication: credential.authentication } : {}),
+          ...(modelField ? { models: [model.trim()] } : {}),
+          reportError: setError,
         });
         if (saved) await afterSave?.();
         return saved;
@@ -2047,21 +2203,66 @@ export function ProviderConnectPage({
     >
       <FieldStack>
         {fields}
-        {config.endpointField ? (
+        {endpointField ? (
           <ProviderEndpointInput
-            field={config.endpointField}
+            field={endpointField}
             value={endpoint}
-            onChange={setEndpoint}
+            onChange={(value) => {
+              setEndpoint(value);
+              setError(null);
+              // A pasted Target URI names its deployment: fill it in, unless
+              // the person already typed another one.
+              const named = endpointField.read?.(value)?.model ?? null;
+              if (named !== null || modelFromEndpoint.current !== null) {
+                setModel((current) =>
+                  current.trim() === "" || current === modelFromEndpoint.current
+                    ? (named ?? "")
+                    : current,
+                );
+              }
+              modelFromEndpoint.current = named;
+            }}
+            reading={
+              readEndpoint && readEndpoint.endpoint !== endpoint.trim().replace(/\/+$/, "")
+                ? readEndpoint.endpoint
+                : null
+            }
           />
+        ) : null}
+        {modelField ? (
+          <Field
+            label={modelField.label}
+            hint={modelField.hint}
+            error={checked.model && model.trim() && modelProblem ? modelProblem : undefined}
+            required
+          >
+            <TextInput
+              mono
+              aria-label={config.customModelInputAriaLabel}
+              value={model}
+              placeholder={modelField.placeholder}
+              autoComplete="off"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              onChange={(event) => {
+                setModel(event.target.value);
+                setError(null);
+              }}
+              onBlur={() => setChecked({ model: true })}
+            />
+          </Field>
         ) : null}
         <CredentialFields
           state={state}
           draft={credential}
           keyLabel={config.credentialLabelText ?? "API key"}
           storedHint={
-            credential.method === "api_key"
-              ? "It is stored encrypted. Connecting makes no model calls."
-              : "It is stored encrypted. Connecting signs in once to check it and makes no model calls."
+            checksFirst
+              ? "It is stored encrypted and never shown again."
+              : credential.method === "api_key"
+                ? "It is stored encrypted. Connecting makes no model calls."
+                : "It is stored encrypted. Connecting signs in once to check it and makes no model calls."
           }
         />
       </FieldStack>
@@ -2104,7 +2305,7 @@ export function AiGatewayConnectionCard(props: ProviderConnectionProps) {
 
 /** Isolated product fixture seam; production uses useProviderConnection on the Models page. */
 export function AiGatewayConnectionCardWithClient(
-  props: ProviderConnectionProps & { client: OpenGeniBrowserClient },
+  props: ProviderConnectionProps & { client: ChatClient<OpenGeniBrowserClient> },
 ) {
   return <StandaloneProviderConnection {...props} config={VERCEL_AI_GATEWAY_CONFIG} />;
 }
@@ -2116,7 +2317,7 @@ export function OpenRouterConnectionCard(props: ProviderConnectionProps) {
 
 /** Isolated product fixture seam; production uses useProviderConnection on the Models page. */
 export function OpenRouterConnectionCardWithClient(
-  props: ProviderConnectionProps & { client: OpenGeniBrowserClient },
+  props: ProviderConnectionProps & { client: ChatClient<OpenGeniBrowserClient> },
 ) {
   return <StandaloneProviderConnection {...props} config={OPENROUTER_CONFIG} />;
 }
@@ -2128,14 +2329,14 @@ export function OpperConnectionCard(props: ProviderConnectionProps) {
 
 /** Isolated product fixture seam; production uses useProviderConnection on the Models page. */
 export function OpperConnectionCardWithClient(
-  props: ProviderConnectionProps & { client: OpenGeniBrowserClient },
+  props: ProviderConnectionProps & { client: ChatClient<OpenGeniBrowserClient> },
 ) {
   return <StandaloneProviderConnection {...props} config={OPPER_CONFIG} />;
 }
 
 function StandaloneProviderConnection(
   props: ProviderConnectionProps & {
-    client: OpenGeniBrowserClient;
+    client: ChatClient<OpenGeniBrowserClient>;
     config: ProviderConnectionConfig;
   },
 ) {

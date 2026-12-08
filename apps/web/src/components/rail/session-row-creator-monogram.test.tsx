@@ -24,6 +24,12 @@ const active = { kind: "active", count: 1, total: 1, label: "Running" } as const
 const human = { kind: "subject", subjectId: "user:bendik", label: "Bendik Nyheim" } as const;
 const service = { kind: "service", subjectId: "scheduled-task", label: "Scheduled task" } as const;
 const legacy = { kind: "subject", subjectId: "unattributed-legacy" } as const;
+// Older API-key sessions froze the key as a subject; it is still not a person.
+const subjectFrozenApiKey = {
+  kind: "subject",
+  subjectId: "api_key:7dbccefa-3591-437a-81d2-6319352f124d",
+  label: "Codex operator 2026-09-11",
+} as const;
 
 function parse(markup: string): HTMLElement {
   const host = document.createElement("div");
@@ -60,20 +66,19 @@ describe("rail creator monogram", () => {
     expect(metadata.children[2]?.textContent).toBe("3h");
   });
 
-  test("falls back to the subject id when a creator has no label", () => {
+  test("shows no chip, never an id fragment, for a person without a known name", () => {
     const host = parse(
       renderToStaticMarkup(
         <RailTrailingMetadata
           summary={neutral}
           relativeTime="3h"
-          creator={{ kind: "subject", subjectId: "user:iuliia" }}
+          creator={{ kind: "subject", subjectId: "user:3b61b5c7" }}
         />,
       ),
     );
 
-    const monogram = host.querySelector("[data-creator-monogram]");
-    expect(monogram?.textContent).toBe("IU");
-    expect(monogram?.getAttribute("title")).toBeNull();
+    expect(host.querySelector("[data-creator-monogram]")).toBeNull();
+    expect(host.textContent).not.toContain("3B");
   });
 
   test("renders a creator-only metadata block when a row has nothing else", () => {
@@ -89,6 +94,7 @@ describe("rail creator monogram", () => {
     ["a child row", null],
     ["a service creator", service],
     ["an unattributed legacy creator", legacy],
+    ["a subject-frozen API key", subjectFrozenApiKey],
   ])("reserves no monogram slot for %s", (_name, creator) => {
     const host = parse(
       renderToStaticMarkup(
@@ -171,6 +177,7 @@ describe("sessionRowAccessibleName", () => {
   test.each([
     ["a service creator", service],
     ["an unattributed legacy creator", legacy],
+    ["a subject-frozen API key", subjectFrozenApiKey],
   ])("announces no creator for %s, matching the chip it does not show", (_name, creator) => {
     expect(sessionRowAccessibleName({ ...base, creator })).not.toContain("Created by");
   });

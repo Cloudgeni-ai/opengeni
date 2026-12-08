@@ -6,6 +6,7 @@ import {
   type ResourceAuthorityScope,
   type VaultSummary,
 } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { isPermissionDenied, userErrorText } from "@opengeni/react/ui/api-error";
 
@@ -21,7 +22,7 @@ import { personalExtensionOrigin } from "@/components/capabilities/catalog-prese
    -------------------------------------------------------------------------- */
 
 export type AvailableHereClient = Pick<
-  OpenGeniBrowserClient,
+  ChatClient<OpenGeniBrowserClient>,
   | "listCapabilities"
   | "listMachines"
   | "listRigs"
@@ -115,7 +116,8 @@ function organizationConnectorLogin(
   if (item.lifecycle.managedBy !== "organization" || !connector || typeof connector !== "object")
     return undefined;
   const login = (connector as { login?: unknown }).login;
-  if (login === "each_person") return "own";
+  // Auto-connect is still each person's own account, connected for them.
+  if (login === "each_person" || login === "auto_connect") return "own";
   if (login === "organization_key") return "shared";
   return null;
 }
@@ -517,13 +519,13 @@ export function availableGroups(
   return groups.filter((group) => group.things.length > 0);
 }
 
-/** "Couldn't load machines and vaults." */
+/** "Couldn't load machines and secrets." */
 export function failedSentence(failed: readonly AvailableKind[]): string {
   const words: Record<AvailableKind, string> = {
     connector: "connectors",
     machine: "machines",
-    rig: "rigs",
-    vault: "vaults",
+    rig: "sandbox environments",
+    vault: "secrets",
     skills: "Skills",
     knowledge: "Knowledge",
   };

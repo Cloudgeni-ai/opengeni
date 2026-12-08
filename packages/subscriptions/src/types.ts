@@ -63,6 +63,9 @@ export type SubscriptionConnection = {
   kind: ConnectionKind;
   ownership: ConnectionOwnership;
   health: ConnectionHealth;
+  /** Display facts only; never used to grant or change placement eligibility. */
+  label?: string | null;
+  planType?: string | null;
   /**
    * Explicit consent to spend credits after the included allowance. Set only
    * for a provider whose adapter declares the `extraCredits` capability (the
@@ -126,10 +129,34 @@ export type QuotaBlockClaim = {
   windowIds: readonly string[];
 };
 
+/**
+ * One provider-specific part of what a usage observation reported beyond
+ * the shared windows (reset grants or service state, for example).
+ * Opaque here: the provider's adapter writes and reads it. Parts merge one
+ * by one, newest first, and a part no observation carries is kept.
+ */
+export type QuotaProviderDetail = {
+  observedAt: number;
+  value: QuotaJsonValue;
+};
+
+/** Plain JSON data, as a stored quota document holds it. */
+export type QuotaJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly QuotaJsonValue[]
+  | { readonly [key: string]: QuotaJsonValue };
+
+export type ModelCooldownCause = "entitlement" | "rate_limit" | "quota";
+
 export type SubscriptionQuota = {
   windows: readonly QuotaWindow[];
   /** Per-model cooldowns (model-specific limits some providers report). */
   modelCooldowns: Readonly<Record<ModelId, number>>;
+  /** Refusal cause, only while it explains the exact stored deadline. */
+  modelCooldownCauses?: Readonly<Record<ModelId, { until: number; cause: ModelCooldownCause }>>;
   /** Optional evidence per model cooldown (see `QuotaBlockClaim`); absent: none. */
   modelCooldownClaims?: Readonly<Record<ModelId, QuotaBlockClaim>>;
   exhaustedUntil: number | null;
@@ -140,6 +167,15 @@ export type SubscriptionQuota = {
   observedAt: number | null;
   observedRefreshGeneration: number | null;
   source: QuotaSource | null;
+  /**
+   * Until when the connection serves at reduced service past a plan limit
+   * (a provider's slow tier or grace zone): it can still serve, so this is
+   * not exhaustion, but placement prefers a connection with plain capacity.
+   * Set only by the newest observation; absent or past: not constrained.
+   */
+  constrainedUntil?: number | null;
+  /** Provider-specific parts of the observations (see `QuotaProviderDetail`). */
+  providerDetails?: Readonly<Record<string, QuotaProviderDetail>>;
 };
 
 // Settings (design 3.3)

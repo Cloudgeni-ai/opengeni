@@ -1,16 +1,20 @@
 import { createSign, randomUUID } from "node:crypto";
 import { connect, type ClientHttp2Session } from "node:http2";
 import type { Settings } from "@opengeni/config";
+import { withoutProviderTrackingInText } from "@opengeni/contracts/citation-urls";
+import { withoutProviderCitationHandles } from "@opengeni/contracts/provider-citation-handles";
 import {
   claimNativePushDeliveries,
   listSessionHumanInputRequests,
   pruneNativePushDeliveries,
+  sessionListChangesFor,
   settleNativePushDelivery,
   type ClaimedNativePushDelivery,
   type Database,
   type NativePushOutcome,
 } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
+import { startWakeablePump } from "./queue-wake-pump";
 
 // Sends queued native app pushes (0638) through APNs (token auth over HTTP/2)
 // and FCM HTTP v1. At-least-once: a delivery is settled only after the
@@ -19,7 +23,8 @@ import type { Observability } from "@opengeni/observability";
 const POLL_INTERVAL_MS = 1_000;
 const CLAIM_SECONDS = 60;
 const MAX_ATTEMPTS = 6;
-const PRUNE_EVERY_TICKS = 600;
+/** Settled deliveries are pruned about every ten minutes. */
+const PRUNE_EVERY_MS = 600_000;
 
 export type NativePushSendResult = { outcome: NativePushOutcome; error?: string };
 
@@ -34,7 +39,27 @@ export type NativePushSender = (
 export type NativePushPayload = ClaimedNativePushDelivery["payload"] & {
   secretQuestion?: boolean;
   secretUseApproval?: boolean;
+  /** A notice's `link` as an absolute web address the app opens on tap. */
+  url?: string;
 };
+
+/**
+ * Give a chat-less notice's push (1503) the absolute web address of its link,
+ * from the deployment's web address, so a tap opens it. Without a web address
+ * the push still shows; a tap then opens the app.
+ */
+export function withNativePushLinkUrls(
+  deliveries: ClaimedNativePushDelivery[],
+  webBaseUrl: string | undefined,
+): ClaimedNativePushDelivery[] {
+  const base = webBaseUrl?.replace(/\/+$/u, "");
+  return deliveries.map((delivery) => {
+    const link = delivery.payload.link;
+    if (!base || typeof link !== "string" || !/^\/(?![/\\])/u.test(link)) return delivery;
+    const payload: NativePushPayload = { ...delivery.payload, url: `${base}${link}` };
+    return { ...delivery, payload };
+  });
+}
 
 const SECRET_QUESTION_PUSH_BODY = "Open Opengeni to answer. The answer is saved to a vault.";
 
@@ -53,14 +78,18 @@ async function markSecretQuestionDeliveries(
   >();
   return await Promise.all(
     deliveries.map(async (delivery) => {
-      if (delivery.payload.eventType !== "session.humanInput.requested") return delivery;
+      if (
+        delivery.payload.eventType !== "session.humanInput.requested" ||
+        !delivery.payload.sessionId
+      )
+        return delivery;
       const key = `${delivery.payload.workspaceId}:${delivery.payload.sessionId}`;
       let lookup = secretSessions.get(key);
       if (!lookup) {
         lookup = listSessionHumanInputRequests(
           db,
           delivery.payload.workspaceId,
-          delivery.payload.sessionId,
+          delivery.payload.sessionId!,
           { status: "pending", limit: 20 },
         )
           .then((requests) => ({
@@ -93,10 +122,12 @@ export type NativePushDispatchDeps = {
 
 /**
  * A notification message as plain text for the lock screen: links keep their
- * text, emphasis and code marks go, and "- " bullets become "•".
+ * text, emphasis and code marks go, "- " bullets become "•", bare source
+ * links lose the tracking a hosted web search tagged onto them, and web-search
+ * citation handles that name no openable page are removed.
  */
 export function plainNotificationText(markdown: string): string {
-  return markdown
+  return withoutProviderTrackingInText(withoutProviderCitationHandles(markdown))
     .replace(/\[([^\]]+)\]\((?:[^)]+)\)/gu, "$1")
     .replace(/(\*\*|__)(.+?)\1/gu, "$2")
     .replace(/`([^`]+)`/gu, "$1")
@@ -166,9 +197,13 @@ export function nativePushInterruptionLevel(
   return "active";
 }
 
-/** What the app reads on tap: enough to open the session in the right account. */
-export function nativePushData(payload: ClaimedNativePushDelivery["payload"]) {
+/**
+ * What the app reads on tap: enough to open the session in the right account,
+ * or for a notice about something other than a chat, the address to open.
+ */
+export function nativePushData(payload: NativePushPayload) {
   return {
+    ...(payload.url ? { url: payload.url } : {}),
     sessionId: payload.sessionId,
     workspaceId: payload.workspaceId,
     subjectId: payload.subjectId,
@@ -182,7 +217,12 @@ export function nativePushData(payload: ClaimedNativePushDelivery["payload"]) {
 
 /** Whether a delivery rings a call (rather than showing a notification). */
 export function nativePushRingsCall(payload: ClaimedNativePushDelivery["payload"]): boolean {
-  return payload.rule === "call" && typeof payload.callId === "string";
+  return payload.rule === "call" && typeof payload.callId === "string" && !payload.callEnded;
+}
+
+/** Whether a delivery stops a ring that was settled elsewhere (Android only). */
+export function nativePushEndsCall(payload: ClaimedNativePushDelivery["payload"]): boolean {
+  return payload.rule === "call" && typeof payload.callId === "string" && !!payload.callEnded;
 }
 
 /**
@@ -193,14 +233,80 @@ export function nativePushRingsCall(payload: ClaimedNativePushDelivery["payload"
 export function nativeCallPushBody(payload: ClaimedNativePushDelivery["payload"]) {
   return {
     aps: {},
-    call: {
-      callId: payload.callId,
-      sessionId: payload.sessionId,
-      workspaceId: payload.workspaceId,
-      subjectId: payload.subjectId,
-      title: payload.title ?? null,
-      reason: payload.body ?? null,
-      ringUntil: payload.ringUntil ?? null,
+    call: nativeCallRing(payload),
+  };
+}
+
+function nativeCallRing(payload: ClaimedNativePushDelivery["payload"]) {
+  return {
+    callId: payload.callId,
+    sessionId: payload.sessionId,
+    workspaceId: payload.workspaceId,
+    subjectId: payload.subjectId,
+    title: payload.title ?? null,
+    reason: payload.body ?? null,
+    ringUntil: payload.ringUntil ?? null,
+  };
+}
+
+/**
+ * The FCM message of a push. Android notifications are data messages that
+ * expo-notifications shows. A call ring also carries `opengeniCall`, which an
+ * app with Android system calls turns into the incoming-call notification and
+ * ring screen; an app without them shows the ordinary "is calling"
+ * notification from the same message. A ring that can no longer arrive while
+ * the call rings is dropped by FCM. The end of a ring settled elsewhere is a
+ * data-only message with nothing to show: it replaces the ring when that has
+ * not arrived yet (same collapse key), and expo-notifications presents no
+ * notification for it.
+ */
+export type NativeFcmMessage = {
+  token: string;
+  android: { priority: "HIGH"; collapse_key?: string | undefined; ttl?: string };
+  data: { title?: string; message?: string; body?: string; opengeniCall?: string };
+};
+
+export function nativeFcmMessage(
+  delivery: Pick<ClaimedNativePushDelivery, "token" | "payload">,
+  now = Date.now(),
+): NativeFcmMessage {
+  const ringSeconds =
+    delivery.payload.rule === "call"
+      ? Math.max(0, Math.floor((Date.parse(delivery.payload.ringUntil ?? "") - now) / 1000))
+      : NaN;
+  if (nativePushEndsCall(delivery.payload)) {
+    return {
+      token: delivery.token,
+      android: {
+        priority: "HIGH",
+        collapse_key: delivery.payload.callId,
+        ...(Number.isFinite(ringSeconds) ? { ttl: `${ringSeconds}s` } : {}),
+      },
+      data: {
+        opengeniCall: JSON.stringify({
+          type: "ended",
+          callId: delivery.payload.callId,
+          reason: delivery.payload.callEnded,
+        }),
+      },
+    };
+  }
+  const alert = nativePushAlert(delivery.payload);
+  const ring = nativePushRingsCall(delivery.payload);
+  return {
+    token: delivery.token,
+    android: {
+      priority: "HIGH",
+      collapse_key: ring ? delivery.payload.callId : delivery.payload.sessionId,
+      ...(Number.isFinite(ringSeconds) ? { ttl: `${ringSeconds}s` } : {}),
+    },
+    data: {
+      title: alert.title,
+      message: [alert.subtitle, alert.body].filter(Boolean).join("\n") || alert.title,
+      body: JSON.stringify(nativePushData(delivery.payload)),
+      ...(ring
+        ? { opengeniCall: JSON.stringify({ type: "ring", ...nativeCallRing(delivery.payload) }) }
+        : {}),
     },
   };
 }
@@ -283,6 +389,10 @@ export function createApnsSender(input: {
   return async (delivery) => {
     const host =
       delivery.environment === "development" ? "api.sandbox.push.apple.com" : "api.push.apple.com";
+    if (nativePushEndsCall(delivery.payload)) {
+      // CallKit hears a call's outcome from the app; only Android gets these.
+      return { outcome: "failed", error: "Ended-call pushes are Android only" };
+    }
     const ring = nativePushRingsCall(delivery.payload);
     if (ring && !delivery.voipToken) {
       return { outcome: "failed", error: "No PushKit token for this phone" };
@@ -296,7 +406,8 @@ export function createApnsSender(input: {
             aps: {
               alert,
               sound: "default",
-              "thread-id": delivery.payload.sessionId,
+              // A chat-less notice (1503) groups with the other notices.
+              "thread-id": delivery.payload.sessionId ?? "notices",
               "interruption-level": nativePushInterruptionLevel(delivery.payload),
               ...(category ? { category } : {}),
             },
@@ -323,7 +434,15 @@ export function createApnsSender(input: {
           "apns-topic": delivery.appId,
           "apns-push-type": "alert",
           "apns-priority": "10",
-          "apns-collapse-id": `${delivery.payload.sessionId}:${delivery.payload.rule}`.slice(0, 64),
+          // Each chat-less notice (1503) shows on its own; one session's pushes collapse.
+          ...(delivery.payload.sessionId
+            ? {
+                "apns-collapse-id": `${delivery.payload.sessionId}:${delivery.payload.rule}`.slice(
+                  0,
+                  64,
+                ),
+              }
+            : {}),
           "content-type": "application/json",
         };
     return await new Promise<NativePushSendResult>((resolve) => {
@@ -409,7 +528,6 @@ export function createFcmSender(input: {
   };
   return async (delivery) => {
     try {
-      const alert = nativePushAlert(delivery.payload);
       const response = await http(
         `https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`,
         {
@@ -418,17 +536,7 @@ export function createFcmSender(input: {
             authorization: `Bearer ${await accessToken()}`,
             "content-type": "application/json",
           },
-          body: JSON.stringify({
-            message: {
-              token: delivery.token,
-              android: { priority: "HIGH", collapse_key: delivery.payload.sessionId },
-              data: {
-                title: alert.title,
-                message: [alert.subtitle, alert.body].filter(Boolean).join("\n") || alert.title,
-                body: JSON.stringify(nativePushData(delivery.payload)),
-              },
-            },
-          }),
+          body: JSON.stringify({ message: nativeFcmMessage(delivery) }),
           signal: AbortSignal.timeout(10_000),
         },
       );
@@ -447,38 +555,55 @@ export function createFcmSender(input: {
   };
 }
 
+/** Whether this deployment has the credentials that push to a platform. */
+export function nativePushConfigured(
+  settings: Pick<Settings, "apnsKeyId" | "apnsTeamId" | "apnsPrivateKey" | "fcmServiceAccountJson">,
+  platform: "ios" | "android",
+): boolean {
+  return platform === "ios"
+    ? Boolean(settings.apnsKeyId && settings.apnsTeamId && settings.apnsPrivateKey)
+    : Boolean(settings.fcmServiceAccountJson);
+}
+
 /** The senders this deployment has credentials for. */
 export function configuredNativePushSenders(
   settings: Settings,
 ): Partial<Record<"ios" | "android", NativePushSender>> {
   const senders: Partial<Record<"ios" | "android", NativePushSender>> = {};
-  if (settings.apnsKeyId && settings.apnsTeamId && settings.apnsPrivateKey) {
+  if (nativePushConfigured(settings, "ios")) {
     senders.ios = createApnsSender({
-      keyId: settings.apnsKeyId,
-      teamId: settings.apnsTeamId,
-      privateKey: settings.apnsPrivateKey,
+      keyId: settings.apnsKeyId!,
+      teamId: settings.apnsTeamId!,
+      privateKey: settings.apnsPrivateKey!,
     });
   }
-  if (settings.fcmServiceAccountJson) {
-    senders.android = createFcmSender({ serviceAccountJson: settings.fcmServiceAccountJson });
+  if (nativePushConfigured(settings, "android")) {
+    senders.android = createFcmSender({ serviceAccountJson: settings.fcmServiceAccountJson! });
   }
   return senders;
 }
 
-export async function drainNativePushDeliveries(
-  deps: NativePushDispatchDeps,
-): Promise<{ claimed: number; delivered: number }> {
+export async function drainNativePushDeliveries(deps: NativePushDispatchDeps): Promise<{
+  claimed: number;
+  delivered: number;
+  /** When each push this batch left to retry comes due, ascending. */
+  retryAts: number[];
+}> {
   const senders = deps.senders ?? configuredNativePushSenders(deps.settings);
   const claimId = randomUUID();
-  const claimed = await markSecretQuestionDeliveries(
-    deps.db,
-    await claimNativePushDeliveries(deps.db, {
-      claimId,
-      limit: 32,
-      claimSeconds: CLAIM_SECONDS,
-    }),
+  const claimed = withNativePushLinkUrls(
+    await markSecretQuestionDeliveries(
+      deps.db,
+      await claimNativePushDeliveries(deps.db, {
+        claimId,
+        limit: 32,
+        claimSeconds: CLAIM_SECONDS,
+      }),
+    ),
+    deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
   );
   let delivered = 0;
+  const retryAts = new Set<number>();
   await Promise.all(
     claimed.map(async (delivery) => {
       const sender = senders[delivery.platform];
@@ -502,42 +627,49 @@ export async function drainNativePushDeliveries(
           outcome,
           error: result.error,
         });
+      const retrySeconds = Math.min(3600, 5 * 2 ** delivery.attempts);
       await settleNativePushDelivery(deps.db, {
         claimId,
         deliveryId: delivery.deliveryId,
         outcome,
         error: result.error ?? null,
-        retrySeconds: Math.min(3600, 5 * 2 ** delivery.attempts),
+        retrySeconds,
       });
+      if (outcome === "retry") {
+        // Each failed push reports its own due time: with only the earliest,
+        // a later one waited for the pump's idle cap instead.
+        retryAts.add(Date.now() + retrySeconds * 1000);
+      }
     }),
   );
-  return { claimed: claimed.length, delivered };
+  return { claimed: claimed.length, delivered, retryAts: [...retryAts].sort((a, b) => a - b) };
 }
 
+/**
+ * Claims queued pushes every second while there are some; when idle it waits
+ * for the database's hint that a push was queued (see `startWakeablePump`).
+ */
 export function startNativePushDispatchPump(deps: NativePushDispatchDeps): () => Promise<void> {
   const senders = deps.senders ?? configuredNativePushSenders(deps.settings);
-  let stopped = false;
-  let ticks = 0;
-  let running: Promise<void> | null = null;
-  const tick = async () => {
-    ticks += 1;
-    try {
-      const { claimed } = await drainNativePushDeliveries({ ...deps, senders });
-      if (claimed > 0) deps.observability?.info("Native push batch", { claimed });
-      if (ticks % PRUNE_EVERY_TICKS === 0) await pruneNativePushDeliveries(deps.db);
-    } catch (error) {
-      deps.observability?.error("Native push dispatch failed", { error: String(error) });
-    }
-  };
-  const timer = setInterval(() => {
-    if (stopped || running) return;
-    running = tick().finally(() => {
-      running = null;
-    });
-  }, POLL_INTERVAL_MS);
-  return async () => {
-    stopped = true;
-    clearInterval(timer);
-    await running;
-  };
+  let prunedAt = Date.now();
+  return startWakeablePump({
+    queues: ["native_push"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs: POLL_INTERVAL_MS,
+    pass: async (context) => {
+      try {
+        const { claimed, retryAts } = await drainNativePushDeliveries({ ...deps, senders });
+        for (const at of retryAts) context.retryAt(at);
+        if (claimed > 0) deps.observability?.info("Native push batch", { claimed });
+        if (Date.now() - prunedAt >= PRUNE_EVERY_MS) {
+          prunedAt = Date.now();
+          await pruneNativePushDeliveries(deps.db);
+        }
+        return claimed > 0;
+      } catch (error) {
+        deps.observability?.error("Native push dispatch failed", { error: String(error) });
+        return true;
+      }
+    },
+  });
 }

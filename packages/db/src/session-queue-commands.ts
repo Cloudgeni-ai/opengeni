@@ -103,6 +103,7 @@ import {
 } from "./session-control";
 import { sessionRealtimeIsActiveInTransaction } from "./session-realtime-state";
 import { lockSiteRuntimeAdmission } from "./site-runtime-admission";
+import { notifyActorDraftChanged } from "./session-list-notifications";
 import { autoResumeGoalPausedByCapInTransaction } from "./session-goal-pacing";
 import {
   mirrorSessionRealtimeContextInTransaction,
@@ -216,6 +217,23 @@ export type SteerQueueCommandResult = QueueCommandResult & {
   wakeRevision: number;
 };
 
+/**
+ * How a person's prompt asks to be delivered. `steer_or_send` is resolved to
+ * `steer` or `send` inside the prompt transaction (see
+ * `submitHumanPromptInTransaction`); only the resolved one is recorded.
+ */
+export type HumanPromptDelivery = "send" | "steer" | "steer_or_send";
+
+/**
+ * The receipt action of a prompt. `steer_or_send` may steer, so it shares the
+ * Steer action; its request hash keeps it distinct from a plain Steer.
+ */
+export function humanPromptCommandAction(
+  delivery: HumanPromptDelivery,
+): "prompt.send" | "prompt.steer" {
+  return delivery === "send" ? "prompt.send" : "prompt.steer";
+}
+
 export type SubmitHumanPromptResult = {
   receipt: SessionCommandReceiptRow;
   routing: SessionPromptRouting;
@@ -313,7 +331,7 @@ async function loadSubmittedHumanPromptReplay(
     workspaceId: string;
     sessionId: string;
     subjectId: string;
-    delivery: "send" | "steer";
+    delivery: HumanPromptDelivery;
     expectedDraftRevision?: number | null;
     receipt: SessionCommandReceiptRow;
   },
@@ -372,7 +390,7 @@ async function loadSubmittedHumanPromptReplay(
       input.receipt.result.routing === "queued_for_execution" ||
       input.receipt.result.routing === "accepted_for_steering"
         ? input.receipt.result.routing
-        : input.delivery === "steer"
+        : input.delivery !== "send"
           ? "accepted_for_steering"
           : // Pre-routing receipts cannot reconstruct admission-time activity
             // or Pause truth. Queue is the only conservative placement; a
@@ -405,7 +423,7 @@ export async function replaySubmittedHumanPromptFromBoundaryReceipt(
     subjectId: string;
     actor: SessionCommandActor;
     operationKey: string;
-    delivery: "send" | "steer";
+    delivery: HumanPromptDelivery;
     boundaryRequestHash: string;
     expectedDraftRevision?: number | null;
     /** Wait for an overlapping same-key transaction before checking committed replay truth. */
@@ -418,7 +436,7 @@ export async function replaySubmittedHumanPromptFromBoundaryReceipt(
   const receipt = await getCompletedSessionPromptCommandReceipt(db, {
     workspaceId: input.workspaceId,
     actor: input.actor,
-    action: input.delivery === "steer" ? "prompt.steer" : "prompt.send",
+    action: humanPromptCommandAction(input.delivery),
     targetSessionId: input.sessionId,
     operationKey: input.operationKey,
     boundaryRequestHash: input.boundaryRequestHash,
@@ -427,9 +445,46 @@ export async function replaySubmittedHumanPromptFromBoundaryReceipt(
   return await loadSubmittedHumanPromptReplay(db, { ...input, receipt });
 }
 
-export type AgentInternalUpdateCommandResult = {
+/**
+ * When the target reads an Agent message, as known when it was accepted. A
+ * message is Queue: `starts_next_turn` (the target was idle, so it wakes now),
+ * `after_current_turn` (mid-turn: read once that turn ends), `after_resume`
+ * (paused) or `when_next_turn_starts` (it cannot start a turn right now).
+ */
+export type AgentMessageReadAt =
+  | "starts_next_turn"
+  | "after_current_turn"
+  | "after_resume"
+  | "when_next_turn_starts";
+
+/**
+ * When the target reads an Agent Steer: at its `next_step`, `after_compaction`
+ * when a context compaction is in flight, `replaces_waiting_turn` when its turn
+ * had no live attempt (waiting for an approval, an answer or capacity) and the
+ * steer superseded it now, cancelling its open questions and approvals, or
+ * `starts_next_turn` when it had no turn at all.
+ */
+export type AgentSteerReadAt =
+  | "starts_next_turn"
+  | "next_step"
+  | "after_compaction"
+  | "replaces_waiting_turn";
+
+function storedReadAt<ReadAt extends string>(
+  value: unknown,
+  allowed: readonly ReadAt[],
+): ReadAt | null {
+  return typeof value === "string" && (allowed as readonly string[]).includes(value)
+    ? (value as ReadAt)
+    : null;
+}
+
+export type AgentInternalUpdateCommandResult<
+  ReadAt extends AgentMessageReadAt | AgentSteerReadAt = AgentMessageReadAt | AgentSteerReadAt,
+> = {
   receipt: SessionCommandReceiptRow;
   updateId: string;
+  readAt: ReadAt;
   eventIds: string[];
   wakeRevision: number | null;
   shouldSignal: boolean;
@@ -1116,21 +1171,23 @@ async function loadQueuedTurns(
 }
 
 /**
- * Queue order for a newly Steered row. Steers waiting for the live turn's next
- * boundary are read in the order they were sent, so a later waiting Steer joins
- * the end of that leading run; an interrupting Steer (and any Steer with nothing
- * live to wait for) goes first. Queued Sends always stay behind every Steer.
+ * Queue order for newly Steered rows (one, or several Steered together, kept
+ * in their queue order). Steers waiting for the live turn's next boundary are
+ * read in the order they were sent, so later waiting Steers join the end of
+ * that leading run; an interrupting Steer (and any Steer with nothing live to
+ * wait for) goes first. Queued Sends always stay behind every Steer.
  */
 function steerQueueOrder(
-  target: QueuedTurnRow,
+  target: QueuedTurnRow | readonly QueuedTurnRow[],
   others: QueuedTurnRow[],
   supersession: Pick<
     SteerSupersessionResult,
     "liveCurrentTurnId" | "deferredUntilCompaction" | "deferredUntilModelStep"
   >,
 ): QueuedTurnRow[] {
+  const steered: QueuedTurnRow[] = Array.isArray(target) ? [...target] : [target as QueuedTurnRow];
   if (!supersession.liveCurrentTurnId || !steerSupersessionIsDeferred(supersession)) {
-    return [target, ...others];
+    return [...steered, ...others];
   }
   let waiting = 0;
   while (waiting < others.length) {
@@ -1141,7 +1198,41 @@ function steerQueueOrder(
     if (!waitingSteer) break;
     waiting += 1;
   }
-  return [...others.slice(0, waiting), target, ...others.slice(waiting)];
+  return [...others.slice(0, waiting), ...steered, ...others.slice(waiting)];
+}
+
+/**
+ * Queue order for a `steer_or_send` message that steers a turn about to start
+ * (accepted, not yet claimed). It goes right behind that turn and the Steers
+ * already waiting for it, in the order they were sent, and ahead of later
+ * Sends. The starting turn claims first and, finding this Steer pending,
+ * hands over to it before its first model request, so the agent reads both
+ * messages together; a leading Steer is claimed together with it.
+ */
+function steerStartingTurnOrder(
+  target: QueuedTurnRow,
+  others: QueuedTurnRow[],
+  machineOwner: string | null,
+): QueuedTurnRow[] {
+  // Messages waiting for a personal machine's owner never start by themselves
+  // (`machine-owner-wait.ts`), so the starting turn is the first other row.
+  const waits = (row: QueuedTurnRow): boolean => {
+    if (machineOwner === null || row.startedAt !== null) return false;
+    const causal =
+      row.initiatingHumanSubjectId?.trim() ||
+      (row.initiatorKind === "subject" ? row.initiatorSubjectId?.trim() : "") ||
+      null;
+    return causal !== machineOwner;
+  };
+  const starting = others.findIndex((row) => !waits(row));
+  let behind = starting < 0 ? others.length : starting + 1;
+  while (behind < others.length) {
+    const row = others[behind]!;
+    const metadata = row.metadata as Record<string, unknown> | null;
+    if (metadata?.delivery !== "steer" || waits(row)) break;
+    behind += 1;
+  }
+  return [...others.slice(0, behind), target, ...others.slice(behind)];
 }
 
 async function normalizeQueuePositions(
@@ -1290,6 +1381,7 @@ export async function saveComposerDraftInTransaction(
       : {}),
   });
   await lockSessionEventWriteRows(db, {
+    rowProjection: "event",
     workspaceId: input.workspaceId,
     controlLock: "already_locked",
   });
@@ -1344,6 +1436,11 @@ export async function saveComposerDraftInTransaction(
         .returning()
     : await db.insert(schema.composerDrafts).values(values).returning();
   if (!saved) throw new Error("Composer draft did not save");
+  await notifyActorDraftChanged(db, {
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    sessionId: input.sessionId,
+  });
   return saved;
 }
 
@@ -1371,6 +1468,7 @@ export async function moveQueuedTurnInTransaction(
       : {}),
   });
   await lockSessionEventWriteRows(db, {
+    rowProjection: "event",
     workspaceId: input.workspaceId,
     controlLock: "already_locked",
   });
@@ -1516,6 +1614,7 @@ export async function deleteSessionQueueItemInTransaction(
       : {}),
   });
   await lockSessionEventWriteRows(db, {
+    rowProjection: "event",
     workspaceId: input.workspaceId,
     controlLock: "already_locked",
   });
@@ -1658,6 +1757,7 @@ export async function editQueuedTurnInTransaction(
       : {}),
   });
   await lockSessionEventWriteRows(db, {
+    rowProjection: "event",
     workspaceId: input.workspaceId,
     controlLock: "already_locked",
   });
@@ -1767,6 +1867,11 @@ export async function editQueuedTurnInTransaction(
         .returning()
     : await db.insert(schema.composerDrafts).values(draftValues).returning();
   if (!draft) throw new Error("Queue Edit did not persist its draft");
+  await notifyActorDraftChanged(db as unknown as Database, {
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    sessionId: input.sessionId,
+  });
   const now = new Date();
   const queueVersion = session.queueVersion + 1;
   await db
@@ -1855,8 +1960,23 @@ export async function steerQueuedTurnInTransaction(
      * already-deferred Steer into an immediate one ("Send now").
      */
     interrupt?: boolean;
+    /**
+     * Other waiting prompts Steered in the same command. With this prompt they
+     * keep their queue order and reach the agent together. Prompts that already
+     * left the queue (this one included) or wait for the personal machine's
+     * owner are skipped; a changed one refuses the command.
+     */
+    together?: ReadonlyArray<{ turnId: string; expectedTurnVersion: number }>;
   },
 ): Promise<SteerQueueCommandResult> {
+  const together = [
+    ...new Map(
+      (input.together ?? [])
+        .filter((member) => member.turnId !== input.turnId)
+        .map((member) => [member.turnId, member] as const),
+    ).values(),
+  ];
+  const togetherIds = new Set(together.map((member) => member.turnId));
   const admission = await lockWorkspaceInferenceControlForAdmission(db, {
     workspaceId: input.workspaceId,
     sessionId: input.sessionId,
@@ -1867,6 +1987,7 @@ export async function steerQueuedTurnInTransaction(
   });
   const workspaceControl = admission.control;
   await lockSessionEventWriteRows(db, {
+    rowProjection: "event",
     workspaceId: input.workspaceId,
     controlLock: "already_locked",
     sessionIds:
@@ -1882,6 +2003,7 @@ export async function steerQueuedTurnInTransaction(
     controlEtag: input.controlEtag ?? null,
     // Omitted when false so earlier receipts keep their exact replay hash.
     ...(input.interrupt === true ? { interrupt: true } : {}),
+    ...(together.length > 0 ? { together } : {}),
   });
   const reserved = await reserveSessionCommandReceipt(db, {
     accountId: input.accountId,
@@ -1930,20 +2052,21 @@ export async function steerQueuedTurnInTransaction(
     workspaceId: input.workspaceId,
     sessionId: input.sessionId,
   });
+  const waitingForOwner = new Set<string>();
   if (machineOwner !== null) {
-    const [waiting] = await db
+    const waiting = await db
       .select({ id: schema.sessionTurns.id })
       .from(schema.sessionTurns)
       .where(
         and(
           eq(schema.sessionTurns.workspaceId, input.workspaceId),
           eq(schema.sessionTurns.sessionId, input.sessionId),
-          eq(schema.sessionTurns.id, input.turnId),
+          inArray(schema.sessionTurns.id, [input.turnId, ...togetherIds]),
           waitsForMachineOwnerSql(machineOwner),
         ),
-      )
-      .limit(1);
-    if (waiting) {
+      );
+    for (const row of waiting) waitingForOwner.add(row.id);
+    if (together.length === 0 && waitingForOwner.has(input.turnId)) {
       throw new QueueCommandConflictError(
         "WAITING_FOR_MACHINE_OWNER",
         "This message waits for the owner of the personal machine the chat runs on, so it cannot be sent now",
@@ -1971,17 +2094,45 @@ export async function steerQueuedTurnInTransaction(
   const session = await lockSession(db, input.workspaceId, input.sessionId);
   const rows = await loadQueuedTurns(db, input.workspaceId, input.sessionId, true);
   const target = rows.find((row) => row.id === input.turnId);
-  if (!target) {
+  if (!target && together.length === 0) {
     throw new QueueCommandConflictError("QUEUE_PROMPT_STARTED", "Prompt is no longer waiting", {
       queueVersion: session.queueVersion,
     });
   }
-  if (target.version !== input.expectedTurnVersion) {
+  if (target && target.version !== input.expectedTurnVersion) {
     throw new QueueCommandConflictError("PROMPT_CHANGED", "Prompt changed", {
       queueVersion: session.queueVersion,
       turnVersion: target.version,
     });
   }
+  for (const member of together) {
+    const row = rows.find((candidate) => candidate.id === member.turnId);
+    // Already started or withdrawn: nothing of it is left to Steer. One that
+    // waits for the machine's owner is skipped below whatever its version.
+    if (row && !waitingForOwner.has(row.id) && row.version !== member.expectedTurnVersion) {
+      throw new QueueCommandConflictError("PROMPT_CHANGED", "Prompt changed", {
+        queueVersion: session.queueVersion,
+        turnVersion: row.version,
+      });
+    }
+  }
+  // Prompts that already started reached the agent on their own; ones waiting
+  // for the machine's owner cannot run here.
+  const steered = rows.filter(
+    (row) => (row.id === input.turnId || togetherIds.has(row.id)) && !waitingForOwner.has(row.id),
+  );
+  if (steered.length === 0) {
+    throw waitingForOwner.size > 0
+      ? new QueueCommandConflictError(
+          "WAITING_FOR_MACHINE_OWNER",
+          "These messages wait for the owner of the personal machine the chat runs on, so they cannot be sent now",
+          { queueVersion: session.queueVersion },
+        )
+      : new QueueCommandConflictError("QUEUE_PROMPT_STARTED", "Prompts are no longer waiting", {
+          queueVersion: session.queueVersion,
+        });
+  }
+  const steeredIds = new Set(steered.map((row) => row.id));
 
   const supersession = await supersedeSessionCurrentDirectionInTransaction(db, {
     accountId: input.accountId,
@@ -2002,8 +2153,8 @@ export async function steerQueuedTurnInTransaction(
   const deferredUntilCompaction = supersession.deferredUntilCompaction;
   const deferredUntilModelStep = supersession.deferredUntilModelStep;
 
-  const withoutTarget = rows.filter((row) => row.id !== target.id);
-  const ordered = steerQueueOrder(target, withoutTarget, supersession);
+  const withoutSteered = rows.filter((row) => !steeredIds.has(row.id));
+  const ordered = steerQueueOrder(steered, withoutSteered, supersession);
   await normalizeQueuePositions(
     db,
     input.workspaceId,
@@ -2012,28 +2163,30 @@ export async function steerQueuedTurnInTransaction(
   );
   const now = new Date();
   const queueVersion = session.queueVersion + 1;
-  // A repeated Steer (for example "Send now" on a deferred one) replaces the
-  // earlier deferral facts instead of accumulating them.
-  const {
-    deferredUntilCompaction: _previousCompactionDeferral,
-    deferredUntilModelStep: _previousModelStepDeferral,
-    ...targetMetadata
-  } = target.metadata;
-  await db
-    .update(schema.sessionTurns)
-    .set({
-      version: target.version + 1,
-      metadata: {
-        ...targetMetadata,
-        delivery: "steer",
-        replacedTurnId: supersededTurnId,
-        replacedAttemptId: supersededAttemptId,
-        interruptionCount,
-        ...steerDeferralFacts(supersession),
-      },
-      updatedAt: now,
-    })
-    .where(eq(schema.sessionTurns.id, target.id));
+  for (const row of steered) {
+    // A repeated Steer (for example "Send now" on a deferred one) replaces the
+    // earlier deferral facts instead of accumulating them.
+    const {
+      deferredUntilCompaction: _previousCompactionDeferral,
+      deferredUntilModelStep: _previousModelStepDeferral,
+      ...rowMetadata
+    } = row.metadata;
+    await db
+      .update(schema.sessionTurns)
+      .set({
+        version: row.version + 1,
+        metadata: {
+          ...rowMetadata,
+          delivery: "steer",
+          replacedTurnId: supersededTurnId,
+          replacedAttemptId: supersededAttemptId,
+          interruptionCount,
+          ...steerDeferralFacts(supersession),
+        },
+        updatedAt: now,
+      })
+      .where(eq(schema.sessionTurns.id, row.id));
+  }
   let sequence = supersession.lastSequence;
   const actor =
     input.actor.type === "agent_attempt"
@@ -2048,29 +2201,33 @@ export async function steerQueuedTurnInTransaction(
       sequence: ++sequence,
       type: "turn.superseded",
       turnId: supersededTurnId,
-      payload: { reason: "steer", targetTurnId: target.id },
+      payload: { reason: "steer", targetTurnId: steered[0]!.id },
       occurredAt: now,
     });
   }
-  eventValues.push({
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    sequence: ++sequence,
-    type: "session.control.steer_requested",
-    turnId: steerTargetTurn?.id ?? target.id,
-    turnGeneration: steerTargetTurn?.executionGeneration ?? null,
-    turnAttemptId: steerTargetTurn?.activeAttemptId ?? null,
-    turnAssociation: steerTargetTurn ? "current" : null,
-    payload: {
-      operationId: reserved.receipt.id,
-      targetTurnId: target.id,
-      replacedTurnId: supersededTurnId,
-      stopping: liveCurrentTurnId !== null && !steerSupersessionIsDeferred(supersession),
-      ...steerDeferralFacts(supersession),
-    },
-    occurredAt: now,
-  });
+  // One fact per Steered prompt, in delivery order, so each moves into chat
+  // where it was Steered.
+  for (const row of steered) {
+    eventValues.push({
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      sequence: ++sequence,
+      type: "session.control.steer_requested",
+      turnId: steerTargetTurn?.id ?? row.id,
+      turnGeneration: steerTargetTurn?.executionGeneration ?? null,
+      turnAttemptId: steerTargetTurn?.activeAttemptId ?? null,
+      turnAssociation: steerTargetTurn ? "current" : null,
+      payload: {
+        operationId: reserved.receipt.id,
+        targetTurnId: row.id,
+        replacedTurnId: supersededTurnId,
+        stopping: liveCurrentTurnId !== null && !steerSupersessionIsDeferred(supersession),
+        ...steerDeferralFacts(supersession),
+      },
+      occurredAt: now,
+    });
+  }
   const eventRows = await db
     .insert(schema.sessionEvents)
     .values(
@@ -2103,24 +2260,26 @@ export async function steerQueuedTurnInTransaction(
     })
     .where(eq(schema.sessions.id, input.sessionId));
   await db.insert(schema.auditEvents).values(
-    withLosslessContentWriteVersion(
-      {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        subjectId: actor,
-        action: "session.queue.steer",
-        targetType: "session_turn",
-        targetId: target.id,
-        metadata: {
-          operationId: reserved.receipt.id,
-          replacedTurnId: supersededTurnId,
-          interruptionCount,
-          deferredUntilCompaction,
-          deferredUntilModelStep,
+    steered.map((row) =>
+      withLosslessContentWriteVersion(
+        {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          subjectId: actor,
+          action: "session.queue.steer",
+          targetType: "session_turn",
+          targetId: row.id,
+          metadata: {
+            operationId: reserved.receipt.id,
+            replacedTurnId: supersededTurnId,
+            interruptionCount,
+            deferredUntilCompaction,
+            deferredUntilModelStep,
+          },
         },
-      },
-      "metadata",
-      "metadataCodecVersion",
+        "metadata",
+        "metadataCodecVersion",
+      ),
     ),
   );
   const wakeRevision = await registerSessionWorkflowWakeInTransaction(db, {
@@ -2134,7 +2293,7 @@ export async function steerQueuedTurnInTransaction(
   const receipt = await updateSessionCommandReceiptResult(db, reserved.receipt.id, {
     controlRevision: resumed.revision,
     queueVersion,
-    turnVersion: target.version + 1,
+    turnVersion: target ? target.version + 1 : null,
     result: {
       interruptionCount,
       supersededTurnId,
@@ -2160,13 +2319,22 @@ export async function steerQueuedTurnInTransaction(
 /**
  * The sender's time zone is presentation context, not part of a prompt's
  * request identity: a retry that names another zone (or none) replays the
- * original turn instead of conflicting with it.
+ * original turn instead of conflicting with it. Connector accounts left out
+ * at admission are an outcome of the moment, not part of the request either.
  */
 function turnMetadataRequestIdentity(
   turnMetadata: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
-  if (!turnMetadata || !(MESSAGE_TIME_ZONE_METADATA_KEY in turnMetadata)) return turnMetadata ?? {};
-  const { [MESSAGE_TIME_ZONE_METADATA_KEY]: _timeZone, ...identity } = turnMetadata;
+  if (
+    !turnMetadata ||
+    !(MESSAGE_TIME_ZONE_METADATA_KEY in turnMetadata || "connectionAccountGaps" in turnMetadata)
+  )
+    return turnMetadata ?? {};
+  const {
+    [MESSAGE_TIME_ZONE_METADATA_KEY]: _timeZone,
+    connectionAccountGaps: _gaps,
+    ...identity
+  } = turnMetadata;
   return identity;
 }
 
@@ -2294,7 +2462,7 @@ export async function submitHumanPromptInTransaction(
     operationKey: string;
     /** Stable parsed boundary-request identity used before mutable enrichment. */
     boundaryRequestHash?: string;
-    delivery: "send" | "steer";
+    delivery: HumanPromptDelivery;
     controlEtag?: string | null;
     expectedDraftRevision?: number | null;
     text: string;
@@ -2363,7 +2531,8 @@ export async function submitHumanPromptInTransaction(
 ): Promise<SubmitHumanPromptResult> {
   const annotations = TimelineAnnotations.parse(input.annotations ?? []);
   // Send is inert queue admission while paused; Steer deliberately resumes.
-  // Tell the lock helper which path may need the exclusive control prefix.
+  // `steer_or_send` never resumes: it steers only an active branch. Tell the
+  // lock helper which path may need the exclusive control prefix.
   const admission = await lockWorkspaceInferenceControlForAdmission(db, {
     workspaceId: input.workspaceId,
     sessionId: input.sessionId,
@@ -2432,7 +2601,7 @@ export async function submitHumanPromptInTransaction(
         }
       : {}),
   });
-  const action = input.delivery === "steer" ? "prompt.steer" : "prompt.send";
+  const action = humanPromptCommandAction(input.delivery);
   const reserved = input.boundaryRequestHash
     ? await reserveSessionPromptCommandReceipt(db, {
         accountId: input.accountId,
@@ -2511,7 +2680,11 @@ export async function submitHumanPromptInTransaction(
     );
   }
 
-  const draft =
+  // Send carries its own content and is never refused because of the draft.
+  // The draft only decides what happens to itself afterwards (see
+  // `draftHoldsSent`) and, at the revision the sender last saw, which queued
+  // message a resubmitted edit replaces.
+  const storedDraft =
     input.expectedDraftRevision === null || input.expectedDraftRevision === undefined
       ? null
       : await getComposerDraftInTransaction(db, {
@@ -2520,6 +2693,10 @@ export async function submitHumanPromptInTransaction(
           subjectId: input.subjectId,
           lock: true,
         });
+  // The draft as the sender last saw it. A newer draft from another device is
+  // not what this Send was composed in, so it never turns this Send into an
+  // edit of a message that device withdrew.
+  const draft = storedDraft?.revision === input.expectedDraftRevision ? storedDraft : null;
   const isQueueEditSubmission = draft?.sourceTurnId !== null && draft?.sourceTurnId !== undefined;
 
   // Only its owner can start work on a personal machine. Another person's
@@ -2571,17 +2748,47 @@ export async function submitHumanPromptInTransaction(
   // explicitly paused branch remains inert until Resume or an explicit Steer;
   // running and recovering work, and agent or machine input, retain ordinary
   // queue semantics.
-  const effectiveDelivery = waitsForMachineOwner
+  //
+  // `steer_or_send` is decided here, under the same locks as the turn state it
+  // reads, so a sender's stale view of the session never changes where the
+  // message goes. It steers whenever an active branch has a current turn
+  // (running, recovering, or one of the ownerless waits above) or accepted
+  // work about to start, and otherwise is an ordinary Send: an idle chat
+  // starts a turn, and a paused chat, a chat held by used-up allowance, a
+  // queue edit, and a message waiting for the machine's owner keep their
+  // ordinary queueing.
+  const steerOrSendCanSteer =
+    input.delivery === "steer_or_send" &&
+    !waitsForMachineOwner &&
+    !isQueueEditSubmission &&
+    before.state === "active" &&
+    !session.admissionBlock;
+  // A turn accepted but not yet claimed (or the next one, between turns) is
+  // about to start. The message steers it as soon as it does.
+  const steersStartingTurn =
+    steerOrSendCanSteer &&
+    session.activeTurnId === null &&
+    (await runnableQueuedTurnExists(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      sources: ["user", "api"],
+    }));
+  const effectiveDelivery: "send" | "steer" = waitsForMachineOwner
     ? "send"
-    : input.delivery === "send" &&
-        (input.actor.type === "human" || input.actor.type === "operator") &&
-        !isQueueEditSubmission &&
-        before.state === "active" &&
-        sendTakesOverActiveWait(session.status) &&
-        !session.admissionBlock &&
-        session.activeTurnId !== null
-      ? "steer"
-      : input.delivery;
+    : input.delivery === "steer_or_send"
+      ? steerOrSendCanSteer && (session.activeTurnId !== null || steersStartingTurn)
+        ? "steer"
+        : "send"
+      : input.delivery === "send" &&
+          (input.actor.type === "human" || input.actor.type === "operator") &&
+          !isQueueEditSubmission &&
+          before.state === "active" &&
+          sendTakesOverActiveWait(session.status) &&
+          !session.admissionBlock &&
+          session.activeTurnId !== null
+        ? "steer"
+        : input.delivery;
   const resumed =
     effectiveDelivery === "send"
       ? {
@@ -2601,61 +2808,48 @@ export async function submitHumanPromptInTransaction(
           observedControlEtag: input.controlEtag ?? null,
           admission,
         });
-  if (input.expectedDraftRevision !== null && input.expectedDraftRevision !== undefined) {
-    const actualRevision = draft?.revision ?? 0;
-    if (actualRevision !== input.expectedDraftRevision) {
-      throw new QueueCommandConflictError("DRAFT_CHANGED", "Composer draft changed", {
-        queueVersion: session.queueVersion,
-        draftRevision: actualRevision,
-      });
-    }
-    if (
-      draft &&
-      canonicalSessionCommandHash({
-        text: draft.text,
-        annotations: DraftTimelineAnnotations.parse(draft.annotations),
-        resources: withCanonicalResourceMountPaths(draft.resources),
-        // A draft that follows the chat's settings holds the chat's current
-        // effective policy, which is what a Send without a model runs with.
-        ...(draft.policyFollowsSession
-          ? {
-              model: session.model,
-              reasoningEffort: session.reasoningEffort,
-              latencyMode: session.latencyMode,
-            }
-          : {
-              model: draft.model,
-              reasoningEffort: draft.reasoningEffort,
-              latencyMode: draft.latencyMode,
-            }),
-      }) !==
+  // After this Send is accepted, clear the draft only while it still holds
+  // what was sent: it is still at the revision the sender saw, or it holds
+  // exactly the sent content (and no other withdrawn message). Otherwise
+  // another device saved something newer, and that stays as the draft.
+  const draftHoldsSent =
+    storedDraft !== null &&
+    (draft !== null ||
+      (storedDraft.sourceTurnId === null &&
         canonicalSessionCommandHash({
-          text: input.text,
-          annotations: annotations.map(({ ordinal: _ordinal, ...annotation }) => annotation),
-          resources: withCanonicalResourceMountPaths(
-            input.composerDraftResources ?? input.resources,
-          ),
-          model: input.turnExecutionPolicy?.productModelId ?? input.model ?? session.model,
-          reasoningEffort:
-            input.turnExecutionPolicy?.reasoningEffort ??
-            input.reasoningEffort ??
-            (session.reasoningEffort as ReasoningEffort),
-          latencyMode:
-            input.turnExecutionPolicy?.latencyMode ??
-            input.latencyMode ??
-            (session.latencyMode as LatencyMode),
-        })
-    ) {
-      throw new QueueCommandConflictError(
-        "DRAFT_CHANGED",
-        "Submitted content is not the saved draft",
-        {
-          queueVersion: session.queueVersion,
-          draftRevision: draft.revision,
-        },
-      );
-    }
-  }
+          text: storedDraft.text,
+          annotations: DraftTimelineAnnotations.parse(storedDraft.annotations),
+          resources: withCanonicalResourceMountPaths(storedDraft.resources),
+          // A draft that follows the chat's settings holds the chat's current
+          // effective policy, which is what a Send without a model runs with.
+          ...(storedDraft.policyFollowsSession
+            ? {
+                model: session.model,
+                reasoningEffort: session.reasoningEffort,
+                latencyMode: session.latencyMode,
+              }
+            : {
+                model: storedDraft.model,
+                reasoningEffort: storedDraft.reasoningEffort,
+                latencyMode: storedDraft.latencyMode,
+              }),
+        }) ===
+          canonicalSessionCommandHash({
+            text: input.text,
+            annotations: annotations.map(({ ordinal: _ordinal, ...annotation }) => annotation),
+            resources: withCanonicalResourceMountPaths(
+              input.composerDraftResources ?? input.resources,
+            ),
+            model: input.turnExecutionPolicy?.productModelId ?? input.model ?? session.model,
+            reasoningEffort:
+              input.turnExecutionPolicy?.reasoningEffort ??
+              input.reasoningEffort ??
+              (session.reasoningEffort as ReasoningEffort),
+            latencyMode:
+              input.turnExecutionPolicy?.latencyMode ??
+              input.latencyMode ??
+              (session.latencyMode as LatencyMode),
+          })));
 
   let editedSourceTurn: QueuedTurnRow | undefined;
   let editedSourceModelContext: string | null | undefined;
@@ -2862,7 +3056,16 @@ export async function submitHumanPromptInTransaction(
   );
   const acceptedTurnMetadata =
     acceptedAccounts.gaps.length > 0
-      ? { ...input.turnMetadata, connectionAccountGaps: acceptedAccounts.gaps.slice(0, 32) }
+      ? {
+          ...input.turnMetadata,
+          // Keep gaps admission already recorded (picks that stopped working).
+          connectionAccountGaps: [
+            ...(Array.isArray(input.turnMetadata?.connectionAccountGaps)
+              ? input.turnMetadata.connectionAccountGaps
+              : []),
+            ...acceptedAccounts.gaps,
+          ].slice(0, 32),
+        }
       : input.turnMetadata;
   const effectiveModelContext =
     editedSourceModelContext !== undefined
@@ -2919,6 +3122,30 @@ export async function submitHumanPromptInTransaction(
       occurredAt: now,
     },
   ];
+  // A human/API prompt is directed input for the goal. A goal paused by its
+  // continuation ceiling (`max_auto_continuations`) or by a failed
+  // continuation (`continuation_failed`, `continuation_failure_limit`, see
+  // `autoResumeGoalPausedByCapInTransaction`) resumes in this same commit; a
+  // user/API/agent/limits pause is never touched here. It resumes before the
+  // turn insert so the insert trigger freezes the turn's goal snapshot as
+  // active, not paused; its `goal.resumed` fact is appended below at its usual
+  // place. A message waiting for the machine's owner is not input the goal can
+  // act on yet.
+  //
+  // Lock order: session row and event cursor, edited withdrawn turn, queued
+  // turns, goal row, then the new and current turns (Steer supersession).
+  // Locking the goal before the current turn is safe because every writer that
+  // locks a goal row takes this session's row or event cursor first, so none
+  // can hold the current turn while waiting on the goal row this transaction
+  // holds.
+  const goalAutoResumed = waitsForMachineOwner
+    ? null
+    : await autoResumeGoalPausedByCapInTransaction(db, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        cause: { kind: "human_prompt", turnId },
+        now,
+      });
   const [turn] = await db
     .insert(schema.sessionTurns)
     .values(
@@ -3056,10 +3283,19 @@ export async function submitHumanPromptInTransaction(
   // their existing per-turn semantics. The boundary also prevents an older
   // accepted turn that starts later from restoring the previous policy.
   // A draft that follows the chat's settings made no choice, so its Send
-  // leaves them as they are (for example as the agent last set them).
+  // leaves them as they are (for example as the agent last set them). So does
+  // a Send that names no settings: it runs on the chat's current ones.
+  // (`turnExecutionPolicy` is always resolved for the turn, so it says nothing
+  // about whether the person picked a setting.)
+  const sendNamesPolicy =
+    (input.model ?? null) !== null ||
+    (input.reasoningEffort ?? null) !== null ||
+    (input.latencyMode ?? null) !== null;
   const composerPolicy =
-    draft &&
-    !draft.policyFollowsSession &&
+    storedDraft &&
+    draftHoldsSent &&
+    sendNamesPolicy &&
+    !storedDraft.policyFollowsSession &&
     (input.actor.type === "human" || input.actor.type === "operator")
       ? {
           model: turn.model,
@@ -3184,21 +3420,6 @@ export async function submitHumanPromptInTransaction(
     });
   }
 
-  // A human/API prompt is external input for the goal. A goal paused only by
-  // its continuation ceiling (`max_auto_continuations`, pacing rather than
-  // intent) resumes in this same commit; a user/API/agent/limits pause is never
-  // touched here. Goal row FOR UPDATE follows the session and turn locks above,
-  // the order the claim transaction uses.
-  // A message waiting for the machine's owner is not input the goal can act
-  // on yet.
-  const goalAutoResumed = waitsForMachineOwner
-    ? null
-    : await autoResumeGoalPausedByCapInTransaction(db, {
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        cause: { kind: "human_prompt", turnId },
-        now,
-      });
   if (goalAutoResumed) {
     eventValues.push({
       accountId: input.accountId,
@@ -3212,9 +3433,11 @@ export async function submitHumanPromptInTransaction(
   }
 
   const ordered =
-    effectiveDelivery === "steer"
-      ? steerQueueOrder(turn, existingQueued, supersession)
-      : [...existingQueued, turn];
+    effectiveDelivery !== "steer"
+      ? [...existingQueued, turn]
+      : steersStartingTurn
+        ? steerStartingTurnOrder(turn, existingQueued, machineOwner)
+        : steerQueueOrder(turn, existingQueued, supersession);
   await normalizeQueuePositions(
     db,
     input.workspaceId,
@@ -3311,31 +3534,61 @@ export async function submitHumanPromptInTransaction(
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.sessionId));
-  const [nextDraft] = draft
+  const clearedDraft = {
+    text: "",
+    annotations: [],
+    resources: [],
+    tools: [],
+    toolsProvided: false,
+    // The next message follows the chat's settings again. Store the
+    // ones this Send ran with, which are now the chat's current ones.
+    model: turn.model,
+    reasoningEffort: turn.reasoningEffort,
+    latencyMode: turn.latencyMode,
+    policyFollowsSession: true,
+    sourceTurnId: null,
+    sourceTurnVersion: null,
+    updatedAt: now,
+  };
+  // An accepted Send always moves the draft past the revision it went ahead
+  // from, also when nothing was ever saved (revision 0): a later write that
+  // names that revision (a client keeping a send that got no answer as the
+  // draft) is then refused, so the sent text never comes back as a draft.
+  const [nextDraft] = draftHoldsSent
     ? await db
         .update(schema.composerDrafts)
-        .set({
-          revision: draft.revision + 1,
-          text: "",
-          annotations: [],
-          resources: [],
-          tools: [],
-          toolsProvided: false,
-          // The next message follows the chat's settings again. Store the
-          // ones this Send ran with, which are now the chat's current ones.
-          model: turn.model,
-          reasoningEffort: turn.reasoningEffort,
-          latencyMode: turn.latencyMode,
-          policyFollowsSession: true,
-          sourceTurnId: null,
-          sourceTurnVersion: null,
-          updatedAt: now,
-        })
-        .where(eq(schema.composerDrafts.id, draft.id))
+        .set({ ...clearedDraft, revision: storedDraft.revision + 1 })
+        .where(eq(schema.composerDrafts.id, storedDraft.id))
         .returning()
-    : [undefined];
-  if (draft && !nextDraft) {
+    : storedDraft === null && input.expectedDraftRevision === 0
+      ? await db
+          .insert(schema.composerDrafts)
+          .values({
+            ...clearedDraft,
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            subjectId: input.subjectId,
+            revision: 1,
+          })
+          .onConflictDoNothing({
+            target: [
+              schema.composerDrafts.workspaceId,
+              schema.composerDrafts.sessionId,
+              schema.composerDrafts.subjectId,
+            ],
+          })
+          .returning()
+      : [undefined];
+  if (draftHoldsSent && !nextDraft) {
     throw new SessionControlInvariantError("Accepted composer draft did not rotate");
+  }
+  if (nextDraft) {
+    await notifyActorDraftChanged(db, {
+      workspaceId: input.workspaceId,
+      subjectId: input.subjectId,
+      sessionId: input.sessionId,
+    });
   }
   const wakeRevision = await registerSessionWorkflowWakeInTransaction(db, {
     accountId: input.accountId,
@@ -3431,7 +3684,9 @@ export async function submitHumanPromptInTransaction(
     accepted,
     events,
     turn: mapSubmittedPromptTurn(committedTurn),
-    draft: nextDraft ?? null,
+    // The cleared draft, or the newer one another device saved, which stays
+    // (shown with the chat's current settings, as a read shows it).
+    draft: nextDraft ?? (await withEffectiveComposerDraftPolicy(db, storedDraft ?? null)),
     acceptedEventId,
     eventIds,
     turnId,
@@ -3460,13 +3715,14 @@ export async function sendAgentMessageInTransaction(
      */
     controlLockTimeoutMs?: number;
   },
-): Promise<AgentInternalUpdateCommandResult> {
+): Promise<AgentInternalUpdateCommandResult<AgentMessageReadAt>> {
   const workspaceControl = await lockWorkspaceInferenceControl(db, input.workspaceId, "share", {
     ...(input.controlLockTimeoutMs !== undefined
       ? { lockTimeoutMs: input.controlLockTimeoutMs }
       : {}),
   });
   await lockSessionEventWriteRows(db, {
+    rowProjection: "event",
     workspaceId: input.workspaceId,
     controlLock: "already_locked",
     sessionIds: [input.actor.sessionId, input.targetSessionId],
@@ -3490,19 +3746,36 @@ export async function sendAgentMessageInTransaction(
     if (!updateId || !workflowId) {
       throw new SessionControlInvariantError("Replayed Agent message receipt is incomplete");
     }
+    const wakeRevision =
+      typeof reserved.receipt.result.wakeRevision === "number"
+        ? reserved.receipt.result.wakeRevision
+        : null;
+    const effectiveState =
+      reserved.receipt.result.effectiveState === "paused" ? "paused" : "active";
     return {
       receipt: reserved.receipt,
       updateId,
+      // Receipts written before `readAt` was stored: a wake means the target
+      // was idle; otherwise it was paused or busy.
+      readAt:
+        storedReadAt<AgentMessageReadAt>(reserved.receipt.result.readAt, [
+          "starts_next_turn",
+          "after_current_turn",
+          "after_resume",
+          "when_next_turn_starts",
+        ]) ??
+        (wakeRevision !== null
+          ? "starts_next_turn"
+          : effectiveState === "paused"
+            ? "after_resume"
+            : "after_current_turn"),
       eventIds: Array.isArray(reserved.receipt.result.eventIds)
         ? reserved.receipt.result.eventIds.filter((id): id is string => typeof id === "string")
         : [],
-      wakeRevision:
-        typeof reserved.receipt.result.wakeRevision === "number"
-          ? reserved.receipt.result.wakeRevision
-          : null,
+      wakeRevision,
       shouldSignal: false,
       workflowId,
-      effectiveState: reserved.receipt.result.effectiveState === "paused" ? "paused" : "active",
+      effectiveState,
       interruptionCount: 0,
       workspaceControlEventId: null,
       replay: true,
@@ -3681,6 +3954,15 @@ export async function sendAgentMessageInTransaction(
     !realtimeActive &&
     session.activeTurnId === null &&
     effective.state === "active";
+  // Queue: an idle target wakes for this message; a busy one reads it with
+  // the next turn it claims, never inside the turn already running.
+  const readAt: AgentMessageReadAt = runnable
+    ? "starts_next_turn"
+    : effective.state === "paused"
+      ? "after_resume"
+      : session.activeTurnId !== null && session.status !== "waiting_capacity"
+        ? "after_current_turn"
+        : "when_next_turn_starts";
   const wake = runnable
     ? await registerInternalUpdateWakeInTransaction(db, {
         accountId: input.accountId,
@@ -3725,11 +4007,13 @@ export async function sendAgentMessageInTransaction(
       wakeRevision: wake?.wakeRevision ?? null,
       workflowId,
       effectiveState: effective.state,
+      readAt,
     },
   });
   return {
     receipt,
     updateId: update.id,
+    readAt,
     eventIds,
     wakeRevision: wake?.wakeRevision ?? null,
     shouldSignal: wake !== null,
@@ -3755,7 +4039,7 @@ export async function steerAgentSessionInTransaction(
     /** Request-scoped callers bound the control prefix wait; lifecycle callers omit it. */
     controlLockTimeoutMs?: number;
   },
-): Promise<AgentInternalUpdateCommandResult> {
+): Promise<AgentInternalUpdateCommandResult<AgentSteerReadAt>> {
   const admission = await lockWorkspaceInferenceControlForAdmission(db, {
     workspaceId: input.workspaceId,
     sessionId: input.targetSessionId,
@@ -3765,6 +4049,7 @@ export async function steerAgentSessionInTransaction(
       : {}),
   });
   await lockSessionEventWriteRows(db, {
+    rowProjection: "event",
     workspaceId: input.workspaceId,
     controlLock: "already_locked",
     sessionIds: [input.actor.sessionId, input.targetSessionId],
@@ -3793,6 +4078,13 @@ export async function steerAgentSessionInTransaction(
     return {
       receipt: reserved.receipt,
       updateId,
+      readAt:
+        storedReadAt<AgentSteerReadAt>(reserved.receipt.result.readAt, [
+          "starts_next_turn",
+          "next_step",
+          "after_compaction",
+          "replaces_waiting_turn",
+        ]) ?? "next_step",
       eventIds: Array.isArray(reserved.receipt.result.eventIds)
         ? reserved.receipt.result.eventIds.filter((id): id is string => typeof id === "string")
         : [],
@@ -4119,6 +4411,16 @@ export async function steerAgentSessionInTransaction(
     ),
   );
   const eventIds = insertedEvents.map((event) => event.id);
+  // Steer: a live turn reads it at its next model step (after a compaction in
+  // flight). A turn with no live attempt was superseded just now, its open
+  // questions and approvals cancelled; with no turn at all it starts the next.
+  const readAt: AgentSteerReadAt = supersession.deferredUntilCompaction
+    ? "after_compaction"
+    : supersession.liveCurrentTurnId !== null
+      ? "next_step"
+      : supersession.replacedTurn !== null
+        ? "replaces_waiting_turn"
+        : "starts_next_turn";
   const receipt = await updateSessionCommandReceiptResult(db, reserved.receipt.id, {
     controlRevision: resumed.revision,
     result: {
@@ -4129,11 +4431,13 @@ export async function steerAgentSessionInTransaction(
       interruptionCount: supersession.interruptionCount,
       deferredUntilCompaction: supersession.deferredUntilCompaction,
       deferredUntilModelStep: supersession.deferredUntilModelStep,
+      readAt,
     },
   });
   return {
     receipt,
     updateId: update.id,
+    readAt,
     eventIds,
     wakeRevision,
     shouldSignal: true,

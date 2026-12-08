@@ -1,5 +1,9 @@
 # Deployment
 
+To install Opengeni for your team on one VM or your own Kubernetes cluster,
+start with the short [self-hosting guide](self-hosting.md). This document is
+the full reference.
+
 ## Database backup and recovery
 
 The optional standalone [database backup runner](backups.md) provides verified
@@ -9,10 +13,9 @@ image. Helm's `backup` settings schedule it without giving backup credentials to
 the application. This is database-only protection, not a snapshot of object files
 or host state; retain provider-native recovery where appropriate.
 
-Workspace/member allowances use rolling migrations and a default-off producer
-gate. Upgrade every API, control worker, and turn worker before enabling
-`OPENGENI_USAGE_ALLOWANCES_ENABLED`; disabling it does not disable enforcement
-of persisted policies. See [usage allowance rollout](usage-allowances.md#rollout-and-activation).
+Workspace/member allowances are on by default. `OPENGENI_USAGE_ALLOWANCES_ENABLED=false`
+refuses new budgets and limits but does not disable enforcement of persisted
+policies. See [usage allowance rollout](usage-allowances.md#rollout-and-activation).
 
 Per-task usage limits follow the same pattern: apply migrations 0773–0775, upgrade
 every API, worker, web, SDK/React and embedded consumer, then enable
@@ -54,6 +57,68 @@ inventory during a rolling upgrade; no maintenance drain is required for these
 additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
+
+## Workspace list pages (1893, 1917)
+
+Both migrations are rolling. `1893_workspaces_account_created_idx.sql` builds
+`workspaces_account_created_idx` on `(account_id, created_at, id)`
+concurrently, so it takes no write lock. `1917_organization_workspace_page.sql`
+creates `opengeni_private.list_organization_workspace_page_v1`, which selects
+one page of an organization's shared workspaces on that index, and grants it
+to nobody: the previous release refuses a runtime grant on a definer it does
+not know. Until a later migration grants it, an organization key's
+`GET /v1/workspaces?view=page` reads the organization's workspace inventory
+for each page, as the complete list always has. Grant it in a rolling
+migration once a release containing 1917 is the pinned previous release
+([expand/contract](migrations-expand-contract.md)). No configuration is needed.
+
+## Owner routines and the caller's temporary schema (1866, 1867, 1868)
+
+Both migrations are rolling. Routines the migration owner owns run as the
+owner, and PostgreSQL searches the calling session's temporary schema first
+for tables, views and types unless the routine's `search_path` lists `pg_temp`
+last. `1866_owner_routines_temp_schema_last.sql` lists it last on every owner
+routine that older readiness lets change. Older readiness requires exactly
+`search_path=pg_catalog` on 27 due checks and capability predicates, so
+`1867_owner_definer_bodies_name_types_by_schema.sql` writes the types in their
+bodies with their schema (`pg_catalog.uuid`) instead. It does the same for the
+SQL policy and constraint helpers that pin no path (so they can be inlined),
+which resolve names with their caller's path. Signatures, grants, owners,
+settings and results do not change. A routine whose installed body differs
+from what the migration expects is left alone with a warning; check the
+migration log for `left alone`.
+
+`1868_subscription_connection_lifecycle_policies_name_routine_by_schema.sql`
+makes two `subscription_connections` policies look up the lifecycle routine
+whose owner they admit by schema and argument types. Before, a runtime session
+that could create in a schema on its own path could create a same-named
+function there and read or delete other tenants' connections. Like 1867, it
+leaves a changed policy alone with a warning.
+
+Opengeni does not revoke PUBLIC's TEMPORARY privilege or, on clusters created
+before PostgreSQL 15, PUBLIC's CREATE on schema `public`. In an embedded
+install both belong to the host database and its other roles. A standalone
+install already fails readiness if the runtime role can create in its data
+schema `public`, and its migration owner may create there only through that
+grant. Readiness does not check `public` on an embedded install, whose owner
+routines list it after their data schema; a role that can create there could
+add a function overload they would pick. If the host does not need it, run
+`REVOKE CREATE ON SCHEMA public FROM PUBLIC` as the schema's owner.
+
+## Dropping unread session indexes (1862)
+
+`1862_drop_unread_session_write_indexes.sql` is rolling: it drops two indexes
+that every write to their table maintains and no query reads.
+`sessions_workspace_activity_revision_idx` orders by a column nothing reads in
+order, and because it includes `updated_at`, every session update inserts into
+it. `session_events_meaningful_attention_idx` is the 0503 attention index that
+only API processes older than 0527 probed. Each `DROP INDEX` takes its table's
+exclusive lock briefly, under the migrator's 5 s lock timeout.
+
+The other `updated_at` indexes on `sessions` grow when sessions are deleted in
+bulk and their empty pages are only reused, never returned. If
+`pg_stat_user_indexes` shows them far larger than the table needs, rebuild them
+with `REINDEX INDEX CONCURRENTLY`; it takes no exclusive lock.
 
 ## Removing content masking (1259)
 
@@ -126,8 +191,8 @@ activity. While an older API process still runs next to a newer worker, it can
 post up to three progress notes per Slack interaction, wake `session_wait`
 change mode on each note, and mark a session unread for a note. Roll the API
 before the workers to avoid that window; nothing is stored wrongly either way.
-Once no API image older than 0527 can run, a later rolling migration drops
-`session_events_meaningful_attention_idx` (the 0503 index) and its schema entry.
+Migration 1862 drops `session_events_meaningful_attention_idx` (the 0503 index)
+and its schema entry.
 
 ## Signup and free-credit abuse controls
 
@@ -364,6 +429,48 @@ a read; no historical intent is invented when meaningful work is already read.
 The backfill never advances an acknowledgement cursor. Meaningful frontier derivation clears bookkeeping-only dots without a
 backfill over event history. Optional bounded historical consumption repair is
 dry-run by default; see [session monitoring](session-monitoring-mcp.md#child-unread-and-consumption).
+
+## Unpaid fleet limits
+
+The free compute bounds (`OPENGENI_SANDBOX_PLAN_LIMITS_JSON`) limit each
+unpaid organization and person; fleet limits bound every unpaid organization
+together, so many fresh accounts cannot add up to a large fleet.
+`OPENGENI_SANDBOX_FLEET_LIMITS_JSON` (separate from the plan limits, so it can
+change during a rolling deploy: unknown fields are ignored and a malformed
+value keeps its default) overrides these defaults; `null` removes one bound:
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `unpaidRunningBoxes` | 40 | Starting or warm boxes of all unpaid organizations together. A sleeping compute sandbox no turn holds does not count. |
+| `unpaidBoxSecondsPerDay` | 1080000 (300 box-hours) | Metered `sandbox.warm_seconds` of unpaid organizations since 00:00 UTC; past it no new unpaid box starts until the next UTC day. |
+| `youngOrganizationAgeMs` / `youngOrganizationRunningBoxes` | 86400000 (24 h) / 1 | An unpaid organization younger than the age runs at most this many boxes (chat, terminal and browser share one box). |
+| `youngOrganizationBoxSeconds` | 21600 (6 box-hours) | Metered box time a young unpaid organization gets since it was created; past it, like a spent daily budget, no box starts and only a box a turn holds stays usable until the organization is older. |
+| `youngTurnlessBoxSeconds` | 900 (15 box-minutes) | Metered box time a young unpaid organization in which no turn was ever started gets (a desktop, browser, terminal or viewer with no chat). Past it, someone using a running box keeps it, but a box that is not running does not start again for holders other than a turn (`young_turnless`), and the reaper drains a box no turn holds once it is idle (`compute_turnless`, see `youngTurnlessIdleMs`). Starting a chat always works and lifts it. 95% of new people start their first turn within 15 minutes of their first session. |
+| `youngTurnlessIdleMs` | 300000 (5 minutes) | How long nothing on such a box (requests, reported viewer interaction, processes, Browser/ComputerSessions) must be active before the turnless drain. A box running a command or holding a Browser/ComputerSession is never drained for this. |
+| `pressureEngageWarmBoxes` / `pressureReleaseWarmBoxes` / `pressureReleaseAfterMs` / `pressureUnpaidRunningBoxes` | 50 / 40 / 900000 (15 min) / 15 | When more managed boxes (every plan, self-hosted ones and sleeping compute sandboxes no turn holds excluded) are warm than the engage level, the unpaid cap drops to the pressure cap until every reading for the release window is below the release level. |
+
+Unpaid means the free compute bounds' rule: tiers `free`, `new`, `none` and
+`restricted` with no `credit_topup` and no Stripe subscription. Paid,
+Enterprise, host-provisioned and credit-buying organizations are never counted
+or limited, and self-hosted backends are exempt. Without subscription plans
+(`OPENGENI_SUBSCRIPTION_PLANS_ENABLED` off) `none` is not unpaid: no
+organization ever gets a plan row there, so `none` is every organization's
+ordinary tier.
+
+Plan and fleet limits are applied by lease admission, so they need
+`OPENGENI_SANDBOX_OWNERSHIP_ENABLED`: without it a turn's box is created per
+run outside any lease, where no limit can apply. Startup refuses a deployment
+that sets `OPENGENI_SUBSCRIPTION_PLANS_ENABLED`,
+`OPENGENI_SANDBOX_PLAN_LIMITS_JSON` or `OPENGENI_SANDBOX_FLEET_LIMITS_JSON`
+with ownership off.
+
+- Admission checks the fleet only when it elects a new box (cold to warming) or wakes a sleeping compute sandbox no turn holds, for every holder kind; joining a running box, so a turn already on a warm awake box, is never refused. A refusal is `sandbox_capacity_unpaid_busy` (HTTP 429 for terminals, viewers and Browser/ComputerSessions); an agent turn fails with the same message instead of retrying. The young-organization running limit is the organization's running limit, so a turn beyond it waits for its box like any running-box limit; a spent young box time fails the turn with its reason (`sandbox_compute_unavailable`).
+- The running cap counts under one transaction advisory lock, so concurrent admissions cannot overshoot it. Boxes are marked unpaid (`sandbox_leases.compute_unpaid`) when elected.
+- Pressure reads the live count of starting or warm boxes on managed providers (`opengeni_private.sandbox_fleet_warm_boxes_v1()`) at most every 15 seconds per process. Managed compute spend is watched outside the application, so this count is the in-application proxy for it. Self-hosted (Connected Machine) boxes cost the deployment nothing and are exempt, so they never count toward pressure. Migration 1492 created that function withheld and 1575 grants it; 1574 leaves sleeping compute sandboxes out of it. A runtime whose database does not grant it yet reads the count of every lease (`opengeni_private.count_sandbox_leases_by_liveness()`, the source of `opengeni:sandbox_leases:fresh_max`), self-hosted ones included.
+- Without subscription plans the reaper does not read or report pressure (no `opengeni_sandbox_fleet_warm_boxes`, never the `pressure` state), because every organization's ordinary tier there (`none`) is not unpaid. Admission still applies pressure to an organization it finds unpaid.
+- Unpaid admissions fail closed: if the warm count cannot be read for two minutes, or the unpaid count or today's box time cannot be read, a new unpaid box is refused and `opengeni_sandbox_compute_standing_fallbacks_total{part="fleet"}` counts it. Paid admissions never read the fleet.
+- The unpaid count and today's box time come from the `SECURITY DEFINER` function `opengeni_private.sandbox_unpaid_fleet_v1` (migration 1486, created withheld), which migration 1490 grants to the runtime in the following release.
+- Each reaper pass records `opengeni_sandbox_unpaid_fleet_checks_total{state}` (`normal`, `pressure`, `daily_budget_exhausted`) and the gauges `opengeni_sandbox_fleet_warm_boxes`, `opengeni_sandbox_unpaid_fleet_running_boxes` and `opengeni_sandbox_unpaid_fleet_box_seconds_today`. `OpenGeniUnpaidSandboxDailyBudgetExhausted` pages while the budget is spent; `OpenGeniSandboxFleetPressureEngaged` warns while pressure holds. The daily breaker stops new boxes only: running boxes keep their organizations' own bounds.
 
 ## Consented sandbox recovery (0495)
 
@@ -675,6 +782,15 @@ Ingress there. An edge outside this chart must route the same paths to the API.
 If they reach the web application instead, discovery returns HTML and MCP
 clients cannot sign in.
 
+Auto-connect (Enterprise-Managed Authorization) needs nothing more in either
+direction. Claude and identity providers redeem ID-JAGs at the same
+`/oauth/token`, and the routes answer only while the switch is on with a
+public base URL. Opengeni's own per-organization issuer, for auto-connect
+organization connectors, is served under `/v1` and signs with a key encrypted
+by the same stable `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` that protects other
+connection material. Keep the public base URL stable: it is part of each organization's issuer URL that
+outside apps trust. Migrations `1263`, `1264` and `1265` are rolling.
+
 Dynamic client registration is durably limited to 20 registrations per source
 and 600 registrations globally per ten-minute window. Registrations that are
 never used expire after one day; successful client use extends retention
@@ -711,17 +827,47 @@ operation, source, and outcome labels. The same observer emits
 (`surface`, `op`, `provider`, `outcome`, `durationMs`). It never emits workspace,
 subject, tool-name, argument, result, credential, or approval-token values.
 
-## MCP provider OAuth short state (0507)
+## Integration OAuth short state (0507)
 
-MCP OAuth always sends providers a short signed reference as `state` and keeps
-the full callback context encrypted in `integration_oauth_pending_states`
-(rolling migration `0507_integration_oauth_pending_states.sql`). Callbacks still
-accept a full signed state, so grants started before an upgrade finish normally.
+Every integration sign-in (MCP, API-integration provider OAuth, Slack install,
+personal GitHub, social and Fiken) sends providers a short signed reference as
+`state` and keeps the full callback context encrypted in
+`integration_oauth_pending_states` (rolling migration
+`0507_integration_oauth_pending_states.sql`) for its 10-minute lifetime, so the
+authorize URL stays short whatever the sign-in carries. The reference's kind
+names its flow (`<flow>_oauth_reference`); MCP's is the `mcp_oauth_reference`
+older releases already read. Callbacks still accept a full signed state, so
+grants started before an upgrade finish normally.
 The former `OPENGENI_INTEGRATIONS_OAUTH_SHORT_STATE_ENABLED` switch is retired:
 the API ignores it with a one-time startup warning, so remove it from deployment
 configuration. An API older than migration 0507 cannot read a short reference;
 when upgrading straight from one, a connect started on a new replica whose
 callback lands on an old replica during the rollout fails and the user retries.
+Likewise, an API from before the other flows sent references cannot read
+theirs: during that rollout, a non-MCP sign-in started on a new replica whose
+callback lands on an old replica returns with an invalid-state error once, and
+the person starts it again.
+
+## GitHub App on a self-hosted install
+
+A self-hosted install can create its GitHub App from the app: with
+`OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED=true` (the self-host profile sets
+it), an organization owner or admin gets **Create app** in the repository
+picker while no `OPENGENI_GITHUB_APP_ID` or private key is configured. It
+uses GitHub's manifest flow and shows the settings to add, as in local mode.
+See [GitHub on a self-hosted install](self-hosting.md#github-on-a-self-hosted-install).
+
+## Slack app on a self-hosted install
+
+Likewise, with `OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED=true` (the self-host
+profile sets it) and none of `OPENGENI_SLACK_CLIENT_ID`,
+`OPENGENI_SLACK_CLIENT_SECRET` or `OPENGENI_SLACK_SIGNING_SECRET` configured,
+a workspace admin who also administers the organization gets **Create Slack
+app** on the Slack page. It opens Slack's create-from-manifest page with this
+deployment's manifest (`GET
+/v1/workspaces/{workspaceId}/connections/slack-bot/app-setup`) and names the
+settings still to set. See
+[Slack on a self-hosted install](self-hosting.md#slack-on-a-self-hosted-install).
 
 ## Personal GitHub OAuth
 
@@ -733,8 +879,13 @@ accepted in local/test, while non-local environments require HTTPS. Keep device
 flow disabled and store each client secret only in that environment's secret
 manager. Runtime
 artifacts pass through `OPENGENI_GITHUB_PERSONAL_OAUTH_ENABLED`,
-`OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID`, and
-`OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET`; enabling the feature also
+`OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID`,
+`OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_SECRET`, and (when set)
+`OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES` (default `repo workflow`; only `repo`
+and `workflow` are allowed) and
+`OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED`, which offers "All my
+repositories" once every API and worker runs a release that supports it;
+enabling the feature also
 requires integrations state signing and environment encryption. See
 [`personal-github.md`](personal-github.md) for the authority and rollout
 contract. Repository delivery does not create the external OAuth Apps or write
@@ -770,6 +921,9 @@ provider/model rotations without weakening the application's configured-model
 allow-list; keep the Secret and non-secret Helm defaults intentionally aligned
 for the next ordinary deployment.
 
+To run Claude on Amazon Bedrock with the pods' AWS identity (IRSA or EKS Pod
+Identity on the chart's service account), see [Amazon Bedrock](./amazon-bedrock.md).
+
 ```bash
 terraform -chdir=deploy/terraform/gcp output -json \
   > .agent/generated/gcp-managed/terraform-output.json
@@ -788,6 +942,15 @@ kubectl -n opengeni create secret generic opengeni-runtime \
 
 ### Single-machine Kubernetes
 
+For a new server people sign in to over https, layer `values.self-host.yaml`
+on this profile as in the [self-hosting guide](self-hosting.md): the chart
+then creates the Secrets itself (`generatedSecrets`), serves everything at
+`publicUrl` through the Ingress, and installs in one step without a checkout
+or Bun. It is for new installs only: it switches sign-in to email and password
+accounts (`OPENGENI_PRODUCT_ACCESS_MODE=managed`), so don't layer it on an
+existing install that uses local access. The steps below remain for
+private-network installs.
+
 `deploy/helm/opengeni/values.single-node.example.yaml` is the supported
 persistent, non-HA profile for running the complete control plane on one
 machine. Kubernetes is used only as the process, restart, volume, and upgrade
@@ -798,7 +961,22 @@ Temporal, NATS, and Garage process. It disables HPAs, disruption budgets, and
 topology spreading. Container resource requests and limits are omitted, so a
 busy role may use otherwise-idle CPU and memory on the machine.
 
-The profile creates four non-preempting Pod priority tiers. Under
+Site SQL, live hints and app server code need the optional app runtime
+(`appRuntime.enabled`, off by default): two small workerd pods and a volume,
+about 50 MiB of memory at idle. See
+[self-hosted-app-runtime.md](self-hosted-app-runtime.md) for enabling it, its
+isolation model and sizing.
+
+The profile lets OpenAI-compatible model endpoints use `http` and private,
+LAN and localhost addresses (`OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS`),
+and sends a `localhost` model URL that nothing in the pod answers to the
+node (`OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` from `status.hostIP`), so a
+model server on the machine works with `http://localhost:<port>/v1`. Anyone
+who can add a model connection can then reach private addresses, including
+in-cluster services, from the API and workers; set the setting to `"false"`
+where you don't trust them.
+
+The single-node profile creates four non-preempting Pod priority tiers. Under
 kubelet-managed node pressure, presentation (web and relay) is evicted before
 turn execution, then live control (API, control worker, and NATS), while
 durable services and the migration gate are retained longest. Priority is not a
@@ -815,6 +993,15 @@ database-backed reads while commands that need the unavailable dependency fail
 explicitly and recover after reconnect. `/readyz` remains the complete
 Postgres/NATS/Temporal dependency report, so the outage is still visible to
 operators. Losing Postgres fails both readiness paths.
+
+After the machine reboots, every service starts at once, and the API and
+workers listen only once Postgres, NATS and Temporal answer. The single-node
+profile gives them startup probes (up to 5 minutes) so liveness doesn't
+restart them with growing back-off while they wait, and the chart's Temporal
+waits for Postgres with a short connect timeout: right after boot the Postgres
+Service may not be routed yet, and Temporal's own single check could hang for
+about 2 minutes. In our k3s test this brought the core services back about
+80 seconds after boot instead of about 4 minutes.
 
 The one turn worker uses Temporal's resource-based slot tuner. It admits more
 agent turns while whole-machine CPU stays below 80% and memory stays below 75%,
@@ -914,7 +1101,8 @@ Create the four Secrets before installation:
   `OPENGENI_APP_DATABASE_PASSWORD`.
 
 Generate the matched database and NATS credentials locally. The command creates
-a new mode-`0700` directory containing four mode-`0600` env files, refuses to
+a new mode-`0700` directory of mode-`0600` files (the env files, `garage.toml`,
+and a `kustomization.yaml` that turns them into the four Secrets), refuses to
 overwrite an existing directory, and prints no secret values:
 
 ```bash
@@ -923,19 +1111,13 @@ bun run deployment:single-node-secrets -- \
 
 kubectl create namespace opengeni --dry-run=client -o yaml | kubectl apply -f -
 
-kubectl -n opengeni create secret generic opengeni-postgres \
-  --from-env-file=.agent/generated/single-node/secrets/postgres.env
-
-kubectl -n opengeni create secret generic opengeni-garage \
-  --from-env-file=.agent/generated/single-node/secrets/garage.env \
-  --from-file=garage.toml=.agent/generated/single-node/secrets/garage.toml
-
-kubectl -n opengeni create secret generic opengeni-runtime \
-  --from-env-file=.agent/generated/single-node/secrets/runtime.env
-
-kubectl -n opengeni create secret generic opengeni-migrations \
-  --from-env-file=.agent/generated/single-node/secrets/migrations.env
+kubectl -n opengeni apply -k .agent/generated/single-node/secrets
 ```
+
+`apply -k` needs kubectl 1.21 or later. For a directory generated before the
+kustomization existed, add it without regenerating (which would rotate the
+database passwords):
+`bun run deployment:single-node-secrets -- --out-dir <dir> --kustomization-only`.
 
 This bootstrap does not require a model-provider API key. An organization owner or
 admin can connect a ChatGPT/Codex subscription once from Organization settings →
@@ -984,11 +1166,27 @@ helm upgrade opengeni deploy/helm/opengeni \
   --wait --timeout 15m
 ```
 
+Every later `helm upgrade` must pass the profile file again, before your own
+values, or use `--reuse-values`. The chart's in-cluster Postgres, Temporal,
+NATS and Garage are off by default and the profile turns them on, so an upgrade
+without it would delete them. The chart refuses such an upgrade: it looks up
+the release's running dependencies and fails the render with the workloads it
+would delete. To remove one on purpose, for example after moving to managed
+PostgreSQL, set `upgradeGuard.allowRemoval` (for example
+`--set upgradeGuard.allowRemoval='{postgres}'`). Their PersistentVolumeClaims
+are kept either way. Offline renders (`helm template`, Argo CD) can't look up
+and skip the check, so keep the profile in the Application's value files. See
+the [chart's upgrade guard](../deploy/helm/opengeni/README.md#upgrade-guard).
+
+Local access (`OPENGENI_PRODUCT_ACCESS_MODE=local`, the chart default) has one
+built-in person, who can start Only me chats in the Local workspace like a
+signed-in person on a managed install. Agents and delegated tokens cannot.
+
 Generated Kubernetes deployment plans default to one rolling `helm upgrade
---install`. Profiles whose durable dependencies live inside the Opengeni chart
-add the disabled-application revision only when the Helm release does not yet
-exist, so bootstrap can create Postgres/Temporal/NATS/object storage before the
-migration hook without turning every later release into an outage. Database migrations are forward-only: after a migration succeeds, stay on the
+--install`. When the Helm release does not yet exist they first install a
+revision without the application, so in-cluster Postgres/Temporal/NATS/object
+storage exist and the next revision's pre-upgrade Job migrates before API and
+worker pods start; later releases skip it, so it never causes an outage. Database migrations are forward-only: after a migration succeeds, stay on the
 new image and schema and fix forward.
 
 Failure behavior is intentionally uneven:
@@ -1004,6 +1202,20 @@ Failure behavior is intentionally uneven:
 
 This profile promises restart and persistence on one machine, not service
 continuity while that machine is down.
+
+### Small cluster profile
+
+For a small cluster with more than one node, or with managed Postgres,
+Temporal, NATS, and object storage, pass
+`deploy/helm/opengeni/values.small.yaml` first, before your own values, which
+override it. It keeps the chart's services and limits but runs one replica of
+each Opengeni process with right-sized requests (about 0.5 CPU and 1.75 GiB in
+total for those processes, against 3.2 CPU and 7.5 GiB for the highly
+available defaults; Postgres, Temporal, NATS and object storage are extra).
+Pods are scheduled by those requests, so a pod can burst to its limit only
+when the node has spare capacity, and above its request it is among the first
+evicted under memory pressure. The defaults remain the recommendation for
+production clusters.
 
 ### Database identities and runtime posture
 
@@ -1022,6 +1234,11 @@ indexed conversation message search. Both are trusted extensions that the
 database owner may create, but a managed service with an extension allowlist
 (Azure Database for PostgreSQL's `azure.extensions`, for example) must allow
 them before the migration that installs them runs.
+
+The Azure Terraform module also allows `pg_stat_statements` for query cost
+attribution. Migrations do not install it; an operator creates it and sets
+`pg_stat_statements.track` when statistics are wanted. Azure preloads the
+library by default, so neither step restarts the server.
 
 The ordinary SQL migration runner applies a transaction-local 5-second
 `lock_timeout` before each migration body. This bounds lock acquisition in
@@ -1047,6 +1264,11 @@ two distinct secret paths:
   database but authenticating as `opengeni_app`; this is the only database URL
   available to API and worker containers.
 
+`db:provision-roles` grants `CONNECT` on the Opengeni database explicitly to
+every login role it provisions (the app role, the optional host-export and
+artifact roles; Temporal roles receive their own databases), so a host that
+revokes PostgreSQL's default `CONNECT` from `PUBLIC` needs no extra grant.
+
 After every migration and before rolling workloads, the Helm migration hook runs:
 
 ```bash
@@ -1070,6 +1292,17 @@ out of API and worker pods. Its default command serializes `db:migrate`,
 `db:provision-roles`, and `db:assert-runtime-posture`; any failure aborts
 `helm upgrade` before workload replacement begins. Operators running without
 Helm must preserve the same order explicitly.
+
+API and worker readiness probes evaluate the same posture on every probe, with
+one difference in how they read it: each probe first computes a fingerprint of
+the schema, privilege, ownership, policy, trigger, role and membership catalog
+rows the inspection depends on, in the inspection's own snapshot, and re-reads
+those catalogs only when the fingerprint changed since the previous probe.
+Identity, activation and cutover receipts are read live on every probe. Any
+DDL, GRANT, REVOKE or role change changes the fingerprint, so a stray grant
+still fails the next probe. The release-gate assertion and the startup check
+always read every catalog. See
+[the readiness catalog fingerprint benchmark](benchmarks/readiness-catalog-fingerprint.md).
 
 After a successful install or upgrade, the default-on `catalogImport` hook Job
 imports the committed reviewed integrations snapshot. It receives the runtime
@@ -1299,6 +1532,142 @@ where the files are written one at a time, write the previous file before the
 current one: the other order briefly leaves only the new password, and a
 single password fails fast.
 
+### Rotating signing secrets
+
+Three signing secrets have an optional `_PREVIOUS` setting holding the value
+being retired, so they can be rotated while most sessions, sign-ins and
+running agents keep working. The effects that remain are listed below.
+
+| Setting | Accepted under the previous value while set |
+| --- | --- |
+| `OPENGENI_DELEGATION_SECRET_PREVIOUS` | Delegated access tokens (`ogd_`, `ogd2_`, `ogd3_`), calling-workspace proofs (both the valid and the expired check), interaction frame-proxy grants, artifact catalog cursors, and secret-leak ledger lines written into sandboxes. |
+| `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` | Session and remember-me cookies (re-signed under the current value as each request arrives), session-set CSRF tokens, and stored sign-in (OAuth) tokens. |
+| `OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS` | Signed browser state of round trips in progress: GitHub App setup and install, and Codex and SuperGrok sign-in. Personal GitHub and integration connect returns use `OPENGENI_INTEGRATIONS_STATE_SECRET` instead, which has no previous value. |
+
+Unset, nothing changes. New values are always signed, sealed or encrypted
+with the current secret. While any `_PREVIOUS` value is set, the API logs "a
+retired signing secret is still accepted" at startup. The API refuses to start
+when:
+
+- a `_PREVIOUS` value has no current value or equals it;
+- `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` is set without
+  `OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true`;
+- the delegation secret rotates while `OPENGENI_ENROLLMENT_SIGNING_SECRET` or
+  `OPENGENI_STREAM_TOKEN_SECRET` is unset. Both fall back to the delegation
+  secret (the relay secret falls back to the stream secret), so rotating it
+  would silently invalidate every Connected Machine enrollment, stream and
+  relay credential. Before step 1 below, in a rollout of its own, set both to
+  the current delegation value, which keeps those credentials valid. Choosing
+  new values instead means re-enrolling every Connected Machine.
+
+Without an explicit `OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET`, the
+manifest-state key is derived from `OPENGENI_INTEGRATIONS_STATE_SECRET` or,
+without that, from `OPENGENI_BETTER_AUTH_SECRET`. A derived key has no previous
+value: when its source changes, the round trips in progress fail once and are
+started again.
+
+Some values stay current-only on purpose:
+
+- Where the signature alone is the authority, the retired value (which may be
+  exposed) is never accepted: email verification links, Microsoft Entra SSO
+  state and Codex redemption confirmations. Links and sign-ins in progress at
+  the switch fail and are started again.
+- Short-lived values fail once at the switch: image proxy and Office workbook
+  tickets, login transaction secrets and retried managed-auth requests.
+  Sign-up network grouping starts new groups and email throttle buckets reset.
+- Organization invitations waiting for a delivery retry are bound to the
+  Better Auth secret and can't be sent afterwards. List them before rotating
+  and invite those people again. Delivered links keep working.
+- Browser and computer controller credentials are derived from the delegation
+  secret and installed in the controller. When the signer switches, the API
+  re-provisions each controller on its next use, which ends the live browsers
+  there, and a pending deadline checkpoint can't reach them. Checkpoint or end
+  live browser and computer sessions before switching the signer.
+- Secret-leak ledger lines that sandboxes wrote under the old value are no
+  longer read after step 3, so the commit and push guard stops catching secret
+  values recorded before the switch in sandboxes that are still alive.
+
+#### Delegation and manifest-state secrets
+
+Rotate the delegation and manifest-state secrets in three rollouts. Wait for
+every API and worker pod to run each one before starting the next:
+
+1. Accept the new value: keep the old value current and set `_PREVIOUS` to
+   the new one.
+2. Sign with the new value: make the new value current and set `_PREVIOUS`
+   to the old one. Embedding hosts that mint delegated tokens with the shared
+   secret switch to the new value after step 1 has rolled out everywhere and
+   before step 3.
+3. Unset `_PREVIOUS` once everything signed under the old value has expired:
+   one hour for tokens Opengeni mints, and up to 24 hours if an embedding host
+   mints delegated tokens with the shared secret itself. For the manifest-state
+   secret, wait 24 hours. The API's "HTTP request completed" log records
+   `delegatedKey` (`current`, `previous` or `none`), `delegatedMintedBy` and
+   `delegatedPrincipalKind` for each completed request with a delegated
+   token, so requests still signed with the old value show who has yet to
+   switch.
+
+Delegated tokens and frame-proxy grants are bearer tokens: anyone holding the
+old value can still mint ones that are accepted until step 3. When the old
+value may be exposed, run step 3 as soon as the wait allows.
+
+When the old value is known or suspected to be leaked, skip the overlap
+instead: make the new value current without `_PREVIOUS` in one rollout, and
+finish that rollout promptly. Until every pod runs it, old and new pods refuse
+each other's tokens, so agent turns and tool calls keep failing during the
+rollout; afterwards everything signed with the old value fails once (delegated
+tokens embedding hosts hold, sign-ins in progress), and live browser and
+computer controllers re-provision. Switch embedding hosts in the same window.
+For the delegation secret, give `OPENGENI_ENROLLMENT_SIGNING_SECRET` and
+`OPENGENI_STREAM_TOKEN_SECRET` new values in the same rollout too, whether
+they are unset (falling back to the delegation secret) or set to its old
+value, and `OPENGENI_SELFHOSTED_RELAY_TOKEN_SECRET` if it is set to the old
+value; every Connected Machine then enrolls again.
+
+To roll back step 1 or 2, go back to the previous step's settings. After step
+3, undoing it means rotating again.
+
+#### Better Auth secret
+
+Rotate the Better Auth secret in one rollout, then re-encrypt stored sign-in
+tokens:
+
+1. Switch: make the new value current, set
+   `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` to the old one and set
+   `OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true`. Don't swap the roles first,
+   as step 1 for the delegation secret does: while a previous value is set,
+   Better Auth reads sign-in tokens stored before the switch only with it.
+2. Once every API and worker pod runs the switch, re-encrypt stored sign-in
+   tokens under the new value from an API pod:
+   `bun run auth:reencrypt-tokens`. Then run it
+   with `-- --check` until it reports nothing left to re-encrypt. Tokens it
+   reports as unreadable were already unreadable before the rotation; those
+   people sign in with that provider again.
+3. After the session lifetime (7 days by default), unset
+   `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS`. Keep
+   `OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true` from then on: stored tokens
+   now carry a secret version that the single-secret configuration can't read.
+
+During the switch's rollout, pods still on the old value refuse cookies and
+CSRF tokens that updated pods issued and can't read sign-in tokens they
+stored, so finish the rollout promptly. A social sign-in started before the
+switch and finished after it fails once, because its short-lived state cookie
+isn't re-signed; the person signs in again.
+
+The old Better Auth value never works alone: session cookies also need a
+session in the database, CSRF tokens the browser's session-set cookie, and
+stored tokens database access. So the overlap is safe even when the old value
+may be exposed.
+
+The switch's release is a rollback floor: older releases can't read the
+versioned tokens it stores, and going back to the old value alone has the same
+effect. After the switch, only roll forward. To move off the new value, rotate
+again.
+
+Update every source the runtime secrets are rebuilt from (for example CI
+environment secrets used by bootstrap jobs), or a later bootstrap restores
+the old values.
+
 ### Pre-registration invitation cutover (0314)
 
 `0314_unregistered_organization_invitations.sql` is a drained application
@@ -1407,7 +1776,7 @@ restart an arbitrary old image after broker activation. The complete rollout,
 rollback, self-hosting, header/proxy, and security contract is
 [`browser-login-session-sets.md`](browser-login-session-sets.md).
 
-### Managed Google and GitHub sign-in
+### Managed social sign-in
 
 Managed deployments may enable either provider independently with
 `OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_ID` plus
@@ -1426,7 +1795,7 @@ Register these exact callback URLs against the canonical public origin:
 
 The public client config exposes only the enabled provider names. OAuth tokens,
 client secrets, Better Auth state, and provider session identifiers remain
-server-side. Google and GitHub sign-ins may automatically attach a new login
+server-side. Social sign-ins may automatically attach a new login
 method to an existing human only when the email matches and both the existing
 email and the provider's email assertion are verified. This also supports a
 verified email/password user signing in through a social provider. Linking adds
@@ -1437,6 +1806,76 @@ Keep provider email verification and local email verification checks enabled.
 Do not use Better Auth's `trustedProviders` option to bypass the incoming
 email-verification check. An unverified email or conflicting provider identity
 must not silently acquire another human's authority.
+
+#### Sign in with Apple
+
+In [Apple Developer](https://developer.apple.com/account/resources/identifiers/list),
+enable Sign in with Apple on the primary App ID for your app. For the hosted
+Opengeni iOS app use `ai.opengeni.app`, or its existing primary App ID if it is
+already grouped. Register a separate **Services ID**, enable Sign in with
+Apple on it, and associate it with that primary App ID. In its Website URLs,
+enter the public sign-in host (for example `app.opengeni.ai`) and the exact
+Better Auth return URL `<OPENGENI_PUBLIC_BASE_URL>/v1/auth/callback/apple`
+(for example `https://app.opengeni.ai/v1/auth/callback/apple`). Register each
+additional public host where you offer Apple sign-in with its own HTTPS
+return URL; Apple does not accept localhost. Create a **Sign in with Apple**
+key for the same primary App ID, note its Key ID and Team ID, and download its
+`.p8` file.
+
+Set these values in the managed API runtime environment:
+
+| Setting | Value |
+| --- | --- |
+| `OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID` | Services ID |
+| `OPENGENI_MANAGED_AUTH_APPLE_TEAM_ID` | Apple Developer Team ID |
+| `OPENGENI_MANAGED_AUTH_APPLE_KEY_ID` | Sign in with Apple Key ID |
+| `OPENGENI_MANAGED_AUTH_APPLE_PRIVATE_KEY` | Secret `.p8` PEM text (literal `\n` line breaks also accepted) |
+| `OPENGENI_MANAGED_AUTH_APPLE_APP_BUNDLE_IDENTIFIER` | Optional additional ID token audience (not needed for the hosted/browser sign-in, including `/native-sign-in`) |
+
+The four credentials are all-or-none. Apply the Apple auth migration and
+roll out the API and web change before enabling the provider. Opengeni mints
+and renews its own 30-day ES256 client secret JWT; there is no JWT to rotate
+manually. Keep the key in the runtime Secret, not in public configuration.
+Register the deployment's email sender with Apple's Private Email Relay to
+deliver mail to Hide My Email addresses. An email allowlist still applies to
+relay addresses when configured. To connect Apple to an existing account, the
+email Apple provides must match that account's verified email; a new relay
+address does not link to an account with a different email.
+
+#### Sign in with Microsoft
+
+Register a dedicated app in Microsoft Entra (**App registrations > New
+registration**), separate from any Teams or Dynamics app:
+
+- Supported account types: **Accounts in any organizational directory and
+  personal Microsoft accounts**, or, for people of one tenant only,
+  **Accounts in this organizational directory only** with
+  `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` set to its Directory (tenant) ID.
+- Web redirect URIs: `<OPENGENI_PUBLIC_BASE_URL>/v1/auth/callback/microsoft`
+  (sign-in) and `<OPENGENI_PUBLIC_BASE_URL>/v1/sso/microsoft/callback`
+  (organizations connecting Entra ID SSO).
+- API permissions (Microsoft Graph, delegated): `openid`, `profile`, `email`,
+  `offline_access`, `User.Read`.
+- Token configuration: optional ID token claims `email`, `acct` and
+  `xms_edov`, and the groups claim **Directory roles** (`wids`), which SSO uses
+  to confirm the connecting person is a tenant administrator.
+- Certificates & secrets: upload a certificate (preferred) or create a client
+  secret. Set a publisher domain and, ideally, publisher verification so
+  admins of other tenants see a verified publisher on the consent prompt.
+
+| Setting | Value |
+| --- | --- |
+| `OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID` | Application (client) ID |
+| `OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY` | The certificate's RSA private key, PEM (literal `\n` line breaks accepted) |
+| `OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT` | The certificate's SHA-256 thumbprint, hex or base64url |
+| `OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET` | Instead of the certificate: a client secret |
+| `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` | Optional: the tenant ID of a single-tenant app. Sign-in, ID tokens and SSO consent are then limited to that tenant; unset uses `common` |
+| `OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS` | Optional, `true` offers Entra ID SSO to every organization instead of only those on the `enterprise` plan (the self-host profile sets it) |
+
+Set the client ID with either the key and thumbprint or the secret, not both.
+Apply migration `1703_microsoft_sign_in_entra_sso` before enabling the
+provider. The same app serves organizations' Entra ID single sign-on; nothing
+else needs configuring. See [entra-sso.md](entra-sso.md).
 
 Personal sign-in settings expose connected login methods separately from
 repository, Gmail, and Drive integrations. Sensitive changes require fresh
@@ -1450,6 +1889,23 @@ drain the old runtime writers, apply the migration and role provisioning, then
 start the matching release. Do not restart an older API that exposes the raw
 provider-management routes. This feature does not authorize changing the
 deployment's configured browser session-set mode.
+
+### Opengeni Console host
+
+Opengeni Console can be served on its own host (`console.opengeni.ai`,
+`staging.console.opengeni.ai`) by the same web and API deployment. Add the
+host to `OPENGENI_BETTER_AUTH_ALLOWED_HOSTS` and its origin to
+`OPENGENI_BETTER_AUTH_TRUSTED_ORIGINS`, optionally share the session with
+`OPENGENI_BETTER_AUTH_COOKIE_DOMAIN` (unset, the Console host has its own
+sign-in, reached through the app host's sign-in with a one-time code), and
+register its Google sign-in callback for Console's own fallback sign-in (which
+offers no GitHub). `OPENGENI_BETTER_AUTH_COOKIE_PREFIX` optionally renames the
+auth cookies (for example to keep staging and production apart on one parent
+domain); changing it signs everyone out, and leaving it unset keeps Better
+Auth's default names. The sign-in handoff needs no other setting: its Console
+origins are the allowed hosts and trusted origins whose host is a Console host,
+and it is off in the `dual` and `broker` session-set modes. See
+[`opengeni-console.md`](opengeni-console.md#its-own-host).
 
 ### Managed passkey sign-in
 
@@ -1486,12 +1942,39 @@ them, and readiness requires them from then on. A release that still has the
 - Removing a passkey signs the person out everywhere, as a password change
   does: sessions don't record which passkey opened them, so ending all of them
   is the only way to shut out a removed passkey.
+- `OPENGENI_ADMIN_PASSKEY_STEP_UP=required` (default `off`) makes owners and
+  admins change who can access the organization and its data from a browser
+  session confirmed with a passkey: members, roles, invitations, service
+  accounts and ownership recovery; creating organization and workspace API keys
+  (or changing what one may do), and creating a personal API key; and creating,
+  changing or removing shared connections, including Gmail. Settings, billing,
+  policies, integration installs and revoking keys are not asked. A session signed in with a passkey is confirmed;
+  otherwise the API refuses with `ADMIN_PASSKEY_STEP_UP_REQUIRED` in the error
+  details, the console asks for the passkey once and sends the change again,
+  and the session stays confirmed until it ends (`auth_sessions.mfa_verified_at`,
+  removed with the session on sign-out or revocation). Someone without a
+  passkey is sent to add one. The phone app, and agents and personal API keys
+  acting for a person, act under the person's existing authority and are not
+  asked; normal members, personal workspaces, reads and organization or
+  workspace API keys are not affected. It applies only where passkey sign-in
+  is offered. Production sets `required` (CASA 3.3.1).
 - Ceremonies are single use, expire after five minutes and are bound to the
   origin that started them. Requests for new ceremonies are rate limited per
   client address. Credentials are stored as public keys only; the signature
   counter only moves forward.
 
 The dual and broker session-set modes do not offer passkeys yet.
+
+### Breached-password check
+
+Email sign-up, password reset, password change and invited-user account setup
+refuse a new password that appears in the Have I Been Pwned breached-password
+corpus. The API sends only the first five characters of the password's SHA-1
+hash to `api.pwnedpasswords.com` (k-anonymity). Unset
+`OPENGENI_MANAGED_AUTH_BREACHED_PASSWORD_CHECK` checks outside `local` and `test`; `true`
+or `false` turns it on or off in every environment. A lookup that fails or takes
+longer than five seconds lets the password through and logs a warning, so an
+unreachable service never blocks sign-up.
 
 ### Password sign-up email verification
 
@@ -1515,10 +1998,25 @@ this setting does not remove production email-provider configuration requirement
 Migration 0351 is rolling and additive. Before inviting users, configure
 `OPENGENI_RESEND_API_KEY` and `OPENGENI_EMAIL_FROM`; production managed-mode
 configuration validation requires the provider key unless
-`OPENGENI_MANAGED_EMAIL_DELIVERY=disabled`. That explicit setting is for
+`OPENGENI_MANAGED_EMAIL_DELIVERY=disabled`. The default sender,
+`Opengeni <auth@mail.opengeni.ai>`, works only on a Resend account that has
+verified that domain, so a deployment with its own key must set
+`OPENGENI_EMAIL_FROM` to a sender on a domain verified in its account; the API
+warns at startup when a key is paired with the default sender, and every
+failed or outcome-unknown managed email logs a `ManagedEmailDeliveryError`
+with its errorClass, the provider's status and error name, and the sender
+domain. `OPENGENI_MANAGED_EMAIL_DELIVERY=disabled` is for
 deployments that provision accounts another way: the provider key must then be
 unset, nothing is ever sent, and sign-up verification, organization user setup
-and sign-in method notices settle as failed with `delivery_disabled`. Embedded hosts may bind an
+and sign-in method notices settle as failed with `delivery_disabled`.
+`OPENGENI_MANAGED_EMAIL_DELIVERY=ses` sends through Amazon SES (SESv2
+SendEmail) with the AWS SDK default credential chain instead, so no email key
+is stored: set `OPENGENI_SES_REGION` and `OPENGENI_EMAIL_FROM` (an identity
+verified in SES), leave `OPENGENI_RESEND_API_KEY` unset, and allow
+`ses:SendEmail` on that identity. SES has no idempotency keys, so a send whose
+outcome was lost is not retried (it may not arrive). Optional:
+`OPENGENI_SES_CONFIGURATION_SET` and `OPENGENI_SES_ENDPOINT_URL`. See
+[Email](self-hosting.md#email). Embedded hosts may bind an
 equivalent host-owned `ManagedEmailTransport` at API composition, but that seam
 does not relax the deployment preflight today. Keep
 `OPENGENI_PUBLIC_BASE_URL` and `OPENGENI_BETTER_AUTH_SECRET` stable: invitation
@@ -1772,18 +2270,45 @@ without per-application origin registration. `OPENGENI_CORS_ALLOW_ORIGIN_REGEX`
 is only the allowlist for origins that may send browser cookies cross-origin.
 Keep that regex narrow; unlisted origins receive wildcard, non-credentialed
 CORS responses and therefore cannot use a managed-login session cookie.
+A request without an `Origin` header (servers, command-line clients,
+same-origin page loads) is not a cross-origin browser read and receives no CORS
+headers at all, only `Vary: Origin` so caches keep the two answers apart. Every
+API response carries `X-Content-Type-Options: nosniff`.
 Browser and desktop controller requests also admit the configured
 `OPENGENI_PUBLIC_BASE_URL` and `OPENGENI_WEB_BASE_URL` origins directly; this
 does not grant those origins credentialed cross-origin responses.
 
-The unauthenticated local development API (`OPENGENI_PRODUCT_ACCESS_MODE=local`
-with the default `OPENGENI_ENVIRONMENT=local`) uses a stricter browser boundary
-instead: no wildcard CORS, browser `Origin`s limited to its web origin, its own
-address, and `OPENGENI_LOCAL_ALLOWED_ORIGINS`, and `Host` limited to this
-computer's names and configured addresses. See
+A marketing site on another origin of the same site (for example `opengeni.ai`
+beside `app.opengeni.ai`) can show a signed-in visitor as signed in through
+`GET /v1/auth/display-identity`. It resolves the visitor like
+`GET /v1/auth/get-session` on a freshly loaded app tab and returns only `{"signedIn": false}` or
+`{"signedIn": true, "name": ..., "image": ...}`, never an email, id or session
+data, with `Cache-Control: private, no-store` and `Vary: Origin`. List the
+site's exact origins in `OPENGENI_LANDING_ORIGINS` (comma-separated, no
+wildcards; empty by default, which disables it). Those origins get credentialed
+CORS for that one GET path only; the regex above is unchanged and every other
+path answers them like any unlisted origin. The session cookie must reach the
+API on that request, so the marketing site must be same-site with the API (a
+host-only `SameSite=Lax` cookie is sent on same-site fetches).
+
+The unauthenticated local access mode (`OPENGENI_PRODUCT_ACCESS_MODE=local`)
+never answers with wildcard CORS, whatever `OPENGENI_ENVIRONMENT` is: a request
+without credentials acts as the local user, so any site could otherwise read
+its responses. Only the `OPENGENI_WEB_BASE_URL` and `OPENGENI_PUBLIC_BASE_URL`
+origins and the exact origins listed in `OPENGENI_LOCAL_ALLOWED_ORIGINS`
+receive CORS responses; `OPENGENI_CORS_ALLOW_ORIGIN_REGEX` does not apply, and
+every other origin gets no CORS grant. The stock web app served from the same
+origin as the API (as in the Helm examples and the tailnet profile above) needs
+none of this. If a browser app calls such a deployment from another origin,
+set that origin in `OPENGENI_WEB_BASE_URL` or `OPENGENI_LOCAL_ALLOWED_ORIGINS`.
+
+The local development API (local access mode with the default
+`OPENGENI_ENVIRONMENT=local`) also checks requests at a stricter browser
+boundary: browser `Origin`s limited to its web origin (by default
+`http://127.0.0.1:3000`), its own address, and `OPENGENI_LOCAL_ALLOWED_ORIGINS`,
+and `Host` limited to this computer's names and configured addresses. See
 [local-development.md](local-development.md#start-the-full-stack). Managed and
-configured access modes, and local access mode under any other
-`OPENGENI_ENVIRONMENT` (such as the Helm examples), keep the policy above.
+configured access modes keep the policy above.
 
 For Azure Blob, the blob-service CORS rule must allow origin `*`, method `PUT`
 (plus `GET`, `HEAD`, and `OPTIONS` for the complete file flow), and all request
@@ -1973,9 +2498,42 @@ sets it to `true`. While it is false, the `editable_artifact_export` and
 `editable_artifact_export_status` tools are removed from the first-party tool
 ceiling, Google Drive publication of editable artifacts is unavailable, and
 `POST .../editable-artifacts/:artifactId/materializations` returns a
-non-retryable 503 instead of queuing a job nothing would drain. Collaborative
-editing is unaffected. A deployment that runs the materializer outside the
+non-retryable 503 instead of queuing a job nothing would drain. The client
+configuration reports the same fact as `artifactExport`, and the web console
+shows no Download action in an editable artifact when it is `false`.
+Collaborative editing is unaffected. A deployment that runs the materializer outside the
 chart must set it to `true` explicitly.
+
+PDF export of documents and presentations is a second step on the control
+workers: the materializer makes and verifies the DOCX or PPTX, then a control
+worker converts that exact file with the LibreOffice already in the worker image.
+The API offers `pdf` (in `exportFormats`, the export tool and the REST route) only
+when `OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED` is `true` (default `false`).
+Helm sets it when both `artifactMaterializer.enabled` and `worker.enabled` are
+on, unless `config` already names it, and while it is on gives control workers
+the materializer's database credential (`OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_URL`)
+for the conversion's own claim and settlement routines. Control workers write
+the PDF with the application's object-storage credentials, so those must be able
+to write the `editable-artifacts/materializations/` prefix. A control worker
+without LibreOffice (a custom `worker.image`), that credential, object storage or
+a safe database role logs `artifact_pdf_converter_*` and leaves PDF jobs for
+another worker; if no control worker can convert, set the flag to `false`, since
+PDF jobs wait until one can. One conversion runs at a time per control worker,
+after its memory fits beside the meeting aligner's (the same in-process budget),
+in a fresh temporary directory and LibreOffice profile, under `prlimit` (512 MiB
+data, 120 s CPU, output size, no core dumps), a 300 s wall timeout, no macros and
+no network; sources over 128 MiB, sources referencing anything outside their own
+package, and conversions that fail, run out of CPU or time out fail the export at
+once. Only infrastructure failures (storage, database, a process killed from
+outside) retry, at most ten attempts. The worker image runs `tini` as PID 1 so
+LibreOffice's exited helper processes are reaped.
+
+Migration `1858_editable_artifact_pdf_conversion` is `-- deployment-mode:
+rolling` (a nullable column, a NOT VALID check validated by `1859`, a guard
+trigger, the materializer's claim replaced with one that skips PDF jobs, and a
+new conversion claim). Run `db:provision-roles` after it so the materializer
+role may call the conversion claim; until then control workers log a failed
+claim and PDF jobs wait without using attempts.
 
 For Kubernetes nodes that restrict nested user namespaces or mask `/proc`, the
 materializer may require a pod user namespace in addition to its child sandbox:
@@ -2042,10 +2600,79 @@ from the previous builds' assets listed in `OPENGENI_WEB_PREVIOUS_ASSET_ROOTS`
 [Web assets across rollouts](#web-assets-across-rollouts). Every shell response carries
 `X-Content-Type-Options: nosniff` and `Referrer-Policy:
 strict-origin-when-cross-origin` (the setup-account page keeps its stricter
-`no-referrer`). The server deliberately sets no `X-Frame-Options`,
-`frame-ancestors`, or other CSP, because the console supports embedding. The
-API compresses JSON responses and leaves SSE and other streaming transports
+`no-referrer`).
+
+### Console Content-Security-Policy
+
+Every HTML page the web server serves carries an enforced
+`Content-Security-Policy` built in `apps/web/src/csp.ts`. Its fixed part is
+`default-src 'self'`; `script-src 'self' 'wasm-unsafe-eval'` plus the sha256
+hash of each inline script in the exact bytes served (hashed when the page is
+rendered, so they never drift from the build); `object-src 'none'`;
+`base-uri 'self'`; `form-action 'self'`; `frame-ancestors 'self'` (Office's
+hosts for the Excel add-in pages under `/office/`, which also get
+`https://appsforoffice.microsoft.com` and Office's other script hosts);
+`img-src`/`media-src 'self' data: blob:`; `font-src 'self' data:`;
+`connect-src 'self' blob:` (pdf.js reads downloaded bytes from a blob: URL);
+`worker-src`/`child-src 'self' blob:`; and `style-src`/`style-src-elem 'self'`
+plus a fresh nonce on every response, with `style-src-attr 'unsafe-inline'`.
+Libraries such as the toast, scroll-lock, terminal and diff components create
+`<style>` elements at runtime, so a hashed bootstrap script that runs first
+reads the response's nonce from a `csp-nonce` meta element and stamps it on
+every `<style>` element the page creates. Style attributes (React `style`
+props and the attributes the diff and terminal components write into markup)
+cannot carry a nonce or hash, so only `style-src-attr` allows them inline;
+they cannot load resources or run script. Pages are therefore rendered per
+response (the cached page holds a placeholder nonce). No directive ever contains `*` or a bare scheme such as
+`https:`. Other responses keep `frame-ancestors 'self'` and
+`X-Frame-Options: SAMEORIGIN` (none on `/office/`).
+
+The deployment-specific hosts come from the API's public
+`GET /v1/config/content-security`, derived from existing API settings:
+the object storage origin of signed URLs, the API origin when it differs from
+the console's, the relay and Modal tunnel sockets, Turnstile when the sign-up
+challenge is on, PostHog/Reo/GA4 when analytics is configured, Google and
+GitHub avatar hosts when those sign-ins are configured, catalog model logo
+hosts, `https://github.com` in `form-action` outside platform-managed mode
+(the GitHub App manifest form), and the HTML frame host
+`https://og.<sites domain>`. The web server reads it from
+`OPENGENI_WEB_CONTENT_SECURITY_API_URL` (the Helm chart sets it to the
+in-cluster API service when the chart deploys the API), else
+`OPENGENI_PUBLIC_BASE_URL`. It waits up to five seconds for the first answer
+before serving pages, then refreshes every five minutes; after a failure it
+logs one warning, keeps the last policy (or the base policy, which fails
+closed) and retries after 1, 2, 4 and then every 10 seconds. No new Helm value
+is needed.
+
+Agent-authored HTML (chat visualizations, HTML artifacts and Sites in the
+console) does not run under the console policy: it renders in an
+opaque-origin sandboxed frame of the HTML frame host page
+(`/_og/html-frame`), which the Sites gateway serves on `og.<sites domain>`
+(deploy the gateway with or before a web release that uses it) and the web
+server serves on the console origin only when there is no Sites domain (its
+policy cannot restrict the agent's HTML, so a deployment with a Sites domain
+keeps every console page under the strict policy). Both frame hosts may be framed by the console and by Office's
+hosts. Images from hosts the policy does not list load through the API's
+signed-in image proxy `GET /v1/image-proxy?url=`: public HTTPS images only,
+SSRF-checked on every redirect, magic-byte sniffed (SVG is served with
+`default-src 'none'; style-src 'unsafe-inline'; sandbox`), size and time
+capped, and rate limited. When the API has its own origin the console uses the
+absolute proxy URL the API publishes. The Excel add-in signs in with a bearer
+token, which an `<img>` cannot send, so it fetches a short-lived signed ticket
+from `GET /v1/image-proxy/ticket` and appends it to proxy URLs; tickets are
+signed with a key derived from the Better Auth secret (or the delegation or
+integration state secret), and without one the ticket route answers 404.
+
+The API compresses JSON responses and leaves SSE and other streaming transports
 uncompressed.
+
+Set `OPENGENI_WEB_NOINDEX=true` on a deployment search engines should not
+index, such as staging: every response the web server sends then carries
+`X-Robots-Tag: noindex, nofollow`. It is off by default. Keep `/robots.txt`
+crawlable, because a crawler that may not fetch a page never sees its
+`noindex` and keeps an already indexed URL. The Helm chart passes the shared
+`config` values to the web pod, so `config.OPENGENI_WEB_NOINDEX: "true"` is
+enough.
 
 The shell carries a meta description plus Open Graph and Twitter card tags so
 shared console links unfurl with the bundled 1200x630 `/og-image.png`. Link
@@ -2160,6 +2787,12 @@ live `main` stay mergeable). Drop `Current-base source admission` from the
 Merging a changesets Version PR only commits package versions and changelogs; it
 does not publish packages or release images. It produces the versioned source
 required by the manually dispatched `.github/workflows/release-candidate.yml`.
+Dispatch it from the retained controller tag (`--ref opengeni-release-head-<controller_sha>`,
+created by `retain-release-controller.yml`) and only after the promotion into
+`production` has merged. Admission refuses a `lane=release` source that is not
+yet in `production` ancestry or still has a pending `.changeset/*.md` within
+seconds, using the same rules the candidate job re-checks before it builds, and
+its messages name the next step.
 Once trusted CI admits the exact Version PR head and its generating `main` base,
 later commits on `main` do not invalidate that run. The immutable head, its
 single parent, deterministic version tree, automation identity, and retained
@@ -2220,7 +2853,7 @@ requires, fail-closed:
   `canary-images-<source_sha>` artifact created after that attempt started.
   Admission downloads each exact artifact ID, verifies its archive digest and
   parses the canonical receipts. Source, workflow, run, attempt, full mode and
-  all eight workload image repositories/digests must match; a previous attempt's
+  all nine workload image repositories/digests must match; a previous attempt's
   receipt is not accepted even when its run ID or artifact name matches.
   Batch-ready or queue-ready signals are
   not full green, and nothing is borrowed from the Version merge's own CI.
@@ -2549,8 +3182,39 @@ canary and release-candidate workload image carries
 `org.opencontainers.image.source` label; inspect those labels together with the
 immutable digest when diagnosing a deployed image.
 Each attempt refuses pre-existing run-scoped tags and builds the complete image
-set from scratch. A retry receives a different tag, so an interrupted attempt's
+set from scratch, except the images it promotes as described next. A retry
+receives a different tag, so an interrupted attempt's
 partial registry state can never be mistaken for the next attempt's output.
+
+**Promoted main CI images (lane=release).** With the repository variable
+`RELEASE_REUSE_MAIN_CI_IMAGES=true`, a lane=release candidate reuses the
+`canary-sha-<source_sha>` digests of the sandbox, relay and desktop images
+instead of rebuilding them. The API, worker, web and artifact images bake the
+release version and are always rebuilt, as is every image of a hotfix. An image
+is reused only when the source's `ci.yml` builds it with the same content
+inputs (Dockerfile, context, platforms, build arguments, labels) as the
+controller's `release-candidate.yml`, compared when the candidate plans, and
+GitHub build provenance signed by `.github/workflows/ci.yml`
+for a `push` to `refs/heads/main` at exactly `source_sha`, on a GitHub-hosted
+runner, in this repository (pinned by its numeric id), names that image and
+digest (`gh attestation verify` plus a re-check of every certificate field), and
+the index has the candidate's platforms. Main CI's `Attest reusable canary
+images` job creates that provenance; nothing waits on it and its failure never
+fails main CI. Any doubt about an image (no canary, no or mismatched provenance,
+other platforms, a different build recipe, a lookup error or a failed promotion
+attestation) rebuilds that image as before. The candidate
+publishes `release-candidate-reuse.json` (`kind: main-ci-promotion`: each
+promoted digest with its build recipe and verified provenance bundle) with its
+release, attests it from its own run, and still proves anonymous pull of every
+digest. One difference from a rebuild: main CI builds read the main-branch
+GitHub Actions layer cache, which any workflow running on `main` can write,
+while a rebuilt candidate starts from an empty cache. The recipe comparison
+catches drift between the two workflows; it is not a security boundary (the
+reviewed source controls the Dockerfiles either way). Rollback:
+unset `RELEASE_REUSE_MAIN_CI_IMAGES` (or set it to anything but `true`) and every
+image is rebuilt; reverting the change that added it does the same. See
+`scripts/release/plan-main-image-reuse.ts`.
+
 Before acceptance, the same workflow packages the Helm chart twice through the
 deterministic release packager, requires byte-for-byte equality, and freezes the
 resulting `.tgz` and SHA-256 in the candidate Actions artifact. It does **not**
@@ -2576,7 +3240,7 @@ Federated credentials must bind the exact `public-release`,
 workload identity must have the narrow push role on the selected registry.
 
 Whichever registry is selected must permit anonymous pulls. Candidate creation
-logs out before it writes a receipt and proves all seven image digests through
+logs out before it writes a receipt and proves all eight image digests through
 the unauthenticated path. Embedded and final promotion repeat that proof for
 the published image aliases and chart bytes. A private or inconsistently
 configured registry therefore fails closed before becoming distribution
@@ -2810,6 +3474,38 @@ helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
   --set secret.existingSecret=opengeni-runtime
 ```
 
+The packaged chart sets `config.OPENGENI_DEPLOYMENT_REVISION` to the release's
+source commit, which its web image bakes in. Leave it as packaged. If the
+server reports any other revision, such as the Opengeni version, every open tab
+reloads once after each deploy. For images you build yourself, set it to the
+value you passed as the web image's `OPENGENI_DEPLOYMENT_REVISION` build
+argument.
+
+The database migration Job is a post-install hook: it needs the chart's
+ServiceAccount and, with in-cluster dependencies, a running Postgres. A first
+install with `--wait` therefore waits for API and worker pods that can't become
+ready before the schema exists, and times out. Install the first revision
+without the application, then upgrade normally; the pre-upgrade Job migrates
+before any application pod starts, and later upgrades can use `--wait`:
+
+```bash
+helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
+  --namespace opengeni --create-namespace --version "$OPENGENI_VERSION" \
+  --set secret.existingSecret=opengeni-runtime \
+  --set api.enabled=false --set worker.enabled=false --set web.enabled=false \
+  --set relay.enabled=false --set artifactMaterializer.enabled=false \
+  --set artifactOutboxDispatcher.enabled=false --set terraformMcp.enabled=false \
+  --set migrations.enabled=false
+helm upgrade opengeni "$OPENGENI_CHART_OCI" \
+  --namespace opengeni --version "$OPENGENI_VERSION" \
+  --set secret.existingSecret=opengeni-runtime --wait --timeout 15m
+```
+
+Leaving `--wait` off the first install also works: the Job runs right after
+the resources are created, and the pods become ready once it finishes (they
+may restart until then). The deployment plans from `bun run deployment:stack`
+always bootstrap a new release in these two phases.
+
 Every migration declares `-- deployment-mode: rolling` or
 `-- deployment-mode: maintenance`. Rolling migrations apply while the previous
 release keeps serving; a maintenance migration needs every API, control and
@@ -2901,6 +3597,8 @@ OPENGENI_CONFORMANCE_ACCESS_KEY="$OPENGENI_ACCESS_KEY" \
 
 The chart defaults API, web, relay, control-worker and turn-worker deployments to surge rolling updates (`maxSurge: 1`, `maxUnavailable: 0`). API, web and relay pods drain for `preStopDrainSeconds` before SIGTERM; turn pods may take up to their termination grace to finish in-flight turns. One-node smoke clusters without spare capacity can select zero-surge updates (`maxSurge: 0`, `maxUnavailable: 1`), as the local Kubernetes and preview examples do.
 
+Removing a pod from the Service endpoints does not move connections clients already hold in a keep-alive pool, so the API keeps serving them through the preStop sleep and drains them on SIGTERM: it stops listening, closes idle keep-alive connections, marks every later response `Connection: close`, ends live event streams and closes WebSockets with 1001 (their clients resume on another replica), and lets in-flight requests finish. Requests still running when `OPENGENI_API_SHUTDOWN_GRACE_MS` less a 10-second exit margin has passed are closed, and the process then closes its database, NATS and Temporal clients and exits within that grace. The chart renders the variable as `api.terminationGracePeriodSeconds` less `api.preStopDrainSeconds` (20000 by default); without it the API assumes 30000. A deployment outside the chart should set it the same way.
+
 ### Web assets across rollouts
 
 The console loads route code and stylesheets lazily from content-hashed
@@ -2916,8 +3614,8 @@ kinds of tab fail to load them during and after a web rollout:
 The chart covers both directions. `web.previousAssets` (on by default, at most
 `maxImages: 2`) gives each web pod one init container per previous web image.
 It runs that image's Bun with a short copy script (old images may have no
-shell) and copies its `assets`, `office/assets` and `react-demo/assets`
-directories into a pod-local emptyDir. The server answers an asset it lacks
+shell) and copies its `assets` and `office/assets` directories into a
+pod-local emptyDir. The server answers an asset it lacks
 from those copies, newest build first, with the usual cache headers. HTML is
 never served from them and a missing asset is still a 404. `helm upgrade`
 finds the previous images with a `lookup` of the live web Deployment: its
@@ -3173,6 +3871,16 @@ that CA through a private ConfigMap/Secret before running
 `bun run deployment:temporal-values`. That database-to-Temporal-server TLS is
 separate from the Opengeni-to-Temporal client settings below.
 
+Every Opengeni database connection, including the managed sign-in (Better
+Auth) pool, reads `sslmode` as libpq does: `require` (and `prefer`) encrypts
+without verifying the server certificate, so it works on RDS without a CA;
+`verify-full` also verifies the certificate and host name against the
+authorities Bun trusts. Use `sslmode=require` with the Helm chart. `verify-full`
+against a private authority such as the RDS CA bundle needs that bundle in
+`NODE_EXTRA_CA_CERTS` of every pod that connects, and the chart's migration and
+catalog-import Jobs take no extra mounts. Do not put `sslrootcert` in the URL:
+the application pools would send it to the server as a setting.
+
 Budget PostgreSQL connections across processes, not just current activity:
 each API has a runtime pool (`OPENGENI_API_DATABASE_POOL_MAX`, default 32) and
 a separate managed-auth pool (maximum 10); each worker has the default runtime
@@ -3227,6 +3935,28 @@ pool keeps its own fixed settings.
 - `0` turns either timer off; use it rather than a very large number. Values
   above 2,147,483 s (about 24.8 days, the longest timer the runtime can arm)
   are rejected.
+- `OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS` (default 4 on the turn worker,
+  0 on the control worker) keeps at least that many worker connections open
+  between turns by pinging idle ones before the idle timeout. It is a floor,
+  not extra connections: connections in use count toward it, so each worker
+  pool holds max(its peak concurrent use, the floor), never more than the pool
+  maximum of 10. With an idle timeout of 0 or 1 second there is nothing to
+  ping ahead of, so only the first ping runs. A new backend plans every
+  statement against a cold catalog cache, which made a session read about ten
+  times slower (61 ms instead of 5 ms locally) and turns usually arrive less
+  often than the idle timeout. The lifetime still recycles these connections.
+  `opengeni_database_pool_connections_opened_total`,
+  `opengeni_database_pool_connection_open_seconds` and
+  `opengeni_database_pool_transaction_admission_seconds` show how often the
+  worker opens connections and how long a transaction waits to start.
+- `OPENGENI_SCHEDULED_TASK_START_SPACING_MS` (default 2000, `0` turns it off)
+  and `OPENGENI_SCHEDULED_TASK_START_MAX_DELAY_MS` (default 60000, at most
+  120000) pace an organization's clock-scheduled starts so schedules due at
+  the same instant do not all open connections at once. Pacing is per
+  organization, and rolling back past it is not replay-safe for starts still
+  waiting; see "Start pacing" in
+  [`scheduled-task-access.md`](scheduled-task-access.md). Set them on the
+  control worker.
 - If backends still do not fit, add memory, reduce pool sizes or replicas, or
   set `OPENGENI_DATABASE_PREPARED_STATEMENTS=false`. Most of the growth after
   the first pass is generic plans, which the server's default
@@ -3241,6 +3971,21 @@ sleep, plus driver connection time). This never replays a callback that has
 started or a failed savepoint. Running turns whose database connection remains
 unavailable, including SQLSTATE 53300, use the existing fenced exact-attempt
 recovery lane; ordinary data/authentication failures remain failures.
+
+One refusal does replay a started callback: SQLSTATE 0A000 "cached plan must
+not change result type". A rolling migration that adds a column changes the row
+that `select *`, `table.*` and `returning *` statements return, and Postgres
+refuses to reuse such a statement that a running pod prepared earlier. The
+refused statement never ran and its transaction rolled back, so the pool
+repeats the whole transaction, at most once per pool connection plus once
+(work the callback does outside the database runs again, as on any retry).
+It also repeats when a statement in flight beside the refused one failed first
+with "current transaction is aborted".
+The connection that saw the refusal forgets all of its prepared statements,
+so each connection is refused at most once per schema change. Outside a
+transaction postgres.js re-prepares and repeats the statement itself; our
+patch sends that repeat in one round so statements in flight behind it on the
+same connection no longer hang.
 
 After the upstream Temporal chart is running, the stack wrapper applies
 `deploy/stacks/official-temporal-namespace-job.yaml` to register the Temporal
@@ -3292,6 +4037,11 @@ The runtime secret must provide values such as:
   rail (EU-pinned `opper/…` routes billed in Opengeni credits at Opper's
   reported cost plus the configured credit margin; default Claude Opus 5.5 EU); keep it in the runtime Secret,
   never catalog JSON
+- optional `OPENGENI_SKILL_IMPORT_GITHUB_TOKEN` for Skill preview/install reads
+  from GitHub (API and worker). Without it they share GitHub's anonymous 60
+  requests/hour per IP. Use a fine-grained token with public-repository read
+  access only; keep it in the runtime Secret. Non-public repositories are refused
+  even when the token could read them
 - optional `OPENGENI_MODEL_CATALOG_SOURCE=code|database` (default `code`),
   `OPENGENI_MODEL_COST_POLICY_JSON`, and `OPENGENI_MODEL_NOTES_JSON`
 - optional `OPENGENI_MANAGED_MODELS_JSON` (code mode only; ignored in database
@@ -3319,6 +4069,19 @@ The runtime secret must provide values such as:
   paid plan of at least $20/month and are for app-origin work, never customer
   API-origin work. Existing internal legacy billing terms are unchanged. See
   [billing-origin.md](billing-origin.md#platform-fee-on-your-own-keys).
+- `OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED` (default `false`): a
+  deployment-wide operator opt-in that lets API-origin work (organization
+  access keys, embedded products) use the organization's own connected
+  subscriptions. Off, API selections of a subscription fail with `403`
+  `subscription_api_unavailable` and API model lists and defaults skip them.
+  On, every path that refuses API use of a subscription (agent, goal,
+  scheduled, stateless, transcription, realtime voice, titles, model lists and
+  defaults) treats API work like app work; paid-plan requirements still apply
+  where credit billing is active. Set it on both API and worker processes. It
+  is meant for a self-hosted operator who owns the subscriptions it connects;
+  the operator is responsible for its provider's terms. Hosted multi-tenant
+  deployments should leave it off. See
+  [billing-origin.md](billing-origin.md#connected-subscriptions-and-api-work).
 - `OPENGENI_PAID_HOSTED_TOOLS_CREDIT_BILLING` (default `true`): on turns whose
   model Opengeni pays for while credit billing is active, hosted web search and
   OpenAI hosted image generation cost credit. Billed provider search replaces
@@ -3340,10 +4103,26 @@ The runtime secret must provide values such as:
   are separate operator activation work, not performed by this flag.
 - `OPENGENI_VERIFIED_SIGNUP_TRIAL_CREDITS_ENABLED` is a legacy compatibility flag after migration 0845: new verified first self-service signups always receive a zero-value Free eligibility receipt, never a separate bonus. The flag and historical runtime money switch cannot disable eligibility or restore bonus money. Existing positive trial grants remain untouched; no old user is backfilled. Enabled subscription maintenance issues monthly Free funding under the current plan catalog and free-credit model policy. `OPENGENI_CREDIT_PROMOTION_POLICY_JSON` provides the signup receipt's bootstrap scope until a runtime policy exists; a positive Free grant never silently becomes unrestricted when scope is missing. See [subscription plans](subscription-plans.md) and [scoped promotional credits](scoped-promotional-credits.md). No payment card is required. Completed in-flight usage can create general debt, and future top-ups repay it first; cards are not automatically charged. New work without an explicit model uses the existing funded-model resolution described in [`model-providers.md`](model-providers.md).
 - `OPENGENI_SANDBOX_WARM_BILLING_MODE=usage_only|shadow|credits` and `OPENGENI_DOCUMENT_EMBEDDING_BILLING_MODE=usage_only|shadow|credits` are independent of Stripe and default to `usage_only`. `shadow` is operator-only comparison, never a customer debit. Paid sandbox mode additionally needs a reviewed backend warm rate in `OPENGENI_SANDBOX_WARM_RATE_MICROS_PER_SECOND_JSON`; paid deployment-funded embeddings need `OPENGENI_DOCUMENT_EMBEDDING_RATE_MICROS_PER_MILLION_BYTES` (integer USD micros per million input UTF-8 bytes) and `OPENGENI_DOCUMENT_EMBEDDING_CREDITS_ACTIVATED_AT` (ISO UTC timestamp; earlier queued jobs stay unpriced). This PR leaves commercial rates and production activation unset.
+- Viewer-only compute is bounded independently of billing mode. A desktop, terminal or file-editor viewer can start a sandbox and keep it warm with no task running, so `usage_only` alone admits that compute for free. `OPENGENI_SANDBOX_MAX_VIEWER_ONLY_BOXES_PER_WORKSPACE` (default 3, `0` = unbounded) caps how many boxes one workspace keeps warm with only viewers attached; a viewer that would add one more gets HTTP 429, which the web client shows as the viewer cap. `OPENGENI_SANDBOX_MAX_WARM_SECONDS_PER_WORKSPACE` (monthly warm-seconds, default `0` = unbounded) refuses new viewers once exhausted and detaches viewers from boxes with no running task on their next heartbeat, so those boxes drain; a box a turn holds keeps running. Public deployments with open signup should set a monthly allowance.
+- Organization-wide sandbox limits by subscription plan come from `OPENGENI_SANDBOX_PLAN_LIMITS_JSON`, a JSON object keyed by plan tier (blank uses the defaults; `{}` disables them). Each tier may set `viewerOnlyBoxesPerOrganization` and `viewerOnlyBoxesPerMember` (boxes kept warm by viewers with no running task, across all of the organization's workspaces, and by one person's viewers) and `runningBoxesPerOrganization` (every running managed box, including those agent turns hold; Connected Machines and sleeping compute sandboxes no turn holds never count). Omitted fields and tiers are unbounded. Tiers are plan keys (a paid plan applies while `active`, `trialing` or `past_due`, otherwise `free`), `none` for an organization with no plan row, `restricted` for a Free or plan-less organization whose promotion decision is `held` or `denied` while promotion enforcement is on ([signup abuse protection](signup-abuse-protection.md)), `new` for any other Free organization created less than the `new` tier's `organizationsYoungerThanMs` ago (omit it or set 0 to turn the tier off), and `embedded` for an organization a host provisioned (its own external source is set and is not a signup or additional-organization one; a workspace's external source, which members can set, never counts). Put any other organization that must not be bounded, such as an embedding product's, on the `enterprise` plan. `embedded` and `enterprise` organizations are also outside `OPENGENI_SANDBOX_MAX_VIEWER_ONLY_BOXES_PER_WORKSPACE` and the reaper's viewer-only drains. Defaults: `free` 2/1/2, `new` 1/1/2 for three days (`organizationsYoungerThanMs` 259200000), `none` 1/1/2, `restricted` 0/0/0, `pro` 10/3/20, `max` 30/5/50; `enterprise` and `embedded` are unbounded. The `none` default applies only with subscription plans on (`OPENGENI_SUBSCRIPTION_PLANS_ENABLED`), where subscription maintenance enrolls every organization in Free and a plan-less one is waiting for that; without subscription plans no organization ever gets a plan row, so `none` is every organization's tier and is unbounded by default and not unpaid (no free compute bounds, fleet limits or unpaid ceilings). Its viewer-only and running-box limits can still be set here. `free`, `new`, `none` and `restricted` also carry the free compute bounds below. Tiers and limits belong to the organization, whatever credential the caller uses (browser session, API key or native token). A viewer or direct operation beyond a limit gets HTTP 429; a turn that needs a new box beyond `runningBoxesPerOrganization` parks and retries every minute without holding a worker ([run lifecycle](run-lifecycle.md)). Organization-wide counts read migration 1475's definer, which 1479 grants to the runtime. After admission the sandbox reaper also drains viewer-only boxes over the workspace or organization limit, and ones left unused for `OPENGENI_SANDBOX_VIEWER_IDLE_DRAIN_MS` ([run lifecycle](run-lifecycle.md), "Boxes held only by viewers").
+- **Card verification.** While the card verification gate is on, an unpaid organization without a verified card starts no box (`card_required`, code `sandbox_card_required`) and gets no Free credit, except that its agent turns get the tier's `cardTrialBoxSeconds` of box time first (default 600 for `free`, `new` and `none`, one box at a time); see [card verification](signup-abuse-protection.md#card-verification).
+- **Free compute bounds.** Unpaid organizations (tiers `free`, `new`, `none` with subscription plans on, and `restricted`) carry four more plan-limit fields, read by every sandbox admission (agent turn, terminal and commands, background processes, Browser/ComputerSessions and viewers) and by the sandbox reaper; paid plans, `enterprise` and `embedded` set none of them and are unaffected. An unpaid organization that bought credit (any `credit_topup`) or has a Stripe subscription on its plan has paid: it is a paying customer and gets the `pro` tier's viewer-only and running-box limits instead of its own tier's (a table with no `pro` entry leaves it unbounded, as it leaves Pro), never any of the per-person, daily, all-holder idle or card-trial bounds (not even ones an operator sets on `pro`), and its boxes get the standard ceilings. Its plan tier is unchanged. A tier the table leaves unbounded (`none` without subscription plans) stays unbounded. Paid history is read only for `free` and `none` organizations, and cached (a purchase for the process's life, its absence for 60 seconds):
+  - `runningBoxesPerOrganization` is one budget for every kind of holder, and 0 closes the tier. `restricted` is 0: a held or denied Free or plan-less organization gets no sandbox at all, a turn that needs one fails with "Sandboxes aren't available for this organization…" instead of waiting (`sandbox_compute_unavailable`, not retried), a box a turn already holds stays usable by that turn's agent, Browser/ComputerSessions and viewers until the turn ends, after which nothing joins or re-arms it, and the reaper drains boxes no turn holds. That drain runs in every sweep's inventory, before the sweep lists boxes to stop, and skips the reconnect grace, so a box of an organization review just held or denied (or an unpaid one whose self-serve owner or a viewer runs such an organization) is stopped in the next sweep (`OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS`, 30 seconds) plus its save. An organization that bought credit (any `credit_topup`) or ever had a paid Stripe subscription is never restricted.
+  - `runningBoxesPerPerson` (default 2) counts the running boxes of the organization being admitted plus those of every other Free, plan-less or restricted organization the acting person (a signed-in human, or a turn they started) owns. Boxes record no initiating person, so an organization's boxes count toward its owner only, and an invited admin of a busy team is not limited by teammates. A person who owns or administers a held or denied organization that has not paid also restricts every other unpaid organization they own or administer. Work no person acts for (for example an API key's) counts only against its organization.
+  - `boxSecondsPerOrganizationPerDay` and `boxSecondsPerPersonPerDay` (default 43200, 12 box-hours) bound metered `sandbox.warm_seconds` since 00:00 UTC, for the organization and across the unpaid organizations the person owns. Past either, no box starts, a box no turn holds takes no new holder (HTTP 429, or a failed turn), an in-flight turn and those working with it finish, and the reaper drains boxes no turn holds.
+  - `idleDrainAllHolders` (default true) makes the reaper drain a box no turn holds after `OPENGENI_SANDBOX_VIEWER_IDLE_DRAIN_MS` without activity, whatever holds it. Terminal input, commands and Browser/ComputerSession use count as activity (recorded at most every 30 seconds per holder). A `compute`-backend box keeps its state on its own disk and memory, which a drain does not save, so the reaper drains it only when its tier is closed (never for a spent day or idleness; admission still refuses new holders), and one with running commands is left to its command deadlines.
+  A box held only by viewers or requests drains at once; one with background processes or Browser/ComputerSessions gets the orderly provider-deadline stop (commands cancelled with grace, files saved). A refused viewer or request gets HTTP 403 when the tier is closed and 429 otherwise. `opengeni_sandbox_compute_bounds_drains_total{reason,mode}` counts reaper drains (`compute_closed`, `compute_daily_budget`, `compute_card_required`, `compute_idle`, `compute_turnless`). Cross-organization counts are read just before admission, so two simultaneous admissions in two organizations of one person can both pass; the per-organization limits are exact. A failed read of a person's or linked organization's standing falls back to the organization's own tier (fail open) and counts in `opengeni_sandbox_compute_standing_fallbacks_total{part}`; the CPU and memory ceilings never fail open.
+  - Unpaid organizations' Modal boxes get `OPENGENI_MODAL_UNPAID_SANDBOX_CPU_LIMIT` / `OPENGENI_MODAL_UNPAID_SANDBOX_MEMORY_LIMIT_MIB` (defaults 2 cores, 4096 MiB) and everyone else's `OPENGENI_MODAL_SANDBOX_CPU_LIMIT` / `OPENGENI_MODAL_SANDBOX_MEMORY_LIMIT_MIB` (16 cores, 32768 MiB, since there is no production peak data for paying workloads). Every new box carries both ceilings; the create boundary refuses a SandboxCreate without them. Reservations default to Modal's own (0.125 cores, 128 MiB), since the SDK needs one with a ceiling.
+  - Modal offers only open, blocked or allowlisted (CIDR and domain) egress per box, with no per-port rule, so outbound SMTP cannot be blocked by port. `OPENGENI_MODAL_UNPAID_OUTBOUND_CIDR_ALLOWLIST` / `OPENGENI_MODAL_UNPAID_OUTBOUND_DOMAIN_ALLOWLIST` (unset by default) restrict unpaid boxes to the listed destinations.
+  - A Free or plan-less organization with no paid history whose own decision is `denied` is suspended, as is any unpaid organization its owner or admin acts in: sandboxes, Site publishing, invitations, uploads and API keys are refused with HTTP 403 until the decision is reversed or the organization buys credit. Nothing is deleted, no ledger changes and sign-in still works, so the person can buy credit.
+  - Creating an additional organization records the signup network and applies its rate limit (HTTP 429) like a first signup (migration 1484), and a person who owns or administers a held or denied organization that has not paid starts the new one held. Each such hold is released on its own.
+  - Rollout: an older release rejects unknown plan-limit fields, so set the new fields in `OPENGENI_SANDBOX_PLAN_LIMITS_JSON` only after this release runs everywhere. The defaults are `runningBoxesPerOrganization` 2, `runningBoxesPerPerson` 2, `boxSecondsPerOrganizationPerDay` 43200, `boxSecondsPerPersonPerDay` 43200 `idleDrainAllHolders` true and `cardTrialBoxSeconds` 600 for `free`, `new` and `none` (viewer-only 2/1 for `free`, 1/1 for `new` and `none`), and 0 for every count in `restricted`. `none` is bounded like Free rather than closed because a new self-serve organization has no plan row until subscription maintenance enrolls it.
 - `OPENGENI_AUTH_REQUIRED=true` and `OPENGENI_ACCESS_KEY` only when using the optional deployment shared-key boundary
 - `OPENGENI_BETTER_AUTH_SECRET`, trusted origins, public base URL, Resend key, and delegation secret when `OPENGENI_PRODUCT_ACCESS_MODE=managed`
 - optional paired `OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_ID` / `OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_SECRET` and `OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_ID` / `OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET` for managed social sign-in
+- optional `OPENGENI_HEEDEO_PUBLISHABLE_KEY` (`pk_...`) and `OPENGENI_HEEDEO_SECRET_KEY` (`sk_...`, a private runtime secret: put it in the runtime Secret like `OPENGENI_SIGNUP_CHALLENGE_SECRET_KEY`, never in Helm values) on the API for Heedeo signup scoring, plus optional `OPENGENI_HEEDEO_API_URL` (default `https://app.heedeo.com`), `OPENGENI_HEEDEO_SCRIPT_URL` (default `https://heedeo.dev/i.js`) and `OPENGENI_HEEDEO_TIMEOUT_MS` (default 1500, clamped to 100–5000). Nothing happens until an operator also sets the mode; see [`signup-abuse-protection.md` § Heedeo shadow scoring](signup-abuse-protection.md#heedeo-shadow-scoring).
 - `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` (base64, exactly 32 bytes; generate with `openssl rand -base64 32`) for hosted vault values (and other encrypted connection material); required when `OPENGENI_PRODUCT_ACCESS_MODE=managed` outside local/test, optional otherwise (hosted vault writes and reference resolution fail with `encryption_key_missing` until it is set). See `docs/secrets.md`.
+- `OPENGENI_ORG_AGENTS_ACCOUNT_IDS` (comma-separated organization account ids, or `*` for every organization; default empty) turns on Console agents for those organizations (see [`agents.md` § Console agents](agents.md#console-agents)). For every other organization the `/v1/organizations/:id/agents/*` and end-user tool login routes answer 404 and workspaces list no organization agents. Set the same value on API and worker processes. Tool servers' shared keys and end users' stored tool logins are encrypted under `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY`; writing one without it fails with `encryption_unavailable` (503).
 - Workspace-owned Vercel AI Gateway, OpenRouter, and Opper keys are entered by workspace
   admins and encrypted under `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY`; do not put
   those keys in Helm values, catalog JSON, or the deployment runtime Secret.
@@ -3440,9 +4219,10 @@ defaults are unchanged. It is installed only when a Kubernetes deployment
 contract explicitly selects `sandbox.backend=opensandbox`. The stack wrapper:
 
 - downloads exact upstream source commit
-  `88004c989e334ffd7811acbe193cddcd9014f14e` and verifies the source, CRD,
-  deterministic chart, and image digests from
-  `deploy/stacks/opensandbox-source.lock`;
+  `88004c989e334ffd7811acbe193cddcd9014f14e` and verifies the source archive,
+  CRDs, assembled chart files and image digests from
+  `deploy/stacks/opensandbox-source.lock`. The chart check covers file
+  contents only, so it reproduces with any tar, gzip or umask;
 - installs the official upstream controller/server chart into
   `opensandbox-system`, with sandbox CRs and Pods in `opensandbox`;
 - enables the controller's native metrics endpoint and installs a private
@@ -3559,14 +4339,9 @@ Keep `OPENGENI_MIGRATIONS_DATABASE_URL` and
 `OPENGENI_APP_DATABASE_PASSWORD` out of the runtime Secret. Put them in a
 separate migration-only Secret referenced by `migrations.secret.existingSecret`.
 
-Opengeni's storage package intentionally exposes a small provider-neutral boundary instead of calling provider SDKs directly from routes. The current shipped backends are `s3-compatible`, `azure-blob`, `aws-s3`, and `gcs`; sandbox file resources are emitted as native storage mounts when the sandbox backend supports them, or materialized through short-lived signed downloads when a backend cannot mount that provider directly. Additional providers should be added behind the same boundary, or bridged through a library such as `files-sdk` if that becomes the lowest-maintenance adapter layer.
+Opengeni's storage package intentionally exposes a small provider-neutral boundary instead of calling provider SDKs directly from routes. The current shipped backends are `s3-compatible`, `azure-blob`, `aws-s3`, and `gcs`. Additional providers should be added behind the same boundary, or bridged through a library such as `files-sdk` if that becomes the lowest-maintenance adapter layer.
 
-Sandbox file mount support is also backend-specific:
-
-| Sandbox backend                     | S3-compatible          | Azure Blob                      | AWS S3                          | GCS                             |
-| --- | --- | --- | --- | --- |
-| Docker/local in-container sandboxes | rclone mount           | rclone mount                    | signed download materialization | signed download materialization |
-| Modal                               | SDK cloud bucket mount | signed download materialization | signed download materialization | signed download materialization |
+Attached files reach every sandbox backend, with every storage provider, as short-lived signed downloads materialized under `.opengeni/files/<file-id>/`. They are never storage mounts: a sandbox outlives the turn that created it, later turns resume or restore it, and a live sandbox cannot gain new mounts, so a file attached to a later message would otherwise never appear.
 
 ## Provider web search
 
@@ -3590,6 +4365,44 @@ list; the worker runs the tools). With credit billing active, priced calls are
 billed at provider cost plus the configured credit margin (zero when
 `OPENGENI_CREDIT_MARGIN_BPS_OVERRIDE=0`). [Web search](web-search.md) owns the provider
 table, failover, URL rules, prices and the evaluation script.
+
+## Workspace AWS IAM roles (1877)
+
+`1877_workspace_aws_roles.sql` is rolling: it adds the
+`workspace_aws_roles` table. Older processes never read it. The feature is
+off until the deployment opts in:
+
+```bash
+OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true   # on both the API and the worker
+```
+
+The worker assumes each workspace's configured role with its own AWS identity,
+found through the AWS SDK default credential chain: an EC2 instance profile,
+EKS IRSA or Pod Identity, or `AWS_*` environment variables. Give that identity
+`sts:AssumeRole` on exactly the customer roles it may assume, and allow HTTPS
+egress from the worker to
+`sts.<region>.amazonaws.com`. When the worker runs in a container on EC2, set
+the instance metadata hop limit to 2 so the container can reach the instance
+profile. Sandboxes never use instance metadata; the worker delivers the role's
+short-lived keys to agent commands. [Credentials](credentials.md#aws-iam-roles)
+owns the workspace setup, the customer trust policy and failure behavior.
+
+## Workspace deletion cleanup outbox (1908)
+
+`1908_workspace_deletion_cleanup_outbox.sql` is rolling: it adds the
+`workspace_deletion_cleanup_outbox` table and its queue wake trigger. Older
+API processes never read it and keep removing a deleted workspace's Site SQL
+databases and stored files best effort, as before; new ones record them in
+the deletion transaction and retry until they are gone
+([Site Data](site-data.md#workspace-deletion)). No configuration is needed.
+Workspaces deleted before the upgrade are not backfilled: their rows had
+already cascaded, so there is nothing left to record.
+
+Deploy the Site gateway with or before this API release. The API now counts
+a Site SQL database of a deleted workspace (and of a closed account or
+organization) as removed only when the gateway confirms that no copy of it is
+left, which earlier gateway releases do not say; until the gateway is
+updated, those records stay and are retried, and nothing is lost.
 
 ## Terraform Registry MCP Docs
 
@@ -3731,10 +4544,103 @@ Connected Machines:
 - `OPENGENI_ENROLLMENT_SIGNING_SECRET` — HMAC the control plane signs the
   enrollment bearer with (falls back to `OPENGENI_DELEGATION_SECRET`).
 - `OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED`,
-  `OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY`,
-  `OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD`, and
+  `OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY` and
   `OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD` — the NATS auth-callout account
-  seed/public key and the control/callout logins.
+  seed/public key and the callout responder's login.
+- `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED` and
+  `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY` — the curve key pair
+  nats-server seals authorization requests to (`nk -gen curve -pubout`). Only
+  the API needs the seed.
+- `OPENGENI_NATS_API_PASSWORD`, `OPENGENI_NATS_WORKER_PASSWORD` and
+  `OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD` — each component's own NATS login
+  (the user names are `OPENGENI_NATS_API_USER`, `OPENGENI_NATS_WORKER_USER`
+  and `OPENGENI_NATS_ARTIFACT_OUTBOX_USER`; the chart sets them).
+- `OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY` — the Ed25519 private key (PKCS#8
+  PEM, or its base64 body) the API and workers sign control requests to
+  machine agents with.
+
+`OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD`, the shared login of earlier
+releases, is only read while upgrading (see NATS least privilege below).
+
+### NATS least privilege
+
+Every component signs in to NATS as its own user and may publish and subscribe
+only the subjects it uses (`packages/events/src/nats-permissions.ts`; the chart
+ships the same lists as `files/nats-permissions.json`):
+
+| User | May use |
+| --- | --- |
+| `auth` (callout responder) | read `$SYS.REQ.USER.AUTH`, answer each request once |
+| `api` | session and workspace live events, the compute agent gateway, Codemode dispatch, Office relay, editable-artifact hints, its reply inboxes |
+| `worker` (both tiers) | session and workspace events, Connected Machine control requests and op streams, Codemode dispatch, its reply inboxes |
+| `artifact-outbox` | publish editable-artifact hints only |
+
+No user but `auth` may touch `$SYS`, so no component sees the bearers machines
+present when they connect, and those authorization requests are sealed to the
+API's curve key (`xkey`). A machine agent may use only its own process
+subjects and answers each request delivered to it once, through a NATS response
+permission; it can neither read nor write any other reply inbox. The API and
+workers sign every control request they send to a machine agent; once a
+deployment enforces signatures, agents learn the verification key at enrollment
+and credential renewal and refuse unsigned requests.
+
+**Upgrading an existing deployment.** Older pods sign in with the shared
+`control` login and cannot open sealed requests, so the chart moves in two
+`helm upgrade` steps and keeps old and new pods working at every point:
+
+1. Make sure the runtime Secret has the new keys:
+   `OPENGENI_NATS_API_PASSWORD`, `OPENGENI_NATS_WORKER_PASSWORD`,
+   `OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD`,
+   `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED`,
+   `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY` and
+   `OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY`. With `generatedSecrets.enabled`
+   the chart adds them before anything starts. Otherwise the render fails and
+   names the missing keys. If the artifact outbox dispatcher reads a separate
+   `artifactOutboxDispatcher.credentialsSecret`, put
+   `OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD` there too, with the same value. The
+   setting `artifactOutboxDispatcher.natsControlPasswordSecretKey` is now
+   `natsPasswordSecretKey`; remove the old one from your values.
+2. `helm upgrade`. NATS restarts with the component users and keeps the shared
+   `control` login, now limited to the components' subjects and without
+   `$SYS`. New pods sign in as their own component and sign control requests;
+   older pods keep working until they are replaced. `xkey` and signature
+   enforcement stay off.
+3. When that rollout has finished (`kubectl rollout status` for the API,
+   worker, worker-turns and artifact outbox dispatcher Deployments),
+   `helm upgrade` again with the same values. The chart sees that every client
+   runs this release, drops the shared login, turns on `xkey` and tells agents
+   to enforce signatures; machines pick up the key at their next credential
+   renewal or enrollment. Later upgrades stay in this state.
+4. Optionally delete `OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD` from the
+   runtime Secret.
+
+The chart decides between steps 2 and 3 by looking up the live Deployments
+(`nats.authCallout.legacyControlUser`, `nats.authCallout.xkey` and
+`selfhosted.controlSignatures`, all `auto`). Renders without cluster access
+(`helm template`, Argo CD, Flux with offline rendering) look like a fresh
+install, so set `legacyControlUser: true`, `xkey: false` and
+`controlSignatures: false` for the first sync and, after it has rolled out,
+`legacyControlUser: false`, `xkey: true` and `controlSignatures: true`.
+
+Rolling back below this release after step 3 leaves machines holding a
+verification key that older senders do not sign for: they refuse control
+requests until their next credential renewal. Set
+`selfhosted.controlSignatures: false` and let machines renew before rolling
+back.
+
+**NATS you run yourself.** Fold the users and permissions from
+`deploy/nats/auth-callout.conf` (generated from the same source) into your
+server, in the same two steps: first add the component users beside a
+`control` user limited to `legacyControl` from `files/nats-permissions.json`
+and set `OPENGENI_NATS_API_USER`, `OPENGENI_NATS_WORKER_USER` and
+`OPENGENI_NATS_ARTIFACT_OUTBOX_USER` in config; once every pod runs this
+release, remove `control`, add `xkey` and set
+`OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED=true`. nats-server reads an
+empty `allow` list as no limit, so write an empty list as `deny: [">"]`.
+
+The API and the workers read the same runtime Secret; the chart blanks the
+other components' NATS secrets in each pod's environment, which keeps them out
+of ordinary reach but is not a hard boundary between those two components.
 
 Non-secret wiring goes in config/values: `OPENGENI_SELFHOSTED_NATS_URL` and
 `OPENGENI_SELFHOSTED_RELAY_URL` (the public wss URLs the agent dials, matching the
@@ -3776,28 +4682,77 @@ version only after the corresponding `agent-v<version>` release and its signed
 assets exist; never move or delete an agent release tag. A baked asset still
 takes precedence so a deployed control-plane image serves its release-coherent
 binary directly.
+The Agent Release workflow publishes that release when a push to `main`
+changes `agent/Cargo.toml` to a version without an `agent-v<version>` release,
+so raising the agent version is enough. A tag left without a release fails the
+run until that tag's workflow is re-run. Its protected environment still
+approves each publication, and a pushed tag or a manual dispatch still works.
 Explicit `/agent/v<version>/<asset>` binary and signature requests always use
 that immutable archive release; a baked canary cannot override a version pin.
-Linux canary builds use `scripts/bake-agent.sh` with the exact source commit as
-`OPENGENI_RUNTIME_BUILD_ID`. The signed agent embeds matching browserd, the
+Linux canary builds use `scripts/bake-agent.sh`, whose build identity
+(`OPENGENI_RUNTIME_BUILD_ID`) is the digest of the agent's own inputs: the
+tracked source paths `scripts/bake-agent.sh inputs --paths` lists, by content,
+plus the rustc, Cargo and Bun that compile them and any compile-affecting
+environment. A bake refuses uncommitted changes to those paths. When CI has an
+earlier bake of the same digest that the release key signed (kept in the
+Actions cache), it stages that bake's exact bytes instead of compiling, and the
+API image keeps the agents and their checksums in a layer of their own, so a
+commit that changes nothing the agent is built from ships the same layer
+rather than about 124 MB of new agents. Signatures stay in the closure layer and
+are rewritten by every signing step. The release jobs install the build and signing
+tools at the exact versions pinned in `scripts/install-agent-build-tools.sh`,
+run `scripts/bake-agent.sh build` without the signing key, and give
+`OPENGENI_AGENT_MINISIGN_KEY` only to a final `scripts/bake-agent.sh sign`
+step, which runs nothing but the pinned signer over the already-built,
+checksummed assets. The signed agent embeds matching browserd, the
 pinned browser driver, and the native computer helper; adjacent helpers from
-another download are not its default runtime. The image gate requires all four
-assets plus checksums and signatures for each architecture. The API serves a
+another download are not its default runtime. Only the agent is baked, so the
+image carries no standalone helper copies. The image gate requires the agent
+plus its checksum and signature for each architecture. The API serves a
 complete baked target or falls back when that whole target is absent; a partial
-baked target returns 503 rather than combining image and archive assets.
+baked target returns 503 rather than combining image and archive assets. For a
+baked target, standalone helper requests return 404, and `install.sh` then
+installs the agent alone, which writes out its embedded helpers on first use.
 The same deployment serves signed `/agent/stable/manifest.json` and
 `manifest.json.minisig` routes so an enrolled agent updates through a control
 plane it already trusts instead of depending on public DNS. Beta is independent
 and unavailable unless `OPENGENI_AGENT_BETA_VERSION` points at an existing signed
 immutable release.
 
-Live machines follow their channel's promoted build automatically. A machine
-running an older build is asked to update from its next heartbeat; the agent
-applies the update only at an idle point, so accepted work is never interrupted.
-An older agent that postpones because it is busy is asked again every 10
-minutes, an unanswered request is re-sent under the same operation after 10
-minutes, and other retryable failures are retried hourly. A non-retryable
-failure waits for a newer promotion or an explicit "Update now". Automatic
+Live machines follow their channel's promoted build automatically. An update,
+automatic or "Update now", targets only a release whose signed manifest exists
+on the release archive: the API checks `manifest.json` on
+`OPENGENI_AGENT_RELEASES_BASE_URL` first (HEAD, or a one-byte GET when the host
+refuses HEAD). A pinned version is used as set. Unpinned, the source tree's
+agent version is raised when an agent change lands, before its release workflow
+publishes it, so until it is published updates target the newest published
+patch release below it (looking back at most 16 versions; a new minor or major
+version has none to fall back to). When the archive cannot be reached, no
+update is requested until it can, and the API logs a warning at most every 15
+minutes. `/agent/latest/<asset>`, `/agent/stable/manifest.json` and the
+Machines page name the same published release. A machine running an older
+build is asked to update from its next heartbeat; the agent applies the update
+only at an idle point, so accepted work is never interrupted. An older agent
+that postpones because it is busy is asked again every 10 minutes, and an
+unanswered request is re-sent under the same operation after 10 minutes. Other
+retryable failures, such as a failed download, back off: 10 minutes after the
+first, doubling after each further failure for the same release, up to 6
+hours. A non-retryable failure waits for a newer promotion or an explicit
+"Update now".
+
+An agent older than 0.1.58 closes its managed browsers when it updates. The
+automatic updater waits for a moment when none of those browsers belongs to a
+session with a turn underway or waiting for input within its turn (open but
+idle browsers do not hold it, and they close). Once browsers in use have held
+the update for a day, they get a closing time 30 minutes later: every browser
+observation an agent gets from that machine until then says when its browser
+will close, and the update is requested at that time. A busy agent that
+refuses it is asked again under the same announcement for 30 minutes. If the
+update has not happened by then (the agent stayed busy, or the machine was
+away), the announcement ends and the wait starts over, so agents are not told
+of a closing that does not come. A non-retryable failure or a success ends the
+wait. Only browsers opened in the machine's own workspace are counted and told.
+Newer agents keep their browsers across an update. Automatic
 updates only move machines forward: rolling the channel back to an older build
 leaves newer machines alone until someone requests the older build per machine.
 Macs that must first bootstrap through the whole-app installer are never updated
@@ -3866,7 +4821,7 @@ Long-lived public deployments should still sit behind a gateway or ingress stack
 - Access logs that include request id, user or tenant id from the gateway, route, status, and duration.
 - Explicit deny rules for internal-only surfaces if you expose only the public client API.
 
-When `OPENGENI_AUTH_REQUIRED=true`, `/v1/config/client` remains public but does not expose the access key, `POST /v1/client-errors` remains public so the web app can count failures before sign-in (it accepts only a closed report with scrubbed, bounded error diagnostics from the deployment's own web origins and bounds its own admission; the browser sends it with `credentials: "omit"`, so a host behind edge basic auth must also list `/v1/client-errors` as an `Exact` path on the Helm `publicIngress` to receive it), `POST /v1/analytics-consent` remains public on the same terms so the analytics banner's answer is counted before sign-in (list it as an `Exact` `publicIngress` path too behind edge basic auth), the Connected Machine agent's own `POST /v1/enrollments/token/exchange`, `/v1/enrollments/device/start`, `/v1/enrollments/device/poll`, and `/v1/enrollments/renew` remain public because a machine never holds the access key and each route authenticates its own enroll token, device code, or signed install-key proof (device-code lookup and approval stay behind the key), `/healthz` is public by default for Kubernetes probes, and `/metrics` is protected by default unless `OPENGENI_AUTH_ALLOW_METRICS=true` is set for an internal scraper path.
+When `OPENGENI_AUTH_REQUIRED=true`, `/v1/config/client` remains public but does not expose the access key, `POST /v1/client-errors` remains public so the web app can count failures before sign-in (it accepts only a closed report with scrubbed, bounded error diagnostics from the deployment's own web origins and bounds its own admission; the browser sends it with `credentials: "omit"`, so a host behind edge basic auth must also list `/v1/client-errors` as an `Exact` path on the Helm `publicIngress` to receive it), `POST /v1/analytics-consent` remains public on the same terms so the analytics banner's answer is counted before sign-in (list it as an `Exact` `publicIngress` path too behind edge basic auth), the Connected Machine agent's own `POST /v1/enrollments/token/exchange`, `/v1/enrollments/device/start`, `/v1/enrollments/device/poll`, `/v1/enrollments/renew`, and `/v1/enrollments/remove` remain public because a machine never holds the access key and each route authenticates its own enroll token, device code, or signed install-key proof (device-code lookup and approval stay behind the key), `/healthz` is public by default for Kubernetes probes, and `/metrics` is protected by default unless `OPENGENI_AUTH_ALLOW_METRICS=true` is set for an internal scraper path.
 
 For AKS smoke deployments using `ingress-nginx` behind an Azure LoadBalancer service, configure the ingress controller service health probes explicitly. HTTP/HTTPS probes to `/` can mark ingress-nginx unhealthy when the default backend returns a non-200 response, leaving the public VIP allocated but unrouted. TCP probes are sufficient for the temporary ingress-controller smoke path:
 
@@ -3897,8 +4852,9 @@ trusted proxy must append the address of the peer that connected to it, or
 overwrite the header with the original client address. A missing, short, or
 malformed chain falls back to the transport peer. Enable it only when firewall
 or network-policy rules prevent direct API access; with `networkPolicy.enabled`
-the chart's API NetworkPolicy admits only the ingress controller, web, and
-collector pods. `OPENGENI_API_TRUSTED_PROXY_CIDRS` (comma-separated CIDRs or
+the chart's API NetworkPolicy admits only the ingress controller, web,
+Opengeni's own worker pods (agent turns call the API's built-in tool server),
+the app runtime and collector pods. `OPENGENI_API_TRUSTED_PROXY_CIDRS` (comma-separated CIDRs or
 addresses, optional, requires a hop count) additionally honors the forwarded
 chain only when the transport peer is inside one of those ranges, for example
 the node/pod subnet the ingress controller runs in. Boot fails on a malformed
@@ -4066,6 +5022,7 @@ Service endpoints:
 - API: `GET /healthz` on `OPENGENI_API_PORT` (default `8000`); `GET /traffic-readyz` checks Postgres for traffic routing, while `GET /readyz` reports Postgres, NATS, and Temporal with bounded timeouts. `GET /metrics` is served on `OPENGENI_API_METRICS_PORT` when it is set, and then never on `OPENGENI_API_PORT`, so an ingress that forwards every path to the API cannot publish it. Without it, `/metrics` stays on `OPENGENI_API_PORT` (the local and Docker Compose default). The Helm chart sets it from `api.metricsPort` (default `9464`) behind a separate always-ClusterIP `<release>-api-metrics` Service that the ServiceMonitor, scrape annotations, and bundled collector use; do not route it through an Ingress. The ServiceMonitor relabels those series back to the public API Service's `service`/`job` identity, so alerts keyed on `service="<release>-api"` keep matching; annotation-based scrapers see the new Service name. `api.metricsPort: null` restores the legacy single-port layout.
 - Worker: `GET /metrics`, `GET /healthz`, and `GET /readyz` on `OPENGENI_WORKER_HTTP_PORT` (default `8001`); readiness requires lifecycle state `ready` plus healthy Postgres, NATS, and Temporal checks. The standalone worker reserves a one-connection Postgres probe pool so ordinary activity-pool saturation cannot create false readiness failures. A draining worker stays live but becomes unready before polling stops.
 - Relay: `GET /healthz` on `OPENGENI_RELAY_BIND` (the wss port, default `8443`) when the relay is enabled. `GET /metrics` is served on `OPENGENI_RELAY_METRICS_BIND` (a `host:port`) when it is set, and then never on the wss port, so an ingress that forwards every path of the relay host cannot publish it. Without it, `/metrics` stays on the wss port (the local development default, where the relay binds loopback). The relay refuses to start when both binds share a port. The Helm chart sets it from `relay.metricsPort` (default `9464`) behind a separate always-ClusterIP `<release>-relay-metrics` Service that the relay ServiceMonitor and scrape annotations use; do not route it through an Ingress. The ServiceMonitor relabels those series back to the public relay Service's `service`/`job` identity; annotation-based scrapers see the new `<release>-relay-metrics` Service name. The default needs a relay image from the same release or later; `relay.metricsPort: null` restores the legacy single-port layout, including for an older pinned relay image.
+- Bundled Temporal (`temporal.enabled`): Temporal's own Prometheus metrics (`service_latency`, `service_errors`, `persistence_latency` and the rest for frontend, history and matching) on `temporal.metrics.port` (default `9090`) of the `<release>-temporal` Service, port name `metrics`. The chart renders a ServiceMonitor for it with `observability.serviceMonitor.enabled`, and `networkPolicy.monitoring` admits the scraper. These tell a slow Temporal server apart from a slow client: a workflow start or signal that is slow at the client but fast in `service_latency` points at the network or client, and a slow `persistence_latency` at the database. `temporal.metrics.port: null` turns the endpoint off.
 
 API and worker health responses include the non-fatal warning
 `github_app_bot_identity_unavailable` when that process has partial workspace
@@ -4125,7 +5082,7 @@ or later: an older relay binary ignores `OPENGENI_RELAY_METRICS_BIND` and keeps
 relay image, set `relay.metricsPort: null` to keep the legacy layout. The managed
 example values files carry a commented `monitoring` block.
 
-`ServiceMonitor` and `PrometheusRule` templates render only when `monitoring.coreos.com/v1` CRDs are installed. The canonical rules cover turns without durable progress (`opengeni_turn_oldest_no_progress_age_seconds > 900`), a model-aware automatic context-compaction start that remains durably pending for 15 minutes, traffic-gated sandbox create failure ratio, warming timeouts, orphan sandbox growth, overdue finite-lifetime rotation, checkpoint deletion failures, terminal-owner retained-process backlog (a running session background command is session-owned and excluded; one asked to stop still counts), expired drains, stale/absent inventory projections, scraped target availability, release-owned turn-worker restarts and crash loops, durable worker-death recovery and exhausted recovery, turn-worker memory-guard target/drain/failure signals, Google Drive sync failure ratio, reconnect-required events, and explicit Drive sync limit hits, plus node-relative memory/I/O PSI, swap activity, kubelet runtime errors, and NotReady state. Compaction start/completion counters initialize at zero for rate diagnostics; a trigger-maintained exact-attempt pending projection and control-worker freshness gauge preserve alert truth across concurrent activities, terminal skips, and turn-worker restarts without exporting tenant identities. Worker-death recovery outcomes are emitted by the fenced control activity after the durable recovery transaction wins, because the process-local metrics registry of the dead turn worker no longer exists. Drive rules are fenced to the exact namespace, Helm release, configured environment, and `google_drive` provider. Node alerts are joined to `kube_pod_info` so they retain only nodes hosting the current Opengeni Helm release; deployments without node-exporter or kube-state-metrics produce no false series. `observability.prometheusRule.inventoryFreshnessSeconds` defaults to 300 seconds and must cover at least three configured sandbox-reaper periods; Helm rejects an unsafe pairing. Read-only inventory refresh remains active when sandbox ownership mutation is disabled, so an ownership fence does not silently age every inventory projection out. `observability.prometheusRule.rules` appends environment-specific rules; it never replaces the canonical safety catalog. The chart-managed OpenTelemetry Collector remains optional and is for traces/logs forwarding, not scraped metrics.
+`ServiceMonitor` and `PrometheusRule` templates render only when `monitoring.coreos.com/v1` CRDs are installed. The canonical rules cover turns without durable progress (`opengeni_turn_oldest_no_progress_age_seconds > 900`), a model-aware automatic context-compaction start that remains durably pending for 15 minutes, traffic-gated sandbox create failure ratio, warming timeouts, orphan sandbox growth, overdue finite-lifetime rotation, checkpoint deletion failures, terminal-owner retained-process backlog (a running session background command is session-owned and excluded; one asked to stop still counts), expired drains, stale/absent inventory projections, scraped target availability, release-owned turn-worker restarts and crash loops, durable worker-death recovery and exhausted recovery, turn-worker memory-guard target/drain/failure signals, Google Drive sync failure ratio, reconnect-required events, and explicit Drive sync limit hits, plus node-relative memory PSI, I/O PSI while the OS/container-runtime disk is busy (a pod saturating only its own attached volume does not page), swap activity, kubelet runtime errors, and NotReady state. Compaction start/completion counters initialize at zero for rate diagnostics; a trigger-maintained exact-attempt pending projection and control-worker freshness gauge preserve alert truth across concurrent activities, terminal skips, and turn-worker restarts without exporting tenant identities. Worker-death recovery outcomes are emitted by the fenced control activity after the durable recovery transaction wins, because the process-local metrics registry of the dead turn worker no longer exists. Drive rules are fenced to the exact namespace, Helm release, configured environment, and `google_drive` provider. Node alerts are joined to `kube_pod_info` so they retain only nodes hosting the current Opengeni Helm release; deployments without node-exporter or kube-state-metrics produce no false series. `observability.prometheusRule.inventoryFreshnessSeconds` defaults to 300 seconds and must cover at least three configured sandbox-reaper periods; Helm rejects an unsafe pairing. Read-only inventory refresh remains active when sandbox ownership mutation is disabled, so an ownership fence does not silently age every inventory projection out. `observability.prometheusRule.rules` appends environment-specific rules; it never replaces the canonical safety catalog. The chart-managed OpenTelemetry Collector remains optional and is for traces/logs forwarding, not scraped metrics.
 
 Every canonical alert also carries plain-language notification annotations for on-call receivers: `headline` (what is affected and what is wrong, no rule name or threshold), an optional `value` (the current measurement rendered from `$value`, omitted when the output sample is a boolean such as `absent()` or `up == 0`), `user_impact`, and `next_step`, beside `summary`, `description`, optional `action`, and `runbook_url` (required on every critical alert). Alertmanager receiver templates are owned by the deployment's ops values; they title a notification from `headline` and `value` and render the impact and next step as its body. Custom rules appended through `observability.prometheusRule.rules` should follow the same keys. `deploy/helm/opengeni/test/alert-notification-annotations.test.ts` pins the contract.
 
@@ -4171,17 +5128,17 @@ that the rules are healthy in a live deployment.
 Minimum production dashboards should cover:
 
 - API traffic: request rate, error rate, and p50/p95/p99 latency by `route` and `method`, scoped to one environment/deployment. Request counts carry exact `status`; duration histograms carry bounded `status_class` (`1xx` through `5xx`, or `unknown`) and `component`. The API Latency dashboard separates successful latency, request volume, the exact ≤500 ms fraction, and failures; successful history begins at the status-class rollout, while all-status historical queries remain continuous. `route` is a bounded template, never a raw path: an explicit established label, or else the registered path template of the Hono handler that answers the request (for example `/v1/organizations/:organizationId/members`). Better Auth endpoints behind the `/v1/auth/*` registration keep a closed set of labels (`/v1/auth/sign-up/email`, `/v1/auth/callback/google`, and so on). `/v1/unknown` and `/unknown` now mean that no registered handler matched, so a sustained rise indicates 404 probing or a client/server route mismatch rather than unlabeled product traffic.
-- Sign-up funnel (managed access mode): `opengeni_auth_events_total{event="sign_up"|"email_verified"|"sign_in",method="email"|"google"|"github"|"other"}`, `opengeni_organization_setup_total{outcome="created"|"failed"}` for the self-service post-sign-in organization setup, and `opengeni_signup_acquisition_total{source="producthunt"|"website"|"direct"|"other"}` for new accounts. Every series initializes at zero. `sign_up` counts Better Auth user creation (a duplicate sign-up for an existing address is not counted); `sign_in` counts non-discarded provider sessions, including the first session of a new social account and, in the default `legacy` session-set mode, the session that the first successful email-verification click creates (a reused link creates none). A new email user's first `sign_in` is therefore normally that click, the session they continue into organization setup with, not a later password sign-in; read the funnel as `sign_up` -> `email_verified` -> `sign_in` -> organization setup `created`. `sign_in` is a session count that includes returning sign-ins, not a unique-user count. A mail link scanner that follows the verification link first takes that automatic sign-in, so the person's later password sign-in is a second `sign_in` and `sign_in` can exceed one per new email user. Invited-user account setup is not a sign-up. The acquisition source is normalized server-side from first-touch `utm_*`/`ref` parameters the web app forwards with the sign-up request or OAuth state (including the session-set social start in `dual`/`broker` mode); no per-user acquisition data is stored. The acquisition counter increments when the account is created, before email verification, so it includes accounts that never verify (and bot sign-ups); `email_verified` carries no source label, so compare the two only in aggregate. A Product Hunt listing adds `?ref=producthunt` to its link, and a `producthunt` `ref` wins over any `utm_source`: point the listing at `https://app.opengeni.ai/?mode=signup&ref=producthunt`, or at the marketing site only while it forwards the inbound `ref` onto its app links, otherwise those visitors count as `website`. An idempotent replay of a committed organization setup request counts `created` again. These counters are process-local; aggregate them with `sum` across API replicas and use `increase()` over the reporting window.
+- Sign-up funnel (managed access mode): `opengeni_auth_events_total{event="sign_up"|"email_verified"|"sign_in",method="email"|"google"|"github"|"other"}`, `opengeni_organization_setup_total{outcome="created"|"failed"|"rate_limited"}` for the self-service post-sign-in organization setup (`rate_limited` is a refusal by the signup network rate limit), and `opengeni_signup_acquisition_total{source="producthunt"|"website"|"direct"|"other"}` for new accounts. Every series initializes at zero. `sign_up` counts Better Auth user creation (a duplicate sign-up for an existing address is not counted); `sign_in` counts non-discarded provider sessions, including the first session of a new social account and, in the default `legacy` session-set mode, the session that the first successful email-verification click creates (a reused link creates none). A new email user's first `sign_in` is therefore normally that click, the session they continue into organization setup with, not a later password sign-in; read the funnel as `sign_up` -> `email_verified` -> `sign_in` -> organization setup `created`. `sign_in` is a session count that includes returning sign-ins, not a unique-user count. A mail link scanner that follows the verification link first takes that automatic sign-in, so the person's later password sign-in is a second `sign_in` and `sign_in` can exceed one per new email user. Invited-user account setup is not a sign-up. The acquisition source is normalized server-side from first-touch `utm_*`/`ref` parameters the web app forwards with the sign-up request or OAuth state (including the session-set social start in `dual`/`broker` mode); no per-user acquisition data is stored. The acquisition counter increments when the account is created, before email verification, so it includes accounts that never verify (and bot sign-ups); `email_verified` carries no source label, so compare the two only in aggregate. A Product Hunt listing adds `?ref=producthunt` to its link, and a `producthunt` `ref` wins over any `utm_source`: point the listing at `https://app.opengeni.ai/?mode=signup&ref=producthunt`, or at the marketing site only while it forwards the inbound `ref` onto its app links, otherwise those visitors count as `website`. An idempotent replay of a committed organization setup request counts `created` again. These counters are process-local; aggregate them with `sum` across API replicas and use `increase()` over the reporting window.
 - Product usage (server-side, consent-independent): `opengeni_sessions_created_total{surface,created_by_kind,root}` counts newly created sessions (`surface` is the fixed turn-surface list plus `unknown`; `created_by_kind` is `subject` or `service`; `root` is `true` for a session without a parent and `false` for a child), and `opengeni_user_messages_total{surface}` counts accepted user messages: the initial message of a created session unless its first turn is deferred, every accepted Send/Steer (web, API key, Slack, MCP, embedded), and each accepted scheduled occurrence (`surface="scheduled"`). Idempotent replays are not counted. Both are process-local counters that initialize at zero: aggregate with `sum` across API and control-worker replicas. `opengeni_active_users{window="5m"|"15m"|"1h"|"24h"|"7d"|"30d"}` is the number of distinct managed people active inside the window: a canonical managed browser request that the web console marks with `x-opengeni-user-activity: active`, which it sends only while the tab is visible and the person interacted with it in the last 5 minutes. Idle open tabs, background polling, and event streams never count. API processes record presence throttled to once per person per minute and batched off the request path; API keys, services, agents, embedded-host and local subjects are never counted. Every control worker publishes the same global database value, so aggregate it with `max`, never `sum`. `opengeni_credit_grants_total{grant_class="signup_trial"|"coupon"|"manual"|"other"}` and `opengeni_credit_granted_micros_total{grant_class}` are cumulative totals of positive credit grants observed by a ledger trigger since migration 0565, so they include the verified-signup trial grant (written by a database trigger) and operator grants that no application process writes; they are global gauges, so take `max` across control workers first and then subtract the same expression `offset` by the window. Do not apply `increase()` per pod series: every control-worker restart starts a new series, so a per-pod `increase()` sees only that pod's lifetime and undercounts. `opengeni_credit_micros_total{kind="grant"}` remains the process-local counter for grants written in application code. Per-person history for the same activity is the `user.active`, `credits.granted`, and `connection.revoked` lifecycle facts; see [`embedding.md`](embedding.md#product-lifecycle-facts).
 - Analytics consent: `opengeni_analytics_consent_total{decision="granted"|"denied"}` counts answers to the web console's optional-analytics banner, and `opengeni_analytics_consent_reports_rejected_total{reason}` counts refused reports; both initialize at zero. Only a changed answer is counted, so it is a count of decisions, not of people. Use the `denied` share to state how much of the consenting audience PostHog cannot see; people who never answer the banner are not counted at all, so also compare PostHog's consented sign-ins with the server `sign_in` counter. See [`application-observability.md`](application-observability.md#analytics-consent).
 - Advisory work discovery: request/outcome rate, p50/p95/p99 duration, result count, response bytes, overlap count, stable match-class distribution, and observer errors from the `opengeni_work_discovery_*` family. Keep only its fixed surface/mode/outcome/scope/match labels; never add workspace, session, query, subject, title, goal, claim, version, or provenance labels. See [`work-discovery.md`](work-discovery.md).
 - Workspace Insights: `opengeni_workspace_insights_request_duration_seconds{range,provider_filter,model_filter,outcome}` measures the complete route handler, including access resolution, aggregation, contract projection, and response construction. Its exact `le="2"` bucket verifies the default unfiltered weekly view's two-second target. Labels carry only closed range/outcome values and filter-presence flags, never workspace, subject, provider, or model values. If the `usage_bundle` or `model_bundle` phase dominates `opengeni_workspace_insights_phase_duration_seconds`, check the fact authority functions still carry `enable_nestloop=off` (migration 0512): a time window newer than the last `ANALYZE` is estimated at about one row, and a nested-loop plan rescans every workspace session per fact. The route shares one in-flight rollup only between concurrent requests with the same workspace, range, filters, and database RLS actor.
 - Worker execution: activity run rate, failure rate, and p50/p95/p99 `runAgentTurn` duration by `activity`, `status`, `environment`, and `component`.
 - Turn lifecycle: `opengeni_turns_total{outcome}`, `opengeni_turn_duration_seconds`, `opengeni_turns_inflight`, `opengeni_turn_oldest_inflight_age_seconds`, and `opengeni_turn_oldest_no_progress_age_seconds`. Durable recovery is a separate control-worker projection: `opengeni_session_recovery_backlog{state}` counts recovering sessions with no active attempt (including ones in recorded backoff), `opengeni_session_recovery_scheduled{state}` counts those still inside their recorded Retry-After/connectivity backoff, and `opengeni_session_recovery_oldest_overdue_seconds{state}` drives `OpenGeniSessionRecoveryBacklogStale`; see [`run-lifecycle.md`](run-lifecycle.md). In-flight and progress gauges are worker-local and exact-attempt-qualified: recoverable replacement attempts coexist without overwriting one another, and physical activity finalization always removes its own attempt even when durable outcome classification is unavailable.
-- Turn startup: the canonical `Opengeni · Turn Startup` dashboard exposes 7-day and 30-day views of `opengeni_turn_worker_preparation_duration_seconds`, every bounded `opengeni_turn_startup_phase_duration_seconds` phase, and real cumulative `opengeni_turn_startup_milestone_duration_seconds{milestone="queue"|"provider_dispatch"|"first_byte"}` p50/p95/p99. Phase observations can overlap or nest: never sum them as elapsed critical-path time. `runtime_stream_initialization` replaces the misleading phase name `provider_dispatch`; the actual wire-dispatch milestone is unchanged. Nonblocking MCP preparation is recorded separately as `opengeni_tool_background_preparation_duration_seconds`, not as startup, even when it overlaps startup. The production observability example retains 30 days; environment overlays must preserve equivalent local or remote-write retention if they promise the 30-day view.
-- Model, MCP, Codex, and sandbox SLIs: `opengeni_model_calls_total{provider,outcome}`, `opengeni_model_call_duration_seconds{provider}`, `opengeni_model_invalid_requests_total{provider,path,code}` (a provider 400 by the request path it names with indices collapsed, such as `input[].tools[].name`; monitoring only, never the message), `opengeni_context_compaction_starts_total{trigger}`, `opengeni_context_compactions_total{trigger}`, `opengeni_context_compaction_pending`, `opengeni_context_compaction_oldest_pending_age_seconds`, `opengeni_context_compaction_monitor_fresh`, `opengeni_mcp_tool_calls_total{outcome,tool}`, `opengeni_mcp_tool_call_duration_seconds{outcome,tool}` (`tool` is a first-party catalog name or `external`), `opengeni_codex_credential_selections_total{strategy,reason}`, `opengeni_codex_credential_failures_total{kind,outcome}`, `opengeni_codex_pool_observations_total{depth}`, `opengeni_codex_pool_low_total{depth}`, the shared subscription core shadow (`opengeni_subscription_core_shadow_comparisons_total{provider,parity,placement}`, `..._parity_failures_total{provider,reason}`, `..._violations_total{provider,requirement}`, `..._inputs_total{provider,input}`, `..._skips_total{provider,reason}`, `..._duration_seconds{provider}`; see [subscription-accounts.md](subscription-accounts.md#shadow-comparison)), `opengeni_sandbox_creates_total{backend,image_source,outcome}`, `opengeni_sandbox_create_duration_seconds{backend,image_source}`, logical `opengeni_sandbox_provisions_total{backend,stage,category,outcome,expected}` plus `opengeni_sandbox_provision_duration_seconds` and `opengeni_sandbox_provision_internal_attempts`, internal `opengeni_sandbox_provision_attempts_total{backend,stage,category,outcome}` plus its duration histogram, `opengeni_sandbox_operations_total{backend,op,outcome}` (`ok`, expected path `not_found`, or actual `failed`), `opengeni_sandbox_operation_duration_seconds{backend,op}`, `opengeni_sandbox_inventory_refresh_timestamp_seconds{domain}`, the chart's freshness-filtered `opengeni:*:fresh_max` inventory recording rules, `opengeni_sandbox_warming_timeouts_total{backend,stage}`, `opengeni_sandbox_orphans_terminated_total`, and the Modal orphan sweep's provider inventory `opengeni_modal_sandbox_inventory{state=running|unleased|lease_missing_instance}` (inventory domain `modal_provider`, published only after a complete app listing). `opengeni_sandbox_leases_interaction_only{idle_bucket}` (inventory domain `interaction_idle`) counts warm leases held only by Browser/Computer sessions by time since their last interaction activity: interaction holders never expire by timestamp; once every Browser/Computer session on a box has been unused for the sandbox idle grace they are saved or released and the box drains (`opengeni_sandbox_idle_interaction_release_total{outcome}`, see [run-lifecycle.md](run-lifecycle.md)). Logical provision metrics deliberately classify expected lifecycle transitions separately from actual failures; correlation/provider/session identities and error text are not labels.
+- Turn startup: the canonical `Opengeni · Turn Startup` dashboard exposes 7-day and 30-day views of `opengeni_turn_worker_preparation_duration_seconds`, every bounded `opengeni_turn_startup_phase_duration_seconds` phase, and real cumulative `opengeni_turn_startup_milestone_duration_seconds{milestone="queue"|"provider_dispatch"|"first_byte"}` p50/p95/p99. The same dispatch and first-byte milestones are also recorded from the start of the attempt that reached them as `opengeni_turn_startup_since_attempt_start_seconds`, which excludes time behind an earlier turn, capacity waits and recovery gaps; the latency alerts use it, and runnable waiting alerts on `opengeni_turns_queued_oldest_age_seconds{hold="ready"}`. Phase observations can overlap or nest: never sum them as elapsed critical-path time. `runtime_stream_initialization` replaces the misleading phase name `provider_dispatch`; the actual wire-dispatch milestone is unchanged. Nonblocking MCP preparation is recorded separately as `opengeni_tool_background_preparation_duration_seconds`, not as startup, even when it overlaps startup. The production observability example retains 30 days; environment overlays must preserve equivalent local or remote-write retention if they promise the 30-day view.
+- Model, MCP, Codex, and sandbox SLIs: `opengeni_model_calls_total{provider,outcome}`, `opengeni_model_call_duration_seconds{provider}`, `opengeni_model_invalid_requests_total{provider,path,code}` (a provider 400 by the request path it names with indices collapsed, such as `input[].tools[].name`; monitoring only, never the message), `opengeni_context_compaction_starts_total{trigger}`, `opengeni_context_compactions_total{trigger}`, `opengeni_context_compaction_pending`, `opengeni_context_compaction_oldest_pending_age_seconds`, `opengeni_context_compaction_monitor_fresh`, `opengeni_mcp_tool_calls_total{outcome,tool,origin}`, `opengeni_mcp_tool_call_duration_seconds{outcome,tool,origin}` (`tool` is a first-party catalog name or `external`; `origin` is `customer` for a server a customer attached, else `platform`), `opengeni_codex_credential_selections_total{strategy,reason}`, `opengeni_codex_credential_failures_total{kind,outcome}`, `opengeni_codex_pool_observations_total{depth}`, `opengeni_codex_pool_low_total{depth}`, the shared subscription core shadow (`opengeni_subscription_core_shadow_comparisons_total{provider,parity,placement}`, `..._parity_failures_total{provider,reason}`, `..._violations_total{provider,requirement}`, `..._inputs_total{provider,input}`, `..._skips_total{provider,reason}`, `..._duration_seconds{provider}`; see [subscription-accounts.md](subscription-accounts.md#shadow-comparison)), `opengeni_sandbox_creates_total{backend,image_source,outcome}`, `opengeni_sandbox_create_duration_seconds{backend,image_source}`, logical `opengeni_sandbox_provisions_total{backend,stage,category,outcome,expected}` plus `opengeni_sandbox_provision_duration_seconds` and `opengeni_sandbox_provision_internal_attempts`, internal `opengeni_sandbox_provision_attempts_total{backend,stage,category,outcome}` plus its duration histogram, `opengeni_sandbox_operations_total{backend,op,outcome}` (`ok`, expected path `not_found`, `rejected` for a caller-supplied path the SDK refused before any provider work, or actual `failed`; the failure-ratio alert counts only `ok` and `failed`), `opengeni_sandbox_operation_duration_seconds{backend,op}`, `opengeni_sandbox_inventory_refresh_timestamp_seconds{domain}`, the chart's freshness-filtered `opengeni:*:fresh_max` inventory recording rules, `opengeni_sandbox_warming_timeouts_total{backend,stage}`, `opengeni_sandbox_orphans_terminated_total`, and the Modal orphan sweep's provider inventory `opengeni_modal_sandbox_inventory{state=running|unleased|lease_missing_instance}` (inventory domain `modal_provider`, published only after a complete app listing). `opengeni_sandbox_leases_interaction_only{idle_bucket}` (inventory domain `interaction_idle`) counts warm leases held only by Browser/Computer sessions by time since their last interaction activity: interaction holders never expire by timestamp; once every Browser/Computer session on a box has been unused for the sandbox idle grace they are saved or released and the box drains (`opengeni_sandbox_idle_interaction_release_total{outcome}`, see [run-lifecycle.md](run-lifecycle.md)). `opengeni_sandbox_compute_bounds_drains_total{reason,mode}` counts boxes of unpaid organizations the reaper drained under the free compute bounds (`compute_closed`, `compute_daily_budget`, `compute_idle`, `compute_turnless`; `mode` `drained` or `stop_requested`). `opengeni_sandbox_viewer_only_drains_total{reason}` counts warm boxes held only by viewers that the reaper drained because nobody used the page for the viewer idle window (`viewer_idle`) or its workspace or organization was over its viewer-only box limit (`viewer_workspace_limit`, `viewer_organization_limit`); see [run-lifecycle.md](run-lifecycle.md). Logical provision metrics deliberately classify expected lifecycle transitions separately from actual failures; correlation/provider/session identities and error text are not labels.
 - Product failures users hit (all labels are closed sets; no account, workspace, user, session, provider URL, or tool name is ever a label):
-  - `opengeni_http_request_rejections_total{method,route,status,code,reason,component}` counts every API response with status >= 400. `code` is the public `ErrorEnvelope.code`; `reason` is `permission:<catalog permission>` when the refusal names a missing permission, else the typed `details.code`, else `control:<code>` for a Connected Machine control failure, else `unclassified`. The API `HTTP request completed` log line carries the same `rejectionCode`/`rejectionReason` plus a one-way `rejectionFingerprint` (`m_<10 hex>`) of the message with identifiers, quoted values, and numbers normalized away; `bun run scripts/resolve-rejection-fingerprint.ts m_...` maps it back to the source literal. Message text never reaches logs or metrics.
+  - `opengeni_http_request_rejections_total{method,route,status,code,reason,component}` counts every API response with status >= 400. `code` is the public `ErrorEnvelope.code`; `reason` is `permission:<catalog permission>` when the refusal names a missing permission, else the typed `details.code`, else `control:<code>` for a Connected Machine control failure, else a route's own UPPER_SNAKE code. A body that names none of these is classified without changing what the client receives: a reason the route declared for that request, else the typed reason of the error it threw or that error's `cause` (a `ClassifiedRefusal`'s `rejectionReason` such as `workspace_grant_missing` or `organization_key_workspace_out_of_scope`, a domain error's own `code` such as `workspace_membership_required`, or for a 4xx the domain error's class name in snake_case), else a code-authored snake_case message our own code threw, else what the status alone says (`method_not_allowed`, `payload_too_large`, `unsupported_media_type`, `rate_limited`), else `unclassified`. A route that rethrows a domain refusal as an `HTTPException` passes it as `cause`. The API `HTTP request completed` log line carries the same `rejectionCode`/`rejectionReason` plus a one-way `rejectionFingerprint` (`m_<10 hex>`) of the message with identifiers, quoted values, and numbers normalized away; `bun run scripts/resolve-rejection-fingerprint.ts m_...` maps it back to the source literal. A refusal with a closed sub-reason also logs `rejectionDetail`: for `site_gateway_signature_invalid` it is the failed gateway check (`missing_headers` means unsigned traffic that did not come through the app gateway; `bad_signature` or `skew` point at a gateway/API secret or clock mismatch). A refused request also names its caller without publishing an identifier or credential: `callerCorrelationId` is, for a signed agent-attempt bearer (also an expired one), the hashed attempt key the worker logs as `correlationId` (`turnExecutionTelemetryKey`, see `docs/run-lifecycle.md`), so a process that outlived its turn leads to that turn; any other bearer gets `callerCredentialKey` (`cred_<32 hex>`, a domain-separated hash that groups requests sent with one credential); `callerAgent` is the first User-Agent product token (`opengeni-agent/1.2.3`). The refused target is logged the same way: `rejectionTargetKey` (`tgt_<32 hex>`) is a domain-separated hash of the request path and `rejectionWorkspaceKey` (`wsk_<32 hex>`) of its workspace id, so many keys from one caller mean a bulk script and one repeated key a retry loop; `bun run scripts/rejection-target-key.ts <path|workspace id>` computes the key for a known target. Message text never reaches logs or metrics.
   - `opengeni_interaction_operations_total{resource,operation,mode,outcome,reason}` now covers every Browser/Computer control route (observe, state, DOM read, screenshot, tab list/open/select/close, attach, plus failures of act/create/lifecycle/auth routes); `outcome="denied"` is a 401/403 refusal and `reason` is a receipt `InteractionError` code or an HTTP-derived refusal (`permission_denied`, `access_denied`, `not_found`, `conflict`, `control_<code>`, ...).
   - `opengeni_interaction_interventions_total{kind,outcome}` now includes agent-opened handoffs (`opened`, counted by the turn worker when the interruption settles) and timer expiry (`expired`, counted by the worker expiry activity).
   - `opengeni_connect_attempts_total{provider,state,error}` counts every committed Connect attempt transition (`state="started"` for a new attempt); `provider` is the reviewed Connect catalog or `other`.
@@ -4189,11 +5146,13 @@ Minimum production dashboards should cover:
   - `opengeni_agent_tool_calls_total{family,outcome}` and `opengeni_agent_tool_call_duration_seconds{family}` count every completed model-dispatched tool call by closed family (`shell`, `browser`, `computer`, `human_handoff`, `integration`, `custom_mcp`, ...) and structural outcome (`ok`, `error`, `rejected`, `cancelled`).
   - `opengeni_machine_connect_total{outcome,reason}` (NATS auth-callout decisions), `opengeni_machine_enrollment_total{flow,outcome}` (device/token/renew decisions that are not HTTP errors), and `opengeni_attached_browser_unavailable_total{reason}`.
   - Alerts: `OpenGeniApiRouteRejectionsAbnormal`, `OpenGeniApiMissingPermissionSpike`, `OpenGeniHandoffAttachRefused`, `OpenGeniHandoffsExpiringUnanswered`, `OpenGeniInteractionOperationFailureRatio`, `OpenGeniConnectFailureRatio`, `OpenGeniIntegrationOAuthCallbackFailures`, `OpenGeniAgentToolErrorRatio`, `OpenGeniMachineConnectRejected`, `OpenGeniAttachedBrowserUnavailable` (see `docs/launch-monitoring.md`).
-- Queue, admission, and billing: `opengeni_turns_queued` (every durable queued prompt), `opengeni_turns_queued_by_hold{hold}` and `opengeni_turns_queued_oldest_age_seconds{hold}` (that total split into `ready`, `behind_active_turn`, `paused`, `failed`, `requires_action`, `waiting_capacity` and `cancelled`; only `ready` waits for dispatch, before or after its turn reaches the turn queue), `opengeni_turn_eligible_backlog`, `opengeni_turn_eligible_backlog_oldest_age_seconds`, `opengeni_turn_slot_saturation_ratio`, `opengeni_credit_balance_micros{account_id}`, `opengeni_credit_micros_total{kind}`, `opengeni_verified_signup_trial_credits_runtime_enabled`, `opengeni_verified_signup_trial_credits_deployment_enabled`, and `opengeni_build_info{version,revision}`.
+- Queue, admission, and billing: `opengeni_turns_queued` (every durable queued prompt), `opengeni_turns_queued_by_hold{hold}` and `opengeni_turns_queued_oldest_age_seconds{hold}` (that total split into `ready`, `behind_active_turn`, `paused`, `failed`, `requires_action`, `waiting_capacity` and `cancelled`; only `ready` waits for dispatch, before or after its turn reaches the turn queue; `waiting_capacity` is only further prompts queued behind a parked turn), `opengeni_turns_waiting_capacity{provider}` and `opengeni_turns_waiting_capacity_oldest_age_seconds{provider}` (turns parked right now waiting for subscription capacity that run as soon as it returns, by the provider they wait on, and seconds since the oldest of them parked; waits in paused or stopped chats are not counted; a parked turn is its session's active turn, never a queued prompt, so the queued split does not count it; see "Turns waiting for subscription capacity" in [launch monitoring](launch-monitoring.md)), `opengeni_turn_eligible_backlog`, `opengeni_turn_eligible_backlog_oldest_age_seconds`, `opengeni_turn_slot_saturation_ratio`, `opengeni_credit_balance_micros{account_id}`, `opengeni_credit_micros_total{kind}`, `opengeni_verified_signup_trial_credits_runtime_enabled`, `opengeni_verified_signup_trial_credits_deployment_enabled`, and `opengeni_build_info{version,revision}`.
 - Model usage and money (turn worker, process-local counters: aggregate with `sum` and use `increase()`/`rate()`): `opengeni_model_responses_total{provider,model,priced}` counts authoritative model responses that reported usage (`priced="false"` when no provider cost estimate exists); `opengeni_model_tokens_total{provider,model,type}` counts their tokens, where `type` is `input` (every prompt token, including cached and cache-write tokens), `cached_input` and `cache_write` (subsets of `input`), `output`, or `reasoning` (a subset of `output`), so the cache hit rate is `cached_input / input`; `opengeni_model_provider_cost_micros_total{provider,model,payer,pricing_source}` is the estimated upstream provider cost in USD micros at the provider rate of the configured model pricing (`OPENGENI_MODEL_PRICING_JSON`, keyed by catalog product id) or the AI Gateway's reported cost (`pricing_source="gateway_reported"`), where `payer="external"` marks a customer-paid subscription or key whose cost Opengeni does not pay; `opengeni_model_web_search_requests_total{provider,model,payer}` counts provider-run web searches the provider reports billing with a response (Claude's server-side search; each search is billed per request by the provider, separately from tokens); and `opengeni_model_credits_charged_micros_total{provider,model,funding}` is the credit actually debited for model usage, split by `funding="promotional"` (scoped promotional grants: the verified-signup trial and scoped coupon offers) and `funding="general"` (general credit: purchased credit plus any unscoped grant; the ledger does not track which dollar of the general pool was purchased). Usage and cost are recorded behind the same durable usage-event fence as the Insights model-call fact, so a duplicate or late response is not counted; charged credits are recorded once when the debit ledger row is inserted. `model` is the deployment catalog product id, `custom` for a workspace gateway or customer-key model and for any id the deployment catalog does not list, and `other` after 64 distinct values in one process; account, workspace, user and session ids are never labels. Sandbox, voice, web-search and knowledge debits are not split by funding here; `opengeni_credit_micros_total{kind="usage"}` remains the worker's total of model and sandbox debits. Paid credit purchases (Stripe checkout top-ups, API) are `opengeni_credit_purchases_total{mode}`, `opengeni_credit_purchased_micros_total{mode}` (credits added) and `opengeni_credit_purchase_paid_usd_micros_total{mode}` (USD paid after discounts), with `mode` `live` or `test`; each is counted once by the request that inserted the ledger row. A fully discounted coupon checkout is a grant (`grant_class="coupon"`), not a purchase.
+- Automations: `opengeni_automation_runs_total{trigger_kind,outcome}` counts the first terminal outcome of each persisted run. Trigger kinds are `clock`, `once`, `event`, `manual`, `initial`, `retry` and `repair`, and `other` for a run whose trigger type is none of these; outcomes are `ok`, `failed` and `skipped`. Multiple events delivered in one run count once. The counter starts at migration, survives API/worker restarts, and is identical on every API replica: use `max` across replicas before taking an increase, never sum their copies. The chart records `opengeni:automation_runs:increase1h`, `opengeni:automation_runs:increase24h` (both a `delta` of the replica-deduplicated total, so an API rollout is not read as a counter reset) and `opengeni:automation_provider_cost_usd:increase1h` for non-paging run-rate and spend alerts at your own thresholds. The latter uses the additional `source` label on `opengeni_model_provider_cost_micros_total` and `opengeni_model_tokens_total`: `web`, `api`, `slack`, `schedule`, `agent` or `other`, matching Insights. Use `source="schedule",payer="deployment"` for estimated deployment-paid automation spend. No automation, workspace, tenant or chat IDs are added to metric labels; use Organization Insights for individual automations and run counts. `opengeni_automations{trigger_kind,status}` (control worker, refreshed every reaper period) counts the automations that exist right now by trigger kind (`clock`, `event`, `manual`, `once`) and status (`active`, `paused`); deleted automations are not counted. Its database summary (migration 1746) is granted to the runtime one release later, so the gauge appears only from that release; use `max` across control replicas. The chart's non-paging `OpenGeniAutomationRunsRamp` and `OpenGeniAutomationCostRamp` warnings fire when the last hour exceeds `observability.prometheusRule.automationRampRatio` (3) times the respective baseline and meets its floor (`automationRunsRampMinPerHour`, 20 runs, or `automationCostRampMinUsdPerHour`, 5 USD). The run baseline is the deployment's trailing 24h hourly average. The cost baseline is the larger of that hourly average for cost and the cost in the same hour one week ago, summed across all payers. If the week-old sample is missing, the cost alert uses the daily average alone. The Opengeni · Automations dashboard charts all of these. These metrics, recording rules and alerts do not enforce any limits.
+  Run writers insert independent receipts in their transaction. Control-worker maintenance compacts them without delaying settlement; scrapes sum both pending and compacted counts, so compaction cannot reset the counter.
 - Sandbox rollout state: `opengeni_sandbox_rollout_config{feature,state}` across API, control-worker, and turn-worker revisions; alert on disagreement before advancing a staged rollout.
 - Dependency health: Postgres connection health, Temporal worker poll health, NATS connectivity, object-storage write/read conformance, and sandbox backend readiness.
-- Runtime health: API/worker restarts, continuous turn-worker host/cgroup utilization and RSS reserve consumption, node memory/I/O PSI, swap-out activity, kubelet runtime errors, node readiness, pod pending time, collector scrape/export errors, and OTLP export failures.
+- Runtime health: API/worker restarts, continuous turn-worker host/cgroup utilization and RSS reserve consumption, node memory/I/O PSI, system-disk busy time, swap-out activity, kubelet runtime errors, node readiness, pod pending time, collector scrape/export errors, and OTLP export failures.
 
 Prometheus-style examples:
 
@@ -4281,12 +5240,12 @@ Minimum production alerts:
 - Turn stuck: a physical worker attempt has made no durable progress for more than 15 minutes for 5 minutes. Overlapping recovery attempts are counted and aged independently.
 - Turn admission: Temporal's oldest eligible `runAgentTurn` backlog is above 30 seconds for 5 minutes, or a pod remains above 90% of memory-safe slots while eligible work waits. Durable prompts behind a pause do not count.
 - Turn startup SLOs: cumulative queue p95 above 5 seconds, queue-to-provider-dispatch p95 above 20 seconds (warning; a paging critical tier above 60 seconds replaces it), or queue-to-first-byte p95 above 120 seconds for 15 minutes with at least five samples. The Helm values are configurable; use the phase dashboard before assigning the delay to the sandbox or provider.
-- Model-request latency split: Opengeni's own per-request pre-dispatch work (`opengeni_model_request_pre_dispatch_seconds`: SDK model entry through admission, durable history/audit checkpoints and credit revalidation to the literal provider dispatch) warns when its p95 exceeds 2 seconds for 10 minutes with at least 20 requests. Provider time-to-first-token (`opengeni_model_provider_ttft_seconds{content="any"}`: literal dispatch to the first streamed reasoning-or-answer delta) never alerts on an absolute number; `OpenGeniModelProviderTtftRegression` warns only when a provider's 30-minute p90 exceeds 2x its own trailing 24-hour p90 (offset by 30 minutes), above a 5-second floor, with at least 30 recent and 200 baseline requests, and not while the pre-dispatch condition holds. A provider that is simply slower - reasoning models, subscription routes - stays quiet; the absolute `opengeni_stream_ttft_seconds` view remains on Streaming Health for investigation. Ratio, floor and sample gates are Helm values; a freshly deployed metric has no baseline and stays quiet until it accrues one.
+- Model-request latency split: Opengeni's own per-request pre-dispatch work (`opengeni_model_request_pre_dispatch_seconds`: SDK model entry through admission, durable history/audit checkpoints and credit revalidation to the literal provider dispatch) warns when its p95 exceeds 2 seconds for 10 minutes with at least 20 requests. Provider time-to-first-token (`opengeni_model_provider_ttft_seconds{content="any"}`: literal dispatch to the first streamed reasoning-or-answer delta) never alerts on an absolute number; `OpenGeniModelProviderTtftRegression` warns only when a provider's 30-minute p90 exceeds 2x its own trailing 24-hour p90 (offset by 30 minutes), above a 5-second floor, with at least 30 recent and 200 baseline requests, and not while the pre-dispatch condition holds. Where a provider reports response start (`opengeni_model_request_phase_duration_seconds{phase="headers"}`: response headers, or the first provider event on a persistent socket) in its baseline window, the alert judges that (`signal="headers"`), because context size and reasoning length barely move it; other providers are judged on first streamed content (`signal="first_content"`). A provider that is simply slower - reasoning models, subscription routes - stays quiet; the absolute `opengeni_stream_ttft_seconds` view remains on Streaming Health for investigation. Ratio, floor and sample gates are Helm values; a freshly deployed metric has no baseline and stays quiet until it accrues one.
+- Streaming write and delivery latency: durable session-event append p99 above 1 second for 10 minutes (warning) or above 2 seconds over 5 minutes (critical), and live NATS publish p99 above 500 ms for 10 minutes. Each needs at least 100 observations in its window (`observability.prometheusRule.sessionEventMinSamples`): below 100, a p99 is just the slowest single observation, so one slow write on a quiet deployment must not page.
 - Context compaction: an exact active attempt's latest automatic compaction landmark remains durably `started` for 15 minutes. Terminal skips settle normally, and the control-worker projection survives turn-worker replacement while following each resolved model's actual threshold.
 - Sandbox create failures: sandbox create failure ratio is above 20% for 10 minutes.
 - Sandbox orphan growth: `increase(opengeni_sandbox_orphans_terminated_total[30m]) > 0`.
 - Modal backend only: running Modal boxes without a live lease (`opengeni:modal_sandbox_inventory:fresh_max{state="unleased"} > 0` for 15m), warm leases whose exact Modal box is no longer running (`state="lease_missing_instance"` for 15m; draining leases excluded), and a stale/absent `modal_provider` inventory for 15m.
-- Boxes kept warm only by idle Browser/Computer sessions: `sum(opengeni:sandbox_leases_interaction_only:fresh_max{idle_bucket=~"2h_6h|gte_6h"}) > 5` for 30m.
 - Codex credential pool: any zero-eligible observation is critical; repeated one-eligible observations are warning-level reduced redundancy. The default PrometheusRule uses `opengeni_codex_pool_low_total{depth="zero"|"one"}`. The matching "Codex eligible credential pool is low" log line is throttled to the first observation per workspace pool depth and then one line per 10 minutes carrying `suppressedCount` and `reason` (`eligible_pool_zero` or `eligible_pool_one`); alert on the counter, not the log. Connected Machine auth-callout denial warnings use the same per-source throttle (one line per minute per rejected bearer or enrollment, with `reason` `invalid_bearer`, `inactive_enrollment`, or `duplicate_runner`); the denial itself is never throttled.
 - Worker failures: `runAgentTurn` failure ratio is above 5% for 10 minutes.
 - Worker duration: p95 `runAgentTurn` duration is above the expected model/tool budget for 15 minutes.
@@ -4295,6 +5254,13 @@ Minimum production alerts:
 - Streaming health: SSE replay conformance does not return persisted events after reconnect.
 - Collector health: collector pod is not ready or its configured OTLP exporter reports failures.
 - Secret/sandbox hygiene: conformance detects unintended sandbox environment variables or sandbox backend startup failures.
+
+Total MCP tool duration and the idle Browser/Computer inventory
+(`opengeni:sandbox_leases_interaction_only:fresh_max`) remain diagnostic metrics,
+not minimum production alerts: elapsed work or a retained holder alone does not
+prove a failure. Investigate actual operation failures, uncertain outcomes,
+overdue drains and failed snapshots; do not terminate sessions solely to reduce
+an inventory count. See [launch monitoring](launch-monitoring.md#evidence-and-operating-rules).
 
 ## Azure Reference
 
@@ -4356,6 +5322,11 @@ The AWS Terraform root lives at `deploy/terraform/aws`.
 It supports EKS, ECR, S3, AWS Secrets Manager, optional RDS PostgreSQL, and existing Postgres/Temporal endpoints. Use `deploy/helm/opengeni/values.aws-managed.example.yaml` as the non-secret Helm values shape.
 
 With `postgres.mode = "managed"`, the RDS security group admits PostgreSQL from the created VPC CIDR, or from the EKS cluster security group when the root runs in an existing VPC (`network.create_vpc = false`). Declare any other client, including pods on Karpenter or self-managed nodes and Security Groups for Pods, with `postgres.allowed_client_cidrs` and/or `postgres.allowed_security_group_ids`. Existing-VPC deployments upgrading from the old `10.0.0.0/8` rule should read the upgrade note in `deploy/terraform/aws/README.md` first.
+
+Connect to RDS with `?sslmode=require` on `OPENGENI_DATABASE_URL` and
+`OPENGENI_MIGRATIONS_DATABASE_URL`. Every Opengeni pool, managed sign-in
+included, then encrypts without needing the RDS CA bundle (see the managed
+PostgreSQL TLS notes above).
 
 Set `object_storage.cors_allowed_origins` to `["*"]` so browser SDK hosts can
 upload files to signed S3 URLs without per-application registration.
@@ -4568,6 +5539,36 @@ Addresses are case-insensitive; email verification follows the
 [password sign-up setting](#password-sign-up-email-verification). Unset keeps
 open registration; an explicitly empty or invalid list fails startup. Apply the
 same value to all API replicas and restart them when changing the list.
+
+`OPENGENI_FIRST_ACCOUNT_SETUP_CODE` (at least 16 characters) protects a new
+deployment's first account: while no account exists, email sign-up needs this
+code, and the client config reports `setupCodeRequired` so the sign-up form
+asks for it. Once any account exists the code is neither asked for nor
+accepted. Microsoft, Google, GitHub and Apple sign-up prove the address and
+need no code. The Helm self-host profile generates it in the runtime Secret.
+
+`OPENGENI_ALLOWED_USER_EMAIL_DOMAINS` (comma-separated, such as `example.com`)
+also admits addresses at those domains, an exact match (`example.com` does not
+admit `team.example.com`). A domain match needs proof that the person owns the
+address: Microsoft or Google sign-up with a verified email, or email sign-up
+with email verification on. Microsoft must be a work or school account whose
+tenant verified the domain, and Google a Workspace account (`hd`). Personal
+Microsoft accounts, consumer Google accounts, GitHub, Apple and
+passkey sign-up never admit a domain match, since an address verified there
+stays verified after its owner leaves the company; where Microsoft is
+configured, a refused domain sign-up
+answers `SIGNUP_MICROSOFT_ONLY` so the person is told to use it. While no
+account exists, only email sign-up with the setup code creates the first one.
+With domains set,
+`OPENGENI_ALLOWED_USER_EMAILS` may be empty.
+
+`OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY=true` creates new accounts only with
+Microsoft sign-in (it needs Microsoft sign-in configured, and the client config
+reports `signUpMicrosoftOnly`). Other sign-up methods answer `403
+SIGNUP_MICROSOFT_ONLY`, and OAuth callbacks redirect with
+`error=signup_microsoft_only`. The first account, made with the setup code, and
+invited-user account setup are unaffected, and existing accounts sign in as
+before.
 
 This is deployment admission, not an organization membership grant. It does not
 change organization API keys, external-user authentication, sandbox credentials,

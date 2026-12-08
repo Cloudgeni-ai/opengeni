@@ -3,7 +3,8 @@
 //!
 //! A refresh starts a sandbox from the base template, clones the
 //! repository at the branch's head where `actions/checkout` will look for
-//! it, runs the prepare command there as the runner's user, and saves the
+//! it, with as much history as the pool's workflows check out (their
+//! `fetch-depth`), runs the prepare command there as the runner's user, and saves the
 //! sandbox as a template named `<pool>-<seconds>-<commit>`, where `<pool>`
 //! is the pool's key ([`crate::pool::key`]): its name and scale set. New
 //! runners start from the newest; the pool's older templates are deleted
@@ -13,6 +14,14 @@
 //! keeps. The builder takes one of the pool's places ([`crate::room`]),
 //! so the pool and its builder never hold more sandboxes than its
 //! maximum.
+//!
+//! A refresh outlives restarts of compute's control service, which come
+//! with every release and cut whatever was streaming through it: the
+//! builder is created again (and one made by a create cut short ended), a
+//! command keeps running in the builder and is followed again, and the
+//! save is asked again or found by its name ([`crate::compute`]). A
+//! refresh fails only for what its commands did, or when compute stays
+//! away past the time they were given.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,7 +33,7 @@ use base64::engine::general_purpose::STANDARD;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::compute::{Compute, Created, NewSandbox, Snapshot};
+use crate::compute::{Again, CREATE_WITHIN, Compute, Created, NewSandbox, Snapshot, unreachable};
 use crate::github::Github;
 use crate::room::Room;
 
@@ -64,6 +73,11 @@ pub struct Settings {
     pub user: String,
     /// The runners' work folder: the clone goes to `<work>/<repo>/<repo>`.
     pub work: String,
+    /// How many commits of history the clone keeps, as the workflows'
+    /// `actions/checkout` `fetch-depth`: 0 is every branch and tag with
+    /// all their history, which a checkout of depth 0 then only brings up
+    /// to date instead of fetching all of it again.
+    pub fetch_depth: u32,
     /// GitHub's web address, which the repository is cloned from.
     pub web: String,
     /// At most one refresh in this long.
@@ -117,8 +131,19 @@ fn now_s() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// The shell script that clones `repo` at `commit` into `dir`.
-fn clone_script(web: &str, repo: &str, commit: &str, dir: &str) -> String {
+/// The shell script that clones `repo` at `commit` into `dir`, keeping
+/// `depth` commits of history, or with 0 every branch and tag in full
+/// under the refs `actions/checkout` fetches them to.
+fn clone_script(web: &str, repo: &str, commit: &str, dir: &str, depth: u32) -> String {
+    let fetch = if depth == 0 {
+        format!(
+            "git fetch -q --prune --no-recurse-submodules origin \
+             '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'\n\
+             git cat-file -e '{commit}^{{commit}}' 2>/dev/null || git fetch -q --no-tags origin {commit}\n"
+        )
+    } else {
+        format!("git fetch -q --no-tags --depth={depth} origin {commit}\n")
+    };
     format!(
         "set -euo pipefail\n\
          rm -rf '{dir}'\n\
@@ -126,7 +151,7 @@ fn clone_script(web: &str, repo: &str, commit: &str, dir: &str) -> String {
          cd '{dir}'\n\
          git init -q\n\
          git remote add origin '{web}/{repo}'\n\
-         git fetch -q --no-tags --depth=1 origin {commit}\n\
+         {fetch}\
          git checkout -q --detach {commit}\n"
     )
 }
@@ -158,7 +183,7 @@ pub async fn keep(
     loop {
         if *leading.borrow() {
             if !cleared && adopt(&settings, &compute, &current, &mut have, &mut tried).await {
-                clear_builders(&compute, &settings.pool).await;
+                clear_builders(&compute, &settings.pool, None).await;
                 cleared = true;
             }
             let due = cleared
@@ -276,11 +301,15 @@ async fn look(
     Ok((have.is_none_or(|have| !head.starts_with(&have.commit))).then_some(head))
 }
 
-/// Ends builders a stopped service left behind.
-async fn clear_builders(compute: &Compute, pool: &str) {
+/// Ends the pool's builders other than `kept`: those a stopped service
+/// left behind, or one a create cut short made after all.
+async fn clear_builders(compute: &Compute, pool: &str, kept: Option<&str>) {
     match compute.list(&[(BUILDER_KEY, pool)]).await {
-        Ok(left) => {
-            for builder in left {
+        Ok(found) => {
+            for builder in found
+                .into_iter()
+                .filter(|builder| Some(builder.id.as_str()) != kept)
+            {
                 tracing::info!(sandbox = %builder.id, "a template builder left behind goes");
                 if let Err(error) = compute.kill(&builder.id).await {
                     tracing::warn!(error = format!("{error:#}"), "killing a builder failed");
@@ -310,13 +339,7 @@ async fn refresh(
         bail!("this replica no longer leads");
     }
     tracing::info!(%commit, template = %name, "preparing a warm template");
-    let builder = compute
-        .create(&NewSandbox {
-            template: settings.base.clone(),
-            timeout_s: settings.within.as_secs() + 45 * 60,
-            metadata: BTreeMap::from([(BUILDER_KEY.into(), settings.pool.clone())]),
-            env: BTreeMap::new(),
-        })
+    let builder = start_builder(settings, compute, leading, stop)
         .await
         .context("starting a template builder")?;
     let prepared = tokio::select! {
@@ -341,6 +364,53 @@ async fn refresh(
         at,
         commit: short.into(),
     })
+}
+
+/// Creates a builder, again while compute cannot be reached or cuts the
+/// answer short, as while its control service restarts. A create cut
+/// short may have made a builder after all: once one is made, any other
+/// builder of the pool goes.
+async fn start_builder(
+    settings: &Settings,
+    compute: &Compute,
+    leading: &mut watch::Receiver<bool>,
+    stop: &CancellationToken,
+) -> Result<Created> {
+    let new = NewSandbox {
+        template: settings.base.clone(),
+        timeout_s: settings.within.as_secs() + 45 * 60,
+        metadata: BTreeMap::from([(BUILDER_KEY.into(), settings.pool.clone())]),
+        env: BTreeMap::new(),
+    };
+    let deadline = tokio::time::Instant::now() + CREATE_WITHIN;
+    let mut again = Again::default();
+    let mut cut_short = false;
+    loop {
+        match compute.create(&new).await {
+            Ok(builder) => {
+                if cut_short {
+                    clear_builders(compute, &settings.pool, Some(&builder.id)).await;
+                }
+                return Ok(builder);
+            }
+            Err(error) if unreachable(&error) => {
+                tracing::warn!(
+                    error = format!("{error:#}"),
+                    "creating a template builder was cut short; creating it again"
+                );
+                cut_short = true;
+                let due = tokio::select! {
+                    due = again.wait(deadline) => due,
+                    _ = leading.wait_for(|leads| !*leads) => false,
+                    () = stop.cancelled() => false,
+                };
+                if !due {
+                    return Err(error);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// Clones the repository at `commit` in `builder`, runs the prepare command
@@ -375,7 +445,7 @@ async fn prepare(
         .run(
             builder,
             &settings.user,
-            &clone_script(web, &settings.repo, commit, &dir),
+            &clone_script(web, &settings.repo, commit, &dir, settings.fetch_depth),
             &secret_env,
             settings.within,
         )
@@ -487,10 +557,37 @@ mod tests {
             "acme/web",
             &"a".repeat(40),
             "/home/runner/_work/web/web",
+            1,
         );
         assert!(script.contains("git remote add origin 'https://github.com/acme/web'"));
         assert!(script.contains(&format!("--depth=1 origin {}", "a".repeat(40))));
         assert!(!script.to_lowercase().contains("token"));
         assert!(!script.contains("config "));
+    }
+
+    #[test]
+    fn a_clone_of_depth_0_keeps_every_branch_and_tag_where_checkout_fetches_them() {
+        let commit = "a".repeat(40);
+        let script = clone_script(
+            "https://github.com",
+            "acme/web",
+            &commit,
+            "/home/runner/_work/web/web",
+            0,
+        );
+        assert!(!script.contains("--depth"));
+        assert!(script.contains(
+            "fetch -q --prune --no-recurse-submodules origin \
+             '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*'"
+        ));
+        assert!(script.contains(&format!("git cat-file -e '{commit}^{{commit}}'")));
+        assert!(script.ends_with(&format!("git checkout -q --detach {commit}\n")));
+        assert!(!script.to_lowercase().contains("token"));
+    }
+
+    #[test]
+    fn a_clone_keeps_the_depth_it_is_given() {
+        let script = clone_script("https://github.com", "acme/web", &"b".repeat(40), "/w", 50);
+        assert!(script.contains(&format!("--no-tags --depth=50 origin {}", "b".repeat(40))));
     }
 }

@@ -21,6 +21,14 @@ import { Button } from "./button";
 import { ErrorMessage, type ErrorDetail } from "./error-message";
 import { Skeleton } from "./skeleton";
 import { apiErrorTechnicalFacts, userErrorTextWithoutReference } from "./api-error";
+import {
+  diffLines,
+  diffStats,
+  diffWords,
+  type DiffLine,
+  type DiffLineKind,
+  type DiffSegment,
+} from "@opengeni/contracts/text-diff";
 
 /* ============================================================================
    Failed loads
@@ -65,133 +73,10 @@ export function failedLoadParts(failure: Pick<FailedLoad, "detail" | "cause">): 
    Diff logic (pure)
    ========================================================================== */
 
-export type DiffLineKind = "context" | "added" | "removed";
-
-export interface DiffLine {
-  kind: DiffLineKind;
-  text: string;
-}
-
-export interface DiffSegment {
-  kind: "same" | "added" | "removed";
-  text: string;
-}
-
-/** Longest common subsequence table, bottom-up. Inputs are small (a document's lines). */
-function lcsMatrix<T>(a: readonly T[], b: readonly T[]): Uint32Array[] {
-  const rows: Uint32Array[] = Array.from(
-    { length: a.length + 1 },
-    () => new Uint32Array(b.length + 1),
-  );
-  for (let i = a.length - 1; i >= 0; i -= 1) {
-    const row = rows[i]!;
-    const next = rows[i + 1]!;
-    for (let j = b.length - 1; j >= 0; j -= 1) {
-      row[j] = a[i] === b[j] ? next[j + 1]! + 1 : Math.max(next[j]!, row[j + 1]!);
-    }
-  }
-  return rows;
-}
-
-function diffSequence<T>(
-  a: readonly T[],
-  b: readonly T[],
-): Array<{ kind: "same" | "added" | "removed"; value: T }> {
-  const table = lcsMatrix(a, b);
-  const out: Array<{ kind: "same" | "added" | "removed"; value: T }> = [];
-  let i = 0;
-  let j = 0;
-  while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) {
-      out.push({ kind: "same", value: a[i]! });
-      i += 1;
-      j += 1;
-    } else if (table[i + 1]![j]! >= table[i]![j + 1]!) {
-      out.push({ kind: "removed", value: a[i]! });
-      i += 1;
-    } else {
-      out.push({ kind: "added", value: b[j]! });
-      j += 1;
-    }
-  }
-  while (i < a.length) out.push({ kind: "removed", value: a[i++]! });
-  while (j < b.length) out.push({ kind: "added", value: b[j++]! });
-  return out;
-}
-
-function splitLines(text: string): string[] {
-  if (text === "") return [];
-  return text.replace(/\r\n?/g, "\n").split("\n");
-}
-
-/**
- * Line diff of two texts. Within each changed block, removed lines come
- * before added ones, like a reviewer reads them.
- */
-export function diffLines(before: string, after: string): DiffLine[] {
-  const raw = diffSequence(splitLines(before), splitLines(after));
-  const out: DiffLine[] = [];
-  let removed: string[] = [];
-  let added: string[] = [];
-  const flush = () => {
-    for (const text of removed) out.push({ kind: "removed", text });
-    for (const text of added) out.push({ kind: "added", text });
-    removed = [];
-    added = [];
-  };
-  for (const step of raw) {
-    if (step.kind === "same") {
-      flush();
-      out.push({ kind: "context", text: step.value });
-    } else if (step.kind === "removed") removed.push(step.value);
-    else added.push(step.value);
-  }
-  flush();
-  return out;
-}
-
-/** Word diff of two lines. Whitespace stays attached so the text reads naturally. */
-export function diffWords(before: string, after: string): DiffSegment[] {
-  const tokens = (text: string) => text.match(/\s+|[\p{L}\p{N}_'-]+|[^\s\p{L}\p{N}_'-]/gu) ?? [];
-  const merged: DiffSegment[] = [];
-  for (const step of diffSequence(tokens(before), tokens(after))) {
-    const last = merged.at(-1);
-    if (last && last.kind === step.kind) last.text += step.value;
-    else merged.push({ kind: step.kind, text: step.value });
-  }
-  // Fold whitespace that sits between two changes of the same kind into them,
-  // so "since the 1 Sep storage migration" reads as one change, not six.
-  const folded: DiffSegment[] = [];
-  for (let index = 0; index < merged.length; index += 1) {
-    const segment = merged[index]!;
-    const previous = folded.at(-1);
-    const next = merged[index + 1];
-    const bridging =
-      segment.kind === "same" &&
-      /^\s+$/.test(segment.text) &&
-      previous !== undefined &&
-      next !== undefined &&
-      previous.kind !== "same" &&
-      previous.kind === next.kind;
-    if (bridging) {
-      previous.text += segment.text;
-      continue;
-    }
-    if (previous && previous.kind === segment.kind) previous.text += segment.text;
-    else folded.push({ ...segment });
-  }
-  return folded;
-}
-
-export function diffStats(lines: readonly DiffLine[]): { added: number; removed: number } {
-  let added = 0;
-  let removed = 0;
-  for (const line of lines) {
-    if (line.kind === "added") added += 1;
-    else if (line.kind === "removed") removed += 1;
-  }
-  return { added, removed };
-}
+// The pure diff lives in contracts, so a card that counts changed lines and
+// this view that draws them always agree.
+export { diffLines, diffStats, diffWords };
+export type { DiffLine, DiffLineKind, DiffSegment };
 
 /** A row the views render: a single line, a changed pair, or a run of hidden context. */
 export type DiffRow =
@@ -215,7 +100,9 @@ export function buildDiffRows(lines: readonly DiffLine[], context = 3): DiffRow[
       const atEnd = end === lines.length;
       const keepBefore = atStart ? 0 : context;
       const keepAfter = atEnd ? 0 : context;
-      if (Number.isFinite(context) && run.length > keepBefore + keepAfter + 1) {
+      // With no context asked for, even one unchanged line folds.
+      const least = context === 0 ? 0 : 1;
+      if (Number.isFinite(context) && run.length > keepBefore + keepAfter + least) {
         for (const each of run.slice(0, keepBefore)) rows.push({ type: "line", line: each });
         rows.push({
           type: "collapsed",
@@ -344,12 +231,15 @@ function Words({ words, kind }: { words: DiffSegment[]; kind: DiffLineKind }) {
           <Fragment key={index}>{segment.text}</Fragment>
         ) : kind === "added" ? (
           // oxlint-disable-next-line react/no-array-index-key -- segments never reorder
-          <ins key={index} className="rounded-[3px] bg-status-idle/25 no-underline">
+          <ins key={index} className="rounded-[3px] bg-status-idle/20 px-px no-underline">
             {segment.text}
           </ins>
         ) : (
-          // oxlint-disable-next-line react/no-array-index-key -- segments never reorder
-          <del key={index} className="rounded-[3px] bg-danger/25 no-underline">
+          <del
+            // oxlint-disable-next-line react/no-array-index-key -- segments never reorder
+            key={index}
+            className="rounded-[3px] bg-danger/15 px-px line-through decoration-danger/60"
+          >
             {segment.text}
           </del>
         ),
@@ -377,18 +267,20 @@ function LineRow({
   return (
     <div
       className={cn(
-        "grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] pr-4",
+        // A change is a soft tint with a coloured rule on its left edge, the
+        // way the text reads in a review, not a row in a table.
+        "grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] gap-x-1.5 rounded-r-[6px] border-l-2 border-transparent pr-3 pl-2",
         size === "sm" ? "text-xs leading-4.5" : "text-sm leading-5",
-        line.kind === "added" && "bg-status-idle/[0.08]",
-        line.kind === "removed" && "bg-danger/[0.07]",
-        blank ? "min-h-2" : "py-0.5",
+        line.kind === "added" && "border-status-idle/70 bg-status-idle/[0.07]",
+        line.kind === "removed" && "border-danger/60 bg-danger/[0.06]",
+        blank ? "min-h-2" : "py-1",
         heading && "not-first:pt-2.5",
       )}
     >
       <span
         aria-hidden="true"
         className={cn(
-          "text-center font-mono select-none",
+          "text-center font-mono text-fg-subtle select-none",
           line.kind === "added" && "text-status-idle",
           line.kind === "removed" && "text-danger",
         )}
@@ -401,7 +293,11 @@ function LineRow({
           "min-w-0 break-words whitespace-pre-wrap text-pretty",
           format === "code" && "font-mono text-xs leading-5",
           heading && "font-semibold",
-          line.kind === "context" ? "text-fg-muted" : "text-fg",
+          line.kind === "context"
+            ? "text-fg-muted"
+            : line.kind === "removed"
+              ? "text-fg-label"
+              : "text-fg",
           heading && line.kind === "context" && "text-fg",
           bullet && "relative pl-3.5",
         )}
@@ -475,7 +371,7 @@ function InlineBody({
   expand: (id: string) => void;
 }) {
   return (
-    <div className="py-2">
+    <div className="flex min-w-0 flex-col gap-0.5 py-2">
       {rows.map((row, index) =>
         row.type === "collapsed" ? (
           expanded.has(row.id) ? (
@@ -752,8 +648,8 @@ export function DiffView({
   const titleId = useId();
   const lines = useMemo(() => {
     const all = linesProp ?? diffLines(before, after);
-    // Blank lines only space out markdown; as diff rows they'd be empty "+" rows.
-    return format === "markdown" ? all.filter((line) => !isBlank(line.text)) : all;
+    // Blank lines only space out prose; as diff rows they'd be empty "+" rows.
+    return format === "code" ? all : all.filter((line) => !isBlank(line.text));
   }, [after, before, format, linesProp]);
   const rows = useMemo(() => buildDiffRows(lines, context), [context, lines]);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());

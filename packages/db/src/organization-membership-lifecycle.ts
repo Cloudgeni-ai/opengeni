@@ -8,7 +8,6 @@ import {
   ListOrganizationMembersResponse,
   ListSelfOrganizationMembershipsResponse,
   OrganizationInvitation,
-  OrganizationAdministrationOverview,
   OrganizationWorkspaceAccess,
   OrganizationPrivateSessionSettings,
   OrganizationMember,
@@ -20,10 +19,10 @@ import {
   OrganizationRetentionPolicy,
   OrganizationSummary,
   RevokeOrganizationWorkspaceMemberResponse,
+  type ConsoleMemberRole,
   type CreateAdditionalOrganizationResponse as CreateAdditionalOrganizationResponseType,
   type CreateOrganizationResponse as CreateOrganizationResponseType,
   type OrganizationAdministrationMember as OrganizationAdministrationMemberType,
-  type OrganizationAdministrationOverview as OrganizationAdministrationOverviewType,
   type OrganizationInvitation as OrganizationInvitationType,
   type OrganizationMember as OrganizationMemberType,
   type OrganizationMemberName as OrganizationMemberNameType,
@@ -42,7 +41,13 @@ import {
   type UpdateOrganizationMemberRequest,
 } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
+import {
+  applyInvitationConsoleRole,
+  clearConsoleMemberRole,
+  setConsoleMemberRole,
+} from "./console-roles";
 import type { Database } from "./database";
+import { eraseEndUserToolData } from "./end-user-tool-data";
 import { revokePersonalApiKeysForOwner } from "./personal-api-keys";
 import {
   rawRows,
@@ -51,6 +56,16 @@ import {
   withRlsContext,
 } from "./database";
 import { nestedPostgresSqlState } from "./persistence-errors";
+import { getOrganizationAdministrationWorkspace } from "./organization-administration-directory";
+
+export * from "./organization-administration-directory";
+import {
+  readSignupNetworkEvaluateAccounts,
+  setSignupMailSignalForSetup,
+  setSignupNetworkSourceForSetup,
+  type SignupMailSignal,
+  type SignupNetworkSource,
+} from "./managed-user-setup";
 import { lockSessionEventWriteRows } from "./session-control";
 import { closePendingSessionToolCallsInTransaction } from "./session-tool-call-settlement";
 import * as schema from "./schema";
@@ -66,6 +81,30 @@ export async function createManagedOrganization(
     trialCreditModelIds?: string[] | undefined;
   },
 ): Promise<CreateOrganizationResponseType> {
+  return (await createManagedOrganizationWithSignupNetwork(db, input)).organization;
+}
+
+/**
+ * {@link createManagedOrganization} that also hands the setup receipt
+ * trigger the signup network (migration 1354), exactly like organization
+ * onboarding: this legacy route writes the same self-serve setup receipt and
+ * Free eligibility, so it must be recorded, rate limited (SQLSTATE OG429)
+ * and evaluated the same way. `evaluateAccountIds` lists the accounts to
+ * evaluate after commit.
+ */
+export async function createManagedOrganizationWithSignupNetwork(
+  db: Database,
+  input: {
+    subjectId: string;
+    subjectLabel: string;
+    name: string;
+    operationId: string;
+    trialCreditsEnabled?: boolean;
+    trialCreditModelIds?: string[] | undefined;
+    signupNetwork?: SignupNetworkSource | null;
+    signupMailSignal?: SignupMailSignal | null;
+  },
+): Promise<{ organization: CreateOrganizationResponseType; evaluateAccountIds: string[] }> {
   return await db.transaction(async (tx) => {
     await setSubjectRlsContext(tx as unknown as Database, input.subjectId);
     // This legacy first-organization route delegates to the same self-service
@@ -85,6 +124,8 @@ export async function createManagedOrganization(
       ${input.trialCreditModelIds ? JSON.stringify(input.trialCreditModelIds) : ""}, true
     )`,
     );
+    await setSignupNetworkSourceForSetup(tx as unknown as Database, input.signupNetwork);
+    await setSignupMailSignalForSetup(tx as unknown as Database, input.signupMailSignal);
     const [row] = await rawRows<{ result: unknown }>(
       tx,
       sql`select create_managed_organization(
@@ -94,7 +135,54 @@ export async function createManagedOrganization(
         ${input.operationId}::uuid
       ) as result`,
     );
-    return CreateOrganizationResponse.parse(row?.result);
+    return {
+      organization: CreateOrganizationResponse.parse(row?.result),
+      evaluateAccountIds: await readSignupNetworkEvaluateAccounts(tx as unknown as Database),
+    };
+  });
+}
+
+/**
+ * Create one more organization for a person who already has one. Like a
+ * first organization's setup (migration 1484), it records the signup network
+ * passed here and may be refused with SQLSTATE OG429 by the network rate
+ * limit; `evaluateAccountIds` lists the accounts to evaluate after commit.
+ * A person who owns or administers a held or denied organization gets the new
+ * one held.
+ */
+export async function createAdditionalManagedOrganizationWithSignupNetwork(
+  db: Database,
+  input: {
+    subjectId: string;
+    subjectLabel: string;
+    name: string;
+    workspaceName: string;
+    operationId: string;
+    signupNetwork?: SignupNetworkSource | null;
+    signupMailSignal?: SignupMailSignal | null;
+  },
+): Promise<{
+  organization: CreateAdditionalOrganizationResponseType;
+  evaluateAccountIds: string[];
+}> {
+  return await db.transaction(async (tx) => {
+    await setSubjectRlsContext(tx as unknown as Database, input.subjectId);
+    await setSignupNetworkSourceForSetup(tx as unknown as Database, input.signupNetwork);
+    await setSignupMailSignalForSetup(tx as unknown as Database, input.signupMailSignal);
+    const [row] = await rawRows<{ result: unknown }>(
+      tx,
+      sql`select create_additional_managed_organization(
+        ${input.subjectId},
+        ${input.subjectLabel},
+        ${input.name},
+        ${input.workspaceName},
+        ${input.operationId}::uuid
+      ) as result`,
+    );
+    return {
+      organization: CreateAdditionalOrganizationResponse.parse(row?.result),
+      evaluateAccountIds: await readSignupNetworkEvaluateAccounts(tx as unknown as Database),
+    };
   });
 }
 
@@ -108,20 +196,7 @@ export async function createAdditionalManagedOrganization(
     operationId: string;
   },
 ): Promise<CreateAdditionalOrganizationResponseType> {
-  return await db.transaction(async (tx) => {
-    await setSubjectRlsContext(tx as unknown as Database, input.subjectId);
-    const [row] = await rawRows<{ result: unknown }>(
-      tx,
-      sql`select create_additional_managed_organization(
-        ${input.subjectId},
-        ${input.subjectLabel},
-        ${input.name},
-        ${input.workspaceName},
-        ${input.operationId}::uuid
-      ) as result`,
-    );
-    return CreateAdditionalOrganizationResponse.parse(row?.result);
-  });
+  return (await createAdditionalManagedOrganizationWithSignupNetwork(db, input)).organization;
 }
 
 /**
@@ -479,6 +554,16 @@ export async function removeWorkspaceMember(
         },
       );
     }
+    // A removed end user's stored tool logins for this workspace go with the
+    // membership (Console agents). Their profile stays: it is organization-wide.
+    await eraseEndUserToolData(txDb, {
+      accountId: input.accountId,
+      subjectId: input.targetSubjectId,
+      workspaceId: input.workspaceId,
+      includeProfile: false,
+      actorSubjectId: input.actorSubjectId,
+      reason: "workspace_member_removed",
+    });
     if (organizationAdministrationCapabilityId) {
       await txDb.execute(
         sql`select close_organization_shared_workspace_administration_capability(
@@ -535,8 +620,11 @@ export async function createOrganizationWorkspace(
     action: "create",
     ...input,
   });
-  const overview = await getOrganizationAdministrationOverview(db, input);
-  const workspace = overview.workspaces.find((candidate) => candidate.id === command.workspaceId);
+  const workspace = await getOrganizationAdministrationWorkspace(db, {
+    organizationId: input.organizationId,
+    actorSubjectId: input.actorSubjectId,
+    workspaceId: command.workspaceId,
+  });
   if (!workspace) throw new Error("Created organization workspace is missing from its overview");
   return OrganizationWorkspaceAccess.parse(workspace);
 }
@@ -553,8 +641,11 @@ export async function updateOrganizationWorkspace(
   },
 ): Promise<OrganizationWorkspaceAccessType> {
   await runOrganizationWorkspaceCommand(db, { action: "rename", ...input });
-  const overview = await getOrganizationAdministrationOverview(db, input);
-  const workspace = overview.workspaces.find((candidate) => candidate.id === input.workspaceId);
+  const workspace = await getOrganizationAdministrationWorkspace(db, {
+    organizationId: input.organizationId,
+    actorSubjectId: input.actorSubjectId,
+    workspaceId: input.workspaceId,
+  });
   if (!workspace) throw new Error("Renamed organization workspace is missing from its overview");
   return OrganizationWorkspaceAccess.parse(workspace);
 }
@@ -577,10 +668,15 @@ export async function putOrganizationWorkspaceMember(
     targetOrganizationMembershipId: input.targetOrganizationMembershipId,
     ...input.access,
   });
-  const overview = await getOrganizationAdministrationOverview(db, input);
-  const member = overview.workspaces
-    .find((candidate) => candidate.id === input.workspaceId)
-    ?.members.find((candidate) => candidate.membershipId === result.workspaceMembershipId);
+  const workspace = await getOrganizationAdministrationWorkspace(db, {
+    organizationId: input.organizationId,
+    actorSubjectId: input.actorSubjectId,
+    workspaceId: input.workspaceId,
+    organizationMembershipId: input.targetOrganizationMembershipId,
+  });
+  const member = workspace?.members.find(
+    (candidate) => candidate.membershipId === result.workspaceMembershipId,
+  );
   if (!member) throw new Error("Organization workspace member is missing from its overview");
   return member;
 }
@@ -878,27 +974,6 @@ export async function listOrganizationMemberNames(
   );
 }
 
-export async function getOrganizationAdministrationOverview(
-  db: Database,
-  input: { organizationId: string; actorSubjectId: string },
-): Promise<OrganizationAdministrationOverviewType> {
-  return await withRlsContext(
-    db,
-    { accountId: input.organizationId, workspaceId: null },
-    async (scopedDb) => {
-      await setSubjectRlsContext(scopedDb, input.actorSubjectId);
-      const [row] = await rawRows<{ result: unknown }>(
-        scopedDb,
-        sql`select get_organization_administration_overview(
-          ${input.organizationId}::uuid,
-          ${input.actorSubjectId}
-        ) as result`,
-      );
-      return OrganizationAdministrationOverview.parse(row?.result);
-    },
-  );
-}
-
 export async function updateOrganizationName(
   db: Database,
   input: {
@@ -1054,9 +1129,16 @@ export async function createOrganizationInvitation(
     initialWorkspaceIds?: string[];
     role: OrganizationMembershipRole;
     expiresAt: string;
+    /**
+     * The Console role the person gets when they accept (members only; the
+     * caller checked that the actor may set it). Written in the invitation's
+     * own transaction, so the invitation never exists without it.
+     */
+    consoleRole?: Exclude<ConsoleMemberRole, "none">;
   },
 ): Promise<OrganizationInvitationType> {
-  const command = { action: "invite", ...input };
+  const { consoleRole, ...rest } = input;
+  const command = { action: "invite", ...rest };
   const result = await withRlsContext(
     db,
     { accountId: input.organizationId, workspaceId: null },
@@ -1069,6 +1151,16 @@ export async function createOrganizationInvitation(
         ) as result`,
       );
       if (!row) throw new Error("Organization invitation command returned no result");
+      const invitationId = (row.result as { id?: unknown } | null)?.id;
+      if (consoleRole && typeof invitationId === "string") {
+        await setConsoleMemberRole(scopedDb, {
+          accountId: input.organizationId,
+          target: { invitationId },
+          role: consoleRole,
+          actorSubjectId: input.actorSubjectId,
+          actorLabel: null,
+        });
+      }
       return row.result;
     },
   );
@@ -1113,6 +1205,17 @@ export async function acceptOrganizationInvitation(
           ) as result`,
       );
       if (!row) throw new Error("Organization invitation acceptance returned no result");
+      // Their Console role becomes the invitation's (none when it carried
+      // none), in this transaction, once per invitation.
+      const subjectId = (row.result as { membership?: { subjectId?: unknown } } | null)?.membership
+        ?.subjectId;
+      if (typeof subjectId === "string" && subjectId.startsWith("user:")) {
+        await applyInvitationConsoleRole(scopedDb, {
+          accountId: input.organizationId,
+          invitationId: input.invitationId,
+          subjectId,
+        });
+      }
       return row.result;
     }),
   );
@@ -1135,7 +1238,9 @@ export async function updateOrganizationMember(
   db: Database,
   input: CommandBase & {
     membershipId: string;
-    transition: UpdateOrganizationMemberRequest;
+    transition:
+      | UpdateOrganizationMemberRequest
+      | { kind: "leave"; expectedAuthorizationRevision: number; role?: never; reason?: never };
   },
 ): Promise<OrganizationMemberType> {
   const { transition, ...base } = input;
@@ -1148,7 +1253,8 @@ export async function updateOrganizationMember(
   };
   return await withOrganizationLifecycleDeadlockReplay(async () =>
     db.transaction(async (tx) => {
-      if (transition.kind === "suspend" || transition.kind === "offboard") {
+      const offboard = transition.kind === "offboard" || transition.kind === "leave";
+      if (transition.kind === "suspend" || offboard) {
         const settlements = await prepareOrganizationMembershipProtocolSettlements(
           tx as unknown as Database,
           command,
@@ -1159,10 +1265,33 @@ export async function updateOrganizationMember(
       // A person who leaves loses every key that acts as them here, so
       // rejoining later never revives one. Suspension keeps keys: they stop
       // working while suspended because each request rechecks membership.
-      if (transition.kind === "offboard" && member.status === "revoked")
+      if (offboard && member.status === "revoked")
         await revokePersonalApiKeysForOwner(tx as unknown as Database, {
           accountId: member.organizationId,
           ownerSubjectId: member.subjectId,
+        });
+      // A Console role belongs to a member with their current organization
+      // role: a new role or leaving resets it, in this transaction, so it
+      // can't outlive the change (docs/opengeni-console.md, "Roles").
+      if ((transition.kind === "change_role" || offboard) && member.subjectId.startsWith("user:")) {
+        await clearConsoleMemberRole(tx as unknown as Database, {
+          accountId: member.organizationId,
+          subjectId: member.subjectId,
+          actorSubjectId: input.actorSubjectId,
+          actorLabel: null,
+          reason: offboard ? "member_offboarded" : "organization_role_changed",
+        });
+      }
+      // An offboarded end user's stored tool logins (every workspace) and
+      // display profile are erased with them (Console agents).
+      if (offboard && member.status === "revoked")
+        await eraseEndUserToolData(tx as unknown as Database, {
+          accountId: member.organizationId,
+          subjectId: member.subjectId,
+          workspaceId: null,
+          includeProfile: true,
+          actorSubjectId: input.actorSubjectId,
+          reason: "organization_member_offboarded",
         });
       return member;
     }),
@@ -1293,6 +1422,7 @@ export async function recordOrganizationRetentionObjectDeleted(
     sourceId: string;
     objectBucket: string;
     objectKey: string;
+    siteSqlHandled?: boolean;
   },
 ): Promise<boolean> {
   return await runRetentionCapability(db, input.organizationId, async (scopedDb) => {
@@ -1303,7 +1433,7 @@ export async function recordOrganizationRetentionObjectDeleted(
         ${input.membershipId}::uuid,
         ${input.operationId}::uuid,
         ${input.objectKind},
-        ${input.sourceId},
+        ${input.objectKind === "site_sql" && input.siteSqlHandled ? `site-sql-confirmed:${input.sourceId}` : input.sourceId},
         ${input.objectBucket},
         ${input.objectKey}
       ) as result`,

@@ -10,8 +10,8 @@ import type {
 import { projectPickerRows, type PickerModelRow } from "@opengeni/react";
 import type {
   EffectiveSessionControl,
-  LineageNode,
-  Session,
+  ChatLineageNode as LineageNode,
+  ChatSession as Session,
   SessionBackgroundCommand,
   SessionGoal,
   SessionPendingInputPreview,
@@ -379,8 +379,8 @@ export const galleryModelRows: PickerModelRow[] = projectPickerRows(t, [
     shortLabel: "5.6 Luna",
   }),
   catalogModel({
-    id: "codex/gpt-6-astra",
-    label: "GPT-6 Astra",
+    id: "codex/gpt-6.2-astra",
+    label: "GPT-6.2 Astra",
     shortLabel: "Astra",
     provider: "codex",
     providerLabel: "Codex",
@@ -415,8 +415,8 @@ export const galleryModelRows: PickerModelRow[] = projectPickerRows(t, [
     billing: { upstreamPayer: "workspace", metering: "external" },
   }),
   catalogModel({
-    id: "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
-    label: "Nemotron 3 Super",
+    id: "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+    label: "Nemotron 3 Ultra",
     provider: "openrouter",
     providerLabel: "OpenRouter",
     cost: "free",

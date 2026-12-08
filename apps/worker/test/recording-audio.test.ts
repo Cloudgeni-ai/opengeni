@@ -13,23 +13,90 @@ import {
   RecordingAudioError,
   renderRecordingAudioPiece,
   soundBetweenSilences,
+  SPEECH_PCM_FORMAT,
   startsAdtsFrame,
   startsContainer,
+  transcodeRecordingAudio,
 } from "../src/activities/recording-audio";
+import { readPcmWav } from "../src/activities/dictation-pieces";
+import {
+  measureRecordingStage,
+  RecordingUsage,
+  withRecordingUsage,
+} from "../src/activities/recording-usage";
 
 import {
   adtsAac,
   adtsFrames,
+  browserCaptureChunks,
   ffmpegPath,
   gatedOpusWebm,
   gappedOpusWebm,
   hasFfmpeg,
+  jumpedOpusWebm,
+  loudnessAt,
   opusWebm,
 } from "./recording-audio-fixtures";
+
+/**
+ * A WebM/Opus fixture as the worker hands a meeting track to sound detection:
+ * decoded to speech PCM first. Opus in WebM starts after its encoder delay,
+ * so ffmpeg places its first sample a few milliseconds in, and the PCM the
+ * worker decodes starts at zero.
+ */
+async function speechPcm(bytes: Uint8Array): Promise<{ bytes: Uint8Array; extension: string }> {
+  const pcm = await transcodeRecordingAudio({
+    audio: { bytes, extension: "webm" },
+    format: SPEECH_PCM_FORMAT,
+    ffmpegPath,
+  });
+  return { bytes: pcm.bytes, extension: pcm.extension };
+}
 
 function split(bytes: Uint8Array, parts: number): Uint8Array[] {
   const size = Math.ceil(bytes.length / parts);
   return Array.from({ length: parts }, (_, index) => bytes.slice(index * size, (index + 1) * size));
+}
+
+/** A prepared speech PCM file's samples. */
+function wavSamples(bytes: Uint8Array): Int16Array {
+  const pcm = readPcmWav(bytes);
+  if (!pcm || pcm.sampleRate !== 16_000) throw new Error("not 16 kHz PCM");
+  return new Int16Array(pcm.data.slice().buffer);
+}
+
+/** Prepare one-run chunks as speech PCM, counting what the prepare stage's programs used. */
+async function preparedSpeech(
+  bytes: readonly Uint8Array[],
+  chunks: ReadonlyArray<{ startMilliseconds: number; durationMilliseconds: number }>,
+) {
+  const usage = new RecordingUsage();
+  const prepared = await withRecordingUsage(usage, () =>
+    measureRecordingStage("prepare", () =>
+      prepareRecordingTrackAudio({
+        chunks: chunks.map((chunk, index) => ({
+          ...chunk,
+          chunkNumber: index,
+          objectKey: `k${index}`,
+        })),
+        mimeType: "audio/webm",
+        format: SPEECH_PCM_FORMAT,
+        ffmpegPath,
+        readChunk: async (chunk) => bytes[chunk.chunkNumber]!,
+      }),
+    ),
+  );
+  return { prepared, usage };
+}
+
+/** The prepare stage's usage once every program it started has been counted. */
+async function prepareUsage(usage: RecordingUsage, processes: number) {
+  for (let wait = 0; wait < 100; wait += 1) {
+    const stage = usage.stages().get("prepare");
+    if (stage && stage.processes >= processes) return stage;
+    await Bun.sleep(10);
+  }
+  return usage.stages().get("prepare")!;
 }
 
 describe("recording audio", () => {
@@ -132,6 +199,25 @@ describe("recording audio", () => {
       });
       // Two seconds, a three-second gap of silence, then two more seconds.
       expect(Math.abs(prepared.durationMilliseconds - 7_000)).toBeLessThan(200);
+      const samples = wavSamples(
+        (
+          await prepareRecordingTrackAudio({
+            chunks: parts.map((_, index) => ({
+              chunkNumber: index,
+              startMilliseconds: starts[index]!,
+              durationMilliseconds: 1_000,
+              objectKey: `k${index}`,
+            })),
+            mimeType: "audio/webm",
+            format: SPEECH_PCM_FORMAT,
+            ffmpegPath,
+            readChunk: async (chunk) => parts[chunk.chunkNumber]!,
+          })
+        ).bytes,
+      );
+      expect(loudnessAt(samples, 1)).toBeGreaterThan(0.05);
+      expect(loudnessAt(samples, 3.5)).toBeLessThan(0.001);
+      expect(loudnessAt(samples, 6)).toBeGreaterThan(0.05);
     },
   );
 
@@ -422,6 +508,168 @@ describe("recording audio", () => {
     },
   );
 
+  test.skipIf(!hasFfmpeg)(
+    "a browser capture that went quiet for minutes keeps its timing",
+    async () => {
+      // A track fed by an audio graph that was suspended for 130 s: its
+      // timestamps jump 130 s, and the 2 s of tone after it play at 132 s.
+      const suspended = browserCaptureChunks("suspended");
+      const quiet = await preparedSpeech(
+        suspended.map((chunk) => chunk.bytes),
+        suspended,
+      );
+      expect(Math.abs(quiet.prepared.durationMilliseconds - 134_004)).toBeLessThan(150);
+      const samples = wavSamples(quiet.prepared.bytes);
+      expect(loudnessAt(samples, 1)).toBeGreaterThan(0.05);
+      expect(loudnessAt(samples, 60)).toBeLessThan(0.001);
+      expect(loudnessAt(samples, 131)).toBeLessThan(0.001);
+      expect(loudnessAt(samples, 133)).toBeGreaterThan(0.05);
+      // Paused for 130 s: the recorder leaves the pause out of its timestamps
+      // and its chunks' durations alike, so the track is 4 s long.
+      const paused = browserCaptureChunks("paused");
+      const resumed = await preparedSpeech(
+        paused.map((chunk) => chunk.bytes),
+        paused,
+      );
+      expect(Math.abs(resumed.prepared.durationMilliseconds - 4_002)).toBeLessThan(150);
+    },
+  );
+
+  test.skipIf(!hasFfmpeg)(
+    "a hole of hours inside the declared length is filled in bounded memory",
+    async () => {
+      // A second of audio, a few kilobytes, with a two-hour hole after its
+      // first half, in a track that declared three hours. Filling that hole
+      // in one go held about 1.6 GB per hour of it.
+      const hours = 2;
+      const { prepared, usage } = await preparedSpeech(
+        [jumpedOpusWebm(1, 25, hours * 3_600)],
+        [{ startMilliseconds: 0, durationMilliseconds: 3 * 3_600_000 }],
+      );
+      const holeEnds = hours * 3_600 + 0.5;
+      expect(Math.abs(prepared.durationMilliseconds - (holeEnds + 0.5) * 1_000)).toBeLessThan(150);
+      const samples = wavSamples(prepared.bytes);
+      expect(loudnessAt(samples, 0.25)).toBeGreaterThan(0.05);
+      expect(loudnessAt(samples, 3_600)).toBeLessThan(0.001);
+      expect(loudnessAt(samples, holeEnds - 0.5)).toBeLessThan(0.001);
+      expect(loudnessAt(samples, holeEnds + 0.25)).toBeGreaterThan(0.05);
+      // The timestamp check, the decoder and the encoder.
+      const stage = await prepareUsage(usage, 3);
+      expect(stage.processes).toBe(3);
+      if (process.platform === "linux") {
+        expect(stage.peakMemoryBytes).toBeGreaterThan(0);
+        expect(stage.peakMemoryBytes).toBeLessThan(256 * 1024 * 1024);
+      }
+    },
+    60_000,
+  );
+
+  test.skipIf(!hasFfmpeg)(
+    "a timeline past its declared length is refused before decoding",
+    async () => {
+      const refused = async (attempt: Promise<unknown>, message: RegExp) => {
+        const error = await attempt.catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(RecordingAudioError);
+        expect((error as RecordingAudioError).code).toBe("invalid_audio");
+        expect((error as RecordingAudioError).message).toMatch(message);
+      };
+      const refusedEarly = async (
+        bytes: readonly Uint8Array[],
+        chunks: ReadonlyArray<{ startMilliseconds: number; durationMilliseconds: number }>,
+      ) => {
+        const usage = new RecordingUsage();
+        await refused(
+          withRecordingUsage(usage, () =>
+            measureRecordingStage("prepare", () =>
+              prepareRecordingTrackAudio({
+                chunks: chunks.map((chunk, index) => ({
+                  ...chunk,
+                  chunkNumber: index,
+                  objectKey: `k${index}`,
+                })),
+                mimeType: "audio/webm",
+                ffmpegPath,
+                readChunk: async (chunk) => bytes[chunk.chunkNumber]!,
+              }),
+            ),
+          ),
+          /declared length/u,
+        );
+        // Only timestamp checks ran: nothing was decoded.
+        const stage = await prepareUsage(usage, chunks.length);
+        expect(stage.processes).toBeLessThanOrEqual(chunks.length);
+      };
+      // A hole between packets past what the chunks declared.
+      await refusedEarly(
+        [jumpedOpusWebm(1, 25, 30)],
+        [{ startMilliseconds: 0, durationMilliseconds: 2_000 }],
+      );
+      // A first packet stamped long after time zero.
+      await refusedEarly(
+        [jumpedOpusWebm(1, 0, 3_600)],
+        [{ startMilliseconds: 0, durationMilliseconds: 60_000 }],
+      );
+      // A file brought in without a length may be as long as a recording can
+      // be (ten hours), but no longer.
+      await refusedEarly(
+        [jumpedOpusWebm(1, 25, 11 * 3_600)],
+        [{ startMilliseconds: 0, durationMilliseconds: 0 }],
+      );
+      // Each run of a track is checked on its own.
+      await refusedEarly(
+        [opusWebm(1), jumpedOpusWebm(1, 25, 3_600)],
+        [
+          { startMilliseconds: 0, durationMilliseconds: 1_000 },
+          { startMilliseconds: 5_000, durationMilliseconds: 60_000 },
+        ],
+      );
+    },
+  );
+
+  test.skipIf(!hasFfmpeg)(
+    "a file brought in without a length is prepared at its own length",
+    async () => {
+      // A phone can't read a WebM or Ogg file's length, so it declares none.
+      const { prepared } = await preparedSpeech(
+        [opusWebm(8)],
+        [{ startMilliseconds: 0, durationMilliseconds: 0 }],
+      );
+      expect(Math.abs(prepared.durationMilliseconds - 8_000)).toBeLessThan(150);
+    },
+  );
+
+  test("audio that comes out far longer than declared is not kept", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "fake-ffmpeg-"));
+    try {
+      // Prints no packets for the timestamp check, then claims an hour of output.
+      const path = join(directory, "ffmpeg");
+      await writeFile(
+        path,
+        [
+          "#!/bin/sh",
+          "for last; do :; done",
+          '[ "$last" = "-" ] || printf x > "$last"',
+          "echo 'size=1kB time=01:00:00.00 bitrate=1kbits/s' >&2",
+        ].join("\n"),
+      );
+      await chmod(path, 0o755);
+      const header = new Uint8Array(64);
+      header.set([0x1a, 0x45, 0xdf, 0xa3]);
+      const error = await prepareRecordingTrackAudio({
+        chunks: [
+          { chunkNumber: 0, startMilliseconds: 0, durationMilliseconds: 1_000, objectKey: "k" },
+        ],
+        mimeType: "audio/webm",
+        ffmpegPath: path,
+        readChunk: async () => header,
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(RecordingAudioError);
+      expect((error as RecordingAudioError).code).toBe("invalid_audio");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   test("a track that does not start with a header is invalid", async () => {
     await expect(
       prepareRecordingTrackAudio({
@@ -477,59 +725,70 @@ describe("recording audio", () => {
   });
 
   test.skipIf(!hasFfmpeg)("finds the sound in a track, and none in a silent one", async () => {
+    const soundOf = async (bytes: Uint8Array, durationMilliseconds: number) =>
+      (
+        await detectRecordingSound({
+          audio: await speechPcm(bytes),
+          durationMilliseconds,
+          ffmpegPath,
+        })
+      ).sound;
     // However short a silent track is, it has no sound; a short tone is all sound.
-    expect(
-      await detectRecordingSound({
-        audio: { bytes: gatedOpusWebm(2, []), extension: "webm" },
-        durationMilliseconds: 2_000,
-        ffmpegPath,
-      }),
-    ).toEqual([]);
-    expect(
-      await detectRecordingSound({
-        audio: { bytes: opusWebm(2), extension: "webm" },
-        durationMilliseconds: 2_000,
-        ffmpegPath,
-      }),
-    ).toEqual([{ startMilliseconds: 0, endMilliseconds: 2_000 }]);
+    expect(await soundOf(gatedOpusWebm(2, []), 2_000)).toEqual([]);
+    expect(await soundOf(opusWebm(2), 2_000)).toEqual([
+      { startMilliseconds: 0, endMilliseconds: 2_000 },
+    ]);
     const near = (actual: number, expected: number) =>
       expect(Math.abs(actual - expected)).toBeLessThan(300);
-    const sound = await detectRecordingSound({
-      audio: {
-        bytes: gatedOpusWebm(80, [
-          [0, 5],
-          [40, 45],
-        ]),
-        extension: "webm",
-      },
-      durationMilliseconds: 80_000,
-      ffmpegPath,
-    });
+    const sound = await soundOf(
+      gatedOpusWebm(80, [
+        [0, 5],
+        [40, 45],
+      ]),
+      80_000,
+    );
     expect(sound).toHaveLength(2);
     near(sound[0]!.startMilliseconds, 0);
     near(sound[0]!.endMilliseconds, 6_000);
     near(sound[1]!.startMilliseconds, 39_000);
     near(sound[1]!.endMilliseconds, 46_000);
-    expect(
-      await detectRecordingSound({
-        audio: { bytes: gatedOpusWebm(30, []), extension: "webm" },
-        durationMilliseconds: 30_000,
-        ffmpegPath,
-      }),
-    ).toEqual([]);
+    expect(await soundOf(gatedOpusWebm(30, []), 30_000)).toEqual([]);
     // A short pause stays in.
     expect(
-      await detectRecordingSound({
-        audio: {
-          bytes: gatedOpusWebm(30, [
-            [0, 10],
-            [20, 30],
-          ]),
-          extension: "webm",
-        },
-        durationMilliseconds: 30_000,
-        ffmpegPath,
-      }),
+      await soundOf(
+        gatedOpusWebm(30, [
+          [0, 10],
+          [20, 30],
+        ]),
+        30_000,
+      ),
     ).toEqual([{ startMilliseconds: 0, endMilliseconds: 30_000 }]);
   });
+
+  test.skipIf(!hasFfmpeg)(
+    "reports the pauses within the sound, where a long track may be cut",
+    async () => {
+      const near = (actual: number, expected: number) =>
+        expect(Math.abs(actual - expected)).toBeLessThan(300);
+      // Talk with a 2 s and a 1 s pause, and a 0.2 s gap too short to cut in.
+      const detected = await detectRecordingSound({
+        audio: await speechPcm(
+          gatedOpusWebm(30, [
+            [0, 8],
+            [10, 15],
+            [16, 20],
+            [20.2, 30],
+          ]),
+        ),
+        durationMilliseconds: 30_000,
+        ffmpegPath,
+      });
+      expect(detected.sound).toEqual([{ startMilliseconds: 0, endMilliseconds: 30_000 }]);
+      expect(detected.pauses).toHaveLength(2);
+      near(detected.pauses[0]!.startMilliseconds, 8_000);
+      near(detected.pauses[0]!.endMilliseconds, 10_000);
+      near(detected.pauses[1]!.startMilliseconds, 15_000);
+      near(detected.pauses[1]!.endMilliseconds, 16_000);
+    },
+  );
 });

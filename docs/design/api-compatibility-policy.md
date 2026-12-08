@@ -51,7 +51,12 @@ under this policy:
 4. **Ingress formats.** Public routes that no SDK method calls, listed in
    `PUBLIC_INGRESS_ROUTES` (`scripts/public-api/surface.ts`), such as the
    OpenAI-compatible routes a stock OpenAI client calls.
-5. **Documented behaviour** of all of the above: defaults, error codes,
+5. **Embedding protocols.** The SDK session proxy and React client's public
+   REST/SSE protocol, customer-facing workspace/organization webhook envelopes
+   and signatures, credential-provider callbacks, and the public Codemode
+   operation/approval/result envelopes. Provider-owned callbacks below are
+   different from callbacks that Opengeni sends to an integrator.
+6. **Documented behaviour** of all of the above: defaults, error codes,
    limits and semantics that the SDK docs or types describe.
 
 The following are **internal**. They may change without notice:
@@ -61,8 +66,9 @@ The following are **internal**. They may change without notice:
   an existing public method `@internal` later is a removal.
 - Provider callbacks whose format the provider owns: Stripe, GitHub, Slack,
   and OAuth.
-- MCP transports, machine enrollment and NATS auth callout, and install
-  scripts.
+- Internal worker MCP transports, machine enrollment and NATS auth callout,
+  and install scripts. This does not exempt customer-facing tool callbacks or
+  the public Codemode operation protocol above.
 - The worker↔API and web↔API protocols, including the meaning of
   `x-opengeni-api-contract` for cookie sessions.
 - The database schema.
@@ -169,6 +175,8 @@ a versioning mechanism for integrations:
 | Published SDK routes | `bun run check:public-api`, over `scripts/public-api/published-sdk.gen.json` | Every exact registered route (`METHOD /path`) a recorded published `@opengeni/sdk` call resolved to is still registered |
 | Major releases | `scripts/ci/changeset-plan.ts` (PR fast checks and Batch) | The pending release plan does not release `@opengeni/sdk` or `@opengeni/react` as a major (directly or through the lockstep version group) unless every changeset declaring a major links an exception |
 | Contract parity | `packages/sdk/test/contract-parity.test.ts` | SDK wire types match `@opengeni/contracts` |
+| Published SDK integration | `bun test --timeout 240000 ./test/integration/sdk-compatibility.integration.ts` | Real npm clients against current HTTP/API, worker, database and storage; current source runs the same scenario |
+| Tested-version retention | `bun run check:public-api` | Exact pinned versions; removing an existing test pin fails, including after a major release or deprecation period |
 | Review | PR template "External API impact" | Behaviour, defaults and payload semantics the static checks cannot see |
 
 **Public surface diff.** `bun run check:public-api` regenerates
@@ -211,7 +219,43 @@ mode and whenever the impact plan touches `@opengeni/api-router`,
 `@opengeni/contracts`, `@opengeni/sdk`, or `@opengeni/react`, including
 anything those packages depend on. The changeset guard runs on every PR.
 
-### (g) Internal cutovers remain allowed
+### (g) Published SDK executable coverage
+
+The committed [matrix](../../test/integration/sdk-compatibility/versions.json)
+records a bounded regression baseline, not a limit on compatibility. It starts with the latest patch of
+each of the four most recent stable minor lines, plus every known customer pin
+(including canaries). On 2026-11-03, npm's `latest` is **4.6.1**, not the
+numerically greatest historical version or the repository's unpublished 6.5.1.
+The stable representatives are 4.3.1, 4.4.1, 4.5.0 and 4.6.1; CloudGeni pins
+5.5.2-canary.41014501986001. Patch releases within those lines remain additive;
+testing a representative does not permit breaking another patch.
+
+On release, review registry publication dates/tags and customer pins, add the
+new representative and retain old entries. The guard rejects removal of an
+existing test pin. A new major, an advancing four-minor window, a customer
+upgrading or an elapsed deprecation period does not retire compatibility.
+New known pins join the matrix even if they are outside those stable lines.
+Legacy exceptions below remain historical, not permission for new breaks.
+
+The integration lane runs sequentially, installs exact registry releases in
+separate temporary projects with lifecycle scripts disabled, and starts each
+consumer in a clean subprocess outside the monorepo. It never substitutes
+workspace packages for published clients. Current source runs the same flow.
+One disposable API/Postgres/NATS/object-storage stack serves the matrix. Only
+the model and Temporal dispatch are scripted; public request handling,
+authorization, persistence, worker execution and signed file transfer are real.
+The synthetic MCP provider's HTTPS address is mapped to its local HTTP fixture
+only at worker transport preparation. No paid provider or customer resource is
+used. Failures name the SDK version and integration path.
+
+This runs in the existing **integration tier**, not fast PR unit checks: full
+Batch/main CI and focused impact plans for API, SDK/React, contracts, core,
+worker/runtime, database, events, storage and testing changes select it. Changes
+to its fixtures select it too. Do not skip an old client to make a failure green;
+fix the regression while preserving the canonical compatibility policy. See the
+[coverage audit](../api-compatibility-testing.md) for boundaries and commands.
+
+### (h) Internal cutovers remain allowed
 
 Maintenance migrations, worker/web protocol changes, Temporal or NATS
 changes, and web-only route changes stay allowed if the public surface is
@@ -231,9 +275,12 @@ The pull-request template asks every change for its external API impact.
   - semantic behaviour changes.
 
   Review owns these, guided by the PR template and the major-changeset guard.
-- There is no behavioural old-SDK test suite yet. Add one, running a
-  published SDK against a candidate server, when an integration pattern
-  becomes load-bearing.
+- The published-SDK suite covers core integration flows, not every route. Add steps when
+  an integration pattern becomes load-bearing.
+- Package major ordering alone does not identify supported releases: the public
+  packages were reset to lockstep 1.x after earlier 7.x publications. Use the
+  explicit matrix and publication history, not a numeric maximum. The matrix
+  records tested versions, not a limit on the compatibility promise.
 
 ## Follow-ups
 
@@ -258,3 +305,7 @@ policy and are history; they are not precedents for new exceptions.
 | 2026-10-12 | Variable Sets are replaced by vaults: `/variable-sets` and `/environments` routes return 410 `variable_sets_removed`, legacy selection fields (`variableSetIds`, `variableSetId`, `environmentId`, `defaultVariableSetIds`) return 422 when they carry a value, and protected-fill site authentication is removed. SDK and React move to 2.0.0. | Founder-directed secrets overhaul shipped as one release: existing sets were migrated to vaults with the same ids and values, and the replacement (`client.vaults(workspaceId)`, `{{secret:…}}` references, `vaultPolicy`) ships in the same release. User-directed exception to the 90-day deprecation window, not a security exception. | 2.0.0 for vault methods; older SDKs keep working except for the removed Variable Set calls. | Requested by the managed-service operator; no outbound integrator notification was sent. |
 | 2026-10-21 | PR5165: `sessionRealtimeTransportKind` returns `websocket` instead of the deprecated `gateway` and `xai-subscription` names. Legacy negotiation helpers and transport starters remain available and deprecated. Ship the existing declaration unchanged: SDK/contracts minor, React patch. | Bendik (bendik@cloudgeni.ai) approved this **one-off** exception at **06:21 UTC on October 21, 2026**, recorded in PR5165 comment6309551766. The bounded audit found no known incompatible production consumer, not zero usage: historical Gateway counters, unidentified callers and unproven deployed bundles remain limits. This explicitly permits this change without the usual new-major/retained-behaviour sequence; it is not a security exception or a general policy relaxation. See the [release note](../../.changeset/realtime-kind-policy-exception.md) and [response compatibility disclosure](../../.changeset/realtime-response-compatibility-notes.md). | No new SDK revision refusal. Update consumers matching the old return names to `websocket`; response-validator and new-client/old-server limitations remain as disclosed. | Operator-approved exception; no outbound integrator notification is claimed. Independent review and normal release gates remain required. |
 | 2026-10-27 | Removed without the 90-day window: the first automation API and its webhook ingress, PR Review and the Opengeni Lens App, resumable transcription recordings, the retired Knowledge search routes, the `Deprecation`/`Sunset` headers with the SDK `onDeprecation` option, the response-header omission for SDKs up to 7.x, and the 410 answers on the removed Variable Set routes (they now answer 404; non-empty legacy selection fields still answer 422). | Pre-launch cleanup directed by the maintainer: these surfaces had no users. | None (no refusal) | Not applicable |
+| 2026-11-09 | PR7372: the public surface now describes `SaveGoogleDriveIntegrationSourceRequest` as an object with required `sources` and `idempotencyKey`, where it was recorded as `unknown`. | Security exception, description only: the CASA 6.1.1 upgrade moves zod off 4.4.3 (high-severity memory-exhaustion advisory), and zod 4.6 renders this `z.intersection` as one object instead of `allOf`. The contract schema and wire behavior are unchanged: both fields were always required, and the route has answered 410 since Knowledge source sync was retired. | None (no refusal) | Not applicable; no client-visible change |
+| 2026-11-09 | PR7395: `DELETE /v1/workspaces/{workspaceId}/agents/{agentId}/slack/{connectionId}` answers 409 `agent_slack_always_available` instead of taking a shared agent out of one Slack workspace; a shared agent is in every Slack workspace linked to its workspace. | Bendik (bendik@cloudgeni.ai) approved it at 12:39 UTC on November 9, 2026, recorded in [PR7395 comment6741026523](https://github.com/Cloudgeni-ai/opengeni/pull/7395#issuecomment-6741026523). The route had never shipped in a production release or a published SDK call path. Not a security exception or a general policy relaxation. | None (no refusal) | Not applicable |
+| 2026-12-07 | PR8581: creating an organization API key (`POST /v1/organizations/{organizationId}/api-keys`) or changing its access (`PATCH …/api-keys/{apiKeyId}`) answers 403 naming the permissions the caller can't give wherever the key reaches. A key for every workspace gets only what the caller can give in any workspace. A `PATCH` checked against a stale read of the key answers 409. Starting a chat (`POST /v1/workspaces/{workspaceId}/sessions`), changing its tool policy (`PUT …/sessions/{sessionId}/tool-policy`) or creating a schedule (`POST …/scheduled-tasks`) with organization powers in the agent permissions answers 403 unless the caller holds each in their own organization grant. | Security exception: an organization admin who isn't the owner, or an agent or personal key acting as a person, could mint or widen a key with permissions they don't hold (for example `secrets:read`). Also, a Workspace admin who isn't the owner could give a chat's agent `account:admin`, which its token carried to organization routes as the owner's administration. Newly refused: such admins asking for `secrets:read` or `members:manage` beyond their own workspaces; chat agent tokens asking for keys that reach every workspace, or for keys holding `api_keys:manage` or `usage_allowances:manage` without `account:admin`; chats, tool policies and schedules given organization powers the caller doesn't hold in their organization grant. Anything holding the owner's literal `account:admin` (the owner signed in, and agents given the owner's administration) and organization keys are unchanged, and the owner's agent without it stays within its access setting; existing keys and chats are not narrowed. Measured read-only in production on 2026-12-07: 84 active organization keys, none on admin-created service accounts; no session, schedule or trusted issuer with any organization power in its agent permissions; every active personal key holding `api_keys:manage` belongs to an owner and also holds `account:admin`. The web form shows what the admin can't give before submitting. | None (no SDK revision refusal) | No integrator affected in production; no outbound notification sent. |
+| 2026-12-08 | PR8642: the `earlierTurnToolOutput` workspace setting is retired. `PATCH /v1/workspaces/{workspaceId}/settings` still accepts `"keep"`, `"clear"` or `null` and still rejects other values, and stored values are kept and returned, but `"clear"` no longer trims earlier turns' tool output from the model's copy of a chat. The SDK and contract types stay, marked deprecated. | Bendik (bendik@cloudgeni.ai) decided to remove the setting (Engineer decision eng-cloudgeni-clear-old-tool-output, December 8, 2026): how long a chat runs is the user's choice, not a workspace opt-in. The trimming behaviour was documented only in SDK canaries (6.46.x, 6.47.1); the stable SDK never described it. Measured read-only on 2026-12-08: 0 of 3,279 production workspaces and 0 of 508 staging workspaces have the field set to `"clear"`. Not a security exception or a general policy relaxation. | None (no SDK revision refusal); request and response shapes are unchanged. | No workspace uses the behaviour; no outbound notification sent. |

@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import { bindMcpTelemetry, withMcpCallIdentity, measureMcpPhase } from "@opengeni/observability";
 import Ajv, {
@@ -12,12 +13,14 @@ import Ajv2020 from "ajv/dist/2020.js";
 import { schemaPatternEngine } from "./schema-pattern";
 import { repairStringEncodedArguments } from "./string-encoded-arguments";
 import {
+  ATTEMPT_TOOL_CATALOG_MAX_BYTES,
+  ATTEMPT_TOOL_CATALOG_MAX_ENTRIES,
   TOOL_GATEWAY_CATALOG_VERSION,
   ToolGatewayCallRequest,
   ToolGatewayCatalog,
   ToolGatewayCatalogEntry,
   ToolGatewayResult,
-  isToolResultSpilledReceipt,
+  isModelToolResultStoreView,
   executableToolSchema,
   type ToolGatewayCaller,
   type ToolGatewayCatalog as ToolGatewayCatalogValue,
@@ -74,6 +77,11 @@ export type ToolGatewayDefinition = Omit<ToolGatewayCatalogEntryValue, "codemode
   }) => Promise<void> | void;
   /** In-process execution lifecycle; never enters the public catalog or its digest. */
   lifecycle?: ToolGatewayCallLifecycle;
+  /**
+   * In-process: reference names of tools a model call with these arguments
+   * makes available. Never enters the public catalog or its digest.
+   */
+  discloses?: (args: Record<string, unknown>) => Promise<readonly string[]>;
   execute: (
     args: Record<string, unknown>,
     context: ToolGatewayExecutionContext,
@@ -294,18 +302,11 @@ export class ToolGateway {
     if (!definition) {
       throw new ToolGatewayToolNotFoundError();
     }
+    // Arguments first: a call that can never run is rejected as such, never
+    // reported as needing an approval it could not use.
+    const callArguments = admitInput(definition, request.arguments);
     if (!this.resolveApproval && this.requireApproval?.(definition.entry, caller, context)) {
       throw new ToolGatewayApprovalRequiredError();
-    }
-    let callArguments = request.arguments;
-    if (!definition.validateInput(callArguments)) {
-      const repaired = repairableInputSize(callArguments)
-        ? repairStringEncodedArguments(callArguments, definition.diagnoseInput())
-        : undefined;
-      if (!repaired) throw inputValidationError(definition, callArguments);
-      // Report what is still wrong after the repair, not what it fixed.
-      if (!definition.validateInput(repaired)) throw inputValidationError(definition, repaired);
-      callArguments = repaired;
     }
     if (
       caller.kind === "model" &&
@@ -406,7 +407,7 @@ export class ToolGateway {
                 const outputMatchesSchema =
                   result.structuredContent !== undefined &&
                   definition.validateOutput(result.structuredContent);
-                if (!outputMatchesSchema && !isToolResultSpilledReceipt(result.structuredContent)) {
+                if (!outputMatchesSchema && !isModelToolResultStoreView(result)) {
                   throw new ToolGatewayOutputValidationError();
                 }
               }
@@ -445,17 +446,7 @@ export class ToolGateway {
   }
 
   async callModel(input: ModelToolGatewayCall): Promise<ToolGatewayResultValue> {
-    const definition = this.byModelName.get(input.modelName);
-    if (!definition) {
-      throw new ToolGatewayToolNotFoundError();
-    }
-    if (
-      input.expectedIdentity !== undefined &&
-      identityKey(input.expectedIdentity) !== identityKey(definition.entry.identity)
-    ) {
-      // Two tools claimed this model name and the catalog kept the other one.
-      throw new ToolGatewayToolNotFoundError();
-    }
+    const definition = this.modelDefinition(input);
     const call = {
       operationId: input.operationId ?? randomUUID(),
       catalogDigest: this.catalogDigest,
@@ -479,6 +470,54 @@ export class ToolGateway {
       await this.prepareCallWithModelApproval(call, context, modelApprovalConfirmed)
     ).execute();
   }
+
+  /**
+   * The arguments a model call would run with, checked exactly as `callModel`
+   * checks them: the same compiled input schema and the same repair of
+   * string-encoded values. Approval hooks run this before asking anyone, so
+   * a call that can never run is rejected instead of reviewed, and a review
+   * shows the repaired arguments the call will actually execute with.
+   * Throws `ToolGatewayInputValidationError` for arguments the call would
+   * reject, and `ToolGatewayToolNotFoundError` when `callModel` would not
+   * find the tool. Authorization, approval and execution are not touched.
+   */
+  admitModelArguments(
+    input: Pick<ModelToolGatewayCall, "modelName" | "arguments" | "expectedIdentity">,
+  ): Record<string, unknown> {
+    return admitInput(this.modelDefinition(input), input.arguments);
+  }
+
+  private modelDefinition(
+    input: Pick<ModelToolGatewayCall, "modelName" | "expectedIdentity">,
+  ): CompiledDefinition {
+    const definition = this.byModelName.get(input.modelName);
+    if (!definition) {
+      throw new ToolGatewayToolNotFoundError();
+    }
+    if (
+      input.expectedIdentity !== undefined &&
+      identityKey(input.expectedIdentity) !== identityKey(definition.entry.identity)
+    ) {
+      // Two tools claimed this model name and the catalog kept the other one.
+      throw new ToolGatewayToolNotFoundError();
+    }
+    return definition;
+  }
+}
+
+/** Validate call arguments, repairing string-encoded values the schema expects decoded. */
+function admitInput(
+  definition: CompiledDefinition,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  if (definition.validateInput(args)) return args;
+  const repaired = repairableInputSize(args)
+    ? repairStringEncodedArguments(args, definition.diagnoseInput())
+    : undefined;
+  if (!repaired) throw inputValidationError(definition, args);
+  // Report what is still wrong after the repair, not what it fixed.
+  if (!definition.validateInput(repaired)) throw inputValidationError(definition, repaired);
+  return repaired;
 }
 
 /**
@@ -494,7 +533,9 @@ export type ToolGatewayCatalogWarning = {
     | "duplicate_model_name"
     | "path_disambiguated"
     | "path_unavailable"
-    | "invalid_definition";
+    | "invalid_definition"
+    | "catalog_entry_limit"
+    | "catalog_byte_limit";
   serverId: string;
   toolName: string;
   modelName: string;
@@ -563,6 +604,7 @@ function admitToolGatewayDefinitions(
         requiresProviderPreflight: _requiresProviderPreflight,
         preflightCall: _preflightCall,
         lifecycle: _lifecycle,
+        discloses: _discloses,
         codemodePath: _path,
         ...entryInput
       } = definition;
@@ -651,6 +693,53 @@ function invalidDefinitionReason(error: unknown): string {
   return error instanceof Error ? error.message.slice(0, 256) : "invalid definition";
 }
 
+/** Room left in the catalog byte limit for its scope fields and digest. */
+const TOOL_GATEWAY_CATALOG_ENVELOPE_RESERVE_BYTES = 64 * 1024;
+
+/**
+ * Keep the catalog inside its entry and byte limits by leaving tools out
+ * instead of failing the build. Built-in tools are kept before connector
+ * (`mcp`, `codex_apps`) tools; within each group, tools are kept in order of
+ * server id and tool name. The catalog keeps its definition order.
+ */
+function fitToolGatewayCatalogLimits<T extends AdmittedDefinition & { path: string[] }>(
+  candidates: readonly T[],
+  warnings: ToolGatewayCatalogWarning[],
+  limits: { maxEntries: number; maxBytes: number } = {
+    maxEntries: ATTEMPT_TOOL_CATALOG_MAX_ENTRIES,
+    maxBytes: ATTEMPT_TOOL_CATALOG_MAX_BYTES - TOOL_GATEWAY_CATALOG_ENVELOPE_RESERVE_BYTES,
+  },
+): T[] {
+  const isConnector = (candidate: T) =>
+    candidate.entry.source === "mcp" || candidate.entry.source === "codex_apps" ? 1 : 0;
+  // Stable ids, not listing or connection order, decide what is kept, so the
+  // same tools give the same catalog on every turn and replica.
+  const order = [...candidates].sort(
+    (left, right) =>
+      isConnector(left) - isConnector(right) ||
+      compareCanonicalStrings(left.entry.identity.serverId, right.entry.identity.serverId) ||
+      compareCanonicalStrings(left.entry.identity.toolName, right.entry.identity.toolName),
+  );
+  const kept = new Set<T>();
+  let bytes = 2;
+  for (const candidate of order) {
+    const size = Buffer.byteLength(
+      JSON.stringify({ ...candidate.entry, codemodePath: candidate.path }),
+      "utf8",
+    );
+    const added = size + (kept.size > 0 ? 1 : 0);
+    if (kept.size + 1 > limits.maxEntries) {
+      warnings.push({ ...warningSubject(candidate.definition), code: "catalog_entry_limit" });
+    } else if (bytes + added > limits.maxBytes) {
+      warnings.push({ ...warningSubject(candidate.definition), code: "catalog_byte_limit" });
+    } else {
+      kept.add(candidate);
+      bytes += added;
+    }
+  }
+  return candidates.filter((candidate) => kept.has(candidate));
+}
+
 export function prepareToolGatewayDefinitions(
   definitions: readonly ToolGatewayDefinition[],
   options: PrepareToolGatewayDefinitionsOptions = {},
@@ -658,10 +747,13 @@ export function prepareToolGatewayDefinitions(
   const warnings: ToolGatewayCatalogWarning[] = [];
   const admittedDefinitions = admitToolGatewayDefinitions(definitions, warnings);
   const paths = allocateToolPaths(admittedDefinitions, warnings);
-  const admitted = admittedDefinitions.flatMap((candidate, index) => {
-    const path = paths[index];
-    return path ? [{ ...candidate, path }] : [];
-  });
+  const admitted = fitToolGatewayCatalogLimits(
+    admittedDefinitions.flatMap((candidate, index) => {
+      const path = paths[index];
+      return path ? [{ ...candidate, path }] : [];
+    }),
+    warnings,
+  );
   if (warnings.length > 0) {
     (options.onWarnings ?? logToolGatewayCatalogWarnings)(warnings);
   }

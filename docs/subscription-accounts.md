@@ -211,7 +211,12 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
   not a user setting. Verification: `packages/subscriptions/test/policy.test.ts`.
 - **SUB-ELIG-04** Credential health and allocator eligibility are separate.
   Reconnecting restores health without silently changing allocator
-  eligibility. Verification: `packages/db/test/helpers/subscription-core-conformance.ts`.
+  eligibility. A generic Claude subscription HTTP 403 permission error
+  quarantines the connection until reconnect. Automatic
+  work re-places through normal failover. Model suspension, safety refusals,
+  stream permission errors, untyped HTTP failures, and API-key failures don't
+  quarantine a subscription.
+  Verification: `packages/db/test/helpers/subscription-core-conformance.ts`.
 - **SUB-ELIG-05** A personal connection serves only its owner's own work: in
   their Personal workspace, or their own newly accepted turns in another
   workspace after an explicit choice or where they turned the account on for
@@ -221,10 +226,14 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
   it, or an explicit choice, into the turn as consent restricted to that exact
   session and connection, so another sender never inherits it. A turn without
   a signed-in initiating person (scheduled and service turns) gets no such
-  consent. Live membership, resource generation and effective
+  consent. One service turn is its owner's own: an Only me meeting summary
+  (`docs/recordings.md`), whose chat the database proved belongs to the
+  owner of that Only me meeting, freezes that owner's own accounts as their
+  first message in the chat would. Live membership, resource generation and effective
   personal-account policy still apply. Verification:
   `packages/db/test/helpers/subscription-core-conformance.ts`,
-  `packages/db/test/subscription-shared-personal-choice-postgres.test.ts`.
+  `packages/db/test/subscription-shared-personal-choice-postgres.test.ts`,
+  `apps/worker/test/meeting-summary-postgres.test.ts`.
 - **SUB-ELIG-06** Unknown or stale quota stays unknown. Missing metadata never
   manufactures exhaustion: an account with unknown quota is eligible and
   counts as able to serve. Ordinary primary/spread ordering applies equally
@@ -346,7 +355,12 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
   (D-47). Portable sessions retain the normal failover contract.
   Verification: `packages/subscriptions/test/policy.test.ts`.
 - **SUB-FAIL-10** Voice, transcription and media generation do not fail over
-  across providers in the first release. Verification: pending (consumers).
+  across providers in the first release. One exception for transcription: a
+  subscription that answers "out of credit" heard nothing, so the workspace's
+  "try another provider" setting may send that audio to the next provider,
+  and the spent provider is tried last for that workspace for 15 minutes.
+  Verification: `packages/core/test/speech-to-text-deployment.test.ts`,
+  `apps/api/test/xai-subscription-core.test.ts`.
 - **SUB-FAIL-11** Failover within one turn is bounded and recorded per account,
   so a turn cannot alternate between failing accounts indefinitely.
   Verification: `packages/db/test/subscription-core-serving-policy-postgres.test.ts`, `apps/worker/test/claude-core-settlement.test.ts`.
@@ -354,12 +368,18 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
 ### Durable waits and recovery
 
 - **SUB-WAIT-01** Work waits only when nothing eligible has capacity, or when
-  SUB-SEL-04 or SUB-FAIL-05 forbids moving. Verification: `packages/db/test/subscription-core-waiter-candidates-postgres.test.ts`.
+  SUB-SEL-04 or SUB-FAIL-05 forbids moving. A new Codex chat turn fails instead
+  when the only blockers across its usable candidates are recorded model
+  entitlement refusals. Verification: `packages/db/test/subscription-core-waiter-candidates-postgres.test.ts`.
 - **SUB-WAIT-02** A wait is durable, explains its reason and expected reset
   where known, and resumes automatically when capacity returns or the pool
-  changes. Verification: `packages/db/test/helpers/subscription-core-conformance.ts`, `test/integration/subscription-core-codex-wait.integration.ts`.
+  changes. It resumes the turn only when the turn's own placement would run, and
+  a resume that finds no capacity waits on rather than ending the turn (D-54).
+  Verification: `packages/db/test/helpers/subscription-core-conformance.ts`, `test/integration/subscription-core-codex-wait.integration.ts`, `apps/worker/test/subscription-core-codex-waits.test.ts`, `packages/db/test/subscription-core-codex-waits-postgres.test.ts`.
 - **SUB-WAIT-03** Waits survive worker loss, workflow continue-as-new and
-  replay of existing workflow histories. Verification: `test/integration/subscription-core-codex-wait.integration.ts`.
+  replay of existing workflow histories. A parked wait sleeps in a fresh, short
+  workflow run, so waking it replays only a few events however long it has
+  waited. Verification: `test/integration/subscription-core-codex-wait.integration.ts`, `test/integration/temporal-workflow.integration.ts`.
 - **SUB-WAIT-04** Pause, resume and cancel are respected while waiting.
   Verification: `test/integration/subscription-core-codex-wait.integration.ts`.
 - **SUB-WAIT-05** A wait that cannot be armed surfaces as an explicit,
@@ -578,6 +598,9 @@ by the implementer and recorded here; consequential ones are escalated.
 | D-51 | 2026-10-30 | Supersedes the remaining pool readings of D-42 and D-50: who manages a shared connection never decides which models exist or which shared connections a turn may use. Claude catalog readiness, organization-model admission, the funding check and placement count the same connections (`listSubscriptionCoreServingConnections`: shared connections reaching the workspace, plus the subject's own personal connections in their own Personal workspace) for every Claude model id form (`workspace-claude-subscription/`, `organization-claude-subscription/` and the canonical `claude/`). Background work keeps its accepted carrier: a frozen record that accepted shared capacity under either legacy pool may use every shared connection reaching the workspace, and one without shared capacity keeps personal connections only. Workspace model policy treats every Claude subscription provider id as one provider, allowed when the canonical or the organization id is listed. See `docs/design/subscription-model-ids-without-pools.md`. |
 | D-52 | 2026-10-30 | Supersedes the last clause of D-50 ("making it serve more workspaces makes it the organization's"): sharing never changes a connection's owner. A workspace's own connection may also serve other shared workspaces, chosen one by one, and stays that workspace's: its administrators and the organization's administrators manage it. Organization administrators choose those workspaces from the organization's list. The owning workspace's administrators can add a workspace they also administer, and can remove any. An administrator of a workspace it serves can remove it from that workspace but can't change it. A workspace's own connection never serves a Personal workspace, every shared workspace including later ones, or chosen people: that needs the organization to own it, and an organization administrator moves it there explicitly (`moveToOrganization`), after which the workspace's administrators no longer manage it. Connections that D-50 already gave to the organization stay the organization's. Migration 1166 replaces the owner-reach guard (other workspaces must be shared ones) and adds the managing-workspace and receiving-workspace row policies. |
 | D-53 | 2026-10-30 | The product owner decided that a turn uses its person's own subscription first, where they turned it on (SUB-SEL-01, SUB-SEL-02, SUB-ELIG-05). A person's own Codex, Claude or SuperGrok account is used automatically in their Personal workspace and, in any other workspace, for the turns they themselves send there once they turn it on for that workspace, in shared and Only me chats alike, before the organization's accounts. Other people's turns never use it. Turned on is the owner's standing `subscription_connection.use` user-resource grant for that workspace, so it reuses the existing personal-resource authority, revocation and organization veto instead of a new setting; an account added from a shared workspace starts turned on there. Acceptance freezes it into the turn as consent restricted to that session and connection (the same shape as an explicit shared-session choice, at most one account per provider per turn), and in a shared chat the database refuses an automatic binding to a personal account without it. Turning it off applies from the next accepted turn. Turns without a signed-in initiating person, such as scheduled and service turns, never use it. This supersedes D-03, D-12, D-27 and D-28's opt-in path and D-42's personal-fallback order: the per-person fallback opt-in and the organization's "personal fallback allowed" setting are retired, still stored and returned but read by nothing. Existing opt-ins are deliberately not converted into grants, because that would silently widen where an account is used, from Only me chats after shared accounts ran out to every turn the person sends. |
+| D-54 | 2026-11-12 | Implementer decision, for SUB-WAIT-01 and SUB-WAIT-02: a waiter resumes its turn only when the turn's own placement would run. Before it judges, a Codex waiter re-reads the accounts' usage and live model lists, as the resumed turn does before it places, because placement counts an account whose list has expired as possibly serving the model. Without that read the waiter resumed turns onto an account that does not offer the model (or its Ultrafast tier), and quoted the reset of an account that cannot serve it. A resume that still finds no capacity (another turn took it) backs the next resume off, 30 seconds to 15 minutes, and never ends the turn: the former ten-resumption limit and its terminal codes are retired for new waits, and Retry still clears turns that failed with them. The person's notice says the message will be answered as soon as an account has room, and names a time only when placement knows the earliest reset of an account that can serve the turn. |
+| D-55 | 2026-11-24 | Product owner decision, for SUB-SEL-04 and SUB-WAIT-01, keeping D-24 and D-46: an explicit choice stays honoured and is never overridden, but a turn waiting on it says that the pin is the cause. Such a wait (`pinned_account_unavailable`, `pinned_account_disabled`, `pinned_account_ineligible`) names the pinned account by a non-email label when it has one, says when that account has room again when placement knows, and offers switching the chat back to automatic account choice (the existing session account choice with `connectionId: null`, which applies to the waiting turn) as the way to continue sooner. A model switch is not offered for it, because the pin keeps the turn on its account whatever the model. The person's inbox notice, a worker's parent notice (`child_waiting_capacity`), the timeline and the composer say the same; the composer offers the switch as one action. Before this, a chat pinned to an account that was out for days waited under a notice that said to switch models, which did not help. |
+| D-56 | 2026-11-25 | Implementer decision, for SUB-ELIG-05 and SUB-WAIT-01, keeping D-53: a turn a person did not send (a service turn such as meeting notes, or another person's turn) never uses their own account, but when it waits for Codex usage in their Personal workspace while their own account has room for the chat's model, the composer says why their account is not used and offers one action, continuing the chat themselves. That action is a Steer of "Continue" as the viewer on the chat's own model, which takes over the wait (also after a pause released it, when a plain Send would queue behind the turn) and freezes their own authority under D-53. The notice needs positive evidence: the active turn's `turn.queued` initiator is not the viewer, the chat's newest wait is that turn's Codex usage wait with no later start or resume of it, and the viewer's own account is active, choosable, allowed the model and not known to be out of usage. Shared workspaces keep the existing guidance. |
 
 ### Open decisions
 
@@ -644,15 +667,15 @@ The former shadow protocol had these isolation guarantees:
   only through its frozen initiating human and never through an empty subject.
   A personal (user-scope) pool is read as that human, as the legacy selector
   reads it; other pools never read personal rows;
-- its statements are SELECTs in one transaction, bounded by
-  `OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS` (default 250 ms, at most
-  1000 ms), and no statement starts after that deadline. The transaction is
+- its statements were SELECTs in one transaction, bounded by a 250 ms
+  timeout, and no statement started after that deadline. The transaction was
   `READ ONLY` for Codex. For Claude and SuperGrok, the credentials' row
   security records and removes its own transient capability row, exactly as
   legacy reads of those pools do, so those reads are not `READ ONLY`.
 
-`OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED=false` turns it off; it is on by
-default. It records only content-free data, in fixed-label metrics:
+It recorded only content-free data, in fixed-label metrics. Its former
+settings, `OPENGENI_SUBSCRIPTION_CORE_SHADOW_ENABLED` and
+`OPENGENI_SUBSCRIPTION_CORE_SHADOW_TIMEOUT_MS`, are now ignored:
 
 - `opengeni_subscription_core_shadow_comparisons_total{provider,parity,placement}`:
   whether the legacy account is inside the core's eligible set (security

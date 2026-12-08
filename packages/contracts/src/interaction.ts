@@ -1801,6 +1801,19 @@ export const BrowserDownloadSaveResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type BrowserDownloadSaveResponse = z.infer<typeof BrowserDownloadSaveResponse>;
 
+/** Returned only to save callers opting in with respondAsync=true. */
+export const BrowserDownloadSaveProgress = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      state: z.literal("uploading"),
+      operationId: primitives.uuid,
+      downloadId: primitives.uuid,
+      retryAfterMs: primitives.nonnegativeInteger.max(60_000),
+    })
+    .strict(),
+);
+export type BrowserDownloadSaveProgress = z.infer<typeof BrowserDownloadSaveProgress>;
+
 /** Controller-private, narrow object authority for publishing one exact
  * completed download. Signed URLs and headers never appear in public SDK or
  * durable controller receipts. */
@@ -1833,6 +1846,23 @@ export const BrowserDownloadExportReceipt = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type BrowserDownloadExportReceipt = z.infer<typeof BrowserDownloadExportReceipt>;
+
+/** Controller-private bounded wait for the same export operation. */
+export const BrowserDownloadUploadRequest = /* @__PURE__ */ defineSchema(() =>
+  BrowserDownloadExportRequest.extend({ waitMs: primitives.nonnegativeInteger.max(60_000) }),
+);
+export type BrowserDownloadUploadRequest = z.infer<typeof BrowserDownloadUploadRequest>;
+
+export const BrowserDownloadUploadStatus = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      operationId: primitives.uuid,
+      downloadId: primitives.uuid,
+      receipt: BrowserDownloadExportReceipt.nullable(),
+    })
+    .strict(),
+);
+export type BrowserDownloadUploadStatus = z.infer<typeof BrowserDownloadUploadStatus>;
 
 /** One browser recording as its controller reports it. */
 export const BrowserRecordingSummary = /* @__PURE__ */ defineSchema(() =>
@@ -2392,6 +2422,8 @@ const browserActionVariants = [
       height: z.number().int().min(240).max(4_096),
       mobile: primitives.boolean,
       deviceScaleFactor: z.number().min(0.5).max(4).optional(),
+      /** Fit a viewer panel without replacing an explicitly set viewport. */
+      mode: z.literal("fit").optional(),
     })
     .strict(),
   /** Ends viewport emulation: the tab returns to the window's own size and scale. */
@@ -2726,6 +2758,47 @@ export const InteractionError = /* @__PURE__ */ defineSchema(() =>
 );
 export type InteractionError = z.infer<typeof InteractionError>;
 
+/**
+ * Why a website the browser was asked to load failed, when the failure is on
+ * the website's side rather than the browser's or its controller's: its server
+ * did not answer, its name did not resolve, the connection to it failed, its
+ * TLS certificate or handshake failed, or it answered with a response the
+ * browser could not use.
+ */
+export const INTERACTION_DESTINATION_FAILURE_REASONS = [
+  "destination_not_answered",
+  "destination_name_not_resolved",
+  "destination_connection_failed",
+  "destination_tls_failed",
+  "destination_response_invalid",
+] as const;
+export type InteractionDestinationFailureReason =
+  (typeof INTERACTION_DESTINATION_FAILURE_REASONS)[number];
+
+/**
+ * Operator-only classification of why an interaction failed or ended with an
+ * unknown outcome, for metrics and logs. A controller sends it beside, never
+ * inside, the interaction error, so callers and models are shown the same
+ * error with or without it. It is either a destination-side reason, or the
+ * specific error code behind a generic `outcome_unknown` (an action that
+ * failed with `timeout` after it had already sent input, say).
+ */
+export type InteractionFailureReason =
+  | InteractionError["code"]
+  | InteractionDestinationFailureReason;
+
+const INTERACTION_FAILURE_REASONS: ReadonlySet<string> = new Set<string>([
+  ...InteractionError.shape.code.options,
+  ...INTERACTION_DESTINATION_FAILURE_REASONS,
+]);
+
+/** Validates a failure reason received from another process. */
+export function parseInteractionFailureReason(value: unknown): InteractionFailureReason | null {
+  return typeof value === "string" && INTERACTION_FAILURE_REASONS.has(value)
+    ? (value as InteractionFailureReason)
+    : null;
+}
+
 /** Upper bound on distinct secret references one interaction command may carry. */
 export const INTERACTION_MAX_SECRET_VALUES = 64;
 
@@ -2775,14 +2848,9 @@ export const BrowserWorkspaceFileAuthority = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       fileId: primitives.uuid,
-      safeFilename: z
-        .string()
-        .min(1)
-        .max(240)
-        .regex(/^[A-Za-z0-9._ -]+$/u)
-        .refine((value) => value !== "." && value !== "..", {
-          message: "safe filename must be one path segment",
-        }),
+      safeFilename: z.string().min(1).max(240).refine(isPortableUploadFilename, {
+        message: "safe filename must be one portable path segment",
+      }),
       sizeBytes: z.number().int().nonnegative().max(5_000_000_000),
       sha256: sha256Hex.nullable(),
       download: z
@@ -2795,6 +2863,20 @@ export const BrowserWorkspaceFileAuthority = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type BrowserWorkspaceFileAuthority = z.infer<typeof BrowserWorkspaceFileAuthority>;
+
+/** A file name a controller can write on any platform as one path segment,
+ * with letters of every script (`Rørføring – rev A (2).pdf`): no path
+ * separator, control character or character Windows forbids, not `.` or `..`,
+ * and at most 240 UTF-8 bytes. */
+export function isPortableUploadFilename(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value !== "." &&
+    value !== ".." &&
+    !/[\u0000-\u001f\u007f/\\<>:"|?*]/u.test(value) &&
+    new TextEncoder().encode(value).byteLength <= 240
+  );
+}
 
 export const BrowserWorkspaceFileStageRequest = /* @__PURE__ */ defineSchema(() =>
   z
@@ -3454,6 +3536,14 @@ export const BROWSER_ACTION_RECEIPT_NOTES_VERSION = 2;
  * Controllers that predate the field ignore the parameter, and callers that
  * do not send it never receive the field. */
 export const BROWSER_OBSERVATION_NOTICES_PARAMETER = "notices";
+
+/** Query parameter (value "1") by which a caller asks a browser controller to
+ * include the operator-only `failureReason` (see InteractionFailureReason) in
+ * an action receipt it returns. It is not part of BrowserActionReceipt: the
+ * caller removes it before parsing the receipt and never passes it on.
+ * Controllers that predate it ignore the parameter, and callers that do not
+ * send it never receive the field. */
+export const BROWSER_ACTION_RECEIPT_FAILURE_REASON_PARAMETER = "receiptFailureReason";
 
 export const BrowserActionReceipt = /* @__PURE__ */ defineSchema(() =>
   z
@@ -4427,6 +4517,10 @@ export const BrowserPasskeyEvent = /* @__PURE__ */ defineSchema(() =>
         /** Top-level origin of the page that registered it, when known. */
         origin: z.string().max(2_048).nullable(),
         credential: BrowserPasskeyCredentialMaterial,
+        /** The owner of the credential set loaded when the page registered it
+         *  (null when none was named). Returned only to a caller that names
+         *  its own owner. */
+        owner: primitives.nullableUuid.optional(),
       })
       .strict(),
     z
@@ -4450,7 +4544,12 @@ export const BROWSER_MAX_PASSKEY_CREDENTIALS = 256;
 export const BROWSER_MAX_PASSKEY_EVENTS = 256;
 
 /** Controller-private. `credentials` replaces the loaded set (null keeps it).
- * Events stay pending in browserd until a later sync acknowledges them. */
+ * Events stay pending in browserd until a later sync acknowledges them.
+ * `owner` names the agent attempt the caller syncs for. It travels as the
+ * `owner` query parameter, which controllers that predate it ignore; a
+ * controller that knows it records the owner of each replacement set, stamps
+ * registrations with it, and never carries one owner's unacknowledged
+ * registrations into another owner's set. */
 export const BrowserPasskeySyncRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -4462,6 +4561,7 @@ export const BrowserPasskeySyncRequest = /* @__PURE__ */ defineSchema(() =>
         .max(BROWSER_MAX_PASSKEY_CREDENTIALS)
         .nullable(),
       acknowledgeEventIds: z.array(primitives.uuid).max(BROWSER_MAX_PASSKEY_EVENTS),
+      owner: primitives.nullableUuid.optional(),
     })
     .strict(),
 );
@@ -4477,6 +4577,8 @@ export const BrowserPasskeySyncResponse = /* @__PURE__ */ defineSchema(() =>
       events: z.array(BrowserPasskeyEvent).max(BROWSER_MAX_PASSKEY_EVENTS),
       /** Sent only when the caller opts into backup-flag negotiation. */
       supportsBackupFlags: z.literal(true).optional(),
+      /** Sent only when the caller names an owner: registrations carry theirs. */
+      supportsOwners: z.literal(true).optional(),
     })
     .strict(),
 );

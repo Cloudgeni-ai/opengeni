@@ -46,10 +46,16 @@ async fn a_release_s_image_is_built_by_a_host_and_new_creates_start_from_it() {
         .seen()
         .iter()
         .filter(
-            |seen| matches!(&seen.envelope.request, Request::Prepare { image } if image == SOURCE),
+            |seen| matches!(&seen.envelope.request, Request::Prepare { image, .. } if image == SOURCE),
         )
         .count();
     assert_eq!(asks, 2, "asked once to build and once more to learn it was");
+    // Each ask names the image the name started from, for the host to
+    // build over (ADR 40).
+    assert!(host.seen().iter().all(|seen| match &seen.envelope.request {
+        Request::Prepare { before: asked, .. } => *asked == Some(before),
+        _ => true,
+    }));
 
     let (status, body) = fleet
         .post(
@@ -66,6 +72,79 @@ async fn a_release_s_image_is_built_by_a_host_and_new_creates_start_from_it() {
             _ => None,
         });
     assert_eq!(created, Some(Some(built)), "the create starts from it");
+
+    // Every live host is asked to keep it ahead of its creates, fetched
+    // over the image before it (ADR 41).
+    until(
+        Duration::from_secs(30),
+        "the host is asked to keep it",
+        async || {
+            host.seen().iter().any(|seen| {
+                matches!(
+                    seen.envelope.request,
+                    Request::Keep { image, before: Some(was) } if image == built && was == before
+                )
+            })
+        },
+    )
+    .await;
+}
+
+/// A create in a new fleet, of a name its release builds an image for
+/// that no image stands for yet, waits for the first build and starts
+/// from it. Before, it was refused as naming no image ("no such image"),
+/// for the minutes the first host took to join and build it.
+#[tokio::test]
+async fn a_create_in_a_new_fleet_waits_for_its_image_s_first_build() {
+    let fleet = Fleet::start_with_sources(&[("sandbox", SOURCE)], |_| {}).await;
+    let settings = fleet.running.service.settings();
+    assert_eq!(settings.image_named("sandbox"), None, "nothing built yet");
+    let create = fleet.post(
+        "/v1/sandboxes",
+        serde_json::json!({ "image": "sandbox", "vcpus": 1, "memory_mib": 256 }),
+    );
+    let join = async {
+        // The create is under way before any host has joined.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        fleet.host("host-a.example").await
+    };
+    let ((status, body), host) = tokio::join!(create, join);
+    assert_eq!(status, 201, "create: {body}");
+    let built = built_from(SOURCE);
+    let created = host
+        .seen()
+        .into_iter()
+        .find_map(|seen| match seen.envelope.request {
+            Request::Create { config, .. } => Some(config.image),
+            _ => None,
+        });
+    assert_eq!(created, Some(Some(built)), "it starts from the build");
+}
+
+/// A create whose image is still being built when its wait runs out is
+/// answered unavailable for now, which callers try again, not refused as
+/// invalid; a name nothing builds is refused as before.
+#[tokio::test]
+async fn a_create_whose_first_build_takes_too_long_is_unavailable_for_now() {
+    let fleet = Fleet::start_with_sources(&[("sandbox", SOURCE)], |settings| {
+        settings.build_within = Duration::from_millis(300);
+    })
+    .await;
+    let (status, body) = fleet
+        .post(
+            "/v1/sandboxes",
+            serde_json::json!({ "image": "sandbox", "vcpus": 1, "memory_mib": 256 }),
+        )
+        .await;
+    assert_eq!(status, 503, "no host builds it: {body}");
+    assert_eq!(body["code"], "unavailable", "{body}");
+    let (status, body) = fleet
+        .post(
+            "/v1/sandboxes",
+            serde_json::json!({ "image": "nothing", "vcpus": 1, "memory_mib": 256 }),
+        )
+        .await;
+    assert_eq!(status, 400, "{body}");
 }
 
 /// Two names a release builds from one source both start from its image,

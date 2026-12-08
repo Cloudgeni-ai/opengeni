@@ -53,6 +53,16 @@ export function useKnowledgeList(
     useState<KnowledgeEntryListResponse["fallbackReason"]>();
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
+  // Another request never returns the previous one's entries, so a caller
+  // holding them while the new ones load knows which request they belong to.
+  const [shownKey, setShownKey] = useState(requestKey);
+  if (shownKey !== requestKey) {
+    setShownKey(requestKey);
+    setEntries([]);
+    setCursor(null);
+    setError(null);
+    setLoading(requestKey !== null);
+  }
 
   useEffect(() => {
     const current = ++generation.current;
@@ -113,12 +123,26 @@ export function useKnowledgeList(
   }, [context, cursor, loading, requestKey, workspaceId]);
 
   const reload = useCallback(() => setRetry((value) => value + 1), []);
+  // The render that sees a new request still holds the old entries: never hand them over.
+  if (shownKey !== requestKey) {
+    return {
+      entries: [],
+      cursor: null,
+      loading: requestKey !== null,
+      error: null,
+      errorCause,
+      fallbackReason,
+      loadMore,
+      reload,
+    };
+  }
   return { entries, cursor, loading, error, errorCause, fallbackReason, loadMore, reload };
 }
 
 /**
  * Archive is reversible, so it has no confirmation: a toast with Undo that
- * restores the version that was published before.
+ * restores the version that was published before. A collection takes what is
+ * only inside it along, and Undo brings that back too.
  */
 export function useArchiveKnowledge(workspaceId: string, onChanged: () => void) {
   const { client } = useAppContext();
@@ -128,6 +152,7 @@ export function useArchiveKnowledge(workspaceId: string, onChanged: () => void) 
       title: string;
       version: number;
       publishedRevisionId: string | null;
+      collection?: boolean;
     }) => {
       try {
         const receipt = await client.archiveKnowledgeEntry(workspaceId, entry.id, {
@@ -145,7 +170,9 @@ export function useArchiveKnowledge(workspaceId: string, onChanged: () => void) 
         }
         showUndoToast({
           title: `Archived ${entry.title}`,
-          description: "Agents stop using it. Find it under Filter › Archived.",
+          description: entry.collection
+            ? "Agents stop using it and what's only inside it. Find it under Filter › Archived."
+            : "Agents stop using it. Find it under Filter › Archived.",
           onUndo: () => {
             if (!restoreTo) return;
             void client

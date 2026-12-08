@@ -24,13 +24,26 @@ call. This page describes what a search does and how a deployment configures it.
    candidate's own description points to.
 4. **Selection**, when a [decision model](decision-models.md) is configured. One
    call judges every candidate, with its full description, against the query, the
-   separate requests and what this turn already loaded. Every candidate judged to
-   belong to the requested actions is loaded, up to the search's `limit`. If none
-   is, the most likely one is loaded anyway. When the choice was not clear, up to
-   five next candidates are listed by name.
-5. **Without a decision model**, or when it fails or has not answered within 5
-   seconds, the best candidate for each request is loaded and the next candidates
-   are listed by name.
+   separate requests and what this turn already loaded: will the agent need it to
+   do what the query asks? That includes a tool a chosen tool needs called first,
+   for example to find an id it requires. Every candidate judged needed (a
+   probability above 0.5, or the deployment's `OPENGENI_TOOL_SEARCH_LOAD_THRESHOLD`)
+   is loaded,
+   whatever the search's `limit`, which bounds only keyword results and listed
+   suggestions. If none is, the most likely one is loaded anyway. When the choice
+   was not clear, up to five next candidates are listed by name.
+5. **Without a decision model**, or when it fails or has not answered within 8
+   seconds, each request's best candidate is loaded together with the next ones
+   from the same integration that score close to it (at least 0.7 of the best), up
+   to three per request, and the remaining candidates are listed by name. A task
+   usually needs a tool with its siblings (create a session, then message it), so
+   one search brings them instead of one search each. A close match from another
+   integration or connection is a rival reading of the request, not a sibling: it
+   is listed, not loaded. A selection not answered within 2.5 seconds sends one
+   identical request beside it; the first answer wins and the other is cancelled.
+   Each fallback is counted in `opengeni_tool_search_selection_fallbacks_total` by
+   reason (`deadline`, `rate_limited`, `provider_error`, `request_failed`,
+   `invalid_answer`) and logged with its time and attempts.
 
 A search never comes back empty while candidates exist. On native tool-search
 routes (OpenAI and Codex), which can only carry loaded definitions, the candidates
@@ -49,7 +62,8 @@ and then what the tool does.
 
 | Capability | Setting | Without it |
 | --- | --- | --- |
-| Selection | The decision-model category (`OPENGENI_DECISION_MODEL_*`), see [decision models](decision-models.md). | The best candidate per request is loaded and the others are listed. |
+| Selection | The decision-model category (`OPENGENI_DECISION_MODEL_*`), see [decision models](decision-models.md). | The strongest few candidates per request are loaded and the others are listed. |
+| Load threshold | `OPENGENI_TOOL_SEARCH_LOAD_THRESHOLD`, a probability between 0 and 1 (exclusive). Decision models are calibrated differently, so measure your model with the harness below before changing it. | 0.5. |
 | Meaning ranking | The document embedding model Knowledge uses (`OPENGENI_DOCUMENT_EMBEDDING_*`, see [embedding](embedding.md)). There is no separate tool-search setting. | Keywords alone. |
 
 Meaning ranking is off when the embedding provider is the local `deterministic`

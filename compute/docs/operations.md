@@ -39,6 +39,14 @@ is built twice from two paths and must come out byte for byte the same.
 Enable `computeControl` in the Opengeni chart. It is off by default, and
 enabling it changes no session's backend.
 
+With `generatedSecrets.enabled` (values.self-host.yaml sets it), the chart
+creates the Secrets named below that don't exist yet, and never changes a
+value already in them: the database password (with `database.provision`),
+the API keys (and the `opengeni` key in the runtime Secret), the hosts'
+authority (unless `hostIdentity` is set: then it comes from the GCP root,
+step 3), the API certificate and the agent-link key. The commands below are
+for making them yourself.
+
 1. **Its database.** It keeps its state in its own schema and login role
    in Opengeni's Postgres (`computeControl.database`, role and schema
    `compute`). With `database.provision` (the default, for the chart's
@@ -114,7 +122,11 @@ enabling it changes no session's backend.
    (`computeControl.hostsTls.secretName`) holds its certificate (`ca.crt`)
    and key (`ca.key`, PKCS#8). The GCP root makes it (outputs
    `host_authority_pem` and `host_authority_key_pem`); elsewhere
-   `compute-control new-host-authority --out <dir>` does:
+   `compute-control new-host-authority --out <dir>` does. Terraform then
+   keeps the key in its state; to keep it out, make the authority with
+   `new-host-authority` on GCP too and give the root its certificate as
+   `host_authority_pem`, and take `ca.key` from that directory rather
+   than from the output:
 
    ```sh
    umask 077   # ca.key is the trust root: readable by you alone
@@ -128,7 +140,9 @@ enabling it changes no session's backend.
    every day, in memory, with no restart. Hosts trust the authority alone
    and get their own certificates from the service (see Hosts). On GCP set
    `computeControl.hostIdentity` to the `identity_tokens` output: the
-   project and service account whose instances may prove themselves hosts.
+   project and service account whose instances may prove themselves hosts,
+   and with a regional group its zones (`gcpZones`), so only instances in
+   those zones register.
 4. **Where hosts reach it.** `computeControl.hostsService` exposes port
    8443 outside the cluster: an internal `LoadBalancer` (with the cloud's
    annotation) or a `NodePort`. `computeControl.hostUrl` is the URL hosts
@@ -144,7 +158,14 @@ enabling it changes no session's backend.
    `--api-tls-key`), points `OPENGENI_COMPUTE_API_URL` at
    `https://<host>:8080`, and has Opengeni's API and workers trust
    `ca.crt` (`NODE_EXTRA_CA_CERTS`). A cert-manager `Certificate` from a
-   cluster issuer is the usual source.
+   cluster issuer works, or `generatedSecrets` makes one valid for 10
+   years, for the name at the time (and, with `e2b.enabled`, the E2B
+   domain and its wildcard); it needs its own Secret, not `hostsTls`'s.
+   To replace a generated one, after turning on `e2b.enabled`, or after
+   the release, namespace, `apiTls.host` or E2B domain changes: delete
+   the Secret, run `helm upgrade`, then `kubectl rollout restart`
+   compute-control, the API, both workers and any runner pools, which
+   read it only at start.
 6. **Agent links** ([ADR 21](adr/0021-opengeni-runs-natively-its-agent-behind-the-hosts-link.md),
    [agent links](agent-link.md)). Each host keeps one link to its team's
    agent gateway, the Opengeni API's public WSS endpoint, with a token the
@@ -166,15 +187,26 @@ enabling it changes no session's backend.
    `computeControl.serviceAccount` to the `control_service_account` output
    with Workload Identity (`iam.gke.io/gcp-service-account` annotation and
    `control_workload_identity` in Terraform). A service that runs off
-   Google Cloud uses a key of that account instead (`gcloud iam
-   service-accounts keys create key.json --iam-account <the output>`,
-   where the organisation's policy allows keys): keep it in a Secret,
-   mount it through `computeControl.extraVolumes` and
-   `extraVolumeMounts`, and name it in `GOOGLE_APPLICATION_CREDENTIALS`
-   through `computeControl.extraEnv`. Both the archive and the group take
-   it from there; only service account key files are supported. Rotate
-   the key as any long-lived credential, and delete it when the service
-   moves onto Google Cloud.
+   Google Cloud, in a cluster whose service account tokens an OIDC issuer
+   signs (AKS, EKS, or any cluster with its issuer public), needs no key:
+   set `control_federated_identity` in Terraform (the issuer URL and the
+   chart's namespace and `computeControl.serviceAccount` name) and
+   `computeControl.gcpFederation` in the values, `enabled: true` with the
+   `control_federation` output's `audience` and `service_account` as
+   `audience` and `serviceAccount`. The chart projects the pod a
+   Kubernetes token for that audience, refreshed by the kubelet, and a
+   credentials file that has the service exchange it at Google's token
+   service for an hour's access as the control account; the group and the
+   archive share that one token. Only that one Kubernetes service account
+   of that cluster is trusted. Where federation is not possible, a key of
+   the account still works (`gcloud iam service-accounts keys create
+   key.json --iam-account <the output>`, where the organisation's policy
+   allows keys): keep it in a Secret, mount it through
+   `computeControl.extraVolumes` and `extraVolumeMounts`, and name it in
+   `GOOGLE_APPLICATION_CREDENTIALS` through `computeControl.extraEnv`
+   (not together with `gcpFederation`). Rotate the key as any long-lived
+   credential, and delete it once federation or Workload Identity
+   replaces it.
 8. **Images.** Sandboxes start from stored images. Set
    `computeControl.imageSources` (`name: registry/repository@sha256:<hex>`)
    to the release's OCI images, normally the Opengeni sandbox and desktop
@@ -185,12 +217,18 @@ enabling it changes no session's backend.
    host, different OCI images on different hosts; the host's log says
    `built and stored a sandbox image`), records it, and new creates of
    that name start from it; until then they start from the image the name
-   had before. A host bundle upgrade that changes the guest programs
+   had before. In a new fleet, where the name had none, a create of it
+   waits for that first build (up to 90 s, then it is answered 503
+   `unavailable`, which Opengeni tries again) instead of failing with
+   `no such image`. A host bundle upgrade that changes the guest programs
    (`compute-guest`, envd, bash) has every followed image built again
    once most live hosts run it, so new sandboxes get the new programs
    without an app release; the control service's log says `new creates
    start from the image built with the fleet's guest programs`. Existing
-   sandboxes keep theirs. A host builds into its state directory's `prepare/`
+   sandboxes keep theirs. A built image is kept while a name starts new
+   sandboxes from it or a sandbox or template names it; an hour after
+   nothing does it is forgotten (`forgot a stored image nothing uses`),
+   and a rollback to its release builds it again (ADR 35). A host builds into its state directory's `prepare/`
    scratch space and needs `REGISTRY_TOKEN` (and `--registry-user`) only
    for a private registry. `computeControl.storedImages` (`name: <image
    id>`) still pins an image by hand, and is what a name starts from
@@ -202,7 +240,12 @@ enabling it changes no session's backend.
 9. **Checkpoints.** A running sandbox whose create names no sleep config
    (Opengeni's never does) is checkpointed to the store after every ten
    minutes it runs: losing its host costs it what it did since its newest
-   copy (ADR 18). `--checkpoint-every-s` (through
+   copy (ADR 18). A checkpoint copies the disk alone and never pauses the
+   VM (ADR 34). Memory is saved nowhere by default: an idle sandbox stays
+   paused in host RAM, its VM process ends when the host needs the memory,
+   and its next wake boots from its files. Memory is saved for a sandbox
+   in use that is handed off, for an explicit sleep, and for one created
+   with `keep_memory` (ADR 36). `--checkpoint-every-s` (through
    `computeControl.extraArgs`) sets that target for the fleet; 0 takes
    none.
 10. **Metrics.** Set `computeControl.metrics.port` (for example 9464) to
@@ -242,6 +285,8 @@ computeControl:
       networking.gke.io/load-balancer-type: Internal
   archive: gs://example-compute-archive/archive
   gcpGroup: projects/example/zones/europe-west4-a/instanceGroupManagers/opengeni-compute-hosts
+  # or a regional group (distribution_policy_zones): the host_group output
+  # gcpGroup: projects/example/regions/europe-west4/instanceGroupManagers/opengeni-compute-hosts
   imageSources:
     opengeni: ghcr.io/example/opengeni-sandbox@sha256:…
     opengeni-desktop: ghcr.io/example/opengeni-desktop@sha256:…
@@ -283,7 +328,15 @@ metadata. `install.sh` gets the host its certificate from the service
 instance's identity token, for `control_url`, and the service issues a
 week's certificate for that name; a daily timer renews it when fewer than
 four days are left, with a new token, so a host whose certificate expired
-gets a new one all the same. Terraform sets the group's first size; the service sizes it
+gets a new one all the same. A host reset during or just after its
+install (as a group update may do) can come back with what the install
+wrote in place but empty, so neither script takes a step as done because
+a file is there: at every boot the startup script checks the unpacked
+bundle whole against the `SHA256SUMS` it came with and fetches it again
+when it is not, and `install.sh` compares each installed file and unit
+with the bundle's or its pin and writes again what differs. Both write
+each file to a temporary name, flushed to the disk before its rename, so
+the next boot repairs the host with no hand work. Terraform sets the group's first size; the service sizes it
 from then on. The group has no auto-healing (the service decides when a
 host is lost and fences it), and a new template reaches hosts as they are
 replaced, or, when it changes only their metadata (such as the bundle),
@@ -335,18 +388,27 @@ release under `/opt/compute/releases/<version>` behind
 `/opt/compute/current`, once its `compute-host` has run on this host (a
 binary that cannot, say one built for another C library, is refused
 before anything switches to it); downloads Firecracker, its jailer and the guest
-kernel that `pins.env` names, checking each SHA-256; formats and mounts the
-state volume at `/var/lib/compute` the first time and records its
-filesystem UUID; builds the base image from `COMPUTE_BASE_IMAGE_REF`; and
+kernel that `pins.env` names, checking each SHA-256; mounts the state
+volume at `/var/lib/compute` the first time and records its filesystem
+UUID, in `/etc/compute/state-volume.uuid` and on the volume itself
+(`.compute-state-volume`); builds the base image from `COMPUTE_BASE_IMAGE_REF`
+(on a host that has none yet, such as a new one, only once its agent is up:
+pulling and unpacking the image takes most of a new host's install, so the
+host joins its fleet first and creates sandboxes of stored images
+meanwhile, while the agent answers a create that names no image as a full
+host does, which the control service places on another host); and
 installs three units:
 
 - `compute-host-setup.service` applies the kernel settings at every boot:
   the huge-page pool (`COMPUTE_HUGE_PAGES`; when the kernel finds too few
   free 2 MiB runs, as on a fresh host whose memory is page cache from the
   base-image unpack, it drops the cache, compacts memory and asks again,
-  and fails only if still short), no transparent huge pages,
-  the software watchdog (3 s, `nowayout`) where the machine has no
-  hardware one, and no suspend;
+  and fails only if still short), no transparent huge pages, the kernel's
+  free-memory reserve and kswapd's band (Host memory headroom, under
+  Hosts), the software watchdog (3 s, `nowayout`) where the machine has no
+  hardware one, the journal on the serial console (Host logs, under
+  Hosts), and no suspend. It runs at boot only: a new bundle's settings
+  apply from the host's next boot, or on a new host;
 - `compute-guard.service`, never restarted on failure: it stops every VM
   that is not its sandbox's only copy when the host's lease runs out
   (ADR 18), and the watchdog resets the machine if
@@ -360,7 +422,7 @@ installs three units:
   An upgrade hands it over to the new release's guard (below);
 - `compute-host.service`, the agent, which checks before every start that
   the mounted state volume is the recorded one and that its certificate,
-  Firecracker, kernel and base image are there (`check-host`), and runs
+  Firecracker and kernel are there (`check-host`), and runs
   with `KillMode=process` so a restart leaves its VMs running. Each start
   records what it uses (`agent-inputs`: the release, `installed.env`,
   `host.env`, `ca.pem`, the base image and the unit as systemd loaded it)
@@ -427,10 +489,9 @@ Opengeni's `compute` backend reads:
 | `OPENGENI_COMPUTE_LINK_URL` | the agent gateway's public `wss://` URL, the audience of the hosts' link tokens, so exactly the service's `--team-link` URL for Opengeni's team; the chart sets it from `computeControl.teamLinks[computeControl.opengeniTeam]` |
 | `OPENGENI_COMPUTE_IMAGE`, `OPENGENI_COMPUTE_DESKTOP_IMAGE` | stored image names, as in `computeControl.storedImages` |
 
-The backend also needs `OPENGENI_SANDBOX_SELFHOSTED_ENABLED=true`, the relay
-(`OPENGENI_SELFHOSTED_RELAY_URL` and its token secret) and the agent
-op-stream (`OPENGENI_AGENT_OP_STREAM_ENABLED`, on by default); Opengeni
-refuses to start with `OPENGENI_SANDBOX_BACKEND=compute` while any is missing.
+The backend also needs `OPENGENI_SANDBOX_SELFHOSTED_ENABLED=true` and the relay
+(`OPENGENI_SELFHOSTED_RELAY_URL` and its token secret); Opengeni refuses to
+start with `OPENGENI_SANDBOX_BACKEND=compute` while either is missing.
 
 Every sandbox runs Opengeni's agent behind its host's link
 ([ADR 21](adr/0021-opengeni-runs-natively-its-agent-behind-the-hosts-link.md)),
@@ -500,6 +561,17 @@ to hosts that offer them; other pools' teams reach none.
 
 ## Hosts
 
+- **Zones.** The Terraform root makes one zonal group by default. With
+  `distribution_policy_zones` it makes a regional group spread over those
+  zones of `region`, so losing a zone loses only its hosts; set
+  `computeControl.gcpGroup` to the `host_group` output. The service finds
+  each instance in its own zone to fence, start or remove it, and takes
+  an instance as gone only once no zone of the group has it. The group
+  never moves hosts between zones by itself, and the leader's shrinking
+  does not weigh zones, so after shrinks the zones can hold unequal
+  numbers of hosts. Switching an existing fleet between a zonal and a
+  regional group replaces the group and every host: drain them all first
+  (below), apply, then change `gcpGroup`.
 - **Adding hosts.** On GCP the service grows the group itself as spare
   memory runs short (`--scale-*` flags); to add one by hand, resize the
   group. A new host registers with the service when its agent starts and
@@ -513,7 +585,42 @@ to hosts that offer them; other pools' teams reach none.
   registers. A stalled member and a draining host each keep their place
   in the group's size, so a growth asks for the hosts it is short on top
   of them, and the service does not suggest shrinking while a member is
-  stalled. List hosts with the operator key:
+  stalled. `--scale-max` bounds the hosts that take sandboxes: a draining
+  host takes none, so the group may grow past the maximum by one place for
+  each draining member it lists, and a host left draining never keeps the
+  group from growing. Mind cost and quota while several hosts drain at
+  once. A stalled member counts against the maximum. Undraining a host
+  while the group is past its maximum leaves it there until the leader
+  shrinks the group (below), or remove the drained host by hand.
+- **Shrinking.** Once the group has had more spare than it needs for
+  `--scale-shrink-after-s` (30 minutes by default, and as long since it
+  last grew or lost a host; 0 turns shrinking off), the leader drains
+  the live host with the most spare memory and removes its instance from
+  the group once it owns nothing and has drained for a quarter of an hour,
+  one host at a time, never below `--scale-min` (ADR 45). It picks the
+  host with the most memory free without ending VM processes, then the
+  fewest sandboxes, and shrinks only while every host reports
+  `keeps_memory`: upgrade hosts before the control service. A draining
+  host is given no new sandbox. Its drain keeps
+  programs: an idle sandbox still in memory is put to sleep with its
+  memory first, then handed off asked to keep its memory; one in use stays
+  until it is idle. The host is undrained if the group would grow, or if
+  its sandboxes have not all left within `--scale-drain-within-s` (six
+  hours; it then leaves that host be as long), but never while a drain
+  pass runs or once its removal was asked for. The store notes the
+  leader's drain, so a new leader goes on with it, and when it took a
+  host back as too slow, so a new leader leaves that host be too. With
+  the chart, `computeControl.scaling.shrinkAfterSeconds` sets
+  `--scale-shrink-after-s`. A host of the group
+  that you drain yourself (or drain again while the leader drains it)
+  is yours: the leader removes it only with
+  `--scale-adopt-drained-after-s` set (off by default). The leader logs
+  each step (`draining a host to remove it`, when what is left changes;
+  `removed a drained host from the group`, `took back a host on its way
+  out`) and reports `compute_fleet_shrink_*`; alert on
+  `compute_fleet_shrink_removals_total{outcome="failed"}` rising, on
+  `compute_fleet_shrink_skipped_hosts` above 0 for an hour, and on
+  `compute_fleet_shrink_held_back` at 1 for a day. Its service account needs nothing beyond what resizing needs. List hosts with the operator key:
 
   ```sh
   curl -s -H "X-API-Key: $operator_key" "$COMPUTE_API/v1/hosts" | jq
@@ -525,9 +632,131 @@ to hosts that offer them; other pools' teams reach none.
   what the host was given means something outside the VMs' group takes
   more of its processors than it keeps back; the agent logs it.
 
+- **Rotating hosts.** With `--scale-rotate-after-s` set (chart:
+  `computeControl.scaling.rotateAfterSeconds`; 0, the default, never),
+  the leader replaces each host of the group once its instance is that
+  old, or, whatever its age, once it was made from another instance
+  template than the group's (a new bundle, boot image or host setting),
+  so that hosts run the kernel and packages of the group's current
+  template and image rather than patching themselves in place:
+  unattended-upgrades installs kernels on a running host but nothing
+  reboots it into them. With the group's update policy `OPPORTUNISTIC`, a
+  new template otherwise reaches only new hosts, and an
+  `update-instances` refresh of a running host only changes its metadata;
+  rotation is what replaces it. Hosts of the older template are taken
+  oldest first, before hosts that are merely old. It works with the shrinker's machinery, one host
+  at a time and only with shrinking's conditions (every host reports
+  `keeps_memory`): it takes the oldest host past its age that is live,
+  idle in the group and not draining; it waits while the group would grow
+  anyway, while a member is booting or stalled, and while any host
+  drains. If the group keeps the spare its policy asks for and stays
+  above `--scale-min` without that host (counting all of the host's
+  memory and processor time as gone), the leader drains it keeping
+  programs and removes it, as a shrink does. Otherwise it first grows the
+  group by one (at most one past `--scale-max`) and drains the old host
+  once the new one has registered, so capacity never dips for a rotation.
+  It grows the group once per rotation: if the group still cannot spare
+  the old host once the new one has registered (admissions took the new
+  room, say), the old host goes all the same, and ordinary growth covers
+  any more; a group already a host past its maximum is not grown again,
+  that host standing in as the replacement. The replacement counts once
+  the group has one more live host than when it asked; one that does not
+  come into service within `--scale-drain-within-s` (it shows as a
+  stalled host) is given up on, and the old host keeps serving and is
+  left be as long.
+  A rotation is not taken back when the group would grow, as a shrink's
+  drain is: the replacement is already there. A drain that does not
+  finish within `--scale-drain-within-s` is taken back, as for a shrink,
+  and the leader leaves that host be for as long; the next oldest goes
+  meanwhile. The store keeps the leader's drain, and a new leader takes a
+  drain of a host past its age as a rotation; until it has read the
+  host's age it does not take the drain back when the group would grow,
+  in case it is one, nor removes the host, in case it is a shrink the
+  group needs again; if the age is still unread past
+  `--scale-drain-within-s`, it takes the drain back as a slow one. The
+  leader reads each
+  instance's creation time and template from the cloud at most hourly,
+  beside its loop (four reads at once, a failed one again after a
+  minute), so a slow cloud API never holds up watching leases or giving
+  up lost hosts; what it read holds for that instance only, so one the
+  group recreates under the same name is read afresh, never rotated on
+  the age of the one before. A host counts as one the group can spare
+  only if the others cover what it holds without the group growing,
+  whatever the group's maximum. The leader logs
+  `a host has run longer than the group's hosts may; draining it to
+  replace it` and `grew the host group by one to replace a host past its
+  age`, and reports `compute_fleet_rotation_aged_hosts` (hosts past their
+  age or of an older template), `compute_fleet_rotation_outgoing` (1 while one drains for its
+  age), `compute_fleet_rotation_replacements_total` and
+  `compute_fleet_rotation_removals_total`; alert on
+  `compute_fleet_rotation_aged_hosts` above 0 for longer than a few
+  drains take (a day): something keeps rotation from going on (hosts
+  never idle, the group always growing, a drain always too slow). Choose
+  an age past the longest a sandbox stays busy on one host, such as 14
+  days (`1209600`); hosts that are already older go one after another as
+  soon as it is on. To patch hosts sooner, roll the group's template
+  (Upgrades) or remove hosts by hand.
+
+- **Host memory headroom.** On a dedicated machine `host-setup` sets
+  `vm.min_free_kbytes` to 1/256 of memory (at most 1 GiB, never below the
+  kernel's own; 128 MiB on a 32 GiB host) and `vm.watermark_scale_factor`
+  to 150, so kswapd starts reclaiming about 1.5 % of memory (~480 MiB on
+  32 GiB) above the reserve, and stops 1.5 % above that.
+  `COMPUTE_MIN_FREE_KBYTES` and `COMPUTE_WATERMARK_SCALE_FACTOR` in
+  `host.env` override both; a shared machine keeps its own unless they are
+  set. The kernel's defaults left a 32 GiB host a ~22 MiB reserve
+  (turning transparent huge pages off drops it from the ~66 MiB the
+  kernel keeps while they are on) and kswapd a ~30 MiB band. Bursts of
+  sandboxes faulting memory in, with the page cache of the guests' disk
+  images, use that up faster than kswapd refills it: vCPU, Firecracker
+  and agent threads reclaim and compact memory themselves, which guests
+  see as soft lockups and slow MMDS answers, and at the floor the page
+  that reclaim itself needs to swap a page out to zswap cannot be had
+  (`page allocation failure: order:0` in `folio_alloc_swap`, logged by
+  `fc_vcpu`, `kswapd0` and the agent). The cost is memory the kernel
+  keeps free: `MemAvailable` reads about the high mark (~1.1 GiB on
+  32 GiB) lower. Watch `allocstall` and `compact_stall` in
+  `/proc/vmstat` and the journal's `page allocation failure` lines.
+
+- **Host logs.** On a dedicated machine with a serial port, `host-setup`
+  starts `compute-console-log.service`, which follows the journal at
+  `COMPUTE_CONSOLE_LOG` and above (info by default; `off` turns it off;
+  a shared machine has it off unless set) and writes it to `/dev/ttyS0`.
+  On GCE that is the serial console Cloud Logging keeps
+  (`serialconsole.googleapis.com/serial_port_1_output`, by instance id),
+  so a host's logs outlive it. It writes at the port's pace (about
+  11 KB/s) and falls behind when logs come faster, rather than holding up
+  the programs that log. It copies the journal in batches of up to 200
+  lines and moves its place in the journal
+  (`/var/lib/private/compute-console-log/cursor`) past a batch only once
+  the batch is written, so a restart, a boot, or the port hanging up
+  under it (serial-getty does that as a login on `ttyS0` ends; systemd
+  then starts it again on the port opened afresh) repeats at most one
+  batch and skips nothing. It leaves out kernel messages of priority err and
+  above, which the kernel prints to the console itself. It runs as a user
+  of its own in the `systemd-journal` group, and copies every facility,
+  `auth` included, so whoever can read the project's serial-port logs can
+  read the host's journal. The GCE guest environment's own rule, rsyslog
+  copying `daemon` and `kern` to `/dev/console`, is set aside (only while
+  the forwarder runs; if it cannot start, the rule stays) by renaming
+  `/etc/rsyslog.d/90-google.conf` to `90-google.conf.compute-off`, out of
+  rsyslog's `*.conf`, so lines are not repeated and every other rsyslog
+  rule, such as a forward of the machine's own, still gets every message;
+  a `90-google.conf` with any other rule in it is left be. That rule
+  stopped for good on any rsyslog restart (such as an unattended-upgrades
+  upgrade of rsyslog), as rsyslog then runs as `syslog` and the console
+  had become `root:tty`. A host moved back to an older bundle in place
+  keeps the rule set aside, while the forwarder is gone after its next
+  boot: put it back by hand (`mv /etc/rsyslog.d/90-google.conf.compute-off
+  /etc/rsyslog.d/90-google.conf && systemctl restart rsyslog`), or set
+  `COMPUTE_CONSOLE_LOG=off` before rolling back, which puts it back. A
+  host made afresh from an older template has neither.
+
 - **Draining a host.** `POST /v1/hosts/<name>/drain` stops new sandboxes
   going there and hands off every sandbox on it that nothing holds awake;
-  each is adopted elsewhere on its next wake (ADR 18). The answer counts
+  each is adopted elsewhere on its next wake (ADR 18). An idle sandbox
+  goes with its files alone and boots there, unless it keeps its memory
+  (ADR 36). The answer counts
   those `moved` and those `left` (held awake, or the host did not answer):
   drain again until none are left. Some never let go: a desktop someone
   keeps open, a program that never stops working. Once the sandboxes
@@ -541,7 +770,13 @@ to hosts that offer them; other pools' teams reach none.
   deleting the host recovers it from its latest archive. A host from
   before this option ignores it and leaves those sandboxes `left`.
   `POST /v1/sandboxes/<id>/move` takes
-  `"awake": true` too. `POST /v1/hosts/<name>/undrain` takes the host
+  `"awake": true` too. A move to a named host that refuses it as full
+  answers `no_capacity` and leaves the sandbox with no owner, for its next
+  wake to place where there is room; while that host reports nothing new,
+  another move there of one like it fails before its owner hands it off.
+  A drain also clears a sandbox its host owns but never took (an adopt
+  that never landed), once no adopt can still land there.
+  `POST /v1/hosts/<name>/undrain` takes the host
   back. A drained host stays drained until then, even if it is given up
   on meanwhile (its lease lapsed, or it was fenced) and registers again:
   it comes back draining, so a host on its way out never takes new
@@ -573,9 +808,19 @@ to hosts that offer them; other pools' teams reach none.
   run. Meanwhile their wakes retry and new sandboxes go elsewhere. Then
   the service fences it (on GCP it resets the
   instance, or finds it stopped or gone, or restarted since: see below),
-  then clears its sandboxes'
-  owner with a raised epoch, and each wakes on another host from its
-  latest archived copy on its next request. It boots from that copy's
+  then gives up on it. Its sandboxes stay its own and wait for it
+  (ADR 32): their wakes fail with `unavailable`, saying the host stopped
+  answering, and `GET /v1/sandboxes/<id>` shows `waiting_for`. A host that
+  comes back keeps all of them, newer writes and all. Only once the host
+  is declared gone (its group found its instance deleted, or an operator
+  calls `POST /v1/hosts/<name>/gone`, which answers each sandbox that goes
+  on and when its stored copy was saved) are their owners cleared with a
+  raised epoch, and each wakes on another host from its
+  latest archived copy on its next request. Declare a host gone only once
+  its disks are known lost, or when getting the sandboxes back now matters
+  more than what they wrote since their copies. Each such sandbox then shows
+  `restored`, with a plain `notice` saying what point in time it went back
+  to; its wake's answer carries the same. It boots from that copy's
   files: its programs end and start afresh, and what it wrote since the
   copy is lost, which is why sandboxes archive soon after they go idle
   and are checkpointed while they run. Its memory is not brought back
@@ -583,7 +828,13 @@ to hosts that offer them; other pools' teams reach none.
   drain or move hands the latest state off, memory and all. The adopting
   host raises the `programs_lost` alarm for each sandbox whose memory it
   set aside, as a host does for a VM that died. Nothing has to be done by
-  hand, except replacing the machine where no group does it.
+  hand, except declaring a host gone that will not come back, and
+  replacing the machine where no group does it. A host declared gone
+  that comes back after all sets aside each copy it would otherwise
+  drop: the directory moves, whole, to `vm/aside/<id>-e<epoch>-<ms>`
+  under its state root, and the host logs an error naming it. Copy out
+  what is needed (its disk image holds the files), then delete it;
+  nothing deletes it otherwise.
   A GCP host whose machine restarted (its watchdog reset it, or it
   crashed) is given up on as soon as its lease lapses, with no second
   reset and no wait: its agent writes the machine's boot to the
@@ -609,7 +860,12 @@ to hosts that offer them; other pools' teams reach none.
   fence keeps failing is not given up on and stays `live` with a growing
   `compute_fleet_host_renewal_age_seconds`: alert on that, or on
   `compute_control_give_up_failures_total`, and fence it by hand (stop
-  the machine).
+  the machine). A drained host that owns no sandbox and whose instance
+  its group is deleting or abandoning (or no longer lists), such as one
+  the leader removes, reports no renewal age: its renewals stop as its
+  machine shuts down, as planned. That holds only while the leader's
+  looks at the group confirm it: after a failed look, or six looks (at
+  least a minute) without one, the host's age is reported again.
 
 ## Keys and certificates
 
@@ -673,7 +929,9 @@ to hosts that offer them; other pools' teams reach none.
      Terraform keep the current `host_authority_pem` and
      `host_authority_key_pem`, set `previous_host_authority_pem` to that
      certificate, and `terraform apply
-     -replace=tls_private_key.authority`). Put both certificates in
+     -replace='tls_private_key.authority[0]'`; with the variable
+     `host_authority_pem`, set it to the new certificate and
+     `previous_host_authority_pem` to the current one). Put both certificates in
      `ca.crt`, the old one first, with the old key in `ca.key`. The service
      still issues from the old one and now trusts both; new hosts trust
      both. Wait a week, so every host has renewed and trusts the new one.
@@ -735,7 +993,8 @@ before users move to compute from Modal:
   the host or each other.
 - **The network.** Each sandbox has its own namespace and nftables rules:
   internet through NAT, nothing else; no host, no other sandbox, no
-  private or shared ranges, no metadata service
+  private or shared ranges, no metadata service, no Azure WireServer
+  (168.63.129.16)
   ([ADR 11](adr/0011-fixed-guest-network.md)), but for the exact
   destinations and TCP ports a host lists with `--reach`. Guests resolve
   names through the host's answer at their gateway, which asks public
@@ -743,9 +1002,14 @@ before users move to compute from Modal:
   each listed destination is one sandboxes are meant to reach.
 - **Hosts.** Hosts hold their sandboxes' disks and memory, encrypted at
   rest by the provider, and the host account can read and write every
-  archived sandbox in the bucket. A host is as trusted as every sandbox
-  in the fleet; run hosts in a project of their own, with no other
-  workloads, OS Login and no SSH from the internet.
+  archived sandbox in the bucket (and, unless the GCP root's
+  `host_objects_by_prefix` is on, every other object there: keep nothing
+  else in it). Through the service, though, a host reads and writes only
+  the pointers of the sandboxes the service says it owns, under the owner
+  epoch it was given, and may store images but never replace a stored
+  one, so it cannot point another host's sandbox at bytes it wrote. Run
+  hosts in a project of their own, with no other workloads, OS Login and
+  no SSH from the internet.
 - **Host identity.** Hosts and the service authenticate each other with
   certificates of the hosts' authority, which only the service issues. On
   GCP a host proves its instance name with the instance's identity token
@@ -753,7 +1017,9 @@ before users move to compute from Modal:
   host service account), and its certificate names that instance only, so
   a host compromised to root cannot get a certificate for another host.
   Instance names are unique in a zone, not across zones: keep each
-  project's host names unique (the Terraform root's group does). Anyone
+  project's host names unique (the Terraform root's group does, zonal or
+  regional), and name a regional group's zones in `hostIdentity.gcpZones`
+  so an instance elsewhere cannot register. Anyone
   who can create an instance running as the host account can add a host,
   so grant `iam.serviceAccountUser` on it to no one but the service.
 - **Revoking a host.** A GCP host's certificate renews only with a fresh
@@ -783,9 +1049,19 @@ before users move to compute from Modal:
   authority stops working at once. Keep such hosts' keys as you keep the
   service's.
 - **The authority's key** (`ca.key` in the service's Secret, and the
-  Terraform state that made it) is the hosts' trust root: whoever holds it
-  can act as any host or as the service. Keep it as the service's other
-  keys; it never reaches the service's database.
+  Terraform state that made it, unless `host_authority_pem` kept it out)
+  is the hosts' trust root: whoever holds it can act as any host or as
+  the service. Keep it as the service's other keys; it never reaches the
+  service's database. Whoever reads the state reads the key: restrict
+  the state bucket to the operator, or keep the key out of it.
+- **The VMM's and pager's limits.** Each VM's cgroup has a `memory.max`
+  of its guest memory plus 256 MiB plus 1/32 of the guest memory, so a
+  VMM taken over cannot take its neighbours' memory. A pager, once it has
+  become the VM's user, confines itself with Landlock to its own
+  directories and no TCP (best effort: a kernel without Landlock leaves
+  it confined by its user only, and it says so). SMT is on unless the GCP
+  root's `threads_per_core` is 1, which closes cross-thread side
+  channels at half the vCPUs.
 - **The service.** It holds the Opengeni and operator keys' digests, the
   host group's permissions (resize, reset, stop, start) and the bucket's
   objects. Opengeni reaches it inside the cluster; only the host endpoint
@@ -812,10 +1088,26 @@ before users move to compute from Modal:
   6. the host image: kernel version and its KVM mitigations, SMT, and
      that the hosts' project runs nothing else.
 
-  Until it is done, keep Modal the default and compute opt-in.
+  The first review (December 2026), its findings, what was fixed and
+  what waits on decisions are in
+  [security-review-2026-12.md](security-review-2026-12.md). Until it is
+  signed off there, keep Modal the default and compute opt-in.
 
 ## Storage
 
+- **A state volume is formatted only when it is blank.** With
+  `--state-device`, `install.sh` keeps a file system it finds on the
+  device: a host whose boot disk was rebuilt (a cloud restart that
+  recreates the boot disk from a newer image, losing
+  `/etc/compute/state-volume.uuid` and the mount entry) mounts its state
+  volume again, sandboxes and all, and records it anew. It formats only a
+  device with nothing on it, and refuses one with a file system holding
+  other files, or with anything else (a partition table, swap, an array
+  member), leaving it as it is. To start a host over on such a device,
+  losing what it holds, pass `--reformat-state-device DEV` instead, with
+  `/var/lib/compute` unmounted. The Google Cloud startup script likewise
+  assembles striped local SSDs that already carry an array instead of
+  creating one over them.
 - **Mount the state volume before the agent starts.** The agent creates its
   state root if the parent directory exists, so an unmounted volume looks
   like an empty host and the agent would start keeping new records on the
@@ -985,6 +1277,111 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
     `observability.prometheusRule.enabled`), scoping each host to its
     release through the leader's `compute_fleet_host_info`, and the
     **Opengeni · Compute** dashboard shows them.
+- **What the control service counts of each host.** The leader reports,
+  from the fleet's store, each host's agent restarts
+  (`compute_fleet_host_agent_restarts`). Each run of a host's agent tells
+  when it started (`run`, with what it can take on), and the store counts
+  every later run it hears of once, whichever replica hears it and in
+  whatever order renewals arrive: its agent stopped by its watchdog when
+  stuck, crashed, upgraded or the host rebooted. A run that stops before
+  it first says what it can take on is not counted, and hosts of an
+  earlier release tell none. A restarted agent keeps the lease it held, so
+  its epoch (`compute_fleet_host_epoch`) moves only when the host
+  registers afresh: after a reboot, or once it was given up on. Every
+  replica also reports, for each host it holds, those fresh
+  registrations (`compute_control_host_registrations_total`) and the
+  requests the host refused as full
+  (`compute_control_host_refusals_total`, by `kind`: `wake` of a sandbox
+  it holds, `place` of one created on it or given to it to adopt). These
+  need no host metrics, so they alert with `computeControl.metrics.port`
+  alone:
+  - `OpenGeniComputeHostAgentRestarting`: a host's agent restarts changed
+    at least `computeControl.alerts.agentRestarts` (2) times in six hours,
+    for a minute. The count is kept in the store, so it survives
+    compute-control rollouts and changes of leader. Only restarts nobody
+    asked for count: the watchdog stopping the agent, a crash, a stop that
+    hung, or the machine going down. An agent asked to stop (an upgrade, a
+    `systemctl restart`, a planned reboot) leaves a mark in the host's root
+    once its stop is done, and the next run tells the service it found it,
+    so any number of releases a day fires nothing. A host of an earlier
+    release leaves no mark, so the upgrade onto this one still counts once.
+  - `OpenGeniComputeHostRefusingWakes`: a host refused
+    `computeControl.alerts.refusedWakes` (3) wakes or more as full in half
+    an hour, and refused one in the last ten minutes, for a quarter of an
+    hour; a single burst that stops does not fire it.
+  - `OpenGeniComputeHostUnreachable` (critical): a host has not renewed
+    its 30-second lease for over 20 seconds, for a minute, and keeps
+    firing for 15 minutes after, so a host the leader gives up (its
+    series then goes) is still delivered past Alertmanager's group wait.
+    The leader waits for a silent host that holds sandboxes for its
+    give-up time (`give_up_after`, 120 seconds by default); a silent host
+    with no sandboxes is usually given up before this fires and raises
+    `OpenGeniComputeHostGivenUp`, but fires this too if fencing it is
+    slow or keeps failing (`OpenGeniComputeHostGiveUpFailing`). A
+    planned reboot that keeps a host holding sandboxes away for over about
+    80 seconds fires it too; silence it for planned maintenance.
+  - `OpenGeniComputeFleetFull`: the host group is at its maximum size
+    (`compute_fleet_group_size` against `compute_fleet_group_max_size`)
+    and no live host can promise `computeControl.alerts.spareMemoryMib`
+    more (free plus reclaimable memory; 4096 by default, about one
+    sandbox's memory request), for a quarter of an hour. It looks at
+    memory only, and exists only for a group the service sizes; 0 turns
+    it off.
+  - `OpenGeniComputeCreatesFailing`: over
+    `computeControl.alerts.createFailureRatio` (a tenth) of
+    `POST /v1/sandboxes` that did not fail for the caller's own mistake
+    failed, for lack of room or in the service, a host or the store, over
+    half an hour with `computeControl.alerts.createMinimum` (5) or more
+    and at least two failures.
+    Creates through the E2B front door are not counted.
+- **Read a host's journal in Cloud Logging.** The host's journal reaches
+  its serial console (the GCE Ubuntu image forwards the system log to the
+  console; staging's hosts show `compute-host` lines there), and the
+  Terraform module turns on the instance's
+  serial port logging (`journal_to_cloud_logging`, on by default), so
+  Cloud Logging keeps it (30 days by default) with nothing running on
+  the host, and it stays readable after the host is gone:
+
+  ```sh
+  gcloud logging read --project <project> --freshness 1h \
+    'logName="projects/<project>/logs/serialconsole.googleapis.com%2Fserial_port_1_output"
+     AND labels."compute.googleapis.com/resource_name"="<host name>"
+     AND textPayload:"compute-host"'
+  ```
+
+  Search for `wake refused: host full`, `is stuck`, or `compute.alarm` the
+  same way. Hosts made from an earlier template ship theirs once the
+  project's or the instance's metadata has `serial-port-logging-enable`
+  set to `TRUE`, without a restart. An organization policy
+  (`compute.disableSerialPortLogging`) can forbid it, and then refuses to
+  create hosts from a template that asks for it; set
+  `journal_to_cloud_logging` to false there and read the console with
+  `gcloud compute instances get-serial-port-output`.
+- **Distinguish booking headroom from filesystem space.**
+  `compute_fleet_host_disk_booking_headroom_bytes` is what more wakes may book after
+  subtracting worst-case sandbox growth and the host's reserve from available
+  space, not the filesystem's free bytes. Placement also counts
+  `compute_fleet_host_disk_reclaimable_bytes`: saved idle copies and unused
+  caches it can safely release. Both remain useful capacity diagnostics.
+  A small unbooked fraction on one host does not prove a full filesystem or
+  failed fleet placement, so it does not alert by itself.
+  `OpenGeniComputeNoCapacity` still alerts on sustained actual fleet refusals;
+  host alarms and unhealthy-sandbox alerts remain.
+  `compute_fleet_host_disk_available_bytes` measures the state filesystem's
+  available bytes before bookings and reserve. `OpenGeniComputeHostDiskLow`
+  alerts when this falls below 10% of that filesystem for 15 minutes.
+  Monitor any separate backing filesystem independently: this reading covers
+  the state volume only.
+  Total filesystem size is part of the host description sampled at agent
+  startup. Restart the host agent after resizing its state filesystem so
+  the percentage denominator and advertised capacity reflect the new size;
+  an online resize alone does not refresh that description.
+  Upgrade the control service, host bundles, chart and dashboard together.
+  The former `compute_fleet_host_disk_free_bytes` metric is renamed to booking
+  headroom; update custom queries to the explicit new name. Older hosts omit
+  the new filesystem reading, so no physical-space series or disk alert exists
+  for them until upgraded. Missing is unknown; a reported zero is a full disk.
+  The wire field `disk_free_mib` retains its booking meaning for compatibility.
 - **Run a collector next to each host.** Pass `--otlp-endpoint
   http://127.0.0.1:4318` to send events as OTLP log records and metrics
   every ten seconds (`--otlp-metrics-every`); add `--otlp-header
@@ -1224,6 +1621,17 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   `compute-host hand-over-guard`: it marks the hand-over, so that the
   guard's stop hook leaves the VMs to the new guard, and restarts the
   service.
+  A dedicated host going down (a power-off or restart, from the machine
+  or its cloud) stops its guard too, after the agent: the guard stops the
+  VMs, then lengthens the watchdog to 10 minutes as it ends (its log says
+  `the machine is going down`), so the machine powers off or restarts
+  once, as asked, and is reset only if it hangs on its way down. Before,
+  the watchdog reset the machine 3 s after the guard ended: a power-off
+  became a restart, and a restart could repeat until the cloud forced
+  the machine off. A guard that hangs, or that is stopped while the
+  machine stays up, still resets it within 3 s, and a lengthened watchdog
+  that outlives the boot (`systemctl soft-reboot`) is set back to 3 s by
+  the next guard as it opens it.
   Installing such an earlier release over a later one (a rollback)
   installs its unit, which keeps no descriptors, so systemd drops the
   stored one; the running guard then keeps the watchdog itself, like an
@@ -1317,7 +1725,8 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
 ## Network
 
 - Sandboxes cannot reach the host, other sandboxes, private ranges or the
-  metadata address ([ADR 11](adr/0011-fixed-guest-network.md)). Where the
+  metadata address, nor Azure's WireServer (168.63.129.16)
+  ([ADR 11](adr/0011-fixed-guest-network.md)). Where the
   cloud maps a public address onto the host, the host can also be reached
   through that address: pass it with `--block`, and check from a guest that
   it is refused.
@@ -1438,10 +1847,19 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   never sets a VM's `memory.high` below what it holds, so such a VM's
   `memory.high` stays where the kernel could bring it, above its bound;
   `cat /sys/fs/cgroup/compute/<sandbox id>/memory.high` shows it. A sandbox
-  guaranteed all of its memory is never compressed. Give the host swap of at least a quarter of its
-  memory and a zswap pool of at least 20 %; the agent warns at start when
-  either is smaller, and on a host without swap running sandboxes are
-  never compressed. On a host shared with VMs or services beyond compute,
+  guaranteed all of its memory is never compressed. Give the host swap at
+  least as large as the sandboxes' memory (host-setup's default) and a
+  zswap pool of at least 20 %: every page zswap compresses takes a swap
+  slot at its original size, and guest memory compresses several times
+  over, so a smaller swap file fills while the pool is mostly empty, and
+  from then on nothing more is compressed and a host short of memory ends
+  VMs. The agent warns at start when either is smaller, reports the slots
+  (`compute.host.swap.total`, `compute.host.swap.free`), and a host with
+  under 15 % of them free for five minutes alerts
+  (`OpenGeniComputeHostSwapSlotsLow`). host-setup makes a swap file
+  smaller than it would now make anew at the next boot; on a running host,
+  swap a new file in while little of the old one is used. On a host
+  without swap running sandboxes are never compressed. On a host shared with VMs or services beyond compute,
   `--memory-total-mib` says how much of its memory compute may use: the
   capacity, the watermarks, both limits and the levels come from that
   share, so sandboxes never take memory promised to the rest. Keep the

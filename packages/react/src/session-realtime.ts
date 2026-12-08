@@ -20,3 +20,11 @@ export type {
   RealtimeModelOption,
   SessionRealtimeControllerFactory,
 } from "./realtime/session-realtime";
+export {
+  realtimeErrorText,
+  realtimeFailureText,
+  realtimeMicrophoneFailureCode,
+  realtimeMicrophoneFailureText,
+  realtimeStartFailureText,
+} from "./realtime/microphone-failure-text";
+export type { MicrophoneFailureSurface } from "./realtime/microphone-failure-text";

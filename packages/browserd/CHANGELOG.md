@@ -1,5 +1,667 @@
 # @opengeni/browserd
 
+## 0.4.72
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+  - @opengeni/interaction@6.47.0
+
+## 0.4.71
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/interaction@6.46.1
+
+## 0.4.70
+
+### Patch Changes
+
+- e512907: A computer-use batch that fills a field and then presses a button or key now checks the field before that press. Before, a text, number or date field, a checkbox or a switch was only checked when nothing that could submit the form came after it in the batch, so "fill the email, press Continue" went ahead even when the app had thrown the value away. Safari does this on React sign-in forms. The batch now reads the window right before the first press or key that follows such a write. If the write did not take, the batch stops there with "Action N of the batch ran, but the text field … still reads …. The batch stopped there", and the press is never sent. If it took, the remaining steps continue on the same elements in the new reading. A checkbox or switch is now also checked when only other fields are filled after it.
+- d93ffd4: An accessibility state too long to keep whole now ends in "…". A state holds at most 128 characters, and a longer one, such as the `url=` of a page or link with a long address, was cut without any mark. It then looked like a complete value, and a cut address copied from it led to a page that does not exist. The page's exact address stays available from the tab's own metadata.
+- 84ffd17: A navigate to a URL the browser saves as a file now completes, with the tab kept on its page and the file among the session's downloads, instead of failing with net::ERR_ABORTED.
+- 0805334: A navigation that the browser cancels because the machine's network changed (`net::ERR_NETWORK_CHANGED`) now loads once more, as the browser's own error page would, instead of leaving the tab on the error page with an unknown outcome. On Linux, Chromium cancels loads that are still connecting whenever any interface gains or loses an address, which includes a container's bridge or veth starting or stopping on the machine. A second network change during the reload still fails the navigation as before.
+- b9f59f6: A browser opened on a first page whose server never answers (for example a sign-in redirect whose next hop hangs) now opens on the browser's timed-out error page, with the notice "initialUrl did not load (net::ERR_TIMED_OUT)", instead of failing to start after 20 seconds. The tab can be used, navigated or closed at once, as when the first page fails to load for any other reason.
+- 37b5b8c: A managed browser no longer runs until the machine reboots when no controller takes it over. A browser handed off at shutdown, or left behind by a controller that was killed, now exits on its own once its lease lapses: when its successor would have stopped it as idle, or about twelve minutes after its controller last renewed it. A successor that adopts the browser renews the lease and keeps its live tabs as before. Isolated Linux desktops and Lightpanda servers left by a killed controller now stop the same way, and on Windows a managed browser now exits with its controller.
+- 1073c25: Resuming a browser from its checkpoint no longer fails when a saved tab's website does not answer: the tab is kept on the browser's own timed-out error page with its URL, like a saved tab whose host is unreachable. Tabs the browser reopens from its last session are loaded on first use instead of being reported as crashed. Managed Chromium no longer reloads an error page by itself, which re-asked a silent website and held every read of the tab until the read timed out as "not responding".
+- e512907: Observing a computer window whose picture cannot be taken (for example while a dialog sticks out past it) now returns its elements with a note saying why there is no screenshot, instead of failing the whole observation. A window that cannot be read even when tried again is refused with its own explanation instead of a generic "workspace temporarily unavailable — retry".
+- e512907: A computer action's result now names the frame of the screenshot last shown, not the capture the action took to send its input. A click captures the window at full size and returns no image of it, while a screenshot is usually scaled down, so a second click sent on the frame named in the first click's result, with the pixels of the screenshot the agent was looking at, landed somewhere else (on a Simulator window shown at 360x768 but 444x948 natively, about 30 pixels off). Observations and results now name only frames an image was returned for. Pointer input still scales into the latest capture as before.
+- 6994940: A computer-use batch whose first action types right after a pointer click now types at that click's point when no field shows keyboard focus, as a single type action already did. This lets a batch type into screens with no accessibility text fields, such as virtual machine windows and device simulators.
+- 3732797: Computer use builds its CUA worker from the fork rebased on upstream CUA 0.68.0, and the SDK transport is 0.68.0. Windows gets upstream's recent work: running built-in UWP apps such as Calculator are recognised, agent-cursor labels are clearer, element targeting refuses a stale read, and startup errors are logged. Apps the Windows worker launches now get the account's default environment (USERPROFILE, PROGRAMFILES and the rest), so apps that look up their config directories, such as a browser's native messaging hosts, work. The fork's own macOS fixes, run_steps batching and caller names and avatars on agent cursors are kept. The bundled desktop tool catalogs are regenerated from the new worker. Upstream's escalate_session and get_session_state are gone; computer use never called them. On macOS, desktop-scope text typed into a frontmost app that forwards key codes to a guest (a virtual machine window, Screen Sharing, the iOS Simulator, iPhone Mirroring) now goes out as physical keys, instead of arriving as repeated "a".
+- e512907: A keyboard shortcut that opens a window on macOS, such as cmd+n, now returns that window's observation. CUA runs the shortcut as the menu command behind it, which confirms nothing and opens the window only after it returns, so the result used to show the old window unchanged and say the input may not have taken effect. When a key press comes back unconfirmed and its window reads as before, the backend now waits up to 600 ms for a new window of the same app. If exactly one appears, and it is not a sheet, the action reports that it opened that window. Two new windows, another app's window, or a press that changed its own window keep the original target.
+- e512907: A Mac window that macOS shows on screen but accessibility does not (some system prompts and panels) is now read from its screenshot, with no elements, instead of failing the observation as a stale target. Background input to it is still refused, since it could reach another window of the app, and the refusal now says the window is on screen and what to do instead, rather than claiming the window is no longer on screen.
+- Updated dependencies [6e8b232]
+- Updated dependencies [9b610ba]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [d3122ae]
+- Updated dependencies [163a701]
+- Updated dependencies [03f8484]
+- Updated dependencies [1ebd49e]
+- Updated dependencies [ab466be]
+- Updated dependencies [12bfd00]
+- Updated dependencies [641c896]
+- Updated dependencies [92a123a]
+- Updated dependencies [133c183]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [140d90c]
+- Updated dependencies [8d971d0]
+- Updated dependencies [1cb7489]
+- Updated dependencies [d6727ef]
+- Updated dependencies [8ba3032]
+- Updated dependencies [11788d3]
+- Updated dependencies [e18c080]
+- Updated dependencies [9b610ba]
+  - @opengeni/contracts@6.46.0
+  - @opengeni/interaction@6.46.0
+
+## 0.4.69
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/interaction@6.45.1
+
+## 0.4.68
+
+### Patch Changes
+
+- ec7ba6a: On macOS, the first reading of a Chromium-based app's window (Chrome, Edge, Electron apps) is now read again until two readings agree, for up to 5 seconds, before it is returned. Chromium builds its page accessibility only once something first reads the app and keeps rebuilding it for a few seconds; a page element pressed in that time reported the press delivered while the page never acted on it. Each app process pays this once; other apps and later readings are read once, as before.
+- 25f7924: Typing into a Tart virtual machine window now reaches the guest as the typed text. The CUA driver sent each character as a Unicode payload on the A key, which Tart passes to the guest as the key itself, so text arrived as a row of "a" while the receipt counted every character as sent. The pinned driver now types into Tart as physical US-keyboard keys, as it already did for Screen Sharing, the iOS Simulator and UTM, and every forwarded modifier carries its left key's device bit, which Tart reads instead of the general Shift or Control flag.
+- e425750: Typing with mode "keys" now sends key events at least 15 ms apart, Shift included. Remote-desktop viewers forward each key at once, and a remote side such as QEMU's VNC server takes one key event per 10 ms and drops events past its queue limit, so long typed lines arrived late and with characters missing.
+- Updated dependencies [f62bc67]
+  - @opengeni/contracts@6.45.0
+  - @opengeni/interaction@6.45.0
+
+## 0.4.67
+
+### Patch Changes
+
+- b7e880b: A browser fill replaces the field text in one edit, as typing over a selection does, so a field that refills itself when empty (a quantity that falls back to 1) ends up with the requested value instead of the old digit in front of it. An empty fill still clears the field.
+- 1a8b5c1: A click on an element its own container draws a transparent layer over (a shop's variant swatch whose `::after` selection ring covers its image) now lands, as a person's click does, instead of being refused as "only its own container is at its center, where it is clipped or hidden". The container's `::before` or `::after` must be on top with the element showing under it at that point; a layer fixed over the whole window, such as a loading mask, is still refused.
+- 5c2be2e: Clicking a login field in a person's own Chrome while a password manager shows its inline menu works reliably again: browserd now reads the extension's recorded events before dropping a tab whose debugging Chrome ended, so the click is finished on the new attachment instead of coming back as an unknown outcome. A page read whose attachment changes mid-read now reads again instead of failing with "Browser tab attachment changed"; an action that already sent input in that case reports an unknown outcome rather than `target_stale`. A background tab's first draw before input gets up to 10 s in total, so a slow answer on a busy machine no longer fails as a tab that "has not drawn its page".
+- Updated dependencies [639ec54]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [da4e39d]
+- Updated dependencies [0a255a8]
+- Updated dependencies [8d995e6]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [e2ede0b]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/interaction@6.44.0
+
+## 0.4.66
+
+### Patch Changes
+
+- 8d1025e: The live browser view gets about ten frames a second again instead of about five. The frame stream waited a full 100 ms after each capture finished, and skipped a round whenever its own last frame was under 100 ms old, so a capture that took about 100 ms halved the rate. The period now runs from when the last round started, and only a frame from elsewhere (such as the refresh after an action) skips a round.
+- c8bf6d7: A machine at its limit of computer sessions now makes room for a new one by ending its least recently used session on the machine's own screen that has been unused for at least three minutes and has no action running. Such a session holds no state of its own, and the server opens it again on its next request. Before, sessions from chats that had finished were never ended, so after enough chats the machine refused every new computer session with `capacity_exhausted` until the machine agent restarted. Isolated virtual seats, which own their display and apps, are never ended this way.
+- 5597839: Typing into a field of an iOS Simulator device (or another app that shows a device's screen, such as Screen Sharing, iPhone Mirroring or UTM) after clicking it now reaches that field. The device's fields are not in the app's accessibility tree, so the CUA driver's focus step at the clicked point either failed ("focus pixel-click ... failed", nothing typed) or left the focus where it was, and the text went into the field focused before. The pinned driver now clicks the point in such an app, which moves the device's focus.
+- b9ab16c: A Windows launch now observes the window the app actually shows. A packaged app such as Calculator leaves its old frame parked off screen after being minimized, and an empty frame for a moment after it closes; launching it again could return that frame, or give up at once because the frame had nothing to read. The launch now looks at shown windows before parked ones, keeps waiting while it has found only parked or empty frames, and waits up to 5 seconds on Windows for the app's frame host to show it.
+- Updated dependencies [bc56bf0]
+- Updated dependencies [240a57e]
+- Updated dependencies [2d054b6]
+- Updated dependencies [6111731]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [214dec3]
+- Updated dependencies [047fd2a]
+  - @opengeni/contracts@6.43.0
+  - @opengeni/interaction@6.43.0
+
+## 0.4.65
+
+### Patch Changes
+
+- @opengeni/contracts@6.42.1
+- @opengeni/interaction@6.42.1
+
+## 0.4.64
+
+### Patch Changes
+
+- Updated dependencies [9d0896d]
+- Updated dependencies [bf87544]
+- Updated dependencies [cd461f0]
+- Updated dependencies [27ba8d2]
+- Updated dependencies [42dc05c]
+- Updated dependencies [826dcce]
+- Updated dependencies [3ace70b]
+- Updated dependencies [b7064b0]
+- Updated dependencies [ebca2a8]
+  - @opengeni/contracts@6.42.0
+  - @opengeni/interaction@6.42.0
+
+## 0.4.63
+
+### Patch Changes
+
+- Updated dependencies [bbbeecf]
+- Updated dependencies [dd6dd0b]
+  - @opengeni/contracts@6.41.0
+  - @opengeni/interaction@6.41.0
+
+## 0.4.62
+
+### Patch Changes
+
+- 8f8ea7f: A managed browser launched through the desktop image's browser wrapper from an image older than its profile fix is recorded with its process again. The controller now names its own profile to the wrapper, and the process check accepts that same profile switch repeated, so the browser can be continued after it stops instead of being refused as having no recorded browser process. Sandboxes keep the image they were created from, so this reaches them without an image change.
+- Updated dependencies [8a8579a]
+- Updated dependencies [2a4f625]
+- Updated dependencies [2a4f625]
+  - @opengeni/contracts@6.40.0
+  - @opengeni/interaction@6.40.0
+
+## 0.4.61
+
+### Patch Changes
+
+- Updated dependencies [e4598af]
+- Updated dependencies [e4598af]
+- Updated dependencies [9012657]
+- Updated dependencies [fb71d94]
+- Updated dependencies [b8a49e1]
+  - @opengeni/contracts@6.39.0
+  - @opengeni/interaction@6.39.0
+
+## 0.4.60
+
+### Patch Changes
+
+- 741e273: In a person's own Chrome, clicking a login field and typing into it in one batch now completes when a password manager's inline menu ends the tab's debugging under the click. The click is finished on the new attachment once its press is known to have reached the field, and the rest of the batch runs there. Actions that all ran before such a detach are reported completed.
+- 87db5e9: A browser action on a page that keeps its main thread busy now answers within the time its caller waits, and says whether input was sent. Nearly every page read an action makes (finding its element, scrolling it into view, checking what is under the pointer) waits for the page's main thread, so on such a page one click's few dozen reads could take minutes. The caller gave up at its deadline with "may still be running", although the click often went through later. The action now keeps to that same deadline, less ten seconds for the reply. If the page was too slow before any input, it fails with `tab_not_responding` and says nothing was sent. If the input was already sent, it reports an unknown outcome that says so. Input events themselves keep their own bound, so a pressed button always gets its release.
+- c27dce8: A click or other action that opens a page whose website never answers now ends within the navigation deadline: the browser stops loading that page, the tab keeps the page the action ran on, and the action says the website did not answer. Before, Chromium held every read of the tab while it waited, so the action and the next observation timed out and reported the tab as not responding.
+- 1de0d24: A browser clipboard paste without text now fails when the BrowserSession clipboard is empty, and the error says that a page's own Copy button does not fill it. Before, the paste typed nothing and reported success.
+- 020a5df: `computer_open` with `applicationId` now works for a macOS app run from a folder macOS doesn't know, such as a downloaded app opened in place.
+
+  - When macOS can't find such an app to launch, the launch fails definitely instead of reporting an unknown outcome, since nothing ran.
+  - If the app is already running, the open then observes its listed window.
+  - When no window of the named app was observed, the screenshot shows only a screen, never another app's window. When there is no screen, it says why no screenshot was taken.
+
+- 5b2cd0d: A full-page browser screenshot now says when it leaves out content that scrolls inside the page's own areas (an app's main pane or a table), and by how many CSS pixels, with how to capture the rest. It is also exactly as wide as the viewport when the page hides content past its right edge, instead of widening to content no one can scroll to.
+- ff8e126: A viewport change on a page that stays busy with its own resize work now reports that within 10 s, instead of waiting 30 s and calling a working tab unresponsive. Touch emulation is sent before the new size, so it no longer waits behind the page's resize work, and a busy page is no longer sent the change a second time.
+- Updated dependencies [f1289fa]
+- Updated dependencies [f9b646c]
+- Updated dependencies [5b2cd0d]
+- Updated dependencies [b193d0c]
+- Updated dependencies [bfe5398]
+- Updated dependencies [b902e4e]
+  - @opengeni/contracts@6.38.0
+  - @opengeni/interaction@6.38.0
+
+## 0.4.59
+
+### Patch Changes
+
+- Updated dependencies [556abe5]
+  - @opengeni/contracts@6.37.3
+  - @opengeni/interaction@6.37.3
+
+## 0.4.58
+
+### Patch Changes
+
+- 9b5daaa: Record why a browser live view stopped getting frames. The browser controller now reports the state of its frame streams and live-view sockets (states, counts and times, never page content), and the API logs `browser.frame_stream.stalled` with that report when an open view's heartbeat finds a stream or view without a frame for ten seconds, so the reason survives the controller's sandbox stopping.
+- 953bbd7: An address typed into a new Chrome tab in the background now loads when Return is pressed. A Chromium window in the background reports no focused element until it is the key window, and the CUA driver checked for the browser's own field before making the window key, so right after `cmd+T` the address bar was missed: the text went in through accessibility, the bar showed it, and Return loaded nothing while every step reported success. The pinned driver now decides this once the window is key and types the address as keystrokes.
+- Updated dependencies [c78d62c]
+  - @opengeni/contracts@6.37.2
+  - @opengeni/interaction@6.37.2
+
+## 0.4.57
+
+### Patch Changes
+
+- @opengeni/contracts@6.37.1
+- @opengeni/interaction@6.37.1
+
+## 0.4.56
+
+### Patch Changes
+
+- Updated dependencies [c778f4a]
+- Updated dependencies [9eee30c]
+- Updated dependencies [a2ad192]
+- Updated dependencies [36f5f96]
+- Updated dependencies [cf218c3]
+- Updated dependencies [9f7efdb]
+- Updated dependencies [a0b9135]
+  - @opengeni/contracts@6.37.0
+  - @opengeni/interaction@6.37.0
+
+## 0.4.55
+
+### Patch Changes
+
+- 4b65617: Text typed into a UTM virtual machine window now arrives as the letters sent, not as a row of "a". UTM passes each key event's key code to the guest's keyboard and drops the Unicode text a synthetic event carries, so text sent the usual way (Unicode on key code 0, the A key) reached the guest as "aaaa". The pinned CUA driver now treats UTM like Screen Sharing, the iOS Simulator and iPhone Mirroring and types into it as physical keys.
+- 4b5ccce: A tab a page opens itself (a link to a new tab, `window.open`) now gets the managed browser's passkey authenticator and passkey autofill withdrawal, like every other tab. Such a tab waits for its debugger and answers page commands only once it runs, but the controller waited for those answers before letting it run: they timed out after five seconds and the tab was left with no authenticator. A passkey request there then showed the browser's own passkey dialog, which holds the tab's input and cannot be reached through page actions. The controller now sends the page commands before the tab runs and checks their answers afterwards, and removes the authenticator again from a tab that could not take the withdrawal.
+- Updated dependencies [f2c07c2]
+- Updated dependencies [8ace4d4]
+- Updated dependencies [27832fd]
+- Updated dependencies [23e52db]
+- Updated dependencies [27832fd]
+- Updated dependencies [59235cb]
+- Updated dependencies [b1abd39]
+- Updated dependencies [837e58f]
+- Updated dependencies [4e1a07f]
+- Updated dependencies [55539f1]
+- Updated dependencies [66fc51d]
+- Updated dependencies [db606a9]
+- Updated dependencies [27832fd]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [b1abd39]
+- Updated dependencies [837e58f]
+- Updated dependencies [188cef1]
+- Updated dependencies [267e190]
+- Updated dependencies [b7b28cf]
+- Updated dependencies [684587a]
+  - @opengeni/contracts@6.36.0
+  - @opengeni/interaction@6.36.0
+
+## 0.4.54
+
+### Patch Changes
+
+- Updated dependencies [5fe41ba]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [fa938cd]
+- Updated dependencies [74f4771]
+- Updated dependencies [8bf1ec2]
+  - @opengeni/contracts@6.35.0
+  - @opengeni/interaction@6.35.0
+
+## 0.4.53
+
+### Patch Changes
+
+- fc3db5a: Computer sessions on Windows no longer list the CUA worker's own cursor overlay as a window. Windows names the worker `cua-driver.exe`, so the overlay filter missed it, and opening a computer could pick the overlay for its first screenshot, which CUA refuses because it never targets its own process.
+- Updated dependencies [9a84b63]
+- Updated dependencies [e292b4a]
+  - @opengeni/contracts@6.34.0
+  - @opengeni/interaction@6.34.0
+
+## 0.4.52
+
+### Patch Changes
+
+- 74590b8: Open the browser controller's SQLite files in the Windows extended-length form, so a controller root whose database paths reach 260 characters no longer fails with "unable to open database file".
+- Updated dependencies [03d58fd]
+- Updated dependencies [3091618]
+- Updated dependencies [0d394ec]
+- Updated dependencies [a204fd7]
+  - @opengeni/contracts@6.33.0
+  - @opengeni/interaction@6.33.0
+
+## 0.4.51
+
+### Patch Changes
+
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [01663b4]
+  - @opengeni/contracts@6.32.0
+  - @opengeni/interaction@6.32.0
+
+## 0.4.50
+
+### Patch Changes
+
+- 75bdc26: A browser closing while a CDP command or wait nobody still awaits is in flight no longer ends the browser controller, and with it every browser on the machine.
+- 24441c9: Choosing an item from a context menu of a background Mac app no longer fails with `element_outside_target_window` when the menu opened away from the app's windows. A context menu opened through accessibility can open at the pointer instead of at its element, so while the person works in another app it lands over that app, and the driver could not tie it to the window the agent named. The pinned CUA driver now treats an open menu over none of the app's windows as the target window's; a menu over another window of the app still belongs to that window.
+  - @opengeni/contracts@6.31.1
+  - @opengeni/interaction@6.31.1
+
+## 0.4.49
+
+### Patch Changes
+
+- fd0f13f: A computer-use window read that asks only for what changed since an earlier read (`since`), with structured elements (`tree_format` "elements" or "both"), no longer fails with "internal typed output mismatch … returned_element_count does not match elements". The pinned CUA driver trimmed the elements to the changed rows but kept the full read's count, so the typed output check rejected the response and the agent got an unknown outcome on a plain read. The count now follows the rows returned.
+- fd0f13f: Typing into iPhone Mirroring on macOS now arrives as the intended text. iPhone Mirroring passes each key event's key code on to the phone and ignores the text a synthetic event carries, so typed text arrived as "aaaa" and a code typed into a field left it empty. The pinned CUA driver now sends it the physical keys for each character, as it already did for Screen Sharing and the iOS Simulator.
+- Updated dependencies [c2fe398]
+- Updated dependencies [9ecc26c]
+- Updated dependencies [047b487]
+- Updated dependencies [cafa73f]
+- Updated dependencies [890c910]
+- Updated dependencies [1f5ea5b]
+- Updated dependencies [993bd7b]
+- Updated dependencies [443b97b]
+- Updated dependencies [46d677b]
+  - @opengeni/contracts@6.31.0
+  - @opengeni/interaction@6.31.0
+
+## 0.4.48
+
+### Patch Changes
+
+- 2bebae4: Two macOS computer-use fixes from the pinned CUA driver. A batch step that asks for desktop scope (a drag, click or scroll in desktop screenshot coordinates, keys to the frontmost app) no longer inherits the window an earlier step used, which turned it into a window-scoped action at the wrong coordinates. A slider or other control whose accessibility value reads as NaN is now treated as unreadable: setting its value no longer falls back to stepping it with up to 500 decrement actions (NaN never equals the last reading, so every step looked like progress), which could run the control to its minimum while reporting that nothing changed.
+  - @opengeni/contracts@6.30.1
+  - @opengeni/interaction@6.30.1
+
+## 0.4.47
+
+### Patch Changes
+
+- Updated dependencies [133db2c]
+- Updated dependencies [df0c5ac]
+  - @opengeni/contracts@6.30.0
+  - @opengeni/interaction@6.30.0
+
+## 0.4.46
+
+### Patch Changes
+
+- @opengeni/contracts@6.29.2
+- @opengeni/interaction@6.29.2
+
+## 0.4.45
+
+### Patch Changes
+
+- Updated dependencies [5b05b73]
+- Updated dependencies [b23ec3f]
+- Updated dependencies [825e714]
+  - @opengeni/contracts@6.29.1
+  - @opengeni/interaction@6.29.1
+
+## 0.4.44
+
+### Patch Changes
+
+- fd0b9e5: A browser click on an element inside a sideways-scrolling container that runs past an ancestor's clipped edge (a carousel wider than a page column that clips its overflow) now scrolls the element into view and clicks it, instead of refusing it as past the clipped edge. Chromium's scroll into view left such an element in place because it already lies inside its scroller's own box; the driver now centers it in its scrollers when nothing of it shows and nothing covers it.
+  - @opengeni/contracts@6.29.0
+  - @opengeni/interaction@6.29.0
+
+## 0.4.43
+
+### Patch Changes
+
+- Updated dependencies [d5cadac]
+- Updated dependencies [515bc72]
+  - @opengeni/contracts@6.28.0
+  - @opengeni/interaction@6.28.0
+
+## 0.4.42
+
+### Patch Changes
+
+- Updated dependencies [02804ec]
+  - @opengeni/contracts@6.27.1
+  - @opengeni/interaction@6.27.1
+
+## 0.4.41
+
+### Patch Changes
+
+- 4befd55: Managed browsers on desktop sandbox images can now be continued after their controller restarts. The image's browser wrapper added its own default profile switch in front of the controller's, so the controller could never identify the browser it launched and every such browser became unusable after a restart. The wrapper now adds its default profile only when the caller names none.
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+  - @opengeni/contracts@6.27.0
+  - @opengeni/interaction@6.27.0
+
+## 0.4.40
+
+### Patch Changes
+
+- Updated dependencies [6d7ea1e]
+- Updated dependencies [8fae328]
+  - @opengeni/contracts@6.26.0
+  - @opengeni/interaction@6.26.0
+
+## 0.4.39
+
+### Patch Changes
+
+- Updated dependencies [e126cb5]
+- Updated dependencies [61abc98]
+- Updated dependencies [81570f9]
+- Updated dependencies [f99f940]
+- Updated dependencies [f99f940]
+- Updated dependencies [bfd2970]
+  - @opengeni/contracts@6.25.0
+  - @opengeni/interaction@6.25.0
+
+## 0.4.38
+
+### Patch Changes
+
+- Updated dependencies [5fd2c21]
+  - @opengeni/contracts@6.24.1
+  - @opengeni/interaction@6.24.1
+
+## 0.4.37
+
+### Patch Changes
+
+- Updated dependencies [c0248a5]
+  - @opengeni/contracts@6.24.0
+  - @opengeni/interaction@6.24.0
+
+## 0.4.36
+
+### Patch Changes
+
+- cd56d63: On macOS, typing into a window whose fields are not in its accessibility tree (a Simulator device, an Android emulator) goes to the point of the click just before it. That click now counts only for two minutes. Before, a click from hours earlier still counted when no other action had been sent to the window since, so typing after the field was focused by other means (the person, the device's own tools) clicked again at the old point, which could press whatever is there now. Such typing is now refused before anything is sent, with the existing message to click the field and then type.
+- Updated dependencies [c0089e1]
+- Updated dependencies [9dd96b0]
+- Updated dependencies [adc2409]
+- Updated dependencies [f6a7c28]
+  - @opengeni/contracts@6.23.0
+  - @opengeni/interaction@6.23.0
+
+## 0.4.35
+
+### Patch Changes
+
+- Updated dependencies [d50092b]
+  - @opengeni/contracts@6.22.0
+  - @opengeni/interaction@6.22.0
+
+## 0.4.34
+
+### Patch Changes
+
+- 7a9593d: Pausing a managed browser no longer saves the sites' installed service workers and their Cache Storage copies of site assets. Web apps such as cloud consoles keep hundreds of MB there, which made a checkpoint many times larger than the sign-ins and site storage it is for, so pausing and resuming over a slow connection took minutes. Cookies, local storage and IndexedDB are still saved; a site installs its service worker again on the next visit.
+- Updated dependencies [7d0d52b]
+- Updated dependencies [ef4c334]
+- Updated dependencies [ce864c0]
+- Updated dependencies [6ac2cd4]
+  - @opengeni/contracts@6.21.0
+  - @opengeni/interaction@6.21.0
+
+## 0.4.33
+
+### Patch Changes
+
+- @opengeni/contracts@6.20.1
+- @opengeni/interaction@6.20.1
+
+## 0.4.32
+
+### Patch Changes
+
+- Updated dependencies [ae3972e]
+- Updated dependencies [e37485b]
+- Updated dependencies [9c17a87]
+  - @opengeni/contracts@6.20.0
+  - @opengeni/interaction@6.20.0
+
+## 0.4.31
+
+### Patch Changes
+
+- Updated dependencies [a85adef]
+  - @opengeni/contracts@6.19.0
+  - @opengeni/interaction@6.19.0
+
+## 0.4.30
+
+### Patch Changes
+
+- b5a86db: A fill into a phone field that formats the number as it is typed (country code put in front, brackets around the area code) now completes instead of reporting an unknown outcome. A field that changed the number itself still reports it.
+- 7717823: A managed browser whose browser process was killed while its controller was stopping relaunches on the same profile on next use instead of staying refused. The unfinished shutdown suspension is completed once the recorded process has provably exited and no process uses the profile; a browser that may still be live stays refused.
+- 4e3158f: An element reference still acts on its element after the page redraws it in the same document (an inbox or list re-rendering its rows), when exactly one element with the same role, name and frame existed when the reference was read and exists now, and no input was sent in between. Repeated or renamed elements, and pages that changed after the caller's own input, still report the reference as stale.
+- Updated dependencies [f313a0e]
+- Updated dependencies [6813960]
+- Updated dependencies [9188c1d]
+- Updated dependencies [3105a8b]
+- Updated dependencies [a16189c]
+- Updated dependencies [89cf4ba]
+  - @opengeni/contracts@6.18.0
+  - @opengeni/interaction@6.18.0
+
+## 0.4.29
+
+### Patch Changes
+
+- Updated dependencies [8073ab6]
+- Updated dependencies [43aa19d]
+- Updated dependencies [b1b69fc]
+- Updated dependencies [deccb54]
+- Updated dependencies [668c5ed]
+- Updated dependencies [e3cb3c1]
+  - @opengeni/contracts@6.17.0
+  - @opengeni/interaction@6.17.0
+
+## 0.4.28
+
+### Patch Changes
+
+- Updated dependencies [fb19875]
+- Updated dependencies [54dc5da]
+  - @opengeni/contracts@6.16.0
+  - @opengeni/interaction@6.16.0
+
+## 0.4.27
+
+### Patch Changes
+
+- 07c5521: A computer session on macOS, Windows or Linux whose CUA worker process stopped (it crashed, was killed, or the machine reclaimed it) now starts a fresh worker on its next call, so the session keeps working. Before, every call to that session failed with an internal error until a new ComputerSession was opened. Reads and pre-action checks are answered by the fresh worker. An action that was not sent fails plainly and retryably, saying nothing was done and to observe the screen again. An action already in progress when the worker stopped stays outcome-unknown and is never repeated. Closing a session whose worker is already gone no longer fails.
+- ac7ee5c: A macOS menu-bar item ("File", "View") is no longer pressed open by a computer action. A menu opened that way in an app in the background stayed open out of sight and held every click and key in that app until it closed. set_value on the menu-bar item with an item's name ("Zoom In", or "Submenu > Item") now chooses the item straight from the menu bar without opening a menu; invoke and show_menu on it open nothing and say how to choose an item.
+- 9885d37: Keep large browser download exports running across bounded request windows and join the same transfer on retry. The SDK polls the same save operation until the file reaches its workspace destination; existing final-only HTTP callers remain compatible.
+- Updated dependencies [708848c]
+- Updated dependencies [5525e63]
+- Updated dependencies [60d067d]
+- Updated dependencies [da60317]
+- Updated dependencies [f92ff08]
+- Updated dependencies [060c983]
+- Updated dependencies [dfeab20]
+- Updated dependencies [9885d37]
+- Updated dependencies [f22647a]
+- Updated dependencies [850b4d5]
+  - @opengeni/contracts@6.15.0
+  - @opengeni/interaction@6.15.0
+
+## 0.4.26
+
+### Patch Changes
+
+- Updated dependencies [c976c87]
+- Updated dependencies [6ae0528]
+- Updated dependencies [3b853ca]
+- Updated dependencies [dd11dad]
+- Updated dependencies [91320a4]
+- Updated dependencies [c472500]
+  - @opengeni/contracts@6.14.0
+  - @opengeni/interaction@6.14.0
+
+## 0.4.25
+
+### Patch Changes
+
+- Updated dependencies [1c7aa2a]
+  - @opengeni/contracts@6.13.0
+  - @opengeni/interaction@6.13.0
+
+## 0.4.24
+
+### Patch Changes
+
+- 8c1e874: A managed browser's preserved profile can be relaunched again after its Linux machine reboots. Linux can give the disk a new device number at boot, and recovery took that for a moved or copied profile and refused it, so the browser was recorded as lost. After a reboot, a profile with the same inode at the exact recorded path now counts as the same directory. Within one boot the device number must still match, and a copied or moved profile is still refused.
+- Updated dependencies [64fd53f]
+- Updated dependencies [281af3a]
+- Updated dependencies [e9222e0]
+- Updated dependencies [8cc1ddd]
+- Updated dependencies [3929153]
+- Updated dependencies [2e1e9c6]
+- Updated dependencies [2e749ad]
+- Updated dependencies [fcdf7de]
+- Updated dependencies [bee1e4c]
+- Updated dependencies [c0b9f88]
+- Updated dependencies [00dd24b]
+  - @opengeni/contracts@6.12.0
+  - @opengeni/interaction@6.12.0
+
+## 0.4.23
+
+### Patch Changes
+
+- 7ef5187: In the person's own Chrome, cancelling a dialog only the person can see now takes about 2 seconds instead of about 4: the checks for whether the tab's page answers wait 1 second each instead of 2. Using a tab whose page did not answer once gets the full 10 second attach time again, so a slow page is not reported as not answering forever. The messages for a dismiss that found no dialog now say only what was observed: a tab no longer in front was not hidden, a tab that was hidden for a moment is most likely busy, and a tab that cannot be hidden from here may or may not hold a dialog.
+- 8767fab: In a person's own connected Chrome, Chrome can leave a capture of a tab behind another one in its window unanswered while it draws for the next capture request, and then answers both with that drawing. Such a capture, viewport or full page, is now asked again every second with a small request while it has not answered, so these captures complete in about a second instead of stalling or timing out; a viewport capture still unanswered (or still refused as undrawn) after 5 s stops with a plain reason that suggests trying again. A capture of any other tab has the whole capture deadline instead of being cut short at 3 s. The extension transport now honours command time limits, so no connected Chrome capture waits past the capture deadline. The screenshot API now passes the stall reason, and the reason a capture of a tab Chrome had not drawn yet gave up, to the caller instead of a generic error.
+
+  Chromium serves a full-page capture by changing the tab's emulation and puts back what each capture request saw when it began, so a small request sent while a full-page capture waits puts the capture's emulation back after the capture restored the tab's own; left there, the tab stayed at the capture's size and stopped following its window. Once every request has answered, the driver now clears that emulation, which the extension now admits (`Emulation.clearDeviceMetricsOverride`, which only removes an emulated size). A tab Chrome does not show can keep the page's height as its view size until Chrome next lays it out, when it is shown or its window changes. With an older extension the clear is refused and a full-page capture of such a tab behaves as before.
+
+- 8f31114: Browser clicks reach partly visible elements:
+
+  - A click aims at a part of the element that shows and takes the pointer, including a link whose visible content lies outside its own box or only on one side of its clipped center. Only an element with no reachable visible part is refused. The search skips subtrees that are not rendered (a closed submenu), and stays bounded for large elements.
+  - A refusal made before any input was sent is a definite failure. The driver scrolling the element into view no longer turns it into an unknown outcome.
+
+- a6555b3: A managed browser without a window (headless, or offscreen on macOS) now presents a desktop mouse to pages: `(hover: hover)` and `(pointer: fine)` match, as in any desktop Chrome, so hover styles such as Tailwind's `hover:` variants apply and can be checked. Before, headless Chrome saw no input device and matched `(hover: none)` and `(pointer: none)`. A mobile viewport still presents a touch screen, and a desktop viewport or a reset no longer turns touch emulation off when it was never on, which used to drop the page back to no pointer at all.
+- Updated dependencies [9bb1b56]
+- Updated dependencies [7e92bda]
+- Updated dependencies [88de211]
+- Updated dependencies [5dabaa2]
+- Updated dependencies [d8e2bbc]
+- Updated dependencies [276001c]
+- Updated dependencies [0e8b3b2]
+- Updated dependencies [90b961f]
+- Updated dependencies [f12070a]
+- Updated dependencies [56801f4]
+- Updated dependencies [a505ce8]
+- Updated dependencies [06606ef]
+- Updated dependencies [b05587f]
+- Updated dependencies [3345899]
+- Updated dependencies [11550b6]
+- Updated dependencies [d96bc4d]
+- Updated dependencies [650e54a]
+- Updated dependencies [7ab60df]
+- Updated dependencies [e10e748]
+- Updated dependencies [1b8dc89]
+- Updated dependencies [7d86f8b]
+- Updated dependencies [3f64150]
+- Updated dependencies [ba482ea]
+- Updated dependencies [6abf872]
+- Updated dependencies [b1b8f58]
+- Updated dependencies [57748cf]
+- Updated dependencies [04d36ce]
+  - @opengeni/contracts@6.11.0
+  - @opengeni/interaction@6.11.0
+
 ## 0.4.22
 
 ### Patch Changes

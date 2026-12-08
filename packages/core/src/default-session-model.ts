@@ -1,6 +1,7 @@
 import {
   canonicalizeConfiguredModelId,
   CLAUDE_CONNECTION_KINDS,
+  resolveModelProviderForTurn,
   type ClaudeConnectionCatalog,
   type ConfiguredModel,
   type Settings,
@@ -46,6 +47,7 @@ import {
 
 import { loadWorkspaceCodexCatalogReadiness } from "./codex-model-availability";
 import {
+  connectedSubscriptionsRefusedForOrigin,
   ownModelFunding,
   ownSubscriptionPlanAllows,
   ownSubscriptionPlanRequired,
@@ -91,6 +93,36 @@ export function clampReasoningEffortForConfiguredModel(
   const ceiling = REASONING_EFFORT_ORDER.indexOf(preferred);
   const below = options.filter((effort) => REASONING_EFFORT_ORDER.indexOf(effort) <= ceiling);
   return below.at(-1) ?? defaultReasoningEffortForConfiguredModel(model, fallback);
+}
+
+/**
+ * Fit an effort nobody chose for this model (the deployment default, or one
+ * inherited from a parent turn) to what the model supports: an effort above
+ * what it offers comes down to the highest it offers at or below it. An
+ * effort below everything it offers (`none`, `minimal`) is kept, because the
+ * model adapters already run those (no thinking, or their lowest level), and
+ * raising it would switch thinking on. An effort a caller chose explicitly is
+ * never passed through this: a model that cannot run it refuses it.
+ */
+export function fitInheritedReasoningEffort(
+  settings: Settings,
+  modelId: string,
+  effort: ReasoningEffort,
+): ReasoningEffort {
+  const model = resolveModelProviderForTurn(settings, modelId)?.model;
+  return model ? lowerInheritedReasoningEffort(model, effort) : effort;
+}
+
+function lowerInheritedReasoningEffort(
+  model: ConfiguredModel,
+  effort: ReasoningEffort,
+): ReasoningEffort {
+  const options = supportedReasoningEfforts(model);
+  if (options.length === 0 || options.includes(effort)) return effort;
+  const ceiling = REASONING_EFFORT_ORDER.indexOf(effort);
+  return (
+    options.filter((option) => REASONING_EFFORT_ORDER.indexOf(option) <= ceiling).at(-1) ?? effort
+  );
 }
 
 function findSelection(
@@ -239,7 +271,11 @@ export function selectDefaultSessionModel(input: DefaultSessionModelInput): Defa
     if (credits) return credits;
   }
   if (deployment && isWorkspaceModelAdmissible(deployment)) {
-    return { model: deployment.model.id, reasoningEffort: fallbackEffort, source: "deployment" };
+    return {
+      model: deployment.model.id,
+      reasoningEffort: lowerInheritedReasoningEffort(deployment.model, fallbackEffort),
+      source: "deployment",
+    };
   }
   const fallback = input.selections.find(isWorkspaceModelAdmissible);
   return fallback
@@ -343,7 +379,9 @@ async function withoutUnusableOwnSubscriptions(
 ): Promise<readonly WorkspaceModelSelection[]> {
   const isOwnSubscription = (selection: WorkspaceModelSelection) =>
     ownModelFunding(selection.model) === "subscription";
-  if (chargeBillingOrigin(input.billingOrigin) === "api") {
+  if (
+    connectedSubscriptionsRefusedForOrigin(input.settings, chargeBillingOrigin(input.billingOrigin))
+  ) {
     return input.selections.filter((selection) => !isOwnSubscription(selection));
   }
   if (
@@ -490,7 +528,10 @@ export async function loadWorkspaceModelSelectionInput(
   db: Database,
   settings: Settings,
   context: WorkspaceModelSelectionContext,
-  options: { observeAvailability?: boolean } = {},
+  options: {
+    observeAvailability?: boolean;
+    catalogInputs?: Awaited<ReturnType<typeof loadWorkspaceModelCatalogInputs>>;
+  } = {},
 ): Promise<WorkspaceModelSelectionInput> {
   const { accountId, workspaceId } = context;
   // The exact provider set the catalog route reads. A disabled Claude
@@ -513,9 +554,10 @@ export async function loadWorkspaceModelSelectionInput(
       providerKinds,
       organizationProviderKinds: [...providerKinds, "openai", "azure_openai"],
     });
-  const sharedCatalogRead =
-    typeof db.transaction === "function" &&
-    typeof (db as Database & { rollback?: unknown }).rollback !== "function"
+  const sharedCatalogRead = options.catalogInputs
+    ? Promise.resolve(options.catalogInputs)
+    : typeof db.transaction === "function" &&
+        typeof (db as Database & { rollback?: unknown }).rollback !== "function"
       ? readCatalog()
       : undefined;
   // The catalog batch still owns this failure. An unavailable shared read
@@ -628,11 +670,15 @@ export async function resolveCallerWorkspaceModelSelections(
   db: Database,
   settings: Settings,
   context: WorkspaceModelSelectionContext,
-  options: { observeAvailability?: boolean } = {},
+  options: {
+    observeAvailability?: boolean;
+    catalogInputs?: Awaited<ReturnType<typeof loadWorkspaceModelCatalogInputs>>;
+  } = {},
 ): Promise<WorkspaceModelSelection[]> {
   return resolveWorkspaceModelSelection(
     await loadWorkspaceModelSelectionInput(db, settings, context, {
       observeAvailability: options.observeAvailability === true,
+      ...(options.catalogInputs ? { catalogInputs: options.catalogInputs } : {}),
     }),
   );
 }

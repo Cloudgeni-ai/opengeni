@@ -171,6 +171,8 @@ interface Active {
   phase: Phase;
   startedAt: number | null;
   level: number | null;
+  /** The page's warning about the speech coming in, while it records. */
+  warning: string | null;
   /** Stop as soon as recording starts: the shortcut was let go while it started. */
   stopRequested: boolean;
   /** Held down rather than toggled. */
@@ -392,6 +394,7 @@ export class Dictation {
           active.phase = "recording";
           active.startedAt = report.startedAt;
           active.level = report.level;
+          active.warning = report.warning ?? null;
           if (active.stopRequested) this.finishSpeaking();
           else this.showRecording();
         }
@@ -406,7 +409,7 @@ export class Dictation {
         void this.deliver(active, report.text, report.audio ?? null);
         return;
       case "failed":
-        this.fail(report.message, report.retryable);
+        this.fail(report.message, report.retryable, report.fix === "settings");
         return;
       case "cancelled":
         // Cancelled on the page itself.
@@ -513,6 +516,7 @@ export class Dictation {
       phase: "starting",
       startedAt: null,
       level: null,
+      warning: null,
       stopRequested: false,
       hold,
       paste: null,
@@ -572,6 +576,7 @@ export class Dictation {
       phase: "transcribing",
       startedAt: null,
       level: null,
+      warning: null,
       stopRequested: false,
       hold: false,
       paste: null,
@@ -703,7 +708,8 @@ export class Dictation {
     this.send({ kind: "retry", dictationId: active.id });
   }
 
-  private fail(message: string, retryable: boolean): void {
+  /** `settings`: the fix is in the dictation settings, so the window offers them. */
+  private fail(message: string, retryable: boolean, settings = false): void {
     const active = this.active;
     if (!active) return;
     this.clearWatchdog();
@@ -715,7 +721,11 @@ export class Dictation {
       kind: "notice",
       tone: "error",
       message,
-      actions: retryable ? ["retry", "dismiss"] : ["dismiss"],
+      actions: [
+        ...(retryable ? ["retry" as const] : []),
+        ...(settings ? ["settings" as const] : []),
+        "dismiss",
+      ],
     });
   }
 
@@ -830,6 +840,13 @@ export class Dictation {
         this.show({ kind: "hidden" });
         this.deps.reveal();
         return;
+      case "settings":
+        // The page that failed it shows the settings; the dictation is let go.
+        this.send({ kind: "settings" });
+        if (this.active?.phase === "failed") this.dismiss();
+        else this.show({ kind: "hidden" });
+        this.deps.reveal();
+        return;
     }
   }
 
@@ -880,6 +897,7 @@ export class Dictation {
       startedAt: active.startedAt ?? Date.now(),
       level: active.level,
       label: this.label(active.profile),
+      warning: active.warning,
       hold: active.hold,
     });
   }

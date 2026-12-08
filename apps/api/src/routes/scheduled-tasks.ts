@@ -49,6 +49,8 @@ import {
   scheduledTaskTriggerToken,
   pauseScheduledTaskAsAdmin,
   pausePrivateScheduledTaskAsAdmin,
+  resumeScheduledTaskAsAdmin,
+  scheduledTaskTogglesAsAdmin,
   requirePausableScheduledTask,
   requireVisibleScheduledTask,
   scheduledTaskAccess,
@@ -68,6 +70,7 @@ import {
   withScheduledTaskRunAccessFailures,
   withScheduledTaskEvents,
   withScheduledTaskRunEventOccurrences,
+  scheduledTaskViewerSubjectForGrant,
 } from "@opengeni/core";
 import type { AccessGrantAuthorization } from "@opengeni/core";
 import { boundedLimit } from "../http/common";
@@ -78,6 +81,7 @@ import {
 } from "../integrations/slack-bot";
 import { deleteScheduledTaskWithDurableCleanup } from "../scheduled-task-deletion";
 import { parseRequestBody, readRequestJson } from "../http/request-body";
+import { requireAiProcessingConsent } from "./ai-processing-consent";
 
 export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, workflowClient, objectStorage } = deps;
@@ -243,6 +247,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       status: 400,
       message: "invalid scheduled task create request",
     });
+    if (payload.action.kind === "agent_turn") await requireAiProcessingConsent(c, deps);
     const catalogSettings = (
       await resolveWorkspaceCatalogSettings(db, deps.settings, {
         accountId: grant.accountId,
@@ -267,6 +272,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       authorizationSurface: "http",
       verifySlackChannel: slackChannelVerifier(grant),
       eventSourceFetch: deps.eventSourceFetch,
+      githubPersonalFetch: deps.githubPersonalFetch,
     });
     await syncCreatedScheduledTask({ db, workflowClient, task });
     const [created] = await withScheduledTaskEvents(db, [task]);
@@ -293,6 +299,11 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       }
       await requireAccessGrant(c, deps, workspaceId, "sessions:control");
     }
+    // The agent page's triggers: automations whose runs are chats with it.
+    const agentId = c.req.query("agentId");
+    if (agentId !== undefined && !z.string().uuid().safeParse(agentId).success) {
+      throw new HTTPException(400, { message: "invalid agentId" });
+    }
     const viewer = await scheduledTaskViewerForGrant(db, grant, deps.settings);
     const tasks = await listScheduledTasks(
       db,
@@ -301,6 +312,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       offset,
       sessionId,
       viewer.subjectId,
+      agentId !== undefined ? { agentId } : {},
     );
     return c.json(
       (await withEventsAndBlockers(await withPolicyDrift(authorization, tasks))).map((task) =>
@@ -422,6 +434,9 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       status: 400,
       message: "invalid scheduled task update request",
     });
+    if (payload.status !== "paused" && (payload.action ?? existing.action).kind === "agent_turn") {
+      await requireAiProcessingConsent(c, deps);
+    }
     const catalogSettings = (
       await resolveWorkspaceCatalogSettings(db, deps.settings, {
         accountId: grant.accountId,
@@ -429,6 +444,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       })
     ).settings;
     const update = await validatedScheduledTaskUpdate({
+      githubPersonalFetch: deps.githubPersonalFetch,
       settings: catalogSettings,
       db,
       objectStorage,
@@ -461,11 +477,13 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
     const grant = await requireAccessGrant(c, deps, workspaceId, "scheduled_tasks:manage");
     const viewer = await scheduledTaskViewerForGrant(db, grant, deps.settings);
     const existing = await requireVisibleScheduledTask(db, grant, c.req.param("taskId"), viewer);
+    if (existing.status === "paused") {
+      const [unchanged] = await withEventsAndBlockers([existing]);
+      return c.json(scheduledTaskForGrant(unchanged ?? existing, grant));
+    }
     const previous: ScheduledTaskRestoreState = { task: existing };
-    const ownerPause = viewer.subjectId !== null && existing.ownerSubjectId === viewer.subjectId;
-    const adminPause = viewer.admin && !ownerPause;
-    const task = adminPause
-      ? await pauseScheduledTaskAsAdmin(db, workspaceId, existing.id)
+    const task = scheduledTaskTogglesAsAdmin(viewer, existing)
+      ? await pauseScheduledTaskAsAdmin(db, grant, existing)
       : await updateScheduledTaskForApi(db, grant, existing.id, { status: "paused" });
     await syncUpdatedScheduledTask({ db, workflowClient, previous, task });
     const [paused] = await withEventsAndBlockers([task]);
@@ -481,8 +499,18 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       "scheduled_tasks:manage",
     );
     const grant = authorization.grant;
-    const existing = await requireVisibleScheduledTask(db, grant, c.req.param("taskId"));
+    const viewer = await scheduledTaskViewerForGrant(db, grant, deps.settings);
+    const existing = await requireVisibleScheduledTask(db, grant, c.req.param("taskId"), viewer);
+    if (existing.action.kind === "agent_turn") await requireAiProcessingConsent(c, deps);
     const previous: ScheduledTaskRestoreState = { task: existing };
+    // An admin turns someone else's schedule back on with the permission
+    // that turned it off; editing and running it stay with its owner.
+    if (scheduledTaskTogglesAsAdmin(viewer, existing)) {
+      const task = await resumeScheduledTaskAsAdmin(db, grant, existing, deps.settings);
+      await syncUpdatedScheduledTask({ db, workflowClient, previous, task });
+      const [resumed] = await withEventsAndBlockers([task]);
+      return c.json(scheduledTaskForGrant(resumed ?? task, grant));
+    }
     const catalogSettings = (
       await resolveWorkspaceCatalogSettings(db, deps.settings, {
         accountId: grant.accountId,
@@ -490,6 +518,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       })
     ).settings;
     const update = await validatedScheduledTaskUpdate({
+      githubPersonalFetch: deps.githubPersonalFetch,
       settings: catalogSettings,
       db,
       objectStorage,
@@ -513,6 +542,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
     // recognised as codex-billed and skip the credit/cost gates at the edge.
     const task = await requireVisibleScheduledTask(db, grant, c.req.param("taskId"));
     if (task.action.kind === "agent_turn") {
+      await requireAiProcessingConsent(c, deps);
       const catalogSettings = (
         await resolveWorkspaceCatalogSettings(db, deps.settings, {
           accountId: grant.accountId,
@@ -571,10 +601,11 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
     const body = await c.req.json().catch(() => ({}));
     const { triggerId } = parseRequestBody(TriggerScheduledTaskRequest, body ?? {});
     const triggerToken = scheduledTaskTriggerToken(triggerId);
-    const agentRunUsageIdempotencyKey =
-      task.action.kind === "agent_turn"
-        ? manualScheduledTaskTriggerUsageKey(workspaceId, task.id, triggerToken)
-        : `knowledge-source-sync:manual:${workspaceId}:${task.id}:${triggerToken}`;
+    const agentRunUsageIdempotencyKey = manualScheduledTaskTriggerUsageKey(
+      workspaceId,
+      task.id,
+      triggerToken,
+    );
     const triggerWorkflowId = manualScheduledTaskTriggerWorkflowId(task.id, triggerToken);
     await triggerScheduledTaskForGrant(db, grant, workflowClient, {
       task,
@@ -633,7 +664,10 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
       settings: deps.settings,
       grant,
       task,
-      runs: await withScheduledTaskRunEventOccurrences(db, taskRuns),
+      runs: await withScheduledTaskRunEventOccurrences(db, taskRuns, {
+        ownerSubjectId: task.ownerSubjectId,
+        readerSubjectId: await scheduledTaskViewerSubjectForGrant(db, grant),
+      }),
     });
     return c.json(runs.map((run) => scheduledTaskRunForGrant(run, grant)));
   });

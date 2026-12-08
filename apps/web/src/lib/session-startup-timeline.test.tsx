@@ -1,7 +1,12 @@
 import { t } from "@opengeni/react/app/lib/console-text";
 import { expect, test } from "bun:test";
 import { act } from "react";
-import type { Session, SessionEvent, SessionQueueSnapshot, SessionTurn } from "@opengeni/sdk";
+import type {
+  ChatSession as Session,
+  SessionEvent,
+  SessionQueueSnapshot,
+  SessionTurn,
+} from "@opengeni/sdk";
 import { buildTimeline, type ComposerState, type TimelineItem } from "@opengeni/react/session";
 import { MessageTimeline } from "@opengeni/react/session-ui";
 import { registerDom, renderComponent, flush } from "../../../../packages/react/test/render-hook";
@@ -174,7 +179,7 @@ test("startup errors update in place, stay immediately visible and retain retry 
       (r.container.querySelector(".og-genie-details") as HTMLButtonElement).click(),
     );
     expect(r.container.textContent).toContain("Automatic start retry at");
-    expect(r.container.textContent).toContain("2 dispatch attempts");
+    expect(r.container.textContent).toContain("2\u00a0dispatch attempts");
     expect(r.container.textContent).toContain("Worker temporarily unavailable");
     const claimed = { ...failedSession, activeTurnId: "turn", status: "running" as const };
     await r.rerender(

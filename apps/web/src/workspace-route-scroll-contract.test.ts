@@ -8,8 +8,8 @@ type ScrollContract =
 const workspaceRouteContracts = {
   workspaceIndexRoute: { kind: "redirect" },
   workspaceAgentRoute: { kind: "redirect" },
+  workspaceReadyMadeAgentRoute: { kind: "page", source: "routes/agents.tsx" },
   workspaceRetiredPriorityRoute: { kind: "redirect" },
-  workspaceRetiredAgentsRoute: { kind: "redirect" },
   workspaceSessionsRoute: {
     kind: "self-managed",
     source: "../../../packages/react/src/app/routes/sessions-index.tsx",
@@ -28,10 +28,14 @@ const workspaceRouteContracts = {
   workspaceRigsRoute: { kind: "page", source: "routes/rigs.tsx" },
   workspaceRigDetailRoute: { kind: "page", source: "routes/rig-detail.tsx" },
   workspaceMachinesRoute: { kind: "page", source: "routes/machines.tsx" },
-  workspaceComputerUseRoute: { kind: "page", source: "routes/computer-use.tsx" },
+  // Computer use moved to This computer; the old URL redirects.
+  workspaceComputerUseRoute: { kind: "redirect" },
+  workspaceThisComputerRoute: { kind: "page", source: "routes/this-computer.tsx" },
   workspaceReadOnlyChatsRoute: { kind: "page", source: "routes/read-only-chats.tsx" },
   workspaceLegacyReadOnlyChatsRoute: { kind: "redirect" },
   workspaceInboxRoute: { kind: "page", source: "routes/inbox.tsx" },
+  workspaceGetStartedRoute: { kind: "page", source: "routes/get-started.tsx" },
+  workspaceEnableRoute: { kind: "page", source: "routes/enable.tsx" },
   workspaceInsightsRoute: { kind: "page", source: "routes/insights.tsx" },
   workspaceCapabilitiesRoute: {
     kind: "self-managed",
@@ -43,7 +47,14 @@ const workspaceRouteContracts = {
   workspaceAutomationDetailRoute: { kind: "page", source: "routes/automations.tsx" },
   workspaceAutomationEditRoute: { kind: "page", source: "routes/automations.tsx" },
   workspaceAutomationTemplatesRoute: { kind: "page", source: "routes/automations.tsx" },
-  workspaceBotTemplatesRoute: { kind: "page", source: "routes/bot-templates.tsx" },
+  workspaceAgentsRoute: { kind: "page", source: "routes/agents.tsx" },
+  workspaceAgentNewRoute: { kind: "page", source: "routes/agents.tsx" },
+  workspaceAgentDetailRoute: { kind: "page", source: "routes/agents.tsx" },
+  workspaceAgentEditRoute: { kind: "page", source: "routes/agents.tsx" },
+  workspaceAgentIntroRoute: { kind: "page", source: "routes/agents.tsx" },
+  workspaceAgentSettingsRoute: { kind: "page", source: "routes/agents.tsx" },
+  // Bot templates became agents.
+  workspaceBotTemplatesRoute: { kind: "redirect" },
   workspaceEventSourcesRoute: { kind: "page", source: "routes/automations.tsx" },
   workspaceEventSourceNewRoute: { kind: "page", source: "routes/automations.tsx" },
   workspaceEventSourceDetailRoute: { kind: "page", source: "routes/automations.tsx" },
@@ -65,6 +76,10 @@ const workspaceRouteContracts = {
     kind: "page",
     source: "../../../packages/react/src/app/routes/artifacts.tsx",
   },
+  workspaceAppsRoute: {
+    kind: "page",
+    source: "../../../packages/react/src/app/routes/apps.tsx",
+  },
   workspaceArtifactDetailRoute: {
     kind: "page",
     source: "../../../packages/react/src/app/routes/artifacts.tsx",
@@ -78,6 +93,13 @@ const workspaceRouteContracts = {
     kind: "self-managed",
     source: "../../../packages/react/src/app/routes/site-view.tsx",
   },
+  // An App opened from the sidebar fills the canvas; the rail shell draws it
+  // (kept open across switches) and the App scrolls itself.
+  workspaceAppPageRoute: {
+    kind: "self-managed",
+    source: "../../../packages/react/src/app/routes/app-page.tsx",
+  },
+  workspaceSidebarRoute: { kind: "page", source: "routes/sidebar-customize.tsx" },
   workspaceEditableArtifactRoute: {
     kind: "self-managed",
     source: "routes/editable-artifact.tsx",
@@ -93,6 +115,8 @@ const workspaceRouteContracts = {
     scrollSource: "components/settings/settings-sidebar.tsx",
   },
   workspaceAccountRoute: { kind: "redirect" },
+  // The tool approval page is a standalone consent frame that scrolls itself.
+  workspaceToolApprovalRoute: { kind: "self-managed", source: "routes/tool-approval.tsx" },
 } satisfies Record<string, ScrollContract>;
 
 async function source(path: string): Promise<string> {

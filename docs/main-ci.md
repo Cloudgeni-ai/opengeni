@@ -4,6 +4,48 @@ Pull requests land through the [merge batcher](merge-batcher.md), whose batch
 CI runs what the combined change affects. `main` itself runs the **full** suite
 and builds the release images; releases deploy only a SHA whose full run passed.
 
+## PR CI
+
+`pr-ci.yml` gives each PR one required result, **PR CI**, which the batcher
+needs on the exact head. Beside the fast checks (lint, guards, affected types,
+a capped unit sample and the web bundle), it runs part of the browser and E2E
+coverage that batches run, so a PR's own deterministic browser failure shows on
+the PR instead of failing a batch of PRs:
+
+- The jobs are Batch's own: `ci-e2e-shards.yml` and `ci-browser-acceptance.yml`
+  are reusable workflows that `ci.yml` and `pr-ci.yml` both call.
+- Unit tests: the PR's own added or changed test files always run (up to 120;
+  more get a warning), whatever the plan's mode, so a workflow, root-file or
+  dependency-patch change that makes Batch run everything no longer defers
+  them. Closure suites that lock an aggregate (the composed system prompt)
+  always run for a prompt edit (any module the prompt composition imports),
+  and otherwise when the change is near them in the dependency graph. Then a
+  sample of at most 40 files
+  and 60 estimated seconds (30 for a broad-impact PR): tests that mention a
+  symbol or phrase the diff changed, then tests by dependency distance to the
+  change (imports, and files a test names by path outside comments, such as a
+  config it reads or the build output a config shapes; see
+  `scripts/ci/test-dependency-graph.ts`), then the touched packages' tests.
+  Ties go to a touched workspace's tests, then the cheapest.
+  `scripts/ci/pr-ci-escapes.test.ts` replays PRs that escaped PR CI into a
+  failed batch and requires the tests Batch failed on to be selected; add a
+  new escape there.
+- `scripts/ci/pr-fast-plan.ts` picks from the impact plan. Authored tests (a
+  changed test, or one that imports a changed shared helper or fixture, or a
+  fixture under a package's `test/` directory) run in E2E and in their
+  browser acceptance lanes; a lane also runs when one of its tests imports or
+  names a changed file, such as its harness config. Authored E2E tests that do not fit the budget get
+  a warning annotation on the PR. E2E tests of a touched workspace, or that
+  mention the change or import or name a changed file, add a sample of about
+  one shard: mentions first, then the nearest by dependency distance, then
+  the cheapest. A CI or toolchain fence does not hide either.
+- E2E has a budget of estimated profile seconds and at most four shards.
+  Whatever does not fit is deferred to Batch, which still runs the complete
+  impacted set. The plan step's summary lists the selection and what it
+  deferred.
+- Docs-only PRs select nothing and stay fast. The aggregate requires each
+  selected lane to succeed and each unselected one to be skipped.
+
 ## Full CI on main
 
 - `ci.yml` uses a full plan on `main`: every test lane, deployment artifacts,
@@ -19,6 +61,10 @@ and builds the release images; releases deploy only a SHA whose full run passed.
   (`public-release`). Its `release-image-validation` prerequisite checks every
   other lane first, so approval is requested only after tests, contracts and
   deployment artifacts passed, and a red run finishes red without waiting.
+  The canary agent it serves is compiled unsigned beside the lanes in
+  `api-agent-bake` (no secrets, no registry access), so the approval wait
+  overlaps that compile; after approval the API job verifies each bake's
+  digest, signs it, and builds, pushes and attests the image itself.
   `main-approval-superseded.yml` cancels older parked approvals, keeping the
   newest five, anything under three hours old and the current `main` SHA.
 - Scheduled runs do not publish canary images. Release candidates come from
@@ -57,6 +103,12 @@ workflows, so `open-version-pr.yml` dispatches both their authenticated full CI
 and PR CI on the exact head. With PR CI green and `queue-ready` added, they land
 through the batcher alone, as a true merge commit, because release provenance
 needs it.
+
+The same holds for every PR a workflow here opens with `GITHUB_TOKEN`, such as
+the browser-engine and Grok client pin refreshes. PR CI accepts a
+`workflow_dispatch` run for a PR whose branch is in this repository and whose
+author is `github-actions[bot]`, and only on its exact head. To give such a PR
+CI, run `gh workflow run pr-ci.yml --ref <branch> -f pr_number=<n> -f head_sha=<head>`.
 
 Release source admission accepts an exact-head merge onto a moving `main` only
 when the merge keeps that head, the integration base keeps the reviewed base,

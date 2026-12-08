@@ -5,6 +5,7 @@ import type {
   CommitSummary,
   GitHub,
   MergeResult,
+  PullFile,
   PullSummary,
   RunSummary,
 } from "./github";
@@ -23,6 +24,13 @@ import type { RepoFile, TreeEntry } from "./renumber";
 
 const NOW = 1_800_000_000_000;
 const hash = (value: string) => createHash("sha1").update(value).digest("hex");
+/** What GitHub answers when it will not run a workflow run again. */
+const refusedRerun = (path: string) =>
+  new GitHubError(
+    403,
+    path,
+    '{"message":"This workflow run cannot be retried","documentation_url":"https://docs.github.com/rest/actions/workflow-runs","status":"403"}',
+  );
 
 interface FakePull {
   number: number;
@@ -184,7 +192,7 @@ class FakeGitHub implements GitHub {
     };
   }
 
-  async pullFiles(number: number) {
+  async pullFiles(number: number): Promise<PullFile[] | null> {
     return this.pulls.get(number)!.files.map((path) => ({ path, status: "added" }));
   }
 
@@ -386,7 +394,19 @@ class FakeGitHub implements GitHub {
   }
 
   async rerunFailedJobs(id: number) {
+    if (this.rerunRefusals.has(id)) throw refusedRerun(`actions/runs/${id}/rerun-failed-jobs`);
     this.log.push(`rerun ${id}`);
+  }
+
+  /**
+   * Runs GitHub will not rerun: only their failed jobs (a run that failed
+   * before any job started), or not at all.
+   */
+  rerunRefusals = new Map<number, "failed jobs" | "all">();
+
+  async rerunAll(id: number) {
+    if (this.rerunRefusals.get(id) === "all") throw refusedRerun(`actions/runs/${id}/rerun`);
+    this.log.push(`rerun all ${id}`);
   }
 
   /** Failed job names by run id; a run id missing here makes the lookup fail. */
@@ -545,7 +565,8 @@ describe("a batcher pass", () => {
       { number: 5, body: expect.stringContaining("holding main for this Version PR") },
     ]);
     expect(gh.comments[0]!.body).toContain("remove the queue-ready label");
-    expect(new Set(gh.commentLookups)).toEqual(new Set([NOW - 600_000]));
+    // A day early, as a commit's date may run ahead of GitHub's clock.
+    expect(new Set(gh.commentLookups)).toEqual(new Set([NOW - 600_000 - 24 * 60 * 60_000]));
 
     gh.pulls.get(5)!.green = true;
     await run(gh, options());
@@ -794,7 +815,87 @@ describe("a batcher pass", () => {
     gh.finishCi(single.sha, "failure", 2, [UNIT, SHARD]);
     await run(gh, options());
     expect(gh.pulls.get(1)!.labels).not.toContain(QUEUE_LABEL);
+    // With what broke the batch found, the groups it split off are retested
+    // together, without the bisection's blame.
+    const rest = gh.batch();
+    expect(rest.manifest.members.map((m) => m.number)).toEqual([2, 3, 4]);
+    expect(rest.manifest.pending).toEqual([]);
+    expect(rest.manifest.blame).toBeUndefined();
+  });
+
+  test("a run that failed before any job started, so GitHub will not rerun its failed jobs, runs again in full", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    gh.addPull(2);
+    await run(gh, options());
+    const first = gh.batch();
+    gh.finishCi(first.sha, "failure", 1, []);
+    gh.rerunRefusals.set(42, "failed jobs");
+    await run(gh, options());
+    expect(gh.log).toContain("rerun all 42");
+    expect(gh.batch().sha).toBe(first.sha);
+  });
+
+  test("a run GitHub will not run again at all fails its batch instead of stopping every pass", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    gh.addPull(2);
+    await run(gh, options());
+    const first = gh.batch();
+    gh.finishCi(first.sha, "failure", 1, []);
+    gh.rerunRefusals.set(42, "all");
+    // The pass completes and bisects the batch as after a failed retry.
+    await run(gh, options());
+    expect(gh.log.filter((line) => line.startsWith("rerun"))).toEqual([]);
+    const half = gh.batch();
+    expect(half.manifest.members.map((m) => m.number)).toEqual([1]);
+    expect(half.manifest.pending).toEqual([[2]]);
+
+    // A single PR is ejected on a run GitHub will not run again, like after its retry.
+    gh.finishCi(half.sha, "failure", 1, []);
+    await run(gh, options());
+    expect(gh.comments.at(-1)).toMatchObject({ number: 1 });
+    expect(gh.comments.at(-1)!.body).toContain("GitHub will not run it again");
+    expect(gh.pulls.get(1)!.labels).not.toContain(QUEUE_LABEL);
     expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([2]);
+  });
+
+  test("a run GitHub will not run again fails its batch at once, also when another run was retried", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    gh.addPull(2);
+    await run(gh, options());
+    const first = gh.batch();
+    gh.finishCi(first.sha, "failure", 1, ["Typecheck and unit tests"]);
+    const posture = {
+      id: 43,
+      workflow: ".github/workflows/runtime-posture-compatibility.yml",
+      status: "completed",
+      conclusion: "failure",
+      attempt: 1,
+      url: "https://github.com/o/r/actions/runs/43",
+    };
+    gh.runsBySha.get(first.sha)!.push(posture);
+    gh.failedJobNames.set(43, []);
+    gh.rerunRefusals.set(43, "all");
+    await run(gh, options());
+    expect(gh.log).toContain("rerun 42");
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([1]);
+  });
+
+  test("other errors from a rerun still stop the pass", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    await run(gh, options());
+    gh.finishCi(gh.batch().sha, "failure", 1, []);
+    gh.rerunFailedJobs = async () => {
+      throw new GitHubError(
+        403,
+        "actions/runs/42/rerun-failed-jobs",
+        '{"message":"Resource not accessible by integration"}',
+      );
+    };
+    await expect(run(gh, options())).rejects.toThrow("Resource not accessible");
   });
 
   test("a bisected group failing in another job, or in jobs GitHub cannot list, is retried", async () => {
@@ -1055,7 +1156,7 @@ describe("a batcher pass", () => {
     }
   });
 
-  test("a Git conflict still ejects a PR whose migration number main already uses", async () => {
+  test("a Git conflict parks a PR whose migration number main already uses instead of moving it", async () => {
     const gh = new FakeGitHub();
     gh.addPull(1, { files: ["packages/db/drizzle/0007_a.sql"], labels: [] });
     const landed = gh.store([gh.pulls.get(1)!.head], [await gh.mainSha()], "Change 1 (#1)");
@@ -1075,8 +1176,10 @@ describe("a batcher pass", () => {
     await run(gh, options());
     await run(gh, options());
     expect(gh.branchUpdates).toEqual([]);
-    expect(gh.pulls.get(2)!.labels).not.toContain(QUEUE_LABEL);
+    expect(gh.pulls.get(2)!.labels).toContain(QUEUE_LABEL);
+    expect(gh.comments).toHaveLength(1);
     expect(gh.comments[0]!.body).toContain("it conflicts with main in `packages/db/src/schema.ts`");
+    expect(gh.dispatches).toHaveLength(1);
   });
 
   test("stops when a landed tree differs from the tested tree", async () => {
@@ -1131,7 +1234,7 @@ describe("a batcher pass", () => {
     expect(gh.commits.get(await gh.mainSha())!.tree).toBe(built.manifest.members[1]!.tree);
   });
 
-  test("a new head that now conflicts is ejected, never landed", async () => {
+  test("a new head that now conflicts is parked out of its batch, never landed", async () => {
     const gh = new FakeGitHub();
     gh.addPull(1);
     gh.addPull(2);
@@ -1145,9 +1248,24 @@ describe("a batcher pass", () => {
     gh.finishCi(built.sha, "success");
     await run(gh, options());
     expect(gh.pulls.get(2)!.merged).toBeUndefined();
-    expect(gh.pulls.get(2)!.labels).not.toContain(QUEUE_LABEL);
+    expect(gh.pulls.get(2)!.labels).toContain(QUEUE_LABEL);
+    expect(gh.pulls.get(2)!.labels).not.toContain(IN_BATCH_LABEL);
+    expect(gh.comments.map((c) => c.number)).toEqual([2]);
+    expect(gh.comments[0]!.body).toContain(
+      "took this PR out of the running batch because it conflicts with main",
+    );
+    expect(gh.comments[0]!.body).not.toContain("merge-batcher:conflict");
     expect(gh.pulls.get(1)!.merged).toBeUndefined();
     expect(gh.refs.get(built.name)).toBeUndefined();
+    // The rest is rebuilt without it.
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([1]);
+    expect(gh.dispatches).toEqual([]);
+
+    // Out of the batch, the same head is checked again: its conflict may be
+    // only in generated files, which the batcher regenerates.
+    await run(gh, options());
+    expect(gh.dispatches.map((d) => [d.pull, d.head])).toEqual([[2, fresh]]);
+    expect(gh.comments).toHaveLength(1);
   });
 
   test("a Version PR's new head restarts its batch", async () => {
@@ -1273,9 +1391,10 @@ describe("regenerating generated files a PR conflicts with main in", () => {
     expect([...gh.refs.keys()].some((name) => name.startsWith("batch-build/"))).toBe(false);
   });
 
-  test("a conflict in a file that is not generated ejects the PR, naming every conflicting file", async () => {
+  test("a conflict in a file that is not generated parks the PR, naming every conflicting file, once per head", async () => {
     const gh = new FakeGitHub();
     conflicting(gh, 1);
+    gh.addPull(2);
     gh.regenerateWith = (input) => ({
       conclusion: "success",
       result: {
@@ -1288,14 +1407,47 @@ describe("regenerating generated files a PR conflicts with main in", () => {
     await run(gh, options());
     expect(gh.pulls.get(1)!.labels).toContain(QUEUE_LABEL);
     await run(gh, options());
-    expect(gh.pulls.get(1)!.labels).not.toContain(QUEUE_LABEL);
-    expect(gh.comments[0]!.body).toContain(
-      `it conflicts with main in \`apps/api/src/app.ts\`, \`${GENERATED}\`. Merge main into the branch`,
-    );
+    expect(gh.pulls.get(1)!.labels).toContain(QUEUE_LABEL);
+    const head = gh.pulls.get(1)!.head;
+    expect(gh.comments).toEqual([
+      {
+        number: 1,
+        body: expect.stringContaining(
+          `<!-- merge-batcher:conflict ${head} -->\nThe merge queue is skipping this PR for now because it conflicts with main in \`apps/api/src/app.ts\`, \`${GENERATED}\`. It keeps its \`${QUEUE_LABEL}\` label`,
+        ),
+      },
+    ]);
     expect(gh.branchUpdates).toEqual([]);
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([2]);
+
+    // Later passes neither regenerate it again nor say it again.
+    await run(gh, options());
+    expect(gh.dispatches).toHaveLength(1);
+    expect(gh.comments).toHaveLength(1);
+
+    // A new head that still conflicts is regenerated and told about again.
+    gh.pulls.get(1)!.head = hash("head:1 still conflicting");
+    gh.headCommit(1);
+    await run(gh, options());
+    await run(gh, options());
+    expect(gh.dispatches).toHaveLength(2);
+    expect(gh.comments).toHaveLength(2);
+    expect(gh.comments[1]!.body).toContain(
+      `<!-- merge-batcher:conflict ${hash("head:1 still conflicting")} -->`,
+    );
+
+    // Once its branch merges main cleanly and PR CI passes, it is batched
+    // without being queued again.
+    gh.finishCi(gh.batch().sha, "success");
+    await run(gh, options());
+    gh.pulls.get(1)!.head = hash("head:1 merged main");
+    gh.pulls.get(1)!.conflicting = false;
+    await run(gh, options());
+    expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([1]);
+    expect(gh.comments).toHaveLength(2);
   });
 
-  test("waits while the run is going, and ejects when it fails or leaves no valid result", async () => {
+  test("waits while the run is going, and parks the PR when it fails or leaves no valid result", async () => {
     for (const ending of ["failure", "invalid", "missing"] as const) {
       const gh = new FakeGitHub();
       conflicting(gh, 1);
@@ -1320,7 +1472,7 @@ describe("regenerating generated files a PR conflicts with main in", () => {
           files: [{ path: ".github/workflows/ci.yml", mode: "100644", content: base64("x") }],
         });
       await run(gh, options());
-      expect(gh.pulls.get(1)!.labels).not.toContain(QUEUE_LABEL);
+      expect(gh.pulls.get(1)!.labels).toContain(QUEUE_LABEL);
       expect(gh.comments[0]!.body).toContain(
         ending === "failure"
           ? `could not regenerate its generated files: ${running!.url} did not succeed`
@@ -1337,7 +1489,7 @@ describe("regenerating generated files a PR conflicts with main in", () => {
     await run(gh, options());
     await run(gh, options());
     expect(gh.branchUpdates).toEqual([]);
-    expect(gh.pulls.get(1)!.labels).not.toContain(QUEUE_LABEL);
+    expect(gh.pulls.get(1)!.labels).toContain(QUEUE_LABEL);
     expect(gh.comments[0]!.body).toContain("GitHub's merge of main differs from the one");
   });
 
@@ -1354,11 +1506,11 @@ describe("regenerating generated files a PR conflicts with main in", () => {
     await run(gh, options());
     await run(gh, options());
     expect(gh.branchUpdates).toEqual([]);
-    expect(gh.pulls.get(1)!.labels).not.toContain(QUEUE_LABEL);
+    expect(gh.pulls.get(1)!.labels).toContain(QUEUE_LABEL);
     expect(gh.comments[0]!.body).toContain(`merged ${side.slice(0, 10)}, which is not on main`);
   });
 
-  test("a clean merge on an older main asks again on the current one; on the same main it ejects", async () => {
+  test("a clean merge on an older main asks again on the current one; on the same main it parks", async () => {
     const gh = new FakeGitHub();
     conflicting(gh, 1);
     gh.regenerateWith = (input) => ({
@@ -1372,11 +1524,13 @@ describe("regenerating generated files a PR conflicts with main in", () => {
     expect(gh.dispatches.map((d) => d.main)).toEqual([gh.root, moved]);
     expect(gh.pulls.get(1)!.labels).toContain(QUEUE_LABEL);
     await run(gh, options());
-    expect(gh.pulls.get(1)!.labels).not.toContain(QUEUE_LABEL);
-    expect(gh.comments[0]!.body).toContain("it conflicts with main. Merge main into the branch");
+    expect(gh.pulls.get(1)!.labels).toContain(QUEUE_LABEL);
+    expect(gh.comments[0]!.body).toContain(
+      "skipping this PR for now because it conflicts with main.",
+    );
   });
 
-  test("GitHub failing postpones it; a production branch is ejected as before", async () => {
+  test("GitHub failing postpones it; a production branch is parked without regenerating", async () => {
     const gh = new FakeGitHub();
     conflicting(gh, 1);
     conflicting(gh, 2, { headRef: "production" });
@@ -1386,9 +1540,9 @@ describe("regenerating generated files a PR conflicts with main in", () => {
     };
     await run(gh, options());
     expect(gh.pulls.get(1)!.labels).toContain(QUEUE_LABEL);
-    expect(gh.pulls.get(2)!.labels).not.toContain(QUEUE_LABEL);
+    expect(gh.pulls.get(2)!.labels).toContain(QUEUE_LABEL);
     expect(gh.comments).toEqual([
-      { number: 2, body: expect.stringContaining("it conflicts with main. Merge main") },
+      { number: 2, body: expect.stringContaining("because it conflicts with main.") },
     ]);
     gh.regenerations = regenerations;
     await run(gh, options());
@@ -1481,7 +1635,7 @@ describe("the in-batch label", () => {
     expect(gh.marked()).toEqual([]);
   });
 
-  test("a member the batcher ejects itself gets no comment blaming it", async () => {
+  test("a member the batcher parks itself gets no comment blaming it", async () => {
     const gh = new FakeGitHub();
     gh.addPull(1);
     gh.addPull(2);
@@ -1489,7 +1643,8 @@ describe("the in-batch label", () => {
     gh.pulls.get(2)!.conflicting = true;
     await run(gh, options());
     expect(gh.comments.map((c) => c.number)).toEqual([2]);
-    expect(gh.comments[0]!.body).toContain("Removed from the merge queue because it conflicts");
+    expect(gh.comments[0]!.body).toContain("took this PR out of the running batch");
+    expect(gh.pulls.get(2)!.labels).toContain(QUEUE_LABEL);
     expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([1]);
     expect(gh.marked()).toEqual([1]);
   });
@@ -1506,5 +1661,86 @@ describe("the in-batch label", () => {
     gh.finishCi(gh.batch().sha, "success");
     await run(gh, options());
     expect(gh.pulls.get(1)!.merged).toBeDefined();
+  });
+});
+
+describe("a batch built on the running batch", () => {
+  const batches = (gh: FakeGitHub) =>
+    [...gh.refs]
+      .filter(([name]) => name.startsWith("batch/"))
+      .map(([name, sha]) => ({
+        name,
+        sha,
+        manifest: parseManifest(gh.commits.get(sha)!.message)!,
+      }));
+
+  test("tests on the running batch's candidate and lands right after it, as main CI attests", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    gh.addPull(2);
+    const base = await gh.mainSha();
+    await run(gh, options());
+    const front = gh.batch();
+
+    gh.addPull(3);
+    await run(gh, options());
+    const stacked = batches(gh).find((b) => b.name !== front.name)!;
+    expect(stacked.manifest).toMatchObject({
+      base,
+      stackedOn: { id: front.manifest.id, count: 2 },
+    });
+    expect(stacked.manifest.members.map((m) => m.number)).toEqual([1, 2, 3]);
+    expect(stacked.manifest.members.slice(0, 2)).toEqual(front.manifest.members);
+    expect(gh.pulls.get(3)!.labels).toContain(IN_BATCH_LABEL);
+
+    // Its result waits for the batch below it.
+    gh.finishCi(stacked.sha, "success");
+    await run(gh, options());
+    expect(gh.log.filter((l) => l.startsWith("merge"))).toEqual([]);
+
+    gh.finishCi(front.sha, "success");
+    await run(gh, options());
+    expect(gh.log.filter((l) => l.startsWith("merge"))).toEqual([
+      "merge #1 squash Change 1 (#1)",
+      "merge #2 squash Change 2 (#2)",
+      // In the same pass, now that main is the batch below it landed as tested.
+      "merge #3 squash Change 3 (#3)",
+    ]);
+
+    // Main is what the receipt checks: each member one first-parent step
+    // above the last, from the stacked batch's base, with the tested trees.
+    const chain: { tree: string; message: string }[] = [];
+    let sha = await gh.mainSha();
+    while (sha !== base) {
+      const commit = gh.commits.get(sha)!;
+      chain.unshift(commit);
+      sha = commit.parents[0]!;
+    }
+    expect(chain.map((c) => c.tree)).toEqual(stacked.manifest.members.map((m) => m.tree));
+    expect(chain.map((c) => c.message.split("\n").at(-1))).toEqual([
+      `Batch: ${front.manifest.id}`,
+      `Batch: ${front.manifest.id}`,
+      `Batch: ${stacked.manifest.id}`,
+    ]);
+    expect(batches(gh)).toEqual([]);
+  });
+
+  test("is rebuilt on main when the batch below it fails", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    await run(gh, options());
+    const front = gh.batch();
+    gh.addPull(2);
+    await run(gh, options());
+    const stacked = batches(gh).find((b) => b.name !== front.name)!;
+
+    gh.finishCi(front.sha, "failure", 2, ["Lint"]);
+    await run(gh, options());
+    expect(gh.pulls.get(1)!.labels).not.toContain(QUEUE_LABEL);
+    expect(gh.refs.get(stacked.name)).toBeUndefined();
+    const rebuilt = gh.batch();
+    expect(rebuilt.manifest.stackedOn).toBeUndefined();
+    expect(rebuilt.manifest.base).toBe(await gh.mainSha());
+    expect(rebuilt.manifest.members.map((m) => m.number)).toEqual([2]);
   });
 });

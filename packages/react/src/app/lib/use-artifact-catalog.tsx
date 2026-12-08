@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ChatClient } from "@opengeni/sdk";
 import type { ArtifactCatalogItem } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { artifactKey, type ArtifactCatalogFilters } from "./artifact-catalog";
@@ -7,7 +8,7 @@ import { retainArtifactsAfterRefreshFailure } from "./artifact-refresh";
 
 const FRESH_FOR_MS = 30_000;
 const MAX_CACHED_QUERIES = 40;
-type CatalogClient = Pick<OpenGeniBrowserClient, "listArtifactCatalog">;
+type CatalogClient = Pick<ChatClient<OpenGeniBrowserClient>, "listArtifactCatalog">;
 type CatalogPages = Pick<CachedArtifactCatalog, "items" | "nextCursor" | "pages">;
 
 /** Drop every cached view of a workspace, e.g. after a Site mutation. */
@@ -91,15 +92,30 @@ export function useArtifactCatalog(
         loading: true,
         error: null,
       });
-      const fetchPage = (cursor?: string) =>
-        client.listArtifactCatalog(workspaceId, {
+      const fetchPage = async (cursor?: string) => {
+        const query = {
           ...(q ? { q } : {}),
-          ...(kind === "all" ? {} : { kind }),
           sort,
           status,
           limit: 60,
           ...(cursor !== undefined ? { cursor } : {}),
-        });
+        };
+        if (kind !== "all")
+          return await client.listArtifactCatalog(workspaceId, { ...query, kind });
+        // Apps have their own page: everything else is "all" here.
+        try {
+          return await client.listArtifactCatalog(workspaceId, {
+            ...query,
+            excludeKind: "site",
+          });
+        } catch (error) {
+          // A server from before excludeKind refuses it: leave apps out here instead.
+          if (!String((error as { message?: unknown })?.message ?? error).includes("excludeKind"))
+            throw error;
+          const page = await client.listArtifactCatalog(workspaceId, query);
+          return { ...page, items: page.items.filter((item) => item.kind !== "site") };
+        }
+      };
       try {
         let next: CatalogPages;
         if (more && shown) {

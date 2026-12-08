@@ -370,8 +370,19 @@ export function TurnSummary({
         failureText,
         settling || settlePhase ? undefined : durationMs,
         contextCompactionCount ?? 0,
+        unloadedSteps ?? false,
       ),
-    [items, outcome, failureText, durationMs, settling, settlePhase, contextCompactionCount, t],
+    [
+      items,
+      outcome,
+      failureText,
+      durationMs,
+      settling,
+      settlePhase,
+      contextCompactionCount,
+      unloadedSteps,
+      t,
+    ],
   );
   const facetDefinitions = useMemo(
     () => resolveTurnSummaryFacets(facetConfiguration),
@@ -385,6 +396,9 @@ export function TurnSummary({
   // The chip names the failure (the projection already replaced diagnostic
   // text with its outcome); recorded technical text stays a hover title.
   const failure = outcome === "failed" ? failureText?.trim() || null : null;
+  // A failure shown elsewhere (the host's failed banner, or the step that
+  // failed) keeps only this quiet status on the turn's row.
+  const failedQuietly = outcome === "failed" && !failure && !bare;
 
   // Live open shell: keep the chip in-flow (so settle never inserts layout)
   // and quieter until there is an outcome or a settle beat — but still
@@ -397,6 +411,11 @@ export function TurnSummary({
   const settleChrome = settling || settlePhase || nestSuppressLatch;
 
   const statusLine = status ? turnSummaryStatusLine(t, status) : null;
+  // A separator only joins words; a failure or interruption that opens the
+  // row reads on its own, without a stray leading dot.
+  const outcomeFollowsText = Boolean(
+    statusLine || (liveHeader && !open && !status) || facets.length > 0,
+  );
   const liveMarkState = renderLiveMark ? turnSummaryLiveMarkState(status) : null;
 
   // Copy only on the collapsed chip — when open, per-message copy is enough
@@ -494,7 +513,11 @@ export function TurnSummary({
         {statusLine}
         {liveHeader && !open && !status
           ? liveHeader
-          : !statusLine && facets.length === 0 && !failure && outcome !== "cancelled"
+          : !statusLine &&
+              facets.length === 0 &&
+              !failure &&
+              !failedQuietly &&
+              outcome !== "cancelled"
             ? turnSummaryFallbackLabel(t, context.items, unloadedSteps)
             : facets.map(({ facet, result }, index) => (
                 <FacetRenderBoundary key={facet.id}>
@@ -513,12 +536,22 @@ export function TurnSummary({
               ))}
         {failure ? (
           <span className="text-og-status-failed" title={failureDetail}>
-            {" "}
-            · {failure}
+            {outcomeFollowsText ? " · " : null}
+            {failure}
+          </span>
+        ) : null}
+        {failedQuietly ? (
+          <span className="text-og-status-failed">
+            {statusLine || facets.length > 0 ? " · " : null}
+            {t("timeline.turnSummary.failed")}
           </span>
         ) : null}
         {outcome === "cancelled" ? (
-          <span className="text-og-fg-subtle"> {t("timeline.turnSummary.interrupted")}</span>
+          <span className="text-og-fg-subtle">
+            {outcomeFollowsText
+              ? ` ${t("timeline.turnSummary.interrupted")}`
+              : t("timeline.turnSummary.interruptedAlone")}
+          </span>
         ) : null}
       </span>
       {/* A settled exchange reads as a separator above its answer. */}

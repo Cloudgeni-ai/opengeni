@@ -22,6 +22,7 @@ import {
   nameOwnResources,
   OwnResourceAlwaysOnError,
   OwnResourceNotFoundError,
+  OwnLoginConnectorNeedsAdminError,
   ownResourceKey,
   requireAccessContext,
   requireAccessGrantAuthorization,
@@ -34,6 +35,7 @@ import {
   type ApiRouteDeps,
   type OwnResourceHere,
 } from "@opengeni/core";
+import { OWN_LOGIN_CONNECTOR_NEEDS_ADMIN_CODE } from "@opengeni/contracts/personal-integration-setup";
 import {
   getWorkspace,
   nestedPostgresSqlState,
@@ -42,6 +44,7 @@ import {
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { ApiHttpError } from "../http/api-error";
 import { parseRequestBody, parseRequestQuery } from "../http/request-body";
 
 async function body<S extends z.ZodType>(context: Context, schema: S): Promise<z.infer<S>> {
@@ -58,6 +61,14 @@ function lifecycleError(error: unknown): never {
   }
   if (error instanceof OwnResourceAlwaysOnError) {
     throw new HTTPException(422, { message: error.message });
+  }
+  if (error instanceof OwnLoginConnectorNeedsAdminError) {
+    throw new ApiHttpError(403, {
+      code: "forbidden",
+      message: error.message,
+      retryable: false,
+      details: { code: OWN_LOGIN_CONNECTOR_NEEDS_ADMIN_CODE },
+    });
   }
   if (
     error instanceof SessionAuthorizationDeniedError ||
@@ -91,6 +102,7 @@ function reachEntry(
     on: here.on,
     alwaysOn: here.alwaysOn,
     canChange: here.canChange,
+    ...(here.connectorOff ? { connectorOff: true } : {}),
   };
 }
 
@@ -195,15 +207,15 @@ function registerOwnResourceReachRoutes(app: Hono, deps: ApiRouteDeps): void {
     } catch (error) {
       return lifecycleError(error);
     }
-    const listed: OwnResource[] = [...resources.entries()].map(
-      ([key, { originWorkspaceId: _origin, ...resource }]) => ({
+    const listed: OwnResource[] = [...resources.entries()]
+      .filter(([key]) => !names.get(key)?.removed)
+      .map(([key, { originWorkspaceId: _origin, ...resource }]) => ({
         ...resource,
         name: names.get(key)?.name ?? FALLBACK_NAME[resource.resourceKind],
         provider: names.get(key)?.provider ?? null,
         plan: names.get(key)?.plan ?? null,
         workspaces: resource.workspaces.sort(byPersonalThenName),
-      }),
-    );
+      }));
     listed.sort(
       (left, right) =>
         KIND_ORDER[left.resourceKind] - KIND_ORDER[right.resourceKind] ||

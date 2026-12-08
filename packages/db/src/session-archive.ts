@@ -269,6 +269,7 @@ export async function beginSessionArchive(
       await scoped.transaction(async (txRaw) => {
         const tx = txRaw as unknown as Database;
         await lockSessionEventWriteRows(tx, {
+          rowProjection: "event",
           workspaceId: scope.workspaceId,
           controlLock: "share",
           sessionIds: [scope.sessionId],
@@ -588,6 +589,58 @@ export async function readSessionArchiveTranscriptEvents(
   );
 }
 
+/** The `session_events` columns of a row the bundle export rendered with row_to_json. */
+type SessionEventExportRow = {
+  id: string;
+  workspace_id: string;
+  session_id: string;
+  sequence: number;
+  type: string;
+  payload: unknown;
+  payload_codec_version: number | null;
+  occurred_at: string;
+  client_event_id: string | null;
+  turn_id: string | null;
+  turn_generation: number | null;
+  turn_attempt_id: string | null;
+  turn_association: string | null;
+  duplicate_of_event_id: string | null;
+  duplicate_reason: string | null;
+};
+
+const SESSION_ARCHIVE_PURGED_EVENT_TYPE_SET: ReadonlySet<string> = new Set(
+  SESSION_ARCHIVE_PURGED_EVENT_TYPES,
+);
+
+/**
+ * The transcript event for one exported `session_events` row (its exact
+ * row_to_json text, as the bundle carries it), or null when the type is purged
+ * and so not part of the transcript. Equal to what
+ * {@link readSessionArchiveTranscriptEvents} returns for the same row, so the
+ * archive writes the transcript from the rows the bundle already read.
+ */
+export function sessionArchiveTranscriptEvent(row: string): SessionEvent | null {
+  const event = JSON.parse(row) as SessionEventExportRow;
+  if (SESSION_ARCHIVE_PURGED_EVENT_TYPE_SET.has(event.type)) return null;
+  return {
+    id: event.id,
+    workspaceId: event.workspace_id,
+    sessionId: event.session_id,
+    sequence: event.sequence,
+    type: event.type as SessionEventType,
+    payload: fromPostgresLosslessJson(event.payload, event.payload_codec_version),
+    // The same instant, truncated to milliseconds, as the driver's Date.
+    occurredAt: new Date(event.occurred_at).toISOString(),
+    clientEventId: event.client_event_id,
+    turnId: event.turn_id,
+    turnGeneration: event.turn_generation,
+    turnAttemptId: event.turn_attempt_id,
+    turnAssociation: event.turn_association as SessionEvent["turnAssociation"],
+    duplicateOfEventId: event.duplicate_of_event_id,
+    duplicateReason: event.duplicate_reason,
+  };
+}
+
 export async function readSessionArchiveSessionRow(
   db: Database,
   scope: SessionArchiveScope,
@@ -610,14 +663,28 @@ export async function readSessionArchiveSessionRow(
 /**
  * Purge one bounded batch per call until every table is empty. Returns the
  * rows deleted in this call; zero means the purge is complete and recorded.
+ *
+ * Tables are purged in order. A call stops at the first table that still had
+ * a full batch and reports it as `nextTable`; passing that back as
+ * `fromTable` resumes there instead of calling every already-empty table
+ * before it again. The purge is only recorded complete after a call that
+ * starts at the first table and finds nothing in any table.
  */
 export async function purgeArchivedSessionContent(
   db: Database,
   scope: SessionArchiveScope,
-  input: { batchSize: number },
-): Promise<{ deleted: number; complete: boolean }> {
+  input: { batchSize: number; fromTable?: number },
+): Promise<{ deleted: number; complete: boolean; nextTable: number }> {
+  // Anything but a valid table index starts at the first table, so a bad
+  // value can never skip tables and still record the purge complete.
+  const requested = input.fromTable ?? 0;
+  const fromTable =
+    Number.isInteger(requested) && requested >= 0 && requested < SESSION_ARCHIVE_PURGE_TABLES.length
+      ? requested
+      : 0;
   let deleted = 0;
-  for (const table of SESSION_ARCHIVE_PURGE_TABLES) {
+  for (let index = fromTable; index < SESSION_ARCHIVE_PURGE_TABLES.length; index += 1) {
+    const table = SESSION_ARCHIVE_PURGE_TABLES[index]!;
     const count = await withRlsContext(
       db,
       { accountId: scope.accountId, workspaceId: scope.workspaceId },
@@ -632,9 +699,11 @@ export async function purgeArchivedSessionContent(
       },
     );
     deleted += count;
-    if (count >= input.batchSize) return { deleted, complete: false };
+    if (count >= input.batchSize) return { deleted, complete: false, nextTable: index };
   }
-  if (deleted > 0) return { deleted, complete: false };
+  // Rows were deleted, or tables before fromTable were skipped: one more pass
+  // over every table confirms nothing is left.
+  if (deleted > 0 || fromTable > 0) return { deleted, complete: false, nextTable: 0 };
   await withSessionActivityRlsContext(
     db,
     { accountId: scope.accountId, workspaceId: scope.workspaceId },
@@ -651,7 +720,7 @@ export async function purgeArchivedSessionContent(
           ),
         ),
   );
-  return { deleted, complete: true };
+  return { deleted, complete: true, nextTable: 0 };
 }
 
 export type SessionArchiveObjectDeletion = {
@@ -689,6 +758,43 @@ export async function completeSessionArchiveObjectDeletion(
 }
 
 export { SessionArchivedError } from "./session-archive-errors";
+
+/**
+ * A control-worker proof that the session's execution is closed: its content
+ * is archived (or being archived) or it is an imported read-only copy. The
+ * database refuses every turn, attempt, history and wake write for such a
+ * session, so a control activity that failed against it can never succeed by
+ * retrying. Read in the session's own worker scope; a hidden or missing row is
+ * not read-only (deletion has its own proof), and read errors propagate.
+ */
+export async function isSessionExecutionReadOnly(
+  db: Database,
+  scope: SessionArchiveScope,
+): Promise<boolean> {
+  return await withSessionActivityRlsContext(
+    db,
+    { accountId: scope.accountId, workspaceId: scope.workspaceId },
+    async (scoped) => {
+      const [row] = await scoped
+        .select({
+          contentArchiveState: schema.sessions.contentArchiveState,
+          importedArchiveImportId: schema.sessions.importedArchiveImportId,
+        })
+        .from(schema.sessions)
+        .where(
+          and(
+            eq(schema.sessions.workspaceId, scope.workspaceId),
+            eq(schema.sessions.id, scope.sessionId),
+          ),
+        )
+        .limit(1);
+      return (
+        row !== undefined &&
+        (row.contentArchiveState !== null || row.importedArchiveImportId !== null)
+      );
+    },
+  );
+}
 
 export type SetSessionKeepLiveResult =
   | { status: "updated"; retention: SessionRetention }
@@ -762,6 +868,15 @@ export const SESSION_ARCHIVE_STORE_AFTER_SECONDS =
   SESSION_ARCHIVE_UNDO_SECONDS + SESSION_ARCHIVE_UNDO_GRACE_SECONDS;
 
 /**
+ * Seconds a chat's sandbox is kept after the Archive action, so a chat
+ * restored within a day still has its files. Well past the Undo window
+ * ({@link SESSION_ARCHIVE_STORE_AFTER_SECONDS}), so an Undo never races the
+ * sandbox's end. A chat stored by the idle archiver was already unused for
+ * weeks and waits no longer.
+ */
+export const ARCHIVED_CHAT_SANDBOX_KEPT_SECONDS = 24 * 60 * 60;
+
+/**
  * Days a person's own message keeps a sub-chat "in use": a sub-chat someone
  * talks to directly is a chat they rely on (for example a long-running owner
  * an agent started), not a finished worker.
@@ -815,7 +930,7 @@ export function sessionArchiveBlockedMessage(blockers: SessionArchiveBlocker[]):
   const kinds = new Set(blockers.map((blocker) => blocker.kind));
   const reasons: string[] = [];
   if (kinds.has("keep_live"))
-    reasons.push('"Keep this chat active" is on. Turn it off in the chat\'s Agent tab first.');
+    reasons.push('"Keep this chat active" is on. Turn it off in the chat\'s Settings tab first.');
   if (kinds.has("scheduled_task"))
     reasons.push(
       "A scheduled task runs in this chat. Delete the task or let it start new chats first.",
@@ -906,6 +1021,7 @@ async function lockSessionTree(
   );
   const sessionIds = tree.map((row) => row.id);
   await lockSessionEventWriteRows(tx, {
+    rowProjection: "event",
     workspaceId: scope.workspaceId,
     controlLock: "share",
     sessionIds,
@@ -917,6 +1033,8 @@ async function lockSessionTree(
  * The sub-chats among `sessionIds` that are still in use, in a stable order:
  * running or holding running commands, waiting for input or an answer,
  * working on an active goal, or messaged directly by a person recently.
+ * A failed sub-chat is not working on its goal: an active goal there reads as
+ * paused until a message revives the chat (projectGoalStoppedBySessionFailure).
  */
 async function readActiveSubChats(
   tx: Database,
@@ -952,6 +1070,7 @@ async function readActiveSubChats(
             then 'waiting'
           when exists (select 1 from session_goals g
               where g.workspace_id = s.workspace_id and g.session_id = s.id and g.status = 'active')
+            and s.status <> 'failed'
             then 'goal'
           -- A prompt a person sent directly (the same predicate as
           -- sessionTurnHumanPromptSql): not an agent, schedule or automation.
@@ -1551,6 +1670,7 @@ export async function restoreArchivedSessionContent(
       await scoped.transaction(async (txRaw) => {
         const tx = txRaw as unknown as Database;
         await lockSessionEventWriteRows(tx, {
+          rowProjection: "event",
           workspaceId: scope.workspaceId,
           controlLock: "share",
           sessionIds: [scope.sessionId],
@@ -1605,8 +1725,38 @@ export async function restoreArchivedSessionContent(
         for (const table of SESSION_ARCHIVE_RESTORE_TABLES) {
           counts[table] = await restoreTableRows(tx, scope, table, input.rows(table));
         }
+        await copyRestoredUpdateAuthority(tx, scope);
         return { status: "restored" as const, rows: counts };
       }),
+  );
+}
+
+/**
+ * A restored inbox update is inserted again, so it carries accepted
+ * subscription authority like a new one: the purge deleted its compatibility
+ * record with it (the record cascades), and the deferred check refuses the
+ * commit until the record is copied again from the update's source, as when
+ * the update was first accepted (the same copy
+ * copySubscriptionAuthorityCompatInTransaction makes). The record is derived
+ * from the source as it is now, never read from the bundle, so it grants no
+ * more than a newly accepted update would get. Only rows this transaction
+ * inserted; rows still in the database kept theirs. One statement for every
+ * restored update and provider, so a large chat costs no extra round trips.
+ */
+async function copyRestoredUpdateAuthority(
+  tx: Database,
+  scope: SessionArchiveScope,
+): Promise<void> {
+  await rawRows(
+    tx,
+    sql`select opengeni_private.copy_subscription_authority_compat(
+          listed.provider, 'session_system_update', carrier.workspace_id, carrier.id, null::bigint
+        ) as copied
+      from session_system_updates carrier
+      cross join unnest(opengeni_private.subscription_authority_compat_providers()) listed(provider)
+      where carrier.workspace_id = ${scope.workspaceId}::uuid
+        and carrier.session_id = ${scope.sessionId}::uuid
+        and carrier.authority_inserted_at = pg_catalog.transaction_timestamp()`,
   );
 }
 

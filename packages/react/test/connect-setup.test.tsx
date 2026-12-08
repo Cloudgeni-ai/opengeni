@@ -8,6 +8,7 @@ async function render(
   nextAction: ConnectAttempt["nextAction"],
   state: ConnectAttempt["state"] = "requires_user_action",
   overrides: Partial<ConnectAttempt> = {},
+  props: { explained?: boolean } = {},
 ) {
   const attempt: ConnectAttempt = {
     id: "attempt",
@@ -36,7 +37,9 @@ async function render(
   const controller = new ConnectController(transport, "workspace");
   await controller.recover("attempt");
   try {
-    return renderToStaticMarkup(<ConnectSetup controller={controller} onAuthorize={() => {}} />);
+    return renderToStaticMarkup(
+      <ConnectSetup controller={controller} onAuthorize={() => {}} {...props} />,
+    );
   } finally {
     controller.dispose();
   }
@@ -144,6 +147,19 @@ test("OAuth presents one primary action without an empty credential form heading
   expect(html).toContain("Cancel setup");
 });
 
+test("a header that explains the fix leaves sign-in without the generic connection summary", async () => {
+  const action = { type: "authorize", url: "https://github.com/login/oauth/authorize" } as const;
+  const generic = await render(action);
+  expect(generic).toContain('class="og-connect-setup-scope"');
+  expect(generic).toContain("Personal connection");
+  const explained = await render(action, "requires_user_action", {}, { explained: true });
+  expect(explained).not.toContain("og-connect-setup-summary");
+  expect(explained).not.toContain("Personal connection");
+  expect(explained).not.toContain("Authorize your account");
+  expect(explained).toContain("Authorize connection");
+  expect(explained).toContain("Cancel setup");
+});
+
 test("a GitHub owner-approval request reads as a calm waiting state, not an error", async () => {
   const html = await render({ type: "none" }, "connected_but_incomplete", {
     providerId: "github-app",
@@ -173,8 +189,13 @@ test("a Microsoft organization that needs admin approval gets a link for its adm
       retryable: true,
     },
   });
-  expect(required).toContain("Send this link to your Microsoft 365 admin");
+  expect(required).toContain("Your IT needs to approve Opengeni first");
+  expect(required).toContain("Copy message for IT");
   expect(required).toContain("Copy approval link");
+  expect(required).toContain("Open approval link");
+  // The ready-made message carries the exact approval link.
+  expect(required).toContain(`could you approve it with this link?`.replace("could", "Could"));
+  expect(required).toContain(link.replaceAll("&", "&amp;"));
   expect(required).not.toContain("Connection setup could not continue");
   expect(required).not.toContain("Personal connection");
   expect(required).not.toContain("<ol>");
@@ -187,7 +208,9 @@ test("a Microsoft organization that needs admin approval gets a link for its adm
       retryable: true,
     },
   });
-  expect(declined).toContain("If it asked for admin approval");
+  expect(declined).toContain("Microsoft didn&#x27;t give access");
+  expect(declined).toContain("If Microsoft said an admin has to approve Opengeni");
+  expect(declined).toContain("Copy message for IT");
   const other = await render({ type: "none" }, "cancelled", {
     error: {
       code: "provider_denied",
@@ -195,7 +218,31 @@ test("a Microsoft organization that needs admin approval gets a link for its adm
       retryable: false,
     },
   });
-  expect(other).not.toContain("Admin approval link");
+  expect(other).not.toContain("Open approval link");
+  expect(other).not.toContain("Copy message for IT");
+});
+
+test("a sign-in the service refused says why in plain words", async () => {
+  const refused = await render({ type: "none" }, "failed", {
+    error: {
+      code: "invalid_redirect_uri",
+      message:
+        "The provider refused the sign-in (invalid_redirect_uri). Start a new connection attempt.",
+      retryable: false,
+    },
+  });
+  expect(refused).toContain(
+    "This service only accepts sign-ins from apps it has approved. Ask the provider to allow Opengeni.",
+  );
+  expect(refused).not.toContain("Connection setup could not continue");
+  const generic = await render({ type: "none" }, "failed", {
+    error: {
+      code: "provider_denied",
+      message: "Authorization was not completed.",
+      retryable: false,
+    },
+  });
+  expect(generic).toContain("Connection setup could not continue");
 });
 
 test("GitHub account selection explains how a non-owner requests an organization install", async () => {

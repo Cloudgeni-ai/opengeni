@@ -1,6 +1,6 @@
 //! The store a fleet runs on: Postgres, through a pool of connections.
 //!
-//! Registrations and giving up on a host are transactions; everything else
+//! Registrations and declaring a host gone are transactions; everything else
 //! is one conditional statement. Host rows carry a change number from a
 //! sequence, which replicas read changes by.
 
@@ -9,7 +9,9 @@ use std::str::FromStr as _;
 use std::time::Duration;
 
 use compute_fleet::{AnsweredAt, HostEpoch, HostId, HostState, OwnerEpoch, Ownership, Sends};
-use compute_protocol::fleet::{Capacity, HostInfo, Register, Renew, Report, Ruling};
+use compute_protocol::fleet::{
+    Capacity, HostInfo, Register, Renew, Report, Ruling, Verdict as Wire,
+};
 use compute_protocol::host::{Id, ImageId};
 use deadpool_postgres::{ClientWrapper, Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use serde_json::Value;
@@ -17,14 +19,16 @@ use tokio_postgres::Row;
 use tokio_postgres::types::{Json, ToSql};
 
 use super::{
-    Admission, Admits, AgentRef, Collector, Counted, Found, HostRow, Import, Imported, Inserted,
-    LifecycleRow, Linked, PointerRow, RequestRow, Result, SandboxRow, Spec, Store, StoreError,
-    TEMPLATE_PREFIX, TemplateRow, Write, admits, rule,
+    Admission, Admits, AgentRef, Collector, Counted, Forsaken, Found, Gone, HostRow, Import,
+    Imported, Inserted, LifecycleRow, Linked, LostCopy, PointerRow, RequestRow, Result, SandboxRow,
+    Spec, Store, StoreError, TEMPLATE_PREFIX, TemplateRow, Write, admits, rule,
 };
 
 mod connect;
+mod drains;
 mod images;
 mod lifecycles;
+mod lost;
 mod pointers;
 mod renewals;
 mod schema;
@@ -39,19 +43,38 @@ const SANDBOX_COLUMNS: &str = "id, team, spec, metadata, owner, epoch, taken, \
      unanswered_epoch, unanswered_stamp, landed_epoch, landed_host_epoch, landed_seq, \
      class, created_ms, version, whole_epoch";
 
-const HOST_COLUMNS: &str = "id, info, epoch, state, renewals, seq, capacity, changed";
+/// [`SANDBOX_COLUMNS`] and the loss only the store writes, as rows are read.
+const SANDBOX_READ: &str = "id, team, spec, metadata, owner, epoch, taken, \
+     unanswered_epoch, unanswered_stamp, landed_epoch, landed_host_epoch, landed_seq, \
+     class, created_ms, version, whole_epoch, lost";
+
+/// A host's row as read, with when the leader drained it while it does
+/// ([`HostRow::leader_drained_ms`]), and when it took it back as too slow
+/// to drain ([`HostRow::taken_back_ms`]; `drains.rs` writes it).
+const HOST_COLUMNS: &str = "id, info, epoch, state, renewals, seq, capacity, run, restarts, \
+     changed, case when state = 'draining' and drained_by = 'leader' then drained_at end \
+     as leader_drained, case when drained_by = 'taken_back' then drained_at end as taken_back";
 
 /// Whether the owner a sandbox write names, its parameter `param`, is
 /// lost: given up on, or not a host the store has (one given up on and
 /// since forgotten). The live row is locked against giving up on it: a
 /// write waits for a give-up under way and then sees the host lost, and a
 /// give-up waits for the write and then clears the owner it wrote. A write
-/// naming no owner is never refused.
-fn owner_lost(param: u8) -> String {
+/// naming no owner is never refused. A draining host counts as lost to a
+/// write that would give it a sandbox: to an insert, and to a replace of
+/// sandbox `sandbox` (its id's parameter) that it does not own as stored.
+/// The lock orders the write with the drain, as with a give-up.
+fn owner_lost(param: u8, sandbox: Option<u8>) -> String {
+    let kept = sandbox.map_or_else(String::new, |sandbox| {
+        format!(
+            " or (state = 'draining' and exists (select 1 from compute_sandboxes \
+             where id = ${sandbox}::text and owner = ${param}::bigint))"
+        )
+    });
     format!(
         "owner as (select true as lost where ${param}::bigint is not null \
          and not exists (select 1 from compute_hosts \
-         where id = ${param}::bigint and state <> 'lost' for share))"
+         where id = ${param}::bigint and (state = 'live'{kept}) for share))"
     )
 }
 
@@ -100,6 +123,22 @@ fn corrupt(error: impl std::fmt::Display) -> StoreError {
 /// A `u64` as Postgres's `bigint`.
 fn big(value: u64) -> Result<i64> {
     i64::try_from(value).map_err(corrupt)
+}
+
+/// The run of its agent a host told of in `capacity` ([`Capacity::run`]),
+/// as a parameter: `null` if it told none.
+fn run_of(capacity: Option<&Capacity>) -> Result<Option<i64>> {
+    capacity
+        .and_then(|capacity| capacity.run)
+        .map(big)
+        .transpose()
+}
+
+/// Whether the run a host told of in `capacity` followed a stop it was
+/// asked for ([`Capacity::after_asked_stop`]), as a parameter: such a
+/// start is not counted as a restart.
+fn asked_of(capacity: Option<&Capacity>) -> bool {
+    capacity.is_some_and(|capacity| capacity.after_asked_stop)
 }
 
 /// A `bigint` back as a `u64`.
@@ -173,7 +212,11 @@ fn host_row(row: &Row) -> Result<HostRow> {
         renewals: small(row.try_get("renewals").map_err(corrupt)?)?,
         seq: small(row.try_get("seq").map_err(corrupt)?)?,
         capacity,
+        run: optional(row, "run")?,
+        restarts: small(row.try_get("restarts").map_err(corrupt)?)?,
         changed: small(row.try_get("changed").map_err(corrupt)?)?,
+        leader_drained_ms: optional(row, "leader_drained")?,
+        taken_back_ms: optional(row, "taken_back")?,
     })
 }
 
@@ -224,8 +267,15 @@ fn sandbox_row(row: &Row) -> Result<SandboxRow> {
         sends: sends_of(row)?,
         class: row.try_get("class").map_err(corrupt)?,
         created_ms: small(row.try_get("created_ms").map_err(corrupt)?)?,
+        lost: lost_of(row)?,
         version: small(row.try_get("version").map_err(corrupt)?)?,
     })
+}
+
+/// The loss a sandbox row notes, if any.
+fn lost_of(row: &Row) -> Result<Option<LostCopy>> {
+    let lost: Option<Json<LostCopy>> = row.try_get("lost").map_err(corrupt)?;
+    Ok(lost.map(|Json(lost)| lost))
 }
 
 /// A sandbox row's fields as statement parameters, in
@@ -405,7 +455,7 @@ impl PostgresStore {
                      and not exists (select 1 from gone){live} \
                      on conflict (id) do nothing returning 1) {WRITTEN}, \
                      exists (select 1 from gone) as gone{}",
-                    owner_lost(5),
+                    owner_lost(5, None),
                     if request_id.is_some() {
                         ", exists (select 1 from request) as live"
                     } else {
@@ -453,9 +503,9 @@ impl PostgresStore {
         let mut rows = BTreeMap::new();
         for row in tx
             .query(
-                "select id, owner, epoch, taken, whole_epoch from compute_sandboxes \
-                 where id = any($1) order by id for update",
-                &[&ids],
+                "select id, owner, epoch, taken, whole_epoch, lost, left_by, left_at \
+                 from compute_sandboxes where id = any($1) or owner = $2 order by id for update",
+                &[&ids, &id],
             )
             .await
             .map_err(database)?
@@ -467,36 +517,49 @@ impl PostgresStore {
                 taken: OwnerEpoch(small(row.get("taken"))?),
                 whole: optional(&row, "whole_epoch")?.map(OwnerEpoch),
             };
-            rows.insert(id, ownership);
+            rows.insert(id, (ownership, lost_of(&row)?, lost::left_of(&row)?));
         }
+        let sets_aside = register.capacity.sets_aside;
         let mut rulings: Vec<Ruling> = Vec::with_capacity(register.held.len());
         for (held, name) in register.held.iter().zip(&ids) {
-            let (ruling, change) = rule(host, *held, rows.get(name).copied());
-            if let Some(change) = change {
-                let owner = change.set.owner.map(|host| big(host.0)).transpose()?;
-                tx.execute(
-                    "update compute_sandboxes set owner = $2, epoch = $3, taken = $4, \
-                     whole_epoch = $5, version = version + 1 where id = $1",
-                    &[
-                        name,
-                        &owner,
-                        &big(change.set.epoch.0)?,
-                        &big(change.set.taken.0)?,
-                        &change.set.whole.map(|epoch| big(epoch.0)).transpose()?,
-                    ],
-                )
-                .await
-                .map_err(database)?;
+            let row = rows.remove(name);
+            let ruled = row
+                .as_ref()
+                .map(|(ownership, lost, left)| (*ownership, lost.as_ref(), left.as_ref()));
+            let (ruling, change) = rule(host, &register.info.name, *held, ruled, sets_aside);
+            match (change, row, ruling.verdict) {
+                // A reclaim: nobody took it since, so nothing was lost.
+                (Some(change), _, _) => lost::write(tx, name, change.set, None).await?,
+                (None, Some((ownership, Some(mut lost), _)), Wire::SetAside) => {
+                    lost.set_aside_ms.get_or_insert(crate::service::now_ms());
+                    lost::write(tx, name, ownership, Some(&lost)).await?;
+                }
+                // Kept as it waited, under the same epoch: raised all the
+                // same, so a write read before this registration is refused.
+                (None, Some((ownership, lost, _)), _) if ownership.owner == Some(host) => {
+                    lost::write(tx, name, ownership, lost.as_ref()).await?;
+                }
+                _ => {}
             }
             rulings.push(ruling);
         }
+        // What waited for it that it no longer has goes on from the store.
+        for (name, (ownership, lost, _)) in &rows {
+            if ownership.owner == Some(host) {
+                lost::write(tx, name, ownership.lose().set, lost.as_ref()).await?;
+            }
+        }
         tx.execute(
             "insert into compute_hosts \
-             (id, name, info, epoch, state, renewals, seq, attempt, answer, capacity, changed) \
-             values ($1, $2, $3, $4, 'live', 1, 0, $5, $6, $7, nextval('compute_changes')) \
+             (id, name, info, epoch, state, renewals, seq, attempt, answer, capacity, run, \
+             changed) \
+             values ($1, $2, $3, $4, 'live', 1, 0, $5, $6, $7, $8, nextval('compute_changes')) \
              on conflict (id) do update set info = excluded.info, epoch = excluded.epoch, \
              state = case when compute_hosts.drained then 'draining' else 'live' end, \
              renewals = compute_hosts.renewals + 1, seq = 0, \
+             restarts = compute_hosts.restarts \
+             + case when compute_hosts.run < excluded.run and not $9 then 1 else 0 end, \
+             run = greatest(compute_hosts.run, excluded.run), \
              attempt = excluded.attempt, answer = excluded.answer, \
              capacity = excluded.capacity, changed = excluded.changed, gone_ms = null",
             &[
@@ -507,6 +570,10 @@ impl PostgresStore {
                 &nonce(register.attempt),
                 &Json(&rulings),
                 &Json(&register.capacity.split().0),
+                // A host registering afresh after a reboot runs its agent
+                // again.
+                &run_of(Some(&register.capacity))?,
+                &asked_of(Some(&register.capacity)),
             ],
         )
         .await
@@ -612,40 +679,23 @@ impl Store for PostgresStore {
     }
 
     async fn give_up(&self, host: HostId, renewals: u64, at_ms: u64) -> Result<Option<usize>> {
-        let mut client = self.client().await?;
-        let tx = client.transaction().await.map_err(database)?;
-        let id = big(host.0)?;
-        let lost = tx
-            .execute(
-                "update compute_hosts set state = 'lost', gone_ms = $3, \
-                 changed = nextval('compute_changes') \
-                 where id = $1 and renewals = $2 and state <> 'lost'",
-                &[&id, &big(renewals)?, &big(at_ms)?],
-            )
-            .await
-            .map_err(database)?;
-        if lost != 1 {
-            return Ok(None);
-        }
-        let cleared = tx
-            .execute(
-                "update compute_sandboxes set owner = null, epoch = epoch + 1, \
-                 version = version + 1 where owner = $1",
-                &[&id],
-            )
-            .await
-            .map_err(database)?;
-        tx.commit().await.map_err(database)?;
-        Ok(Some(usize::try_from(cleared).map_err(corrupt)?))
+        self.give_up_now(host, renewals, at_ms).await
+    }
+
+    async fn declare_gone(
+        &self,
+        host: HostId,
+        why: Gone,
+        at_ms: u64,
+    ) -> Result<Option<Vec<Forsaken>>> {
+        self.declare_gone_now(host, why, at_ms).await
     }
 
     async fn prune_hosts(&self, before_ms: u64) -> Result<u64> {
         // A host given up on with no date (before the column, or by an
         // older build during a rollout) is dated now, by the database's
-        // clock, and forgotten a whole retention later. Giving up cleared
-        // every owner naming it, and no write names a host given up on, so
-        // none should still name it; one that did would be kept rather than
-        // stop the others from being forgotten.
+        // clock, and forgotten a whole retention later. One a sandbox still
+        // waits for is kept until it comes back or is declared gone.
         self.client()
             .await?
             .execute(
@@ -662,21 +712,15 @@ impl Store for PostgresStore {
     }
 
     async fn set_state(&self, host: HostId, from: HostState, to: HostState) -> Result<bool> {
-        let updated = self
-            .client()
-            .await?
-            .execute(
-                "update compute_hosts \
-                 set state = case when state = 'lost' then state else $3 end, \
-                 drained = $3 = 'draining', changed = nextval('compute_changes') \
-                 where id = $1 and (state = $2 \
-                 or (state = $3 and drained <> ($3 = 'draining')) \
-                 or (state = 'lost' and drained and $2 = 'draining' and $3 = 'live'))",
-                &[&big(host.0)?, &state_name(from), &state_name(to)],
-            )
-            .await
-            .map_err(database)?;
-        Ok(updated == 1)
+        self.set_state_now(host, from, to).await
+    }
+
+    async fn drain_to_remove(&self, host: HostId, at_ms: u64) -> Result<bool> {
+        self.drain_to_remove_now(host, at_ms).await
+    }
+
+    async fn take_back_slow(&self, host: HostId, at_ms: u64) -> Result<bool> {
+        self.take_back_slow_now(host, at_ms).await
     }
 
     async fn try_lead(&self) -> Result<Option<PostgresLead>> {
@@ -709,7 +753,7 @@ impl Store for PostgresStore {
         self.client()
             .await?
             .query_opt(
-                &format!("select {SANDBOX_COLUMNS} from compute_sandboxes where id = $1"),
+                &format!("select {SANDBOX_READ} from compute_sandboxes where id = $1"),
                 &[&id.to_string()],
             )
             .await
@@ -755,9 +799,10 @@ impl Store for PostgresStore {
                      update compute_sandboxes set metadata = $2, owner = $3, epoch = $4, \
                      taken = $5, unanswered_epoch = $6, unanswered_stamp = $7, \
                      landed_epoch = $8, landed_host_epoch = $9, landed_seq = $10, class = $11, \
-                     whole_epoch = $13, version = version + 1 where id = $1 and version = $12 \
+                     whole_epoch = $13, {}, version = version + 1 where id = $1 and version = $12 \
                      and not exists (select 1 from owner where lost) returning 1) {WRITTEN}",
-                    owner_lost(3)
+                    owner_lost(3, Some(1)),
+                    lost::left(3, 4)
                 ),
                 &[
                     &fields.id,
@@ -854,7 +899,7 @@ impl Store for PostgresStore {
             .await?
             .query(
                 &format!(
-                    "select {SANDBOX_COLUMNS} from compute_sandboxes \
+                    "select {SANDBOX_READ} from compute_sandboxes \
                      where team = $1 and metadata @> $2 order by created_ms, id"
                 ),
                 &[&team, &Json(filter)],
@@ -869,7 +914,7 @@ impl Store for PostgresStore {
             .client()
             .await?
             .query(
-                &format!("select {SANDBOX_COLUMNS} from compute_sandboxes where owner = $1"),
+                &format!("select {SANDBOX_READ} from compute_sandboxes where owner = $1"),
                 &[&big(host.0)?],
             )
             .await
@@ -1016,7 +1061,7 @@ impl Store for PostgresStore {
         name: &str,
         image: ImageId,
         at_ms: u64,
-    ) -> Result<ImageId> {
+    ) -> Result<Option<ImageId>> {
         self.record_built_now(source, name, image, at_ms).await
     }
 
@@ -1061,12 +1106,19 @@ impl Store for PostgresStore {
         self.collected_now(image, collector).await
     }
 
-    async fn registered(&self, epoch: u64, names: &[String]) -> Result<bool> {
+    async fn registered(&self, epoch: u64, names: &[String]) -> Result<Option<HostId>> {
         self.registered_now(epoch, names).await
     }
 
     async fn pointer(&self, name: &str) -> Result<Option<PointerRow>> {
         self.pointer_now(name).await
+    }
+
+    async fn sandbox_pointer(
+        &self,
+        id: Id,
+    ) -> Result<Option<(Option<HostId>, Option<PointerRow>)>> {
+        self.sandbox_pointer_now(id).await
     }
 
     async fn write_pointer(
@@ -1076,7 +1128,19 @@ impl Store for PostgresStore {
         pointer: &[u8],
         on: Option<i64>,
     ) -> Result<Option<i64>> {
-        self.write_pointer_now(name, owner, pointer, on).await
+        self.write_pointer_now(name, None, owner, pointer, on).await
+    }
+
+    async fn write_held_pointer(
+        &self,
+        name: &str,
+        host: HostId,
+        owner: compute_fleet::Stamp,
+        pointer: &[u8],
+        on: Option<i64>,
+    ) -> Result<Option<i64>> {
+        self.write_pointer_now(name, Some(host), owner, pointer, on)
+            .await
     }
 
     async fn pointer_names(&self) -> Result<Vec<String>> {

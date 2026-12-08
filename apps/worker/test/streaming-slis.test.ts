@@ -304,6 +304,84 @@ describe("StreamTimingMetrics — TTFT + inter-delta gaps", () => {
     );
   });
 
+  test("pre-dispatch stages are exclusive and add up to the request's pre-dispatch time", async () => {
+    const observability = worker();
+    let now = 0;
+    const timing = new StreamTimingMetrics(observability, {
+      provider: "codex-subscription",
+      now: () => now,
+    });
+
+    timing.onModelRequestEntry("model_entry");
+    now = 50; // previous response settled
+    timing.enterPreDispatchStage("admission");
+    now = 250;
+    timing.enterPreDispatchStage("request_build");
+    now = 300;
+    timing.enterPreDispatchStage("credential");
+    now = 400;
+    timing.enterPreDispatchStage("request_build");
+    now = 410;
+    timing.enterPreDispatchStage("dispatch_checkpoint");
+    now = 460;
+    timing.enterPreDispatchStage("request_audit");
+    now = 600;
+    timing.enterPreDispatchStage("provider_admission");
+    now = 1_400;
+    timing.enterPreDispatchStage("transport");
+    now = 1_500;
+    timing.onProviderDispatch();
+
+    // After dispatch, a continuation's re-admission belongs to no request.
+    timing.enterPreDispatchStage("provider_admission");
+    now = 9_000;
+    timing.onProviderDispatch();
+
+    const metrics = await observability.prometheusMetrics();
+    const stageSum = (stage: string) =>
+      Number(
+        metrics.match(
+          new RegExp(
+            `opengeni_model_request_pre_dispatch_stage_seconds_sum\\{[^}]*stage="${stage}"[^}]*\\} ([0-9.e-]+)`,
+          ),
+        )?.[1],
+      );
+    expect(stageSum("settlement_wait")).toBeCloseTo(0.05, 6);
+    expect(stageSum("admission")).toBeCloseTo(0.2, 6);
+    // Re-entered stages accumulate within one request.
+    expect(stageSum("request_build")).toBeCloseTo(0.06, 6);
+    expect(stageSum("credential")).toBeCloseTo(0.1, 6);
+    expect(stageSum("dispatch_checkpoint")).toBeCloseTo(0.05, 6);
+    expect(stageSum("request_audit")).toBeCloseTo(0.14, 6);
+    expect(stageSum("provider_admission")).toBeCloseTo(0.8, 6);
+    expect(stageSum("transport")).toBeCloseTo(0.1, 6);
+    expect(metrics).toMatch(
+      /opengeni_model_request_pre_dispatch_stage_seconds_count\{[^}]*provider="codex-subscription"[^}]*stage="provider_admission"[^}]*\} 1\b/,
+    );
+    expect(metrics).toMatch(
+      /opengeni_model_request_pre_dispatch_seconds_sum\{[^}]*provider="codex-subscription"[^}]*\} 1\.5\b/,
+    );
+  });
+
+  test("a request without stage marks reports its whole pre-dispatch time as settlement wait", async () => {
+    const observability = worker();
+    let now = 0;
+    const timing = new StreamTimingMetrics(observability, { provider: "openai", now: () => now });
+    // Stage marks before any model entry are ignored.
+    timing.enterPreDispatchStage("admission");
+    timing.onModelRequestEntry("model_entry");
+    now = 300;
+    timing.onProviderDispatch();
+
+    const metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(
+      /opengeni_model_request_pre_dispatch_stage_seconds_sum\{[^}]*stage="settlement_wait"[^}]*\} 0\.3\b/,
+    );
+    expect(metrics).not.toMatch(
+      /opengeni_model_request_pre_dispatch_stage_seconds_count\{[^}]*stage="admission"/,
+    );
+  });
+
   test("provider TTFT survives a lagging structural event and follows the latest dispatch", async () => {
     const observability = worker();
     let now = 0;
@@ -349,6 +427,107 @@ describe("StreamTimingMetrics — TTFT + inter-delta gaps", () => {
     const metrics = await observability.prometheusMetrics();
     expect(metrics).not.toContain("opengeni_model_provider_ttft_seconds_count{");
     expect(metrics).not.toContain("opengeni_model_request_pre_dispatch_seconds_count{");
+  });
+
+  test("response end to next dispatch splits into before-model-entry and pre-dispatch stages", async () => {
+    const observability = worker();
+    let now = 0;
+    const timing = new StreamTimingMetrics(observability, { provider: "openai", now: () => now });
+
+    // First call: no previous response, so no gap sample.
+    timing.onModelRequestEntry();
+    now = 100;
+    timing.onProviderDispatch();
+    now = 2_000;
+    timing.completeResponse();
+
+    // Tools run, then the SDK asks for the next request.
+    now = 2_300;
+    timing.onModelRequestEntry();
+    timing.enterPreDispatchStage("admission");
+    now = 2_350;
+    timing.enterPreDispatchStage("request_build");
+    now = 2_450;
+    timing.onProviderDispatch();
+
+    const metrics = await observability.prometheusMetrics();
+    const sum = (phase: string) =>
+      Number(
+        metrics.match(
+          new RegExp(
+            `opengeni_model_response_to_next_dispatch_seconds_sum\\{[^}]*phase="${phase}"[^}]*\\} ([0-9.e-]+)`,
+          ),
+        )?.[1],
+      );
+    expect(sum("total")).toBeCloseTo(0.45, 6);
+    expect(sum("before_model_entry")).toBeCloseTo(0.3, 6);
+    expect(sum("admission")).toBeCloseTo(0.05, 6);
+    expect(sum("request_build")).toBeCloseTo(0.1, 6);
+    expect(metrics).toMatch(
+      /opengeni_model_response_to_next_dispatch_seconds_count\{[^}]*phase="total"[^}]*provider="openai"[^}]*\} 1\b/,
+    );
+  });
+
+  test("a response read after the next request entered starts that request's gap at the read", async () => {
+    const observability = worker();
+    let now = 0;
+    const timing = new StreamTimingMetrics(observability, { provider: "openai", now: () => now });
+
+    // Call 1.
+    timing.onModelRequestEntry();
+    now = 10;
+    timing.onProviderDispatch();
+
+    // Call 2 enters before call 1's terminal event is read (twice in a row).
+    now = 1_000;
+    timing.onModelRequestEntry();
+    now = 1_100;
+    timing.completeResponse(); // call 1 read during call 2's settlement wait
+    now = 1_150;
+    timing.enterPreDispatchStage("request_build");
+    now = 1_200;
+    timing.onProviderDispatch();
+
+    // Call 2 runs for 60 s; call 3 enters before its terminal event is read.
+    now = 61_000;
+    timing.onModelRequestEntry();
+    now = 61_040;
+    timing.completeResponse();
+    now = 61_100;
+    timing.onProviderDispatch();
+
+    const metrics = await observability.prometheusMetrics();
+    const series = (phase: string, kind: "sum" | "count") =>
+      Number(
+        metrics.match(
+          new RegExp(
+            `opengeni_model_response_to_next_dispatch_seconds_${kind}\\{[^}]*phase="${phase}"[^}]*\\} ([0-9.e-]+)`,
+          ),
+        )?.[1],
+      );
+    // Gaps: 1,100 → 1,200 (0.1 s) and 61,040 → 61,100 (0.06 s); never call 2's 60 s.
+    expect(series("total", "count")).toBe(2);
+    expect(series("total", "sum")).toBeCloseTo(0.16, 6);
+    expect(series("before_model_entry", "sum")).toBe(0);
+    expect(series("settlement_wait", "sum")).toBeCloseTo(0.05 + 0.06, 6);
+    expect(series("request_build", "sum")).toBeCloseTo(0.05, 6);
+  });
+
+  test("a response end with no following model entry never carries over a dispatch", async () => {
+    const observability = worker();
+    let now = 0;
+    const timing = new StreamTimingMetrics(observability, { provider: "openai", now: () => now });
+    timing.onProviderDispatch(); // a provider without a model-entry hook
+    now = 1_000;
+    timing.completeResponse();
+    now = 2_000;
+    timing.onProviderDispatch(); // claims no model entry; the response end is dropped
+    now = 50_000;
+    timing.onModelRequestEntry();
+    now = 50_100;
+    timing.onProviderDispatch();
+    const metrics = await observability.prometheusMetrics();
+    expect(metrics).not.toContain("opengeni_model_response_to_next_dispatch_seconds_count{");
   });
 
   test("completeResponse returns each dispatched call's timing exactly once", () => {
@@ -579,6 +758,50 @@ describe("turn startup phase diagnostics", () => {
     );
     expect(metrics).not.toContain("sessionId");
     expect(metrics).not.toContain("turnId");
+  });
+
+  test("records milestones since turn start separately, excluding time behind an active turn", async () => {
+    const observability = worker();
+    recordTurnStartupMilestone(observability, {
+      milestone: "queue",
+      provider: "codex-subscription",
+      backend: "modal",
+      outcome: "completed",
+      durationSeconds: 900,
+      sinceAttemptStartSeconds: 0,
+    });
+    recordTurnStartupMilestone(observability, {
+      milestone: "provider_dispatch",
+      provider: "codex-subscription",
+      backend: "modal",
+      outcome: "completed",
+      durationSeconds: 903.5,
+      sinceAttemptStartSeconds: 3.5,
+    });
+    recordTurnStartupMilestone(observability, {
+      milestone: "first_byte",
+      provider: "codex-subscription",
+      backend: "modal",
+      outcome: "completed",
+      durationSeconds: 910,
+      sinceAttemptStartSeconds: null,
+    });
+
+    const metrics = await observability.prometheusMetrics();
+    expect(metrics).toMatch(
+      /opengeni_turn_startup_milestone_duration_seconds_sum\{[^}]*milestone="provider_dispatch"[^}]*\} 903\.5\b/,
+    );
+    expect(metrics).toMatch(
+      /opengeni_turn_startup_since_attempt_start_seconds_sum\{[^}]*milestone="provider_dispatch"[^}]*outcome="completed"[^}]*\} 3\.5\b/,
+    );
+    // The queue milestone has no since-start meaning, and a missing start is
+    // never recorded as a fabricated sample.
+    expect(metrics).not.toMatch(
+      /opengeni_turn_startup_since_attempt_start_seconds_count\{[^}]*milestone="queue"/,
+    );
+    expect(metrics).not.toMatch(
+      /opengeni_turn_startup_since_attempt_start_seconds_count\{[^}]*milestone="first_byte"/,
+    );
   });
 
   test("records one bounded phase series without request identity", async () => {

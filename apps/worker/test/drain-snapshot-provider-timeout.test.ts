@@ -12,7 +12,13 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { Context } from "@temporalio/activity";
-import { createDb, readLease, type Database, type DbClient } from "@opengeni/db";
+import {
+  createDb,
+  persistDrainSnapshot,
+  readLease,
+  type Database,
+  type DbClient,
+} from "@opengeni/db";
 import { sandboxDeadlineMandatoryCaptureLeadMs } from "@opengeni/config";
 import { createObservability } from "@opengeni/observability";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -356,4 +362,104 @@ describe("drain snapshot provider timeout", () => {
       lastFailedAt: null,
     });
   }, 60_000);
+
+  // Regression (2 Dec): inside the pre-deadline save window, drain attempts on
+  // different workers each took over the same capture lineage. The newest
+  // attempt's capture died with the box at the provider deadline, and its
+  // failure released the claim. The older attempts' complete captures then
+  // arrived and were refused as fenced, so the workspace was lost.
+  test("a capture that fails on a gone box keeps the lineage a sibling capture publishes under", async () => {
+    if (!available) return;
+    const epoch = 11;
+    const instanceId = "sb-gone-at-deadline";
+    const ids = await drainingModalLease(epoch, instanceId);
+    const provider = modalLikeClient(async () => {
+      throw new Error("tar exited 137");
+    });
+    const { drainSandboxLease } = createSandboxLeaseActivities(services(), {
+      createClientForBackend: (() => provider.client) as never,
+      probeDrainableProvider: async () => "missing",
+    });
+    currentAttempt += 1;
+    await expect(drainSandboxLease(drainInput(ids, epoch, instanceId))).rejects.toThrow(
+      "tar exited 137",
+    );
+    const lease = await readLease(db, ids.workspaceId, ids.groupId);
+    expect(lease?.liveness).toBe("draining");
+    const claim = lease?.archiveCapture;
+    expect(claim).not.toBeNull();
+    expect(claim?.publishedAt).toBeNull();
+    // A gone box is not a failure to back off from: the next sweep commits it.
+    expect(lease?.drainCaptureFailures?.count ?? 0).toBe(0);
+
+    // A sibling capture of the same box (an earlier attempt on another worker,
+    // same provider request lineage) now finishes and publishes.
+    const archive = Buffer.from("complete workspace tar").toString("base64");
+    const bytes = Buffer.from(archive, "base64");
+    const archiveSha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    const capturedAtMs = Date.now();
+    const published = await persistDrainSnapshot(db, {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      sandboxGroupId: ids.groupId,
+      expectedLeaseId: lease!.id,
+      expectedEpoch: epoch,
+      expectedInstanceId: instanceId,
+      expectedWorkspaceGeneration: claim!.workspaceGeneration,
+      captureId: crypto.randomUUID(),
+      providerRequestId: claim!.providerRequestId,
+      workspaceArchive: archive,
+      workspaceArchiveMeta: {
+        version: 1 as const,
+        revision: `wa1:${capturedAtMs}:${archiveSha256}`,
+        archiveSha256,
+        archiveBytes: bytes.length,
+        capturedAt: new Date(capturedAtMs).toISOString(),
+        workspace: {
+          algorithm: "sha256" as const,
+          sha256: archiveSha256,
+          entryCount: 1,
+          fileCount: 1,
+          totalFileBytes: bytes.length,
+        },
+      } as never,
+    });
+    expect(published.wrote).toBe(true);
+    const after = await readLease(db, ids.workspaceId, ids.groupId);
+    expect(after?.archiveCapture?.publishedAt).toBeInstanceOf(Date);
+  }, 60_000);
+
+  test("a capture that fails on a live box still releases its claim for a re-arm", async () => {
+    if (!available) return;
+    const epoch = 12;
+    const instanceId = "sb-live-after-failure";
+    const ids = await drainingModalLease(epoch, instanceId);
+    const provider = modalLikeClient(async () => {
+      throw new Error("provider capture failed");
+    });
+    const { drainSandboxLease } = createSandboxLeaseActivities(services(), {
+      createClientForBackend: (() => provider.client) as never,
+      probeDrainableProvider: async () => "ready",
+    });
+    currentAttempt += 1;
+    await expect(drainSandboxLease(drainInput(ids, epoch, instanceId))).rejects.toThrow(
+      "provider capture failed",
+    );
+    const lease = await readLease(db, ids.workspaceId, ids.groupId);
+    expect(lease?.archiveCapture).toBeNull();
+    expect(lease?.drainCaptureFailures?.count).toBe(1);
+  }, 60_000);
+
+  test("the pre-deadline save window covers the drain's full provider snapshot budget", () => {
+    // A drain attempt waits only sandboxSnapshotTimeoutMs, but its snapshot
+    // may keep running up to the provider budget and publish late. The
+    // mandatory save must start early enough for that whole budget.
+    const leadMs = sandboxDeadlineMandatoryCaptureLeadMs({
+      ...SETTINGS,
+      sandboxSnapshotTimeoutMs: 60_000,
+      sandboxDrainProviderSnapshotTimeoutMs: 600_000,
+      sandboxRotationLeadMs: 3_600_000,
+    });
+    expect(leadMs).toBeGreaterThanOrEqual(600_000 + 120_000);
+  });
 });

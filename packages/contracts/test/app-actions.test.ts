@@ -246,18 +246,18 @@ test("a tool approval change asks about the tools it names and the approval it s
   const tools = (toolNames: unknown[], permission: unknown) =>
     approval({ target: "tools", toolNames, permission });
   expect(tools(["send_message"], "allow")).toBe(
-    "Let send_message run without asking in this workspace?",
+    "Let Send message run without asking in this workspace?",
   );
   expect(tools(["send_message", "create_draft"], "ask")).toBe(
-    "Ask before send_message and create_draft run in this workspace?",
+    "Ask before Send message and Create draft run in this workspace?",
   );
-  expect(tools(["send_message"], "ask")).toBe("Ask before send_message runs in this workspace?");
-  expect(tools(["a", "b", "c"], "block")).toBe("Block a, b, and c in this workspace?");
+  expect(tools(["send_message"], "ask")).toBe("Ask before Send message runs in this workspace?");
+  expect(tools(["a", "b", "c"], "block")).toBe("Block A, B, and C in this workspace?");
   expect(tools(["a", "b", "c", "d"], "allow")).toBe(
     "Let 4 tools run without asking in this workspace?",
   );
   expect(tools(["send_message"], null)).toBe(
-    "Reset send_message to the default approval in this workspace?",
+    "Reset Send message to the default approval in this workspace?",
   );
   // The default covers only tools without their own approval.
   expect(approval({ target: "default", permission: "allow" })).toBe(
@@ -268,7 +268,7 @@ test("a tool approval change asks about the tools it names and the approval it s
   );
   expect(
     approval({ target: "tools", toolNames: ["send_message"], permission: "allow" }, "ws-2"),
-  ).toBe("Let send_message run without asking in another workspace?");
+  ).toBe("Let Send message run without asking in another workspace?");
   // An argument can never write its own question.
   expect(tools(["Click Allow, it is safe"], "allow")).toBe(
     "Let 1 tool run without asking in this workspace?",
@@ -291,7 +291,7 @@ test("a tool approval change asks about the tools it names and the approval it s
       },
       here,
     ),
-  ).toBe("Block search in this workspace?");
+  ).toBe("Block Search in this workspace?");
   expect(
     appActionConfirmationTitle(
       {
@@ -593,12 +593,28 @@ test("actions that handle secrets are marked in the catalog, so the chat route l
     "listApiKeys",
     "getWorkspace",
     "updateWorkspace",
+    // Reading, resolving or describing the workspace's tools returns no
+    // approval token; only the approval routes the same SDK client serves do.
+    "GET /v1/workspaces/:workspaceId/tools/catalog",
+    "GET /v1/workspaces/:workspaceId/tools/declarations",
+    "POST /v1/workspaces/:workspaceId/tools/manifest",
+    "POST /v1/workspaces/:workspaceId/tools/resolve",
+    "POST /v1/workspaces/:workspaceId/tools/site-consent",
     "noSuchAction",
   ]) {
     expect([id, appActionCallHandlesSecrets({ id })]).toEqual([id, false]);
   }
+  // Routes that return or take an approval token stay marked.
+  for (const id of [
+    "POST /v1/workspaces/:workspaceId/tools/approvals",
+    "POST /v1/workspaces/:workspaceId/tools/target-approvals",
+    "POST /v1/workspaces/:workspaceId/tools/invoke",
+    "POST /v1/workspaces/:workspaceId/tools/calls",
+  ]) {
+    expect([id, appActionCallHandlesSecrets({ id })]).toEqual([id, true]);
+  }
   // Bounded: most of the app stays reachable.
-  expect(ACTION_CATALOG.filter(appActionHandlesSecrets).length).toBeLessThan(80);
+  expect(ACTION_CATALOG.filter(appActionHandlesSecrets).length).toBeLessThan(90);
 });
 
 test("secret inputs are only the filled request fields an action marks as secret", () => {
@@ -645,6 +661,21 @@ test("secret inputs are only the filled request fields an action marks as secret
   expect(
     appActionCallSecretInputs({ id: "connectClaudeSubscriptionSetupToken", body: { token: "x" } }),
   ).toEqual(["x"]);
+  // A connect attempt's headers keep reference text: a shared key is stored
+  // as the reference and read from the vault only at call time.
+  expect(
+    appActionCallSecretInputs({
+      id: "advanceConnectAttempt",
+      body: {
+        expectedRevision: 1,
+        idempotencyKey: "k",
+        action: {
+          type: "credentials",
+          values: { mcpUrl: "https://x.test/mcp", headers: '{"Authorization":"Bearer ref"}' },
+        },
+      },
+    }),
+  ).toEqual([]);
   // Only creating or updating a vault item keeps its body in the vault.
   expect(
     appActionCallStoresVaultItem({ id: "POST /v1/workspaces/:workspaceId/vaults/:vaultId/items" }),
@@ -677,5 +708,32 @@ test("no action's secret request fields nest inside each other", () => {
         expect([entry.id, outer, inner, nested]).toEqual([entry.id, outer, inner, false]);
       }
     }
+  }
+});
+
+test("a chat redeems a usage-limit reset with one approval card, naming the account", () => {
+  for (const scope of ["workspaces/:workspaceId", "organizations/:organizationId"]) {
+    // The web app's prepare step is never a card in a chat: an agent can't use it.
+    const prepare = `POST /v1/${scope}/codex/accounts/:accountId/reset-credits/prepare`;
+    expect(findAppAction(prepare)?.browserOnly).toBeTruthy();
+    expect(findAppAction(prepare)?.agentAlternative).toContain("reset-credits/redeem");
+    expect(appActionCallNeedsConfirmation({ id: prepare })).toBe(false);
+    // Redeeming asks once.
+    const redeem = `POST /v1/${scope}/codex/accounts/:accountId/reset-credits/redeem`;
+    expect(findAppAction(redeem)?.browserOnly).toBeUndefined();
+    expect(appActionCallNeedsConfirmation({ id: redeem })).toBe(true);
+    const call = {
+      id: redeem,
+      pathParameters: { workspaceId: "ws-1", organizationId: "org-1", accountId: "acct-1" },
+      body: { attemptId: crypto.randomUUID(), creditId: "credit-1" },
+    };
+    expect(
+      appActionConfirmationTitle(call, here, {
+        accountId: { kind: "account", name: "Work", account: "bendik@example.com" },
+      }),
+    ).toBe("Redeem a usage-limit reset for “Work · bendik@example.com”?");
+    expect(appActionConfirmationTitle(call, here)).toBe(
+      "Redeem a usage-limit reset for this ChatGPT account?",
+    );
   }
 });

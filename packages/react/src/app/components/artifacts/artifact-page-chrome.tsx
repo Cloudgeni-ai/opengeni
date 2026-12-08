@@ -14,13 +14,31 @@ import {
 import type { MouseEvent } from "react";
 
 import type { DetailBackLink } from "../../../ui/detail-page";
-import { LogoTile } from "../../../ui/logo-tile";
+import { LogoTile, logoTileHue } from "../../../ui/logo-tile";
 import { artifactKindLabel, type ArtifactKind } from "../../lib/artifact-catalog";
 import {
   artifactLibraryFilters,
   artifactLibrarySearch,
 } from "../../lib/artifact-library-navigation";
-import type { ArtifactReturnSearch } from "../../lib/routes";
+import { listReturnSearchAt } from "../../lib/list-search-memory";
+import { artifactReturnSearch, type ArtifactReturnSearch } from "../../lib/routes";
+
+type LibraryQuery = Pick<ArtifactReturnSearch, "q" | "kind" | "sort" | "status">;
+
+/**
+ * The list to go back to: the one the page was opened from, or, opened some
+ * other way (the sidebar, a chat), the list as it was last left in this tab.
+ * An app's page always names its kind, so only a search counts as "from".
+ */
+function libraryQuery(workspaceId: string, given: LibraryQuery): LibraryQuery {
+  if (given.q || given.sort || given.status) return given;
+  const workspace = `/workspaces/${workspaceId}`;
+  if (given.kind === "site") {
+    return { ...artifactReturnSearch(listReturnSearchAt(`${workspace}/apps`)), kind: "site" };
+  }
+  if (given.kind) return given;
+  return artifactReturnSearch(listReturnSearchAt(`${workspace}/artifacts`));
+}
 
 // Resolved at render, not in a module-level table: these icons can live in a
 // chunk that loads after this one, and a table built while this module loads
@@ -54,8 +72,31 @@ export function ArtifactTypeIcon({
 }
 
 /** The artifact's leading tile on its own page: its type glyph on the neutral tile. */
-export function ArtifactKindTile({ kind }: { kind: ArtifactKind }) {
-  return <LogoTile icon={<ArtifactTypeIcon kind={kind} />} name={artifactKindLabel[kind]} />;
+/** Each kind's tile hue; an app (site) with a `seed` gets its own, like agents. */
+const ARTIFACT_KIND_HUE: Record<ArtifactKind, number> = {
+  document: 255,
+  spreadsheet: 150,
+  presentation: 45,
+  site: 190,
+  image: 330,
+  file: 280,
+};
+
+export function ArtifactKindTile({
+  kind,
+  seed,
+}: {
+  kind: ArtifactKind;
+  /** An app's id or template key: gives each app its own hue. */
+  seed?: string | undefined;
+}) {
+  return (
+    <LogoTile
+      icon={<ArtifactTypeIcon kind={kind} />}
+      name={artifactKindLabel[kind]}
+      hue={kind === "site" && seed ? logoTileHue(seed) : ARTIFACT_KIND_HUE[kind]}
+    />
+  );
 }
 
 /** Detail pages fill the content column; `DetailPage` draws the 960px frame. */
@@ -94,11 +135,17 @@ export function useArtifactsBackLink(
 ): DetailBackLink {
   const navigate = useNavigate();
   const current: ArtifactReturnSearch = useSearch({ strict: false });
-  const search = artifactLibrarySearch(artifactLibraryFilters(from ?? current), fromSession);
+  const given = from ?? current;
+  const filters = artifactLibraryFilters(libraryQuery(workspaceId, given));
+  // Apps have their own page; the rest of the artifacts are on Artifacts.
+  const apps = filters.kind === "site";
+  const { kind: _kind, ...appsSearch } = artifactLibrarySearch(filters, fromSession);
+  const search = apps ? appsSearch : artifactLibrarySearch(filters, fromSession);
   const query = useStringifySearch()(search);
+  const to = apps ? "/workspaces/$workspaceId/apps" : "/workspaces/$workspaceId/artifacts";
   return {
-    label: "Artifacts",
-    href: `/workspaces/${encodeURIComponent(workspaceId)}/artifacts${query}`,
+    label: apps ? "Apps" : "Artifacts",
+    href: `/workspaces/${encodeURIComponent(workspaceId)}/${apps ? "apps" : "artifacts"}${query}`,
     // The link keeps a real href (new tab, copy); a plain click stays in the router.
     onClick: (event?: MouseEvent) => {
       if (
@@ -107,11 +154,7 @@ export function useArtifactsBackLink(
       )
         return;
       event?.preventDefault();
-      void navigate({
-        to: "/workspaces/$workspaceId/artifacts",
-        params: { workspaceId },
-        search,
-      });
+      void navigate({ to, params: { workspaceId }, search });
     },
   };
 }

@@ -1,4 +1,5 @@
 import { possessive } from "./possessive";
+import type { ChatClient } from "@opengeni/sdk";
 import { AccountGroupRows, groupEntry, type GroupEntry } from "./account-fold";
 import { OrganizationElevenLabsVoiceConnection } from "./elevenlabs-voice-connection";
 import { OrganizationRealtimeVoiceSettingsRows } from "./realtime-voice-settings";
@@ -17,6 +18,7 @@ import {
   ClaudeAccountUsageReadout,
   type ClaudePlaces,
 } from "./claude-subscription-models";
+import { claudeUsageCreditsChip } from "./claude-usage";
 import type {
   CodexAccount,
   ConnectionMetadata,
@@ -42,6 +44,7 @@ import {
   type OrganizationCompatibleEndpoints,
 } from "@/components/models/organization-compatible-endpoints";
 import { codexAccountName, codexUsageWindows, planLabel } from "@/components/codex-connection";
+import { codexNoReadingLabel } from "@/components/models/codex-overview-usage";
 import { useConnectionAccess } from "@/components/connection-access-settings";
 import {
   AllowedModelsRow,
@@ -190,7 +193,7 @@ export interface WorkspaceModelsSnapshot {
   claudeShared: ClaudeSubscriptionAccount[];
   keysOwn: WorkspaceGatewayId[];
   keysShared: { id: GatewayId; models: number }[];
-  /** "GPT-6 Astra · Codex", or null when it can't be read. */
+  /** "GPT-6.2 Astra · Codex", or null when it can't be read. */
   defaultModel: string | null;
   /** "All models", "3 models", or null when it can't be read. */
   allowed: string | null;
@@ -201,7 +204,7 @@ export interface WorkspaceModelsSnapshot {
 }
 
 async function readWorkspaceModels(
-  client: OpenGeniBrowserClient,
+  client: ChatClient<OpenGeniBrowserClient>,
   workspace: ModelsWorkspace,
   claudeEnabled: boolean,
   /**
@@ -292,7 +295,7 @@ async function readWorkspaceModels(
 
 /** Reads each workspace once, through that workspace, and keeps the results by id. */
 function useWorkspaceSnapshots(
-  client: OpenGeniBrowserClient,
+  client: ChatClient<OpenGeniBrowserClient>,
   workspaces: readonly ModelsWorkspace[],
   claudeEnabled: boolean,
   /** Changes when the organization's defaults change, so what workspaces follow is re-read. */
@@ -362,7 +365,7 @@ export function OrganizationModelsList({
   onOpenWorkspace,
   onConnect,
 }: {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   organizationId?: string | undefined;
   /** The defaults every workspace follows; owners and admins only, otherwise null. */
   organizationDefaults: OrganizationModelDefaultsState | null;
@@ -870,7 +873,7 @@ export function OrganizationModelsList({
       {organizationDefaults && organizationId ? (
         <Section
           title="Voice"
-          description="Connect ElevenLabs once for every workspace, and choose how each voice model sounds and listens. A workspace can choose its own."
+          description="Voice models are only used in voice chat. Connect ElevenLabs once for every workspace, and choose how each voice model sounds and listens. A workspace can choose its own."
         >
           <OrganizationElevenLabsVoiceConnection
             organizationId={organizationId}
@@ -1139,6 +1142,7 @@ function sharedAccountRows(
           provider="claude_subscription"
           title={subscriptionAccountName(account)}
           email={account.email}
+          addon={claudeUsageCreditsChip(account.usage?.extraUsage)}
           meta={[labels.organization, usedIn(where), claudePlan(account)]}
           cells={{ usage: claudeUsageCell(account) }}
         />,
@@ -1201,7 +1205,11 @@ function OrganizationCodexRow({
         ) : live.error || live.data?.status === "error" ? (
           <span className="text-xs text-fg-muted">Usage unavailable</span>
         ) : live.data ? (
-          <SubscriptionUsageCell windows={windows} />
+          <SubscriptionUsageCell
+            windows={windows}
+            checkedAt={live.data.usage?.fetchedAt}
+            fallback={codexNoReadingLabel(account)}
+          />
         ) : (
           usage
         ),
@@ -1302,7 +1310,7 @@ function WorkspaceRow({
 }
 
 /**
- * "Default: GPT-6 Astra · Codex", "3 models allowed", what it changed in its
+ * "Default: GPT-6.2 Astra · Codex", "3 models allowed", what it changed in its
  * subscription rules ("Spread Claude work: Off"), or "Uses the defaults".
  */
 function workspaceDifferences(snapshot: WorkspaceModelsSnapshot) {

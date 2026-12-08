@@ -31,6 +31,7 @@ import {
   subscriptionCoreOperations,
   subscriptionCoreQuotaBlocksNow,
   subscriptionCoreUsageMergeOptions,
+  subscriptionCoreUsageNotRecorded,
   type SubscriptionCoreConnectionCredential,
   type SubscriptionCoreConnectionCredentialLoad,
   type SubscriptionCoreConnectionRefreshDeps,
@@ -38,6 +39,7 @@ import {
   type SubscriptionCoreFetch,
   type SubscriptionCoreOperationLeaseRef,
   type SubscriptionCoreOperationScope,
+  type SubscriptionCoreUsageNotApplied,
 } from "./operations";
 import {
   memoByProvider,
@@ -91,6 +93,16 @@ export type SubscriptionCoreConnectionResolverDeps = SubscriptionCoreConnectionR
   unavailable?: () => Error;
 };
 
+/** One adapter call made with a connection's read (`runSubscriptionCoreConnectionRead`). */
+export type SubscriptionCoreConnectionReadRun<T> =
+  /** Not readable in this context. */
+  | { kind: "not_visible" }
+  | { kind: "relogin" }
+  | { kind: "token_error"; error: unknown }
+  /** The call threw. */
+  | { kind: "fetch_error"; error: unknown }
+  | { kind: "read"; value: T };
+
 /** What a probe reports; provider and refresh failures never throw. */
 export type SubscriptionCoreUsageProbe =
   /** The adapter has no usage probe. */
@@ -112,6 +124,10 @@ export type SubscriptionCoreUsageProbe =
        * the write failed).
        */
       applied: boolean;
+      /** Why it was not written (absent when it was). */
+      notApplied?: SubscriptionCoreUsageNotApplied;
+      /** The error of a failed write (`notApplied: "write_failed"`). */
+      writeError?: unknown;
       /** The observation ended a stored exhaustion (the caller wakes waiters). */
       recovered: boolean;
     };
@@ -477,8 +493,17 @@ export const subscriptionCoreOperationConnections = memoByProvider(
         refreshGeneration: prepared.current().credentialVersion,
         ...(deps.modelIds ? { modelIds: deps.modelIds } : {}),
       });
-      if (!quota) return { kind: "read", response, quota: null, applied: false, recovered: false };
-      const applied = await operations()
+      if (!quota)
+        return {
+          kind: "read",
+          response,
+          quota: null,
+          applied: false,
+          recovered: false,
+          notApplied: "no_reading",
+        };
+      let writeError: unknown;
+      const record = await operations()
         .recordSubscriptionCoreUsageObservation(
           db,
           scope,
@@ -486,13 +511,18 @@ export const subscriptionCoreOperationConnections = memoByProvider(
           quota,
           subscriptionCoreUsageMergeOptions(provider.adapter, response),
         )
-        .catch(() => ({ applied: false, recovered: false }));
+        .catch((error: unknown) => {
+          writeError = error;
+          return subscriptionCoreUsageNotRecorded("write_failed");
+        });
       return {
         kind: "read",
         response,
         quota,
-        applied: applied.applied,
-        recovered: applied.recovered,
+        applied: record.applied,
+        recovered: record.recovered,
+        ...(record.notApplied ? { notApplied: record.notApplied } : {}),
+        ...(writeError !== undefined ? { writeError } : {}),
       };
     }
 
@@ -513,6 +543,29 @@ export const subscriptionCoreOperationConnections = memoByProvider(
         return { kind: "read", modelIds: await liveModels.call(provider.adapter, prepared.read) };
       } catch (error) {
         return { kind: "error", error };
+      }
+    }
+
+    /**
+     * One provider call of the adapter's own (a limit reset claim, for
+     * example) made with a shared connection's read in the caller's
+     * workspace scope: the same refreshing bearer and request custody as a
+     * usage read. Records nothing; failures are reported, never thrown.
+     */
+    async function runSubscriptionCoreConnectionRead<T>(
+      db: Database,
+      settings: Settings,
+      scope: Extract<SubscriptionCoreOperationScope, { kind: "workspace" }>,
+      connectionId: string,
+      run: (read: SubscriptionCoreConnectionRead<unknown>) => Promise<T>,
+      deps: SubscriptionCoreConnectionProbeDeps = {},
+    ): Promise<SubscriptionCoreConnectionReadRun<T>> {
+      const prepared = await connectionRead(db, settings, scope, connectionId, deps);
+      if (prepared.kind !== "ready") return prepared;
+      try {
+        return { kind: "read", value: await run(prepared.read) };
+      } catch (error) {
+        return { kind: "fetch_error", error };
       }
     }
 
@@ -618,6 +671,7 @@ export const subscriptionCoreOperationConnections = memoByProvider(
       runSubscriptionCoreOperation,
       probeSubscriptionCoreConnectionUsage,
       probeSubscriptionCoreConnectionLiveModels,
+      runSubscriptionCoreConnectionRead,
       refreshExhaustedSubscriptionCoreQuota,
     };
   },

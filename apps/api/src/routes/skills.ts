@@ -3,6 +3,7 @@ import {
   InstallSkillRequest,
   InstalledSkill,
   ListInstalledSkillsResponse,
+  ListLibrarySkillsResponse,
   PreviewSkillImportRequest,
   SkillImportPreview,
   SkillUninstallPreview,
@@ -12,6 +13,7 @@ import {
 import {
   portableSkillCapabilityId,
   createPublicSkillSearchClient,
+  listLibrarySkillCatalogItems,
   PublicSkillSearchError,
   portableSkillPluginKey,
   requireAccessGrant,
@@ -24,6 +26,7 @@ import {
   getPortableSkillUninstallPreview,
   installPortableSkill,
   listInstalledSkills,
+  PortableSkillMetadataError,
   PortableSkillInstallationVersionConflictError,
   PortableSkillInstallationVersionRequiredError,
   PortableSkillSourcePathConflictError,
@@ -74,6 +77,16 @@ export function registerSkillRoutes(
     return c.json(
       ListInstalledSkillsResponse.parse({
         skills: await listInstalledSkills(deps.db, workspaceId),
+      }),
+    );
+  });
+
+  app.get("/v1/workspaces/:workspaceId/skills/library", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    await requireAccessGrant(c, deps, workspaceId, "workspace:read");
+    return c.json(
+      ListLibrarySkillsResponse.parse({
+        skills: await listLibrarySkillCatalogItems(deps.db, workspaceId),
       }),
     );
   });
@@ -258,7 +271,7 @@ export function registerSkillRoutes(
         });
       }
       if (error instanceof SkillSourceRemovalAuthorityError)
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       throw error;
     }
   });
@@ -267,6 +280,9 @@ export function registerSkillRoutes(
 function portableSkillMutationHttpError(error: unknown): Error {
   if (error instanceof PortableSkillSourcePathConflictError) {
     return new HTTPException(409, { message: error.message });
+  }
+  if (error instanceof PortableSkillMetadataError) {
+    return new HTTPException(422, { message: error.message });
   }
   if (error instanceof PortableSkillInstallationVersionRequiredError) {
     return new HTTPException(400, { message: error.message });

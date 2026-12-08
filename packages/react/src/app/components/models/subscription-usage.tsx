@@ -3,7 +3,12 @@
 // when it resets. The account menu, the model settings rows and the account
 // pages all render it from `subscriptionWindows` (lib/subscription-accounts),
 // so Claude, ChatGPT and SuperGrok read the same way.
-import { formatAbsoluteTime, formatShortTime, useMinuteNow } from "../../../ui/relative-time";
+import {
+  RelativeTime,
+  formatAbsoluteTime,
+  formatShortTime,
+  useMinuteNow,
+} from "../../../ui/relative-time";
 import {
   UsageTrack,
   UsageReadout,
@@ -38,7 +43,9 @@ function windowLevel(window: SubscriptionWindow) {
 /**
  * Every reported window of one account. `inline` flows the windows on one
  * line and wraps rather than truncating (menus); `stack` puts one window per
- * line (list rows, right-aligned with `align="end"`).
+ * line on one grid so labels, bars, values and reset times line up. A stacked
+ * list-row cell (`align="end"`, right-aligned by its column) is kept short: a
+ * reached limit's time needs no "until" there.
  */
 export function SubscriptionUsageWindows({
   windows,
@@ -69,13 +76,17 @@ export function SubscriptionUsageWindows({
       </span>
     ) : null;
   }
+  const stack = layout === "stack";
+  const terse = stack && align === "end";
   return (
     <span
       data-slot="subscription-usage"
       className={cn(
-        "flex min-w-0 text-2xs leading-4",
-        layout === "inline" ? "flex-wrap gap-x-3 gap-y-0.5" : "flex-col gap-0.5",
-        align === "end" ? "items-end justify-end" : "items-start",
+        "min-w-0 text-2xs leading-4",
+        stack
+          ? "inline-grid max-w-full grid-cols-[auto_auto_auto_auto] items-center gap-x-1.5 gap-y-0.5 text-left align-top"
+          : "flex flex-wrap gap-x-3 gap-y-0.5",
+        !stack && (align === "end" ? "items-end justify-end" : "items-start"),
         className,
       )}
     >
@@ -98,15 +109,20 @@ export function SubscriptionUsageWindows({
                 }
               : { role: "group" })}
             aria-label={subscriptionWindowSentence(window, now)}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums"
+            className={cn(
+              "items-center whitespace-nowrap tabular-nums",
+              stack ? "col-span-4 grid grid-cols-subgrid" : "inline-flex gap-1.5",
+            )}
           >
-            <span className="text-fg-muted">{window.label}</span>
+            <span className={cn("text-fg-muted", stack && "justify-self-end")}>{window.label}</span>
             {known || window.limitReached ? (
               <UsageTrack
                 level={level}
                 fill={window.limitReached ? 0 : Math.round(window.leftPercent!)}
                 className="w-8 shrink-0"
               />
+            ) : stack ? (
+              <span />
             ) : null}
             <span
               className={cn(
@@ -118,9 +134,11 @@ export function SubscriptionUsageWindows({
             </span>
             {window.resetsAt !== null ? (
               <span className="text-fg-subtle">
-                {window.limitReached ? "until " : ""}
+                {window.limitReached && !terse ? "until " : ""}
                 {formatShortTime(window.resetsAt, { now })}
               </span>
+            ) : stack ? (
+              <span />
             ) : null}
           </span>
         );
@@ -150,22 +168,26 @@ export function subscriptionUsageReadings(
 
 /**
  * The usage cell at the end of an account row in settings: every reported
- * window, one per line, right-aligned. Words when there is no reading.
+ * window, one per line, right-aligned. Words when there is no reading. A
+ * saved reading older than `SUBSCRIPTION_READING_AGED_MS` says how old it is.
  */
 export function SubscriptionUsageCell({
   windows,
   loading = false,
   fallback = "No usage yet",
   now,
+  checkedAt,
 }: {
   windows: readonly SubscriptionWindow[];
   loading?: boolean | undefined;
-  /** Words for a missing reading: "No usage yet", "Usage unavailable". */
-  fallback?: string | undefined;
+  /** Words for a missing reading: "No usage yet", "Usage unavailable"; null shows nothing. */
+  fallback?: string | null | undefined;
   now?: number | undefined;
+  /** When the shown reading was taken. */
+  checkedAt?: string | number | null | undefined;
 }) {
   if (loading) return <UsageReadout percent={null} window="" loading />;
-  return (
+  const reading = (
     <SubscriptionUsageWindows
       windows={windows}
       layout="stack"
@@ -175,4 +197,23 @@ export function SubscriptionUsageCell({
       className="text-xs leading-4.5"
     />
   );
+  const checked = typeof checkedAt === "string" ? Date.parse(checkedAt) : (checkedAt ?? null);
+  if (
+    windows.length === 0 ||
+    checked === null ||
+    !Number.isFinite(checked) ||
+    (now ?? Date.now()) - checked < SUBSCRIPTION_READING_AGED_MS
+  )
+    return reading;
+  return (
+    <span className="inline-flex flex-col items-end">
+      {reading}
+      <span data-slot="subscription-usage-checked" className="text-2xs leading-4 text-fg-subtle">
+        <RelativeTime date={checked} prefix="Checked" now={now} />
+      </span>
+    </span>
+  );
 }
+
+/** A list row's reading older than this says when it was taken. */
+export const SUBSCRIPTION_READING_AGED_MS = 15 * 60_000;

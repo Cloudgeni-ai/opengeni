@@ -26,20 +26,39 @@ const RAW_BODY_RESPONSES: Record<string, { count: number; userContent: boolean; 
     why: "operator-curated catalog asset; already sandboxed and embeddable by hosts",
   },
   "chat-completions.ts": {
-    count: 1,
+    count: 2,
     userContent: false,
-    why: "Chat Completions server-sent event stream of JSON chunks, never a rendered document",
+    why: "Chat Completions server-sent event stream of JSON chunks and the embeddings provider's JSON answer passed through byte for byte, never a rendered document",
   },
   "company-brain.ts": { count: 1, userContent: true, why: "Company Brain export" },
   "computer-sessions.ts": { count: 1, userContent: true, why: "live computer frame" },
-  "editable-artifacts.ts": { count: 1, userContent: true, why: "materialized export download" },
+  "editable-artifacts.ts": {
+    count: 2,
+    userContent: true,
+    why: "materialized export download, and the card picture: an SVG the server draws from the artifact (text escaped, hex colours only) sent with a sandbox CSP",
+  },
   "feedback.ts": { count: 1, userContent: true, why: "the author's own feedback screenshot bytes" },
   "files.ts": { count: 1, userContent: true, why: "retained file and screenshot content" },
+  "image-proxy.ts": {
+    count: 1,
+    userContent: false,
+    why: "public third-party raster or SVG image bytes, magic-byte checked and sent with their own inert headers (nosniff, a sandbox CSP, an inline disposition) and cross-origin CORP so a console on another origin can show them",
+  },
   "install.ts": { count: 2, userContent: false, why: "operator-built install script and assets" },
   "managed-auth-session-sets.ts": {
     count: 1,
     userContent: false,
     why: "authentication provider response passthrough",
+  },
+  "personal-github-gateway-policy.ts": {
+    count: 2,
+    userContent: false,
+    why: "git receive-pack results that refuse a push, read by git",
+  },
+  "personal-github-gateway.ts": {
+    count: 4,
+    userContent: false,
+    why: "GitHub API passthrough (including created pull requests read for linking) and JSON errors for gh, behind the session pass (sandboxed, nosniff)",
   },
   "personal-github-git-broker.ts": {
     count: 2,
@@ -51,14 +70,23 @@ const RAW_BODY_RESPONSES: Record<string, { count: number; userContent: boolean; 
     userContent: false,
     why: "server-drawn PNG avatar for Slack; image avatars are re-encoded, never passed through",
   },
-  "site-data.ts": { count: 1, userContent: true, why: "Site Data collection export download" },
-  "site-runtime.ts": {
+  "sidebar-layout.ts": {
     count: 1,
     userContent: true,
-    why: "published Site version HTML for the gateway (scripts sandboxed in an opaque origin)",
+    why: "an outside sidebar link's site icon (raster images only, sniffed)",
+  },
+  "site-data.ts": { count: 1, userContent: true, why: "Site Data collection export download" },
+  "site-runtime.ts": {
+    count: 2,
+    userContent: true,
+    why: "published Site version HTML for the gateway (scripts sandboxed in an opaque origin); a header-preserving copy to add Server-Timing",
   },
   "site-sql.ts": { count: 1, userContent: true, why: "Site SQL export download (sql, csv, json)" },
-  "workspace-artifacts.ts": { count: 1, userContent: true, why: "Site HTML (opaque origin)" },
+  "workspace-artifacts.ts": {
+    count: 2,
+    userContent: true,
+    why: "Site HTML (opaque origin), streamed or with its asset base",
+  },
   "workspace-state.ts": { count: 1, userContent: true, why: "workspace state export" },
 };
 
@@ -68,6 +96,9 @@ const RAW_BODY_RESPONSES: Record<string, { count: number; userContent: boolean; 
  * machine or point at a type that is never active markup.
  */
 const SIGNED_GET_URLS: Record<string, { calls: number; withUserContentOptions: number }> = {
+  // Signs a URL for an unused key only to learn the storage origin for the
+  // console's Content-Security-Policy; the URL never reaches a browser.
+  "http/console-content-security.ts": { calls: 1, withUserContentOptions: 0 },
   "mcp/files.ts": { calls: 1, withUserContentOptions: 1 },
   // Browser-controller upload/download authorities, encrypted profile archives
   // and the sandbox import of a saved browser recording.
@@ -83,6 +114,11 @@ const SIGNED_GET_URLS: Record<string, { calls: number; withUserContentOptions: n
   "site-uploads.ts": { calls: 2, withUserContentOptions: 1 },
   // Site Data file downloads.
   "site-data/operations.ts": { calls: 1, withUserContentOptions: 1 },
+  // App package downloads for agents (app_export).
+  "mcp/app-package-tools.ts": { calls: 1, withUserContentOptions: 1 },
+  // Server code modules the agent's sandbox downloads with an app's source
+  // (artifacts_get_source); JavaScript read by the sandbox, not a browser.
+  "mcp/server.ts": { calls: 1, withUserContentOptions: 0 },
 };
 
 async function sourceFiles(directory: URL, prefix = ""): Promise<string[]> {

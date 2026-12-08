@@ -2,6 +2,7 @@ import {
   parseSessionUsageLimitReachedRefusal,
   type ParsedSessionUsageLimitReachedRefusal,
 } from "@opengeni/contracts/session-usage-limit-refusal";
+import { isDomException } from "./dom-compat";
 
 /**
  * Stable `OpenGeniApiError.code` for a deployment parked for maintenance or an
@@ -10,6 +11,22 @@ import {
  * accepted: the error is retryable and never outcome-unknown.
  */
 export const OPENGENI_MAINTENANCE_ERROR_CODE = "maintenance";
+
+/**
+ * `OpenGeniApiError.details.code` when this deployment can never deliver a
+ * native app's push registration (`registerNativePushDevice`): it doesn't list
+ * the app's bundle identifier or package name, or it has no push credentials
+ * for the platform. Retrying won't help. Same value as the contracts export,
+ * kept here so this module stays free of the contracts root (and zod).
+ */
+export const NATIVE_PUSH_UNAVAILABLE_DETAIL_CODE = "native_push_unavailable";
+
+/** Was this push registration refused because the deployment can't push to the app? */
+export function isNativePushUnavailableError(error: unknown): error is OpenGeniApiError {
+  return (
+    error instanceof OpenGeniApiError && error.details?.code === NATIVE_PUSH_UNAVAILABLE_DETAIL_CODE
+  );
+}
 
 /** Error for a non-2xx Opengeni API response. */
 export class OpenGeniApiError extends Error {
@@ -410,7 +427,8 @@ const PUBLIC_BILLING_ACTIONS: ReadonlySet<string> = new Set([
 
 function boundedApiDetails(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
-  const entries = Object.entries(value as Record<string, unknown>).slice(0, 16);
+  const record = value as Record<string, unknown>;
+  const entries = Object.entries(record).slice(0, 16);
   const details: Record<string, unknown> = {};
   for (const [key, entry] of entries) {
     if (!/^[a-zA-Z][\w.-]{0,63}$/.test(key)) continue;
@@ -419,6 +437,25 @@ function boundedApiDetails(value: unknown): Record<string, unknown> | undefined 
       if (bounded !== undefined) details[key] = bounded;
     } else if (typeof entry === "number" || typeof entry === "boolean" || entry === null) {
       details[key] = entry;
+    } else if (Array.isArray(entry) && entry.every((item) => typeof item === "string")) {
+      // A short list of names (repositories, allowed modes), each bounded.
+      details[key] = entry
+        .slice(0, 16)
+        .map((item) => boundedApiField(item))
+        .filter((item): item is string => item !== undefined);
+    } else if (
+      key === "current" &&
+      record.reason === "model_settings_mismatch" &&
+      typeof entry === "object" &&
+      !Array.isArray(entry)
+    ) {
+      const current = entry as Record<string, unknown>;
+      const model = boundedApiField(current.model);
+      const reasoningEffort = boundedApiField(current.reasoningEffort);
+      const latencyMode = boundedApiField(current.latencyMode);
+      if (model && reasoningEffort && latencyMode) {
+        details.current = { model, reasoningEffort, latencyMode };
+      }
     } else if (
       key === "action" &&
       typeof entry === "object" &&
@@ -499,13 +536,13 @@ export function formatErrorMessage(
     ) {
       message = "Private conversations are unavailable. Ask an administrator to enable them.";
     } else if (error.details?.code === "not_available_for_viewer") {
-      message = "This Site's assistant is not available for this viewer.";
+      message = "This app's assistant is not available for this viewer.";
     } else if (error.details?.code === "site_budget_exhausted") {
-      message = "This Site's assistant has reached its usage limit for now.";
+      message = "This app's assistant has reached its usage limit for now.";
     } else if (error.details?.code === "site_budget_busy") {
-      message = "This Site's assistant is busy. Try again in a moment.";
+      message = "This app's assistant is busy. Try again in a moment.";
     } else if (error.details?.code === "site_platform_brake_engaged") {
-      message = "This Site's assistant is paused for visitors right now.";
+      message = "This app's assistant is paused for visitors right now.";
     } else if (error.code === "allowance_exhausted") {
       message = "Usage limit reached. Wait for the reset or ask an administrator for more usage.";
     } else if (error.code === "seat_limit_reached") {
@@ -592,7 +629,7 @@ export function formatErrorMessage(
 
 export function isAbortError(error: unknown): boolean {
   return (
-    (error instanceof DOMException && error.name === "AbortError") ||
+    (isDomException(error) && error.name === "AbortError") ||
     (error instanceof Error && error.name === "AbortError")
   );
 }

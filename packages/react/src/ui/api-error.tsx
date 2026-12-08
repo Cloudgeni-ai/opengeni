@@ -1,3 +1,4 @@
+import { ADMIN_PASSKEY_STEP_UP_REQUIRED_CODE } from "@opengeni/contracts/managed-sign-in-methods";
 import { modelDisplayName } from "@opengeni/sdk/model-display";
 import type { ErrorDetail } from "./error-message";
 import { apiStatusInText, isExpectedApiStatus } from "./error-reference";
@@ -96,6 +97,13 @@ function readableServerSentence(message: string | undefined): string | undefined
  */
 export function apiErrorAdvice(error: unknown): string {
   const { status, serverMessage } = apiErrorFacts(error);
+  // An admin change waiting for a passkey (the prompt was closed): not a
+  // missing permission.
+  if (status === 403 && apiErrorDetailCode(error) === ADMIN_PASSKEY_STEP_UP_REQUIRED_CODE) {
+    return passkeyStepUpDetails(error)?.passkeyRegistered === false
+      ? "Add a passkey to your account, then try again."
+      : "Confirm it's you with your passkey, then try again.";
+  }
   if (isPermissionDenied(error)) {
     return "You don't have permission to do this. Ask an admin for access.";
   }
@@ -161,11 +169,55 @@ export function userErrorTextWithoutReference(error: unknown, fallback?: string)
   return fallback ?? "Something went wrong. Try again.";
 }
 
+/** `details.code` from an API error body, when it has one. */
+export function apiErrorDetailCode(error: unknown): string | undefined {
+  const details =
+    error !== null && typeof error === "object"
+      ? (error as { details?: unknown }).details
+      : undefined;
+  const code =
+    details !== null && typeof details === "object"
+      ? (details as { code?: unknown }).code
+      : undefined;
+  return typeof code === "string" && code ? code : undefined;
+}
+
+function passkeyStepUpDetails(error: unknown): { passkeyRegistered?: unknown } | undefined {
+  const details =
+    error !== null && typeof error === "object"
+      ? (error as { details?: unknown }).details
+      : undefined;
+  return details !== null && typeof details === "object"
+    ? (details as { passkeyRegistered?: unknown })
+    : undefined;
+}
+
+/**
+ * The server's own sentence for an expected refusal (a 4xx) whose
+ * `details.code` is one of `detailCodes`. A route that words each refusal for
+ * people (what happened, then what to do next) marks it with such a code, and
+ * the page that knows the code shows the sentence instead of the generic advice
+ * `userErrorText` gives for its status. Undefined for any other error, so fall
+ * back to `userErrorText`.
+ */
+export function serverRefusalText(
+  error: unknown,
+  detailCodes: readonly string[],
+): string | undefined {
+  const { status, serverMessage } = apiErrorFacts(error);
+  if (status === undefined || status < 400 || status >= 500 || !serverMessage) return undefined;
+  const code = apiErrorDetailCode(error);
+  return code && detailCodes.includes(code) ? serverMessage : undefined;
+}
+
 /**
  * Props for `ErrorMessage`'s Technical details: the reference (with Copy),
  * then the status, code and the server's own message.
  */
-export function apiErrorDetails(error: unknown): { reference?: string; details: ErrorDetail[] } {
+export function apiErrorDetails(error: unknown): {
+  reference?: string;
+  details: ErrorDetail[];
+} {
   const { status, code, reference, serverMessage } = apiErrorFacts(error);
   const details: ErrorDetail[] = [];
   if (status !== undefined) details.push({ label: "Status", value: `HTTP ${status}` });

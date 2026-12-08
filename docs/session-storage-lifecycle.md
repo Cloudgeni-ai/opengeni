@@ -7,6 +7,56 @@ and streamed text is stored as one row per fragment next to the completed
 message. This document owns how session data is stored compactly while a
 session is live, and how idle sessions leave PostgreSQL.
 
+## Session Skill sets
+
+The Skill folders a session carries itself (every file's content, often
+about a megabyte when a host attaches its own) are stored once per workspace
+in `session_skill_sets` (migration 1860), keyed by the SHA-256 of the
+folders' jsonb text. `sessions.skill_set_digest` names the set a session
+carries; NULL means it carries none. Every session, child and repeated chat
+with the same folders in the same order names one row, so a chat costs a
+digest instead of a copy, and an archived or finished chat keeps only that
+digest.
+
+- The set holds exactly the jsonb the session would hold inline, and every
+  reader returns it unchanged: the model sees the same folders, in the same
+  order, byte for byte. PostgreSQL computes the digest, and a CHECK
+  constraint proves it matches the folders on every insert.
+- Sets are shared across the workspace, under the workspace's row-level
+  security, and never across workspaces. A private chat's set holds nothing
+  more than other chats in the workspace with the same folders already hold;
+  readers reach a set only through a session they can read.
+- A set leaves when the last session naming it does: deleting a chat (a
+  tree, or an uninitialised shell) and replacing a session's folders collect
+  the sets they stopped naming, in the same transaction, and deleting the
+  workspace deletes its sets. Writers hold the set's advisory lock shared
+  until the transaction that names it commits, and the collector deletes a
+  set only when it gets that lock exclusively, so it never removes a set a
+  writer is about to name. The foreign key from `sessions` is the backstop:
+  deleting a set some session still names fails, and the set stays.
+
+### Rolling out
+
+Sets are introduced expand/contract, because binaries that predate migration
+1860 read only the inline `sessions.skills`:
+
+1. The release with 1860 writes every session's folders both to its set and
+   inline, and reads the set first, falling back to the inline value for rows
+   that have no set. A binary that predates 1860 (in the rolling window, or
+   after a rollback) changes a session's folders by writing the inline value
+   alone; a trigger then forgets the row's set, so readers return the new
+   inline folders rather than the old set. Storage does not shrink yet.
+2. Once that release is the previous production release, the next one stops
+   writing the inline copy and moves existing rows to sets with a batched
+   backfill, one session per transaction. Clearing an inline value logs the
+   deletion of its TOAST chunks, not their content: about 15 KB of
+   write-ahead log per session with a 0.5 MB stored value, spread over the
+   backfill rather than in one transaction (see
+   [the measurements](benchmarks/session-skill-sets.md)).
+3. The freed space is reusable inside PostgreSQL at once. To return it to
+   the operating system, rewrite `sessions` afterwards (see "Returning disk
+   space" below).
+
 ## Content-addressed session content
 
 `session_content_blobs` stores large JSON values once per session, keyed by
@@ -58,9 +108,70 @@ Operators can drain the backlog faster with the same code path:
 OPENGENI_DATABASE_URL=... bun run --cwd packages/db compact-session-content --batch-size=200
 ```
 
+### Collecting unreferenced blobs
+
+An attempt keeps one model-request snapshot, and every later request of the
+attempt replaces it. Each request writes the body chunks the session does not
+hold yet, so the chunks only a replaced snapshot named are left behind. In a
+long attempt that is most of what `session_content_blobs` holds, and before
+migration 1359 it stayed until the session was archived.
+
+The same session storage maintenance pass now collects them after legacy
+compaction, within the same deadline. Discovery is the SECURITY DEFINER
+`opengeni_private.session_content_garbage_candidates_v1(limit)`, which returns
+routing ids of live sessions whose snapshots changed since their last
+collection (never-collected sessions first, each revisited at most every ten
+minutes). For each one the worker calls
+`opengeni_private.collect_session_content_garbage_v1(workspace, session, limit)`
+in the session's workspace scope. It deletes up to `limit` blobs of the live
+session that no model-context snapshot (`instructions`, `layers`, `tools`,
+`skills`, `body` chunks) or tool catalog entry of the session names and that
+are older than ten minutes, and records how far the session is collected in
+`opengeni_private.session_content_collections` once a call deletes fewer than
+`limit` rows.
+
+Collection is lossless. Every blob writer and every snapshot reader holds the
+session's content advisory lock shared for its whole transaction; the collector
+takes it exclusively, and only if it is free, otherwise it returns 0 and tries
+again on a later pass. A writer that found a blob present therefore always
+commits its reference before the blob can be judged unreferenced, and a reader
+never sees a snapshot whose blobs were deleted between two statements. Archived
+and archiving sessions are skipped; their blobs leave with the archive purge.
+
+Migration 1359 created both routines without runtime `EXECUTE`, because the
+previous release rejected a grant on a definer it did not know; 1697 grants
+them. On a database between the two, the maintenance pass reports the
+collector unavailable and collects nothing. An operator can drain a backlog
+faster, or collect before 1697, by running the same routines as the table
+owner, one transaction per call, for example:
+
+```sql
+DO $$
+DECLARE
+  c record;
+  n integer;
+BEGIN
+  FOR c IN SELECT * FROM opengeni_private.session_content_garbage_candidates_v1(200) LOOP
+    LOOP
+      PERFORM set_config('opengeni.account_id', c.account_id::text, true),
+        set_config('opengeni.workspace_id', c.workspace_id::text, true);
+      n := opengeni_private.collect_session_content_garbage_v1(c.workspace_id, c.session_id, 2000);
+      COMMIT;
+      EXIT WHEN n < 2000;
+    END LOOP;
+  END LOOP;
+END
+$$;
+```
+
+Run it outside an explicit transaction (it commits per call) with the
+database's data schema first on `search_path`, and repeat until a run finds no
+candidates. Deleted rows free space inside the table for later blob writes; see
+below for returning it to the operating system.
+
 ### Returning disk space
 
-Compaction frees space inside PostgreSQL; it does not shrink table files. Plain
+Compaction and collection free space inside PostgreSQL; they do not shrink table files. Plain
 `VACUUM` (autovacuum) makes the freed TOAST pages reusable for new writes. To
 return the space to the operating system, rewrite the two tables after the
 backlog is drained, for example with `pg_repack`, which rewrites online and
@@ -88,7 +199,15 @@ The chat Archive action is the same archive, started at once instead of after
 the idle period. `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/archive`
 with `{ "archived": true }` (session control; `updateSessionArchive` in the SDK)
 sets `sessions.archived_at` and `archive_requested_by` on the root chat and its
-sub-chats. From then on the chat is listed as archived for everyone
+sub-chats. In a shared workspace, session control is the only authority it needs: Archive is a
+session-control action for the whole workspace, so a workspace or organization
+API key with `sessions:control` archives and restores any chat there, as it can
+message, pause or cancel it, without a workspace membership. `archive_requested_by`
+records that key's subject, and the stop step after the Undo window cancels
+work as it. A Personal workspace still takes its owner's verified proof, as every session
+surface there does (403, `rejectionReason=personal_workspace_owner_required`).
+Pins and read state stay personal and keep their membership check.
+From then on the chat is listed as archived for everyone
 (`archiveStatus=archived`), and new messages, steers and agent sends to it are
 refused. `{ "archived": false }` within ten seconds (a few seconds' grace for
 the request itself) undoes it exactly; after that it restores the chat (see
@@ -150,10 +269,39 @@ archived by a person qualifies when all of these hold for the idle period:
   sessions;
 - it is not marked keep-live, is not an imported archive, and has no session
   wait;
-- it has no pending human input request, active goal, pending machine input or
-  inbound outbox delivery, running background command, scheduled task that
-  reuses it, or site-authentication maintenance binding;
+- it has no pending human input request, active goal, pending machine input
+  that can start a turn, inbound outbox delivery, running background command,
+  scheduled task that reuses it, or site-authentication maintenance binding.
+  A finished background command's pending result does not block: without a
+  session wait it can only ride along on another turn. The idle archiver
+  stores the result unchanged, so it is still pending if the chat is restored;
+- an active goal in a `failed` chat does not block: it cannot continue until a
+  message revives the chat, and every read shows it as paused (see
+  [goals](goals.md#pauses-and-failures)). The goal row is stored unchanged, so
+  after a restore the next message continues it;
+- a child's notice blocks only when it would wake the chat by itself: the
+  chat is not `failed` and either has an active goal, or the notice is a
+  child result or question and the chat has no goal, or it is a question and
+  the chat's goal is completed. Any other notice (a late result after the
+  chat's goal completed or was paused, a deferred progress or pause notice,
+  anything a failed chat's children send) stays pending until new intent
+  arrives and is stored like a passive command result (migration 1870,
+  following `childNoticeMayWake` and
+  [durable agent inputs](durable-agent-inputs.md));
 - no direct child is still active or recently active.
+
+A chat a person archived keeps the stricter rule: its stop step settles every
+pending input first.
+
+Pause is not idleness. A paused chat (or a chat under a paused ancestor or
+workspace) keeps an interrupted turn parked `recovering` with the chat `idle`,
+a capacity wait from before Pause released waits, an expired input wait, or
+an agent's message, as obligations its Resume carries out; age alone is no
+intent to cancel them (see [architecture](architecture.md)), so such a chat
+stays live and keeps its parent live. Archiving it (the chat Archive action)
+is that intent: the stop step cancels the parked work, and the chat is stored.
+A repeating automation that reuses a chat keeps it live even while paused,
+including one another member owns privately on a chat someone archived.
 
 ### What happens
 
@@ -162,9 +310,15 @@ archived by a person qualifies when all of these hold for the idle period:
    From that moment the database refuses new turns, attempts, history, goals,
    workflow wakes and machine inputs for the session (`SESSION_ARCHIVED_READ_ONLY`),
    the API refuses sends and steers with 409, and the agent tools
-   `session_send_message` and `session_steer` return a non-retryable
+   `session_queue_message` and `session_steer` return a non-retryable
    `<tool>_session_read_only` error that says to start a new session. A
    message cannot race the archive.
+   The session's workflow treats the session as closed: its work peek
+   reports `read-only`, and a control write already in flight (for example
+   a cancelled turn's late quiescence receipt, which the database now
+   refuses) fails non-retryably once instead of retrying forever, so the
+   workflow closes. A restored session's missing receipt is reconciled
+   through Temporal like any other lost receipt.
 2. The worker streams two zstd-compressed JSON-lines objects to a temporary
    file and uploads them through the bounded object-storage path, which reads
    every byte back before success. On object stores without read-after-write
@@ -191,7 +345,10 @@ archived by a person qualifies when all of these hold for the idle period:
    - `transcript.jsonl.zst`: a header, then the readable timeline as public
      `SessionEvent` objects (`{"event": ...}`), then a footer. This is the
      stable, documented readable section and does not require Opengeni's
-     internal tables to interpret.
+     internal tables to interpret. It is made from the event rows the bundle
+     export reads, so kept events are not read a second time. Kept events
+     added while the session archives, after the bundle read its events, are
+     not in the bundle but still appear in the transcript.
 3. The manifest (object keys, sizes, SHA-256 digests, row counts) is recorded
    and the state becomes `archived`.
 4. Only then are the bulky tables purged in bounded batches: realtime entries,
@@ -200,6 +357,13 @@ archived by a person qualifies when all of these hold for the idle period:
    executing session or a debugger needs (streamed fragments, model-request
    telemetry, update bookkeeping, startup phases, credential selection and
    late-rejected events).
+   Each step resumes at the table the previous step left unfinished, and the
+   purge is recorded complete only after one pass over every table finds
+   nothing left.
+   Every foreign key into these tables has an index led by its key columns,
+   so the check each deleted row fires is an index seek rather than a scan of
+   the referencing table across all workspaces (enforced by
+   `packages/db/test/session-archive-postgres.test.ts`).
 
 What stays in PostgreSQL: the session row, turns, attempts, goals and every
 readable timeline event, so the web app, `session_events` and the SDK read an
@@ -296,7 +460,7 @@ session is archived.
   pointing at it; the composer is not shown. While a restore runs, the notice
   says the content is coming back, and the chat opens for new messages once
   it is live.
-- The chat's Agent tab has a "Keep this chat active" switch (keep-live) under
+- The chat's Settings tab has a "Keep this chat active" switch (keep-live) under
   Storage, shown only when the deployment archives idle sessions
   (`ClientConfig.sessionArchive`, present when archiving is enabled and object
   storage is configured).

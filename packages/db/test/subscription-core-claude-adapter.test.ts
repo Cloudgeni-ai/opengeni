@@ -121,9 +121,7 @@ describe("Claude adapter", () => {
       ttlMs: SUBSCRIPTION_CORE_CLAUDE_CACHE_TTL_MS,
     });
     expect(adapter.health).toEqual({
-      // Claude's 403 never rotates accounts; this only bounds a forbidden
-      // outcome another path reports.
-      forbiddenQuarantineMs: 60 * 60_000,
+      forbiddenQuarantineMs: null,
       entitlementCooldownMs: 24 * 60 * 60_000,
       // A 429 without a retry time, and a limit without a known reset, are
       // checked again after a minute (the legacy capacity recheck).
@@ -226,14 +224,15 @@ describe("Claude adapter", () => {
     expect(adapter.capabilitiesFor("claude_future_v9").autoRenews).toBe(false);
     expect(subscriptionCoreCredentialRefresher(adapter, oauthCredential)).toBe(adapter.refresh);
     expect(subscriptionCoreCredentialRefresher(adapter, setupCredential)).toBeNull();
-    // Claude has no Opengeni-managed extra credits, entitlements, media or Apps.
+    // Claude has no Opengeni-managed extra credits, entitlements, media or
+    // Apps; it has the provider's limit reset grants.
     expect(adapter.capabilities).toMatchObject({
       extraCredits: false,
       modelEntitlements: false,
       realtime: false,
       fundsMedia: false,
       apps: false,
-      resetCredits: false,
+      resetCredits: true,
       quotaWindows: true,
     });
   });

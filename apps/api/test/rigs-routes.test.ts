@@ -17,11 +17,7 @@ import {
   withWorkspaceSessionActivityRls,
   type DbClient,
 } from "@opengeni/db";
-import {
-  acquireSharedTestDatabase,
-  grantDeferredRuntimeAccess,
-  type SharedTestDatabase,
-} from "@opengeni/testing/shared-pg";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
 
@@ -724,9 +720,21 @@ describe("rig route permission matrix", () => {
         homeWorkspaceId: origin.workspaceId,
         allowedWorkspaceIds: [target.workspaceId],
         allowPersonalWorkspaces: false,
+        allowManagedWorkspaces: false,
       },
     });
     expect(await auditActions(origin.workspaceId, rig.id)).toContain("rig.reach.changed");
+    // "All product-managed workspaces"; leaving it out later keeps it.
+    const managed = await putReach(admin, rig.id, { ...onlyTarget, allowManagedWorkspaces: true });
+    expect(managed.status).toBe(200);
+    expect(
+      ((await managed.json()) as { reach: { allowManagedWorkspaces: boolean } }).reach,
+    ).toMatchObject({ allowManagedWorkspaces: true });
+    const kept = await putReach(admin, rig.id, onlyTarget);
+    expect(
+      ((await kept.json()) as { reach: { allowManagedWorkspaces: boolean } }).reach,
+    ).toMatchObject({ allowManagedWorkspaces: true });
+    await putReach(admin, rig.id, { ...onlyTarget, allowManagedWorkspaces: false });
 
     const read = async (workspace: { accountId: string; workspaceId: string }) =>
       await http.request(`/v1/workspaces/${workspace.workspaceId}/rigs/${rig.id}`, {
@@ -797,13 +805,6 @@ describe("rig route permission matrix", () => {
     // Only organization owners, who decide where each works.
     expect((await list(["rigs:use", "rigs:manage"])).status).toBe(403);
 
-    // Until the list is granted: the organization ones that work here.
-    const before = await list(owner);
-    expect(before.status).toBe(200);
-    expect(before.body.complete).toBe(false);
-    expect(ids(before.body)).toEqual([everywhere.id]);
-
-    await grantDeferredRuntimeAccess(shared!.admin);
     const after = await list(owner);
     expect(after.status).toBe(200);
     expect(after.body.complete).toBe(true);
@@ -816,6 +817,7 @@ describe("rig route permission matrix", () => {
         homeWorkspaceId: origin.workspaceId,
         allowedWorkspaceIds: [third.workspaceId],
         allowPersonalWorkspaces: false,
+        allowManagedWorkspaces: false,
       },
     });
   });

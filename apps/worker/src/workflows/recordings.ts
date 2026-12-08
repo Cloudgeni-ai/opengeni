@@ -2,8 +2,10 @@ import {
   ActivityFailure,
   ApplicationFailure,
   continueAsNew,
+  patched,
   proxyActivities,
   sleep,
+  TimeoutFailure,
 } from "@temporalio/workflow";
 import type * as activities from "../activities";
 import type { BrowserRecordingVideoInput } from "../activities/browser-recordings";
@@ -33,6 +35,19 @@ export function recordingDeletionWorkflowId(recordingId: string): string {
 
 export function recordingSpeakerScanWorkflowId(recordingId: string): string {
   return `recording-speaker-scan:${recordingId}`;
+}
+
+export type RecordingImportedSummaryWorkflowInput = {
+  accountId: string;
+  workspaceId: string;
+  recordingId: string;
+  versionId: string;
+  ownerSubjectId: string;
+};
+
+/** One per version, so a repeated start never writes a second summary. */
+export function recordingImportedSummaryWorkflowId(versionId: string): string {
+  return `recording-imported-summary:${versionId}`;
 }
 
 export type BrowserRecordingVideoWorkflowInput = BrowserRecordingVideoInput;
@@ -67,8 +82,28 @@ const settleActivity = proxyActivities<Pick<typeof activities, "failRecordingTra
   retry: { initialInterval: "5 seconds", backoffCoefficient: 2, maximumInterval: "5 minutes" },
 });
 
+/**
+ * Starting a summary chat takes seconds (choosing its model may ask Codex
+ * upstream); it is keyed by the version, so a retry never starts a second.
+ */
+const importedSummaryActivity = proxyActivities<
+  Pick<typeof activities, "summarizeImportedRecording">
+>({
+  startToCloseTimeout: "5 minutes",
+  heartbeatTimeout: "2 minutes",
+  retry: {
+    initialInterval: "10 seconds",
+    backoffCoefficient: 2,
+    maximumInterval: "5 minutes",
+    maximumAttempts: 5,
+  },
+});
+
 const deletionActivity = proxyActivities<
-  Pick<typeof activities, "deleteRecordingMedia" | "expireDictation">
+  Pick<
+    typeof activities,
+    "deleteRecordingMedia" | "expireDictation" | "archiveDeletedMeetingSummaries"
+  >
 >({
   startToCloseTimeout: "10 minutes",
   heartbeatTimeout: "2 minutes",
@@ -78,6 +113,11 @@ const deletionActivity = proxyActivities<
     maximumInterval: "1 hour",
     maximumAttempts: 50,
   },
+});
+
+const stopChatActivity = proxyActivities<Pick<typeof activities, "stopArchivedSessionWork">>({
+  startToCloseTimeout: "2 minutes",
+  retry: { initialInterval: "5 seconds", backoffCoefficient: 2, maximumInterval: "2 minutes" },
 });
 
 /**
@@ -120,6 +160,7 @@ function failureCode(error: unknown): string {
   let cause: unknown = error;
   while (cause instanceof ActivityFailure) cause = cause.cause;
   if (cause instanceof ApplicationFailure && cause.type) return cause.type.slice(0, 128);
+  if (workerStopped(cause)) return "worker_stopped";
   return "processing_failed";
 }
 
@@ -127,7 +168,18 @@ function failureCode(error: unknown): string {
 function failureMessage(error: unknown): string {
   let cause: unknown = error;
   while (cause instanceof ActivityFailure) cause = cause.cause;
+  if (workerStopped(cause)) {
+    return "the worker stopped mid-attempt every time (most often for lack of memory)";
+  }
   return cause instanceof Error && cause.message ? cause.message : "processing failed";
+}
+
+/**
+ * The last attempt stopped sending heartbeats: its worker was killed (out
+ * of memory, most often) or lost, as each attempt before it was.
+ */
+function workerStopped(cause: unknown): boolean {
+  return cause instanceof TimeoutFailure && cause.timeoutType === "HEARTBEAT";
 }
 
 /**
@@ -164,6 +216,17 @@ export async function recordingTranscriptWorkflow(
 }
 
 /**
+ * Write the notes of a meeting imported as text. Its transcript is ready the
+ * moment it is imported, so nothing transcribes it and this starts the
+ * built-in summary a recorded meeting's transcript starts.
+ */
+export async function recordingImportedSummaryWorkflow(
+  input: RecordingImportedSummaryWorkflowInput,
+): Promise<void> {
+  await importedSummaryActivity.summarizeImportedRecording(input);
+}
+
+/**
  * Record an agent's browser recording and make its video. The recording is
  * created here, so it never exists without this workflow to finish it.
  */
@@ -186,6 +249,13 @@ export async function browserRecordingVideoWorkflow(
 export async function recordingDeletionWorkflow(
   input: RecordingDeletionWorkflowInput,
 ): Promise<void> {
+  // A deleted meeting's own summary chats are archived and stopped first, so
+  // one still waiting to run never wakes to a meeting that is gone.
+  if (patched("archive-deleted-meeting-summaries")) {
+    for (const archived of await deletionActivity.archiveDeletedMeetingSummaries(input)) {
+      await stopChatActivity.stopArchivedSessionWork(archived);
+    }
+  }
   await deletionActivity.deleteRecordingMedia(input);
 }
 

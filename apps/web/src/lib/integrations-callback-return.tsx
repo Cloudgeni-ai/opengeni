@@ -1,6 +1,11 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { slackSettingsSearch } from "@/lib/slack-settings-search";
+import {
+  capabilitiesSectionFromSearch,
+  readyMadeKindFromSearch,
+  type CapabilitiesSection,
+} from "@/components/capabilities/capabilities-section";
 
 /**
  * Outcome parameters an integration callback (or a deep link into the
@@ -38,6 +43,15 @@ const CALLBACK_KEYS = [
 const MAX_CALLBACK_VALUE_LENGTH = 512;
 
 /**
+ * Where a catalog connect returns: the connected item's own page, not the bare
+ * catalog list, where a stray click on the way back opens whatever row is
+ * under the pointer.
+ */
+export function catalogConnectReturnPath(pathname: string, itemId: string): string {
+  return `${pathname}?${new URLSearchParams({ open: `item:${itemId}`, connect_item: itemId })}`;
+}
+
+/**
  * The workspace Plugins page href for a forwarded callback. Slack's own
  * parameters keep their existing sanitization; every other outcome parameter is
  * copied verbatim (bounded) so readers see exactly what the API sent.
@@ -45,13 +59,14 @@ const MAX_CALLBACK_VALUE_LENGTH = 512;
 export function workspaceIntegrationsCallbackHref(
   workspaceId: string,
   search: string,
-  section?: "skills",
+  section?: CapabilitiesSection,
 ): string {
   const incoming = new URLSearchParams(search);
   const outgoing = new URLSearchParams();
-  if (section === "skills" || incoming.get("section") === "skills") {
-    outgoing.set("section", "skills");
-  }
+  const tab = section ?? capabilitiesSectionFromSearch(incoming.get("section"));
+  if (tab && tab !== "connections") outgoing.set("section", tab);
+  const kind = tab === "ready-made" ? readyMadeKindFromSearch(incoming.get("kind")) : undefined;
+  if (kind) outgoing.set("kind", kind);
   const slack = slackSettingsSearch(Object.fromEntries(incoming));
   for (const key of CALLBACK_KEYS) {
     // A Slack outcome owns `reason`/`connectionId`, already sanitized above.

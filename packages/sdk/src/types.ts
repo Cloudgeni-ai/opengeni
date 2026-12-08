@@ -1,4 +1,5 @@
 import type { WorkspaceTranscriptionPolicy } from "./transcription";
+import type { BillingCreditNotification } from "@opengeni/contracts/billing-credit-notifications";
 import type { SessionUsageLimit } from "@opengeni/contracts/session-usage-limits";
 export type {
   SessionUsageLimit,
@@ -49,6 +50,7 @@ export type {
   McpElicitationValue,
 } from "@opengeni/contracts";
 import type { McpElicitationApprovalRequest, McpElicitationContent } from "@opengeni/contracts";
+import type { AppSyncPaging, AppSyncTableTarget } from "@opengeni/contracts";
 export type {
   ClaudeSubscriptionOAuthStartResponse,
   ClaudeSubscriptionOAuthCompleteRequest,
@@ -67,6 +69,7 @@ export type BundledSkillId =
   | "builtin:opengeni-client"
   | "builtin:visualize"
   | "builtin:document-parsing"
+  | "builtin:code-review"
   | "builtin:skill-management"
   | "builtin:projects"
   | "builtin:schedules"
@@ -77,6 +80,7 @@ export type BundledSkillId =
   | "builtin:sites"
   | "builtin:video-generation"
   | "builtin:secrets"
+  | "builtin:agents"
   | LegacyBundledSkillId;
 /**
  * @deprecated Renamed to the neutral ids above; still accepted and resolved to them.
@@ -220,6 +224,8 @@ export type ToolGatewayCatalogEntry = {
   icons?: Array<Record<string, unknown>> | undefined;
   source: "opengeni" | "files" | "docs" | "mcp" | "codex_apps" | "interaction";
   approval: "none" | "human" | "policy";
+  /** The effective permission from tool settings, for a connection-backed tool. */
+  permission?: { decision: "allow" | "ask" | "block"; fromSetting: boolean };
 };
 
 export type ToolGatewayCatalog = {
@@ -322,6 +328,12 @@ export type ToolGatewaySiteConsentAccount = {
   identity: ToolGatewayIdentity;
   connector: string;
   account: string;
+  /** The viewer's own connection behind the route, for reconnecting it. */
+  connectionId?: string;
+  /** The catalog capability that reconnects it, when there is one. */
+  capabilityId?: string | null;
+  /** The connection is shared with the workspace rather than the viewer's own. */
+  shared?: boolean;
 };
 /** The provider's own reading of the call (for Gmail, the message as it would be sent). */
 export type ToolGatewaySiteConsentReview = {
@@ -342,6 +354,95 @@ export type ToolGatewaySiteConsentResponse = {
   review: ToolGatewaySiteConsentReview | null;
   connect: { capabilityId: string | null; name: string; providerDomain: string } | null;
 };
+/**
+ * What the current viewer can do with a Site's declared tool, asked before
+ * anything runs. Advisory: every call is still checked in full.
+ *
+ * - `ready`: it runs when called (`confirm` says whether it may still ask).
+ * - `confirm`: it runs after the viewer confirms in the Opengeni frame.
+ * - `choose_account`: the viewer picks one of several accounts in the frame.
+ * - `connect`: the viewer has no account for it yet; the frame offers Connect.
+ * - `reconnect`: the viewer's account for it must sign in again.
+ * - `grant`: the viewer's account must allow more access (`scopes`) first.
+ * - `blocked`: tool permissions block it on this account.
+ * - `open_in_opengeni`: it needs the viewer in Opengeni (a published address has no frame).
+ * - `unavailable`: it can't run for this viewer on this Site; `unavailableReason`
+ *   `account` means the connected account can't run it, whatever it signs in with.
+ */
+export type ToolGatewaySiteReadinessState =
+  | "ready"
+  | "confirm"
+  | "choose_account"
+  | "connect"
+  | "reconnect"
+  | "grant"
+  | "blocked"
+  | "open_in_opengeni"
+  | "unavailable";
+export type ToolGatewaySiteReadinessTool = {
+  /** The target as it was asked for. */
+  target: ToolGatewayTarget;
+  state: ToolGatewaySiteReadinessState;
+  /**
+   * Whether a call asks first: `never`, `always`, `remembered` (the viewer
+   * chose "Always allow" for it on this Site) or `maybe` (it depends on the
+   * call or on the provider).
+   */
+  confirm: "never" | "always" | "remembered" | "maybe";
+  /** The account it runs as, when one is known. */
+  runsAs: { connector: string; account: string; shared: boolean } | null;
+  /** The connector it uses ("Gmail"), when it uses one. */
+  connector: string | null;
+  /** The access a `grant` asks the account for. */
+  scopes?: string[];
+  /** `account`: the connected account can't run it (its access is fixed). */
+  unavailableReason?: "account";
+};
+export type ToolGatewaySiteReadinessRequest = {
+  targets: ToolGatewayTarget[];
+  siteArtifactId: string;
+  siteVersionId: string;
+};
+export type ToolGatewaySiteReadinessResponse = {
+  version: 1;
+  /** One entry per requested target, in order. */
+  tools: ToolGatewaySiteReadinessTool[];
+};
+/**
+ * One item of an App's (Site's) connect card: a connector the viewer has no
+ * account for yet (`connect`), or an account of theirs that must sign in
+ * again or allow more access (`reconnect`). Host data: Site code receives
+ * `OpenGeniSiteConnectionNeed` instead, without ids or addresses.
+ */
+export type ToolGatewaySiteSetupItem = {
+  /** Stable for this viewer, connector and account (the card's dismissal key). */
+  key: string;
+  action: "connect" | "reconnect";
+  connector: string;
+  capabilityId: string | null;
+  connectionId: string | null;
+  account: string | null;
+  shared: boolean;
+  /**
+   * Set on `connect` when the connector takes an API key, not a sign-in: the
+   * workspace connects it once with a shared key from a vault. `add`: the
+   * viewer is a workspace admin and can add it; `ask_admin`: they can't, so
+   * the item only says to ask one.
+   */
+  sharedKey?: "add" | "ask_admin";
+  /** The App's declared tools that wait on it. */
+  tools: ToolGatewayIdentity[];
+  /** On a published App: the App in Opengeni with this connect dialog open. */
+  openUrl: string | null;
+};
+export type ToolGatewaySiteSetupRequest = { siteArtifactId: string; siteVersionId: string };
+export type ToolGatewaySiteSetupResponse = { version: 1; items: ToolGatewaySiteSetupItem[] };
+/** Remove every "Always allow for this Site" choice the caller made on one Site (host code only). */
+export type ToolGatewaySiteAllowancesResetRequest = {
+  siteArtifactId: string;
+  siteVersionId: string;
+};
+export type ToolGatewaySiteAllowancesResetResponse = { version: 1; removed: number };
 export type ToolGatewayManifestRequest = {
   identities: ToolGatewayIdentity[];
   siteArtifactId?: string;
@@ -449,6 +550,8 @@ export type SessionRealtimeModel =
   | "workspace-elevenlabs/eleven_realtime_v1_mini";
 
 export type WorkspaceRealtimeModelCatalogItem = {
+  /** This server can hold an incoming connection until Answer. Requires a gated audio device. */
+  incomingPreparation?: boolean | undefined;
   id: SessionRealtimeModel;
   label: string;
   provider:
@@ -506,7 +609,7 @@ export type RealtimeVoiceSettings = {
 export type WorkspaceRealtimeModelCatalogResponse = {
   models: WorkspaceRealtimeModelCatalogItem[];
 };
-export type SessionRealtimeState = "active" | "ended";
+export type SessionRealtimeState = "preparing" | "active" | "ended";
 export type SessionRealtimeEndReason =
   | "user_stop"
   | "browser_unload"
@@ -534,6 +637,7 @@ export type BeginSessionRealtimeRequest = {
   browserInstanceId: string;
   ownerKey: string;
   model: SessionRealtimeModel;
+  incomingCall?: { callId: string; device: string; answered?: boolean | undefined } | undefined;
 };
 
 export type RenewSessionRealtimeRequest = {
@@ -737,6 +841,9 @@ export type AttachViewerRequest = {
   desktop?: boolean | undefined;
   terminal?: boolean | undefined;
   files?: boolean | undefined;
+  /** How long ago the person last interacted with the page; omit when
+   * unknown. */
+  lastInteractionAgeMs?: number | undefined;
 };
 
 // Mirror of `@opengeni/contracts` ViewerHolder + the P4.2 desktop-stream fields
@@ -751,6 +858,10 @@ export type ViewerHolder = {
   archiveComplete: boolean;
   viewerHeartbeatIntervalMs: number;
   dataPlaneUrl: string | null;
+  /** How long the viewer may go without reporting interaction on its
+   * heartbeat before a box held only by viewers may be drained. Null when the
+   * idle drain is disabled; absent from older servers. */
+  viewerIdleDrainMs?: number | null | undefined;
 };
 export type AttachViewerResponse = ViewerHolder & {
   // The scoped desktop-stream address minted for THIS holder (P4.2). Null when
@@ -787,7 +898,12 @@ export type AcknowledgeStreamResponse = {
 // Mirror of `@opengeni/contracts` ViewerHeartbeatRequest/Response — the
 // Channel-A viewer-liveness ping, epoch-fenced (a stale-epoch beat → alive:false
 // → the client re-attaches).
-export type ViewerHeartbeatRequest = { leaseEpoch: number };
+// `lastInteractionAgeMs`: how long ago the person last interacted with the
+// page; omit it when unknown.
+export type ViewerHeartbeatRequest = {
+  leaseEpoch: number;
+  lastInteractionAgeMs?: number | undefined;
+};
 export type ViewerHeartbeatResponse = { alive: boolean };
 
 export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -884,11 +1000,13 @@ export type UpdateSessionToolPolicyRequest =
  * that needed the capability. Name the capability from an agent's
  * recommendation card, or the connected account from that account's own card
  * (for example after allowing more access); the account continues only once
- * it is active and holds the access the card asked for.
+ * it is active and holds the access the card asked for. `alreadyDone`: the
+ * card found setup already finished when it loaded while its chat still waited
+ * on it; only the person the card asked can settle that wait.
  */
 export type ContinueAfterCapabilitySetupRequest =
-  | { capabilityId: string }
-  | { connectionId: string };
+  | { capabilityId: string; alreadyDone?: boolean | undefined }
+  | { connectionId: string; alreadyDone?: boolean | undefined };
 
 /** Why no continuation was sent. Each is a normal outcome, not an error. */
 export type CapabilitySetupContinuationSkipReason =
@@ -897,7 +1015,8 @@ export type CapabilitySetupContinuationSkipReason =
   | "not_ready"
   | "not_applicable"
   | "not_requester"
-  | "session_closed";
+  | "session_closed"
+  | "not_waiting";
 
 export type ContinueAfterCapabilitySetupResponse =
   | { outcome: "queued" | "already_queued"; updateId: string }
@@ -1098,6 +1217,12 @@ export type ConnectionMetadata = {
   verifiedInstallVersion?: number | null;
   metadata: Record<string, unknown>;
   /**
+   * The name the person gave this connection. Shown when the provider doesn't
+   * say which account it is (an API key); a provider identity such as an
+   * email always comes first. Absent when unnamed and from older servers.
+   */
+  label?: string | null | undefined;
+  /**
    * Whether this OAuth MCP account can be told apart from another account of
    * the same service: `verified` (its account is known), `reconnect` (sign in
    * again once before adding another), or `single` (the service doesn't say
@@ -1105,6 +1230,18 @@ export type ConnectionMetadata = {
    * connections and from older servers.
    */
   accountIdentity?: "verified" | "reconnect" | "single" | undefined;
+  /**
+   * A workspace's own OpenAI, Azure OpenAI or OpenAI-compatible model key
+   * only (those providers report no cost): the price its model was given, or
+   * null. Absent for other connections and from older servers.
+   */
+  listPrice?: ConnectedModelListPrice | null | undefined;
+  /**
+   * A workspace's own model key only, in workspace connection lists: whether
+   * its model's usage gets a cost estimate. False means its calls are
+   * recorded as unpriced and spend limits can't count them.
+   */
+  listPriceKnown?: boolean | undefined;
   createdBySubjectId: string | null;
   updatedBySubjectId: string | null;
   createdAt: string;
@@ -1156,6 +1293,8 @@ type CreateConnectionRequestBase = {
   operationId?: string | undefined;
   /** Direct OpenAI/Azure keys only: verify the provider/model before saving. */
   verifyModelAccess?: boolean | undefined;
+  /** A name for the connection (at most 80 characters), shown when the provider gives no account identity. */
+  label?: string | null | undefined;
 };
 
 export type CreateConnectionRequest = CreateConnectionRequestBase &
@@ -1211,6 +1350,8 @@ export type PersonalGitHubConnectionStatusResponse = {
   enabled: boolean;
   connection: ConnectionMetadata | null;
   reviewUrl: string | null;
+  /** "All my repositories" can be turned on. Absent from older servers. */
+  allRepositoriesAvailable?: boolean | undefined;
 };
 
 export type PersonalGitHubDisconnectRequest = {
@@ -1252,16 +1393,31 @@ export type PersonalGitHubRepositorySelectionState = {
   credentialBindingId: string;
   providerPrincipalId: string;
   selectionGeneration: number;
+  /**
+   * "All my repositories": every repository the person can access on GitHub,
+   * up to this access. Null (or absent from older servers) means only
+   * `repositories`, which are kept while the mode is on.
+   */
+  allRepositoriesAccess?: PersonalGitHubRepositoryAccess | null | undefined;
   repositories: PersonalGitHubSelectedRepository[];
 };
 
 export type PersonalGitHubRepositoryCatalogItem = PersonalGitHubRepository & {
+  /** The saved per-repository choice. */
   selectedAccess: PersonalGitHubRepositoryAccess | null;
+  /**
+   * The access Opengeni may use now: the saved choice, or in "All my
+   * repositories" that mode's access lowered to GitHub's permission. Null
+   * when not usable; absent from older servers, where `selectedAccess` is it.
+   */
+  effectiveAccess?: PersonalGitHubRepositoryAccess | null | undefined;
 };
 
 export type ListPersonalGitHubRepositoriesOptions = {
   cursor?: number | undefined;
   limit?: number | undefined;
+  /** Find repositories by `owner/name` across everything the person can access (not paged). */
+  query?: string | undefined;
 };
 
 export type ListPersonalGitHubRepositoriesResponse = {
@@ -1281,6 +1437,8 @@ export type ReplacePersonalGitHubRepositorySelectionsRequest = {
   expectedSelectionGeneration: number;
   idempotencyKey: string;
   repositories: PersonalGitHubRepositorySelectionInput[];
+  /** Turn "All my repositories" on with this access, or off with null. Omitted keeps it. */
+  allRepositoriesAccess?: PersonalGitHubRepositoryAccess | null | undefined;
 };
 
 export type VerifyPersonalGitHubRepositorySelectionsRequest = {
@@ -1297,6 +1455,17 @@ export type OpenGeniSlackBotInstallRequest = {
 export type AvailableOpenGeniSlackBots = {
   connections: ConnectionMetadata[];
   organizationSharedConnectionIds: string[];
+};
+/** "Create Slack app" for a self-hosted install's admins; `open` only while
+ * the deployment has no Slack app and opted in. */
+export type OpenGeniSlackAppSetup = {
+  open: boolean;
+  /** Slack's create-from-manifest page with this deployment's manifest. */
+  createUrl: string | null;
+  /** The same manifest as JSON text, to paste into Slack by hand. */
+  manifest: string | null;
+  /** Deployment settings still to set, such as OPENGENI_SLACK_CLIENT_ID. */
+  missingSettings: string[];
 };
 export type UpdateOpenGeniSlackBotOrganizationAccess = {
   enabled: boolean;
@@ -1595,6 +1764,12 @@ export type UpdateConnectionRequest = {
   grantedScopes?: string[] | undefined;
   expiresAt?: string | null | undefined;
   metadata?: Record<string, unknown> | undefined;
+  /**
+   * Rename the connection (at most 80 characters); null or blank removes the
+   * name. Send it on its own: a rename never changes the credential, its
+   * version or the account already-accepted work uses.
+   */
+  label?: string | null | undefined;
   expectedVersion?: number | undefined;
   operationId?: string | undefined;
 };
@@ -1622,6 +1797,9 @@ export type OAuthStartRequest = {
    * Never combined with connectionId. */
   newAccount?: true | undefined;
   ownership?: ConnectionOwnership | undefined;
+  /** The catalog capability this sign-in is for; the callback turns it on
+   * with the new account, so setup finishes even if no page loads afterwards. */
+  capabilityId?: string | undefined;
   oauthClient?:
     | {
         clientId: string;
@@ -1723,6 +1901,12 @@ export type SessionTenancyPublicProjection = {
   } | null;
 };
 
+export type {
+  SessionModelSettings,
+  SetSessionModelSettingsRequest,
+  SetSessionModelSettingsResponse,
+} from "@opengeni/contracts";
+
 export type UpdateSessionVisibilityRequest = {
   visibility: SessionVisibility;
   expectedAuthorityEpoch: number;
@@ -1816,6 +2000,116 @@ export type SessionShareLink = {
   /** When the snapshot behind the link was last taken. */
   updatedAt: string;
 };
+
+/**
+ * Who a chat waits on. `agent`: the agent said so (`set_waiting_on`);
+ * `input`: an open question or approval, which waits on the person the turn
+ * works for (`subjectId`). `person` is the name to show when known.
+ */
+export type SessionWaitingOn = {
+  source: "agent" | "input";
+  person: string | null;
+  subjectId: string | null;
+  reason: string | null;
+  since: string;
+};
+
+export type SessionLinkKind = "pull_request" | "issue" | "thread" | "record" | "link";
+export type SessionLinkProvider = "github" | "linear" | "slack" | "opengeni" | "other";
+
+/** Something a chat works on, shown in its Linked panel. */
+export type SessionLink = {
+  id: string;
+  url: string;
+  title: string | null;
+  kind: SessionLinkKind;
+  provider: SessionLinkProvider;
+  /** `owner/repo#number` for GitHub, the issue key for Linear, `channel/ts` for Slack. */
+  ref: string | null;
+  addedBy: "agent" | "person" | "automatic";
+  addedAt: string;
+};
+
+/** A link's live state as the viewer can read it; null status shows the title only. */
+export type SessionLinkLiveStatus = {
+  state: "open" | "draft" | "merged" | "closed" | "done" | "unknown";
+  label: string | null;
+  title: string | null;
+  checks: "passing" | "failing" | "pending" | "none" | null;
+  review: "approved" | "changes_requested" | "review_required" | "none" | null;
+  /** Who a Linear issue is assigned to, by name. */
+  assignee?: string | null;
+  /** A Slack thread's reply count. */
+  replies?: number | null;
+  /** When a Slack thread's last reply was posted. */
+  lastReplyAt?: string | null;
+};
+
+/** The connector a viewer could connect to see a link's live status (Linear, Slack). */
+export type SessionLinkConnect = { name: string; capabilityId: string | null };
+
+export type SessionLinkWithStatus = SessionLink & {
+  status: SessionLinkLiveStatus | null;
+  /** Set when the viewer has no connection that can read this link. */
+  connect?: SessionLinkConnect | null;
+};
+
+export type SessionLinksResponse = { links: SessionLinkWithStatus[] };
+
+/** A person on a pull request (GitHub login). */
+export type SessionPullRequestPerson = { login: string; avatarUrl: string | null };
+
+/**
+ * A linked pull request in full, for a chat's PR panel: header facts, its
+ * description, changed files as structured hunks, commits, discussion and
+ * checks. Lists hold at most one GitHub page (100) each.
+ */
+export type SessionPullRequestDetail = {
+  url: string;
+  owner: string;
+  repo: string;
+  number: number;
+  title: string;
+  state: "open" | "draft" | "merged" | "closed";
+  author: SessionPullRequestPerson | null;
+  base: string;
+  head: string;
+  createdAt: string | null;
+  mergedAt: string | null;
+  body: string | null;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  commitCount: number;
+  commentCount: number;
+  /** GitHub's mergeability; null while GitHub computes it. */
+  mergeable: boolean | null;
+  checks: SessionLinkLiveStatus["checks"];
+  review: SessionLinkLiveStatus["review"];
+  files: GitFileDiff[];
+  /** More files changed than are listed. */
+  filesTruncated: boolean;
+  commits: { sha: string; message: string; author: string | null; date: string | null }[];
+  comments: {
+    id: string;
+    kind: "comment" | "review";
+    author: SessionPullRequestPerson | null;
+    body: string;
+    reviewState: "approved" | "changes_requested" | "commented" | null;
+    createdAt: string | null;
+    url: string | null;
+  }[];
+  checkRuns: {
+    name: string;
+    state: "passing" | "failing" | "pending" | "skipped";
+    url: string | null;
+  }[];
+};
+
+/** `pullRequest` is null when the workspace cannot read the pull request. */
+export type SessionPullRequestResponse = { pullRequest: SessionPullRequestDetail | null };
+
+export type AddSessionLinkRequest = { url: string; title?: string; kind?: SessionLinkKind };
 
 /** Whether the person can share a chat here, and their live link. */
 export type SessionShareLinkState = {
@@ -1912,6 +2206,14 @@ export type CancelSessionBackgroundCommandResult = {
   accepted: boolean;
 };
 
+/** Full configuration, requested explicitly with sessions:control permission. */
+export type SessionConfiguration = Session;
+
+/** Chat rendering projection. Older servers may still include configuration. */
+export type ChatSession = Omit<Session, "instructions" | "skills" | "effectiveTools"> &
+  Partial<Pick<Session, "instructions" | "skills" | "effectiveTools">>;
+export type SessionResponseMode = "full" | "chat";
+
 /** Why the runtime refused to start a session's next turn. */
 export type SessionAdmissionBlock = {
   reason:
@@ -1969,8 +2271,16 @@ export type Session = {
   description?: string | null | undefined;
   /** Display-only avatar. Never sent to the model. */
   avatar?: SessionAvatar | null | undefined;
-  // Per-session agent persona/system instructions supplied at create; null when
-  // the session carried none. Org-visible metadata, never a timeline event.
+  /**
+   * The agent this chat was started with; null for an ordinary chat. Fixed at
+   * create. Omitted by older servers.
+   */
+  agentId?: string | null | undefined;
+  /**
+   * The organization agent (Console agents) this chat runs: key, version and
+   * what this chat changed. Null or omitted for every other chat.
+   */
+  orgAgent?: SessionOrgAgent | null | undefined;
   instructions: string | null;
   /** Immutable normalized prompt-policy role; distinct from membership roles. */
   policyRole: string | null;
@@ -2014,7 +2324,7 @@ export type Session = {
    * behavior). Omitted by older servers.
    */
   agent?: ResolvedAgentConfig | null | undefined;
-  /** Capability-level view of what a configured session can use; null for legacy. */
+  /** Capability-level catalog; absent on compact chat responses, null for legacy. */
   effectiveTools?: AgentEffectiveTools | null | undefined;
   mcpServers: SessionMcpServerMetadata[];
   mcpApprovalPolicies?: Record<string, SessionMcpApprovalPolicy> | undefined;
@@ -2041,6 +2351,8 @@ export type Session = {
   effectiveControl: EffectiveSessionControl;
   /** Current durable input wait; an elapsed deadline does not prove a new turn started. */
   inputWait?: { deadlineAt: string; reason: string } | null | undefined;
+  /** Who the chat waits on: the agent said so, or an open question or approval. */
+  waitingOn?: SessionWaitingOn | null | undefined;
   lastSequence: number;
   /** Multi-account Codex (P1): the account this session is pinned to (null ⇒ follow workspace active). */
   codexPinnedCredentialId?: string | null;
@@ -2067,6 +2379,17 @@ export type Session = {
   pinVersion?: number;
   /** Personal explicit acknowledgment state. */
   unread?: boolean;
+  /**
+   * True when this failed session's failure was consumed by its parent agent,
+   * which owns the follow-up. Absent when false and on older servers.
+   */
+  failureHandled?: boolean | undefined;
+  /**
+   * True when this `requires_action` session waits only on questions it put
+   * to the agent that started it, which still has them. Absent when false and
+   * on older servers.
+   */
+  questionWithAgent?: boolean | undefined;
   /** Personal actively-working label. */
   activelyWorking?: boolean;
   /** Optimistic unread/actively-working revision. */
@@ -2122,6 +2445,12 @@ export type Session = {
    */
   requiresActionSince?: string | null | undefined;
   /**
+   * When the agent started waiting on a still-open connection card (connect,
+   * reconnect or more access) in this chat; null or absent when none is open.
+   * While the session is idle it needs the person, as an approval does.
+   */
+  awaitingConnectionSince?: string | null | undefined;
+  /**
    * Set while the runtime refuses to start this session's next turn (status
    * `requires_action`, but nothing is asked of a person). Accepted work is
    * kept; Resume or a new Send/Steer rechecks admission. Absent on older servers.
@@ -2138,7 +2467,7 @@ export type Session = {
 };
 
 /** Additive receipt returned by POST /sessions. */
-export type CreateSessionResponse = Session & {
+export type CreateSessionResponse<S extends ChatSession = Session> = S & {
   initialTurnId: string | null;
 };
 
@@ -2164,17 +2493,21 @@ export type SessionListEntry = Pick<
   | "titleSource"
   | "description"
   | "avatar"
+  | "agentId"
   | "createdBy"
   | "channelId"
   | "parentSessionId"
   | "rootSessionId"
   | "effectiveControl"
   | "inputWait"
+  | "waitingOn"
   | "lastSequence"
   | "pinned"
   | "pinnedAt"
   | "pinVersion"
   | "unread"
+  | "failureHandled"
+  | "questionWithAgent"
   | "activelyWorking"
   | "attentionVersion"
   | "archived"
@@ -2184,6 +2517,7 @@ export type SessionListEntry = Pick<
   | "archiveVersion"
   | "treeStats"
   | "requiresActionSince"
+  | "awaitingConnectionSince"
   | "admissionBlock"
   | "createdAt"
   | "updatedAt"
@@ -2269,7 +2603,7 @@ export type SiteConversationGroup = {
   pinnedAt?: string | null;
 };
 
-export type SessionListResponse = {
+export type SessionListResponse<S extends ChatSession = Session> = {
   totals?: SessionListTotals;
   needsYouOnly?: true;
   /** Receipt for the read-only (archived idle session) filter. */
@@ -2278,7 +2612,7 @@ export type SessionListResponse = {
   mineOnly?: true;
   /** Receipt for the `sessionIds` selection; older servers ignore that filter. */
   sessionIdsApplied?: true;
-  pinned: Session[];
+  pinned: S[];
   /** True when the server omitted older pins from its bounded pinned section. */
   pinnedTruncated?: boolean;
   /** Present only when the server recognized and applied additive list filters. */
@@ -2297,7 +2631,7 @@ export type SessionListResponse = {
   siteGroups?: SiteConversationGroup[];
   /** True when Site rows beyond the server bound were omitted. */
   siteGroupsTruncated?: true;
-  sessions: Session[];
+  sessions: S[];
   nextCursor: string | null;
 };
 
@@ -2469,21 +2803,26 @@ export type UpdateSessionArchiveRequest = {
   expectedVersion?: number;
 };
 
-export type LineageNode = {
-  session: SessionSummary;
-  children: LineageNode[];
+export type LineageNode<S extends ChatSession = Session> = {
+  session: S;
+  children: LineageNode<S>[];
 };
 
-export type SessionLineageResponse = {
+export type SessionLineageResponse<S extends ChatSession = Session> = {
   sessionHasSchedules?: boolean | undefined;
   sessionHasUpcomingSchedules?: boolean | undefined;
   sessionWaitingForEvents?: boolean | undefined;
   /** What the automations continuing the requested session are waiting for. */
   sessionAutomationWait?: SessionAutomationWaitSummary | null | undefined;
-  ancestors: SessionSummary[];
-  children: LineageNode[];
+  ancestors: S[];
+  children: LineageNode<S>[];
   truncated: boolean;
 };
+
+export type ChatCreateSessionResponse = CreateSessionResponse<ChatSession>;
+export type ChatSessionListResponse = SessionListResponse<ChatSession>;
+export type ChatSessionLineageResponse = SessionLineageResponse<ChatSession>;
+export type ChatLineageNode = LineageNode<ChatSession>;
 
 export type SessionTurnStatus =
   | "queued"
@@ -2557,6 +2896,25 @@ export type PersonalResourceAttachmentSummary = {
   sharedOutputWarningVersion: 1;
 };
 
+/**
+ * The Opengeni credits one turn charged: `usage` on the payload of its
+ * terminal event (`turn.completed`, `turn.failed`, `turn.cancelled`,
+ * `turn.superseded`), on the turn webhooks' `data`, and on turns from
+ * `listTurns`. Amounts are integer USD micros (1,000,000 = $1).
+ *
+ * `creditsMicros` is the total: model calls (title and compaction calls made
+ * within the turn too), web search, image generation, the bring-your-own-key
+ * platform fee and anything else. Subscription and customer-key calls cost 0
+ * apart from that fee. It is `null` when a charge of the turn has no recorded
+ * price, never a false 0. `breakdown` splits the known amounts by kind.
+ * Sub-agents are separate sessions and report on their own turn events.
+ */
+export type TurnUsage = {
+  creditsMicros: number | null;
+  tokens: { input: number; output: number };
+  breakdown: { model: number; webSearch: number; imageGeneration: number; other: number };
+};
+
 export type SessionTurn = {
   id: string;
   workspaceId: string;
@@ -2591,6 +2949,11 @@ export type SessionTurn = {
   finishedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /**
+   * The credits this turn charged, from its terminal event. Null while it
+   * runs and on turns from before this field existed.
+   */
+  usage?: TurnUsage | null | undefined;
 };
 
 export type HumanInputQuestionKind = "text" | "single_select" | "multi_select" | "secret";
@@ -2734,6 +3097,8 @@ export type SessionHumanInputRequest = {
    */
   origin?: "tool_call" | "secret_use_approval" | undefined;
   questions: HumanInputQuestion[];
+  /** Allowed destinations for a pending secret answer under this reader's authority. */
+  secretSaveTargets?: HumanInputSecretSaveTo[] | undefined;
   allowSkip: boolean;
   response: HumanInputResponse | null;
   respondedBy: string | null;
@@ -2790,6 +3155,7 @@ export const SESSION_EVENT_TYPES = [
   "agent.model.request",
   "agent.model.usage",
   "tool.auth_needed",
+  "tool.discovery_card",
   "credential.auth_needed",
   "agent.updated",
   "rig.setup.started",
@@ -2856,6 +3222,8 @@ export const SESSION_EVENT_TYPES = [
   "terminal.pty.exited",
   "session.title_set",
   "session.profile_set",
+  "session.waiting_on.changed",
+  "session.links.changed",
   "session.visibility.changed",
   "session.personal_resources.attached",
   "session.mcp.approval_policy.updated",
@@ -2863,6 +3231,9 @@ export const SESSION_EVENT_TYPES = [
   "session.agent.updated",
   "session.skills.updated",
   "session.resources.removed",
+  "session.resources.added",
+  // An organization agent's tool server has no usable login for this turn.
+  "session.tool_server.unavailable",
   "session.model_settings.updated",
   // An authorized person or host changed the task root's usage limit.
   "session.usage_limit.updated",
@@ -3106,7 +3477,8 @@ export type ToolAuthNeededPayload = {
     | "personal_authority_unavailable"
     | "unsupported_auth"
     | "resource_scope_unavailable"
-    | "designated_credential_unavailable";
+    | "designated_credential_unavailable"
+    | "account_scope_fixed";
   hostReason?:
     | "missing_connection"
     | "expired"
@@ -3116,7 +3488,14 @@ export type ToolAuthNeededPayload = {
     | "unsupported_auth"
     | "resource_scope_unavailable"
     | "designated_credential_unavailable"
+    | "account_scope_fixed"
     | undefined;
+  /**
+   * Exact account reason beside the legacy-safe `unsupported_auth`: the
+   * connected account cannot get the access this tool needs (`scopes`), so no
+   * step-up is offered.
+   */
+  accountReason?: "account_scope_fixed" | undefined;
   scopes?: string[] | undefined;
   resource?: string | undefined;
   selectedResources?: Array<{ id: string; kind: "repository" }> | undefined;
@@ -3131,6 +3510,15 @@ export type ToolAuthNeededPayload = {
         action: "connect" | "add_credentials" | "enable";
         rationale: string;
         requiredVariables: string[];
+        /** Values the person enters on the card before connecting; `value` is the agent's prefill. */
+        inputs?:
+          | Array<{
+              id: string;
+              label: string;
+              placeholder?: string | undefined;
+              value?: string | undefined;
+            }>
+          | undefined;
       }
     | undefined;
   /** Agent suggestion; never a connection or permission grant. */
@@ -3515,6 +3903,8 @@ export type GitDiffRequest = {
   includeUntracked?: boolean;
   fromRef?: string;
   toRef?: string;
+  /** Compare against the merge base of fromRef and toRef (or HEAD and the working tree). */
+  mergeBase?: boolean;
   pathspec?: string[];
   contextLines?: number;
   maxBytesPerFile?: number;
@@ -3796,6 +4186,12 @@ export type IncidentTelemetryPreflightInput = Omit<
 };
 
 export type ScheduledTaskAgentConfig = {
+  /**
+   * The workspace agent each run's chat is with (an agent's "Starts when"):
+   * its Instructions, Memory and Can use apply. Only for a task that starts
+   * its own chats.
+   */
+  agentId?: string | undefined;
   /** Agent configuration for every generated session; omitted keeps legacy behavior. */
   agent?: AgentConfigRequest | undefined;
   /**
@@ -3806,6 +4202,7 @@ export type ScheduledTaskAgentConfig = {
   pinnedAccounts?: McpConnectionAccountSelection[] | undefined;
   /** Skip an occurrence instead of running without an unusable pinned account. */
   pinnedAccountsRequired?: true | undefined;
+  /** @deprecated Integration Knowledge sync was removed; servers refuse this with 410. It goes in the next SDK major. */
   knowledgeSource?: Extract<ScheduledTaskAction, { kind: "knowledge_source_sync" }> | undefined;
   bundledSkillIds?: BundledSkillId[] | undefined;
   prompt: string;
@@ -3850,6 +4247,7 @@ export type ScopedKnowledgeScope =
   | { kind: "workspace"; workspaceId: string; subjectId: null }
   | { kind: "personal"; workspaceId: string | null; subjectId: string };
 
+/** @deprecated Integration Knowledge sync was removed; current servers never return it. It goes in the next SDK major. */
 export type KnowledgeSourceSyncLimits = {
   maxItems: number;
   maxBytes: number;
@@ -3881,6 +4279,28 @@ export type ScheduledTaskAction =
       initiatingSubjectId: string;
       allDescendants: boolean;
       limits: KnowledgeSourceSyncLimits;
+    }
+  | {
+      /** An App data sync (see the App sync methods); no model runs. */
+      kind: "app_sync";
+      siteId: string;
+      /** The collection it fills; for an SQL table (`target`), the table's name. */
+      collection: string;
+      mode: "shared" | "personal";
+      ownerSubjectId: string;
+      tool: { serverId: string; toolName: string };
+      declaredTools: Array<{ serverId: string; toolName: string }>;
+      connectorTool?: { serverId: string; toolName: string } | null | undefined;
+      arguments: Record<string, unknown>;
+      recordsPath: string | null;
+      key: string;
+      fields: string[] | null;
+      target?: AppSyncTableTarget | null | undefined;
+      paging?: AppSyncPaging | null | undefined;
+      maxRecords?: number | null | undefined;
+      removeMissing?: boolean | undefined;
+      /** The account (route server id) the owner chose for a shared sync. */
+      ownerAccount?: string | null | undefined;
     };
 
 export type ScheduledTask = {
@@ -4071,6 +4491,12 @@ export type CreateSessionRequest = {
    */
   unattended?: boolean | undefined;
   /**
+   * Start the chat with an agent the caller can use: it follows the agent's
+   * current Instructions. Its First message is not sent; the app puts it in
+   * the composer instead.
+   */
+  agentId?: string | undefined;
+  /**
    * The new chat's name, description and avatar, as if a person set them (a
    * bot started from a template, for example). Display metadata only; never
    * sent to the model.
@@ -4152,8 +4578,10 @@ export type CreateSessionRequest = {
   // double-submit/retry of the same logical create collapse to one session.
   // Distinct from the per-call clientEventId.
   idempotencyKey?: string | undefined;
-  // Exact actor-private pre-session draft revision represented by this create.
-  // The server consumes only this revision after durable initialization.
+  // The caller's new-chat draft revision this create was composed from. The
+  // create is never refused over it: once the session is accepted, the server
+  // clears that draft only while it is still at this revision or holds exactly
+  // what was sent, so a newer draft saved on another device stays.
   expectedNewSessionDraftRevision?: number | undefined;
   agentLearning?: import("@opengeni/contracts").AgentLearningOverrides | undefined;
   maxNestedAgentDepth?: number | undefined;
@@ -4163,8 +4591,18 @@ export type CreateSessionRequest = {
    * One agent configuration: capabilities, identity, instructions alias and
    * renderer. Omission keeps today's behavior (a child inherits its parent's).
    * Children may only narrow. Requires the server's admission switch.
+   *
+   * Or an organization agent (Console agents): its key or id, or
+   * `{ ref, ...changes }`, where the other fields change settings for this
+   * chat only and `instructions` are added after the agent's. `agentId` keeps
+   * naming workspace agents only.
    */
-  agent?: AgentConfigRequest | undefined;
+  agent?: AgentConfigRequest | OrgAgentRef | OrgAgentSessionRequest | undefined;
+  /**
+   * `reject`: refuse the create (422 `agent_override_rejected`) when it would
+   * change the organization agent's settings. Default `allow`.
+   */
+  agentOverrides?: OrgAgentOverridesMode | undefined;
   mcpServers?: SessionMcpServerInput[] | undefined;
   mcpApprovalPolicies?: Record<string, SessionMcpApprovalPolicy> | undefined;
   connectionAccounts?: McpConnectionAccountSelection[] | undefined;
@@ -4251,6 +4689,9 @@ export const KNOWN_PERMISSIONS = [
   "rigs:manage",
   "artifacts:read",
   "artifacts:publish",
+  "agents:read",
+  "agents:manage",
+  "tool_credentials:write",
 ] as const;
 
 export type KnownPermission = (typeof KNOWN_PERMISSIONS)[number];
@@ -4271,11 +4712,15 @@ export type FirstPartyMcpToolName =
   | "meetings_search"
   | "meeting_read"
   | "meeting_notes_save"
+  | "meeting_update"
   | "knowledge_retain_message"
   | "knowledge_archive"
   | "instruction_policy_save"
   | "instruction_policy_get"
   | "set_session_title"
+  | "set_waiting_on"
+  | "session_links_add"
+  | "session_links_remove"
   | "notify_user"
   | "notification_withdraw"
   | "inbox_tidy"
@@ -4324,6 +4769,8 @@ export type FirstPartyMcpToolName =
   | "project_reorder"
   | "project_delete"
   | "session_set_project"
+  | "sidebar_layout_get"
+  | "sidebar_layout_update"
   | "admin_actions_search"
   | "admin_action_describe"
   | "admin_action_call"
@@ -4340,6 +4787,7 @@ export type FirstPartyMcpToolName =
   | "command_read"
   | "command_wait"
   | "session_create"
+  | "session_queue_message"
   | "session_send_message"
   | "session_message_status"
   | "session_target_get"
@@ -4391,6 +4839,7 @@ export type FirstPartyMcpToolName =
   | "custom_mcp_setup_request"
   | "github_connect_link"
   | "github_repositories_list"
+  | "github_repository_attach"
   | "social_connections_list"
   | "social_posts_recent"
   | "social_daily_analysis_context"
@@ -4464,6 +4913,30 @@ export type FirstPartyMcpToolName =
   | "artifacts_rollback"
   | "artifacts_archive"
   | "artifacts_restore"
+  | "app_data_describe"
+  | "app_data_define_collection"
+  | "app_data_query"
+  | "app_data_write"
+  | "app_data_import"
+  | "app_data_export"
+  | "app_data_reset"
+  | "app_files_list"
+  | "app_files_upload"
+  | "app_files_delete"
+  | "app_publication_get"
+  | "app_publication_update"
+  | "app_publication_apply_fix"
+  | "app_hostname_check"
+  | "app_sql_inspect"
+  | "app_sql_enable"
+  | "app_sql_migrate"
+  | "app_sql_define_query"
+  | "app_sql_query"
+  | "app_sql_run"
+  | "app_sql_execute"
+  | "app_sql_export"
+  | "app_sql_import"
+  | "app_sql_reset"
   | "site_data_describe"
   | "site_data_define_collection"
   | "site_data_query"
@@ -4471,6 +4944,16 @@ export type FirstPartyMcpToolName =
   | "site_data_import"
   | "site_data_export"
   | "site_data_reset"
+  | "app_sync_save"
+  | "app_sync_list"
+  | "app_sync_delete"
+  | "app_sync_run"
+  | "app_sync_opt_in"
+  | "app_webhook_save"
+  | "app_webhook_list"
+  | "app_webhook_delete"
+  | "app_server_runs"
+  | "app_server_run"
   | "site_files_list"
   | "site_files_upload"
   | "site_files_delete"
@@ -4488,6 +4971,9 @@ export type FirstPartyMcpToolName =
   | "site_sql_export"
   | "site_sql_import"
   | "site_sql_reset"
+  | "app_export"
+  | "app_install"
+  | "app_upgrade"
   | "editable_artifact_list"
   | "editable_artifact_create"
   | "editable_artifact_import"
@@ -4541,7 +5027,7 @@ export type ModelCapabilitiesV1 = {
 };
 
 export type ModelCredentialSourceV1 =
-  | { kind: "deployment"; mechanism: "api_key" | "azure_ad_bearer" }
+  | { kind: "deployment"; mechanism: "api_key" | "azure_ad_bearer" | "aws_iam" }
   | { kind: "connected_subscription"; provider: "codex" | "xai" | "claude" }
   | { kind: "workspace_connection"; mechanism: "api_key" }
   | { kind: "organization_connection"; mechanism: "api_key" };
@@ -4668,6 +5154,12 @@ export type WorkspaceModelCatalogModel = ClientModel & {
   credentialReadiness: ModelCredentialReadinessV1;
   creditFunding?: "promotional" | "general" | "unavailable" | undefined;
   /**
+   * Set on the person's own subscription models while the organization's plan
+   * doesn't include them: the plan they need. Absent when the model can run,
+   * and from older servers.
+   */
+  requiredPlan?: OwnSubscriptionPlan | undefined;
+  /**
    * Exact verdict of the policy the workspace runs with (its own lists within
    * its organization's, and its credit switch), without exposing provider
    * identity.
@@ -4680,6 +5172,17 @@ export type WorkspaceModelCatalogModel = ClientModel & {
    */
   organizationAllowed?: boolean | undefined;
   availability: ModelAvailabilityV1;
+};
+
+/**
+ * The plan an organization needs before its own subscriptions run, from the
+ * plan catalog: its key, name and monthly USD price in micros (null when
+ * custom-priced).
+ */
+export type OwnSubscriptionPlan = {
+  key: string;
+  label: string;
+  monthlyPriceMicros: number | null;
 };
 
 /** Why a new chat or scheduled task without an explicit model gets its default. */
@@ -4705,6 +5208,12 @@ export type WorkspaceModelCatalogResponse = {
    * Opengeni credit balance. Null when the deployment does not bill credits.
    */
   creditsSelection?: DefaultModelSelection | null | undefined;
+  /**
+   * Present while the organization's plan doesn't include its own
+   * subscriptions: the plan that does. Absent when they can run, and from
+   * older servers.
+   */
+  ownSubscriptionPlan?: OwnSubscriptionPlan | undefined;
 };
 
 export type WorkspaceGatewayCustomModel = {
@@ -4807,6 +5316,27 @@ export type ClaudeUsageRequestStatus = {
   source?: "response_headers" | "provider" | undefined;
 };
 export type { SubscriptionUsagePool, SubscriptionUsagePoolsResponse } from "@opengeni/contracts";
+import type {
+  ClaudeExtraUsage,
+  ClaudeLimitResets,
+  ClaudeServiceState,
+  ClaudeSurfaceUsageWindow,
+  ClaudeUsageLimit,
+  ClaudeWallReset,
+} from "@opengeni/contracts";
+export type {
+  ClaimClaudeLimitResetRequest,
+  ClaimClaudeLimitResetResponse,
+  ClaudeExtraUsage,
+  ClaudeLimitResetClaim,
+  ClaudeLimitResetClaimResult,
+  ClaudeLimitResetGrant,
+  ClaudeLimitResets,
+  ClaudeServiceState,
+  ClaudeSurfaceUsageWindow,
+  ClaudeUsageLimit,
+  ClaudeWallReset,
+} from "@opengeni/contracts";
 
 export type ClaudeSubscriptionUsage = {
   connected: boolean;
@@ -4818,6 +5348,18 @@ export type ClaudeSubscriptionUsage = {
   refreshCheckedAt: string | null;
   requestStatus?: ClaudeUsageRequestStatus | null | undefined;
   requestRestrictions?: ClaudeUsageRequestStatus[] | undefined;
+  /** Limit reset grants Claude offers the account (absent: not read yet). */
+  limitResets?: ClaudeLimitResets | null | undefined;
+  /** The at-the-limit reset program, read only while the account is at a limit. */
+  wallReset?: ClaudeWallReset | null | undefined;
+  /** Claude's limit list, with each scoped limit's share of the weekly limit. */
+  limits?: ClaudeUsageLimit[] | undefined;
+  /** Paid usage credits. Absent or null: not reported, so unknown (never off). */
+  extraUsage?: ClaudeExtraUsage | null | undefined;
+  /** Weekly limits of other Claude surfaces, for information only. */
+  surfaceWindows?: ClaudeSurfaceUsageWindow[] | undefined;
+  /** Service state from the newest model response (fallback, overage, slow tier, grace). */
+  serviceState?: ClaudeServiceState | null | undefined;
 };
 
 export type OrganizationModelProviderConnection = {
@@ -4864,12 +5406,91 @@ export type RevokeOrganizationModelProviderConnectionRequest = {
   expectedVersion: number;
 };
 
-export type OrganizationProviderCustomModel = WorkspaceGatewayCustomModel;
+/**
+ * An administrator's own list rate for a connected model, in USD micros
+ * (1 USD = 1,000,000) per 1M tokens. Without a cached-input rate, cached
+ * input is priced as input.
+ */
+export type ConnectedModelListPricing = {
+  inputMicrosPerMillionTokens: number;
+  cachedInputMicrosPerMillionTokens?: number | undefined;
+  cacheWriteMicrosPerMillionTokens?: number | undefined;
+  outputMicrosPerMillionTokens: number;
+};
+/**
+ * What a connected model's usage costs, for usage estimates, spend limits
+ * and Insights (never a charge): the catalogue model whose list rate it
+ * shares, such as an Azure deployment's base model, or an explicit rate.
+ */
+export type ConnectedModelListPrice =
+  | { basis: "model"; modelId: string }
+  | { basis: "custom"; pricing: ConnectedModelListPricing };
+export type OrganizationProviderCustomModel = WorkspaceGatewayCustomModel & {
+  /** `chat` or (OpenAI and Azure OpenAI only) `embedding`. */
+  kind?: OrganizationCustomModelKind | undefined;
+  /**
+   * OpenAI, Azure OpenAI and OpenAI-compatible models only (their providers
+   * report no cost): the price the model was given, or null.
+   */
+  listPrice?: ConnectedModelListPrice | null | undefined;
+  /**
+   * OpenAI, Azure OpenAI and OpenAI-compatible models only: whether its usage
+   * gets a cost estimate. False means its calls are recorded as unpriced and
+   * spend limits can't count them.
+   */
+  listPriceKnown?: boolean | undefined;
+};
 export type OrganizationProviderCustomModelsResponse = {
   models: OrganizationProviderCustomModel[];
+  /** OpenAI and Azure OpenAI only: catalogue models with a known list rate to price a model like. */
+  priceBasisModelIds?: string[] | undefined;
 };
-export type CreateOrganizationProviderCustomModelRequest = CreateWorkspaceGatewayCustomModelRequest;
+/** Set or clear (null) what an organization model's usage costs. */
+export type SetOrganizationCustomModelListPriceRequest = {
+  expectedVersion: number;
+  listPrice: ConnectedModelListPrice | null;
+};
+/**
+ * Set or clear (null) what a workspace model key's model costs. Its price is
+ * not part of the key's version, so no version is expected.
+ */
+export type SetWorkspaceModelKeyListPriceRequest = {
+  listPrice: ConnectedModelListPrice | null;
+};
+/** Catalogue models with a known list rate that a connected model can be priced like. */
+export type ModelPriceBasisModelsResponse = {
+  priceBasisModelIds: string[];
+};
+/** What an organization custom model serves: chat (agents, chat completions) or embeddings. */
+export type OrganizationCustomModelKind = "chat" | "embedding";
+export type CreateOrganizationProviderCustomModelRequest =
+  CreateWorkspaceGatewayCustomModelRequest & {
+    /**
+     * Defaults to `chat`. `embedding` (OpenAI and Azure OpenAI only) adds an
+     * embeddings model or deployment that serves the embeddings endpoint and
+     * is never offered to agents or chat completions.
+     */
+    kind?: OrganizationCustomModelKind | undefined;
+  };
 export type DeleteOrganizationProviderCustomModelRequest = DeleteWorkspaceGatewayCustomModelRequest;
+
+/**
+ * The reasoning levels a model on an OpenAI-compatible endpoint accepts as
+ * `reasoning_effort`, lowest first, and the one it uses by default.
+ */
+export type CompatibleModelReasoning = {
+  efforts: ReasoningEffort[];
+  defaultEffort: ReasoningEffort;
+};
+
+/**
+ * One model of an organization's OpenAI-compatible endpoint. `reasoning` is
+ * null when it declares no reasoning levels: chats then offer no reasoning
+ * choice and send no `reasoning_effort`.
+ */
+export type OrganizationCompatibleEndpointModel = OrganizationProviderCustomModel & {
+  reasoning: CompatibleModelReasoning | null;
+};
 
 /**
  * An organization's own OpenAI-compatible endpoint: an organization model
@@ -4880,36 +5501,87 @@ export type OrganizationCompatibleEndpoint = {
   id: string;
   status: "active" | "revoked";
   version: number;
-  /** The public HTTPS base URL, usually ending in `/v1`. */
+  /** The base URL, usually ending in `/v1`. */
   baseUrl: string;
   /** `chat` for Chat Completions, `responses` for the Responses API. */
   api: "chat" | "responses";
   label: string | null;
+  /** Whether requests carry an API key; false for an endpoint that needs none. */
+  hasKey: boolean;
   /** The endpoint's active models. */
-  models: OrganizationProviderCustomModel[];
+  models: OrganizationCompatibleEndpointModel[];
   createdAt: string;
   updatedAt: string;
 };
 export type OrganizationCompatibleEndpointsResponse = {
   endpoints: OrganizationCompatibleEndpoint[];
+  /** Catalogue models with a known list rate that a model can be priced like. */
+  priceBasisModelIds?: string[] | undefined;
 };
-/** Connect an endpoint with its first model; the API checks it with a short test request first. */
+/**
+ * One API key of an organization's Anthropic API connection, which can hold
+ * several. The connection's own key is the first; each session keeps one key
+ * while it serves. Never includes the key itself.
+ */
+export type OrganizationAnthropicApiKey = {
+  id: string;
+  /** Null for the connection's own key. */
+  label: string | null;
+  /** Whether this is the connection's own key (replaced or disconnected with the connection). */
+  connectionKey: boolean;
+  /** The Anthropic organization the key belongs to, when known. */
+  anthropicOrganizationId: string | null;
+  /** When Anthropic refused the key because its organization is out of credits; null while it serves. */
+  creditRefusedAt: string | null;
+  createdAt: string;
+};
+export type OrganizationAnthropicApiKeysResponse = {
+  connectionVersion: number;
+  keys: OrganizationAnthropicApiKey[];
+};
+/** Add a further key; the API checks it with Anthropic's free model listing first. */
+export type AddOrganizationAnthropicApiKeyRequest = {
+  apiKey: string;
+  label: string;
+};
+export type UpdateOrganizationAnthropicApiKeyRequest = {
+  label: string;
+};
+/**
+ * Connect an endpoint with its first model; the API checks it with a short
+ * test request first. Without `reasoning`, the model's levels are read from
+ * the endpoint's model listing when it publishes them; `null` declares none.
+ * Omit `apiKey` for an endpoint that needs none (a local Ollama or LM Studio
+ * server): its requests then carry no Authorization header.
+ */
 export type CreateOrganizationCompatibleEndpointRequest = {
   operationId: string;
   baseUrl: string;
-  apiKey: string;
+  apiKey?: string | undefined;
   model: string;
   api?: "chat" | "responses" | undefined;
   label?: string | undefined;
+  reasoning?: CompatibleModelReasoning | null | undefined;
 };
+/** Replace an endpoint's key, add one, or with an empty `apiKey` stop sending one. */
 export type ReplaceOrganizationCompatibleEndpointKeyRequest = {
   operationId: string;
   expectedVersion: number;
   apiKey: string;
 };
+/** Add a model to an endpoint; `reasoning` works as when connecting the endpoint. */
 export type CreateOrganizationCompatibleEndpointModelRequest = {
   operationId: string;
   upstreamModelId: string;
+  reasoning?: CompatibleModelReasoning | null | undefined;
+};
+/**
+ * Set one endpoint model's reasoning levels: given levels, `null` for none,
+ * or omitted to read them again from the endpoint's model listing.
+ */
+export type SetOrganizationCompatibleEndpointModelReasoningRequest = {
+  expectedVersion: number;
+  reasoning?: CompatibleModelReasoning | null | undefined;
 };
 
 /**
@@ -4939,6 +5611,11 @@ export type WorkspaceModelAccessPolicy = {
    * whichever allowlist applies. Absent from older servers; treat as true.
    */
   allowCreditModels?: boolean | undefined;
+  /**
+   * Whether this deployment bills Opengeni credits. When false nothing spends
+   * credits, so the switch blocks nothing. Absent from older servers.
+   */
+  creditBilling?: boolean | undefined;
 };
 
 /**
@@ -5464,6 +6141,8 @@ export type CodexUsagePayload = {
     fiveHour: CodexUsageWindow | null;
     weekly: CodexUsageWindow | null;
     unknownWindowExhausted: boolean;
+    /** The provider flags this feature limit as spent. */
+    limitReached?: boolean;
   }>;
   credits?: {
     hasCredits: boolean;
@@ -5519,6 +6198,8 @@ export type CodexAccount = {
   active: boolean;
   expiresAt?: string | null;
   lastRefreshAt?: string | null;
+  /** When the account was last signed in (connected or reconnected); null when unknown. */
+  signedInAt?: string | null;
   lastError?: string | null;
   // P2 CACHED usage (built from the persisted columns; renders bars off
   // listCodexAccounts with no second call). null until the first live refresh.
@@ -5722,6 +6403,8 @@ export type SuperGrokAccount = {
   active: boolean;
   expiresAt?: string | null;
   lastRefreshAt?: string | null;
+  /** When the account was last signed in (connected or reconnected); null when unknown. */
+  signedInAt?: string | null;
   lastError?: string | null;
   allocatorEnabled: boolean;
   allocatorVersion: number;
@@ -5817,13 +6500,21 @@ export type ClientAuthConfig =
       /** Defaults to true when omitted by an older deployment. */
       emailVerificationRequired?: boolean;
       /** Configured managed sign-in providers; omitted by older deployments. */
-      socialProviders?: ("google" | "github")[];
+      socialProviders?: ("google" | "github" | "apple" | "microsoft")[];
       /**
        * False while the deployment has paused new account creation; existing
        * accounts can still sign in. Omitted (treat as true) by older deployments.
        */
       newSignupsEnabled?: boolean;
       signupChallengeSiteKey?: string | undefined;
+      /** Email sign-in also needs the challenge (same site key); omitted means no. */
+      signInChallengeRequired?: boolean | undefined;
+      /** Email sign-up for the first account needs the install's setup code; omitted means no. */
+      setupCodeRequired?: boolean | undefined;
+      /** New accounts are created only with Microsoft sign-in; omitted means no. */
+      signUpMicrosoftOnly?: boolean | undefined;
+      /** Heedeo signup scoring's browser script; present only while scoring is on. */
+      heedeo?: { publishableKey: string; scriptUrl: string } | undefined;
       /** Sign in with a passkey, and add passkeys in Security; omitted (false) by older deployments. */
       passkeySignIn?: boolean;
       /** Create an account with only a name and a passkey; omitted (false) by older deployments. */
@@ -5836,6 +6527,41 @@ export const OPENGENI_API_CONTRACT_REVISION = "2026-09-plugins-and-skills-v1" as
 export const OPENGENI_API_CONTRACT_HEADER = "x-opengeni-api-contract" as const;
 /** Bounded request/response identifier shared by browser, ingress, and API diagnostics. */
 export const OPENGENI_CORRELATION_HEADER = "x-opengeni-correlation-id" as const;
+/**
+ * The installed SDK version, sent on every request for server diagnostics. It never
+ * changes authorization or compatibility admission.
+ */
+export const OPENGENI_SDK_VERSION_HEADER = "x-opengeni-sdk-version" as const;
+
+/** JSON content negotiation for the chat projection, using the existing CORS-safe Accept header. */
+export const OPENGENI_SESSION_CHAT_ACCEPT = "application/json; opengeni-session=chat" as const;
+
+/**
+ * Every request header the SDK's browser clients may send to Opengeni, lower-cased.
+ * A host that serves the Opengeni API or its session proxy from a different origin
+ * than its web app must allow all of them in `Access-Control-Allow-Headers`;
+ * otherwise browser preflights fail and nothing loads. Headers your app adds itself
+ * (through the client's `headers` option) need allowing too. The `asUser` and
+ * `asService` attribution headers are server-only and deliberately absent.
+ */
+export const OPENGENI_BROWSER_REQUEST_HEADERS = [
+  "accept",
+  "authorization",
+  "content-type",
+  "range",
+  // Deployment-key auth mode (`ClientAuth`).
+  "x-opengeni-access-key",
+  // Browser account session-set mutations.
+  "x-opengeni-actor-epoch",
+  OPENGENI_API_CONTRACT_HEADER,
+  OPENGENI_CORRELATION_HEADER,
+  OPENGENI_SDK_VERSION_HEADER,
+  "x-opengeni-session-csrf",
+  // The chat a session-scoped client acts on (`SESSION_SCOPE_HEADER`).
+  "x-opengeni-session-id",
+] as const;
+
+export { OPENGENI_BROWSER_RESPONSE_HEADERS } from "@opengeni/contracts/browser-response-headers";
 
 /**
  * Public, unauthenticated-by-default client bootstrap config returned by
@@ -5854,6 +6580,8 @@ export type ClientConfig = {
   apiContractRevision: string;
   serverVersion?: string | undefined;
   claudeSubscriptionEnabled?: boolean | undefined;
+  /** Connect provider offers "Claude Code (API key)". Absent when not offered. */
+  claudeCodeApiKeyEnabled?: boolean | undefined;
   /**
    * Organization admins may connect Azure OpenAI as this deployment's own
    * Microsoft Entra identity (the operator offers it). Absent otherwise.
@@ -5861,6 +6589,11 @@ export type ClientConfig = {
   azureOpenAIDeploymentIdentity?: boolean | undefined;
   /** Whether people can connect their own computers; absent on older servers. */
   connectedMachines?: boolean | undefined;
+  /**
+   * Whether this deployment can export an editable artifact as an Office file;
+   * absent on older servers.
+   */
+  artifactExport?: boolean | undefined;
   /**
    * The Chrome extension people add to connect their own Chrome, and its
    * Chrome Web Store page; absent on older servers (Opengeni Browser).
@@ -6243,6 +6976,13 @@ export type OwnResourceReachWorkspace = {
   alwaysOn: boolean;
   /** You may turn it on or off here. */
   canChange: boolean;
+  /**
+   * A connector's login whose connector this shared workspace hasn't turned
+   * on: nothing here uses it yet, even when it is on. Turning it on here
+   * turns the connector on too, for each person's own account, where you
+   * may. Absent otherwise.
+   */
+  connectorOff?: boolean;
 };
 export type OwnResourceReachResponse = {
   resourceKind: OwnResourceReachKind;
@@ -6334,10 +7074,47 @@ export type OrganizationAdministrationMember = {
   role: OrganizationMembershipRole;
   status: "provisioning" | "active" | "suspended" | "revoked";
   authorizationRevision: number;
+  /** The member's first shared-workspace grants in name order (at most 50). */
   sharedWorkspaceAccess: OrganizationAdministrationMemberWorkspaceAccess[];
+  /** How many shared workspaces the member can use; may exceed the preview. */
+  sharedWorkspaceCount: number;
   revokedAt: string | null;
   createdAt: string;
   updatedAt: string;
+};
+/**
+ * An end user an embedding product manages through the API (`asUser`). Not an
+ * organization member: never in the member list, seats or people pickers.
+ * Suspend or remove one with `updateOrganizationMember` and its `id`.
+ */
+export type OrganizationProductUser = {
+  /** The organization membership id. */
+  id: string;
+  organizationId: string;
+  subjectId: string;
+  /** The product's namespace for its ids (`identity.source`). */
+  source: string | null;
+  /** The product's own id for the user (`asUser(id)`), when known. */
+  externalId: string | null;
+  /** The name the product sent; display only. */
+  displayName: string | null;
+  /** The email the product sent, as given; display only. */
+  email: string | null;
+  status: "provisioning" | "active" | "suspended";
+  authorizationRevision: number;
+  /** The first shared-workspace grants in name order (at most 50). */
+  sharedWorkspaceAccess: OrganizationAdministrationMemberWorkspaceAccess[];
+  /** How many shared workspaces the product user can use; may exceed the preview. */
+  sharedWorkspaceCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+/** One page of product users, by source and then name. */
+export type ListOrganizationProductUsersResponse = {
+  productUsers: OrganizationProductUser[];
+  nextCursor: string | null;
+  /** Every product user the query matches, across pages. */
+  total: number;
 };
 export type OrganizationSummary = {
   id: string;
@@ -6365,12 +7142,38 @@ export type OrganizationWorkspaceAccess = {
   slug: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Every access row of the workspace; `members` is one page of them. */
+  memberCount: number;
+  /** One page of the roster in name order. */
   members: OrganizationWorkspaceAccessMember[];
+  /** Pass as `memberCursor` for the roster's next page; null when this page ends it. */
+  membersNextCursor: string | null;
 };
 export type OrganizationAdministrationOverview = {
   organization: OrganizationSummary;
   roles: OrganizationWorkspaceRoleDefinition[];
+  /** Every shared workspace in the organization, whatever the page or query. */
+  workspaceCount: number;
+  /** One page of shared workspaces in name order. */
   workspaces: OrganizationWorkspaceAccess[];
+  /** Pass as `cursor` (with the same query) for the next page; null at the end. */
+  nextCursor: string | null;
+};
+export type OrganizationAdministrationOverviewQuery = {
+  cursor?: string;
+  /** Workspaces per page, 0-200 (default 200); 0 reads only the summary. */
+  limit?: number;
+  /** Case-insensitive part of a workspace name. */
+  query?: string;
+  /** Access rows per workspace, 0-200 (default 100). */
+  memberLimit?: number;
+  /** Only this organization member's access in each roster. */
+  organizationMembershipId?: string;
+};
+export type OrganizationWorkspaceAccessQuery = {
+  memberCursor?: string;
+  memberLimit?: number;
+  organizationMembershipId?: string;
 };
 export type OrganizationWorkspaceRoleDefinition = {
   role: AssignableWorkspaceMemberRole;
@@ -6647,6 +7450,21 @@ export type Workspace = {
   updatedAt: string;
 };
 
+/**
+ * One page of the caller's workspaces, newest first. Pass `nextCursor` back
+ * as `cursor` for the next page; null means there are no more.
+ */
+export type WorkspaceListPage = {
+  workspaces: Workspace[];
+  nextCursor: string | null;
+};
+
+export type WorkspaceListPageOptions = {
+  /** Workspaces per page, 1 to 200; the API's default is 100. */
+  limit?: number;
+  cursor?: string;
+};
+
 export type WorkspaceDefaultExecutionTarget =
   | { kind: "managed" }
   | { kind: "machine"; targetSandboxId: string };
@@ -6660,6 +7478,45 @@ export type WorkspaceDefaultExecutionTarget =
 export type MemberDefaultExecutionTarget = {
   target: WorkspaceDefaultExecutionTarget | null;
   usable: boolean;
+};
+
+/**
+ * `/v1/workspaces/:id/personal-instructions`: the caller's own standing
+ * instruction text in the workspace (Knowledge > Instructions > Personal).
+ * Only they can read or change it.
+ */
+export type PersonalInstructionRevision = {
+  id: string;
+  content: string;
+  source: "human" | "agent" | "undo";
+  status: "applied" | "pending" | "dismissed";
+  baseRevisionId: string | null;
+  sessionId: string | null;
+  reason: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+};
+
+export type PersonalInstructions = {
+  content: string;
+  revisionId: string | null;
+  /** Compare-and-set version for the next save. */
+  version: number;
+  changedAt: string | null;
+  /** Agent suggestions waiting for Apply or Dismiss, newest first. */
+  pending: PersonalInstructionRevision[];
+};
+
+export type PersonalInstructionHistory = {
+  currentRevisionId: string | null;
+  revisions: PersonalInstructionRevision[];
+};
+
+export type PersonalInstructionChange = {
+  revision: PersonalInstructionRevision;
+  state: "applied" | "pending" | "dismissed" | "undone" | "superseded";
+  /** The text this change replaced (or would replace, while pending). */
+  previousContent: string;
 };
 
 export type WorkspaceSettings = {
@@ -6681,6 +7538,11 @@ export type WorkspaceSettings = {
   maxNestedAgentDepth?: number | null | undefined;
   /** Default for new Codex sessions; absent ⇒ remote_v2. */
   codexCompactionDefault?: "remote_v2" | "portable" | undefined;
+  /**
+   * @deprecated No longer has any effect: chats always keep every earlier
+   * turn's tool output.
+   */
+  earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   /** Whether agents may invoke the built-in structured human-input tool. */
   agentHumanInputEnabled?: boolean | undefined;
   /**
@@ -6804,6 +7666,8 @@ export type UpdateWorkspaceSettingsRequest = {
   transcription?: WorkspaceTranscriptionPolicy | undefined;
   maxNestedAgentDepth?: number | null | undefined;
   codexCompactionDefault?: "remote_v2" | "portable" | undefined;
+  /** @deprecated Accepted but ignored; chats always keep every earlier turn's tool output. */
+  earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   agentHumanInputEnabled?: boolean | undefined;
   busySend?: "queue" | "steer" | undefined;
   codeSearchEnabled?: boolean | null | undefined;
@@ -7021,10 +7885,22 @@ export type OrganizationMcpConnection = {
   connectedBy: { subjectId: string; name: string };
   /** What it can do and where. The person's own live access still caps it. */
   policy: OrganizationAccessPolicy;
+  /**
+   * App data: "viewer" (the default) reads and writes like a viewer of each
+   * app; "manager" manages it. Only the person, in a browser, sets manager.
+   */
+  appDataAccess?: "viewer" | "manager";
+  /** The workspace its tools use when a call names none, or null. */
+  defaultWorkspaceId?: string | null;
   createdAt: string;
   lastUsedAt: string | null;
   expiresAt: string;
   revokedAt: null;
+  /**
+   * Set when it connected automatically, through an issuer the organization
+   * trusts (auto-connect). Its access is that issuer's, changed by an admin.
+   */
+  autoConnect?: { trustedIssuerId: string; issuerName: string } | null;
   /**
    * Listed agents: whether the caller can disconnect this one. Everyone
    * disconnects their own; owners and admins anyone's, except only an owner an
@@ -7040,7 +7916,9 @@ export type OrganizationMcpConnectionList = {
 };
 
 export type UpdateOrganizationMcpConnectionRequest = {
-  access: OrganizationAccessPolicy;
+  access?: OrganizationAccessPolicy;
+  appDataAccess?: "viewer" | "manager";
+  defaultWorkspaceId?: string | null;
 };
 
 // --- Personal API keys ---------------------------------------------------------------------------
@@ -7178,6 +8056,21 @@ export type InboxItemFact = { label: string; value: string };
 /** A place outside the session an agent's notification points to. */
 export type InboxItemLink = { url: string; label: string };
 
+/**
+ * A notice about something other than a chat, such as a subscription account
+ * that needs signing in again: shaped like a notification item, with no
+ * session and always a link (an address in the web app). Mark it seen or
+ * dismiss it like an item.
+ */
+export type InboxNotice = Omit<InboxItem, "sessionId" | "kind" | "link"> & {
+  sessionId: null;
+  kind: "notification";
+  link: InboxItemLink;
+};
+
+/** An item from a chat, or a notice about something else. */
+export type InboxEntry = InboxItem | InboxNotice;
+
 /** An option of the question behind an inbox item, answerable in one tap. */
 export type InboxItemChoice = { id: string; label: string };
 
@@ -7194,6 +8087,13 @@ export type InboxItemServerQuestion = {
 
 export type ListInboxResponse = {
   items: InboxItem[];
+  /**
+   * Open notices about something other than a chat, newest first. Not
+   * counted in `needsYouCount` or `unreadCount`.
+   */
+  notices?: InboxNotice[];
+  /** Organization billing notices for the recipient; not workspace inbox items. */
+  billingNotifications?: BillingCreditNotification[];
   /** Open, unsnoozed items that need the person (questions, approvals, paused goals). */
   needsYouCount: number;
   /** Open, unsnoozed, unread items of any kind. */
@@ -7298,6 +8198,37 @@ export type NativeAppAuthorizeInput = {
   platform: NativeAppPlatform;
   deviceName?: string;
 };
+
+/**
+ * A sign-in for an app that can't receive a redirect (the Excel add-in on
+ * desktop Office). The app shows `confirmationCode`, opens
+ * `/native-sign-in?relay=<relayId>` in the person's browser, and polls with
+ * its verifier until the browser approves.
+ */
+export type NativeAppRelayInput = {
+  redirectUri: string;
+  codeChallenge: string;
+  codeChallengeMethod: "S256";
+  platform: NativeAppPlatform;
+  deviceName?: string;
+};
+
+export type NativeAppRelay = {
+  relayId: string;
+  /** Shown in the app; the person types it on the approval page. */
+  confirmationCode: string;
+  expiresAt: string;
+};
+
+/**
+ * `approved` hands out the one-time code once (redeem it with
+ * `exchangeNativeAppCode`); `gone` means expired, already taken or unknown.
+ */
+export type NativeAppRelayPoll =
+  | { status: "pending" }
+  | { status: "approved"; code: string }
+  | { status: "refused" }
+  | { status: "gone" };
 
 export type NativeAppTokenInput = {
   code: string;
@@ -7474,10 +8405,20 @@ export type SlackUserLinkAccessRequest = {
   createdAt: string;
   updatedAt: string;
   /**
-   * Set for the person linking when they may link this Slack account as a
-   * member of the organization, without workspace access, once they confirm
-   * it (`linkSlackUserAsOrganizationMember`). The label names the Slack
-   * account when Slack says who it is.
+   * The Slack account this request links, shown to the person linking while
+   * it is prepared so they see whose account it is, when Slack says who it is.
+   */
+  slackAccountLabel?: string | null | undefined;
+  /**
+   * Whether the person linking may link this Slack account now by confirming
+   * it (`linkSlackUserAsOrganizationMember` with this request's `version`).
+   * Preparing a request never links it.
+   */
+  canLink?: boolean | undefined;
+  /**
+   * @deprecated Use `canLink` and `slackAccountLabel`. Set when `canLink` is
+   * true because the person is a member of the organization without access
+   * to the workspace.
    */
   organizationMemberLink?: { slackAccountLabel: string | null } | null | undefined;
 };
@@ -7588,6 +8529,7 @@ export type SessionGoalContinuationReason =
   | "system_work_pending"
   | "held_for_input"
   | "backoff_pending"
+  | "compaction_failed"
   | "missing_obligation";
 
 export type SessionGoalContinuation = {
@@ -8064,6 +9006,13 @@ export type SteerSessionQueueItemRequest = {
    * turns an already-waiting Steer into an immediate one.
    */
   interrupt?: boolean;
+  /**
+   * Other waiting prompts to Steer with this one. All of them keep their
+   * queue order and reach the agent together, with no extra interruption.
+   * Prompts that already left the queue (this one included) or wait for a
+   * personal machine's owner are skipped; a changed one refuses the command.
+   */
+  together?: Array<{ turnId: string; expectedTurnVersion: number }>;
 };
 
 export type DeleteSessionQueueItemRequest = {
@@ -8096,7 +9045,12 @@ export type SaveComposerDraftRequest = Omit<
 export type SubmitComposerDraftRequest = Omit<SaveComposerDraftRequest, "expectedRevision"> & {
   expectedDraftRevision: number;
   clientEventId: string;
-  delivery: "send" | "steer";
+  /**
+   * `steer_or_send` lets the server steer while a turn runs (or is about to
+   * start) and otherwise send; see `steerMessage`. `routing` in the
+   * response says which it chose.
+   */
+  delivery: "send" | "steer" | "steer_or_send";
   controlEtag?: string;
   modelContext?: string;
   /** IANA time zone of the sender; see `UserMessageEventInput`. */
@@ -8130,10 +9084,19 @@ export type SaveNewSessionDraftRequest = Omit<
 /** Input shape for agent config on create/update (server applies defaults). */
 export type ScheduledTaskAgentConfigInput = {
   /**
+   * The workspace agent each run's chat is with (an agent's "Starts when"):
+   * it runs with that agent's Instructions, Memory and Can use. An
+   * automation's own chat is started with the agent and replaced when the
+   * agent changes; an existing chat must be one of the agent's. Older servers
+   * ignore it.
+   */
+  agentId?: string | undefined;
+  /**
    * Agent configuration frozen into the schedule and used by every run;
    * omitted runs follow the workspace's agent defaults.
    */
   agent?: AgentConfigRequest | undefined;
+  /** @deprecated Integration Knowledge sync was removed; servers refuse this with 410. It goes in the next SDK major. */
   knowledgeSource?: Extract<ScheduledTaskAction, { kind: "knowledge_source_sync" }> | undefined;
   prompt: string;
   resources?: ResourceRef[] | undefined;
@@ -8242,6 +9205,7 @@ export type CreateAgentScheduledTaskRequest = {
   creatorLocked?: boolean | undefined;
 };
 
+/** @deprecated Integration Knowledge sync was removed; servers refuse this with 410. It goes in the next SDK major. */
 export type CreateKnowledgeSourceSyncScheduledTaskRequest = {
   name: string;
   schedule: ScheduledTaskScheduleSpec;
@@ -8299,6 +9263,8 @@ export type UpdateScheduledTaskRequest = {
         prompt?: string | undefined;
         model?: string | undefined;
         reasoningEffort?: ReasoningEffort | undefined;
+        /** The agent each run's chat is with; null runs without one. */
+        agentId?: string | null | undefined;
       }
     | undefined;
   status?: ScheduledTaskStatus | undefined;
@@ -8313,6 +9279,7 @@ export type UpdateScheduledTaskRequest = {
 
 export type ScheduledTaskRunStatus = "queued" | "dispatched" | "succeeded" | "skipped" | "failed";
 
+/** @deprecated Integration Knowledge sync was removed; current servers never return it. It goes in the next SDK major. */
 export type KnowledgeSourceSyncRunSummary = {
   phase: "queued" | "inventory" | "transfer" | "index" | "checkpoint" | "completed" | "failed";
   scanned: number;
@@ -8370,9 +9337,20 @@ export type ScheduledTaskRun = {
   firedAt: string;
   sessionId: string | null;
   triggerEventId: string | null;
-  actionKind: "agent_turn" | "knowledge_source_sync";
+  actionKind: "agent_turn" | "knowledge_source_sync" | "app_sync";
   knowledgeSyncRunId: string | null;
   knowledgeSummary: KnowledgeSourceSyncRunSummary | null;
+  /** App data sync runs: what the run read and wrote. */
+  syncSummary?:
+    | {
+        received: number;
+        written: number;
+        skipped: number;
+        truncated: boolean;
+        people: { total: number; failed: number } | null;
+      }
+    | null
+    | undefined;
   completedAt: string | null;
   error: string | null;
   admissionDiagnostic?:
@@ -8464,7 +9442,8 @@ export type ScheduledTaskAccessFailureReason =
   | "personal_authority_unavailable"
   | "unsupported_auth"
   | "resource_scope_unavailable"
-  | "designated_credential_unavailable";
+  | "designated_credential_unavailable"
+  | "account_scope_fixed";
 
 /** A connector a scheduled run's own turn could not use (a `tool.auth_needed` fact). */
 export type ScheduledTaskRunAccessFailure = {
@@ -8651,20 +9630,25 @@ export type Rig = {
  * Where an organization machine or rig works: always in the workspace it was
  * connected from or made in (`homeWorkspaceId`), plus every shared workspace
  * of the organization (`allowedWorkspaceIds: null`) or the listed ones, and
- * members' Personal workspaces when `allowPersonalWorkspaces` is on.
+ * members' Personal workspaces when `allowPersonalWorkspaces` is on, and every
+ * workspace the organization's product manages (including ones it creates
+ * later) when `allowManagedWorkspaces` is on. Older servers omit that field.
  */
 export type OrganizationComputeReach = {
   homeWorkspaceId: string;
   allowedWorkspaceIds: string[] | null;
   allowPersonalWorkspaces: boolean;
+  allowManagedWorkspaces?: boolean | undefined;
 };
 
 /** PUT .../machines/:enrollmentId/reach and PUT .../rigs/:rigId/reach body:
  * an organization owner or admin changes where an organization machine or rig
- * works. The ids are the organization's shared workspaces. */
+ * works. The ids are the organization's shared workspaces.
+ * `allowManagedWorkspaces` omitted keeps the current setting. */
 export type UpdateOrganizationComputeReachRequest = {
   allowedWorkspaceIds: string[] | null;
   allowPersonalWorkspaces: boolean;
+  allowManagedWorkspaces?: boolean | undefined;
 };
 
 export type OrganizationComputeReachResponse = {
@@ -8681,15 +9665,17 @@ export type OrganizationComputeSummary = {
 };
 
 /** GET .../organization-machines: every organization machine, wherever it
- * works, for organization owners. `complete` is false while the server can
- * only list the ones that work in the requested workspace. */
+ * works, for organization owners and admins. `complete` is always true;
+ * servers before migration 1272 could list only the ones that work in the
+ * requested workspace and sent false. */
 export type ListOrganizationMachinesResponse = {
   machines: OrganizationComputeSummary[];
   complete: boolean;
 };
 
 /** GET .../organization-rigs: every organization sandbox environment,
- * wherever it works, for organization owners. `complete` as for machines. */
+ * wherever it works, for organization owners and admins. `complete` as for
+ * machines. */
 export type ListOrganizationRigsResponse = {
   rigs: OrganizationComputeSummary[];
   complete: boolean;
@@ -9144,17 +10130,48 @@ export type FileDownloadUrlResponse = {
   expiresAt: string;
 };
 
+/** Where a {@link FileUploadSource} sends its bytes: the signed object-storage PUT. */
+export type FileUploadTarget = {
+  /** Pre-signed URL; it carries its own authority, so send no API credentials or cookies. */
+  url: string;
+  /** Headers the PUT must carry exactly (the signature covers them, content type included). */
+  headers: Record<string, string>;
+  /** Exact number of bytes the PUT must send. */
+  sizeBytes: number;
+  /** Aborted when the upload's deadline passes; stop the transfer then. */
+  signal: AbortSignal;
+};
+
+/**
+ * File bytes the caller sends itself, for example a native upload streamed
+ * from disk with progress, so a long video never has to be held in memory.
+ * The SDK still opens and completes the upload; `send` performs only the
+ * signed PUT and reports its HTTP status.
+ */
+export type FileUploadSource = {
+  /** Exact size of the bytes `send` will PUT. */
+  sizeBytes: number;
+  send(target: FileUploadTarget): Promise<{ status: number }>;
+};
+
 /** Bytes accepted by the `uploadFile` helper. */
-export type FileUploadData = Blob | ArrayBuffer | Uint8Array | string;
+export type FileUploadData = Blob | ArrayBuffer | Uint8Array | string | FileUploadSource;
 
 export type UploadFileInput = {
   scope?: "workspace" | "personal";
   filename: string;
   contentType: string;
   data: FileUploadData;
+  /**
+   * Hex SHA-256 of the bytes. Computed from `data` when omitted, except for a
+   * {@link FileUploadSource}, whose bytes the SDK never reads: without one the
+   * server records the digest itself for files small enough to show the model inline.
+   */
   sha256?: string | undefined;
   /** Optional deadline for the signed object-storage PUT. */
   timeoutMs?: number | undefined;
+  /** Cancels the upload: the step in flight is aborted and the call rejects. */
+  signal?: AbortSignal | undefined;
   /** The upload is an app-shot (images only): the window it shows and what it said. */
   appShot?: AppShotCapture | undefined;
 };
@@ -9653,8 +10670,9 @@ export type CapabilityCatalogItem = {
   /**
    * Whether the viewer may remove this custom MCP server from the workspace
    * (`removeCapabilityInstallation` on the client): integration admins
-   * remove any, a member only one they turned on, while it is on. Older
-   * servers omit it.
+   * remove any, a member only one they turned on, while it is on. One that
+   * is not on, such as a server that never connected, is deleted by
+   * integration admins (`deleteCustomMcpServer`). Older servers omit it.
    */
   canRemove?: boolean | undefined;
 };
@@ -9700,6 +10718,10 @@ export type CreateCapabilityCatalogItemRequest = {
   installUrl?: string | undefined;
   authModel?: string | undefined;
   metadata?: Record<string, unknown> | undefined;
+  /** The catalog entry whose Connect card asked for this connection's inputs. */
+  connectFor?: string | undefined;
+  /** With `connectFor`: the values the person entered on that card, by input id. */
+  connectInputs?: Record<string, string> | undefined;
 };
 
 export type EnableCapabilityRequest = {
@@ -9817,6 +10839,11 @@ export type InstalledSkillSummary = {
 
 export type ListInstalledSkillsResponse = {
   skills: InstalledSkillSummary[];
+};
+
+/** Reviewed library skills to add, `enabled` once added. */
+export type ListLibrarySkillsResponse = {
+  skills: CapabilityCatalogItem[];
 };
 
 export type SkillUninstallPreview = {
@@ -10107,6 +11134,8 @@ export type ApiIntegrationInstallationSummary = {
   connected: boolean;
   requiresConnection: boolean;
   connectionId: string | null;
+  /** True when the bound connection was revoked. */
+  connectionRevoked?: true;
   /** When the bound connection was last used, or null when never or unbound. */
   connectionLastUsedAt?: string | null;
   ownership: "workspace" | "personal" | "none";
@@ -10339,12 +11368,25 @@ export type GitHubAppSetupMode = "platform" | "operator";
 
 export type GitHubInstallationLifecycle = "active" | "suspended" | "deleted" | "unverified";
 
+/**
+ * Why an installation is not active, in terms of the fix. Null while active;
+ * servers before this field omit it.
+ */
+export type GitHubInstallationIssue =
+  | "uninstalled"
+  | "suspended"
+  | "no_repositories"
+  | "owner_unconfirmed"
+  | "github_unreachable"
+  | "account_changed";
+
 export type GitHubInstallationBinding = {
   installationId: number;
   githubAccountId: number | null;
   accountLogin: string | null;
   accountType: string | null;
   lifecycle: GitHubInstallationLifecycle;
+  issue?: GitHubInstallationIssue | null | undefined;
   repositoryScope: GitHubRepositoryScope;
   repositoryCount: number;
   /** Opengeni-owned entry point for changing the installation's repository allowlist. */
@@ -10362,6 +11404,11 @@ export type GitHubAppInfo = {
   appId: string | null;
   clientId: string | null;
   appSlug: string | null;
+  /**
+   * What to write in a pull request or issue comment to mention the GitHub
+   * App ("@opengeni-ai"). Null without a configured App. Older servers omit it.
+   */
+  mentionHandle?: string | null | undefined;
   /** Fresh OAuth-first existing-installation discovery and install entry point. */
   installUrl: string | null;
   /** Compatibility alias for installUrl. */
@@ -10379,6 +11426,13 @@ export type GitHubRepositoriesResponse = {
 export type GitHubActionPolicyDecision = "allow" | "ask" | "block";
 export type GitHubActionPolicyEffectiveDecision = GitHubActionPolicyDecision | "mixed";
 export type GitHubActionPolicyGroup = "routine" | "review" | "merge";
+/**
+ * The groups of a personal actor. `sensitive` (Settings and deletions) covers
+ * repository settings, secrets, environments, deletions, tag and
+ * default-branch rewrites and unrecognised requests made with `gh` or Git. It
+ * defaults to Ask.
+ */
+export type PersonalGitHubActionPolicyGroup = GitHubActionPolicyGroup | "sensitive";
 
 export type GitHubActionPolicyActor =
   | { kind: "workspace_app"; installationId: number }
@@ -10386,7 +11440,10 @@ export type GitHubActionPolicyActor =
 
 export type GitHubActionPolicyActorState = GitHubActionPolicyActor & {
   label: string;
-  groups: Record<GitHubActionPolicyGroup, GitHubActionPolicyEffectiveDecision>;
+  /** `sensitive` is present for personal actors only. */
+  groups: Record<GitHubActionPolicyGroup, GitHubActionPolicyEffectiveDecision> & {
+    sensitive?: GitHubActionPolicyEffectiveDecision;
+  };
 };
 
 export type GitHubActionPoliciesResponse = {
@@ -10396,7 +11453,8 @@ export type GitHubActionPoliciesResponse = {
 
 export type UpdateGitHubActionPolicyRequest = {
   actor: GitHubActionPolicyActor;
-  group: GitHubActionPolicyGroup;
+  /** `sensitive` applies only to personal actors. */
+  group: PersonalGitHubActionPolicyGroup;
   decision: GitHubActionPolicyDecision;
 };
 
@@ -10476,6 +11534,10 @@ export type {
   UpdateBillingAutoTopUpRequest,
   CreateBillingAutoTopUpSetupSessionRequest,
   CreateBillingAutoTopUpSetupSessionResponse,
+  BillingCardVerificationStatus,
+  CreateBillingCardVerificationSessionRequest,
+  CreateBillingCardVerificationSessionResponse,
+  ConfirmBillingCardVerificationRequest,
   CreateSubscriptionCheckoutRequest,
   CreateSubscriptionCheckoutResponse,
   ChangeBillingSubscriptionRequest,
@@ -10514,6 +11576,8 @@ export const KNOWN_USAGE_EVENT_TYPES = [
   "agent_run.completed",
   "model.tokens",
   "model.cost",
+  "model.provider_cost",
+  "model.estimated_provider_cost",
   "file.uploaded",
   "file.deleted",
   "document.indexed",
@@ -10533,6 +11597,8 @@ export type KnownUsageEventType = (typeof KNOWN_USAGE_EVENT_TYPES)[number];
 export type UsageEventType = KnownUsageEventType | (string & {});
 
 export type UsageEvent = {
+  /** Caller attribution only; does not select the payer or workspace. */
+  tenantLabel?: string | undefined;
   id: string;
   workspaceId: string;
   accountId: string;
@@ -10879,6 +11945,41 @@ export type CreateBillingPortalRequest = {
 export type CreateBillingPortalResponse = {
   portalSessionId: string;
   url: string;
+};
+
+export type ListBillingReceiptsQuery = {
+  accountId?: string | undefined;
+  /** The nextCursor of the previous page. */
+  cursor?: string | undefined;
+  /** Receipts per page, 1 to 50. Defaults to 10. */
+  limit?: number | undefined;
+};
+
+/**
+ * One successful payment and where to download its receipt: plan invoices,
+ * credit purchases and automatic top-ups alike. Amounts are in the currency's
+ * smallest unit (cents for USD).
+ */
+export type BillingReceipt = {
+  id: string;
+  createdAt: string;
+  kind: "plan" | "credits" | "auto_top_up" | "other";
+  /** What the payment was for, in a few words. */
+  description: string;
+  amount: number;
+  currency: string;
+  amountRefunded: number;
+  refunded: boolean;
+  /** Stripe's receipt for the payment. */
+  receiptUrl: string | null;
+  /** The invoice page and PDF when the payment paid an invoice. */
+  invoiceUrl: string | null;
+  invoicePdfUrl: string | null;
+};
+
+export type ListBillingReceiptsResponse = {
+  receipts: BillingReceipt[];
+  nextCursor: string | null;
 };
 
 export type UserMessageEventInput = {
@@ -11386,6 +12487,7 @@ export type SwapActiveSandboxResponse = {
     | "concurrent_swap"
     | "personal_machine_permission_required"
     | "personal_machine_not_permitted"
+    | "machine_access_required"
     | "recovery_in_progress"
     | "recovery_degraded"
     | "recovery_unrecoverable";
@@ -11670,6 +12772,14 @@ export type AgentCapabilities =
 
 export type AgentRenderer = "opengeni" | "markdown";
 
+/** An organization agent's key, or its id (a UUID). */
+export type OrgAgentRef = string;
+/** `agent: { ref, ... }` on session create: an organization agent plus this chat's changes. */
+export type OrgAgentSessionRequest = import("@opengeni/contracts").OrgAgentSessionRequestInput;
+export type OrgAgentOverridesMode = "allow" | "reject";
+/** The organization agent a chat runs (`Session.orgAgent`). */
+export type SessionOrgAgent = import("@opengeni/contracts").SessionOrgAgent;
+
 export type AgentConfigRequest = {
   capabilities?: AgentCapabilities | undefined;
   /** Replaces only Opengeni's identity lines (max 8,000 chars); null = default identity. */
@@ -11677,6 +12787,12 @@ export type AgentConfigRequest = {
   /** Alias of the session `instructions` field. */
   instructions?: string | undefined;
   renderer?: AgentRenderer | undefined;
+  /**
+   * How automatic chat titles are written, added after the title request's
+   * fixed rules (max 8,000 chars), for example "If the messages have no clear
+   * language, write the title in Norwegian bokmål."; null clears it.
+   */
+  titleInstructions?: string | null | undefined;
   /** Vaults this session may use (input only); intersected with the parent's policy. */
   vaultPolicy?: VaultPolicy | undefined;
 };
@@ -11686,6 +12802,12 @@ export type VaultPolicy = { mode: "all" } | { mode: "selected"; vaultIds: string
 
 export type WorkspaceAgentDefaults = {
   capabilities?: AgentCapabilities | undefined;
+  /**
+   * @deprecated Accepted but ignored: new chats no longer take a workspace
+   * agent identity. Put standing guidance in workspace instructions, and give a
+   * distinct agent its own identity through Agents or the per-chat
+   * `agent.identity`.
+   */
   identity?: string | null | undefined;
   renderer?: AgentRenderer | undefined;
 };
@@ -11725,6 +12847,8 @@ export type ResolvedAgentConfig = {
     | "deployment_default"
     | "inherited"
     | "legacy_conversion";
+  /** The host's title instructions; absent when none are set. */
+  titleInstructions?: string | undefined;
 };
 
 export type AgentEffectiveTools = {

@@ -27,6 +27,7 @@ import {
   shouldBoundBrowserSseForProtocol,
   subscribeManagedActorInvalidation,
   subscribeManagedActorMutationBusy,
+  subscribeSignInLost,
 } from "./api";
 import { resetSignupAttributionForTests, retainSignupAttribution } from "./lib/signup-attribution";
 
@@ -196,10 +197,12 @@ describe("web API auth helpers", () => {
         expect(result.status).toBe(status);
         expect(result.headers.get("x-test-response")).toBe("preserved");
         expect(result.body).toBeNull();
-        expect(cancel).toHaveBeenCalledTimes(1);
+        // The native stream is read to its end, never cancelled: Chromium
+        // reports a cancelled no-content body as an aborted request.
+        expect(cancel).not.toHaveBeenCalled();
         expect(managedActorMutationBusySnapshot()).toBe(false);
         configureManagedActorEpoch(null);
-        expect(cancel).toHaveBeenCalledTimes(1);
+        expect(cancel).not.toHaveBeenCalled();
       } finally {
         configureManagedActorEpoch(null);
         globalThis.fetch = originalFetch;
@@ -216,10 +219,57 @@ describe("web API auth helpers", () => {
     try {
       configureManagedActorEpoch("bodyless-goal-test");
       await createOpenGeniClient().deleteGoal("workspace-test", "session-test");
-      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(cancel).not.toHaveBeenCalled();
       expect(managedActorMutationBusySnapshot()).toBe(false);
     } finally {
       configureManagedActorEpoch(null);
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  test("a 401 that says the sign-in is gone tells the app, a 403 asks it to check who is signed in", async () => {
+    const originalFetch = globalThis.fetch;
+    const refusal = (status: number, code: string, reason?: string) =>
+      new Response(
+        JSON.stringify({
+          error: {
+            status,
+            code,
+            message: "refused",
+            retryable: false,
+            ...(reason ? { details: { code: reason } } : {}),
+          },
+        }),
+        { status, headers: { "content-type": "application/json" } },
+      );
+    const heard = jest.fn();
+    const unsubscribe = subscribeSignInLost(heard);
+    const cases = [
+      [refusal(401, "unauthenticated", "session_missing"), "signed_out"],
+      [refusal(401, "unauthenticated", "session_expired"), "signed_out"],
+      [refusal(401, "unauthenticated", "credential_invalid"), null],
+      [refusal(401, "unauthenticated"), null],
+      // With one sign-in cookie per browser, another tab may have signed in someone else.
+      [refusal(403, "forbidden", "missing_permission"), "forbidden"],
+      [refusal(404, "not_found"), null],
+    ] as const;
+    try {
+      for (const [response, expected] of cases) {
+        heard.mockClear();
+        globalThis.fetch = (async () => response) as unknown as typeof fetch;
+        await expect(createOpenGeniClient().getAccessContext()).rejects.toThrow();
+        await Bun.sleep(0);
+        expect(heard.mock.calls).toEqual(expected === null ? [] : [[expected]]);
+      }
+      unsubscribe();
+      heard.mockClear();
+      globalThis.fetch = (async () =>
+        refusal(401, "unauthenticated", "session_expired")) as unknown as typeof fetch;
+      await expect(createOpenGeniClient().getAccessContext()).rejects.toThrow();
+      await Bun.sleep(0);
+      expect(heard).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
       globalThis.fetch = originalFetch;
     }
   });

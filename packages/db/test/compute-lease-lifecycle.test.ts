@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { createHash } from "node:crypto";
+import {
+  acquireSharedTestDatabase,
+  grantDeferredRuntimeAccess,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 import {
   accrueWarmSeconds,
@@ -12,7 +17,10 @@ import {
   createSandboxEnrollment,
   createSession,
   deleteSessionTreeIfQuiescent,
+  endComputeGroupOfArchivedChats,
+  forgetColdSandboxOfArchivedChats,
   forceDrainOverLimitViewerOnlyBoxes,
+  listColdSandboxesOfArchivedChats,
   MANAGED_BROWSER_SESSION_CAPABILITIES,
   openSandboxAgentLink,
   releaseLeaseHolder,
@@ -20,6 +28,9 @@ import {
   reapStaleLeaseHoldersGlobal,
   recordAbandonedDirectConnectedMachineCommand,
   recordComputeSandboxPower,
+  readLease,
+  computeHostHandingOff,
+  COMPUTE_HAND_OFF_UNWAKEABLE_MS,
   revokeSandboxEnrollment,
   type Database,
   type DbClient,
@@ -90,6 +101,7 @@ async function fixture(backend: "compute" | "modal") {
     sandboxGroupId: session.sandboxGroupId,
   };
   await acquireLease(db, {
+    computePolicy: "unbounded_test_fixture",
     ...ids,
     kind: "turn",
     holderId: "turn-1",
@@ -452,6 +464,7 @@ describe("compute leases and idle drain", () => {
         || jsonb_build_object('opengeniProviderInstanceId', instance_id)
       where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${ids.sandboxGroupId}`;
     const arrival = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       ...ids,
       kind: "turn",
       holderId: "turn-2",
@@ -464,6 +477,163 @@ describe("compute leases and idle drain", () => {
   }, 60_000);
 });
 
+// A compute sandbox is kept for the chats that work in it. Once every one of
+// them is archived, its group ends as it does when they are deleted; a chat
+// restored later starts on a new sandbox.
+describe("the compute sandbox of archived chats", () => {
+  /** A second chat working in the first one's sandbox. */
+  async function sharing(
+    grant: { accountId: string; subjectId: string },
+    ids: { workspaceId: string; sandboxGroupId: string },
+    parent?: { id: string },
+  ) {
+    return await createSession(db, {
+      accountId: grant.accountId,
+      workspaceId: ids.workspaceId,
+      initialMessage: "",
+      createdBy: { kind: "subject", subjectId: grant.subjectId },
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "compute",
+      sandboxGroupId: ids.sandboxGroupId,
+      ...(parent ? { parentSessionId: parent.id } : {}),
+    });
+  }
+
+  /** Archived 25 hours ago: past the day its sandbox is kept for. */
+  async function archive(workspaceId: string, sessionId: string) {
+    await admin`update sessions set archived_at = now() - interval '25 hours'
+      where workspace_id = ${workspaceId} and id = ${sessionId}`;
+  }
+
+  test("a chat archived less than a day ago keeps its sandbox", async () => {
+    if (!available) return;
+    const { session, ids } = await fixture("compute");
+    await releaseLastHolder(ids);
+    // Within Undo, just past it, and an hour short of a day.
+    for (const ago of ["0 seconds", "14 seconds", "23 hours"]) {
+      await admin`update sessions set archived_at = now() - ${ago}::interval
+        where workspace_id = ${ids.workspaceId} and id = ${session.id}`;
+      expect(await endComputeGroupOfArchivedChats(db, ids)).toBe(false);
+      expect((await readRow(ids.workspaceId, ids.sandboxGroupId))?.liveness).toBe("warm");
+    }
+    await admin`update sessions set archived_at = now() - interval '24 hours 1 minute'
+      where workspace_id = ${ids.workspaceId} and id = ${session.id}`;
+    expect(await endComputeGroupOfArchivedChats(db, ids)).toBe(true);
+  }, 60_000);
+
+  test("ends once its only chat is archived, and not before", async () => {
+    if (!available) return;
+    const { session, ids } = await fixture("compute");
+    await releaseLastHolder(ids);
+    expect(await endComputeGroupOfArchivedChats(db, ids)).toBe(false);
+    expect((await readRow(ids.workspaceId, ids.sandboxGroupId))?.liveness).toBe("warm");
+    await archive(ids.workspaceId, session.id);
+    expect(await endComputeGroupOfArchivedChats(db, ids)).toBe(true);
+    const row = await readRow(ids.workspaceId, ids.sandboxGroupId);
+    expect(row?.liveness).toBe("draining");
+    expect(row!.expires_at.getTime()).toBeLessThan(Date.now());
+    // Marked as a group end, so the reaper deletes without a capture.
+    expect(await groupEndRequestedAt(ids)).not.toBeNull();
+    // Asked once: the drain owns it from here.
+    expect(await endComputeGroupOfArchivedChats(db, ids)).toBe(false);
+  }, 60_000);
+
+  test("a chat stored by the idle archiver counts as archived", async () => {
+    if (!available) return;
+    const { session, ids } = await fixture("compute");
+    await releaseLastHolder(ids);
+    await admin`update sessions
+      set content_archive_state = 'archiving', content_archive_started_at = now()
+      where workspace_id = ${ids.workspaceId} and id = ${session.id}`;
+    expect(await endComputeGroupOfArchivedChats(db, ids)).toBe(true);
+  }, 60_000);
+
+  test("a shared sandbox stays while any chat that works in it is live", async () => {
+    if (!available) return;
+    const { grant, session, ids } = await fixture("compute");
+    const other = await sharing(grant, ids);
+    await releaseLastHolder(ids);
+    await archive(ids.workspaceId, session.id);
+    expect(await endComputeGroupOfArchivedChats(db, ids)).toBe(false);
+    expect((await readRow(ids.workspaceId, ids.sandboxGroupId))?.liveness).toBe("warm");
+    await archive(ids.workspaceId, other.id);
+    expect(await endComputeGroupOfArchivedChats(db, ids)).toBe(true);
+  }, 60_000);
+
+  test("a sub-chat is archived with its root chat", async () => {
+    if (!available) return;
+    const { grant, session, ids } = await fixture("compute");
+    // The sub-chat carries no archive mark of its own.
+    await sharing(grant, ids, session);
+    await releaseLastHolder(ids);
+    await archive(ids.workspaceId, session.id);
+    expect(await endComputeGroupOfArchivedChats(db, ids)).toBe(true);
+  }, 60_000);
+
+  test("an archived chat with work under way, or a held lease, keeps its sandbox", async () => {
+    if (!available) return;
+    const held = await fixture("compute");
+    await archive(held.ids.workspaceId, held.session.id);
+    // Its turn still holds the lease.
+    expect(await endComputeGroupOfArchivedChats(db, held.ids)).toBe(false);
+    expect((await readRow(held.ids.workspaceId, held.ids.sandboxGroupId))?.liveness).toBe("warm");
+
+    const working = await fixture("compute");
+    await releaseLastHolder(working.ids);
+    await admin`update sessions set archived_at = now() - interval '25 hours', status = 'queued'
+      where workspace_id = ${working.ids.workspaceId} and id = ${working.session.id}`;
+    expect(await endComputeGroupOfArchivedChats(db, working.ids)).toBe(false);
+  }, 60_000);
+
+  test("a sandbox no chat names, or of another backend, is left alone", async () => {
+    if (!available) return;
+    const { ids } = await fixture("compute");
+    await releaseLastHolder(ids);
+    expect(
+      await endComputeGroupOfArchivedChats(db, {
+        workspaceId: ids.workspaceId,
+        sandboxGroupId: crypto.randomUUID(),
+      }),
+    ).toBe(false);
+    const modal = await fixture("modal");
+    await archive(modal.ids.workspaceId, modal.session.id);
+    expect(await endComputeGroupOfArchivedChats(db, modal.ids)).toBe(false);
+  }, 60_000);
+
+  test("a chat restored before the sandbox is deleted keeps it", async () => {
+    if (!available) return;
+    const { session, ids } = await fixture("compute");
+    await releaseLastHolder(ids);
+    await archive(ids.workspaceId, session.id);
+    expect(await endComputeGroupOfArchivedChats(db, ids)).toBe(true);
+    await admin`update sessions set archived_at = null
+      where workspace_id = ${ids.workspaceId} and id = ${session.id}`;
+    // A verified live box (as the turn that warmed it records).
+    await admin`
+      update sandbox_leases set resume_state = jsonb_set(
+        jsonb_set(resume_state, '{opengeniRecovery,workspace,status}', '"ready"'),
+        '{opengeniRecovery,provider}',
+        jsonb_build_object('status', 'exists', 'instanceId', instance_id, 'observedAt', now()::text))
+        || jsonb_build_object('opengeniProviderInstanceId', instance_id)
+      where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${ids.sandboxGroupId}`;
+    const arrival = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
+      ...ids,
+      kind: "turn",
+      holderId: "turn-2",
+      backend: "compute",
+      leaseTtlMs: 45_000,
+    });
+    expect(arrival.role).toBe("rearmed");
+    expect(await groupEndRequestedAt(ids)).toBeNull();
+    expect(await endComputeGroupOfArchivedChats(db, ids)).toBe(false);
+  }, 60_000);
+});
+
 async function groupEndRequestedAt(ids: { workspaceId: string; sandboxGroupId: string }) {
   const [row] = await admin<{ group_end_requested_at: Date | null }[]>`
     select group_end_requested_at from sandbox_leases
@@ -471,9 +641,311 @@ async function groupEndRequestedAt(ids: { workspaceId: string; sandboxGroupId: s
   return row?.group_end_requested_at ?? null;
 }
 
+// 1404: a stopped sandbox of another backend (a Modal box kept as its saved
+// workspace) is forgotten under the same rule, as deleting its chats does, so
+// the checkpoint ledger deletes the snapshot it named.
+describe("the stopped sandbox of archived chats on other backends", () => {
+  beforeAll(async () => {
+    if (available) await grantDeferredRuntimeAccess(admin);
+  });
+
+  type Ids = { accountId: string; workspaceId: string; sandboxGroupId: string };
+
+  /** A Modal sandbox stopped after its turn, saved as a current snapshot. */
+  async function stopped() {
+    const made = await fixture("modal");
+    await releaseLastHolder(made.ids);
+    const artifactId = crypto.randomUUID();
+    const objectId = `im-${artifactId}`;
+    const bytes = Buffer.from(
+      `MODAL_SANDBOX_FS_SNAPSHOT_V1\n${JSON.stringify({ snapshot_id: objectId, workspace_persistence: "snapshot_filesystem" })}`,
+    );
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    const descriptor = {
+      version: 2,
+      kind: "provider_snapshot",
+      revision: `wa2:1:${hash}`,
+      archiveSha256: hash,
+      archiveBytes: bytes.length,
+      snapshotId: objectId,
+      provider: "modal_snapshot_filesystem",
+      workspacePersistence: "snapshot_filesystem",
+    };
+    const binding =
+      '{"version":1,"serverUrl":"https://api.modal.com","workspaceName":"fixture","environment":"test"}';
+    await admin.begin(async (tx) => {
+      await tx`select set_config('opengeni.sandbox_recovery_protocol_v2', '1', true)`;
+      const [lease] = await tx<{ id: string; lease_epoch: number }[]>`
+        select id, lease_epoch from sandbox_leases
+        where workspace_id = ${made.ids.workspaceId}
+          and sandbox_group_id = ${made.ids.sandboxGroupId}`;
+      await tx`insert into sandbox_checkpoint_artifacts
+        (account_id, workspace_id, sandbox_group_id, id, source_lease_id, source_lease_epoch,
+         provenance, provider_backend, provider_binding_key, provider_binding, object_kind,
+         object_id, archive_base64, archive_sha256, archive_bytes, descriptor,
+         descriptor_revision, state, created_at)
+        values (${made.ids.accountId}, ${made.ids.workspaceId}, ${made.ids.sandboxGroupId},
+          ${artifactId}, ${lease!.id}, ${lease!.lease_epoch}, 'legacy_provider_adopted', 'modal',
+          ${binding}, ${binding}::text::jsonb, 'modal_filesystem_snapshot', ${objectId},
+          ${bytes.toString("base64")}, ${hash}, ${bytes.length},
+          ${JSON.stringify(descriptor)}::text::jsonb, ${descriptor.revision}, 'current',
+          now() - interval '2 days')`;
+      // The lease names the snapshot as its saved workspace, as a drain's save does.
+      await tx`update sandbox_leases set liveness = 'cold', instance_id = null,
+          workspace_generation = greatest(workspace_generation, 1),
+          archive_generation = coalesce(archive_generation, greatest(workspace_generation, 1)),
+          resume_state = coalesce(resume_state, '{}'::jsonb) || jsonb_build_object(
+            'sessionState', coalesce(resume_state -> 'sessionState', '{}'::jsonb)
+              || jsonb_build_object(
+                'workspaceArchive', ${bytes.toString("base64")}::text,
+                'workspaceArchiveMeta', ${JSON.stringify(descriptor)}::text::jsonb)),
+          current_checkpoint_artifact_id = ${artifactId}
+        where id = ${lease!.id}`;
+    });
+    return { ...made, artifactId };
+  }
+
+  async function archive(workspaceId: string, sessionId: string, ago = "25 hours") {
+    await admin`update sessions set archived_at = now() - ${ago}::interval
+      where workspace_id = ${workspaceId} and id = ${sessionId}`;
+  }
+
+  async function listed(ids: Ids) {
+    // Start just before this group, so other tests' candidates don't page it out.
+    const page = await listColdSandboxesOfArchivedChats(db, {
+      after: {
+        workspaceId: ids.workspaceId,
+        sandboxGroupId: "00000000-0000-0000-0000-000000000000",
+      },
+      limit: 1000,
+    });
+    return page.some(
+      (entry) =>
+        entry.workspaceId === ids.workspaceId && entry.sandboxGroupId === ids.sandboxGroupId,
+    );
+  }
+
+  async function leaseCount(ids: Ids) {
+    const [row] = await admin<{ count: number }[]>`
+      select count(*)::int as count from sandbox_leases
+      where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${ids.sandboxGroupId}`;
+    return row!.count;
+  }
+
+  /** The checkpoint GC's claim, as the runtime role runs it. */
+  async function collectable(artifactId: string) {
+    const rows = await admin.begin(async (tx) => {
+      await tx.unsafe("SET LOCAL ROLE opengeni_app");
+      return await tx<{ id: string }[]>`
+        select id from opengeni_private.claim_sandbox_checkpoint_artifacts(
+          ${crypto.randomUUID()}::uuid, 500, 60000)`;
+    });
+    return rows.some((row) => row.id === artifactId);
+  }
+
+  test("is forgotten a day after its only chat is archived, and its snapshot collected", async () => {
+    if (!available) return;
+    const { session, ids, artifactId } = await stopped();
+    expect(await listed(ids)).toBe(false);
+    expect(await forgetColdSandboxOfArchivedChats(db, ids)).toBe(false);
+    await archive(ids.workspaceId, session.id, "23 hours");
+    expect(await listed(ids)).toBe(false);
+    expect(await forgetColdSandboxOfArchivedChats(db, ids)).toBe(false);
+    expect(await collectable(artifactId)).toBe(false);
+
+    await archive(ids.workspaceId, session.id);
+    expect(await listed(ids)).toBe(true);
+    expect(await forgetColdSandboxOfArchivedChats(db, ids)).toBe(true);
+    expect(await leaseCount(ids)).toBe(0);
+    expect(await listed(ids)).toBe(false);
+    expect(await collectable(artifactId)).toBe(true);
+
+    // Restored later, the chat starts on a new sandbox.
+    await admin`update sessions set archived_at = null
+      where workspace_id = ${ids.workspaceId} and id = ${session.id}`;
+    const arrival = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
+      ...ids,
+      kind: "turn",
+      holderId: "turn-2",
+      backend: "modal",
+      leaseTtlMs: 45_000,
+    });
+    expect(arrival.role).toBe("spawner");
+    expect(arrival.lease.currentCheckpointArtifactId).toBeNull();
+  }, 60_000);
+
+  test("a chat stored by the idle archiver counts as archived", async () => {
+    if (!available) return;
+    const { session, ids } = await stopped();
+    await admin`update sessions
+      set content_archive_state = 'archiving', content_archive_started_at = now()
+      where workspace_id = ${ids.workspaceId} and id = ${session.id}`;
+    expect(await listed(ids)).toBe(true);
+    expect(await forgetColdSandboxOfArchivedChats(db, ids)).toBe(true);
+  }, 60_000);
+
+  test("stays while any chat that works in it is live, or while it runs", async () => {
+    if (!available) return;
+    const { grant, session, ids } = await stopped();
+    const other = await createSession(db, {
+      accountId: grant.accountId,
+      workspaceId: ids.workspaceId,
+      initialMessage: "",
+      createdBy: { kind: "subject", subjectId: grant.subjectId },
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "modal",
+      sandboxGroupId: ids.sandboxGroupId,
+    });
+    await archive(ids.workspaceId, session.id);
+    expect(await listed(ids)).toBe(false);
+    expect(await forgetColdSandboxOfArchivedChats(db, ids)).toBe(false);
+    await admin`update sessions set archived_at = now() - interval '25 hours', status = 'queued'
+      where workspace_id = ${ids.workspaceId} and id = ${other.id}`;
+    expect(await forgetColdSandboxOfArchivedChats(db, ids)).toBe(false);
+    expect(await leaseCount(ids)).toBe(1);
+
+    // A box that is up (not cold) is the drain's to stop first.
+    const warm = await fixture("modal");
+    await archive(warm.ids.workspaceId, warm.session.id);
+    expect(await listed(warm.ids)).toBe(false);
+    expect(await forgetColdSandboxOfArchivedChats(db, warm.ids)).toBe(false);
+    expect(await leaseCount(warm.ids)).toBe(1);
+  }, 60_000);
+
+  test("the inventory pages in key order after the given group", async () => {
+    if (!available) return;
+    const { session, ids } = await stopped();
+    await archive(ids.workspaceId, session.id);
+    expect(await listed(ids)).toBe(true);
+    const after = await listColdSandboxesOfArchivedChats(db, { after: ids, limit: 1000 });
+    expect(after.some((entry) => entry.sandboxGroupId === ids.sandboxGroupId)).toBe(false);
+  }, 60_000);
+
+  /**
+   * A background command the chat ran in the sandbox: the workspace write that
+   * started it, its retained process and its command record, in `state`.
+   */
+  async function ranCommand(ids: Ids, sessionId: string, state: "active" | "lost") {
+    const processId = crypto.randomUUID();
+    const admissionId = crypto.randomUUID();
+    const actorId = crypto.randomUUID();
+    await admin.begin(async (tx) => {
+      await tx`select set_config('opengeni.sandbox_recovery_protocol_v2', '1', true)`;
+      const [lease] = await tx<{ id: string; lease_epoch: number }[]>`
+        select id, lease_epoch from sandbox_leases
+        where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${ids.sandboxGroupId}`;
+      const route = {
+        account_id: ids.accountId,
+        workspace_id: ids.workspaceId,
+        session_id: sessionId,
+        lease_id: lease!.id,
+        sandbox_group_id: ids.sandboxGroupId,
+        lease_epoch: lease!.lease_epoch,
+        provider_backend: "modal",
+        provider_instance_id: "sb-old",
+        route_kind: "active",
+        route_epoch: 0,
+      };
+      await tx`insert into sandbox_workspace_mutation_admissions ${tx({
+        ...route,
+        id: admissionId,
+        actor_kind: "direct",
+        actor_id: actorId,
+        holder_kind: "direct",
+        holder_id: `direct:${actorId}`,
+        workspace_generation: 1,
+        operation: "terminalExec",
+        // A process that ended without settling its write leaves it rejected.
+        provider_outcome: state === "active" ? "retained" : "rejected",
+        settled_at: state === "active" ? null : new Date(),
+      })}`;
+      if (state === "active") {
+        await tx`insert into sandbox_lease_holders ${tx({
+          account_id: ids.accountId,
+          workspace_id: ids.workspaceId,
+          lease_id: lease!.id,
+          kind: "process",
+          holder_id: `process:${processId}`,
+          subject_id: sessionId,
+        })}`;
+      }
+      await tx`insert into sandbox_retained_processes ${tx({
+        ...route,
+        id: processId,
+        parent_admission_id: admissionId,
+        holder_id: `process:${processId}`,
+        owner_actor_kind: "direct",
+        owner_actor_id: actorId,
+        provider_session_id: 1,
+        state,
+        settled_at: state === "active" ? null : new Date(),
+        ...(state === "active" ? {} : { settlement_reason: "provider_instance_lost" }),
+      })}`;
+      await tx`insert into session_background_commands ${tx({
+        id: processId,
+        account_id: ids.accountId,
+        workspace_id: ids.workspaceId,
+        session_id: sessionId,
+        provider: "managed",
+        retained_process_id: processId,
+        ...(state === "active"
+          ? { state: "running" }
+          : { state: "lost", settled_at: new Date(), settlement_reason: "provider_instance_lost" }),
+      })}`;
+    });
+    return processId;
+  }
+
+  test("is forgotten with the records of commands that finished in it", async () => {
+    if (!available) return;
+    const { session, ids } = await stopped();
+    const processId = await ranCommand(ids, session.id, "lost");
+    await archive(ids.workspaceId, session.id);
+    expect(await listed(ids)).toBe(true);
+    expect(await forgetColdSandboxOfArchivedChats(db, ids)).toBe(true);
+    expect(await leaseCount(ids)).toBe(0);
+    const [left] = await admin<{ processes: number; commands: number }[]>`
+      select
+        (select count(*)::int from sandbox_retained_processes where id = ${processId}) as processes,
+        (select count(*)::int from session_background_commands where id = ${processId}) as commands`;
+    expect(left).toEqual({ processes: 0, commands: 0 });
+  }, 60_000);
+
+  test("stays while a command still runs in it", async () => {
+    if (!available) return;
+    const { session, ids } = await stopped();
+    await ranCommand(ids, session.id, "active");
+    await archive(ids.workspaceId, session.id);
+    expect(await forgetColdSandboxOfArchivedChats(db, ids)).toBe(false);
+    expect(await leaseCount(ids)).toBe(1);
+  }, 60_000);
+
+  test("deleting the chat takes the records of commands that finished in it", async () => {
+    if (!available) return;
+    const { grant, session, ids } = await stopped();
+    const processId = await ranCommand(ids, session.id, "lost");
+    expect(
+      await deleteSessionTreeIfQuiescent(db, {
+        workspaceId: ids.workspaceId,
+        subjectId: grant.subjectId,
+        sessionId: session.id,
+      }),
+    ).toMatchObject({ status: "deleted" });
+    expect(await leaseCount(ids)).toBe(0);
+    const [left] = await admin<{ count: number }[]>`
+      select count(*)::int as count from sandbox_retained_processes where id = ${processId}`;
+    expect(left!.count).toBe(0);
+  }, 60_000);
+});
+
 describe("compute warm time follows the sandbox's sleep", () => {
   async function sleepingFixture() {
-    const { ids } = await fixture("compute");
+    const { ids, session } = await fixture("compute");
     const agentId = crypto.randomUUID();
     await createSandboxEnrollment(db, {
       ...ids,
@@ -514,7 +986,7 @@ describe("compute warm time follows the sandbox's sleep", () => {
     const backdateSleep = (seconds: number) => admin`
       update sandbox_leases set compute_asleep_since = now() - make_interval(secs => ${seconds})
       where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${ids.sandboxGroupId}`;
-    return { ids, agentId, claim, power, accrue, backdateSleep };
+    return { ids, session, agentId, claim, power, accrue, backdateSleep };
   }
 
   test("no warm time accrues while asleep; the awake time before it still does", async () => {
@@ -541,6 +1013,77 @@ describe("compute warm time follows the sandbox's sleep", () => {
     const tick = await accrue();
     expect(tick.seconds).toBeGreaterThanOrEqual(99);
     expect(tick.seconds).toBeLessThanOrEqual(101);
+  }, 60_000);
+
+  test("waking makes the stops pending on its agent connection due, and nothing else", async () => {
+    if (!available) return;
+    const { ids, session, agentId, claim, power } = await sleepingFixture();
+    const stop = async (connectionInstanceId: string) => {
+      const commandId = crypto.randomUUID();
+      await recordAbandonedDirectConnectedMachineCommand(db, {
+        accountId: ids.accountId,
+        workspaceId: ids.workspaceId,
+        sessionId: session.id,
+        commandId,
+        controlWorkspaceId: ids.workspaceId,
+        enrollmentId: agentId,
+        connectionInstanceId,
+        opId: `op-${commandId}`,
+        command: "sleep 900",
+      });
+      return commandId;
+    };
+    const pending = await stop(claim.connectionInstanceId);
+    const claimed = await stop(claim.connectionInstanceId);
+    const otherConnection = await stop(crypto.randomUUID());
+    // All backed off; one is under a live reconciler claim.
+    await admin`
+      update session_background_commands set reconcile_after = now() + interval '5 minutes'
+      where session_id = ${session.id}`;
+    await admin`
+      update session_background_commands set reconcile_claim_id = gen_random_uuid(),
+        reconcile_claimed_at = now()
+      where id = ${claimed}`;
+    const due = async () =>
+      Object.fromEntries(
+        (
+          await admin<{ id: string; due: boolean }[]>`
+            select id, reconcile_after <= now() as due from session_background_commands
+            where session_id = ${session.id}`
+        ).map((row) => [row.id, row.due]),
+      );
+    // Falling asleep changes nothing.
+    expect(await power(true)).toEqual({ accepted: true, changed: true });
+    expect(await due()).toEqual({ [pending]: false, [claimed]: false, [otherConnection]: false });
+    // Waking makes only this connection's unclaimed stop due.
+    expect(await power(false)).toEqual({ accepted: true, changed: true });
+    expect(await due()).toEqual({ [pending]: true, [claimed]: false, [otherConnection]: false });
+  }, 60_000);
+
+  test("a host handing the sandbox off is recorded on its lease until it says it no longer is", async () => {
+    if (!available) return;
+    const { ids, claim } = await sleepingFixture();
+    const report = (asleep: boolean, handingOff: boolean) =>
+      recordComputeSandboxPower(db, { ...claim, sandboxId: "compute-box", asleep, handingOff });
+    const lease = () => readLease(db, ids.workspaceId, ids.sandboxGroupId);
+    expect(await report(true, false)).toEqual({ accepted: true, changed: true });
+    expect(computeHostHandingOff(await lease())).toBe(false);
+    expect(await report(true, true)).toEqual({ accepted: true, changed: true });
+    const handingOff = await lease();
+    expect(handingOff?.computeHandingOffSince).toBeInstanceOf(Date);
+    expect(computeHostHandingOff(handingOff)).toBe(true);
+    expect(await report(true, true)).toEqual({ accepted: true, changed: false });
+    // A report older than any hand-off may refuse wakes counts for nothing.
+    expect(
+      computeHostHandingOff(
+        handingOff,
+        handingOff!.computeHandingOffSince!.getTime() + COMPUTE_HAND_OFF_UNWAKEABLE_MS,
+      ),
+    ).toBe(false);
+    // Waking, or a state without it, clears it.
+    expect(await report(false, false)).toEqual({ accepted: true, changed: true });
+    expect((await lease())?.computeHandingOffSince).toBeNull();
+    expect(computeHostHandingOff(await lease())).toBe(false);
   }, 60_000);
 
   test("only the lease's current sandbox reports for it", async () => {

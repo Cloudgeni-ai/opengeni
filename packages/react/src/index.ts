@@ -52,6 +52,7 @@ export type {
 } from "./client";
 export { OpenGeniProvider } from "./provider";
 export type { OpenGeniProviderProps, ErrorMessageFormatter } from "./provider";
+export type { ToolRows } from "./timeline/tool-details";
 export {
   createOpenGeniText,
   OpenGeniMessagesProvider,
@@ -183,12 +184,25 @@ export type {
   UseTranscriptionOptions,
   UseTranscriptionResult,
 } from "./hooks/use-transcription";
-export { useFileAttachments } from "./hooks/use-file-attachments";
+export { uploadScopeForSession, useFileAttachments } from "./hooks/use-file-attachments";
 export type {
   FileAttachment,
   UseFileAttachmentsOptions,
   UseFileAttachmentsResult,
 } from "./hooks/use-file-attachments";
+export {
+  isStoredImage,
+  readStoredFile,
+  readStoredFilePreviewUrl,
+  useStoredFilePreview,
+  useStoredFiles,
+} from "./stored-file-preview";
+export type {
+  StoredFileClientLike,
+  StoredFilePreview,
+  StoredFileSource,
+  StoredFiles,
+} from "./stored-file-preview";
 export { useTurnQueue, isTurnQueueEvent } from "./hooks/use-turn-queue";
 export type {
   QueueMutationKind,
@@ -235,6 +249,7 @@ export { useGoal, isGoalEvent } from "./hooks/use-goal";
 export type { UseGoalOptions, UseGoalResult } from "./hooks/use-goal";
 export { useSessionControl } from "./hooks/use-session-control";
 export type {
+  ApprovalDecisionOptions,
   UseSessionControlOptions,
   UseSessionControlResult,
 } from "./hooks/use-session-control";
@@ -449,7 +464,11 @@ export type { PendingApproval } from "./approvals";
 export { ApprovalSurface, defaultApprovalSurfaceMessages } from "./components/approval-surface";
 export { ToolActionReviewCard, ToolActionReviewDetails } from "./components/tool-action-review";
 export type { ToolReviewDetailsLoader } from "./components/tool-action-review";
-export type { ApprovalSurfaceMessages, ApprovalSurfaceProps } from "./components/approval-surface";
+export type {
+  ApprovalSurfaceMessages,
+  ApprovalSurfaceProps,
+  ToolReviewAccessNeeded,
+} from "./components/approval-surface";
 
 // Structured human input: event projection, authoritative hook, and styled form.
 export { humanInputRequestFromEvent, projectPendingHumanInputRequests } from "./human-input";
@@ -475,6 +494,7 @@ export { claimHumanInputDraftOwner, forgetAllHumanInputDrafts } from "./human-in
 
 // Timeline projection
 export {
+  automationRunOutcomesOnly,
   buildTimeline,
   creditExhaustedFromEvents,
   creditRefusalFromEvents,
@@ -666,8 +686,10 @@ export type {
 export type {
   SessionConversationLabels,
   SessionConversationProps,
+  SessionModelPickerProps,
   SessionConversationViewProps,
 } from "./components/session-conversation";
+export type { AgentSignalOptions, AgentSignals } from "./session-agents-model";
 export type { ChatComposerProps } from "./components/chat-composer";
 export { ComposerTranscriptionControl } from "./components/composer-transcription-control";
 export type {
@@ -688,6 +710,8 @@ export {
   defaultModelPolicyPickerMessages,
 } from "./components/model-policy-picker";
 export { ModelPolicyPickerMenu } from "./components/model-policy-picker-menu";
+export { ComposerModelPicker, ModelLevelPicker } from "./components/model-level-picker";
+export type { ModelLevel, ModelLevelPickerProps } from "./components/model-level-picker";
 export type {
   ModelPolicyPickerMessages,
   ModelPolicyPickerProps,
@@ -737,6 +761,11 @@ export { MessageTimeline, TimelineRow } from "./components/message-timeline";
 export { GeneratedVideoPlayer } from "./components/generated-video-player";
 export type { GeneratedVideoPlayerProps } from "./components/generated-video-player";
 export type { MessageTimelineProps } from "./components/message-timeline";
+export type {
+  AuthNeededRecoveryHandler,
+  AuthNeededRecoveryOptions,
+  AuthNeededRecoveryResult,
+} from "./components/auth-needed-row";
 export { MessageSenderLabel } from "./timeline/message-sender";
 export type { RenderMessageSender } from "./timeline/message-sender";
 export type { MessageSender } from "./timeline";
@@ -805,7 +834,12 @@ export type { SandboxTerminalProps, XtermTheme } from "./components/sandbox-term
 export { FileBrowser } from "./components/file-browser";
 export type { FileBrowserProps } from "./components/file-browser";
 export { WorkbenchChanges } from "./components/workbench-changes";
-export type { WorkbenchChangesProps } from "./components/workbench-changes";
+export type {
+  WorkbenchChangesComparison,
+  WorkbenchChangesProps,
+  WorkbenchPullRequest,
+} from "./components/workbench-changes";
+export type { WorkbenchChangesNavigation } from "./components/workbench-changes-nav";
 export { DiffView } from "./components/diff-view";
 export type { DiffViewProps, DiffTheme } from "./components/diff-view";
 export { PierreDiff } from "./components/pierre-diff";
@@ -852,6 +886,7 @@ export {
 } from "./components/sandbox-workspace";
 export type {
   SandboxWorkspaceSurface,
+  SandboxWorkspaceTabVisibility,
   SandboxWorkspaceProps,
   UseSandboxWorkspaceTabsOptions,
   UseSandboxWorkspaceTabsResult,

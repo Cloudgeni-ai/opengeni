@@ -1,7 +1,9 @@
 export {
   MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE,
+  MANAGED_AUTH_SETUP_CODE_REQUIRED_CODE,
   MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE,
   MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE,
+  MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY_CODE,
 } from "@opengeni/contracts";
 
 /** Shown wherever new account creation is refused while sign-ups are paused. */
@@ -24,3 +26,10 @@ export const SIGNUP_EMAIL_NOT_ALLOWED_MESSAGE =
  */
 export const SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE =
   "This email can't sign in here. Ask your admin for access.";
+
+/** Shown when a deployment that creates new accounts only with Microsoft refuses another method. */
+export const SIGNUP_MICROSOFT_ONLY_MESSAGE = "Create your account with Sign in with Microsoft.";
+
+/** Entra ID single sign-on refused another method (Require SSO, or Microsoft no longer confirms the person). */
+export const SSO_REQUIRED_CODE = "SSO_REQUIRED";
+export const SSO_REQUIRED_MESSAGE = "Your organization requires you to sign in with Microsoft.";

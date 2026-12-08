@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { toolRowPresentation } from "../src/timeline-model";
+import { knownSkillTitles, toolRowPresentation } from "../src/timeline-model";
 import type { ToolCallItem } from "../src/timeline/types";
 import { createOpenGeniText } from "../src/messages/runtime";
 
@@ -32,7 +32,7 @@ describe("shared tool row presentation", () => {
               {
                 path: "SKILL.md",
                 content:
-                  "---\nname: operate-smart-home\ndescription: Use for the house.\n---\n# Home",
+                  "---\nname: prepare-summary\ndescription: Prepare a summary.\n---\n# Drafting a summary",
               },
             ],
           }),
@@ -48,7 +48,7 @@ describe("shared tool row presentation", () => {
       }),
     );
     expect(read.title).toBe("Read skill");
-    expect(read.preview).toEqual({ kind: "text", text: "Operate smart home" });
+    expect(read.preview).toEqual({ kind: "text", text: "Drafting a summary" });
     const running = toolRowPresentation(
       englishText,
       call({ name: "skill_read", status: "running", arguments: { skill: "builtin:documents" } }),
@@ -84,14 +84,118 @@ describe("shared tool row presentation", () => {
         }),
       ).preview;
     const id = "3e8b5d21-7c4a-4f9e-b6d2-1a0c9e8f7b53";
-    expect(preview(id, '---\r\nname: "quoted-name"\r\n---\r\n# Body')).toMatchObject({
+    expect(preview(id, '---\r\nname: "quoted-name"\r\n---\r\nNo heading.')).toMatchObject({
       text: "Quoted name",
+    });
+    expect(
+      preview(id, '---\nname: sample-skill\ntitle: "Guide: résumé" # title\n---\n# Other heading'),
+    ).toMatchObject({ text: "Guide: résumé" });
+    expect(preview("sample-skill", "```md\n# Not a heading\n```\n\nRésumé\n======")).toMatchObject({
+      text: "Résumé",
+    });
+    expect(preview("sample-skill", "## A section\n\nNo title.")).toMatchObject({
+      text: "Sample skill",
+    });
+    expect(preview("sample-skill", "<!--\n# Hidden\n-->\n\n# A **visible** title")).toMatchObject({
+      text: "A visible title",
     });
     expect(preview(id, "---\ndescription: none\n---\nname: body-line\n")).toEqual({
       kind: "text",
       text: "Done",
     });
     expect(preview(`builtin:${id}`, "no front matter")).toEqual({ kind: "text", text: "Done" });
+  });
+
+  test("every step for one skill reads with its title once the timeline knows it", () => {
+    const skillFile = (content: string) => ({
+      content: [{ type: "text", text: JSON.stringify({ files: [{ path: "SKILL.md", content }] }) }],
+    });
+    const plainRead = call({
+      id: "plain",
+      name: "skill_read",
+      arguments: { skill: "workplace-safety" },
+      output: skillFile("---\nname: workplace-safety\n---\n# Working safely"),
+    });
+    const referenceRead = call({
+      id: "reference",
+      name: "skill_read",
+      arguments: { skill: "workplace-safety", paths: ["references/site-plan.md"] },
+      output: {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              files: [{ path: "references/site-plan.md", content: "# Site plan" }],
+            }),
+          },
+        ],
+      },
+    });
+    const running = call({
+      id: "running",
+      name: "skill_read",
+      status: "running",
+      arguments: { skill: "builtin:Workplace-Safety" },
+    });
+    const failed = call({
+      id: "failed",
+      name: "skill_read",
+      status: "failed",
+      arguments: { skill: "workplace-safety" },
+      output: "Skill read failed",
+    });
+    const skillTitles = knownSkillTitles([plainRead, referenceRead, running, failed]);
+    const shown = (item: ToolCallItem) =>
+      toolRowPresentation(englishText, item, { skillTitles }).preview;
+
+    expect(shown(plainRead)).toMatchObject({ text: "Working safely" });
+    expect(shown(referenceRead)).toMatchObject({ text: "Working safely · site-plan.md" });
+    expect(shown(running)).toMatchObject({ text: "Working safely" });
+    // A failed read shows its error, never the folder name.
+    expect(shown(failed)).toMatchObject({ text: "Skill read failed" });
+
+    // Nothing known yet: the folder name, and the file a reference read opened.
+    expect(toolRowPresentation(englishText, referenceRead).preview).toMatchObject({
+      text: "Workplace safety · site-plan.md",
+    });
+    expect(toolRowPresentation(englishText, running).preview).not.toMatchObject({
+      text: "Working safely",
+    });
+  });
+
+  test("a replay preview preserves titles and stable names on ID-addressed skill reads", () => {
+    const withOmission = (text: string) =>
+      `${text.slice(0, 1024)}\n…[${text.length - 1536} characters omitted from this preview]…\n${text.slice(-512)}`;
+    const header = "---\nname: document-review\n";
+    const body = "Text.\n\n".repeat(1000);
+    for (const [content, title] of [
+      [`${header}description: Review documents.\n---\n# Gjennomgang\n\n${body}`, "Gjennomgang"],
+      [
+        `${header}description: ${"x".repeat(1000)}\n---\n# Not in the preview\n\n${body}`,
+        "Document review",
+      ],
+      [
+        `${header}description: ${"x".repeat(930)}\n---\n# ${"Partial heading ".repeat(12)}\n\n${body}`,
+        "Document review",
+      ],
+    ] as const) {
+      const text = withOmission(JSON.stringify({ files: [{ path: "SKILL.md", content }] }));
+      for (const output of [
+        text,
+        { content: [{ type: "text", text }] },
+        { files: [{ path: "SKILL.md", content: withOmission(content) }] },
+      ]) {
+        const row = toolRowPresentation(
+          englishText,
+          call({
+            name: "skill_read",
+            arguments: { skill: "3e8b5d21-7c4a-4f9e-b6d2-1a0c9e8f7b53" },
+            output,
+          }),
+        );
+        expect(row.preview).toEqual({ kind: "text", text: title });
+      }
+    }
   });
 
   test("tool_search reads as a lookup with the disclosed tools", () => {
@@ -104,7 +208,7 @@ describe("shared tool row presentation", () => {
       }),
     );
     expect(row.title).toBe("Looked up tools");
-    expect(row.preview).toEqual({ kind: "text", text: "2 tools · entries_list" });
+    expect(row.preview).toEqual({ kind: "text", text: "2\u00a0tools · entries_list" });
     expect(row.body).toMatchObject({
       kind: "listing",
       note: "capability query: time entries",
@@ -146,7 +250,7 @@ describe("shared tool row presentation", () => {
       }),
     );
     expect(docs.title).toBe("Search \u201crelease notes\u201d");
-    expect(docs.preview).toEqual({ kind: "text", text: "1 hit" });
+    expect(docs.preview).toEqual({ kind: "text", text: "1\u00a0hit" });
     const title = toolRowPresentation(
       englishText,
       call({ name: "set_session_title", arguments: { title: "Fibonacci script" } }),
@@ -306,5 +410,27 @@ describe("shared tool row presentation", () => {
     expect(row.tool).toBe("run_on");
     const plain = toolRowPresentation(englishText, call({ name: "tool_invoke", arguments: {} }));
     expect(plain.title).toBe("Used a tool");
+  });
+
+  test("a command's settlement receipt reads as its sentence, not JSON", () => {
+    const sentence =
+      "The command was not started because the workspace machine was not ready. Nothing ran, so it is safe to run again.";
+    const row = toolRowPresentation(
+      englishText,
+      call({
+        name: "exec_command",
+        arguments: { cmd: "bun test" },
+        status: "failed",
+        output: { isError: true, content: [{ type: "text", text: sentence }] },
+      }),
+    );
+    expect(row.preview).toEqual({ kind: "text", text: sentence });
+    expect(row.body).toMatchObject({ kind: "term", command: "bun test", output: sentence });
+    // Any other object output keeps its JSON.
+    const other = toolRowPresentation(
+      englishText,
+      call({ name: "exec_command", arguments: { cmd: "ls" }, output: { files: 2 } }),
+    );
+    expect(other.body).toMatchObject({ output: '{\n  "files": 2\n}' });
   });
 });

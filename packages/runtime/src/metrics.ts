@@ -1,9 +1,13 @@
 import { FIRST_PARTY_MCP_TOOL_NAMES } from "@opengeni/contracts";
+import type { ProviderAccountRefusal } from "@opengeni/observability";
 import type { SandboxSetupOperationObservation } from "./sandbox/operation-purpose";
 
 export const MCP_TOOL_CALL_OUTCOMES = [
   "success",
   "provider_declared_error",
+  // A first-party tool refused the caller's arguments before doing any work:
+  // the caller's mistake, not a tool or provider failure.
+  "rejected",
   "auth_needed",
   "outcome_uncertain",
   "timeout",
@@ -52,7 +56,34 @@ export function isMcpToolMetricLabel(value: unknown): value is string {
 
 export const MCP_LIFECYCLE_PHASES = ["connect", "close"] as const;
 export const MCP_LIFECYCLE_POLICIES = ["strict", "best_effort"] as const;
-export const MCP_LIFECYCLE_OUTCOMES = ["completed", "failed"] as const;
+/**
+ * Who runs an MCP server, for operational attribution only (never an
+ * authorization decision). `platform`: Opengeni's own first-party servers,
+ * in-process bridges and local servers, servers reached through our connection
+ * broker, and servers the deployment operator configured. `customer`: a remote
+ * server a customer attached by its URL (a session's API `mcpServers`, a
+ * workspace, organization or plugin connector) without our connection broker
+ * in its path, so its outages are not Opengeni's. Anything unknown counts as
+ * `platform`, so our own alerts never go blind.
+ */
+export const MCP_SERVER_ORIGINS = ["platform", "customer"] as const;
+export type McpServerOrigin = (typeof MCP_SERVER_ORIGINS)[number];
+/** The closed origin label for an untrusted value; anything else is `platform`. */
+export function mcpServerOriginLabel(value: unknown): McpServerOrigin {
+  return value === "customer" ? "customer" : "platform";
+}
+/**
+ * `auth_needed`: the connection broker refused setup a credential (sign-in
+ * expired or revoked, account not usable for this turn), so the connect never
+ * reached the server with a credential. The person already sees that the
+ * account needs attention; operators should not read it as the server failing.
+ */
+export const MCP_LIFECYCLE_OUTCOMES = [
+  "completed",
+  "failed",
+  "refused_by_policy",
+  "auth_needed",
+] as const;
 
 /**
  * Closed outcomes of one fresh-box command-readiness replacement decision:
@@ -105,6 +136,12 @@ export type RuntimeMetricsHooks = {
     provider: string;
     outcome: "completed" | "failed";
     durationSeconds: number;
+    httpStatus?: number;
+    /** Closed provider-account refusal read from the response body; attribution only. */
+    providerAccountRefusal?: ProviderAccountRefusal;
+    /** The request never got an HTTP answer from the endpoint: connection,
+     * DNS, TLS or timeout failure reaching its URL. Attribution only. */
+    transportFailure?: true;
   }) => void;
   /**
    * A provider's 400 invalid-request answer to a model call, by the request
@@ -163,16 +200,21 @@ export type RuntimeMetricsHooks = {
     outcome: McpToolCallOutcome;
     tool: string;
     durationSeconds: number;
+    /** Who runs the server; absent from older callers, which means `platform`. */
+    origin?: McpServerOrigin;
   }) => void;
   /**
    * One physical MCP connection lifecycle operation. Labels stay structural:
-   * no server, tenant, request, URL, or error-content dimensions are admitted.
+   * no server, tenant, request, URL, or error-content dimensions are admitted;
+   * `origin` is the closed two-value MCP_SERVER_ORIGINS set.
    */
   onMcpLifecycle?: (input: {
     phase: McpLifecyclePhase;
     policy: McpLifecyclePolicy;
     outcome: McpLifecycleOutcome;
     durationSeconds: number;
+    /** Who runs the server; absent from older callers, which means `platform`. */
+    origin?: McpServerOrigin;
   }) => void;
   /**
    * One completed Connected Machine (selfhosted) control op — the out-of-band
@@ -181,12 +223,16 @@ export type RuntimeMetricsHooks = {
    * only landed after ≥1 retry (the leading indicator of the next unhealed fault);
    * `replyBytes` is set only on a payload-wall fault. Wired from the runtime's
    * `SelfhostedOpObserver` seam.
+   * `infrastructure` marks a failure whose fault class is an infrastructure fault
+   * (machine offline, draining, stream, protocol, …) rather than an answer to what
+   * the caller asked (a missing path, a consent gate, a fence). Absent on success.
    */
   onSandboxOp?: (input: {
     backend: string;
     op: string;
     outcome: "ok" | "failed";
     code?: string;
+    infrastructure?: boolean;
     healed: boolean;
     retries: number;
     durationSeconds: number;

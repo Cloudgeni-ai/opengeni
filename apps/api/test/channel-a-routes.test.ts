@@ -58,7 +58,10 @@ test("pending synchronous commands preserve their original handle and never refr
   const mapped = mapChannelAError(pending);
   expect(mapped).toBeInstanceOf(HTTPException);
   expect((mapped as HTTPException).status).toBe(409);
-  expect((mapped as HTTPException).message).toContain("pending or unknown");
+  expect((mapped as HTTPException).message).toContain(
+    "outcome of an internal filesystem step is unknown",
+  );
+  expect((mapped as HTTPException).message).toContain("no handle to read");
   expect((mapped as HTTPException).message).not.toMatch(/retry|try again|already wrote/iu);
   expect(shouldEvictChannelAHandleAfterError(pending, "read")).toBe(false);
   let starts = 0;
@@ -780,21 +783,26 @@ describe("P4.4 Channel-A route discipline", () => {
     expect(channelASeam).toContain("@opengeni/runtime/sandbox");
   });
 
-  test("Channel-A commands select the session-specific Codemode token pointer", () => {
+  test("Channel-A commands (a person's operations) carry no agent Codemode bearer", () => {
     const credentialAt = channelASeam.indexOf("withRunCredentialsSession(");
-    const deriveAt = channelASeam.indexOf("codemodeTokenFileFromEnvironment(");
     const decorateAt = channelASeam.indexOf("withCodemodeTokenSession(");
     // The command seam's service, built from the credential session. Other
     // seams (such as file operations on a run_on machine) run no commands.
     const serviceAt = channelASeam.indexOf("new SandboxChannelAService(", credentialAt);
 
     expect(credentialAt).toBeGreaterThanOrEqual(0);
-    expect(deriveAt).toBeGreaterThan(credentialAt);
     expect(decorateAt).toBeGreaterThan(credentialAt);
     expect(decorateAt).toBeLessThan(serviceAt);
-    expect(channelASeam.slice(decorateAt, serviceAt)).toContain("session.id");
+    expect(channelASeam).not.toContain("codemodeTokenFileFromEnvironment(");
+    expect(channelASeam.slice(decorateAt, serviceAt)).toContain(
+      "withCodemodeTokenSession(credentialSession, NO_CODEMODE_TOKEN_FILE)",
+    );
     expect(channelASeam.slice(decorateAt, serviceAt)).toContain(
       "routingSession.fileSystemAuthority()",
+    );
+    // Managed boxes: the chat's own Git credential directory.
+    expect(channelASeam.slice(decorateAt, serviceAt)).toContain(
+      "withGitSessionSession(tokenScopedSession, gitSessionKey(session.id))",
     );
     expect(channelASeam.slice(serviceAt, serviceAt + 300)).toContain("session: scopedSession");
     expect(channelASeam.slice(serviceAt, serviceAt + 300)).toContain(
@@ -852,7 +860,7 @@ describe("ephemeral controller callback replay fence", () => {
     const route = readFileSync(resolve(here, "..", "src", "routes", "browser-sessions.ts"), "utf8");
     const active = route.slice(
       route.indexOf("async function withActiveBrowserController"),
-      route.indexOf("async function throwBrowserSourcePlacementChanged"),
+      route.indexOf("async function browserControllerGone"),
     );
     const uncached = active.slice(active.indexOf("return await withBrowserPlacement("));
     expect(uncached).toContain('browserSessionStorageMode(record.session) !== "ephemeral_context"');

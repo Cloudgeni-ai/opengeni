@@ -281,6 +281,36 @@ describe("POST /connections/1password/install", () => {
     });
     expect(response.status).toBe(422);
   });
+
+  test("the generic connection route cannot replace an installed 1Password connection", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const installed = await install(workspace, { token: FAKE_HEALTHY, ownership: "workspace" });
+    expect(installed.status).toBe(201);
+    const response = await app().request(
+      `/v1/workspaces/${workspace.workspaceId}/connections/${installed.body.connectionId}`,
+      {
+        method: "PATCH",
+        headers: {
+          authorization: await bearer(workspace, "subject-a", [
+            "connections:read",
+            "connections:write",
+          ]),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ credential: { headers: { authorization: "Bearer replaced" } } }),
+      },
+    );
+    expect(response.status).toBe(422);
+    expect(await response.text()).toContain("1Password install flow");
+    const [row] = await shared!.admin<Array<{ credential_encrypted: string }>>`
+      select credential_encrypted from connections where id = ${installed.body.connectionId}`;
+    expect(
+      JSON.parse(
+        decryptEnvironmentValue(Buffer.from(ENCRYPTION_KEY, "base64"), row!.credential_encrypted),
+      ),
+    ).toEqual({ token: FAKE_HEALTHY });
+  });
 });
 
 describe("api:1password capability tile", () => {
@@ -346,6 +376,8 @@ async function resetOnePasswordFakeProvidersForTests() {
   const onePassword = await import("@opengeni/vaults-onepassword");
   onePassword.resetOnePasswordFakeProvidersForTests();
 }
+
+const REVEALER: Permission[] = ["secrets:list", "secrets:write", "secrets:use", "workspace:admin"];
 
 async function call(
   workspace: Workspace,
@@ -444,7 +476,8 @@ describe("provider vault link, sync and managed vaults", () => {
       workspace,
       "POST",
       `/vaults/${linked.body.id}/items/${github.id}/fields/${password.id}/reveal`,
-      { body: {} },
+      // Connected items have no saver in Opengeni: only an admin sees their values.
+      { body: {}, permissions: [...REVEALER] },
     );
     expect(revealed.status).toBe(200);
     expect(typeof revealed.body.value).toBe("string");
@@ -453,7 +486,7 @@ describe("provider vault link, sync and managed vaults", () => {
       workspace,
       "POST",
       `/vaults/${linked.body.id}/items/${github.id}/fields/${otp.id}/reveal`,
-      { body: {} },
+      { body: {}, permissions: [...REVEALER] },
     );
     expect(code.body.totp.code).toMatch(/^\d{6}$/);
 
@@ -873,7 +906,7 @@ describe("provider vault link, sync and managed vaults", () => {
       workspace,
       "POST",
       `${vaultPath}/items/${created.body.id}/fields/${password.id}/reveal`,
-      { body: {} },
+      { body: {}, permissions: [...REVEALER] },
     );
     expect(revealed.body.value).toHaveLength(24);
     expect((await call(workspace, "GET", vaultPath)).body.itemCount).toBe(7);

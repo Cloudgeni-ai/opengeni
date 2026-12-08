@@ -1,3 +1,4 @@
+import type { IntegrationDefinition } from "@opengeni/capabilities";
 import type { Settings } from "@opengeni/config";
 import type {
   Document,
@@ -8,6 +9,7 @@ import type {
   ScheduledTaskTriggerType,
   SessionAuthorizationPort,
   TurnInitiator,
+  VerificationSecrets,
 } from "@opengeni/contracts";
 import type { Database, SessionWorkflowWakeDeliveryResult } from "@opengeni/db";
 import type { VaultConnectionCredentialsPort } from "@opengeni/vaults";
@@ -23,7 +25,7 @@ import type { ManagedAuthSessionAdapter } from "./managed-auth-session-sets";
 import type { ApiSandboxClient, ResumeBoxByIdInput, ResumedSandboxSession } from "./sandbox-types";
 import type { TranscriptionSegmenter, TranscriptionService } from "./transcription";
 import type { SpeechToTextDeployment } from "./transcription-service/deployment";
-import type { ModelCallService } from "./model-call";
+import type { ModelCallService, DecisionCallService } from "./model-call";
 import type { EditableArtifactApplicationPort } from "./editable-artifact-live";
 import type { ResolvedCatalogSettings } from "./model-catalog";
 import type {
@@ -75,8 +77,10 @@ export type SessionWorkflowClient = {
      * Compensate under the same per-schedule writer lock. Return the error to
      * throw only after this transaction commits; lock/commit failures bypass
      * that receipt. A failing compensation must roll back its own savepoint.
+     * Return null when the failure was settled durably and the saved write
+     * stands (for example, reconciliation queued while Temporal is unreachable).
      */
-    onFailure?: (tx: Database, error: unknown) => Promise<Error>;
+    onFailure?: (tx: Database, error: unknown) => Promise<Error | null>;
   }) => Promise<void>;
   deleteScheduledTaskSchedule: (input: { temporalScheduleId: string }) => Promise<void>;
   triggerScheduledTask: (input: {
@@ -108,6 +112,7 @@ export type SessionWorkflowClient = {
     objectKeys: string[];
     deleteAfter: Date;
   }) => Promise<void>;
+  startAccountDeletion?: (requestId: string) => Promise<void>;
   /**
    * Durably runs the step after an Archive's undo window (stopping the chat's
    * remaining work so it can be stored) at `runAt`. Repeating one Archive is a
@@ -161,6 +166,19 @@ export type SessionWorkflowClient = {
     ownerSubjectId: string;
   }) => Promise<void>;
   /**
+   * Start the built-in summary of an imported meeting's transcript version,
+   * as a recorded meeting's transcript starts it when it is ready. One
+   * workflow per version: starting it again does nothing. Optional: without
+   * it an imported meeting gets no automatic notes.
+   */
+  startImportedRecordingSummary?: (input: {
+    accountId: string;
+    workspaceId: string;
+    recordingId: string;
+    versionId: string;
+    ownerSubjectId: string;
+  }) => Promise<void>;
+  /**
    * Record an agent's browser recording whose frame bundle is uploaded and
    * make its video. Starting it again for the same recording while it runs,
    * or after it finished, does nothing.
@@ -195,6 +213,7 @@ export type ManagedEmailMessage = {
     | "password_reset"
     | "organization_user_setup"
     | "sign_in_method_changed"
+    | "account_deletion_completed"
     | "billing_credit_notification"
     | "site_abuse_notice";
   from: string;
@@ -235,6 +254,16 @@ export type AppDependencies = {
    */
   catalogSourceSettings?: Settings;
   db: Database;
+  /**
+   * Starts moving running chats for a Console agent publish with
+   * `moveRunningChats` (the operation row is `pending`). Unset leaves the
+   * operation pending.
+   */
+  orgAgentPublishMoveStarter?: (input: {
+    accountId: string;
+    agentId: string;
+    operationId: string;
+  }) => Promise<void>;
   /** Read-only host funding admission; unset uses the standalone billing ledger. */
   entitlements?: EntitlementsPort | null;
   /**
@@ -268,7 +297,8 @@ export type AppDependencies = {
    */
   userPresence?: UserPresenceRecorder | null;
   readinessChecks?: Partial<Record<"db" | "nats" | "temporal", () => Promise<void> | void>>;
-  githubStateSecret?: string;
+  /** The browser-state signing secret, or a ring whose first entry signs. */
+  githubStateSecret?: VerificationSecrets;
   /**
    * Optional host-provided GitHub App API seam. Embedded hosts can authorize
    * users, inspect installations, and list repositories with their own GitHub
@@ -326,9 +356,22 @@ export type AppDependencies = {
   apiIntegrationOAuthFetch?: typeof fetch;
   /** Injectable specification/introspection transport, still network-policy checked. */
   apiIntegrationSourceFetch?: typeof fetch;
+  /**
+   * Reviewed Integration Definitions by id, for tests whose source documents
+   * differ from the pinned ones. Defaults to the deployment's definitions.
+   */
+  apiIntegrationDefinitionLookup?: (definitionId: string) => IntegrationDefinition | undefined;
+  /**
+   * Injectable MCP auto-connect transport (issuer discovery and key sets,
+   * Client ID Metadata Documents, and redeeming ID-JAGs at an app), still
+   * network-policy checked. For tests.
+   */
+  mcpAutoConnectFetch?: typeof fetch;
   /** Injectable bounded MCP initialization/tools-list probe for Connect tests. */
   mcpCapabilityProbe?: import("./domain/capabilities").McpCapabilityProbe;
   atlassianFetch?: typeof fetch;
+  /** Injectable Microsoft sign-in transport for Teams self-serve setup tests. */
+  teamsAdminSignInFetch?: typeof fetch;
   /** Injectable calendar transport for naming meetings after calendar events, for tests. */
   meetingCalendarFetch?: typeof fetch;
   /** Injectable MCP OAuth setup deadline for deterministic stalled-provider tests. */
@@ -346,6 +389,7 @@ export type AppDependencies = {
   transcriptionSegmenter?: TranscriptionSegmenter | null;
   /** Stateless single model calls (chat completions); built from settings when omitted. */
   modelCalls?: ModelCallService | null;
+  decisions?: DecisionCallService | null;
   // The API process's OWN agent-loop-free sandbox client (constructed from
   // settings via @opengeni/runtime/sandbox). Undefined when sandboxBackend=none.
   // This is the foundation of the API-direct control plane: the API resumes
@@ -369,7 +413,7 @@ export type ApiRouteDeps = AppDependencies & {
   resolveCatalogSettings: () => Promise<ResolvedCatalogSettings>;
   managedEmailTransport: ManagedEmailTransport;
   objectStorage: ObjectStorageDependency;
-  githubStateSecret: string;
+  githubStateSecret: VerificationSecrets;
   documentIndexer: DocumentIndexClient;
   getDocumentServices: () => DocumentServices;
   // Resolved by createApp from settings: routes always get a concrete

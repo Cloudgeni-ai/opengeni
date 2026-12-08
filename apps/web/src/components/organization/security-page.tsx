@@ -1,4 +1,5 @@
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
+import type { ChatClient } from "@opengeni/sdk";
 import {
   getOrganizationPrivateSessionSettings,
   updateOrganizationPrivateSessionSettings,
@@ -8,6 +9,7 @@ import { toast } from "sonner";
 
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { OrganizationRecoverySection } from "@/components/organization-recovery";
+import { EntraSsoSection } from "./entra-sso-section";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { FormDialog } from "@opengeni/react/ui/form-dialog";
 import { MetaChip } from "@opengeni/react/ui/meta-chip";
@@ -108,6 +110,14 @@ export function OrganizationSecurityPage() {
             canEdit={directory.actorRole === "owner"}
           />
         </Section>
+      ) : null}
+      {managedPeople && administrator && directory.identity.organizationId ? (
+        <EntraSsoSection
+          key={organizationAdminIdentityKey(directory.identity)}
+          client={client}
+          organizationId={directory.identity.organizationId}
+          isOwner={directory.actorRole === "owner"}
+        />
       ) : null}
       {managedPeople ? (
         <Section
@@ -211,7 +221,7 @@ const RESIDENCY_DESCRIPTION = "Models and features run only in the EU. Others ar
 
 type ResidencyRowProps = {
   client: Pick<
-    OpenGeniBrowserClient,
+    ChatClient<OpenGeniBrowserClient>,
     "getOrganizationInferenceResidency" | "updateOrganizationInferenceResidency"
   >;
   identity: OrganizationAdminIdentity;
@@ -426,7 +436,7 @@ export function PrivateChatsRow({
   identity,
   onAccessChanged,
 }: {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   identity: OrganizationAdminIdentity;
   /** Reloads which workspaces the person can see after Personal workspaces change. */
   onAccessChanged?: () => void;
@@ -648,7 +658,7 @@ function AgentAdminAccessRow({
   client,
   identity,
 }: {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   identity: OrganizationAdminIdentity;
 }) {
   const { claim, owns } = useOwnedOperations(identity, "agent-admin-access");
@@ -785,7 +795,7 @@ export function OwnMachinesRow({
   client,
   identity,
 }: {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   identity: OrganizationAdminIdentity;
 }) {
   const { claim, owns } = useOwnedOperations(identity, "own-machines");
@@ -887,7 +897,7 @@ function RetentionRow({
   identity,
   canEdit,
 }: {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   identity: OrganizationAdminIdentity;
   canEdit: boolean;
 }) {

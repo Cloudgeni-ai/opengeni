@@ -14,6 +14,8 @@ type StoredCredential = { credentialId: string; signCount: number; privateKey: s
 class FakeCdp {
   readonly calls: Call[] = [];
   readonly authenticators = new Map<string, Map<string, StoredCredential>>();
+  /** Sessions waiting for their debugger: they answer page commands only once resumed. */
+  readonly paused = new Map<string, Array<() => void>>();
   private readonly listeners = new Map<
     string,
     Set<(event: { params: Record<string, unknown> }) => void>
@@ -28,6 +30,8 @@ class FakeCdp {
     const sessionId = options.sessionId;
     this.calls.push({ method, params: { ...params }, sessionId });
     const store = sessionId ? this.authenticators.get(sessionId) : undefined;
+    const held = sessionId ? this.paused.get(sessionId) : undefined;
+    if (held && method.startsWith("Page.")) await new Promise<void>((run) => held.push(run));
     switch (method) {
       case "Page.enable":
         return {} as T;
@@ -40,6 +44,9 @@ class FakeCdp {
         if (sessionId === "broken") throw new Error("WebAuthn domain unavailable");
         this.authenticators.set(sessionId!, new Map());
         return { authenticatorId: `authenticator-${sessionId}` } as T;
+      case "WebAuthn.removeVirtualAuthenticator":
+        this.authenticators.delete(sessionId!);
+        return {} as T;
       case "WebAuthn.addCredential": {
         const credential = params.credential as StoredCredential;
         store!.set(credential.credentialId, { ...credential });
@@ -71,6 +78,12 @@ class FakeCdp {
     for (const listener of this.listeners.get(`${sessionId}\0${method}`) ?? []) {
       listener({ params });
     }
+  }
+
+  resume(sessionId: string): void {
+    const held = this.paused.get(sessionId) ?? [];
+    this.paused.delete(sessionId);
+    for (const run of held) run();
   }
 
   installed(sessionId: string): Record<string, number> {
@@ -208,8 +221,9 @@ test("withdraws passkey autofill in a tab before its authenticator exists, or gi
     source: PASSKEY_AUTOFILL_WITHDRAWAL_SCRIPT,
     runImmediately: true,
   });
-  // A tab that cannot take the withdrawal gets no authenticator at all.
-  expect(await manager.attachTarget(cdp, { targetId: "tab-x", sessionId: "no-page" })).toBe(false);
+  // A tab that cannot take the withdrawal keeps no authenticator.
+  await manager.attachTarget(cdp, { targetId: "tab-x", sessionId: "no-page" });
+  await Bun.sleep(0);
   expect(cdp.authenticators.has("no-page")).toBe(false);
   expect((await sync([vaultCredential()])).authenticators).toBe(1);
   // A cross-origin frame shares its tab's authenticator and gets the same
@@ -219,6 +233,36 @@ test("withdraws passkey autofill in a tab before its authenticator exists, or gi
     cdp.calls.filter((call) => call.sessionId === "frame-1").map((call) => call.method),
   ).toEqual(["Page.enable", "Page.addScriptToEvaluateOnNewDocument"]);
   await manager.withdrawAutofill(cdp, "no-page");
+});
+
+test("a tab that answers page commands only once it runs still gets its authenticator before it runs", async () => {
+  // A tab the page opened (a link to a new tab, window.open) waits for its
+  // debugger and answers Page commands only after it is resumed, and the
+  // driver resumes it only once attachTarget returns.
+  const cdp = new FakeCdp();
+  const manager = new BrowserPasskeyManager({ ...binding, commandTimeoutMs: 200 });
+  await manager.sync({
+    protocolVersion: 1,
+    ...binding,
+    credentials: [vaultCredential()],
+    acknowledgeEventIds: [],
+  });
+  cdp.paused.set("opened", []);
+  expect(await manager.attachTarget(cdp, { targetId: "tab-opened", sessionId: "opened" })).toBe(
+    true,
+  );
+  // Everything is sent before the tab runs, the withdrawal first.
+  expect(cdp.calls.map((call) => call.method)).toEqual([
+    "Page.enable",
+    "Page.addScriptToEvaluateOnNewDocument",
+    "WebAuthn.enable",
+    "WebAuthn.addVirtualAuthenticator",
+    "WebAuthn.addCredential",
+  ]);
+  cdp.resume("opened");
+  await Bun.sleep(0);
+  expect(Object.keys(cdp.installed("opened"))).toEqual([STANDARD_ID]);
+  expect(manager.authenticatorCount).toBe(1);
 });
 
 test("the withdrawal reports no passkey autofill and leaves conditional requests unanswered until aborted", async () => {
@@ -405,4 +449,93 @@ test("rejects a sync for another controller binding", async () => {
       acknowledgeEventIds: [],
     }),
   ).rejects.toThrow("passkey sync targets another browser controller binding");
+});
+
+test("a set loaded for another owner never carries the previous owner's passkeys or registrations", async () => {
+  const { cdp, manager } = setup();
+  const alice = randomUUID();
+  const bob = randomUUID();
+  const sync = (
+    credentials: BrowserPasskeyCredential[] | null,
+    owner?: string | null,
+    acknowledgeEventIds: string[] = [],
+  ) =>
+    manager.sync({
+      protocolVersion: 1,
+      ...binding,
+      credentials,
+      acknowledgeEventIds,
+      ...(owner === undefined ? {} : { owner }),
+    } satisfies BrowserPasskeySyncRequest);
+  await manager.attachTarget(cdp, { targetId: "tab-a", sessionId: "a" });
+  const credential = vaultCredential({ signCount: 4 });
+  expect(await sync([credential], alice)).toEqual({
+    ...binding,
+    authenticators: 1,
+    events: [],
+    supportsOwners: true,
+  });
+  // Alice's set asserts and registers a passkey before anyone syncs again.
+  cdp.authenticators.get("a")!.get(STANDARD_ID)!.signCount = 7;
+  cdp.emit("a", "WebAuthn.credentialAsserted", {
+    authenticatorId: "authenticator-a",
+    credential: { credentialId: STANDARD_ID, rpId: "login.example.test", signCount: 7 },
+  });
+  cdp.authenticators.get("a")!.set("bmV3LWNyZWQ=", {
+    credentialId: "bmV3LWNyZWQ=",
+    signCount: 0,
+    privateKey: "bmV3LWtleQ==",
+  });
+  cdp.emit("a", "WebAuthn.credentialAdded", {
+    authenticatorId: "authenticator-a",
+    credential: {
+      credentialId: "bmV3LWNyZWQ=",
+      rpId: "login.example.test",
+      privateKey: "bmV3LWtleQ==",
+      userHandle: "dXNlci0y",
+      signCount: 0,
+    },
+  });
+  // Alice's own next replacement keeps her unsaved registration.
+  const kept = await sync([credential], alice);
+  expect(kept.events.find((event) => event.type === "registered")).toMatchObject({
+    owner: alice,
+  });
+  expect(cdp.installed("a")).toEqual({ [STANDARD_ID]: 7, "bmV3LWNyZWQ=": 0 });
+
+  // A caller acting for nobody empties the authenticators, a new tab included.
+  const cleared = await sync([]);
+  expect(cleared).not.toHaveProperty("supportsOwners");
+  expect(cleared.events.find((event) => event.type === "registered")).not.toHaveProperty("owner");
+  expect(cdp.installed("a")).toEqual({});
+  await manager.attachTarget(cdp, { targetId: "tab-b", sessionId: "b" });
+  expect(cdp.installed("b")).toEqual({});
+  // A registration made meanwhile belongs to nobody.
+  cdp.authenticators.get("b")!.set("aHVtYW4=", {
+    credentialId: "aHVtYW4=",
+    signCount: 0,
+    privateKey: "aHVtYW4ta2V5",
+  });
+  cdp.emit("b", "WebAuthn.credentialAdded", {
+    authenticatorId: "authenticator-b",
+    credential: {
+      credentialId: "aHVtYW4=",
+      rpId: "login.example.test",
+      privateKey: "aHVtYW4ta2V5",
+      signCount: 0,
+    },
+  });
+
+  // Bob's set: none of Alice's passkeys, and every pending registration
+  // still names the set it was made under.
+  const bobs = await sync([], bob);
+  expect(cdp.installed("a")).toEqual({});
+  expect(cdp.installed("b")).toEqual({});
+  expect(
+    bobs.events.flatMap((event) => (event.type === "registered" ? [event.owner] : [])),
+  ).toEqual([alice, null]);
+
+  // Alice's set loaded again never presents a lower counter than a page saw.
+  await sync([credential], alice);
+  expect(cdp.installed("a")).toEqual({ [STANDARD_ID]: 7 });
 });

@@ -8,8 +8,12 @@ const timelineScrollTestBuild = process.env.OPENGENI_TIMELINE_SCROLL_TEST_BUILD 
 const demoInputs = {
   agentSettings: resolve(__dirname, "agent-settings.html"),
   agentRows: resolve(__dirname, "agent-rows.html"),
+  appUpgrade: resolve(__dirname, "app-upgrade.html"),
+  sessionStatus: resolve(__dirname, "session-status.html"),
   approvalReview: resolve(__dirname, "approval-review.html"),
   siteToolConsent: resolve(__dirname, "site-tool-consent.html"),
+  siteToolFailure: resolve(__dirname, "site-tool-failure.html"),
+  siteToolReadiness: resolve(__dirname, "site-tool-readiness.html"),
   genieLoading: resolve(__dirname, "genie-loading.html"),
   exchangeFold: resolve(__dirname, "exchange-fold.html"),
   main: resolve(__dirname, "index.html"),
@@ -32,14 +36,15 @@ const demoInputs = {
   computer: resolve(__dirname, "computer.html"),
   thisComputer: resolve(__dirname, "this-computer.html"),
   composerResponsive: resolve(__dirname, "composer-responsive.html"),
+  modelLevels: resolve(__dirname, "model-levels.html"),
   commandUx: resolve(__dirname, "command-ux.html"),
   sessionHistoryImport: resolve(__dirname, "session-history-import.html"),
   embeddedChat: resolve(__dirname, "embedded-chat.html"),
   embeddedMeeting: resolve(__dirname, "embedded-meeting.html"),
+  skills: resolve(__dirname, "skills.html"),
 };
 
 export default defineConfig({
-  base: process.env.OPENGENI_REACT_DEMO_BASE ?? "/",
   // Demo-only: the permission state board renders the web app's real settings
   // component with a synthetic client in place of the app context.
   resolve: {

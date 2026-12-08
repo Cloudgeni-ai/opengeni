@@ -1,6 +1,8 @@
 import { formatErrorMessage, OpenGeniApiError } from "@opengeni/sdk";
 import { parseProviderRecovery, providerRecoveryExhaustedText } from "./provider-recovery";
+import { subscriptionFailureText } from "./subscription-failure-text";
 import { type OpenGeniText } from "../messages/runtime";
+import { formatDate, relativeTimeSpan } from "../ui/time-format";
 
 const clockTimeFormatters = new Map<string, Intl.DateTimeFormat>();
 function clockTimeFormatter(locale: string | undefined): Intl.DateTimeFormat {
@@ -27,32 +29,31 @@ export function formatClockTime(t: OpenGeniText, iso: string): string {
   return clockTimeFormatter(t.locale).format(then);
 }
 
-/** Compact relative time: "now", "42s", "7m", "3h", "2d", then a date. */
+/**
+ * Compact relative time for dense rows, on the same rule as the long form
+ * (`ui/time-format`): "now" under a minute, "7m", "3h", calendar days "2d" up
+ * to 6 days, then the date ("14 Aug", "3 Jan 2027"). Times a little ahead of
+ * this clock read "now".
+ */
 export function formatRelativeTime(t: OpenGeniText, iso: string, now: Date = new Date()): string {
-  const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) {
+  const then = new Date(iso);
+  if (Number.isNaN(then.getTime())) {
     return "";
   }
-  const seconds = Math.max(0, Math.floor((now.getTime() - then) / 1000));
-  if (seconds < 10) {
-    return t("lib.format.now");
+  // A past-time stamp: a clock a little behind the server reads "now".
+  const span = relativeTimeSpan(then.getTime() > now.getTime() ? now : then, { now });
+  switch (span.unit) {
+    case "now":
+      return t("lib.format.now");
+    case "minute":
+      return t("lib.format.minutes", { count: span.count });
+    case "hour":
+      return t("lib.format.hours", { count: span.count });
+    case "day":
+      return t("lib.format.days", { count: span.count });
+    case "date":
+      return formatDate(then, { now, text: t });
   }
-  if (seconds < 60) {
-    return t("lib.format.seconds", { count: seconds });
-  }
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) {
-    return t("lib.format.minutes", { count: minutes });
-  }
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) {
-    return t("lib.format.hours", { count: hours });
-  }
-  const days = Math.floor(hours / 24);
-  if (days < 14) {
-    return t("lib.format.days", { count: days });
-  }
-  return new Date(iso).toLocaleDateString(t.locale);
 }
 
 /** Human-readable byte size: "512 B", "8.0 KB", "1.4 MB", "3 GB". */
@@ -199,6 +200,22 @@ const CREDIT_REFUSAL_ASK_OWNER_KEYS = {
   api_credits_required: "lib.format.apiCreditsRequiredAskOwner",
 } as const;
 
+/** The same failure, without a purchase remedy. */
+export function creditRefusalStatus(t: OpenGeniText, kind?: CreditRefusalKind | null): string {
+  switch (kind) {
+    case "subscription_upgrade_required":
+      return t("lib.format.subscriptionUnavailableOnPlan");
+    case "byok_upgrade_required":
+      return t("lib.format.ownKeyUnavailableOnPlan");
+    case "byok_paid_credit_required":
+      return t("lib.format.ownKeyCreditsUnavailable");
+    case "api_credits_required":
+      return t("lib.format.apiCreditsUnavailable");
+    default:
+      return t("lib.format.modelCreditsUnavailable");
+  }
+}
+
 /**
  * The short sentence that names a refusal of this kind and its one fix,
  * without what was kept. Someone who can't buy credits or upgrade is told to
@@ -273,18 +290,41 @@ export class ComposerWorkspaceControlUnavailableError extends Error {
  * another model, and the typed message stays recoverable via Edit message.
  */
 export const COMPOSER_MODEL_UNAVAILABLE_MESSAGE =
+  "This chat's model is no longer available. Choose another model to continue.";
+
+/** The earlier wording, still recognized in refusals restored from storage. */
+const LEGACY_COMPOSER_MODEL_UNAVAILABLE_MESSAGE =
   "This chat's model is no longer available. Choose another model to continue. Your message is saved.";
 
 /** A rejected account is never silently replaced or retried with new authority. */
 export const COMPOSER_ACCOUNT_UNAVAILABLE_MESSAGE =
+  "A selected connector account is unavailable. Review accounts in + → Connectors, then edit and send your message.";
+
+/** The earlier wording, still recognized in refusals restored from storage. */
+const LEGACY_COMPOSER_ACCOUNT_UNAVAILABLE_MESSAGE =
   "A selected connector account is unavailable. Review accounts in + → Connectors, then edit and send your saved message.";
+
+/**
+ * A model- or account-unavailable refusal in any wording it has had: its own
+ * next step, so a restored copy gets no support reference appended.
+ */
+export function isComposerSelectionRefusalMessage(message: string): boolean {
+  return (
+    message === COMPOSER_MODEL_UNAVAILABLE_MESSAGE ||
+    message === LEGACY_COMPOSER_MODEL_UNAVAILABLE_MESSAGE ||
+    message === COMPOSER_ACCOUNT_UNAVAILABLE_MESSAGE ||
+    message === LEGACY_COMPOSER_ACCOUNT_UNAVAILABLE_MESSAGE
+  );
+}
 
 export function isConnectionAccountSubmissionError(error: unknown): boolean {
   return (
     (error instanceof OpenGeniApiError &&
       !error.outcomeUnknown &&
       error.details?.code === "connection_account_selection_unavailable") ||
-    (error instanceof Error && error.message === COMPOSER_ACCOUNT_UNAVAILABLE_MESSAGE)
+    (error instanceof Error &&
+      (error.message === COMPOSER_ACCOUNT_UNAVAILABLE_MESSAGE ||
+        error.message === LEGACY_COMPOSER_ACCOUNT_UNAVAILABLE_MESSAGE))
   );
 }
 
@@ -293,6 +333,66 @@ export const MODEL_UNAVAILABLE_DETAIL_CODE = "model_unavailable";
 
 /** `details.code` the API sets on a 422 for a model the workspace's policy refuses. */
 export const MODEL_POLICY_DETAIL_CODE = "model_policy";
+
+/** `details.code` the API sets on a 422 for GitHub repositories the workspace can no longer use. */
+export const GITHUB_REPOSITORY_UNAVAILABLE_DETAIL_CODE = "github_repository_unavailable";
+
+/**
+ * A Send refused because repositories it would use lost their GitHub access
+ * (the App was uninstalled, or the repository was taken out of it). Names
+ * them, so the person knows what to remove or restore; Retry then succeeds.
+ */
+export function repositoryUnavailableRefusalMessage(t: OpenGeniText, error: Error): string | null {
+  if (
+    !(error instanceof OpenGeniApiError) ||
+    error.details?.code !== GITHUB_REPOSITORY_UNAVAILABLE_DETAIL_CODE
+  ) {
+    return null;
+  }
+  const listed = error.details.repositories;
+  const names = (Array.isArray(listed) ? listed : [])
+    .filter((name): name is string => typeof name === "string" && name.trim() !== "")
+    .map((name) => name.trim().slice(0, 200));
+  if (names.length === 1) {
+    return t("lib.format.repositoryUnavailable", { repository: names[0]! });
+  }
+  if (names.length > 1) {
+    const shown = names.slice(0, 3).join(", ");
+    return t("lib.format.repositoriesUnavailable", {
+      repositories: names.length > 3 ? `${shown}, …` : shown,
+    });
+  }
+  return t("lib.format.someRepositoryUnavailable");
+}
+
+/**
+ * The server's own reason for a refused request, as a sentence, or null when
+ * the response carries none. Reads the API envelope (`error.message`), a
+ * route's own top-level `{ code, message }` body, and a host endpoint's
+ * `{ error: "sentence", code, details }` body. A bare `error` word such as
+ * `"maintenance"` or `"invalid_request"` is a marker, not a reason.
+ */
+function serverRefusalReason(error: OpenGeniApiError): string | null {
+  let body: unknown;
+  try {
+    body = JSON.parse(error.body);
+  } catch {
+    return null;
+  }
+  const record = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
+  const envelope =
+    record?.error && typeof record.error === "object"
+      ? (record.error as Record<string, unknown>)
+      : record;
+  const hostReason =
+    typeof record?.error === "string" && /\s/u.test(record.error.trim()) ? record.error : undefined;
+  const message = typeof envelope?.message === "string" ? envelope.message : hostReason;
+  if (typeof message !== "string") return null;
+  const text = message.trim().slice(0, 300);
+  if (!text) return null;
+  const sentence = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+}
 
 /**
  * The reason a refused new chat gives. The refusals a person can hit (a model
@@ -316,17 +416,7 @@ export function sessionCreateRefusalMessage(t: OpenGeniText, error: Error): stri
       ? t("lib.format.modelPolicyCredits")
       : t("lib.format.modelPolicyRefused");
   }
-  let message: unknown;
-  try {
-    message = (JSON.parse(error.body) as { message?: unknown } | null)?.message;
-  } catch {
-    return null;
-  }
-  if (typeof message !== "string") return null;
-  const text = message.trim().slice(0, 300);
-  if (!text) return null;
-  const sentence = text.charAt(0).toUpperCase() + text.slice(1);
-  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+  return serverRefusalReason(error);
 }
 
 /**
@@ -335,12 +425,13 @@ export function sessionCreateRefusalMessage(t: OpenGeniText, error: Error): stri
  * recovery action (raise or remove the limit, resume a goal) belongs to the
  * composer's `SessionUsageLimitNotice`, so this line only says what happened.
  */
-export const COMPOSER_SESSION_USAGE_LIMIT_MESSAGE =
-  "This task's usage limit is reached. Your message is saved.";
+export const COMPOSER_SESSION_USAGE_LIMIT_MESSAGE = "This task's usage limit is reached.";
 
-/** The earlier wording, still recognized in refusals restored from storage. */
-const LEGACY_COMPOSER_SESSION_USAGE_LIMIT_MESSAGE =
-  "This task's usage limit is reached. Raise or remove the limit to continue. Your message is saved.";
+/** Earlier wordings, still recognized in refusals restored from storage. */
+const LEGACY_COMPOSER_SESSION_USAGE_LIMIT_MESSAGES: readonly string[] = [
+  "This task's usage limit is reached. Your message is saved.",
+  "This task's usage limit is reached. Raise or remove the limit to continue. Your message is saved.",
+];
 
 /**
  * Is this send refusal the task's usage limit? Reads the typed SDK error code
@@ -351,7 +442,7 @@ export function isSessionUsageLimitSubmissionError(error: Error): boolean {
   return (
     (error instanceof OpenGeniApiError && error.code === "session_usage_limit_reached") ||
     error.message === COMPOSER_SESSION_USAGE_LIMIT_MESSAGE ||
-    error.message === LEGACY_COMPOSER_SESSION_USAGE_LIMIT_MESSAGE
+    LEGACY_COMPOSER_SESSION_USAGE_LIMIT_MESSAGES.includes(error.message)
   );
 }
 
@@ -366,6 +457,7 @@ export function isModelUnavailableSubmissionError(error: Error): boolean {
   }
   return (
     error.message === COMPOSER_MODEL_UNAVAILABLE_MESSAGE ||
+    error.message === LEGACY_COMPOSER_MODEL_UNAVAILABLE_MESSAGE ||
     /^(?:Opengeni|OpenGeni) API 422: model is not available: /.test(error.message)
   );
 }
@@ -405,6 +497,7 @@ export function composerSubmissionErrorMessage(
   t: OpenGeniText,
   error: Error,
   canFix = true,
+  showPurchasePrompts = true,
 ): string {
   if (error instanceof ComposerReconciliationRequiredError) {
     return t("lib.format.reconcileBeforeRetry");
@@ -420,6 +513,8 @@ export function composerSubmissionErrorMessage(
   }
   if (isConnectionAccountSubmissionError(error)) return t("lib.format.accountUnavailable");
   if (isSessionUsageLimitSubmissionError(error)) return t("lib.format.sessionUsageLimitReached");
+  const repositoryRefusal = repositoryUnavailableRefusalMessage(t, error);
+  if (repositoryRefusal) return repositoryRefusal;
   const createRefusal = sessionCreateRefusalMessage(t, error);
   if (createRefusal) return createRefusal;
   const siteRefusal = siteRefusalCode(error);
@@ -433,9 +528,18 @@ export function composerSubmissionErrorMessage(
         : COMPOSER_MEMBER_ALLOWANCE_MESSAGE(t);
     return composerErrorReference(t, error, message);
   }
-  if (!isComposerCreditRefusal(error)) return formatErrorMessage(error);
-  // Own-key and API refusals name their one fix; no model choice helps.
   const kind = creditRefusalKind(error) ?? creditRefusalKindFromText(error.message);
+  if (!showPurchasePrompts && (kind || isComposerCreditRefusal(error))) {
+    return composerErrorReference(t, error, creditRefusalStatus(t, kind));
+  }
+  if (!isComposerCreditRefusal(error)) {
+    // A refusal the server explains says why, never a generic "check your input".
+    if (error instanceof OpenGeniApiError && (error.status === 400 || error.status === 422)) {
+      return serverRefusalReason(error) ?? formatErrorMessage(error);
+    }
+    return formatErrorMessage(error);
+  }
+  // Own-key and API refusals name their one fix; no model choice helps.
   return composerErrorReference(
     t,
     error,
@@ -449,6 +553,41 @@ function composerErrorReference(t: OpenGeniText, error: Error, message: string):
   return error instanceof OpenGeniApiError && error.correlationId
     ? t("lib.format.messageReferenceCorrelationid", { message, correlationId: error.correlationId })
     : message;
+}
+
+/**
+ * Definite refusals of what was asked (input or state) whose own reason tells
+ * the person what to change. Permission and missing-item refusals (403, 404)
+ * keep the neutral copy: their text can name internal permissions or brands.
+ */
+const EXPLAINED_CREATE_REFUSAL_STATUSES: ReadonlySet<number> = new Set([400, 409, 422]);
+
+/**
+ * What a refused or failed new chat says. Typed refusals (a speed or model
+ * that isn't available, credits, usage limits) keep their worded copy. Any
+ * other definite refusal says the server's or host's own reason instead of the
+ * SDK's generic copy for its status, so the person can change the model, speed
+ * or effort and send again. Uncertain outcomes keep the neutral copy, because
+ * the stock new chat then offers the exact retry.
+ */
+export function newConversationErrorMessage(
+  t: OpenGeniText,
+  error: Error,
+  showPurchasePrompts = true,
+): string {
+  const message = composerSubmissionErrorMessage(t, error, true, showPurchasePrompts);
+  if (
+    !(error instanceof OpenGeniApiError) ||
+    error.outcomeUnknown ||
+    !EXPLAINED_CREATE_REFUSAL_STATUSES.has(error.status)
+  )
+    return message;
+  // Only the SDK's bare copy for this status is generic; typed copy (setup,
+  // seats, Site refusals, worded create refusals) already says what to do.
+  const generic = formatErrorMessage(
+    new OpenGeniApiError(error.status, "", { outcomeUnknown: false }),
+  );
+  return message === generic ? (serverRefusalReason(error) ?? message) : message;
 }
 
 /** These definitive refusals need a payment, allowance or model change, not an unchanged retry. */
@@ -582,6 +721,7 @@ export function isDiagnosticFailureCode(code: unknown): boolean {
 export function presentFailure(
   t: OpenGeniText,
   payload: Record<string, unknown>,
+  showPurchasePrompts = true,
 ): {
   reason: string | null;
   safetyRefusal: boolean;
@@ -609,9 +749,11 @@ export function presentFailure(
     };
   }
   // Failures the server identifies by code read in the host's language; the
-  // stored (and model-facing) English text stays on the event.
-  const coded = typeof payload.code === "string" ? CODED_FAILURE_TEXT[payload.code] : undefined;
-  if (coded) return { reason: coded(t), safetyRefusal: false, diagnostic: false };
+  // stored (and model-facing) English text stays on the event. A code whose
+  // parameters this client does not know keeps the recorded text.
+  const coded =
+    typeof payload.code === "string" ? CODED_FAILURE_TEXT[payload.code]?.(t, payload) : null;
+  if (coded) return { reason: coded, safetyRefusal: false, diagnostic: false };
   const text = (key: string): string | null => {
     const value = payload[key];
     return typeof value === "string" && value.trim() ? value : null;
@@ -623,6 +765,19 @@ export function presentFailure(
     typeof payload.code === "string" && AUTHORED_ONLY_FAILURE_CODES.has(payload.code)
       ? null
       : (text("lastRetryableError") ?? text("detail"));
+  if (!showPurchasePrompts) {
+    const refusal = creditRefusalKindFromText(message, detail);
+    const neutralReason = refusal
+      ? creditRefusalStatus(t, refusal)
+      : payload.code === "sandbox_card_required"
+        ? t("lib.format.sandboxUnavailableInApp")
+        : payload.code === "codex_plan_entitlement"
+          ? t("lib.format.modelUnavailable")
+          : payload.code === "provider_billing_error"
+            ? t("lib.format.providerPaymentUnavailable")
+            : null;
+    if (neutralReason) return { reason: neutralReason, safetyRefusal: false, diagnostic: false };
+  }
   const safetyRefusal =
     payload.code === "provider_safety_refusal" ||
     [message, detail].some(
@@ -675,11 +830,25 @@ const AUTHORED_ONLY_FAILURE_CODES: ReadonlySet<string> = new Set([
   "sandbox_service_refused",
   // The detail is the machine agent's own text (the program, the OS error).
   "sandbox_process_start_failed",
+  // The detail is Claude's own wording about thinking signatures (operator-only).
+  "anthropic_reasoning_replay_rejected",
 ]);
 
-/** Server failure codes whose recorded text is operator English, not end-user copy. */
-const CODED_FAILURE_TEXT: Readonly<Record<string, ((t: OpenGeniText) => string) | undefined>> = {
+/**
+ * Server failure codes worded on the client: the recorded text is operator
+ * English, or server English a host can't translate. Null keeps the recorded text.
+ */
+const CODED_FAILURE_TEXT: Readonly<
+  Record<string, ((t: OpenGeniText, payload: Record<string, unknown>) => string | null) | undefined>
+> = {
   codex_capacity_recovery_exhausted: capacityRecoveryExhausted,
   xai_capacity_recovery_exhausted: capacityRecoveryExhausted,
   claude_capacity_recovery_exhausted: capacityRecoveryExhausted,
+  subscription_account_refused: subscriptionFailureText,
+  subscription_capacity_unavailable: subscriptionFailureText,
+  subscription_lease_busy: subscriptionFailureText,
+  subscription_failover_exhausted: subscriptionFailureText,
+  subscription_core_unsupported: subscriptionFailureText,
+  codex_usage_limit_reached: subscriptionFailureText,
+  codex_included_usage_exhausted: subscriptionFailureText,
 };

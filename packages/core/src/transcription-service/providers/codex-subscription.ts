@@ -3,6 +3,7 @@ import type { CodexFetch } from "@opengeni/codex";
 import type { Settings } from "@opengeni/config";
 import type { RecordingTranscriptionProvider } from "../../recording-transcription";
 import { TranscriptionServiceError } from "../../transcription";
+import { longProviderRequest } from "../../provider-request";
 import {
   requireScope,
   textModelCapabilities,
@@ -139,22 +140,25 @@ async function sendTranscription(
   const form = new FormData();
   form.append(
     "file",
-    new Blob([Uint8Array.from(input.audio).buffer], { type: input.mimeType }),
+    new Blob([new Uint8Array(input.audio).buffer], { type: input.mimeType }),
     input.filename,
   );
-  return await fetchImpl(TRANSCRIBE_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${input.accessToken}`,
-      ...(input.chatgptAccountId ? { "ChatGPT-Account-ID": input.chatgptAccountId } : {}),
-      originator: CODEX_ORIGINATOR,
-      "User-Agent": `${CODEX_ORIGINATOR}/${CODEX_CLIENT_VERSION}`,
-      version: CODEX_CLIENT_VERSION,
-      "x-opengeni-request-id": input.requestId,
-    },
-    body: form,
-    ...(input.signal ? { signal: input.signal } : {}),
-  });
+  return await fetchImpl(
+    TRANSCRIBE_URL,
+    longProviderRequest({
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${input.accessToken}`,
+        ...(input.chatgptAccountId ? { "ChatGPT-Account-ID": input.chatgptAccountId } : {}),
+        originator: CODEX_ORIGINATOR,
+        "User-Agent": `${CODEX_ORIGINATOR}/${CODEX_CLIENT_VERSION}`,
+        version: CODEX_CLIENT_VERSION,
+        "x-opengeni-request-id": input.requestId,
+      },
+      body: form,
+      ...(input.signal ? { signal: input.signal } : {}),
+    }),
+  );
 }
 
 export function createCodexSubscriptionTranscriptionProvider(input: {

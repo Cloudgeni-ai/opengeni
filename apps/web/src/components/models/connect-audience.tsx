@@ -1,4 +1,5 @@
 import type { ModelConnectionAccessPolicy } from "@opengeni/sdk";
+import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { useCallback, useEffect, useState } from "react";
 
@@ -7,6 +8,7 @@ import {
   WorkspaceReachFields,
   type WorkspaceReach,
 } from "@opengeni/react/app/components/workspace-reach";
+import { listOrganizationWorkspaceNames } from "@/lib/organization-workspace-names";
 
 /* ----------------------------------------------------------------------------
    Connect account, step two: which workspaces can use what you connect.
@@ -35,7 +37,7 @@ export const EVERYONE: ConnectAudience = { workspaceIds: null, personalWorkspace
 
 /** The organization's shared workspaces, for the "Only selected workspaces" list. */
 export function useOrganizationWorkspaces(
-  client: OpenGeniBrowserClient,
+  client: ChatClient<OpenGeniBrowserClient>,
   organizationId: string,
   enabled: boolean,
 ): { workspaces: { id: string; name: string }[] | null; error: boolean; retry: () => void } {
@@ -49,15 +51,11 @@ export function useOrganizationWorkspaces(
     setState({ workspaces: null, error: false });
     if (!enabled || !organizationId) return;
     let live = true;
-    client
-      .getOrganizationAdministrationOverview(organizationId)
-      .then((overview) => {
-        if (live) {
-          setState({
-            workspaces: overview.workspaces.map(({ id, name }) => ({ id, name })),
-            error: false,
-          });
-        }
+    listOrganizationWorkspaceNames(
+      async (page) => await client.getOrganizationAdministrationOverview(organizationId, page),
+    )
+      .then((workspaces) => {
+        if (live) setState({ workspaces, error: false });
       })
       .catch(() => {
         if (live) setState({ workspaces: null, error: true });
@@ -96,7 +94,7 @@ export function audiencePolicy(
  * couldn't be saved; the account then stays available in every workspace.
  */
 export async function applyConnectAudience(
-  client: OpenGeniBrowserClient,
+  client: ChatClient<OpenGeniBrowserClient>,
   target: { organizationId: string; kind: ConnectionAccessKind; connectionId: string },
   audience: ConnectAudience,
 ): Promise<boolean> {

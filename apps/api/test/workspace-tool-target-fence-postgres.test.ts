@@ -9,6 +9,7 @@ import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { HTTPException } from "hono/http-exception";
 import postgres from "postgres";
+import { compileOpenApiRevision } from "@opengeni/capabilities";
 import {
   accessGrantAuthorizationFromContext,
   mcpAccountRouteId,
@@ -419,7 +420,10 @@ async function serviceFixture(provider: Provider, unrelated = 0, url = provider.
 }
 
 /** A Site version pinning the fixture's target and `fillers` more of its tools. */
-async function siteFixture(fixture: Awaited<ReturnType<typeof serviceFixture>>, fillers: number) {
+async function siteFixture(
+  fixture: Pick<Awaited<ReturnType<typeof serviceFixture>>, "grant" | "identity">,
+  fillers: number,
+) {
   const artifactId = crypto.randomUUID();
   const identities = [
     fixture.identity,
@@ -917,6 +921,250 @@ describe("targeted tool fence on PostgreSQL", () => {
       expect(provider.server.calls).toHaveLength(0);
     } finally {
       provider.server.close();
+    }
+  }, 120_000);
+
+  test("a person's Site Ask call through the HTTP routes: consent describes it, Send runs it once, Cancel runs nothing", async () => {
+    if (!shared) return;
+    const provider = startProvider();
+    try {
+      // The signed-in person viewing the Site in the Opengeni frame: the local
+      // install's canonical human, whose request fence keeps its fresh grant.
+      const settings = providerSettings(provider, { productAccessMode: "local" });
+      const access = await bootstrapWorkspace(seed!.db, {
+        accountExternalSource: "opengeni:local",
+        accountExternalId: "default",
+        accountName: "Local",
+        workspaceExternalSource: "opengeni:local",
+        workspaceExternalId: "default",
+        workspaceName: "Local",
+        subjectId: "dev",
+        subjectLabel: "Local dev",
+      });
+      const grant = access.workspaceGrants[0]!;
+      const connection = await createConnection(seed!.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        providerDomain: "127.0.0.1",
+        kind: "api_key",
+        credentialEncrypted: providerCredential(settings),
+        metadata: { displayName: "Shared Grafana" },
+        createdBySubjectId: grant.subjectId,
+      });
+      const identity = {
+        serverId: mcpAccountRouteId("grafana", connection.id),
+        toolName: "search_documents",
+      };
+      await updateConnectorToolPermissionPolicies(seed!.db, {
+        ...grant,
+        connectionId: connection.id,
+        serverId: "grafana",
+        toolNames: ["search_documents"],
+        policy: "ask",
+      });
+      const site = await siteFixture({ grant, identity }, 0);
+      const replica = createApp({
+        settings,
+        db,
+        bus: {} as never,
+        workflowClient: {} as never,
+        objectStorage: null,
+      });
+      const post = (operation: string, body: unknown) =>
+        replica.request(`http://localhost/v1/workspaces/${grant.workspaceId}/tools/${operation}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      const args = { query: "vector(1)" };
+      const siteRef = { siteArtifactId: site.siteArtifactId, siteVersionId: site.siteVersionId };
+      const invoke = (operationId: string, approvalToken?: string) =>
+        post("invoke", {
+          target: { identity },
+          operationId,
+          arguments: args,
+          ...siteRef,
+          ...(approvalToken ? { approvalToken } : {}),
+        });
+      provider.reset();
+
+      // The Site's direct call needs the viewer's confirmation first.
+      const cancelled = crypto.randomUUID();
+      expect((await invoke(cancelled)).status).toBe(409);
+      // The frame's prompt reads what the call would do on the viewer's own
+      // route, under the person's fresh grant: never a server error.
+      const consent = await post("site-consent", {
+        identity,
+        arguments: args,
+        ...siteRef,
+      });
+      expect(consent.status).toBe(200);
+      const described = (await consent.json()) as {
+        accounts: { identity: unknown }[];
+        connect: unknown;
+      };
+      expect(described.connect).toBeNull();
+      expect(described.accounts.map((account) => account.identity)).toEqual([identity]);
+      // Cancel: no approval is minted, so the call stays blocked.
+      expect((await invoke(cancelled)).status).toBe(409);
+      expect(provider.server.calls).toHaveLength(0);
+
+      // Send: the host mints the approval, and the call runs exactly once.
+      const sent = crypto.randomUUID();
+      const resolved = await post("resolve", { target: { identity }, ...siteRef });
+      expect(resolved.status).toBe(200);
+      const { definitionDigest } = (await resolved.json()) as { definitionDigest: string };
+      const approval = await post("target-approvals", {
+        identity,
+        operationId: sent,
+        arguments: args,
+        expectedDefinitionDigest: definitionDigest,
+        ...siteRef,
+      });
+      expect(approval.status).toBe(201);
+      const { approvalToken } = (await approval.json()) as { approvalToken: string };
+      expect((await invoke(sent, approvalToken)).status).toBe(200);
+      expect(provider.server.calls).toHaveLength(1);
+      // A repeated delivery of the same confirmed operation never runs it again.
+      await invoke(sent, approvalToken);
+      expect(provider.server.calls).toHaveLength(1);
+    } finally {
+      provider.server.close();
+    }
+  }, 120_000);
+
+  test("a Site's call to an API integration runs although the call's own credential resolve stamps the connection's last use between the fence's reads", async () => {
+    if (!shared) return;
+    // The OpenAPI provider, reachable over loopback in the test environment.
+    const received: (string | null)[] = [];
+    const providerServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        received.push(request.headers.get("x-api-key"));
+        return Response.json({ items: [{ id: "item-1" }] });
+      },
+    });
+    try {
+      const settings = testSettings({
+        productAccessMode: "local",
+        environmentsEncryptionKey: encryptionKey,
+      });
+      // The signed-in person viewing the Site in the Opengeni frame.
+      const access = await bootstrapWorkspace(seed!.db, {
+        accountExternalSource: "opengeni:local",
+        accountExternalId: "default",
+        accountName: "Local",
+        workspaceExternalSource: "opengeni:local",
+        workspaceExternalId: "default",
+        workspaceName: "Local",
+        subjectId: "dev",
+        subjectLabel: "Local dev",
+      });
+      const grant = access.workspaceGrants[0]!;
+      // A workspace connection, as for OneDrive. Every credential resolve of a
+      // real call stamps its last_used_at.
+      const connection = await createConnection(seed!.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        providerDomain: "127.0.0.1",
+        kind: "api_key",
+        credentialEncrypted: encryptEnvironmentValue(
+          environmentsEncryptionKeyBytes(settings)!,
+          JSON.stringify({ headers: { "X-API-Key": "drive-test-key" } }),
+        ),
+        metadata: { displayName: "Shared Drive" },
+        createdBySubjectId: grant.subjectId,
+      });
+      // Installed as an HTTPS API; the compiled operations reach the loopback
+      // provider, as the test environment's destination policy allows.
+      const baseUrl = "https://127.0.0.1/v1/";
+      const providerUrl = `http://127.0.0.1:${providerServer.port}/v1/`;
+      const definitionId = `site-drive-${crypto.randomUUID().slice(0, 8)}`;
+      const revision = compileOpenApiRevision(
+        {
+          openapi: "3.0.3",
+          info: { title: "Drive", version: "1" },
+          servers: [{ url: providerUrl }],
+          components: {
+            securitySchemes: { key: { type: "apiKey", in: "header", name: "X-API-Key" } },
+          },
+          security: [{ key: [] }],
+          paths: {
+            "/items": {
+              get: {
+                operationId: "listItems",
+                summary: "List items",
+                responses: { "200": { description: "The items." } },
+              },
+            },
+          },
+        },
+        { definitionId, sourceUrl: `${providerUrl}openapi.json` },
+      );
+      const installed = await installApiIntegration(seed!.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        subjectId: grant.subjectId,
+        capabilityId: `api:${definitionId}`,
+        pluginKey: `integration/${definitionId}`,
+        serverId: definitionId.replaceAll("-", "_"),
+        name: "Drive",
+        definitionId,
+        definitionProvenance: "workspace",
+        providerDomain: "127.0.0.1",
+        protocol: "openapi",
+        baseUrl,
+        authScheme: { kind: "api_key", carrier: "header", name: "X-API-Key" },
+        connectionId: connection.id,
+        revision,
+      });
+      // The workspace account's route, as an app pins it.
+      const identity = {
+        serverId: mcpAccountRouteId(installed.serverId, connection.id),
+        toolName: revision.tools[0]!.id,
+      };
+      const site = await siteFixture({ grant, identity }, 0);
+      const replica = createApp({
+        settings,
+        db,
+        bus: {} as never,
+        workflowClient: {} as never,
+        objectStorage: null,
+      });
+      const lastUsedAt = async () =>
+        (
+          await shared!.admin<{ last_used_at: Date | null }[]>`
+            select last_used_at from connections where id = ${connection.id}::uuid`
+        )[0]!.last_used_at;
+      expect(await lastUsedAt()).toBeNull();
+
+      const response = await replica.request(
+        `http://localhost/v1/workspaces/${grant.workspaceId}/tools/invoke`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            target: { identity },
+            operationId: crypto.randomUUID(),
+            arguments: {},
+            siteArtifactId: site.siteArtifactId,
+            siteVersionId: site.siteVersionId,
+          }),
+        },
+      );
+      const body = await response.text();
+      // Before the fix: 502 tool_outcome_unknown, because the fence's second
+      // read saw the last_used_at this very call had just stamped.
+      expect({ status: response.status, body }).toMatchObject({ status: 200 });
+      expect(body).not.toContain("tool_outcome_unknown");
+      expect(body).toContain("item-1");
+      // The provider was called once, with the real resolved credential, and
+      // the resolve stamped the connection between the fence's two reads.
+      expect(received).toEqual(["drive-test-key"]);
+      expect(await lastUsedAt()).not.toBeNull();
+    } finally {
+      providerServer.stop(true);
     }
   }, 120_000);
 

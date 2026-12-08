@@ -18,6 +18,8 @@ const ARTIFACT_OUTBOX_CAPABILITY_ROUTINES = [
 
 const ARTIFACT_MATERIALIZER_CAPABILITY_ROUTINES = [
   "claim_editable_artifact_materializations(text, integer, integer, name)",
+  // Migration 1858: the control worker's PDF conversion claim.
+  "claim_editable_artifact_conversions(text, integer, integer, name)",
   "renew_editable_artifact_materialization(uuid, uuid, text, text, text, integer, integer, name)",
   "succeed_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, text, text, bigint, text, text, timestamp with time zone, name)",
   "fail_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, name)",
@@ -51,7 +53,8 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * due inventory (0935), the recording retention sweep's due inventory (0946),
  * the lookup of whose personal machine a chat runs on (0978), the re-arm of
  * the running commands a returning runner did not answer for (0984), the
- * control worker's content-free queued-turn hold summary (0988), the API's
+ * control worker's content-free queued-turn hold summary (0988; since 1485
+ * also the turns parked waiting for subscription capacity), the API's
  * inventory of browsers an agent session holds (1002), the only writer of
  * the EU-only inference setting and its history (1060), the secret history
  * scrub's reader and cell writer (1091), the subscription
@@ -63,7 +66,27 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * names-only member list (1211), the Slack agent update sweeper's
  * ids-only inventory of installations that send updates (1153) and the
  * recording compaction sweep's inventory of meeting tracks not yet kept
- * compact (1240). Each is
+ * compact (1240), and the session storage pass's inventory of sessions with
+ * content to collect and its collector of unreferenced content blobs (1359),
+ * and the sandbox reaper's inventory of cold sandboxes whose chats are all
+ * archived (1404), the organization-wide sandbox counts behind
+ * plan-tiered sandbox limits (1475), and the deployment-wide check of
+ * which Nango connections a live connection still stands for (1482), the
+ * unpaid sandbox fleet counts behind the fleet limits (1486), and the
+ * deployment-wide listing of live Nango rows' owners for the Nango sweep
+ * (1487), and the managed warm box count fleet pressure reads (1492), and
+ * the subscription needs-sign-in notice sync (1503), and the one-statement
+ * lookup of the Slack event sources a shared Slack bot reaches (1552), and
+ * the inbox notice sync for a blocked automation with no chat (1562), and
+ * the admins' inbox notice when a member asks for a connection (1599), and
+ * the deployment-wide checks for connections sharing one provider OAuth
+ * grant (1611, granted with the Google family pinned by 1694), and the
+ * Slack answer pump's check whether any thread waits for an answer (1711),
+ * and the idle pumps' read of when their work next comes due (1714), and
+ * the control worker's content-free count of automations by trigger kind
+ * and status (1746), and one keyset page of an organization's shared
+ * workspaces (1917).
+ * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
  * DEFERRED_RUNTIME_PRIVATE_ROUTINES.
@@ -95,6 +118,29 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "list_due_slack_agent_update_installations_v1(integer)",
   "list_organization_compute_v1(uuid, uuid, text)",
   "list_uncompacted_recording_tracks_v1(integer, text)",
+  "end_agent_call_rings_v1(uuid)",
+  "session_content_garbage_candidates_v1(integer)",
+  "collect_session_content_garbage_v1(uuid, uuid, integer)",
+  "cold_sandboxes_of_archived_chats_v1(integer, uuid, uuid, integer)",
+  "organization_warm_sandbox_counts_v1(uuid, text, uuid)",
+  "nango_connections_in_use_v1(text[])",
+  "nango_live_connection_owners_v1(text, text, text, integer)",
+  "sandbox_unpaid_fleet_v1(uuid, boolean)",
+  "sandbox_fleet_warm_boxes_v1()",
+  "discard_refused_session_create_v1(uuid, uuid)",
+  "sync_subscription_relogin_notice_v1(uuid)",
+  "deliver_app_notification_v1(uuid)",
+  "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
+  "sync_scheduled_task_blocker_inbox_notice_v1(uuid)",
+  "account_deletion_user_v1(text, jsonb)",
+  "account_deletion_work_v1(text, jsonb)",
+  "request_setup_connection_v1(uuid, uuid, text, text, text, text)",
+  "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])",
+  "oauth_grant_reauth_siblings_v1(uuid, text, text[], text[], text, text[], text[])",
+  "slack_interaction_delivery_open_v1()",
+  "queue_earliest_due_v1(text)",
+  "summarize_automation_inventory_v1()",
+  "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
 ] as const;
 
 /**
@@ -119,29 +165,55 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1172 withholds the lock-free external identity read; until it is granted,
  * authenticating an external user takes the organization membership fence
  * exclusively, as before.
- * 1218 withholds the organization vault list; until it is granted, the API
- * lists the organization vaults that work in the current workspace and says
- * the list is incomplete.
+ * 1218 withheld the organization vault list and 1224 the organization machine
+ * and rig list; 1272 granted both.
  * 1211 withholds the names-only member list; until it is granted, members
  * get no names (as before).
  * 1153 withholds the Slack agent update sweeper's inventory; until it is
  * granted, the sweeper finds nothing and sends no update messages.
- * 1224 withholds the organization machine and rig list the same way as the
- * vault list.
- * 1240 withholds the inventory of meeting tracks not yet kept compact; until
- * it is granted, existing meetings keep their audio as it is and only new
- * transcripts keep it compact.
+ * 1240 withheld the inventory of meeting tracks not yet kept compact, 1282
+ * granted it, 1283 withheld it again and 1361 grants it.
+ * 1344 withholds the end of a call's ring on the other phones; until it is
+ * granted, settling a call sends no ended push and those phones ring out.
+ * 1359 withheld the session content collector and its inventory and 1697
+ * granted them.
+ * 1404 withheld the inventory of cold sandboxes whose chats are all archived
+ * and 1502 grants it.
+ * 1475 withheld the organization-wide sandbox counts and 1479 granted them.
+ * 1482 withheld the check of which Nango connections a live connection
+ * stands for and 1487 the listing of live Nango rows' owners; 1499 granted
+ * both.
+ * 1486 withheld the unpaid sandbox fleet counts and 1490 granted them.
+ * 1492 withheld the managed warm box count and 1575 granted it.
+ * 1501 withholds the discard of a refused keyed session create; until it is
+ * granted, such a shell stays (as before).
+ * 1503 withholds the subscription needs-sign-in notice sync; until it is
+ * granted, only a status write by the tables' owner (the definer that records
+ * a model request refused after refresh, and the migration's backfill) opens
+ * or resolves a notice, and the person dismisses one left after a reconnect.
+ * 1552 withholds the shared Slack bot's one-statement source lookup; until it
+ * is granted, a Slack callback keeps 1538's per-workspace probe.
+ * 1599 withheld the admins' notice for a member's connection request and 1679
+ * granted it.
+ * 1711 withheld the check whether any Slack thread waits for its chat's
+ * answer and 1714 the idle pumps' read of when their work next comes due;
+ * 1715 granted both.
+ * 1746 withholds the automation inventory summary; until it is granted, the
+ * control worker does not export the opengeni_automations gauge.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
   "session_secret_redaction_rows_v1(uuid, uuid[], text, uuid, integer)",
   "redact_session_secret_cells_v1(uuid, text, jsonb)",
-  "read_external_identity_v1(uuid, text, text)",
-  "list_organization_vaults_v1(uuid, jsonb)",
   "list_organization_member_names_v1(uuid)",
   "list_due_slack_agent_update_installations_v1(integer)",
-  "list_organization_compute_v1(uuid, uuid, text)",
-  "list_uncompacted_recording_tracks_v1(integer, text)",
+  "end_agent_call_rings_v1(uuid)",
+  "discard_refused_session_create_v1(uuid, uuid)",
+  "sync_subscription_relogin_notice_v1(uuid)",
+  "deliver_app_notification_v1(uuid)",
+  "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
+  "summarize_automation_inventory_v1()",
+  "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -152,6 +224,8 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
 const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   Record<(typeof RUNTIME_DEFINER_ROUTINES)[number], readonly string[]>
 > = {
+  "account_deletion_user_v1(text, jsonb)": ["account_deletion_requests"],
+  "account_deletion_work_v1(text, jsonb)": ["account_deletion_requests"],
   "list_due_event_trigger_tasks_v1(integer)": ["scheduled_task_event_settings"],
   "prune_event_intake_v1(integer, integer, integer)": ["event_deliveries", "inbound_events"],
   "list_stalled_recording_work_v1(integer)": ["recording_transcript_versions", "recordings"],
@@ -169,7 +243,14 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "organization_memberships",
   ],
   "rearm_unanswered_connected_commands(uuid, uuid, text)": ["session_background_commands"],
-  "summarize_queued_turns_by_hold()": ["session_turns", "sessions", "workspace_inference_controls"],
+  "summarize_queued_turns_by_hold()": [
+    "session_turns",
+    "sessions",
+    "workspace_inference_controls",
+    "subscription_capacity_waiters",
+    "session_turn_attempts",
+    "session_goals",
+  ],
   "list_agent_held_browser_sessions(integer, bigint)": [
     "browser_sessions",
     "browser_session_associations",
@@ -240,6 +321,109 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "recording_tracks",
     "recording_chunks",
     "recording_transcript_versions",
+  ],
+  "end_agent_call_rings_v1(uuid)": [
+    "agent_calls",
+    "opengeni_private.native_push_deliveries",
+    "opengeni_private.native_push_devices",
+  ],
+  "session_content_garbage_candidates_v1(integer)": [
+    "session_attempt_model_context_snapshots",
+    "sessions",
+    "opengeni_private.session_content_collections",
+  ],
+  "collect_session_content_garbage_v1(uuid, uuid, integer)": [
+    "sessions",
+    "session_attempt_model_context_snapshots",
+    "session_attempt_tool_catalogs",
+    "session_content_blobs",
+    "opengeni_private.session_content_collections",
+  ],
+  "cold_sandboxes_of_archived_chats_v1(integer, uuid, uuid, integer)": [
+    "sandbox_leases",
+    "sessions",
+  ],
+  "organization_warm_sandbox_counts_v1(uuid, text, uuid)": [
+    "sandbox_leases",
+    "sandbox_lease_holders",
+    "workspaces",
+  ],
+  "nango_connections_in_use_v1(text[])": ["connections"],
+  "slack_interaction_delivery_open_v1()": [
+    "slack_interactions",
+    "sessions",
+    "opengeni_private.maintenance_claim_capabilities",
+  ],
+  "queue_earliest_due_v1(text)": [
+    "workspace_webhook_deliveries",
+    "organization_webhook_deliveries",
+    "opengeni_private.usage_maintenance_due",
+    "scheduled_task_event_settings",
+    "mcp_event_subscriptions",
+    "event_source_feeds",
+    "account_deletion_requests",
+    "scheduled_task_schedule_outbox",
+  ],
+  "nango_live_connection_owners_v1(text, text, text, integer)": ["connections"],
+  "summarize_automation_inventory_v1()": ["scheduled_tasks", "scheduled_task_event_settings"],
+  "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)": [
+    "workspaces",
+    "organization_memberships",
+  ],
+  "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])": [
+    "connections",
+    "opengeni_private.organization_tenancy_inventory_capabilities",
+  ],
+  "oauth_grant_reauth_siblings_v1(uuid, text, text[], text[], text, text[], text[])": [
+    "connections",
+    "opengeni_private.organization_tenancy_inventory_capabilities",
+  ],
+  "sandbox_unpaid_fleet_v1(uuid, boolean)": [
+    "sandbox_leases",
+    "usage_events",
+    "opengeni_private.modal_inventory_read_capabilities",
+  ],
+  "sandbox_fleet_warm_boxes_v1()": [
+    "sandbox_leases",
+    "opengeni_private.modal_inventory_read_capabilities",
+  ],
+  "discard_refused_session_create_v1(uuid, uuid)": [
+    "sessions",
+    "session_events",
+    "session_turns",
+    "session_create_idempotency_guard",
+  ],
+  "sync_subscription_relogin_notice_v1(uuid)": [
+    "subscription_connections",
+    "organization_memberships",
+    "workspace_memberships",
+    "auth_sessions",
+    "opengeni_private.inbox_items",
+    "opengeni_private.native_push_devices",
+    "opengeni_private.native_push_deliveries",
+  ],
+  "sync_scheduled_task_blocker_inbox_notice_v1(uuid)": [
+    "scheduled_tasks",
+    "scheduled_task_blocker_reviews",
+    "opengeni_private.inbox_items",
+  ],
+  "request_setup_connection_v1(uuid, uuid, text, text, text, text)": [
+    "workspaces",
+    "organization_memberships",
+    "workspace_memberships",
+    "opengeni_private.inbox_items",
+  ],
+  "deliver_app_notification_v1(uuid)": [
+    "app_notifications",
+    "auth_sessions",
+    "opengeni_private.inbox_items",
+    "opengeni_private.native_push_devices",
+    "opengeni_private.native_push_deliveries",
+  ],
+  "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)": [
+    "event_sources",
+    "connections",
+    "opengeni_private.organization_tenancy_inventory_capabilities",
   ],
 };
 
@@ -340,10 +524,15 @@ export const MAINTENANCE_PROBE_TABLES = MAINTENANCE_PROBE_SOURCES.map(
 export const MAINTENANCE_PRIVATE_TABLES = [
   ...MAINTENANCE_PROBE_TABLES,
   "maintenance_claim_capabilities",
+  // Migration 1800: what each maintenance operation's claim grants.
+  "maintenance_claim_grants",
 ];
 export const MAINTENANCE_PROBE_OWNER_ROUTINES = [
   ...MAINTENANCE_PROBE_TABLES.map((name) => `${name}_sync()`),
   "maintenance_probe_output_runner_eligible_v1(uuid, uuid, text)",
+  // Migration 1800: opens an operation's claim only where row security
+  // applies to the owner (an invoker routine the owner's definers call).
+  "maintenance_claim_open(text)",
   "maintenance_claim_wakes_inner(integer)",
   "maintenance_claim_snapshots_inner(integer)",
   "maintenance_claim_titles_inner(integer)",
@@ -456,10 +645,28 @@ const MCP_OPERATION_AUTHORITY_TABLES = [
   "scheduled_task_runs",
 ] as const;
 const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
+  // Migration 1557: called only behind the existing vault routine grants.
+  "vault_turn_context(uuid, uuid, uuid, uuid)",
+  "human_input_secret_target_reachable(jsonb, jsonb, text, uuid)",
+  "human_input_secret_save_targets(jsonb, uuid, uuid)",
+  "vault_secure_answer_matches(jsonb, vault_items)",
   "wake_teams_route_for_session_event()",
   // Migration 1213: clears a new session's archive marker; triggers fire
   // without the inserting role holding EXECUTE.
   "session_insert_not_archived()",
+  // Migration 1503: the sign-in stamp and needs-sign-in notice triggers on
+  // subscription connections. Triggers fire without the writing role
+  // holding EXECUTE.
+  "stamp_subscription_connection_sign_in()",
+  "subscription_connection_relogin_notice()",
+  // Migration 1543: the app notification trigger (an invoker trigger that
+  // calls deliver_app_notification_v1 once the runtime may). Triggers fire
+  // without the inserting role holding EXECUTE.
+  "deliver_app_notification()",
+  // Migration 1562: the blocked automation inbox notice trigger (an invoker
+  // trigger that calls sync_scheduled_task_blocker_inbox_notice_v1 once the
+  // runtime may). Triggers fire without the writing role holding EXECUTE.
+  "scheduled_task_blocker_inbox_notice()",
   "sync_usage_maintenance_due()",
   "arm_usage_allowances_for_membership()",
   ...MAINTENANCE_PROBE_OWNER_ROUTINES,
@@ -565,6 +772,9 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // Migration 0782: the owner-run trigger that leaves a release hold when a
   // published Site's hostname row is deleted (the app cannot write holds).
   "hold_deleted_site_hostname()",
+  // Migration 1858: keeps a materialization job's PDF source fixed; triggers
+  // fire without the writing role holding EXECUTE.
+  "guard_editable_artifact_materialization_source()",
   ...ARTIFACT_OUTBOX_CAPABILITY_ROUTINES,
   ...ARTIFACT_MATERIALIZER_CAPABILITY_ROUTINES,
   ...ARTIFACT_LIVE_TICKET_INTERNAL_ROUTINES,
@@ -579,13 +789,9 @@ const GOOGLE_DRIVE_DOCUMENT_CITATION_ROUTINE =
 const GOOGLE_DRIVE_AUTHORITY_TABLES = [
   "connections",
   "files",
-  "google_drive_object_acl_evidence",
-  "google_drive_object_acl_principals",
   "knowledge_document_versions",
   "knowledge_providers",
   "knowledge_source_objects",
-  "knowledge_source_sync_index_obligations",
-  "knowledge_source_sync_states",
   "knowledge_sources",
 ] as const;
 const KNOWLEDGE_SOURCE_SYNC_LOCK_AUTHORITY_TABLES = [
@@ -1854,15 +2060,10 @@ const RUNTIME_TARGET_SCHEMA_PUBLIC_POLICY_PREDICATE_ROUTINE_SET = new Set<string
 );
 
 /**
- * 1243/1244 agents: SECURITY INVOKER trigger functions. The legacy sync
- * triggers mirror bot_templates and slack_agents writes into the agents
- * tables; the guard keeps sessions.agent_id immutable once set.
+ * 1243/1244 agents: SECURITY INVOKER trigger functions. The guard keeps
+ * sessions.agent_id immutable once set.
  */
-const AGENTS_TRIGGER_ROUTINES = [
-  "sync_agent_from_bot_template()",
-  "sync_agent_from_slack_agent()",
-  "guard_session_agent_id_immutable()",
-] as const;
+const AGENTS_TRIGGER_ROUTINES = ["guard_session_agent_id_immutable()"] as const;
 
 /** Owner-internal helpers that must exist but must never be callable by the runtime role. */
 export const RUNTIME_TARGET_SCHEMA_FORBIDDEN_ROUTINES = [
@@ -1888,6 +2089,10 @@ export const RUNTIME_TARGET_SCHEMA_FORBIDDEN_ROUTINES = [
   "validate_usage_allowance_rule(jsonb)",
   "guard_slack_file_upload_operation()",
   ...AGENTS_TRIGGER_ROUTINES,
+  // 1276: refuses agent-chat claims from workers without the agent layer.
+  "guard_agent_instructions_claim_protocol()",
+  // 1505: refuses organization-agent chat claims from workers without that support.
+  "guard_org_agent_claim_protocol()",
   ...SESSION_USAGE_LIMIT_INTERNAL_ROUTINES,
   ADDITIONAL_ORGANIZATION_SESSION_TENANCY_ACTIVATION_ROUTINE,
   AUTOMATIC_SESSION_TITLE_QUARANTINE_FENCE_ROUTINE,
@@ -1897,6 +2102,9 @@ export const RUNTIME_TARGET_SCHEMA_FORBIDDEN_ROUTINES = [
   TENANCY_BACKFILL_ACTIVATION_EVIDENCE_ROUTINE,
   VERIFIED_SIGNUP_TRIAL_SWITCH_SETTER_ROUTINE,
   "set_credit_promotion_policy(jsonb, text, text)",
+  // 1406_nango_integrations: owner-only operator setter and export.
+  "set_integration_backend(text, text, text, boolean, jsonb, text, text)",
+  "nango_affected_connections(text)",
   "set_subscription_plan_catalog(jsonb, text, text)",
   MANAGED_AUTH_NEW_SIGNUPS_SWITCH_SETTER_ROUTINE,
   ...DOCUMENT_MIGRATION_AUDIT_INTERNAL_ROUTINES,
@@ -1907,12 +2115,18 @@ export const RUNTIME_TARGET_SCHEMA_INVOKER_ROUTINES = [
   "set_subscription_plan_catalog(jsonb, text, text)",
   "scheduled_task_is_exhausted(uuid)",
   "set_credit_promotion_policy(jsonb, text, text)",
+  "set_integration_backend(text, text, text, boolean, jsonb, text, text)",
+  "nango_affected_connections(text)",
   CLAUDE_SNAPSHOT_VALIDATOR_ROUTINE,
   "usage_allowance_period(jsonb, timestamp with time zone)",
   "validate_usage_allowance_config(jsonb)",
   "validate_usage_allowance_rule(jsonb)",
   "guard_slack_file_upload_operation()",
   ...AGENTS_TRIGGER_ROUTINES,
+  // 1276: refuses agent-chat claims from workers without the agent layer.
+  "guard_agent_instructions_claim_protocol()",
+  // 1505: refuses organization-agent chat claims from workers without that support.
+  "guard_org_agent_claim_protocol()",
   SESSION_USAGE_LIMIT_STATE_ROUTINE,
   ...SESSION_USAGE_LIMIT_AMOUNT_ROUTINES,
   "resolve_workspace_codex_subscription_source(uuid, uuid)",
@@ -1929,22 +2143,37 @@ const RUNTIME_TARGET_SCHEMA_INVOKER_ROUTINE_SET = new Set<string>(
  * commit as the migration so startup cannot silently accept an unreviewed gap.
  */
 export const FORCE_RLS_TABLES = [
+  "account_deletion_requests",
   "additional_organization_creation_receipts",
   "agent_call_host_phones",
   "agent_calls",
   "agent_instruction_operations",
   "agent_learning_revisions",
   "agent_learning_snapshots",
+  "agent_publish_operations",
   "agent_revisions",
   "agent_run_states",
   "agent_slack_installs",
+  "agent_workspace_access",
   "agents",
+  "ai_processing_consents",
   "api_keys",
+  "app_notifications",
+  "app_package_exports",
+  "app_package_installs",
+  "app_package_snapshots",
+  "app_server_runs",
+  "app_sync_keys",
+  "app_sync_queue",
+  "app_sync_subscriptions",
+  "app_webhooks",
   "attached_browser_devices",
   "attached_browser_inventories",
   "audit_events",
   "auth_runs",
+  "automation_run_counters",
   "automation_run_event_links",
+  "automation_run_outcome_events",
   "automation_runs",
   "automation_sources",
   "automation_templates",
@@ -1954,13 +2183,13 @@ export const FORCE_RLS_TABLES = [
   "billing_auto_top_up_mutations",
   "billing_auto_top_up_operations",
   "billing_auto_top_up_settings",
+  "billing_card_verifications",
   "billing_credit_alert_settings",
   "billing_credit_notification_deliveries",
   "billing_credit_notification_recipients",
   "billing_credit_notifications",
   "billing_customers",
   "billing_subscription_operations",
-  "bot_templates",
   "browser_identities",
   "browser_revision_components",
   "browser_revisions",
@@ -1987,6 +2216,7 @@ export const FORCE_RLS_TABLES = [
   "capability_plugins",
   "capability_skill_facets",
   "capability_skill_files",
+  "card_verification_gate_revisions",
   "channels",
   "claude_capacity_waiters",
   "claude_credential_leases",
@@ -2023,7 +2253,13 @@ export const FORCE_RLS_TABLES = [
   "connector_action_requests",
   "credential_profiles",
   "credit_debit_allocations",
+  // 1576_credit_ledger_account_totals: per-account ledger sums its triggers keep.
+  "credit_ledger_account_totals",
   "credit_ledger_entries",
+  // 1871_deleted_session_usage_identity: turns of deleted sessions.
+  "deleted_session_turns",
+  // 1871_deleted_session_usage_identity: sessions a workspace deleted.
+  "deleted_sessions",
   "device_enrollment_requests",
   "document_authority_reclassifications",
   "document_bases",
@@ -2048,8 +2284,12 @@ export const FORCE_RLS_TABLES = [
   "editable_artifact_undo_claims",
   "editable_artifact_versions",
   "editable_artifacts",
+  "end_user_tool_credentials",
   "enrollment_token_redemptions",
   "enrollments",
+  "entra_sso_connections",
+  "entra_sso_domains",
+  "entra_sso_users",
   "event_deliveries",
   "event_source_feeds",
   "event_sources",
@@ -2065,9 +2305,10 @@ export const FORCE_RLS_TABLES = [
   "generated_image_artifacts",
   "generated_video_artifacts",
   "github_installation_repositories",
+  "github_installation_repository_removals",
   "github_installations",
-  "google_drive_object_acl_evidence",
-  "google_drive_object_acl_principals",
+  // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
+  "github_webhook_reconciliations",
   "governed_learning_activation_receipts",
   "governed_learning_activation_undo_receipts",
   "governed_learning_decision_receipts",
@@ -2085,6 +2326,7 @@ export const FORCE_RLS_TABLES = [
   "image_generation_operations",
   "import_batches",
   "inbound_events",
+  "integration_backend_revisions",
   "integration_facet_binding_owners",
   "integration_facet_bindings",
   "integration_facet_definitions",
@@ -2123,11 +2365,6 @@ export const FORCE_RLS_TABLES = [
   "knowledge_review_batches",
   "knowledge_source_acl_versions",
   "knowledge_source_objects",
-  "knowledge_source_sync_index_obligations",
-  "knowledge_source_sync_item_outcomes",
-  "knowledge_source_sync_object_observations",
-  "knowledge_source_sync_states",
-  "knowledge_source_sync_wakes",
   "knowledge_sources",
   "knowledge_sync_runs",
   "machine_metrics_latest",
@@ -2142,14 +2379,17 @@ export const FORCE_RLS_TABLES = [
   "managed_auth_session_set_operations",
   "managed_auth_session_sets",
   "managed_sign_in_method_operations",
+  "mcp_connection_rate_limits",
   "mcp_event_subscriptions",
   "mcp_operations",
   "memory_slack_publication_configurations",
   "memory_slack_publication_receipts",
   "memory_slack_publications",
+  "model_call_credit_holds",
   "model_call_fact_reconciliation_candidates",
   "model_call_fact_reconciliation_progress",
   "model_call_facts",
+  "nango_usage_events",
   "network_routes",
   "new_session_drafts",
   "organization_agent_admin_access",
@@ -2158,12 +2398,23 @@ export const FORCE_RLS_TABLES = [
   "organization_company_profile_agent_policies",
   "organization_company_profile_agent_policy_events",
   "organization_connectors",
+  "organization_console_audit_events",
+  "organization_console_roles",
   "organization_credential_providers",
+  "organization_end_user_labels",
+  "organization_end_user_profiles",
+  "organization_identity_issuers",
   "organization_inference_residency",
   "organization_inference_residency_events",
   "organization_integration_policies",
   "organization_integration_policy_operations",
   "organization_invitation_binding_events",
+  "organization_managed_workspaces",
+  "organization_mcp_assertion_replays",
+  "organization_mcp_connection_settings",
+  "organization_mcp_trusted_issuer_events",
+  "organization_mcp_trusted_issuer_subjects",
+  "organization_mcp_trusted_issuers",
   "organization_membership_invitations",
   "organization_membership_lifecycle_events",
   "organization_membership_operation_receipts",
@@ -2188,8 +2439,10 @@ export const FORCE_RLS_TABLES = [
   "organization_recovery_policies",
   "organization_recovery_policy_heads",
   "organization_service_accounts",
+  "organization_session_review_settings",
   "organization_shared_workspace_administration_capabilities",
   "organization_skill_reach",
+  "organization_tool_servers",
   "organization_user_resource_authorities",
   "organization_user_resource_grants",
   "organization_user_retention_deletion_events",
@@ -2208,6 +2461,9 @@ export const FORCE_RLS_TABLES = [
   "personal_github_repository_selection_heads",
   "personal_github_repository_selection_operations",
   "personal_github_repository_selections",
+  // 1723_personal_instructions_and_prompt_persona: own-subject instruction text.
+  "personal_instruction_heads",
+  "personal_instruction_revisions",
   "personal_resource_once_consumption_receipts",
   "plan_credit_periods",
   "pr_review_app_registrations",
@@ -2228,6 +2484,8 @@ export const FORCE_RLS_TABLES = [
   "recording_notes",
   "recording_people",
   "recording_segment_edits",
+  // 1570_recording_shares: the team workspace a Personal workspace meeting is shared with.
+  "recording_shares",
   "recording_speaker_assignments",
   "recording_speaker_voices",
   "recording_tracks",
@@ -2240,6 +2498,8 @@ export const FORCE_RLS_TABLES = [
   "remember_knowledge_confirmation_receipts",
   "remember_knowledge_memory_materializations",
   "retained_screenshot_artifacts",
+  // 1884: retired group IDs must not be admitted again after tree deletion.
+  "retired_session_sandbox_groups",
   "rig_changes",
   "rig_versions",
   "rigs",
@@ -2256,6 +2516,8 @@ export const FORCE_RLS_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
+  // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
+  "scheduled_task_fire_state",
   "scheduled_task_personal_resource_authorities",
   "scheduled_task_personal_resource_snapshots",
   "scheduled_task_reusable_connection_materializations",
@@ -2266,6 +2528,7 @@ export const FORCE_RLS_TABLES = [
   "scheduled_task_run_personal_resource_snapshots",
   "scheduled_task_runs",
   "scheduled_task_schedule_outbox",
+  "scheduled_task_start_pacing",
   "scheduled_tasks",
   "secret_approval_rules",
   "secret_use_approvals",
@@ -2293,6 +2556,7 @@ export const FORCE_RLS_TABLES = [
   "session_list_snapshots",
   "session_mcp_servers",
   "session_message_search_texts",
+  "session_opening_search",
   "session_pending_tool_calls",
   "session_pins",
   "session_realtime_connections",
@@ -2300,7 +2564,9 @@ export const FORCE_RLS_TABLES = [
   "session_realtime_entries",
   "session_realtime_modes",
   "session_recordings",
+  "session_secret_redactions",
   "session_share_links",
+  "session_skill_sets",
   "session_spawn_denials",
   "session_stream_acknowledgments",
   "session_system_update_outbox",
@@ -2311,6 +2577,9 @@ export const FORCE_RLS_TABLES = [
   "session_title_operations",
   "session_turn_app_action_grants",
   "session_turn_attempts",
+  // 1663_session_turn_credit_totals: per-turn credit sums its triggers keep.
+  "session_turn_credit_calls",
+  "session_turn_credit_totals",
   "session_turn_machine_consents",
   "session_turn_startup_milestones",
   "session_turns",
@@ -2321,11 +2590,16 @@ export const FORCE_RLS_TABLES = [
   "session_work_claims",
   "session_workflow_wake_outbox",
   "sessions",
+  "sidebar_layouts",
   "site_abuse_reports",
   "site_auth_codes",
   "site_auth_connections",
+  "site_data_badge_changes",
+  "site_data_badge_matches",
+  "site_data_changes",
   "site_data_collections",
   "site_data_files",
+  "site_data_insert_keys",
   "site_data_rate_windows",
   "site_data_record_values",
   "site_data_records",
@@ -2353,6 +2627,8 @@ export const FORCE_RLS_TABLES = [
   "site_sql_rate_windows",
   "site_sql_usage",
   "site_tool_allowances",
+  "site_tool_data_resets",
+  "site_tool_data_sources",
   "site_viewer_sessions",
   "skill_config_conversion_receipts",
   "skill_source_bindings",
@@ -2364,7 +2640,6 @@ export const FORCE_RLS_TABLES = [
   "slack_agent_update_recipients",
   "slack_agent_update_settings",
   "slack_agent_user_states",
-  "slack_agents",
   "slack_app_home_refreshes",
   "slack_ask_forms",
   "slack_bot_delete_operations",
@@ -2409,12 +2684,20 @@ export const FORCE_RLS_TABLES = [
   "task_note_replacement_receipts",
   "task_note_write_capabilities",
   "task_notes",
+  "teams_bot_chat_choices",
+  "teams_bot_context_cutoffs",
+  "teams_bot_context_messages",
   "teams_bot_inbox",
   "teams_bot_installations",
   "teams_bot_links",
+  "teams_bot_onboarding_limits",
   "teams_bot_outbox",
   "teams_bot_proofs",
+  "teams_bot_reply_claims",
+  "teams_bot_route_prompt_options",
+  "teams_bot_route_prompts",
   "teams_bot_routes",
+  "teams_bot_welcomes",
   "temporal_schedule_cleanup_outbox",
   "tenancy_backfill_receipts",
   "tenancy_backfill_unresolved_rows",
@@ -2427,10 +2710,14 @@ export const FORCE_RLS_TABLES = [
   "turn_personal_resource_attachment_receipts",
   "turn_personal_resource_once_receipts",
   "turn_personal_resource_snapshots",
+  "turn_timing_profiles",
   "usage_events",
+  "user_appearance_preferences",
   "vault_field_versions",
   "vault_item_fields",
   "vault_item_name_aliases",
+  // 1563_vault_item_use_only: marks that an item's values are never shown again.
+  "vault_item_use_only",
   "vault_items",
   "vault_name_aliases",
   "vault_passkey_leases",
@@ -2442,10 +2729,14 @@ export const FORCE_RLS_TABLES = [
   "workspace_artifact_uploads",
   "workspace_artifact_versions",
   "workspace_artifacts",
+  // 1877_workspace_aws_roles: the IAM role a workspace's agent commands assume.
+  "workspace_aws_roles",
   "workspace_captures",
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
   "workspace_credential_providers",
+  // 1908_workspace_deletion_cleanup_outbox: a deleted workspace's objects outside Postgres, awaiting removal.
+  "workspace_deletion_cleanup_outbox",
   "workspace_gateway_custom_models",
   "workspace_inference_controls",
   "workspace_instruction_policy_activation_events",
@@ -2517,8 +2808,23 @@ export const RUNTIME_FULL_DML_TABLES = [
   "agent_run_states",
   // 1243_agents: the agent directory and its Slack installations.
   "agent_slack_installs",
+  "agent_workspace_access",
   "agents",
   "api_keys",
+  // 1542_app_package_exports: stored app package files and their sweep.
+  "app_package_exports",
+  // 1669_app_package_installs: installed app packages and their saved earlier states.
+  "app_package_installs",
+  "app_package_snapshots",
+  // 1554_app_server_code: runs of an app's server code (inserts, prune deletes).
+  "app_server_runs",
+  // 1541_app_sync_paging_and_leases: the keys each sync wrote (removeMissing).
+  "app_sync_keys",
+  // 1520_app_data_sync: App data sync executor queue and personal opt-ins.
+  "app_sync_queue",
+  "app_sync_subscriptions",
+  // 1543_app_webhooks_and_notifications: an app's inbound webhook addresses.
+  "app_webhooks",
   "audit_events",
   "auth_identities",
   "auth_passkeys",
@@ -2527,6 +2833,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "auth_users",
   "auth_verifications",
   "automation_run_event_links",
+  "automation_run_outcome_events",
   "automation_runs",
   "automation_sources",
   "automation_templates",
@@ -2538,7 +2845,6 @@ export const RUNTIME_FULL_DML_TABLES = [
   "billing_credit_notification_deliveries",
   "billing_credit_notifications",
   "billing_customers",
-  "bot_templates",
   "browser_session_associations",
   "capability_catalog_items",
   "capability_component_owners",
@@ -2567,8 +2873,13 @@ export const RUNTIME_FULL_DML_TABLES = [
   "document_chunks",
   "documents",
   "editable_artifact_replica_leases",
+  "end_user_tool_credentials",
   "enrollment_token_redemptions",
   "enrollments",
+  // 1703_microsoft_sign_in_entra_sso: an organization's Entra SSO connection, domains and users.
+  "entra_sso_connections",
+  "entra_sso_domains",
+  "entra_sso_users",
   "event_deliveries",
   "event_ingress_routes",
   "event_source_feeds",
@@ -2579,7 +2890,10 @@ export const RUNTIME_FULL_DML_TABLES = [
   "generated_image_artifacts",
   "generated_video_artifacts",
   "github_installation_repositories",
+  "github_installation_repository_removals",
   "github_installations",
+  // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
+  "github_webhook_reconciliations",
   "host_mcp_bindings",
   "host_mcp_delegations",
   "image_generation_operations",
@@ -2590,15 +2904,11 @@ export const RUNTIME_FULL_DML_TABLES = [
   "integration_oauth_clients",
   "integration_oauth_pending_states",
   "integration_oauth_state_nonces",
-  "knowledge_source_sync_index_obligations",
-  "knowledge_source_sync_item_outcomes",
-  "knowledge_source_sync_object_observations",
-  "knowledge_source_sync_states",
-  "knowledge_source_sync_wakes",
   "machine_metrics_latest",
   "machine_metrics_series",
   "machine_removal_operations",
   "managed_accounts",
+  "mcp_connection_rate_limits",
   "mcp_event_subscriptions",
   "mcp_oauth_access_tokens",
   "mcp_oauth_authorization_codes",
@@ -2608,6 +2918,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "memory_slack_publication_configurations",
   "memory_slack_publication_receipts",
   "memory_slack_publications",
+  // 1295_model_call_credit_holds: in-flight model call holds, deleted at settlement.
+  "model_call_credit_holds",
   "model_call_fact_reconciliation_candidates",
   "model_call_fact_reconciliation_progress",
   "model_call_facts",
@@ -2617,15 +2929,30 @@ export const RUNTIME_FULL_DML_TABLES = [
   "organization_codex_rotation_settings",
   "organization_connectors",
   "organization_credential_providers",
+  // 1510: end-user display name and email; erased when the end user is offboarded.
+  "organization_end_user_profiles",
+  "organization_identity_issuers",
+  "organization_managed_workspaces",
+  "organization_mcp_assertion_replays",
+  // 1516: a connected agent's default workspace and app data reach.
+  "organization_mcp_connection_settings",
+  "organization_mcp_trusted_issuer_events",
+  "organization_mcp_trusted_issuer_subjects",
+  "organization_mcp_trusted_issuers",
   "organization_model_defaults",
   "organization_model_provider_connection_operations",
   "organization_model_provider_connections",
   "organization_model_provider_custom_models",
   "organization_privacy_preferences",
   "organization_service_accounts",
+  "organization_session_review_settings",
   "organization_skill_reach",
+  "organization_tool_servers",
   "organization_webhook_deliveries",
   "organization_webhooks",
+  // 1723_personal_instructions_and_prompt_persona: own-subject instruction text.
+  "personal_instruction_heads",
+  "personal_instruction_revisions",
   "pr_review_app_registrations",
   "pr_review_managed_github_routes",
   "pr_review_repository_bindings",
@@ -2635,6 +2962,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "recording_notes",
   "recording_people",
   "recording_segment_edits",
+  // 1570_recording_shares: a meeting shared with a team workspace (owner adds, changes, removes).
+  "recording_shares",
   "recording_speaker_assignments",
   "recording_speaker_voices",
   "recording_tracks",
@@ -2660,7 +2989,10 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
+  // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
+  "scheduled_task_fire_state",
   "scheduled_task_schedule_outbox",
+  "scheduled_task_start_pacing",
   "secret_approval_rules",
   "secret_use_approvals",
   "session_admin_access",
@@ -2682,19 +3014,32 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_realtime_modes",
   "session_recordings",
   "session_share_links",
+  // 1860_session_skill_sets: the Skill folders sessions share.
+  "session_skill_sets",
   "session_stream_acknowledgments",
   "session_system_update_outbox",
   "session_system_updates",
   "session_title_operations",
   "session_turn_app_action_grants",
   "session_turn_attempts",
+  // 1663_session_turn_credit_totals: written and deleted only by the
+  // session_events, usage_events and sessions invoker triggers (RLS admits
+  // runtime writes at pg_trigger_depth() > 0).
+  "session_turn_credit_calls",
+  "session_turn_credit_totals",
   "session_turns",
   "session_workflow_wake_outbox",
   "sessions",
+  // 1518: sidebar layouts (workspace default and personal changes).
+  "sidebar_layouts",
   "site_abuse_reports",
   "site_auth_codes",
+  "site_data_badge_changes",
+  "site_data_badge_matches",
+  "site_data_changes",
   "site_data_collections",
   "site_data_files",
+  "site_data_insert_keys",
   "site_data_rate_windows",
   "site_data_record_values",
   "site_data_records",
@@ -2721,6 +3066,9 @@ export const RUNTIME_FULL_DML_TABLES = [
   "site_sql_rate_windows",
   "site_sql_usage",
   "site_tool_allowances",
+  // 1554_app_server_code: where an app stored shared-account tool data;
+  // 1557 lets a manager's reset remove stale marks.
+  "site_tool_data_sources",
   "site_viewer_sessions",
   "slack_agent_intro_posts",
   "slack_agent_proposals",
@@ -2729,7 +3077,6 @@ export const RUNTIME_FULL_DML_TABLES = [
   "slack_agent_update_recipients",
   "slack_agent_update_settings",
   "slack_agent_user_states",
-  "slack_agents",
   "slack_api_rate_limits",
   "slack_app_home_refreshes",
   "slack_ask_forms",
@@ -2764,26 +3111,45 @@ export const RUNTIME_FULL_DML_TABLES = [
   "subscription_session_bindings",
   "subscription_settings",
   "subscription_turn_failures",
+  // 1373_teams_workspace_routing: a Teams person's chosen workspace and agent.
+  "teams_bot_chat_choices",
+  "teams_bot_context_cutoffs",
+  "teams_bot_context_messages",
   "teams_bot_inbox",
   "teams_bot_installations",
   "teams_bot_links",
+  // 1300_teams_bot_onboarding_limits: onboarding reply limits across replicas.
+  "teams_bot_onboarding_limits",
   "teams_bot_outbox",
   "teams_bot_proofs",
+  // 1301_teams_bot_reply_claims: bot-answered activities claimed once across replicas.
+  "teams_bot_reply_claims",
+  // 1373_teams_workspace_routing: switch cards and the message waiting for them.
+  "teams_bot_route_prompt_options",
+  "teams_bot_route_prompts",
   "teams_bot_routes",
+  // 1294_teams_bot_welcomes: install welcomes claimed once across replicas.
+  "teams_bot_welcomes",
   "tool_gateway_approval_capabilities",
   "transcription_recording_chunks",
   "transcription_recording_objects",
   "transcription_recording_segments",
   "transcription_recordings",
+  // 1351_turn_timing_profiles: per-turn timing profiles written by the maintenance sweep.
+  "turn_timing_profiles",
   "usage_events",
   "video_generation_operations",
   "video_generation_references",
   "workspace_artifact_uploads",
   "workspace_artifacts",
+  // 1877_workspace_aws_roles: the IAM role a workspace's agent commands assume.
+  "workspace_aws_roles",
   "workspace_captures",
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
   "workspace_credential_providers",
+  // 1908_workspace_deletion_cleanup_outbox: a deleted workspace's objects outside Postgres, awaiting removal.
+  "workspace_deletion_cleanup_outbox",
   "workspace_gateway_custom_models",
   "workspace_inference_controls",
   "workspace_instruction_policy_heads",
@@ -2828,12 +3194,15 @@ export const SUBSCRIPTION_CUTOVER_READ_ONLY_TABLES: Readonly<Record<string, read
 export const RUNTIME_READ_ONLY_TABLES = [
   "billing_credit_notification_recipients",
   "billing_subscription_operations",
+  "card_verification_gate_revisions",
   "codex_turn_source_bindings",
   "company_profile_activation_events",
   "company_profile_heads",
   "company_profile_snapshots",
   "deployment_model_catalog",
   "document_authority_reclassifications",
+  // 1406_nango_integrations: the operator integration backend switch.
+  "integration_backend_revisions",
   "knowledge_lifecycle_events",
   "knowledge_memories",
   "knowledge_memory_lifecycle_events",
@@ -2875,11 +3244,17 @@ export const RUNTIME_READ_UPDATE_TABLES = ["workspace_session_activity_revisions
 export const RUNTIME_READ_INSERT_TABLES = [
   // 1243_agents: immutable agent revisions.
   "agent_revisions",
+  // 1543_app_webhooks_and_notifications: app notifications, delivered by an owner trigger.
+  "app_notifications",
   "billing_auto_top_up_mutations",
   "browser_revision_components",
   "browser_revisions",
   "company_profile_revisions",
   "credit_debit_allocations",
+  // 1871_deleted_session_usage_identity: turns of deleted sessions.
+  "deleted_session_turns",
+  // 1871_deleted_session_usage_identity: sessions a workspace deleted.
+  "deleted_sessions",
   "editable_artifact_blob_refs",
   "editable_artifact_idempotency_receipts",
   "editable_artifact_live_outbox",
@@ -2894,8 +3269,6 @@ export const RUNTIME_READ_INSERT_TABLES = [
   "external_link_task_authorities",
   "external_link_turn_authorities",
   "feedback_submissions",
-  "google_drive_object_acl_evidence",
-  "google_drive_object_acl_principals",
   "host_mcp_resolver_operations",
   "host_mcp_task_authorities",
   "host_mcp_turn_authorities",
@@ -2914,21 +3287,31 @@ export const RUNTIME_READ_INSERT_TABLES = [
   "knowledge_source_objects",
   "knowledge_sources",
   "knowledge_sync_runs",
+  // 1406_nango_integrations: append-only Nango usage events.
+  "nango_usage_events",
+  // 1377_opengeni_console: append-only Console audit log and end-user labels.
+  "organization_console_audit_events",
+  "organization_end_user_labels",
   "pr_review_managed_github_authority_nonces",
   "preference_registry_preferences",
   "preference_registry_revisions",
   "promotion_machine_proofs",
   "recording_events",
+  "retired_session_sandbox_groups",
   "session_attempt_tool_catalogs",
   "session_content_blobs",
   "session_goal_revisions",
   // Written by the invoker-rights 0909 trigger, admitted only as an exact
   // mirror of a visible message event.
   "session_message_search_texts",
+  // 1921_session_secret_redactions: fingerprints of secrets a session resolved, never changed.
+  "session_secret_redactions",
   "session_spawn_denials",
   "slack_shared_task_origins",
   "slack_user_link_access_request_operations",
   "temporal_schedule_cleanup_outbox",
+  // 1563_vault_item_use_only: a use-only mark is added, never changed or removed.
+  "vault_item_use_only",
   // Written by the invoker-rights 1105 triggers; read by the "This workspace" feed.
   "workspace_activity_events",
   "workspace_artifact_events",
@@ -2941,11 +3324,15 @@ export const RUNTIME_READ_INSERT_TABLES = [
 /** Durable operation journals are append/read plus claim/settle updates, never deletes. */
 export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "agent_calls",
+  "agent_publish_operations",
+  "ai_processing_consents",
   "attached_browser_devices",
   "attached_browser_inventories",
   "auth_runs",
+  "automation_run_counters",
   "billing_auto_top_up_operations",
   "billing_auto_top_up_settings",
+  "billing_card_verifications",
   "browser_identities",
   "browser_session_retained_downloads",
   "browser_sessions",
@@ -2960,6 +3347,9 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "capability_skill_facets",
   "capability_skill_files",
   "computer_sessions",
+  // 1576_credit_ledger_account_totals: written only by the ledger's invoker
+  // triggers (RLS admits runtime writes at pg_trigger_depth() > 0).
+  "credit_ledger_account_totals",
   "editable_artifact_session_links",
   "editable_artifacts",
   "external_identity_links",
@@ -2972,13 +3362,20 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "interaction_operations",
   "interaction_resource_operations",
   "network_routes",
+  // 1511: a member's Console role; 'none' clears it, never deleted.
+  "organization_console_roles",
   "scheduled_task_runs",
   "scheduled_tasks",
   "session_attempt_codemode_calls",
   "session_attempt_model_context_snapshots",
+  "session_opening_search",
   "session_turn_startup_milestones",
   "site_auth_connections",
+  // 1557_sticky_tool_data_marks: when a manager last reset a target.
+  "site_tool_data_resets",
   "slack_user_link_access_requests",
+  // 1722: a person's own appearance settings, upserted, never deleted by the runtime.
+  "user_appearance_preferences",
   "workspace_interaction_revisions",
 ] as const;
 
@@ -2987,6 +3384,7 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
  * The ordinary application role must have no direct table privileges on them.
  */
 export const PROTECTED_NO_DIRECT_DML_TABLES = [
+  "account_deletion_requests",
   "additional_organization_creation_receipts",
   "agent_instruction_operations",
   "agent_learning_revisions",
@@ -3193,6 +3591,21 @@ const DECLARED_PRIVATE_ROUTINES = new Set<string>([
 ]);
 const RUNTIME_DEFINER_ROUTINE_NAMES = new Set<string>(RUNTIME_DEFINER_ROUTINES);
 const DEFERRED_PRIVATE_ROUTINE_NAMES = new Set<string>(DEFERRED_RUNTIME_PRIVATE_ROUTINES);
+
+/**
+ * Whether this binary requires runtime EXECUTE on a private routine: every
+ * declared one except owner-internal, retired and deferred routines. A retired
+ * routine still present is reported once, as retired (it is never granted
+ * again, so its missing EXECUTE is not a second finding).
+ */
+function runtimeRequiresPrivateRoutineExecute(name: string): boolean {
+  return (
+    DECLARED_PRIVATE_ROUTINES.has(name) &&
+    !OWNER_INTERNAL_PRIVATE_ROUTINES.has(name) &&
+    !RETIRED_PRIVATE_ROUTINES.has(name) &&
+    !DEFERRED_PRIVATE_ROUTINE_NAMES.has(name)
+  );
+}
 const DECLARED_TARGET_ROUTINES = new Set<string>([
   ...legacyRoutines.target,
   ...RETIRED_ROUTINE_ENTRIES.filter(({ schema }) => schema === "target").map(
@@ -3268,6 +3681,25 @@ export type RuntimeDatabasePostureOptions = {
   targetSchemaForbiddenRoutines?: readonly string[];
   /** Frozen binary contract; current callers require both additive Insights capabilities. */
   modelFactCapabilityRoutines?: readonly string[];
+  /**
+   * Only for checking a database migrated to an earlier point of the migration ledger, such as a
+   * migration test's predecessor state. Contract tables named here may be absent because a later
+   * migration creates them; when one is present it is checked like every other contract table.
+   * Target-schema tables are named alone, `opengeni_private` ones as `opengeni_private.<name>`.
+   */
+  tablesCreatedByLaterMigrations?: readonly string[];
+  /**
+   * The same, for runtime definers and artifact materializer capabilities (named without their
+   * argument list): one a later migration creates may be absent even though every table it works
+   * on already exists. When one is present it is checked like every other definer.
+   */
+  routinesCreatedByLaterMigrations?: readonly string[];
+  /**
+   * The same, for owner-internal target-schema helpers (named without their argument list):
+   * a helper a later migration creates may be absent. When one is present it is checked like
+   * every other helper.
+   */
+  targetRoutinesCreatedByLaterMigrations?: readonly string[];
 };
 
 export type RuntimeDatabaseIdentity = {
@@ -3447,10 +3879,111 @@ function difference(left: ReadonlySet<string>, right: ReadonlySet<string>): stri
   return sorted([...left].filter((value) => !right.has(value)));
 }
 
-/** Inspect PostgreSQL catalogs plus one value-free global activation predicate; no tenant content. */
+/** The part of a standalone posture read only from schema, privilege and role catalogs. */
+type RuntimeCatalogPosture = Pick<
+  RuntimeDatabasePosture,
+  | "memberships"
+  | "schemas"
+  | "ownedSchemas"
+  | "ownedRelations"
+  | "tables"
+  | "privateTables"
+  | "targetRoutines"
+  | "privateRoutines"
+  | "subscriptionOwnerRoutines"
+>;
+
+/**
+ * The catalog part of the latest standalone inspection and the catalog
+ * fingerprint it was read under. One per readiness check: repeated probes
+ * re-read the catalogs only when the fingerprint changed.
+ */
+export type RuntimeDatabaseCatalogPostureCache = {
+  entry?: { key: string; catalog: RuntimeCatalogPosture };
+};
+
+export function createRuntimeDatabaseCatalogPostureCache(): RuntimeDatabaseCatalogPostureCache {
+  return {};
+}
+
+/**
+ * Identifies every catalog row the standalone catalog inspection can depend
+ * on, in the inspection's own snapshot. Any DDL, GRANT, REVOKE, ownership,
+ * RLS, policy, trigger, role or membership change writes a new version of
+ * one of these rows (a new xmin), adds one or removes one, so it changes the
+ * fingerprint: each catalog contributes its row count and the sum of a hash
+ * of each row's identity and xmin. Roles are read through pg_roles (the
+ * application role cannot read pg_authid), so their whole row is hashed.
+ * The settings and role that privilege and RLS answers depend on are part of
+ * it too; search_path because routine signatures print type names relative
+ * to it.
+ *
+ * Temporary relations and their types are left out: the inspection never
+ * reads them, and other sessions create them all the time. Rows the
+ * inspection does not need (indexes, other schemas) only make the
+ * fingerprint change more often than necessary, never miss a change.
+ * Privilege helpers can see catalog changes newer than the snapshot; such a
+ * change is in the next inspection's snapshot, so it changes that
+ * fingerprint and the catalogs are read again.
+ */
+const RUNTIME_CATALOG_FINGERPRINT = sql.raw(`
+  select md5(concat_ws('|',
+    current_user, current_setting('row_security'), current_setting('search_path'),
+    (select count(*) || ':' || coalesce(sum(hashint8extended((c.oid::bigint << 32) | c.xmin::text::bigint, 0)), 0)
+      from pg_catalog.pg_class c where c.relpersistence <> 't'),
+    (select count(*) || ':' || coalesce(sum(hashint8extended((t.oid::bigint << 32) | t.xmin::text::bigint, 0)), 0)
+      from pg_catalog.pg_type t join pg_catalog.pg_namespace n on n.oid = t.typnamespace
+      where n.nspname !~ '^pg_(toast_)?temp_'),
+    (select count(*) || ':' || coalesce(sum(hashint8extended((n.oid::bigint << 32) | n.xmin::text::bigint, 0)), 0)
+      from pg_catalog.pg_namespace n),
+    (select count(*) || ':' || coalesce(sum(hashint8extended((p.oid::bigint << 32) | p.xmin::text::bigint, 0)), 0)
+      from pg_catalog.pg_proc p),
+    (select count(*) || ':' || coalesce(sum(hashint8extended((pol.oid::bigint << 32) | pol.xmin::text::bigint, 0)), 0)
+      from pg_catalog.pg_policy pol),
+    (select count(*) || ':' || coalesce(sum(hashint8extended((t.oid::bigint << 32) | t.xmin::text::bigint, 0)), 0)
+      from pg_catalog.pg_trigger t),
+    (select count(*) || ':' || coalesce(sum(hashint8extended((i.inhrelid::bigint << 32) | i.xmin::text::bigint, i.inhparent::bigint)), 0)
+      from pg_catalog.pg_inherits i),
+    (select count(*) || ':' || coalesce(sum(hashint8extended((a.attrelid::bigint << 32) | a.xmin::text::bigint, a.attnum)), 0)
+      from pg_catalog.pg_attribute a where a.attacl is not null),
+    (select count(*) || ':' || coalesce(sum(hashint8extended((d.objid::bigint << 32) | d.xmin::text::bigint, d.refobjid::bigint)), 0)
+      from pg_catalog.pg_depend d where d.refclassid = 'pg_catalog.pg_proc'::regclass),
+    (select count(*) || ':' || coalesce(sum(hashtextextended(m::text || ':' || m.xmin::text, 0)), 0)
+      from pg_catalog.pg_auth_members m),
+    (select count(*) || ':' || coalesce(sum(hashtextextended(r::text, 0)), 0)
+      from pg_catalog.pg_roles r)
+  )) as fingerprint
+`);
+
+async function inspectRuntimeCatalogPostureUnlessUnchanged(
+  tx: Database,
+  targetSchema: string,
+  cache: RuntimeDatabaseCatalogPostureCache | undefined,
+): Promise<RuntimeCatalogPosture> {
+  if (!cache) return await inspectRuntimeCatalogPosture(tx, targetSchema);
+  const fingerprint = resultRows<{ fingerprint: string }>(
+    await tx.execute(RUNTIME_CATALOG_FINGERPRINT),
+  )[0]?.fingerprint;
+  if (!fingerprint) {
+    throw new Error("Runtime database posture could not fingerprint the catalogs");
+  }
+  const key = `${targetSchema}\u0000${fingerprint}`;
+  if (cache.entry?.key === key) return structuredClone(cache.entry.catalog);
+  const catalog = await inspectRuntimeCatalogPosture(tx, targetSchema);
+  cache.entry = { key, catalog: structuredClone(catalog) };
+  return catalog;
+}
+
+/**
+ * Inspect PostgreSQL catalogs plus one value-free global activation predicate; no tenant content.
+ * With `catalogCache`, the standalone catalog queries run again only when the
+ * catalog fingerprint changed since the cached inspection; identity,
+ * activation predicates, retired objects and cutover receipts are always read live.
+ */
 export async function inspectRuntimeDatabasePosture(
   db: Database,
   options: RuntimeDatabasePostureOptions,
+  catalogCache?: RuntimeDatabaseCatalogPostureCache,
 ): Promise<RuntimeDatabasePosture> {
   const targetSchema = options.targetSchema?.trim() || "public";
 
@@ -3532,62 +4065,8 @@ export async function inspectRuntimeDatabasePosture(
         subscription: identity.retiring_subscription_present,
         variableSets: identity.retiring_variable_sets_present,
       };
-      // Migration 0751: any retired subscription object still present (a
-      // dropped one, or the Codex name of a renamed one) means the drained
-      // retirement migration has not run. Read from the catalogs by name (no
-      // schema privilege needed); a routine counts by name, so an unexpected
-      // overload is reported too. Byte order, as
-      // retiredSubscriptionObjectDescriptions lists them.
-      const retiredSubscriptionObjects = resultRows<{ object: string }>(
-        await tx.execute(sql`
-          select object from (
-          select 'routine ' || n.nspname || '.' || p.proname || '('
-            || pg_catalog.oidvectortypes(p.proargtypes) || ')' as object
-          from pg_catalog.pg_proc p
-          join pg_catalog.pg_namespace n on n.oid = p.pronamespace
-          join jsonb_to_recordset(${JSON.stringify(
-            RETIRED_ROUTINE_ENTRIES.map(({ schema, signature }) => ({
-              schema_name: schema === "target" ? targetSchema : schema,
-              routine_name: signature.slice(0, signature.indexOf("(")),
-            })),
-          )}::jsonb) as retired(schema_name text, routine_name text)
-            on retired.schema_name = n.nspname and retired.routine_name = p.proname
-          union all
-          select 'policy ' || c.relname || '.' || pol.polname
-          from pg_catalog.pg_policy pol
-          join pg_catalog.pg_class c on c.oid = pol.polrelid
-          join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-          join jsonb_to_recordset(${JSON.stringify(
-            RETIRED_POLICY_ENTRIES,
-          )}::jsonb) as retired("table" text, policy text)
-            on retired."table" = c.relname and retired.policy = pol.polname
-          where n.nspname = ${targetSchema}
-          union all
-          select 'trigger ' || c.relname || '.' || t.tgname
-          from pg_catalog.pg_trigger t
-          join pg_catalog.pg_class c on c.oid = t.tgrelid
-          join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-          join jsonb_to_recordset(${JSON.stringify(
-            RETIRED_TRIGGER_ENTRIES,
-          )}::jsonb) as retired("table" text, "trigger" text)
-            on retired."table" = c.relname and retired."trigger" = t.tgname
-          where n.nspname = ${targetSchema} and not t.tgisinternal
-          union all
-          select 'relation ' || n.nspname || '.' || c.relname
-          from pg_catalog.pg_class c
-          join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-          join jsonb_to_recordset(${JSON.stringify(
-            SUBSCRIPTION_RENAMED_RELATIONS.map(({ schema, from }) => ({
-              schema_name: schema,
-              relation_name: from,
-            })),
-          )}::jsonb) as retired(schema_name text, relation_name text)
-            on retired.schema_name = n.nspname and retired.relation_name = c.relname
-          where c.relkind in ('r', 'p', 'v', 'm', 'f')
-          ) retired_objects
-          order by object collate "C"
-        `),
-      ).map((row) => row.object);
+      // Cheap and by name: read live, also for scoped topology.
+      const retiredSubscriptionObjects = await inspectRetiredSubscriptionObjects(tx, targetSchema);
       const subscriptionCodexCutoverActivationPresent =
         identity.codex_cutover_activation_present === true;
       // The receipt is read through its boolean readiness function only:
@@ -3606,277 +4085,32 @@ export async function inspectRuntimeDatabasePosture(
       // Scoped/embedded topology deliberately leaves ownership and isolation to
       // the host. Prove the connection identity is coherent, but do not impose
       // the standalone opengeni_app object/grant contract on the host's role.
-      if (options.rlsStrategy === "scoped") {
-        return {
-          identity: mappedIdentity,
-          memberships: [],
-          schemas: [],
-          ownedSchemas: [],
-          ownedRelations: [],
-          tables: [],
-          privateTables: [],
-          targetRoutines: [],
-          privateRoutines: [],
-          sessionVariableSetAttachmentsCutoverPresent,
-          retiredSubscriptionObjects,
-          subscriptionCodexCutoverActivationPresent,
-          subscriptionProviderCutoverReceipts,
-          retiringFeatureTablesPresent,
-        };
-      }
-
-      const relationshipRows = resultRows<RoleRelationshipCatalogRow>(
-        await tx.execute(sql.raw(roleRelationshipsCatalogQuery("current_user"))),
-      );
-      const memberships = classifyRoleRelationships(relationshipRows).unsafeRelationships;
-
-      const schemas = resultRows<{
-        name: string;
-        owner: string;
-        usage: boolean;
-        create: boolean;
-      }>(
-        await tx.execute(sql`
-          select
-            n.nspname::text as name,
-            pg_get_userbyid(n.nspowner)::text as owner,
-            has_schema_privilege(current_user, n.oid, 'USAGE') as usage,
-            has_schema_privilege(current_user, n.oid, 'CREATE') as create
-          from pg_namespace n
-          where n.nspname in (${targetSchema}, 'opengeni_private')
-          order by n.nspname
-        `),
-      );
-
-      const ownedSchemas = resultRows<{ name: string }>(
-        await tx.execute(sql`
-          select n.nspname::text as name
-          from pg_namespace n
-          join pg_roles r on r.oid = n.nspowner
-          where r.rolname = current_user
-            and n.nspname <> 'information_schema'
-            and n.nspname !~ '^pg_'
-          order by n.nspname
-        `),
-      ).map((row) => row.name);
-
-      const ownedRelations = resultRows<{ name: string }>(
-        await tx.execute(sql`
-          select (n.nspname || '.' || c.relname)::text as name
-          from pg_class c
-          join pg_namespace n on n.oid = c.relnamespace
-          join pg_roles r on r.oid = c.relowner
-          where r.rolname = current_user
-            and c.relkind in ('r', 'p', 'S', 'v', 'm', 'f')
-            and n.nspname <> 'information_schema'
-            and n.nspname !~ '^pg_'
-          order by n.nspname, c.relname
-        `),
-      ).map((row) => row.name);
-
-      // Inspect both namespaces together: their catalog and privilege probes
-      // are identical. Keep evaluation live on every readiness check.
-      const tableRows = resultRows<{
-        private_schema: boolean;
-        name: string;
-        owner: string;
-        rls_enabled: boolean;
-        rls_forced: boolean;
-        rls_active: boolean;
-        policy_count: number;
-        artifact_outbox_dispatcher_policy: boolean;
-        artifact_materializer_policy: boolean;
-        can_select: boolean;
-        can_insert: boolean;
-        can_update: boolean;
-        can_delete: boolean;
-        can_truncate: boolean;
-        can_references: boolean;
-        can_trigger: boolean;
-        column_privileges: string[];
-        extra_privileges: string[];
-        has_inheritance: boolean;
-      }>(
-        await tx.execute(sql`
-          select
-            (n.nspname = 'opengeni_private') as private_schema,
-            c.relname::text as name,
-            pg_get_userbyid(c.relowner)::text as owner,
-            c.relrowsecurity as rls_enabled,
-            c.relforcerowsecurity as rls_forced,
-            row_security_active(c.oid) as rls_active,
-            coalesce(policies.policy_count, 0) as policy_count,
-            coalesce(policies.artifact_outbox_dispatcher_policy, false) as artifact_outbox_dispatcher_policy,
-            coalesce(policies.artifact_materializer_policy, false) as artifact_materializer_policy,
-            has_table_privilege(current_user, c.oid, 'SELECT') as can_select,
-            has_table_privilege(current_user, c.oid, 'INSERT') as can_insert,
-            has_table_privilege(current_user, c.oid, 'UPDATE') as can_update,
-            has_table_privilege(current_user, c.oid, 'DELETE') as can_delete,
-            has_table_privilege(current_user, c.oid, 'TRUNCATE') as can_truncate,
-            has_table_privilege(current_user, c.oid, 'REFERENCES') as can_references,
-            has_table_privilege(current_user, c.oid, 'TRIGGER') as can_trigger,
-            exists(select 1 from pg_inherits i where i.inhrelid = c.oid or i.inhparent = c.oid) as has_inheritance,
-            ARRAY(
-              SELECT DISTINCT acl.privilege_type FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
-              WHERE acl.privilege_type NOT IN ('SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER')
-                AND CASE WHEN acl.grantee = 0 THEN true ELSE pg_has_role(current_user, acl.grantee, 'USAGE') END
-              ORDER BY acl.privilege_type
-            ) AS extra_privileges,
-            ARRAY(SELECT privilege FROM unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) privilege
-              WHERE has_any_column_privilege(current_user, c.oid, privilege)) as column_privileges
-          from pg_class c
-          join pg_namespace n on n.oid = c.relnamespace
-          left join (
-            select polrelid, count(*)::int as policy_count,
-              bool_or(polname = 'editable_artifact_outbox_dispatcher') as artifact_outbox_dispatcher_policy,
-              bool_or(polname = 'editable_artifact_materializer_owner') as artifact_materializer_policy
-            from pg_policy group by polrelid
-          ) policies on policies.polrelid = c.oid
-          where n.nspname in (${targetSchema}, 'opengeni_private')
-            and c.relkind in ('r', 'p')
-          order by c.relname
-        `),
-      );
-      const tables = tableRows
-        .filter((row) => !row.private_schema || targetSchema === "opengeni_private")
-        .map((row) => ({
-          name: row.name,
-          owner: row.owner,
-          rlsEnabled: row.rls_enabled,
-          rlsForced: row.rls_forced,
-          rlsActive: row.rls_active,
-          policyCount: row.policy_count,
-          artifactOutboxDispatcherPolicy: row.artifact_outbox_dispatcher_policy,
-          artifactMaterializerPolicy: row.artifact_materializer_policy,
-          select: row.can_select,
-          insert: row.can_insert,
-          update: row.can_update,
-          delete: row.can_delete,
-          truncate: row.can_truncate,
-          references: row.can_references,
-          trigger: row.can_trigger,
-          columnPrivileges: row.column_privileges,
-          extraPrivileges: row.extra_privileges,
-          hasInheritance: row.has_inheritance,
-        }));
-
-      const privateTables = tableRows
-        .filter((row) => row.private_schema)
-        .map((row) => ({
-          name: row.name,
-          owner: row.owner,
-          rlsEnabled: row.rls_enabled,
-          rlsForced: row.rls_forced,
-          rlsActive: row.rls_active,
-          policyCount: row.policy_count,
-          select: row.can_select,
-          insert: row.can_insert,
-          update: row.can_update,
-          delete: row.can_delete,
-          truncate: row.can_truncate,
-          references: row.can_references,
-          trigger: row.can_trigger,
-          ...(row.extra_privileges?.length ? { extraPrivileges: row.extra_privileges } : {}),
-          columnPrivileges: row.column_privileges,
-          hasInheritance: row.has_inheritance,
-        }));
-
-      // A lateral ACL probe lets PostgreSQL memoize equal (ACL, owner) pairs
-      // within this statement. Read the catalog tuple, not a privilege helper:
-      // those helpers can observe newer grants than our repeatable-read snapshot.
-      const routineRows = resultRows<{
-        private_schema: boolean;
-        name: string;
-        owner: string;
-        can_execute: boolean;
-        public_execute: boolean;
-        security_definer: boolean;
-        trigger_callable: boolean;
-        has_dependents: boolean;
-        configuration: string[] | null;
-      }>(
-        await tx.execute(sql`
-          select
-            (n.nspname = 'opengeni_private') as private_schema,
-            (p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')')::text as name,
-            pg_get_userbyid(p.proowner)::text as owner,
-            has_function_privilege(current_user, p.oid, 'EXECUTE') as can_execute,
-            coalesce(public_acl.public_execute, false) as public_execute,
-            p.prosecdef as security_definer,
-            (p.prorettype in ('pg_catalog.trigger'::regtype, 'pg_catalog.event_trigger'::regtype)
-              or exists(select 1 from pg_trigger t where t.tgfoid = p.oid)) as trigger_callable,
-            exists(select 1 from pg_depend d where d.refclassid = 'pg_catalog.pg_proc'::regclass and d.refobjid = p.oid) as has_dependents,
-            p.proconfig as configuration
-          from pg_proc p
-          join pg_namespace n on n.oid = p.pronamespace
-          left join lateral (
-            select true as public_execute
-            from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
-            where acl.grantee = 0 and acl.privilege_type = 'EXECUTE'
-            limit 1
-          ) public_acl on true
-          where n.nspname in (${targetSchema}, 'opengeni_private')
-            and p.prokind in ('f', 'p')
-          order by p.proname, pg_catalog.oidvectortypes(p.proargtypes)
-        `),
-      );
-      const targetRoutines = routineRows
-        .filter((row) => !row.private_schema || targetSchema === "opengeni_private")
-        .map((row) => ({
-          name: row.name,
-          owner: row.owner,
-          execute: row.can_execute,
-          publicExecute: row.public_execute,
-          securityDefiner: row.security_definer,
-          triggerCallable: row.trigger_callable,
-          hasDependents: row.has_dependents,
-          configuration: row.configuration,
-        }))
-        .sort((left, right) => left.name.localeCompare(right.name));
-
-      const privateRoutines = routineRows
-        .filter((row) => row.private_schema)
-        .map((row) => ({
-          name: row.name,
-          owner: row.owner,
-          execute: row.can_execute,
-          publicExecute: row.public_execute,
-          securityDefiner: row.security_definer,
-          triggerCallable: row.trigger_callable,
-          hasDependents: row.has_dependents,
-          configuration: row.configuration,
-        }));
-
-      const subscriptionOwnerRoutines = resultRows<RuntimeRoutinePosture>(
-        await tx.execute(sql`
-          select (p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')')::text as name,
-            pg_get_userbyid(p.proowner)::text as owner,
-            (has_function_privilege(current_user, p.oid, 'EXECUTE')
-              or has_schema_privilege(current_user, n.oid, 'USAGE')
-              or has_schema_privilege(current_user, n.oid, 'CREATE')) as execute,
-            coalesce(public_acl.public_execute, false) as "publicExecute",
-            p.prosecdef as "securityDefiner", p.proconfig as configuration
-          from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-          left join lateral (
-            select true as public_execute
-            from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
-            where acl.grantee = 0 and acl.privilege_type = 'EXECUTE'
-            limit 1
-          ) public_acl on true
-          where n.nspname = 'opengeni_subscription_internal' and p.prokind = 'f'
-        `),
-      );
+      const catalog =
+        options.rlsStrategy === "scoped"
+          ? {
+              memberships: [],
+              schemas: [],
+              ownedSchemas: [],
+              ownedRelations: [],
+              tables: [],
+              privateTables: [],
+              targetRoutines: [],
+              privateRoutines: [],
+            }
+          : await inspectRuntimeCatalogPostureUnlessUnchanged(tx, targetSchema, catalogCache);
       return {
         identity: mappedIdentity,
-        memberships,
-        schemas,
-        ownedSchemas,
-        ownedRelations,
-        tables,
-        privateTables,
-        targetRoutines,
-        privateRoutines,
-        subscriptionOwnerRoutines,
+        memberships: catalog.memberships,
+        schemas: catalog.schemas,
+        ownedSchemas: catalog.ownedSchemas,
+        ownedRelations: catalog.ownedRelations,
+        tables: catalog.tables,
+        privateTables: catalog.privateTables,
+        targetRoutines: catalog.targetRoutines,
+        privateRoutines: catalog.privateRoutines,
+        ...("subscriptionOwnerRoutines" in catalog
+          ? { subscriptionOwnerRoutines: catalog.subscriptionOwnerRoutines }
+          : {}),
         sessionVariableSetAttachmentsCutoverPresent,
         retiredSubscriptionObjects,
         subscriptionCodexCutoverActivationPresent,
@@ -3886,6 +4120,340 @@ export async function inspectRuntimeDatabasePosture(
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
+}
+
+async function inspectRetiredSubscriptionObjects(
+  tx: Database,
+  targetSchema: string,
+): Promise<string[]> {
+  // Migration 0751: any retired subscription object still present (a
+  // dropped one, or the Codex name of a renamed one) means the drained
+  // retirement migration has not run. Read from the catalogs by name (no
+  // schema privilege needed); a routine counts by name, so an unexpected
+  // overload is reported too. Byte order, as
+  // retiredSubscriptionObjectDescriptions lists them.
+  return resultRows<{ object: string }>(
+    await tx.execute(sql`
+      select object from (
+      select 'routine ' || n.nspname || '.' || p.proname || '('
+        || pg_catalog.oidvectortypes(p.proargtypes) || ')' as object
+      from pg_catalog.pg_proc p
+      join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+      join jsonb_to_recordset(${JSON.stringify(
+        RETIRED_ROUTINE_ENTRIES.map(({ schema, signature }) => ({
+          schema_name: schema === "target" ? targetSchema : schema,
+          routine_name: signature.slice(0, signature.indexOf("(")),
+        })),
+      )}::jsonb) as retired(schema_name text, routine_name text)
+        on retired.schema_name = n.nspname and retired.routine_name = p.proname
+      union all
+      select 'policy ' || c.relname || '.' || pol.polname
+      from pg_catalog.pg_policy pol
+      join pg_catalog.pg_class c on c.oid = pol.polrelid
+      join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+      join jsonb_to_recordset(${JSON.stringify(
+        RETIRED_POLICY_ENTRIES,
+      )}::jsonb) as retired("table" text, policy text)
+        on retired."table" = c.relname and retired.policy = pol.polname
+      where n.nspname = ${targetSchema}
+      union all
+      select 'trigger ' || c.relname || '.' || t.tgname
+      from pg_catalog.pg_trigger t
+      join pg_catalog.pg_class c on c.oid = t.tgrelid
+      join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+      join jsonb_to_recordset(${JSON.stringify(
+        RETIRED_TRIGGER_ENTRIES,
+      )}::jsonb) as retired("table" text, "trigger" text)
+        on retired."table" = c.relname and retired."trigger" = t.tgname
+      where n.nspname = ${targetSchema} and not t.tgisinternal
+      union all
+      select 'relation ' || n.nspname || '.' || c.relname
+      from pg_catalog.pg_class c
+      join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+      join jsonb_to_recordset(${JSON.stringify(
+        SUBSCRIPTION_RENAMED_RELATIONS.map(({ schema, from }) => ({
+          schema_name: schema,
+          relation_name: from,
+        })),
+      )}::jsonb) as retired(schema_name text, relation_name text)
+        on retired.schema_name = n.nspname and retired.relation_name = c.relname
+      where c.relkind in ('r', 'p', 'v', 'm', 'f')
+      ) retired_objects
+      order by object collate "C"
+    `),
+  ).map((row) => row.object);
+}
+
+async function inspectRuntimeCatalogPosture(
+  tx: Database,
+  targetSchema: string,
+): Promise<RuntimeCatalogPosture> {
+  const relationshipRows = resultRows<RoleRelationshipCatalogRow>(
+    await tx.execute(sql.raw(roleRelationshipsCatalogQuery("current_user"))),
+  );
+  const memberships = classifyRoleRelationships(relationshipRows).unsafeRelationships;
+
+  const schemas = resultRows<{
+    name: string;
+    owner: string;
+    usage: boolean;
+    create: boolean;
+  }>(
+    await tx.execute(sql`
+      select
+        n.nspname::text as name,
+        pg_get_userbyid(n.nspowner)::text as owner,
+        has_schema_privilege(current_user, n.oid, 'USAGE') as usage,
+        has_schema_privilege(current_user, n.oid, 'CREATE') as create
+      from pg_namespace n
+      where n.nspname in (${targetSchema}, 'opengeni_private')
+      order by n.nspname
+    `),
+  );
+
+  const ownedSchemas = resultRows<{ name: string }>(
+    await tx.execute(sql`
+      select n.nspname::text as name
+      from pg_namespace n
+      join pg_roles r on r.oid = n.nspowner
+      where r.rolname = current_user
+        and n.nspname <> 'information_schema'
+        and n.nspname !~ '^pg_'
+      order by n.nspname
+    `),
+  ).map((row) => row.name);
+
+  const ownedRelations = resultRows<{ name: string }>(
+    await tx.execute(sql`
+      select (n.nspname || '.' || c.relname)::text as name
+      from pg_class c
+      join pg_namespace n on n.oid = c.relnamespace
+      join pg_roles r on r.oid = c.relowner
+      where r.rolname = current_user
+        and c.relkind in ('r', 'p', 'S', 'v', 'm', 'f')
+        and n.nspname <> 'information_schema'
+        and n.nspname !~ '^pg_'
+      order by n.nspname, c.relname
+    `),
+  ).map((row) => row.name);
+
+  // Inspect both namespaces together: their catalog and privilege probes
+  // are identical.
+  const tableRows = resultRows<{
+    private_schema: boolean;
+    name: string;
+    owner: string;
+    rls_enabled: boolean;
+    rls_forced: boolean;
+    rls_active: boolean;
+    policy_count: number;
+    artifact_outbox_dispatcher_policy: boolean;
+    artifact_materializer_policy: boolean;
+    can_select: boolean;
+    can_insert: boolean;
+    can_update: boolean;
+    can_delete: boolean;
+    can_truncate: boolean;
+    can_references: boolean;
+    can_trigger: boolean;
+    column_privileges: string[];
+    extra_privileges: string[];
+    has_inheritance: boolean;
+  }>(
+    await tx.execute(sql`
+      select
+        (n.nspname = 'opengeni_private') as private_schema,
+        c.relname::text as name,
+        pg_get_userbyid(c.relowner)::text as owner,
+        c.relrowsecurity as rls_enabled,
+        c.relforcerowsecurity as rls_forced,
+        row_security_active(c.oid) as rls_active,
+        coalesce(policies.policy_count, 0) as policy_count,
+        coalesce(policies.artifact_outbox_dispatcher_policy, false) as artifact_outbox_dispatcher_policy,
+        coalesce(policies.artifact_materializer_policy, false) as artifact_materializer_policy,
+        has_table_privilege(current_user, c.oid, 'SELECT') as can_select,
+        has_table_privilege(current_user, c.oid, 'INSERT') as can_insert,
+        has_table_privilege(current_user, c.oid, 'UPDATE') as can_update,
+        has_table_privilege(current_user, c.oid, 'DELETE') as can_delete,
+        has_table_privilege(current_user, c.oid, 'TRUNCATE') as can_truncate,
+        has_table_privilege(current_user, c.oid, 'REFERENCES') as can_references,
+        has_table_privilege(current_user, c.oid, 'TRIGGER') as can_trigger,
+        exists(select 1 from pg_inherits i where i.inhrelid = c.oid or i.inhparent = c.oid) as has_inheritance,
+        ARRAY(
+          SELECT DISTINCT acl.privilege_type FROM aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
+          WHERE acl.privilege_type NOT IN ('SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER')
+            AND CASE WHEN acl.grantee = 0 THEN true ELSE pg_has_role(current_user, acl.grantee, 'USAGE') END
+          ORDER BY acl.privilege_type
+        ) AS extra_privileges,
+        -- Same answer as has_any_column_privilege(current_user, c.oid, privilege):
+        -- the table-level privilege, or that privilege on a live user column.
+        -- A column without its own ACL grants nothing beyond the table, so only
+        -- columns with an ACL need a check. has_any_column_privilege reads every
+        -- column through the catalog cache, which on a fresh connection loads
+        -- thousands of pg_attribute rows one by one on each readiness probe.
+        ARRAY(SELECT privilege FROM unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) privilege
+          WHERE has_table_privilege(current_user, c.oid, privilege)
+            OR EXISTS (SELECT 1 FROM unnest(column_acls.attnums) attnum
+              WHERE has_column_privilege(current_user, c.oid, attnum, privilege))) as column_privileges
+      from pg_class c
+      join pg_namespace n on n.oid = c.relnamespace
+      left join (
+        select polrelid, count(*)::int as policy_count,
+          bool_or(polname = 'editable_artifact_outbox_dispatcher') as artifact_outbox_dispatcher_policy,
+          bool_or(polname = 'editable_artifact_materializer_owner') as artifact_materializer_policy
+        from pg_policy group by polrelid
+      ) policies on policies.polrelid = c.oid
+      left join (
+        select attrelid, array_agg(attnum) as attnums
+        from pg_attribute
+        where attnum > 0 and not attisdropped and attacl is not null
+        group by attrelid
+      ) column_acls on column_acls.attrelid = c.oid
+      where n.nspname in (${targetSchema}, 'opengeni_private')
+        and c.relkind in ('r', 'p')
+      order by c.relname
+    `),
+  );
+  const tables = tableRows
+    .filter((row) => !row.private_schema || targetSchema === "opengeni_private")
+    .map((row) => ({
+      name: row.name,
+      owner: row.owner,
+      rlsEnabled: row.rls_enabled,
+      rlsForced: row.rls_forced,
+      rlsActive: row.rls_active,
+      policyCount: row.policy_count,
+      artifactOutboxDispatcherPolicy: row.artifact_outbox_dispatcher_policy,
+      artifactMaterializerPolicy: row.artifact_materializer_policy,
+      select: row.can_select,
+      insert: row.can_insert,
+      update: row.can_update,
+      delete: row.can_delete,
+      truncate: row.can_truncate,
+      references: row.can_references,
+      trigger: row.can_trigger,
+      columnPrivileges: row.column_privileges,
+      extraPrivileges: row.extra_privileges,
+      hasInheritance: row.has_inheritance,
+    }));
+
+  const privateTables = tableRows
+    .filter((row) => row.private_schema)
+    .map((row) => ({
+      name: row.name,
+      owner: row.owner,
+      rlsEnabled: row.rls_enabled,
+      rlsForced: row.rls_forced,
+      rlsActive: row.rls_active,
+      policyCount: row.policy_count,
+      select: row.can_select,
+      insert: row.can_insert,
+      update: row.can_update,
+      delete: row.can_delete,
+      truncate: row.can_truncate,
+      references: row.can_references,
+      trigger: row.can_trigger,
+      ...(row.extra_privileges?.length ? { extraPrivileges: row.extra_privileges } : {}),
+      columnPrivileges: row.column_privileges,
+      hasInheritance: row.has_inheritance,
+    }));
+
+  // A lateral ACL probe lets PostgreSQL memoize equal (ACL, owner) pairs
+  // within this statement. Read the catalog tuple, not a privilege helper:
+  // those helpers can observe newer grants than our repeatable-read snapshot.
+  const routineRows = resultRows<{
+    private_schema: boolean;
+    name: string;
+    owner: string;
+    can_execute: boolean;
+    public_execute: boolean;
+    security_definer: boolean;
+    trigger_callable: boolean;
+    has_dependents: boolean;
+    configuration: string[] | null;
+  }>(
+    await tx.execute(sql`
+      select
+        (n.nspname = 'opengeni_private') as private_schema,
+        (p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')')::text as name,
+        pg_get_userbyid(p.proowner)::text as owner,
+        has_function_privilege(current_user, p.oid, 'EXECUTE') as can_execute,
+        coalesce(public_acl.public_execute, false) as public_execute,
+        p.prosecdef as security_definer,
+        (p.prorettype in ('pg_catalog.trigger'::regtype, 'pg_catalog.event_trigger'::regtype)
+          or exists(select 1 from pg_trigger t where t.tgfoid = p.oid)) as trigger_callable,
+        exists(select 1 from pg_depend d where d.refclassid = 'pg_catalog.pg_proc'::regclass and d.refobjid = p.oid) as has_dependents,
+        p.proconfig as configuration
+      from pg_proc p
+      join pg_namespace n on n.oid = p.pronamespace
+      left join lateral (
+        select true as public_execute
+        from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+        where acl.grantee = 0 and acl.privilege_type = 'EXECUTE'
+        limit 1
+      ) public_acl on true
+      where n.nspname in (${targetSchema}, 'opengeni_private')
+        and p.prokind in ('f', 'p')
+      order by p.proname, pg_catalog.oidvectortypes(p.proargtypes)
+    `),
+  );
+  const targetRoutines = routineRows
+    .filter((row) => !row.private_schema || targetSchema === "opengeni_private")
+    .map((row) => ({
+      name: row.name,
+      owner: row.owner,
+      execute: row.can_execute,
+      publicExecute: row.public_execute,
+      securityDefiner: row.security_definer,
+      triggerCallable: row.trigger_callable,
+      hasDependents: row.has_dependents,
+      configuration: row.configuration,
+    }))
+    .sort((left, right) => left.name.localeCompare(right.name));
+
+  const privateRoutines = routineRows
+    .filter((row) => row.private_schema)
+    .map((row) => ({
+      name: row.name,
+      owner: row.owner,
+      execute: row.can_execute,
+      publicExecute: row.public_execute,
+      securityDefiner: row.security_definer,
+      triggerCallable: row.trigger_callable,
+      hasDependents: row.has_dependents,
+      configuration: row.configuration,
+    }));
+
+  const subscriptionOwnerRoutines = resultRows<RuntimeRoutinePosture>(
+    await tx.execute(sql`
+      select (p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')')::text as name,
+        pg_get_userbyid(p.proowner)::text as owner,
+        (has_function_privilege(current_user, p.oid, 'EXECUTE')
+          or has_schema_privilege(current_user, n.oid, 'USAGE')
+          or has_schema_privilege(current_user, n.oid, 'CREATE')) as execute,
+        coalesce(public_acl.public_execute, false) as "publicExecute",
+        p.prosecdef as "securityDefiner", p.proconfig as configuration
+      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      left join lateral (
+        select true as public_execute
+        from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+        where acl.grantee = 0 and acl.privilege_type = 'EXECUTE'
+        limit 1
+      ) public_acl on true
+      where n.nspname = 'opengeni_subscription_internal' and p.prokind = 'f'
+    `),
+  );
+  return {
+    memberships,
+    schemas,
+    ownedSchemas,
+    ownedRelations,
+    tables,
+    privateTables,
+    targetRoutines,
+    privateRoutines,
+    subscriptionOwnerRoutines,
+  };
 }
 
 /** Private per-task usage accounting; FORCE-RLS, owner-only. */
@@ -3969,7 +4537,17 @@ const COLUMN_DENIED_PRIVATE_TABLES = new Set<string>([
   "session_usage_limit_capabilities",
 ]);
 
-/** Pure deterministic evaluator used by startup/readiness and unit tests. */
+/**
+ * Pure deterministic evaluator used by startup/readiness and unit tests.
+ *
+ * Invariant for {@link classifyRuntimeDatabasePosture}: a missing runtime
+ * EXECUTE grant may only ADD findings. Never let `execute === false` skip,
+ * guard or select another check (for example `if (routine.execute) continue;`
+ * ahead of owner or search_path checks, or an unsafe check nested under
+ * `if (!routine.execute)`): the classifier would see that unsafe finding
+ * disappear once the grant is present and report it as degraded. Use
+ * `!execute` only as a direct term of the finding's own condition.
+ */
 export function evaluateRuntimeDatabasePosture(
   catalogPosture: RuntimeDatabasePosture,
   options: RuntimeDatabasePostureOptions,
@@ -4353,14 +4931,16 @@ export function evaluateRuntimeDatabasePosture(
     );
   }
   const catalogTables = new Set(tableByName.keys());
+  const notYetCreatedTables = new Set(options.tablesCreatedByLaterMigrations ?? []);
+  const notYetCreatedRoutines = new Set(options.routinesCreatedByLaterMigrations ?? []);
   const missingRuntimeTables = difference(directRuntimeTables, catalogTables).filter(
-    (name) => !RETIRING_FEATURE_TABLE_NAMES.has(name),
+    (name) => !RETIRING_FEATURE_TABLE_NAMES.has(name) && !notYetCreatedTables.has(name),
   );
   if (missingRuntimeTables.length > 0) {
     violations.push(`runtime privilege tables are missing: ${missingRuntimeTables.join(", ")}`);
   }
   const missingTables = difference(protectedTables, catalogTables).filter(
-    (name) => !RETIRING_FEATURE_TABLE_NAMES.has(name),
+    (name) => !RETIRING_FEATURE_TABLE_NAMES.has(name) && !notYetCreatedTables.has(name),
   );
   if (missingTables.length > 0) {
     violations.push(`protected tables are missing: ${missingTables.join(", ")}`);
@@ -4438,6 +5018,7 @@ export function evaluateRuntimeDatabasePosture(
   }
 
   const targetSchemaOwner = posture.schemas.find((schema) => schema.name === targetSchema)?.owner;
+  const notYetCreatedTargetRoutines = new Set(options.targetRoutinesCreatedByLaterMigrations ?? []);
   for (const routine of posture.targetRoutines) {
     if (!knownTargetRoutines.has(routine.name)) {
       violations.push(...unknownRoutineViolations(routine, targetSchema, expectedRole));
@@ -4445,6 +5026,11 @@ export function evaluateRuntimeDatabasePosture(
   }
   for (const forbiddenRoutine of targetSchemaForbiddenRoutines) {
     const matches = posture.targetRoutines.filter((routine) => routine.name === forbiddenRoutine);
+    if (
+      matches.length === 0 &&
+      notYetCreatedTargetRoutines.has(forbiddenRoutine.slice(0, forbiddenRoutine.indexOf("(")))
+    )
+      continue;
     if (matches.length !== 1) {
       violations.push(
         `owner-internal target-schema helper ${forbiddenRoutine} is missing or ambiguous`,
@@ -5286,8 +5872,15 @@ export function evaluateRuntimeDatabasePosture(
         violations.push(`table ${tableName} lacks its owner materializer RLS policy`);
       }
     }
+    const notYetCreatedCapabilities = new Set(options.routinesCreatedByLaterMigrations ?? []);
     for (const expectedRoutine of ARTIFACT_MATERIALIZER_CAPABILITY_ROUTINES) {
       const matches = posture.privateRoutines.filter((routine) => routine.name === expectedRoutine);
+      if (
+        matches.length === 0 &&
+        notYetCreatedCapabilities.has(expectedRoutine.slice(0, expectedRoutine.indexOf("(")))
+      ) {
+        continue;
+      }
       if (matches.length !== 1) {
         violations.push(
           `artifact materializer capability ${expectedRoutine} is missing or ambiguous`,
@@ -6360,7 +6953,7 @@ export function evaluateRuntimeDatabasePosture(
       !inventory.securityDefiner ||
       inventory.publicExecute ||
       inventory.owner !== capability.owner ||
-      !inventory.configuration?.includes("search_path=pg_catalog")
+      !pinsCatalogSearchPath(inventory.configuration)
     ) {
       violations.push("Modal inventory capability has unsafe owner, ACL or runtime privileges");
     }
@@ -6373,7 +6966,7 @@ export function evaluateRuntimeDatabasePosture(
         createInventory.publicExecute ||
         !createInventory.securityDefiner ||
         createInventory.owner !== capability.owner ||
-        !createInventory.configuration?.includes("search_path=pg_catalog"))
+        !pinsCatalogSearchPath(createInventory.configuration))
     ) {
       violations.push("Modal create inventory has unsafe owner, ACL or runtime privileges");
     }
@@ -6386,7 +6979,7 @@ export function evaluateRuntimeDatabasePosture(
         enrollmentInventory.publicExecute ||
         !enrollmentInventory.securityDefiner ||
         enrollmentInventory.owner !== capability.owner ||
-        !enrollmentInventory.configuration?.includes("search_path=pg_catalog"))
+        !pinsCatalogSearchPath(enrollmentInventory.configuration))
     ) {
       violations.push("Compute enrollment inventory has unsafe owner, ACL or runtime privileges");
     }
@@ -6457,7 +7050,7 @@ export function evaluateRuntimeDatabasePosture(
       !predicate.execute ||
       !predicate.publicExecute ||
       predicate.owner !== siteCancellation?.owner ||
-      !predicate.configuration?.includes("search_path=pg_catalog")
+      !pinsCatalogSearchPath(predicate.configuration)
     )
       violations.push("Site cancellation policy predicate is missing or unsafe");
     for (const name of SITE_CANCELLATION_PRIVATE_ROUTINES) {
@@ -6470,7 +7063,7 @@ export function evaluateRuntimeDatabasePosture(
         routine.publicExecute ||
         routine.owner !== siteCancellation?.owner ||
         !(name.startsWith("end_")
-          ? routine.configuration?.includes("search_path=pg_catalog")
+          ? pinsCatalogSearchPath(routine.configuration)
           : safeSearchPath(routine))
       )
         violations.push(`Site cancellation routine ${name} is missing or unsafe`);
@@ -6554,7 +7147,7 @@ export function evaluateRuntimeDatabasePosture(
       !routine.securityDefiner ||
       routine.publicExecute ||
       !routine.execute ||
-      !routine.configuration?.includes("search_path=pg_catalog")
+      !pinsCatalogSearchPath(routine.configuration)
     ) {
       violations.push(`maintenance work check ${name} is missing or has unsafe posture`);
     }
@@ -6566,6 +7159,7 @@ export function evaluateRuntimeDatabasePosture(
     const owner = tableByName.get("workspaces")?.owner;
     for (const name of MAINTENANCE_PRIVATE_TABLES) {
       const table = posture.privateTables.find((candidate) => candidate.name === name);
+      if (!table && notYetCreatedTables.has(`opengeni_private.${name}`)) continue;
       if (
         !table ||
         table.owner !== owner ||
@@ -6583,13 +7177,14 @@ export function evaluateRuntimeDatabasePosture(
     }
     for (const name of MAINTENANCE_PROBE_OWNER_ROUTINES) {
       const routine = posture.privateRoutines.find((candidate) => candidate.name === name);
+      if (!routine && notYetCreatedRoutines.has(name.slice(0, name.indexOf("(")))) continue;
       if (
         !routine ||
         routine.owner !== owner ||
         routine.execute ||
         routine.publicExecute ||
         !routine.configuration?.some(
-          (value) => value === "search_path=pg_catalog" || integrationSearchPaths.includes(value),
+          (value) => CATALOG_SEARCH_PATHS.has(value) || integrationSearchPaths.includes(value),
         )
       ) {
         violations.push(`maintenance probe helper ${name} is missing or unsafe`);
@@ -6606,7 +7201,7 @@ export function evaluateRuntimeDatabasePosture(
         !capability.securityDefiner ||
         !capability.execute ||
         capability.publicExecute ||
-        !capability.configuration?.includes("search_path=pg_catalog")
+        !pinsCatalogSearchPath(capability.configuration)
       ) {
         violations.push(`maintenance claim predicate ${name} is missing or unsafe`);
       }
@@ -6636,7 +7231,7 @@ export function evaluateRuntimeDatabasePosture(
         !routine.execute ||
         routine.publicExecute ||
         !routine.securityDefiner ||
-        !routine.configuration?.includes("search_path=pg_catalog") ||
+        !pinsCatalogSearchPath(routine.configuration) ||
         [
           "managed_accounts",
           "organization_plans",
@@ -6652,7 +7247,7 @@ export function evaluateRuntimeDatabasePosture(
       (!routine.execute ||
         routine.publicExecute ||
         routine.securityDefiner ||
-        !routine.configuration?.includes("search_path=pg_catalog") ||
+        !pinsCatalogSearchPath(routine.configuration) ||
         routine.owner !== tableByName.get("managed_accounts")?.owner)
     ) {
       violations.push("subscription plan Free anniversary helper has unsafe capability posture");
@@ -6672,7 +7267,7 @@ export function evaluateRuntimeDatabasePosture(
         !routine.securityDefiner ||
         routine.publicExecute ||
         !routine.execute ||
-        !routine.configuration?.includes("search_path=pg_catalog")
+        !pinsCatalogSearchPath(routine.configuration)
       ) {
         violations.push(
           `wake repair inventory ${routine.name} has unsafe dispatcher capability posture`,
@@ -6703,7 +7298,6 @@ export function evaluateRuntimeDatabasePosture(
         !routine.configuration?.some((value) => integrationSearchPaths.includes(value)))
     )
       violations.push("Teams wake trigger has unsafe execution, ownership or search path");
-    const ownerInternalRoutine = OWNER_INTERNAL_PRIVATE_ROUTINES.has(routine.name);
     if (
       ["sync_usage_maintenance_due()", "arm_usage_allowances_for_membership()"].includes(
         routine.name,
@@ -6776,28 +7370,43 @@ export function evaluateRuntimeDatabasePosture(
         `runtime or PUBLIC has forbidden EXECUTE on Skill cascade guard ${routine.name}`,
       );
     }
-    // A retired routine still present is reported once, as retired (it is
-    // never granted again, so its missing EXECUTE is not a second finding).
-    if (
-      DECLARED_PRIVATE_ROUTINES.has(routine.name) &&
-      !routine.execute &&
-      !ownerInternalRoutine &&
-      !RETIRED_PRIVATE_ROUTINES.has(routine.name) &&
-      !DEFERRED_PRIVATE_ROUTINE_NAMES.has(routine.name)
-    ) {
+    if (!routine.execute && runtimeRequiresPrivateRoutineExecute(routine.name)) {
       violations.push(`runtime role lacks EXECUTE on private routine ${routine.name}`);
     }
   }
   for (const name of RUNTIME_DEFINER_ROUTINES) {
     if (
       RUNTIME_DEFINER_ROUTINE_TABLES[name].every((table) => definerTableByName.has(table)) &&
-      posture.privateRoutines.filter((routine) => routine.name === name).length !== 1
+      posture.privateRoutines.filter((routine) => routine.name === name).length !== 1 &&
+      !(
+        notYetCreatedRoutines.has(name.slice(0, name.indexOf("("))) &&
+        !posture.privateRoutines.some((routine) => routine.name === name)
+      )
     ) {
       violations.push(`runtime definer ${name} is missing or ambiguous`);
     }
   }
 
   return violations;
+}
+
+/**
+ * The catalog-only path that maintenance probes, due checks, capability
+ * predicates and their helpers pin. Owner routines must also list pg_temp
+ * last, so a caller's temporary table, view or type can never stand in for a
+ * name they resolve; both forms are accepted until every install has run the
+ * migration that appends it, because readiness in older releases still
+ * requires the first exactly.
+ */
+const CATALOG_SEARCH_PATHS: ReadonlySet<string> = new Set([
+  "search_path=pg_catalog",
+  "search_path=pg_catalog, pg_temp",
+]);
+
+export function pinsCatalogSearchPath(
+  configuration: readonly string[] | null | undefined,
+): boolean {
+  return configuration?.some((value) => CATALOG_SEARCH_PATHS.has(value)) ?? false;
 }
 
 /**
@@ -6858,11 +7467,307 @@ export async function assertRuntimeDatabasePosture(
   return posture;
 }
 
+/**
+ * Findings of {@link evaluateRuntimeDatabasePosture}, split by what they mean
+ * for a running process. Together they are exactly the strict findings.
+ *
+ * - `fatal`: unsafe or unknowable posture (excess or PUBLIC privileges, wrong
+ *   owner, search_path or RLS, forbidden roles or memberships, missing CONNECT
+ *   or schema USAGE, missing or ambiguous objects, failed shape checks).
+ * - `degraded`: findings caused only by the runtime role lacking an EXECUTE
+ *   grant that this binary's contract requires. Only the features behind those
+ *   routines fail (PostgreSQL refuses the call); nothing is exposed.
+ */
+export type RuntimeDatabasePostureFindings = {
+  fatal: string[];
+  degraded: string[];
+};
+
+function countFindings(findings: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const finding of findings) counts.set(finding, (counts.get(finding) ?? 0) + 1);
+  return counts;
+}
+
+/**
+ * The posture with every EXECUTE grant the contract requires of the runtime
+ * role present: declared private routines it must execute, and the
+ * target-schema capabilities. Nothing else changes. Returns null when no such
+ * grant is missing.
+ */
+function withRequiredRuntimeExecuteGranted(
+  posture: RuntimeDatabasePosture,
+  options: RuntimeDatabasePostureOptions,
+): RuntimeDatabasePosture | null {
+  const targetCapabilities = new Set<string>(
+    options.targetSchemaCapabilityRoutines ?? RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES,
+  );
+  let changed = false;
+  const grant = <T extends RuntimeRoutinePosture>(routine: T, required: boolean): T => {
+    if (routine.execute || !required) return routine;
+    changed = true;
+    return { ...routine, execute: true };
+  };
+  const granted = {
+    ...posture,
+    privateRoutines: posture.privateRoutines.map((routine) =>
+      grant(routine, runtimeRequiresPrivateRoutineExecute(routine.name)),
+    ),
+    targetRoutines: posture.targetRoutines.map((routine) =>
+      grant(routine, targetCapabilities.has(routine.name)),
+    ),
+  };
+  return changed ? granted : null;
+}
+
+/**
+ * Classifies the strict findings for runtime startup and readiness. A finding
+ * is degraded only when granting the missing contract-required EXECUTE grants
+ * removes it and raises no finding the actual catalog does not already have
+ * (a grant that would expose another problem means the missing grant was
+ * hiding it, so everything stays fatal). This holds for every check, present
+ * and future, without tagging individual messages.
+ *
+ * Release and CI gates (the posture CLI, the compatibility workflow, the
+ * previous-binary checks) keep using {@link evaluateRuntimeDatabasePosture},
+ * where every finding fails.
+ */
+export function classifyRuntimeDatabasePosture(
+  posture: RuntimeDatabasePosture,
+  options: RuntimeDatabasePostureOptions,
+): RuntimeDatabasePostureFindings {
+  const findings = evaluateRuntimeDatabasePosture(posture, options);
+  if (findings.length === 0) return { fatal: [], degraded: [] };
+  const granted = withRequiredRuntimeExecuteGranted(posture, options);
+  if (!granted) return { fatal: findings, degraded: [] };
+  const strict = countFindings(findings);
+  const remaining = countFindings(evaluateRuntimeDatabasePosture(granted, options));
+  for (const [finding, count] of remaining) {
+    if (count > (strict.get(finding) ?? 0)) return { fatal: findings, degraded: [] };
+  }
+  const fatal: string[] = [];
+  const degraded: string[] = [];
+  for (const finding of findings) {
+    const count = remaining.get(finding) ?? 0;
+    if (count > 0) {
+      fatal.push(finding);
+      remaining.set(finding, count - 1);
+    } else {
+      degraded.push(finding);
+    }
+  }
+  return { fatal, degraded };
+}
+
+/** Receives the degraded findings of every runtime readiness inspection (empty when none). */
+export type RuntimeDatabaseDegradedListener = (degraded: readonly string[]) => void;
+
+/**
+ * The startup and readiness form of {@link assertRuntimeDatabasePosture}: it
+ * throws {@link RuntimeDatabasePostureError} with the fatal findings only.
+ * Degraded findings (a missing required EXECUTE grant) go to `onDegraded`
+ * and do not make the process unready: one withheld or revoked grant must not
+ * take every pod out of service for one feature.
+ */
+export async function assertRuntimeDatabaseReadiness(
+  db: Database,
+  options: RuntimeDatabasePostureOptions,
+  onDegraded?: RuntimeDatabaseDegradedListener,
+  catalogCache?: RuntimeDatabaseCatalogPostureCache,
+): Promise<{ posture: RuntimeDatabasePosture; degraded: string[] }> {
+  const posture = await inspectRuntimeDatabasePosture(db, options, catalogCache);
+  const { fatal, degraded } = classifyRuntimeDatabasePosture(posture, options);
+  try {
+    onDegraded?.(degraded);
+  } catch {
+    // Reporting is best effort; it never decides readiness.
+  }
+  if (fatal.length > 0) {
+    throw new RuntimeDatabasePostureError(fatal);
+  }
+  return { posture, degraded };
+}
+
+export type RuntimeDatabaseDegradedObserver = {
+  warn(message: string, attributes: Record<string, string | number | boolean>): void;
+  info(message: string, attributes: Record<string, string | number | boolean>): void;
+  setGauge(input: { name: string; help?: string; value: number }): void;
+};
+
+/**
+ * Degraded findings of the latest completed posture inspection in this
+ * process. An inspection that throws (database unreachable, a fatal finding
+ * still reports first) leaves the previous value.
+ */
+export const RUNTIME_DATABASE_DEGRADED_GAUGE = "opengeni_runtime_database_degraded_findings";
+/** At most this many findings are named in one log line; the count is exact. */
+export const RUNTIME_DATABASE_DEGRADED_LOG_FINDINGS = 20;
+/** A persisting degraded posture is logged again at most this often. */
+export const RUNTIME_DATABASE_DEGRADED_LOG_INTERVAL_MS = 10 * 60_000;
+
+/**
+ * Reports degraded runtime posture: the gauge holds the number of degraded
+ * findings of the latest completed inspection; a structured warning names them when
+ * they change, and again at most every
+ * {@link RUNTIME_DATABASE_DEGRADED_LOG_INTERVAL_MS} while they persist; an
+ * info line records recovery. Use one reporter per process for startup and
+ * readiness, so a pod logs a degraded posture once, not once per path.
+ */
+export function reportRuntimeDatabaseDegraded(
+  observability: RuntimeDatabaseDegradedObserver,
+  source: string,
+  options: { logIntervalMs?: number; now?: () => number } = {},
+): RuntimeDatabaseDegradedListener {
+  const interval = options.logIntervalMs ?? RUNTIME_DATABASE_DEGRADED_LOG_INTERVAL_MS;
+  const now = options.now ?? Date.now;
+  let last = "";
+  let lastCount = 0;
+  let loggedAt = 0;
+  return (degraded) => {
+    try {
+      observability.setGauge({
+        name: RUNTIME_DATABASE_DEGRADED_GAUGE,
+        help: "Runtime database posture findings that disable a feature (a missing required EXECUTE grant) without failing readiness, from the latest completed inspection.",
+        value: degraded.length,
+      });
+    } catch {
+      // Metrics are best effort.
+    }
+    const findings = sorted(degraded);
+    const current = findings.join("; ");
+    const changed = current !== last;
+    const previousCount = lastCount;
+    last = current;
+    lastCount = findings.length;
+    if (!changed && (findings.length === 0 || now() - loggedAt < interval)) return;
+    loggedAt = now();
+    try {
+      if (findings.length === 0) {
+        observability.info("Runtime database posture is no longer degraded", {
+          source,
+          previousFindingCount: previousCount,
+        });
+      } else {
+        const named = findings.slice(0, RUNTIME_DATABASE_DEGRADED_LOG_FINDINGS);
+        const omitted = findings.length - named.length;
+        observability.warn(
+          "Runtime database posture is degraded: features that need these grants will fail; readiness is unaffected",
+          {
+            source,
+            findingCount: findings.length,
+            findings: named.join("; ") + (omitted > 0 ? `; and ${omitted} more` : ""),
+          },
+        );
+      }
+    } catch {
+      // Logging is best effort.
+    }
+  };
+}
+
+/**
+ * How long a passing readiness inspection stands for one process (pod).
+ *
+ * Freshness: a probe within this long of the start of the last passing full
+ * inspection only proves the database answers (`select 1`). Any failed probe
+ * (unreachable database, a fatal finding, a timeout that settles as an error)
+ * clears the pass, so every following probe inspects in full until one
+ * passes again: an incompatible posture is never cached, and it reports
+ * unready on every probe. A posture that turns incompatible after a pass is
+ * seen by the first full inspection after the pass expires, at most this long
+ * plus one probe period later. That is safe because migrations run before a
+ * rollout: a change a running pod sees late is additive for its release.
+ * Degraded findings are reported at each full inspection.
+ */
+export const RUNTIME_DATABASE_READINESS_TTL_MS = 60_000;
+
+/** Per-process readiness state: the catalog cache and the last passing inspection. */
+export type RuntimeDatabaseReadinessState = {
+  catalogCache: RuntimeDatabaseCatalogPostureCache;
+  /** Start of the last passing full inspection; cleared by any failed probe. */
+  passedAt?: number | undefined;
+};
+
+export function createRuntimeDatabaseReadinessState(): RuntimeDatabaseReadinessState {
+  return { catalogCache: createRuntimeDatabaseCatalogPostureCache() };
+}
+
+export type RuntimeDatabaseReadinessCacheOptions = {
+  /** Defaults to {@link RUNTIME_DATABASE_READINESS_TTL_MS}; 0 inspects every probe. */
+  ttlMs?: number;
+  now?: () => number;
+};
+
+/**
+ * One readiness probe under {@link RUNTIME_DATABASE_READINESS_TTL_MS}'s
+ * freshness rule: a full posture inspection, or within the TTL of a passing
+ * one a connectivity check. Throws like {@link assertRuntimeDatabaseReadiness}.
+ */
+export async function checkRuntimeDatabaseReadiness(
+  db: Database,
+  options: RuntimeDatabasePostureOptions,
+  state: RuntimeDatabaseReadinessState,
+  onDegraded?: RuntimeDatabaseDegradedListener,
+  cache: RuntimeDatabaseReadinessCacheOptions = {},
+): Promise<"inspected" | "cached"> {
+  return await runCachedRuntimeDatabaseReadiness(
+    state,
+    {
+      connect: async () => {
+        await db.execute(sql`select 1`);
+      },
+      inspect: async () => {
+        await assertRuntimeDatabaseReadiness(db, options, onDegraded, state.catalogCache);
+      },
+    },
+    cache,
+  );
+}
+
+/** {@link checkRuntimeDatabaseReadiness}'s freshness rule over its two probes. */
+export async function runCachedRuntimeDatabaseReadiness(
+  state: Pick<RuntimeDatabaseReadinessState, "passedAt">,
+  probes: { connect: () => Promise<void>; inspect: () => Promise<void> },
+  cache: RuntimeDatabaseReadinessCacheOptions = {},
+): Promise<"inspected" | "cached"> {
+  const ttlMs = cache.ttlMs ?? RUNTIME_DATABASE_READINESS_TTL_MS;
+  const now = cache.now ?? Date.now;
+  const startedAt = now();
+  const passedAt = state.passedAt;
+  // Cleared first: a probe that throws (or never settles) leaves no pass.
+  state.passedAt = undefined;
+  if (passedAt !== undefined && startedAt >= passedAt && startedAt - passedAt < ttlMs) {
+    await probes.connect();
+    state.passedAt = passedAt;
+    return "cached";
+  }
+  await probes.inspect();
+  state.passedAt = startedAt;
+  return "inspected";
+}
+
 export function runtimeDatabaseReadyCheck(
   db: Database,
   options: RuntimeDatabasePostureOptions,
+  onDegraded?: RuntimeDatabaseDegradedListener,
+  cache?: RuntimeDatabaseReadinessCacheOptions,
 ): () => Promise<void> {
-  return async () => {
-    await assertRuntimeDatabasePosture(db, options);
+  let inFlight: Promise<void> | undefined;
+  // A passing posture stands for RUNTIME_DATABASE_READINESS_TTL_MS (see its
+  // freshness rule); full inspections re-read the catalogs only when they
+  // changed since the previous one.
+  const state = createRuntimeDatabaseReadinessState();
+  return () => {
+    // The HTTP timeout cannot cancel a driver query. Concurrent probes share
+    // the outstanding inspection, as the worker readiness check does, so slow
+    // database answers cannot pile up one pooled connection per probe. The
+    // next probe after it settles always runs a fresh inspection.
+    if (inFlight) return inFlight;
+    inFlight = (async () => {
+      await checkRuntimeDatabaseReadiness(db, options, state, onDegraded, cache);
+    })().finally(() => {
+      inFlight = undefined;
+    });
+    return inFlight;
   };
 }

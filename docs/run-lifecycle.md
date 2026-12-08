@@ -129,7 +129,11 @@ shell session, pending shell start, remote operation) and registration count;
 command text, numeric handles and provider locators are never logged.
 Grafana exposes stage occupancy and thirty-second slow-stage observations;
 the bounded containment log and worker restarts identify actual exits.
-A stuck writer drain is never detached to release a successor. At the deadline,
+A Connected Machine operation whose foreground consumer has ended can release
+its writer through committed durable stop-request adoption on the original
+connection. Cleanup retries this handoff independently of transport observation;
+failed adoption, a cancellation request alone, or an unknown outcome cannot
+release the writer. A stuck writer drain is never detached to release a successor. At the deadline,
 the host stops polling and requests the ordinary graceful worker shutdown. Other
 live turns checkpoint and resume the same logical turn on a healthy worker,
 without spending their unexpected-worker-death redispatch allowance. The
@@ -143,6 +147,14 @@ never exit the shared process. The deadline resets only when cleanup advances
 to another stage and
 is disarmed when the finalizer exits, including exceptional exits. Publishing a
 quiescence receipt does not disable containment for later housekeeping.
+Attempt-private secret-file deletion is best-effort work outside this join:
+after writers drain, deletion starts against every exact backend that received
+files, without resolving the current route or entering workspace capture
+admission. A pending provider deletion cannot hold activity completion or cause
+worker containment; late failures are observed. These attempt-scoped paths live
+outside the workspace and are never read by a successor. Run-credential
+generation/pointer deletion is still mandatory, successor-safe workspace work
+and remains in `credential_cleanup`; it is not detached.
 Host containment intent survives a Temporal finalization exception that masks
 its force-timeout error. The lifecycle reports `force_stopped`, keeps the SDK
 exception as the cause, and the standalone entry point labels its nonzero exit
@@ -163,12 +175,25 @@ interruptions retain their independent receipt gate.
 request whose holder is gone, that was never adopted as a retained process and
 whose provider outcome is still unknown (`crashedWorkerOrphanAdmissionSql`) has
 no owner that can admit more work, and nothing reliably settles it. Two owners
-leave it: a turn attempt closed `lease_lost_recoverable` or `failed` (worker
-death, redispatch exhaustion, credential-lease loss), and an API-direct request
+leave it: a turn request the database marked orphaned, and an API-direct request
 (Files, Terminal, Browser and similar surfaces) whose API process died
 mid-operation. A live direct request heartbeats its holder throughout and
 settles before releasing it, so its admission outlives the holder only when the
-holder reaper removed a dead request's holder. Such a request used to refuse
+holder reaper removed a dead request's holder. A turn request is marked
+(`orphaned_at`, migration 1899) by the database itself, in the transaction that
+makes it unsettleable: when its turn reaches a final status (completed,
+failed, cancelled by Stop, superseded by Steer, withdrawn for an edit), since a
+finished turn has no attempt left to settle it, or when its attempt closes
+`lease_lost_recoverable`, since that worker is gone and the turn's next attempt
+never adopts its requests. A deferred check refuses an open, unmarked request
+of a finished turn at commit, so a new way of ending a turn cannot leave a
+request pinning its box. This replaced a list of attempt outcomes that missed
+Stop, Steer and turns that ended after an earlier attempt paused or waited. A
+request of a paused or waiting turn stays unmarked while the turn can still
+resume, because its owner may still be draining it. Stop and Steer drop the
+turn holder eagerly, so a request their worker is still draining counts as
+orphaned once the turn has finished; the capture and fencing rules below are
+what keep that safe. Such a request used to refuse
 every capture, idle drain, idle containment and provider-deadline containment
 of its box, and to hold its attempt's quiescence open, until the provider killed
 the box uncaptured; a Docker box has no provider deadline, so its lease stayed
@@ -211,64 +236,82 @@ the admission `rejected` as for every other drained writer, on every backend.
 Any other in-flight mutation, a setup whose outcome is unknown, and a release
 without that drain keep the admission fenced.
 
-**Setup a worker left behind after its shutdown closure is settled once that
-worker has provably exited.** A turn worker that is shutting down cancels its
-turn with WORKER_SHUTDOWN, closes the attempt `interrupted_recoverable`
-through its own `worker_shutdown` recovery request, and then drains its
-writers. If the process dies before that drain (for example a crash in its
-shutdown path), the attempt's setup admission stays open with no provider
-outcome. The reaper removes a closed attempt's holder and no retained process
-adopted it, but the crashed-worker rule above counts only
-`lease_lost_recoverable` and `failed` owners, and even those are rejected only
-in the cold commit after the box stops. A compute box is never drained for
-being idle, so on a warm box nothing ever settled the admission:
-`writer_pending` stayed true, `reconcileSessionAttemptQuiescence` returned
-`pending` on every wake, and the session never claimed another turn, Steer or
-message.
+**Any request a turn worker left behind is settled once that worker has
+provably exited.** A turn worker that is shutting down cancels its turn with
+WORKER_SHUTDOWN, closes the attempt `interrupted_recoverable` through its own
+`worker_shutdown` recovery request, and then drains its writers. If the
+process dies before that drain (for example a restart that cuts off a file
+write), the request it had in flight stays open with no provider outcome. A
+worker that dies outright leaves the same open request behind when the
+workflow closes its attempt after the heartbeat timeout. The reaper removes a
+closed attempt's holder and no retained process adopted it, but the
+crashed-worker rule above rejects such requests only in the cold commit after
+the box stops. A compute box is never drained for being idle, so on a warm box
+nothing ever settled the admission: `writer_pending` stayed true,
+`reconcileSessionAttemptQuiescence` returned `pending` on every wake (the
+session was in the recovery path the whole time; only this gate held it), and
+the session never resumed its turn or claimed another turn, Steer or message.
+Any kind of request does this: an editor or file write, a command, stdin,
+owned-box setup.
 
 Neither a settled Temporal activity nor a missing holder proves the worker
 exited. The holder of a closed attempt is removed at once, and Temporal reports
 a cancelled activity settled while its code may still be running, which is the
-live-worker case the drain above protects. Time does: the closure follows the
-worker's shutdown signal, and a standalone worker process exits within its
-process-exit deadline of that signal (`processExitDeadlineMs`, the force time
-plus a margin, about two minutes by default) whatever its drain does. So
+live-worker case the drain above protects. Time does. A worker-shutdown
+closure follows the worker's shutdown signal, and a standalone worker process
+exits within its process-exit deadline of that signal (`processExitDeadlineMs`,
+the force time plus a margin, about two minutes by default) whatever its drain
+does. A worker-death closure (`lease_lost_recoverable`, or `failed` with
+`worker_death_redispatch_exhausted`) is recorded only after Temporal's
+heartbeat timeout, so the worker had already stopped heartbeating for that
+long. A closed attempt admits nothing new, and every request a worker sends
+to a provider ends with its own request timeout well inside that window. So
 `reconcileSessionAttemptQuiescence`, before it evaluates the attempt, settles
-the attempt's owned-box setup admission (`lazyOwnedSandboxSetup` or
-`eagerOwnedSandboxSetup`) `rejected` only when all of these hold:
+every one of the attempt's own requests `rejected`
+(`settleExitedWorkerAdmissions`) only when all of these hold:
 
 - the caller proved through Temporal that the attempt's exact activity is
   settled;
 - the attempt closed `interrupted_recoverable` through its own
-  `worker_shutdown` recovery request, with no Pause/Steer interruption row, at
-  least the turn worker's process-exit deadline ago (the control worker passes
-  `workerProcessExitDeadlineMs` from the turn shutdown timing; without it
-  nothing is settled);
+  `worker_shutdown` recovery request, or by worker death, with no Pause/Steer
+  interruption row, at least the turn worker's process-exit deadline ago (the
+  control worker passes `workerProcessExitDeadlineMs` from the turn shutdown
+  timing; without it nothing is settled);
 - the admission is unsettled with no provider outcome, its holder is gone, no
-  retained process adopted it, and its turn has no `sandboxSetupOutcomeUnknown`
+  retained process adopted it (a retained command settles by its own exit or
+  loss proof), and, for owned-box setup (`lazyOwnedSandboxSetup`,
+  `eagerOwnedSandboxSetup`), its turn has no `sandboxSetupOutcomeUnknown`
   marker (that turn deliberately waits for the box to be gone).
 
-Setup writes only through its attempt's command fence, which ended with the
-process, and the replacement attempt runs the same setup again on the box
-before any model work. The attempt then quiesces through the ordinary receipt
-transaction in the same call. A wake reaches it: queued input wakes the
-session, and the quiescence-receipt wake repair wakes a recovering session
-whose attempt closed more than two minutes ago and that had no wake for ten
-minutes.
+The request is rejected, never replayed: no provider outcome was observed. A
+command it started may have finished or, on a provider that keeps a
+disconnected command running, may still run untracked, like any process the
+agent started in the background; the replacement attempt is told its previous
+execution stopped before it finished and reads the workspace as it is. Setup
+runs again on the box before any model work. The attempt then quiesces
+through the ordinary receipt transaction in the same call, a worker-death
+(`lease_lost_recoverable`) attempt as well as a worker-shutdown one (a
+paused session parks idle there). Either
+way the settlement enqueues a session workflow wake
+(`exited_worker_admissions_settled`), so the workflow run that is about to
+close comes back, resumes the interrupted turn or claims the next queued
+input. Before the settlement runs at all, queued input wakes the session, and
+the quiescence-receipt wake repair wakes a recovering session whose attempt
+closed more than two minutes ago and that had no wake for two minutes,
+including a worker death (migration 1724).
 
 Everything else keeps today's gate: Pause and Steer closures and cancellation,
-whose replacement attempt resumes the same box; a worker-shutdown closure still
-inside the deadline; other recovery reasons (deadline rotation, route
-transition, failover) and `failed`, which a live worker can record; and every
-non-setup request, such as a model's command, which may still be running and
-whose effects the model must observe. An embedded host that runs the worker
-without the standalone process-exit deadline relies on the same bound: its
+whose replacement attempt resumes the same box; a closure still inside the
+deadline; other recovery reasons (deadline rotation, route transition,
+failover) and any other `failed`, which a live worker records; and requests
+that a retained process adopted. An embedded host that runs the worker without
+the standalone process-exit deadline relies on the same bound: its
 shutting-down worker must stop running turn code within that deadline.
 
 Drains, command containment and the deadline backstop keep
 `crashedWorkerOrphanAdmissionSql` unchanged. They cannot see Temporal, and they
 consider only unsettled admissions, so once the reconciliation settled the
-setup it no longer pins the box for any of them.
+request it no longer pins the box for any of them.
 
 **Requests left on a retired box are settled once the box is proven gone.**
 A stopped box's cold commit settles every open request, PTY and process it
@@ -408,8 +451,10 @@ connection, titles the session.
 
 `OpenGeniRuntime.generateSessionTitle` is a rolling-compatible optional seam.
 Older or custom runtimes that do not implement it retain the prior attempt-local
-`set_session_title` tool plus one-shot model instruction, so an embedding host
-does not silently lose automatic naming during an upgrade. That compatibility
+`set_session_title` tool plus a one-shot title request, so an embedding host
+does not silently lose automatic naming during an upgrade. That request rides in
+the turn's operational notice, a history item stored where it was sent, never in
+the system prompt, which must stay identical across turns and requests. That compatibility
 path remains serialized; the production runtime takes the parallel path. Neither
 path runs on the managed OpenRouter free route.
 
@@ -548,6 +593,15 @@ holds no provider-specific configuration. A new OpenAI-compatible provider is
 one registry entry. `/realtime/gateway` and `/realtime/supergrok` remain as
 aliases of the same handler for older clients.
 
+These providers delegate through one `delegate_to_session` function tool. The
+browser answers that call at once with a fixed "running, answer not known yet"
+output and later sends the agent's answer as its own `<execution_result>` user
+item plus a response request; progress is held as `<execution_progress>`. A
+delegation is never left as an open tool call while the agent works: Eleven
+Realtime waits only about 20 seconds for a tool result before letting the model
+continue without one (which then invented answers) and drops a later result
+for that call. Canonical: `packages/sdk/src/realtime-websocket-transport.ts`.
+
 Eleven Realtime (`workspace-elevenlabs/eleven_realtime_v1_max`, the default,
 and `…_v1_mini`) is one such entry, billed to the workspace's own ElevenLabs
 API-key connection (`api.elevenlabs.io`, credential role `elevenlabs`). The
@@ -620,6 +674,14 @@ peer events inert. Failed preparation leaves the old healthy peer active;
 recovery uses bounded backoff and terminal conflicts permanently stop its retry
 loop. Stop, reload without owner proof, and concurrent timer/network failure
 all abort pending negotiation and release peers, timers, media, and playback.
+A due proactive rotation waits for a quiet moment instead of cutting the voice
+off: the voice is not speaking, no reply audio is playing (transport-buffered
+playback, or received WebRTC audio energy), every update sent to the connection
+is confirmed delivered, and neither side has said anything for three seconds. It rotates anyway five
+minutes after it fell due (twenty minutes into the connection by default),
+which stays well inside the shortest documented provider session lifetime
+(Azure OpenAI Realtime's thirty minutes). Recovery from a dead or disconnected
+peer is never deferred.
 The same-browser owner record also carries a versioned, bounded delegation
 replay journal. A delegation snapshot is written before it enters the bridge
 queue; successful sync advances the journal from the exact pending entry to its
@@ -720,11 +782,21 @@ that same session-wide route without a channel, in a typed envelope saying it
 was already accepted by execution; voice therefore understands the change but
 does not delegate it again. The browser durably ACKs receipt of each row from
 Opengeni. Pinned V3 exposes no provider receipt for either append event, so
-provider sends remain at-least-once: a live
-bridge suppresses repeat sends only within that generation after a full local
-send, while a browser crash or connection rotation replays the same durable row
-and may repeat an ambiguous provider append. Stale connection identities cannot
-advance even the client-delivery ACK. No child session, fork, handoff framework,
+the bridge records provider delivery (`providerAckedAt`) itself: a row fully
+handed to an open event channel counts as delivered once that connection
+stayed healthy (channel open, nothing buffered, transport reporting connected)
+for five seconds after the send. The record rides the next ledger sync with the
+receipt ACK, and a planned rotation flushes it before the replacement is
+claimed. Connection claims and later syncs select only rows without that
+record, so a replacement provider conversation is never sent what an earlier
+connection of the mode delivered; its startup context (session history and the
+recent voice transcript) already carries that. A row sent into a connection
+that fails within the confirmation window, a partially sent row, or a delivery
+the browser could not record before the connection ended stays unrecorded and
+reaches the next connection once, so delivery remains at-least-once across
+connection loss. A live bridge also suppresses repeat sends within its own
+generation. Stale connection identities cannot advance either ACK. No child
+session, fork, handoff framework,
 or after-commit admission loop exists.
 
 Every accepted turn also carries one immutable `TurnInitiator`. Human/API
@@ -896,6 +968,22 @@ The same database-owned transition covers a lost claim commit response: if the
 activity reports retryable pre-claim failure but the control lane finds its
 exact active attempt, that durable attempt wins and is recovered.
 
+During a rolling deploy a newer control worker or API can accept work whose
+durable data (for example a scheduled run's accepted execution snapshot) names
+a tool, union member, literal or strict-object key that an older turn worker's
+contracts do not know yet. Its parse failure is `contract_skew`, not a claim
+invariant: the activity reports it as retryable, the workflow re-peeks on the
+unclaimed-attempt backoff so a worker that can read the data claims it, and no
+terminal failure or owner notice is written. Consecutive skew longer than
+`PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS` (30 minutes of workflow time) is
+recorded as a permanent `contract_skew` failure. Only Zod issues a newer value
+produces (`invalid_value`, `unrecognized_keys`, a discriminated union's unknown
+discriminator) qualify; a wrong type or missing field stays `claim_invariant`.
+Permanent pre-claim failures carry `errorClass`, the underlying error's class
+name (never its message), in the wire detail and the `pre_claim_failure`
+status event's `admissionFailure`, and the turn worker logs every pre-claim
+classification.
+
 During an executing turn, own-client PostgreSQL connection outages use only
 `CONNECTION_CLOSED`, `CONNECTION_DESTROYED`, `CONNECTION_ENDED`, `ECONNREFUSED`,
 `ECONNRESET`, `CONNECT_TIMEOUT`, or SQLSTATE `57P01`–`57P03`/`08xxx` through an
@@ -1055,6 +1143,145 @@ full audit data retains it. Documents and RAG evidence never become policy,
 and full preference bodies require explicit retrieval. When no structured
 governance applies, no governance item is written.
 
+### Agent instructions
+
+A chat started for an agent ([`agents.md`](agents.md)) may be bound to one of its
+revisions: `sessions.agent_prompt_revision` names the `agent_revisions` row
+whose Instructions are in the chat's system prompt. NULL is every other chat,
+including chats whose agent text is already in `sessions.instructions`; they
+get no agent layer and no agent history items, and their prompt bytes are
+unchanged.
+
+- **Layer.** The worker reads the bound revision once per attempt, in the
+  session's workspace. The turn's first attempt records it in the turn's
+  metadata (`opengeniAgentPromptRevision`) and later attempts reuse it, so
+  every attempt of a turn builds the same system prompt even after an
+  earlier attempt's compaction folded a newer revision. The agent and its
+  revisions are read as the system, not as the turn's person: binding the
+  chat to the agent is the authorization. An Only me agent's layer applies
+  only while the chat is its owner's Only me chat; otherwise the chat runs as
+  a plain chat. It is composed as the `agent_instructions` layer under a short
+  preamble: they take precedence over default behavior and grant no
+  additional authority. With an agent configuration it follows the Codemode
+  and code-search directives and precedes Git bindings, Skills, governance,
+  memory and session instructions.
+  The legacy composer places it after those directives, or right after the
+  persona when governance is rendered in the prompt. The layer ends the
+  stable system-prompt prefix when only the shared persona and directives
+  precede it, so with the deployment persona every chat of one agent shares a
+  cached prefix.
+- **Edits.** Before building the agent, the worker compares the agent's
+  current revision with what the model already reads: the newest
+  `<opengeni_agent_instructions>` developer item, or without one the system
+  prompt. A different text is written once as a developer item before the
+  turn's first input, and the turn's metadata
+  (`opengeniAgentInstructionsHistoryId`) freezes it, so retries replay the
+  same bytes and a turn that saw no item keeps seeing none. Unchanged
+  Instructions (an older First message counts as part of them; see
+  [agents](agents.md#one-text)), or a revision that changed only other
+  fields, write nothing, and neither does an agent whose current
+  revision row cannot be read.
+- **Compaction.** Agent items are never retained. The newest revision the
+  summarized history showed (developer items only) is folded into
+  `sessions.agent_prompt_revision` in the compaction's own fenced
+  transaction, only forward and only to a revision of the chat's own agent.
+  A turn that continues after compaction re-adds the newest item when its
+  system prompt shows a different revision. Standalone compaction requests
+  use the same layer as the turn.
+- **Deleted agent or missing revision.** The chat continues as a plain chat
+  without the layer. If the agent row is gone and an earlier edit item
+  exists, one item withdraws it. The turn never fails for this.
+- **Claim gate (migration 1276).** A BEFORE INSERT trigger on
+  `session_turn_attempts` refuses, with SQLSTATE 55000, an attempt for a chat
+  with a non-NULL `agent_prompt_revision` unless the claim set
+  `opengeni.agent_instructions_protocol_v1 = '1'`. The worker sets it
+  transaction-locally around its own attempt registration only, like the
+  filesystem discontinuity protocol. A worker build without this code
+  therefore never runs an agent chat without its instructions. Its refused
+  claim is not a failed chat: like other rejected claims (below), the accepted
+  work is parked in `sessions.admission_block` with `requires_action` and
+  `retryPolicy = explicit_recheck`, keeping queued turns and history, and a
+  Resume or a new Send/Steer claims it again on a current worker. It is not
+  retried automatically. Nothing sets `agent_prompt_revision` before this
+  worker is deployed, so rolling deploys meet the gate only if an old worker
+  is still serving when the first agent chat is created.
+
+### Organization agents
+
+A chat that runs an organization (Console) agent ([`agents.md`](agents.md))
+records the version in `sessions.agent_version`, the version whose
+Instructions are in its system prompt in `sessions.agent_prompt_version`, and
+what its create changed in `sessions.agent_overrides`. `agent_prompt_revision`
+stays NULL. Every other chat has NULL in all three and takes none of the steps
+below.
+
+- **Create.** Only a create whose `agent` names an organization agent (a key or
+  id string, or an object with `ref`) runs the organization path; it becomes
+  an ordinary create body (tool servers as session MCP servers with id = tool
+  server key and no credentials; model and built-ins where the request is
+  silent), so the rest of the create path is the same code.
+- **Who may change what.** Saving an inline `config`, widening the agent's
+  tool servers (tools it left off, less "Ask first") and replacing one of them
+  through `mcpServers` need organization-level `agents:manage`
+  (`authorizationHoldsOrganizationPermission`: an organization key in scope,
+  or the owner or an admin); other callers may only narrow. Servers added
+  under a new id pass the ordinary `mcp_servers:attach` check.
+- **Worker chats.** A chat started by an organization agent chat inherits
+  `agent_id`, `agent_version` and `agent_overrides`, and `agent_prompt_version`
+  only when the version's `workers.shareInstructions` is on (NULL means no
+  agent layer). Tools, approvals and per-chat logins come with the parent's MCP
+  server snapshot as for every child chat.
+- **Forks.** A fork copies `agent_id`, `agent_version`, `agent_prompt_version`
+  and `agent_overrides` with the rest of the source row, and the agent's tool
+  servers with its MCP servers, so it runs the same version with the same
+  changes (`packages/db/test/session-fork-agent-parity-postgres.test.ts`).
+- **Pinning.** The worker reads `agent_version` once per turn: the first
+  attempt records it in the turn's metadata (`opengeniOrgAgentVersion`) and
+  retries reuse it, with the prompt version in `opengeniAgentPromptRevision`.
+  The layer is the same `agent_instructions` layer as a workspace agent's,
+  read from the immutable version, so an archived agent keeps its text.
+- **Logins.** For each MCP server whose id is one of the pinned version's tool
+  server keys (and whose URL is the tool server's), a `per_user` server uses
+  the workspace credential provider, then the stored login
+  (`end_user_tool_credentials`) of the end user who started the turn (a turn
+  another person started uses no stored login; only a turn no person started,
+  such as an API key's or a schedule's, uses the chat's end user), then the
+  chat's own headers, and never the shared key. An OAuth login expiring within
+  five minutes is refreshed under a lease (`refresh_lease_until`, taken in a
+  short transaction); the token request runs with no transaction open and the
+  result is written only if the row is still the leased version. A failed
+  refresh sets `refresh_failed_at`.
+  `shared_key` servers use the organization's shared headers, `none` servers
+  nothing. A server left without a login is dropped for the turn, named in the
+  turn's unavailable-connector notice, and recorded as
+  `session.tool_server.unavailable` (`missing_credentials` or
+  `credentials_expired`).
+- **Moves.** A publish with "move running chats" starts
+  `orgAgentPublishMoveWorkflow` on the control queue. It reads chats in
+  batches of 500 per workspace (the organization's managed workspaces except
+  its Console test workspace, and the agent's access rows) and moves each in
+  its own transaction under the session event lock: the agent's servers are
+  materialized again for the new version, servers the chat added or replaced
+  stay, the chat's recorded tool server changes are applied again (a change
+  that only narrowed the old version is narrowed to the new one: its tools stay
+  within the new version's and the new version's "Ask first" tools stay asked), per-chat
+  headers stay while the URL is unchanged, the tool policy version is bumped
+  (`session.tool_policy.updated`), `agent_version` is set and the overrides are
+  compared again with the new version. `agent_prompt_version` is not changed:
+  the next turn delivers the newer Instructions as a history item (as for an
+  edited workspace agent) and compaction folds the version it showed into
+  `agent_prompt_version`, never past `agent_version`. A chat with a running
+  turn or waiting on a person is deferred; the workflow scans again with
+  backoff (30 seconds doubling to 10 minutes) for up to six hours, then counts
+  what is left as failed. A newer publish ends the move. Model, built-ins and
+  other scalar settings are not moved.
+- **Claim gate (migration 1505).** A BEFORE INSERT trigger on
+  `session_turn_attempts` refuses, with SQLSTATE 55000, an attempt for a chat
+  with a non-NULL `agent_version` unless the claim set
+  `opengeni.org_agent_protocol_v1 = '1'`, which this worker sets around its
+  own attempt registration. An older worker's refused claim parks the work as
+  described for the agent-instructions gate above.
+
 Turn acceptance freezes Agent learning policy in `agent_learning_snapshots`:
 the owner layer, effective Knowledge/instruction/Skill modes, and the accepted
 chat or scheduled-run context. Child work and replacement attempts reuse their
@@ -1075,8 +1302,14 @@ See [`knowledge.md`](knowledge.md) for storage, migration and review.
 
 Approval, capacity wait, worker recovery, and Pause/Resume create newer
 attempts for the **same logical turn**, so they must replay the original policy
-rather than resolve or overwrite it; they also reuse the accepted governance
-snapshots. A new user/API turn or a newly materialized goal, system,
+rather than resolve or overwrite it; they also keep the turn's governance
+snapshots. Instruction policies and the organization profile are resolved when
+the turn starts running, not when it was accepted: an attempt resolves them as
+of the earliest snapshot an earlier attempt of the turn took, unless that
+attempt only parked the turn for capacity (it sends no model request), and
+otherwise as of its own snapshot time. A turn that waited in the queue or for
+capacity therefore runs under governance activated while it waited, and a
+change made while it runs reaches the next turn. A new user/API turn or a newly materialized goal, system,
 child-result, scheduled, or compaction turn is a new logical turn and resolves
 fresh execution and governance policy. Thus a per-turn model/provider switch
 persists through recovery without accidentally becoming a permanent session
@@ -1370,11 +1603,16 @@ the worker clear its in-memory copy. Failed requests and late/zombie completion
 events cannot reset the streak. Successful inference between transient outages
 therefore starts the next outage at the first backoff step instead of consuming
 a lifetime budget for a long-running turn.
-OpenAI/Azure HTTP-200 Responses `response.failed` / `response.error` terminals
-are intercepted before the SDK flattens their diagnostic. Closed server-error
-and overload codes use this recovery lane; rate-limit codes retain the pacing
-below. Invalid requests, content-policy refusals, and unknown terminal codes
-remain terminal even when their diagnostic mentions transient failures. The
+OpenAI/Azure HTTP-200 Responses `response.failed` / `response.error` / `error`
+terminals are intercepted before the SDK flattens their diagnostic. Closed
+server-error and overload codes (including Azure's CamelCase service codes and
+bare `500`/`502`/`503`/`504`) use this recovery lane; rate-limit codes retain the
+pacing below. An unrecognized code defers only to a closed status `type` (Azure
+documents mid-stream `server_error` as a 500 and `too_many_requests` as a 429;
+OpenAI's `service_unavailable_error` is its 503). Invalid requests,
+content-policy refusals, and unknown codes without such a type remain terminal
+even when their diagnostic mentions transient failures, and record the bounded
+provider code and type as `providerErrorCode` / `providerErrorType`. The
 failure/recovery `detail` preserves the exact provider message through 4 KiB;
 larger messages keep a UTF-8-safe prefix and explicit truncation marker. SDK
 error messages, tracing and worker public diagnostics stay structural.
@@ -1396,7 +1634,8 @@ hints remain a lower bound. Subscription capacity waits retain their separate
 workflow jitter. Worker-owned main, compaction and title clients disable hidden
 OpenAI SDK retries before client resolution; the durable worker recovery budget
 owns retries. Standalone runtime clients retain `openaiMaxRetries`.
-An exhausted API-key provider quota is not a rate limit and is never retried:
+An exhausted API-key provider quota is not a rate limit and never spends the
+ordinary provider-recovery retry budget:
 a daily or monthly allowance (OpenRouter `free-models-per-day`, requests or
 tokens per day), a used-up quota (`insufficient_quota`, "exceeded your current
 quota", a reached usage limit), an account out of credits (HTTP 402,
@@ -1404,7 +1643,18 @@ quota", a reached usage limit), an account out of credits (HTTP 402,
 provider retry hint exceeds 15 minutes fails the turn at once with
 `provider_quota_exhausted`, `retryable: false`, a `quotaScope` of `daily`,
 `monthly`, `credits` or `quota`, plain-language copy, and the provider text as
-`detail`. Ordinary short limits stay `provider_rate_limited` and retryable: an
+`detail`. An ordinary chat's definitive `credits` refusal instead parks its
+exact accepted turn on the same durable, named capacity waiter as a pinned
+subscription. It notifies the owner (or the parent of a worker) once, holds new
+inputs in the queue and keeps the input the turn already owns attached to that
+nonterminal turn. Changing the chat's model releases the waiter. An API-key
+route with no common balance probe uses the waiter's existing timer and
+false-resumption backoff to try the blocked request itself, without making a
+separate paid probe, changing models or purchasing credit. Daily and monthly
+quotas and ambiguous transport failures do not enter this wait.
+During a rolling deploy an older worker cannot claim a parked API-credit turn
+or its exact recheck; the claim transaction rolls back before it can take input.
+Ordinary short limits stay `provider_rate_limited` and retryable: an
 explicit per-minute window (including snake_case metric ids such as Vertex
 `requests_per_minute_per_project`), quota wording whose provider retry hint is at
 most 60 s (Gemini reports per-minute limits with the same "exceeded your current
@@ -1458,6 +1708,28 @@ with "The turn continues automatically as soon as the sandbox is ready." It has
 no attempt counter because the wait has no retry budget; the turn resumes on the
 lifecycle wake.
 
+**Organization sandbox capacity.** A turn that would start a new box while its
+organization already runs the most boxes its plan allows
+(`OPENGENI_SANDBOX_PLAN_LIMITS_JSON`, `runningBoxesPerOrganization`; see
+[deployment](deployment.md)) is not given one: the cold election returns
+`fenced` reason `organization_sandbox_capacity`, registers no holder and
+licenses no provider create. The worker settles it like any other lifecycle
+transition (`sandbox_lifecycle_transition`, `transitionReason:
+"organization_sandbox_capacity"`, `organizationBoxLimit`), settling unstarted
+commands as not started, and parks the same turn for
+`ORGANIZATION_SANDBOX_CAPACITY_RETRY_MS` (one minute) with no retry budget and no
+turn worker held. The replacement attempt asks again; joining or re-arming a box
+that already runs never counts. This is a concurrency bound, never a run-length
+limit: an admitted turn keeps its box for as long as it works. The same wait
+applies to the per-person bound `runningBoxesPerPerson`. A tier that allows no
+box (`restricted`) or an organization or person past today's box time
+(`boxSecondsPerOrganizationPerDay`, `boxSecondsPerPersonPerDay`) never frees
+within the turn, so admission raises `SandboxOrganizationBoxLimitError` instead
+and the turn fails with its message (code `sandbox_compute_unavailable`, not
+retryable); a turn that already holds the box finishes (see
+[deployment](deployment.md), "Free compute bounds"). The lazy
+provisioner never retries the transition in place.
+
 **Durable recovery observability.** The control worker reads one content-free,
 cross-workspace aggregate per minute,
 `opengeni_private.summarize_session_recovery_backlog()` (migration 0633; the
@@ -1496,6 +1768,11 @@ the session locks and registers one ordinary queue wake. It writes no receipt:
 the woken workflow still proves through Temporal that the exact activity is
 gone and rechecks both writer gates before `reconcileSessionAttemptQuiescence`
 commits. A paused session then parks idle for Resume as usual.
+This inventory and the child-result one
+(`list_pending_child_terminal_wake_repairs_v1`) read every tenant's sessions,
+so each call opens the wake dispatcher's `wakes` maintenance claim for its own
+transaction (migrations 1672-1677). Under an owner without `BYPASSRLS` (the
+posture in `docs/deployment.md`), they previously saw no rows and repaired nothing.
 Migration 0764 extends that same inventory to quiesced recovering logical turns,
 regardless of a stale idle/queued session projection. Its scoped repair uses
 `peekSessionWork` before waking a quiesced turn, preserving Pause, admission,
@@ -1511,6 +1788,46 @@ clears, and the state-derived predicate rediscovers the session as soon as it
 does. A paused turn whose projection still says `recovering` stays
 discoverable; its repair wake (`cancellation-wait` peek) runs the DB-only
 projection settlement that parks it idle, after which it leaves the inventory.
+Migration 1724 extends the inventory and its scoped recheck to worker deaths:
+attempts closed `lease_lost_recoverable` after the heartbeat timeout. Their
+dead worker writes no receipt, and when it left a sandbox request open the
+reconciliation right after the closure answers `pending` (the request can be
+settled only after the worker's process-exit deadline), so the workflow
+closed and nothing woke the session again: it showed `recovering` forever,
+also after Pause. Now the repair wakes it after the close grace; the
+reconciliation settles the request, writes the attempt's receipt like a
+worker-shutdown one, and then admits the same turn again, or under Pause
+parks the session idle (`paused_recovery_settled`) for Resume. The inventory
+applies a quiesced turn's pause and blocker filters to a worker death even
+before its receipt, and the scoped repair wakes it only when the peek routes
+it to that reconciliation or to admission; one waiting on its own blocker is
+woken by that blocker's clearing. A late worker whose fenced activity drains after
+the heartbeat timeout may also write its own attempt's receipt, the same
+drain-backed receipt an interrupted attempt writes. A worker death the
+repair finds is resumed only while recent: within
+`workerLossResumeWindowMs` of its close, which is the turn worker's
+process-exit deadline (the same one the reconciliation applies) plus
+`WORKER_LOSS_RESUME_WINDOW_MS`, 15 minutes (the longest backoff any recovery
+may request). After that deadline a normal worker death resumes within the
+close grace and the wake quiet window. `closed_at` is written when the
+heartbeat-timeout recovery runs, so an outage of the workers that detect the
+loss does not count. A turn-worker backlog longer than the window does: a
+resume still waiting for a turn worker then stops like any other expired
+loss, by design of the rule. Only the
+repair applies the window, to an unpaused loss that nothing else resumed:
+Pause, Resume and blocker waits resume through their own wakes and never
+count against it, and a paused one still parks idle for Resume. An expired
+loss is not run again. With nothing left to settle, the repair stops it
+directly (`stopExpiredWorkerLoss`, failed with code `worker_lost` and the
+person-facing reason "Stopped: this reply was cut off too long ago to
+resume…"), without a wake that a worker of the previous release could claim.
+One whose dead worker's requests are still open gets the
+`workerLossResumeExpired` turn marker and its wake; the reconciliation
+settles the requests and the claim then stops the turn the same way. The
+person continues by sending a message, and a parent gets the ordinary
+failed-child notice. This stops chats stranded before the repair shipped
+instead of rerunning them. The backlog gauges above still count only
+`interrupted_recoverable` closures.
 
 Historical retirement is an explicit operator operation, never a reaper age
 heuristic. Supply `MigrationRuntimeOptions.interruptedTurnRetirement` or a private
@@ -1782,8 +2099,10 @@ own socket idle timeout) classify as retryable `provider_unavailable` and use
 the recovery below. Codex, SuperGrok, and Anthropic Messages keep their own
 transport timers and classification.
 
-Required first-party MCP connect/tools-list connectivity failures are the narrow
-exception to finite provider recovery. The runtime stamps setup provenance only
+Required first-party MCP connect/tools-list connectivity failures (a refused,
+reset or timed-out connection, including undici's `UND_ERR_CONNECT_TIMEOUT`, or
+a 502/503/504) are the narrow exception to finite provider recovery. The
+runtime stamps setup provenance only
 at the verified required first-party boundary; generic socket errors, third-party
 servers and tool invocations cannot acquire it. `first_party_mcp_setup_unavailable`
 keeps the accepted turn recovering at a 30-second minimum pace until the API
@@ -2001,17 +2320,18 @@ and remain behind the current turn. A session model switch
 (`session_set_model`) releases the parked turn without a new prompt:
 `releaseCapacityWaitingTurnInTransaction` deletes the waiter and moves the
 same logical turn onto the new model's accepted policy as `recovering`, so the
-work continues now on a model with capacity. A session Pause releases it too:
-the waiter is deleted and the turn parks `recovering` with the session `idle`
+work continues now on a model with capacity. A session or workspace Pause releases it too:
+the waiter is deleted, the person's long-wait notification is withdrawn, and
+the turn parks `recovering` with the session `idle`
 (`paused_recovery_settled`), exactly like a paused running turn, so Resume
-claims it again (and a model switch while paused moves it to the new model).
-A workspace Pause leaves the waiter intact and lets the workflow close;
-Resume's revisioned `signalWithStart` wake reconstructs it. Session and workspace Resume, and a
+claims it again (and a model switch while paused moves it to the new model);
+a turn that still finds no capacity then waits, and is announced, afresh.
+A repeated Pause also releases a wait kept by an older pause. Session and workspace Resume, and a
 Steer that automatically resumes a paused branch, register that wake for
 every unblocked session with a shared-core waiter, a legacy waiter, or an
 active turn still `waiting_capacity`. While a waiter is
-effectively paused (only a workspace Pause keeps one; a direct or ancestor
-session Pause released it), capacity changes still advance its wake revision but deliver neither
+effectively paused (only a pause from before Pause released waits keeps
+one), capacity changes still advance its wake revision but deliver neither
 the typed capacity wake nor a generic session wake, so a paused waiter starts
 no workflow run per capacity change; the run Resume starts sees the unobserved
 revision as an immediately due check. Steer, cancellation, and changes to the
@@ -2244,18 +2564,25 @@ not paid for twice. Prose, differing JSON, annotated text, non-text blocks, and
 text carrying integers beyond the safe range stay; the durable event keeps the
 exact result, and stored history rows are never rewritten. The physical
 invocation boundary also records
-`opengeni_mcp_tool_calls_total{outcome,tool}` and
-`opengeni_mcp_tool_call_duration_seconds{outcome,tool}` with one closed structural
+`opengeni_mcp_tool_calls_total{outcome,tool,origin}` and
+`opengeni_mcp_tool_call_duration_seconds{outcome,tool,origin}` with one closed structural
 outcome: `success`, `provider_declared_error`, `auth_needed`,
 `outcome_uncertain`, `timeout`, `cancelled`, `thrown_transport_error`, or
-`thrown_protocol_error`. `tool` is bounded (`mcpToolMetricLabel` in
+`thrown_protocol_error`, plus `rejected` when the server reports that it
+refused the caller's own arguments. See the
+[server contract](mcp-surfaces.md#reporting-rejected-arguments-from-an-mcp-server).
+The `OpenGeniMcpToolFailureRatio` alert leaves `rejected` out of both the failures
+and the total. `tool` is bounded (`mcpToolMetricLabel` in
 `packages/runtime/src/metrics.ts`): it is the tool name only for a verified
 first-party server calling a name in the fixed first-party catalog, and the
 single value `external` for every connector, API-integration, Codex Apps, and
-custom tool. Server, raw tool, tenant, request, error, and content values are
+custom tool. `origin` is `customer` for a server a customer attached and
+`platform` otherwise (see
+[application-observability.md](application-observability.md#our-tool-servers-versus-customers)).
+Server, raw tool, tenant, request, error, and content values are
 deliberately absent from labels.
 
-First-party `session_create` and `session_send_message` failures return an MCP
+First-party `session_create` and `session_queue_message` failures return an MCP
 `isError` result with a bounded structured `{ error: { code, message } }`
 projection. The durable tool-output event retains that raw MCP result, and the
 React timeline promotes the two calls to worker rows that display the safe code
@@ -2305,7 +2632,7 @@ history. A repeated default `SKILL.md` read by the model returns a short
 when an active, call-paired `skill_read` result in this session already holds the
 same identity and exact text. The check judges each result as the current model
 receives it, after this turn's tool-output bound, so a result truncated when stored,
-truncated by a lower bound of the current model, or spilled never counts. Compaction
+truncated by a lower bound of the current model, or stored as a view never counts. Compaction
 marks those rows inactive, so the next read after compaction returns full text. The
 lookup only saves tokens: when it fails, the read returns full text.
 Explicit `paths` (the fresh-copy request, including `["SKILL.md"]`), `listFiles`,
@@ -2332,8 +2659,8 @@ text returned, `inIndex` (listed in this turn's frozen, model-visible Skill
 index), and `searchedThisTurn` (returned by `skill_search` earlier in the same
 attempt). The model output is the text part alone, so `_meta` never reaches the
 model or model history; only the `agent.toolCall.output` event projection keeps
-it. It holds no Skill text, user text, or Skill title, and it is dropped rather
-than let a result cross the 1 MiB model-visible cap. Codemode results never carry
+it. It holds no Skill text, user text, or Skill title; a read too large to show
+whole keeps it beside the stored-result receipt. Codemode results never carry
 it. The writer's `SkillUse` schema is closed; `skillUseFromToolOutput` reads a
 stored event and drops fields a newer worker added instead of the whole fact.
 The default `skill_read` (no `paths`) also returns a bounded `scripts` index:
@@ -2384,9 +2711,24 @@ repository skills" notice carries a `reason` for every omitted entry. Managed
 and inline Skill admission stay strict.
 Discovery, inventories, and reading accept ordinary files and directories;
 symlink Skill entrypoints are excluded because portable filesystem APIs cannot
-prove target containment. The repository index remains a separate sandbox-SDK instruction source, outside
-the configured-catalog history lifecycle above. It is fixed for the bound capability; reads
-observe live edits or report missing files, and rebinding refreshes discovery.
+prove target containment. The repository index is discovered by the sandbox-SDK
+capability, but the system prompt only carries a stable "Repository skills"
+notice built from the search-path folders. The rendered index (a listing, an
+empty, unreachable or degraded notice) is a durable developer history item on
+its own session context channel (`ensureSessionRepositorySkills`,
+`packages/contracts/src/repository-skills-context.ts`): the worker writes it
+only when it differs from the latest item, freezes it per turn for retries, and
+inserts it before the turn's first active history item. When a run stores a new
+item, its model requests replace the run's durable history prefix with the same
+rows re-projected with that item (`historyWithRepositorySkills`), so this turn's
+requests and later turns' loaded history share one byte-identical prefix; a
+mid-run rewrite of the input skips this. Deferred runs discover nothing up front:
+they publish null, which freezes the turn on the earlier item so a later
+attempt of the same turn cannot add one between its requests. A Skill added mid-chat, an unreachable
+workspace or a deferred turn therefore never changes the system prompt, which
+Claude binds signed thinking to and both providers cache. The index is fixed for
+the bound capability; reads observe live edits or report missing files, and
+rebinding refreshes discovery.
 When discovery meets a typed unreachable workspace (a Connected Machine
 `agentOffline` or control-timeout `SelfhostedControlError`), the bound
 capability memoizes an explicitly unavailable, empty index and contributes a
@@ -2758,7 +3100,7 @@ bounded, independently useful work with a defined integration point. Parent
 work must stay disjoint from the delegated implementation. Independent review
 or comparison can examine the same subject with a distinct deliverable.
 Delegation has setup and coordination overhead, so the default prefers a direct
-answer for small work and a `session_send_message` follow-up to an existing child
+answer for small work and a `session_queue_message` follow-up to an existing child
 over another spawn. Explicit user requests and applicable Skill guidance for
 delegation, independent review, or fresh workers override that default within
 existing authority. For
@@ -2898,7 +3240,7 @@ original tool call, while an explicitly short yield or a command still running
 after the requested window returns the retained session id. Empty internal
 polls use the exact process-control route and never create another model turn or
 workspace mutation admission. The requested window is honored up to 4 minutes
-(10 seconds when omitted; settings.experimentCutPolling, on by default)
+(10 seconds when omitted)
 so a build or test run the model asked to wait for returns its terminal result
 in one tool call instead of repeated empty `write_stdin` polls. The ceiling stays
 under the 5-minute Claude prompt-cache TTL. So a dev server, watcher, tail or
@@ -2906,8 +3248,7 @@ REPL does not hold the turn for minutes, the call still returns once output it
 produced has been quiet for 5 seconds after the ordinary 30-second window, or
 after 2 seconds when that output ends in an input prompt
 (`looksLikeInputPrompt`). A call that produced no output waits for exit or its
-requested window. While cut polling and the lean schema
-(settings.experimentOutputCost) are both on, an `exec_command` without a TTY
+requested window. An `exec_command` without a TTY
 that the model did not mark `background: true` waits at least 60 seconds
 (`COMMAND_FINISH_FLOOR_MS`) however short a wait it asked for, still returning
 the moment the command exits; when the requested wait is that short, its
@@ -2918,12 +3259,11 @@ a second or less and then poll the handle with `command_read`, although most
 such commands finish within a minute. Servers, watchers and deliberate parallel
 runs pass `background: true` (or use a TTY) to keep the requested short wait;
 the turn-cancellation layer removes the flag before the SDK and providers see
-the arguments. The floor applies only where the schema offers `background`
-(`finishFloor`), so `OPENGENI_EXPERIMENT_OUTPUT_COST=false` or
-`OPENGENI_EXPERIMENT_CUT_POLLING=false` keeps the requested wait, and the
-latter also restores the 30-second cap. Connected Machine (op-stream) commands
-are sent the effective wait as their requested yield (the floor, or the
-30-second cap when cut polling is off) and cap it at 60 seconds
+the arguments. The floor applies wherever the turn-cancellation layer is
+installed. Connected Machine (op-stream) commands
+are sent the effective wait as their requested yield (for a non-TTY foreground
+call, the larger of the requested wait and the 60-second floor; otherwise the
+requested wait) and cap it at 60 seconds
 (`SELFHOSTED_BACKGROUND_MAX_YIELD_MS`, equal to the floor), so a command that
 ends within a minute returns in the same call there too. The machine waits that
 window in one block; when a Steer is waiting, the turn ends the block early
@@ -2940,11 +3280,30 @@ operations have no early yield yet.
 Live output still streams to the command card while the call
 waits, and Pause/Steer cancellation is still checked between slices. The
 model-facing `exec_command` schema is non-strict and requires only `cmd` and
-`max_output_tokens` (settings.experimentOutputCost, on by default;
-`OPENGENI_EXPERIMENT_OUTPUT_COST=false` restores the strict SDK schema). An
+`max_output_tokens`. An
 omitted `login`, `tty` or `yield_time_ms` is filled with `false`, `false` and
 `10000` before every inner layer, so execution matches the values models chose
 under the strict schema; `shell` and `workdir` keep their absent meaning.
+
+The function `apply_patch` tool offers an optional `then` shell command
+(settings.experimentApplyPatchThen, on by default;
+`OPENGENI_EXPERIMENT_APPLY_PATCH_THEN=false` restores the plain tool, its
+description and prompt, and SDK patch application). It runs once,
+only when every patch operation applied, through the same capability set's
+outermost `exec_command` tool (lean defaults, turn cancellation, finish floor,
+secret references and leak guard, routing, provider truncation and approval
+policy), under its own call id `<callId>:then`, and its result follows the patch
+result in the same tool output. It runs inside the exclusive `apply_patch` call,
+so the batch ordering is unchanged. A thrown shell failure is rendered into the
+result rather than propagated, so the edit call is never settled as not started
+and replayed; turn cancellation still propagates. The hosted `apply_patch` tool
+type has no `then`. One system-prompt sentence next to the apply_patch rule
+suggests it. The same setting applies the patch one file section at a time: an
+empty Add File section creates an empty file, an Invalid Context failure shows
+the closest matching region of the file with line numbers, out-of-order hunks
+are retried in file order, and each section reports its own result. See
+`packages/runtime/src/apply-patch-then.ts` and
+`packages/runtime/src/apply-patch-robust.ts`.
 
 Internal synchronous filesystem commands use `sandbox/synchronous-command.ts`
 to collect complete output from the same invocation until provider terminal/EOF
@@ -3496,6 +3855,26 @@ New Modal sessions persist `/workspace` with `snapshot_directory`: the restored
 directory Image layers user files onto the currently selected sandbox environment/base
 image instead of replacing the whole machine. Existing serialized sessions keep
 their recorded `snapshot_filesystem` or tar mode and remain recoverable.
+A deployment that sets `OPENGENI_MODAL_WORKSPACE_PERSISTENCE=tar` keeps every
+save in its own object storage: a session whose latest save is a directory
+snapshot is restored from it into a tar destination, so that snapshot is the
+last one it reads and it never writes another. A box that is still live keeps
+the mode it was created in until it is next restored.
+A tar save or restore never holds the archive in the worker's or API's memory.
+On a save, `tar -c` runs in the box and its stdout streams through Modal's exec
+stream into a private disk spool on the worker, hashed and checked member by
+member as it arrives; the spool is then uploaded and read back as before. On a
+restore, cold restore downloads the object into a verified disk spool (size and
+SHA-256 against the descriptor) before any box is created, then streams it into
+`tar -x` reading stdin in the new box. Every chunk passes the SDK's tar member
+checks before the box sees it and is hashed again, so a spool that changed
+after it was verified fails the restore. Symlinks restore as they were saved
+(`tar -c` stores them); no member may descend through one or repeat a path, so
+a link never redirects a write. A failed hydration logs the cause's class,
+code, tar check reason and exit code, never file names or the extractor's
+output. The restored tree is then
+fingerprinted against the descriptor as before. A provider without these
+stream methods reads the verified spool into one buffer and hydrates from it.
 Filesystem snapshot recovery boots the exact selected immutable Image directly,
 attributes that single destination before verification, and rejects a missing
 snapshot without falling back to the base image or an older checkpoint. It does
@@ -3814,7 +4193,10 @@ closed. Normal turn finalization drains only attempt-owned yielded shells before
 workspace capture. Once a command's durable session adoption commits, normal
 completion and Steer detach from it instead of cancelling it. Session/workspace
 Pause and terminal Cancel atomically transition adopted commands to `stopping`;
-provider-specific reconciliation then proves exact exit/loss before settlement.
+provider-specific reconciliation then stops them (through the native supervisor,
+or, for an unsupervised command, by running the token/PGID-guarded TERM/KILL
+helper against the turn shell marker persisted at adoption) and proves exact
+exit/loss before settlement.
 Resume never revives a stopping command. Connected Machines and other
 non-persistable routes do not dirty the provisioned cloud-home generation.
 
@@ -3869,6 +4251,17 @@ blocker and preventing idle drain and capture until the provider deadline.
 The durable record keeps at most 16 MiB per stream plus the stream's final
 page, with explicit markers where output was skipped; later bytes are still
 read, and live output returned to the agent is not capped.
+A turn reads a foreground command in short slices (250 ms), but the router can
+deliver the last bytes and EOF later than that, for example on a busy box
+shared by several sessions. Once the exit poll reports an exit, a read keeps
+reading the remaining output for up to four seconds past its slice, within one
+page, so the command returns at its exit with its output instead of reporting
+"running" until the reaper's slower reads settle it. A command whose pipe stays
+open after exit (a background child still writing to it) pays this wait at
+most once every 15 seconds; reads in between return at their slice. When a
+read needs this tail, the worker logs a warning (at most once a minute per
+sandbox session) with how long the tail took, so a slow router shows up in
+operator logs instead of only as slow commands.
 The app exports bounded owner-state/backlog, reconciliation, and expired-drain
 metrics; dashboard/PromQL integration is coordinated separately.
 
@@ -3922,8 +4315,7 @@ may still arrive once; delivered history and earlier running tool receipts remai
 unchanged. Observation happens while serving the read, without a separate
 worker-history delivery handshake; a crash between observation and receipt
 preservation is an accepted tradeoff.
-A running turn also delivers results itself (`settings.experimentCutPolling`,
-on by default). After each function tool or hosted `apply_patch` edit the
+A running turn also delivers results itself. After each function tool or hosted `apply_patch` edit the
 worker takes the session's still-pending command results, oldest first, each
 that fits the room the tool's own output leaves in the model's tool-output
 budget (at most 16 KiB; nothing below 1 KiB, so a large tool output never has
@@ -4165,6 +4557,69 @@ counts inspections (`checkpointing` when browser saves were prepared,
 `released` when holders were released without a save, `not_eligible`,
 `inspection_failed`). A person returning exactly as the box is being released
 may see the browser `suspending`, then resume it.
+
+**Boxes held only by viewers.** A viewer holder (an open session page using
+the desktop, terminal or files plane) keeps its box warm for as long as its
+heartbeats arrive. Admission already refuses a viewer that would warm one more
+viewer-only box beyond `OPENGENI_SANDBOX_MAX_VIEWER_ONLY_BOXES_PER_WORKSPACE`
+or the plan tier's limits ([deployment](deployment.md)), but a box a turn,
+process or readiness hold kept warm becomes viewer-only when that holder
+leaves, and nothing ended a viewer-only hold. The sandbox reaper therefore
+applies two bounds after admission. Both apply only to warm boxes whose every
+holder is a viewer, with no turn holder and no session of the sandbox group
+with open work (`queued`, `running`, `requires_action`, `recovering`,
+`waiting_capacity`). A box with a turn, process, Browser/ComputerSession or
+direct operation is never counted or drained by them. Compute and selfhosted
+boxes are exempt, and so is every box of an organization in the `embedded`
+(host-provisioned) or `enterprise` plan tier ([deployment](deployment.md)),
+whose host may hold viewers without reporting interaction.
+
+- Idle drain (`OPENGENI_SANDBOX_VIEWER_IDLE_DRAIN_MS`, default 30 minutes, `0`
+  disables). The server bounds the hold by what it observes: the viewers'
+  attach times and turns created or finished in the box's sessions. The web
+  client may extend it by reporting, on every attach and heartbeat, how long
+  ago the person last used the page (`lastInteractionAgeMs`: pointer,
+  keyboard, wheel, touch, window focus or the page becoming visible); the API
+  keeps the newest as the holder's `last_interaction_at`. Only a person's own
+  signed-in session can report it: the API ignores the field from an API key
+  (workspace, organization or personal), a delegated or service caller, so
+  such a viewer is bounded by what the server observes. A viewer's activity
+  is its last reported interaction, otherwise its attach time; a box's
+  activity is the newest of its viewers' activity and its sessions' turns.
+  When nothing happened for the window, the reaper deletes the viewer
+  holders, records the release (`sandbox_leases.viewer_idle_drained_at`) and
+  moves the lease to draining with the ordinary idle grace, so the workspace
+  is saved and the box stops as when the last tab closes. The page's next
+  heartbeat answers `alive: false`. For one more idle window after the
+  release, a person-facing viewer attach to that box that reports no
+  interaction after the release, while the session had no turn or open work
+  since, is refused with 429 (`details.viewerRefusal: "viewer_idle"`), so an
+  unattended page or an old client re-attaching on its own cannot reset the
+  idle clock at once. After that window any attach is admitted, so a person
+  returning on an older client, or someone else, can warm the box. A page
+  that knows the window (`viewerIdleDrainMs` on the attach response) waits for
+  the person's next interaction and then re-attaches, which is admitted and
+  resumes the box; the record is cleared.
+- Over-limit drain. The reaper counts the boxes still warm per workspace
+  (`OPENGENI_SANDBOX_MAX_VIEWER_ONLY_BOXES_PER_WORKSPACE`) and per
+  organization across its workspaces (the plan tier's
+  `viewerOnlyBoxesPerOrganization`, or `pro`'s for a Free or plan-less
+  organization that has paid) and, over either limit, drains the least
+  recently active boxes, but only boxes nobody has used for at least five
+  minutes; a box in active use is never evicted, and admission keeps new
+  boxes within the limits.
+
+Sessions with open work are an intentional exception: while a session is
+`queued`, `requires_action`, `waiting_capacity` or otherwise open, a person or
+the agent may still act, so its viewer-held box is neither drained nor counted.
+
+Every decision is rechecked under the lease lock on the database clock, so a
+viewer that reported interaction, an attach or a turn after the reaper's read
+keeps the box. Idle drains run before the limits are applied to the boxes
+still warm. Drains log `sandbox reaper: drained viewer-only box` with the
+reason, inactivity and whether the client reported interaction, and count
+`opengeni_sandbox_viewer_only_drains_total{reason}` (`viewer_idle`,
+`viewer_workspace_limit`, `viewer_organization_limit`).
 
 **Browsers and desktops on a retired instance.** A browser or desktop
 controller runs inside one exact provider instance (`placement_instance_id`),
@@ -4677,8 +5132,17 @@ turns finish naturally for its shutdown grace (default 90 seconds,
 turn that outlasts the grace, Temporal cancels the activity with reason
 `WORKER_SHUTDOWN`; the activity checkpoints conversation truth and the sandbox
 envelope, closes the exact attempt as recoverable, and leaves the same logical
-turn in `recovering`. It never creates a human queue row or synthetic user
-message. Any in-flight side-effecting tool call is durably closed with an
+turn in `recovering`. The handoff does not depend on the run noticing the
+cancellation: a run still parked a few seconds later, in a wait that never
+observes cancellation (an unanswered machine or provider call), is abandoned
+and the attempt is settled and finalized as the same `worker_shutdown`
+handoff inside the force-stop window; the abandoned run is fenced by the
+closed attempt and ends with the process. A turn whose worker died anyway is
+closed `lease_lost_recoverable` after the heartbeat timeout, and its
+subscription lease stops holding the turn at that closure, so the redispatched
+attempt is not refused as busy until the lease TTL runs out. It never creates
+a human queue row or synthetic user message. Any in-flight side-effecting tool
+call is durably closed with an
 explicit `interrupted / outcome unknown` result before the next attempt can
 run; this includes Codemode calls, whose operation is journaled before dispatch
 and whose execution-start marker prevents replay after the side-effect boundary.
@@ -4901,6 +5365,38 @@ interruptions so a live Pause/Steer still reaches settlement. The workflow
 records a monotonic signal version before its final activity chain and refuses to
 return when a signal arrived during that chain, closing the completion race.
 
+Committed wake delivery is independent of recovery discovery, pause timers, and
+automatic-title migration fanout. Discovery and ancillary producers have their
+own maintenance cadence/execution; neither must finish before due user wakes
+are signaled. Both cadences retain their ten-second period. The dispatcher
+activity heartbeats actual progress (service resolution, claim, and completed
+deliveries), not a liveness timer. Fifteen seconds without progress permits a
+durable activity retry, with one-second initial and thirty-second maximum retry
+backoff, rather than failing the singleton after its five-minute execution
+ceiling. A cancelled attempt checks cancellation before doing further work;
+duplicate signals remain safe because admission and acknowledgment are revision
+fenced. Signals received during retry coalesce into another sweep, and an
+outstanding signal at the history bound continues as a new execution instead of
+waiting for a later maintenance tick. The `workflow-wake-dispatcher-retain-pending-v1`
+patch preserves the old completion command when replaying pre-upgrade histories;
+already scheduled activities keep their recorded timeout and retry options.
+A provider or database outage can still
+prevent delivery; this recovery contract does not claim to remove that outage.
+
+### Repeated identical tool calls
+
+A model can get stuck calling one tool with the same arguments over and over
+while nothing changes. `installRepeatedToolCallGuard`
+(`packages/runtime/src/repeated-tool-call-guard.ts`) wraps every function tool
+of the turn's agent, its clones, and tools bound by name. Once one exact call
+(same tool, same arguments in any key order) has returned the same result 8
+times in a row, an identical call started within 30 seconds of the last one
+that ran returns a short notice as its result instead of running, and the run
+continues. A changed result restarts the count, so calls whose results change
+are never affected; polling slower than 30 seconds always runs. The notice is
+the call's ordinary tool result, so it is recorded with the turn's other
+results; there is no separate event.
+
 ## Goals — what makes long runs continue
 
 Agents stop prematurely. A **goal** flips the default so terminal settlement of
@@ -4992,35 +5488,79 @@ recovery replays the stored bytes. The instructions never contain a clock.
    model request projects that receipt to a deterministic artifact fact without
    provider identity, signed URLs, object keys, or base64. See
    [`image-generation.md`](image-generation.md).
-   Model-visible tool results stay at or below 1 MiB. Overflow is a successful
-   tool: exact serialized bytes become a workspace File and a current-turn copy
-   lands at `tool-results/<operationId>.json` under the placement's workspace
-   root (the durable rematerialization path remains the virtual
-   `/workspace/tool-results/<operationId>.json`). History/events keep the
-   compact `{ sandboxPath, fileId, byteSize, mediaType }` receipt, followed by
-   one text block telling the model how to read it. `sandboxPath` is the
-   absolute path of the copy in the placement it was written to (a Connected
-   Machine's host-native root or a box's root), so the shell opens it from any
-   working directory; a root that is not an absolute POSIX path keeps the
-   cwd-relative form. The path is given only once the copy is in the sandbox:
-   a spill that finds the turn's lazy sandbox not started yet joins it (as a
-   shell command would; the start copies the attempt's spilled files before
-   releasing its first operation, and the spill retries a failed copy once), so
-   the receipt never promises a later copy. It is `null` without a sandbox
-   route, when the sandbox cannot start or the copy fails, and on the SDK-owned
-   path before its session exists. The text names the Files download tool
-   (`files__files_get_download_url` with the `fileId`) for a missing copy, as
-   attachment receipts do; later turns do not rematerialize. Spill write
-   failure is a bounded `result_too_large` error and never puts the huge payload
-   in history.
-   Codemode callers skip the 1 MiB cap; the existing 16 MiB journal cap on
-   `session_attempt_codemode_calls` is unchanged. An attempt-gateway MCP result
-   is bounded only by the 8 MiB MCP transport cap before this seam, so a large
-   MCP read spills (or reaches Codemode exactly) instead of failing after the
-   provider already returned it; a direct non-gateway SDK MCP call keeps the
-   1 MiB exact-result bound. See
-   `packages/runtime/src/tool-result-spill.ts` and
-   `apps/worker/src/activities/agent-turn/tool-result-spill.ts`.
+   Tool results are lossless. One result shows the model at most its inline
+   tool-output policy as text: 25,000 approximate tokens, 100,000 UTF-8 bytes,
+   by default (`OPENGENI_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS`, the same as
+   Claude Code's default MCP output limit). A larger result is a successful
+   tool: its full model-visible text (text blocks and the
+   `Structured result: …` line, exactly what the model would have seen) is
+   stored whole as a workspace File (`text/plain`, object key
+   `…/tool-results/<resultId>.txt`), and the model receives a view that fits:
+   a first line marking the result partial (its total size, the bytes shown
+   and the exact call that reads on, such as
+   `tool_result_read {"resultId":"…","offset":99012}`), the start of the
+   text, then a bracketed Opengeni note after the part shown with the same
+   call. The first line is there because a model reading a long result
+   otherwise meets the only sign that it is partial after the content it has
+   already acted on. Shell output (`exec_command`, `write_stdin`) keeps its
+   head and tail in the view, with the first line naming the bytes left out
+   and the note in the middle where they are, since the end of a command's
+   output usually matters most. Cuts fall on UTF-8 characters and, when one is
+   near, on line ends. The receipt (`tool_result_stored`: `resultId`,
+   `byteSize`, `notShownFrom`, `notShownTo`, `sandboxPath`) rides in `_meta`
+   under `opengeni/toolResultStored`, which the model never sees. Any other
+   `_meta` of the result is kept beside it. Images are not text: they count
+   only toward the 1 MiB transport bound on the whole result, and an image
+   past it is withheld with a note naming its type and size.
+   The one seam is the per-caller projection for attempt tools (MCP gateway
+   and connector tools, in-process definitions) and a wrapper on every
+   function tool the Agents SDK invokes (shell, web fetch and the rest), so
+   no tool implements paging itself. `tool_result_read` reads any stored
+   result of the workspace by `resultId`, byte `offset` and optional
+   `maxBytes` (at most the inline size, less 1 KiB) from durable storage, so it
+   works with or without a sandbox; each read names the offset to continue
+   from. Results stored by the earlier 1 MiB spill (exact JSON under the same
+   `tool-results/` prefix) read the same way. When a sandbox is already
+   running, the store also writes a copy at `tool-results/<resultId>.txt`
+   under the placement's root and the note names its absolute path, so the
+   shell can search it; the store never starts a sandbox for that. The ids are
+   derived from the attempt and the operation or call id, so a retried store
+   reuses its File. One cut stays the model's own choice: when a shell call
+   passes `max_output_tokens`, the sandbox provider shortens that output to
+   the requested size before the seam (the Agents SDK `truncateOutput`
+   head-and-tail view with its `Original token count` line), and that middle is
+   not stored; the model asked for the smaller view and can rerun the command
+   without the bound, which sends the whole output through the store. Without
+   `max_output_tokens` the provider returns the output whole. A store failure
+   shows the start with a note that the rest
+   could not be kept. Codemode callers receive exact results (the 16 MiB
+   Codemode journal cap is unchanged). An attempt-gateway MCP result is
+   bounded only by the 8 MiB MCP transport cap before this seam.
+   `tool_result_read` follows the session's frozen first-request tools
+   revision. From revision 2 it is in every request (when the agent allows
+   it), with or without a router, so the note names a call the model can make
+   at once: when the reader had to be found through tool search first, models
+   read on after only a small share of cut results and answered from the part
+   shown. Sessions of revision 0 and 1 never carried it, so for them it stays
+   a deferred tool behind the turn's search router, loaded by exact name,
+   which changes no prompt prefix; it is offered only on turns that expect
+   the router for other deferred tools, and a turn of theirs without a router
+   has the shell copy when a sandbox runs and is otherwise told to narrow the
+   call. A model `skill_read` of several paths returns each file whole or not
+   at all: when they do not all fit one result, it returns the first files in
+   request order that fit and, before them, names the rest with their sizes
+   and the exact `skill_read` that returns them, since a Skill file cut in the
+   middle reads as complete instructions. One file larger than a result is
+   still stored and shown as a view (Skill files may be up to 2 MiB). Only
+   results produced from now on pass through the store; history already sent
+   is never re-rendered, so views in the earlier format replay unchanged.
+   The request-time truncation behind the store applies 1.2x the
+   policy (120,000 bytes by default), so it never cuts a view or an inline
+   result, and since it only grew (Codex models never drop below their former
+   10,000-token policy), every item bounded under the earlier policy replays
+   byte for byte. See `packages/runtime/src/model-tool-result-store.ts`,
+   `apps/worker/src/activities/agent-turn/tool-result-store.ts` and
+   `apps/worker/src/activities/agent-turn/tool-result-read-tool.ts`.
    The same per-caller seam applies model-only projections:
    a model call to `knowledge_search` or `knowledge_prepare_save` receives a
    compact copy without bookkeeping or repeated preview text, and its history
@@ -5030,7 +5570,7 @@ recovery replays the stored bytes. The instructions never contain a clock.
    A local MCP bridge may also supply its own model-visible copy through
    `LocalMcpBridgeServer.projectModelToolResult` (the Gmail bridge's compact
    mail cards, see [Gmail](gmail.md#model-visible-results)); it runs before
-   the 1 MiB check, Codemode and the spill file keep the exact result, and a
+   the inline-size check, Codemode keeps the exact result, and a
    projection that throws leaves the exact result in place.
    User attachment rows store stable file references, not inline bytes. Active
    messages reconstruct the same authorized receipt and supported image content
@@ -5485,7 +6025,15 @@ timestamp. Their labels are limited to the closed provider/backend/outcome and,
 where applicable, phase/count/cache vocabularies; session, turn, request,
 credential, and content values remain only in authenticated durable events.
 Operation durations can nest and overlap; summing them does not produce a
-critical path. Initial session creation adds content-free
+critical path. The cumulative queue milestone includes time queued behind an
+active turn and session holds, not just worker dispatch delay. Likewise,
+acceptance-to-provider-dispatch excludes only this turn's own provider think
+time: earlier turns' provider and tool work can occur while this turn waits.
+Correlate a slow turn's start with its predecessor's completion and historical
+queue-hold evidence before attributing these samples to platform saturation.
+The per-request pre-dispatch metric has a different boundary and does not
+include that earlier work. Histogram quantiles cannot be subtracted to recover
+a per-turn preparation duration. Initial session creation adds content-free
 `api.session_create.authorization|body_read|site_origin|core_create|response_projection`
 child spans within the existing HTTP span. Authorization still precedes body
 handling and creation; response policy projection remains outside the create
@@ -5507,8 +6055,11 @@ The existing
 children still cover atomic initialization, post-commit fanout,
 immediate workflow signal plus wake-ledger acknowledgement, and response reload.
 The initial turn, authority, event log and wake outbox still commit atomically
-before either notification. Initial live fanout and the immediate durable-revision
-workflow wake then overlap; both settle before response reload or error propagation.
+before either notification. Create then answers once that commit and the response
+reload finish: initial live fanout and the immediate durable-revision workflow
+wake start right after commit but run detached from the request, so Temporal
+latency delays only when the run starts. A failed or lost immediate wake leaves
+the outbox revision owed, and the control worker's wake dispatcher delivers it.
 Wake-ledger acknowledgement stays after signal acceptance, and ordinary fanout
 transport failures remain best-effort. Durable SSE replay handles later committed
 events arriving ahead of initial live fanout. Worker child phases
@@ -5639,9 +6190,20 @@ When a Responses terminal omits its output array, completed stream items are
 reassembled by numeric `output_index`; sparse provider positions are compacted
 to the observed items rather than treated as missing output, while duplicate
 indices still fail closed.
-For generic providers, an attempt-local async context then awaits the durable
-`started` checkpoint at the literal pre-fetch boundary; request bytes cannot
-reach the wire first. Model-preparation `started` is durable before
+For generic providers, an attempt-local async context awaits the initial durable
+`started` checkpoint at the literal pre-fetch boundary; the first request's bytes
+cannot reach the wire first. Each request, including AI SDK / AI Gateway follow-up
+calls after tools, emits its own `started`, `first_byte` and terminal event.
+Only the enclosing startup preparation receipt is once per attempt; its latch
+must not suppress later request lifecycles. Follow-up started/first-byte
+observations use the ordered background event lane: they do not add a pre-fetch
+write wait. Queued observations share batches and the next awaited checkpoint;
+completion shares the canonical usage/response transaction when usage exists.
+Activity finalization joins outstanding delivery. Background observation failures
+remain best-effort, like startup progress receipts, while every call still awaits
+its required history/admission checkpoint. See [agent-step latency](design/agent-step-latency.md)
+for the response/tool transaction boundaries and recovery invariants.
+Model-preparation `started` is durable before
 `runStream` is invoked, including an immediately-calling native transport. A
 semantic terminal is latched before downstream stream cleanup; if the consumer
 cancels after parsing it, the audit remains `completed` rather than producing a
@@ -5703,11 +6265,12 @@ current authorized metadata and checksum-valid content; compacted attachment
 catalogs remain receipt-only.
 
 Per-turn file attachments never change the system instructions. The modular
-contract has no attachment module, and the SDK-rendered remote mount policy and
-filesystem layout come from the agent's instruction manifest
-(`manifestWithoutFileResourceEntries`), which drops file resource entries,
-including files a resumed sandbox's manifest state still holds from earlier
-turns; the session still materializes the full manifest. Everything the model
+contract has no attachment module, and the SDK renders nothing from the
+sandbox manifest into them (`manifestInstructions: false`), so neither the
+turn's files nor files a resumed sandbox's manifest state still holds from
+earlier turns reach them; the session still materializes the full manifest.
+The workspace filesystem layout history item lists no files either
+(`workspaceFilesystemLayout`). Everything the model
 needs about the turn's files (paths, sizes, read-only handling, contents are
 data, an earlier attachment belongs to a request only when that message refers
 to it) is in the turn's "Attached files are available in the sandbox" notice,

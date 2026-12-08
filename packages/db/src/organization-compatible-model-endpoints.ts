@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { COMPATIBLE_MODEL_NO_API_KEY, type CompatibleModelReasoning } from "@opengeni/contracts";
 import { and, count, eq, inArray, isNull, sql } from "drizzle-orm";
 
 import { type Database, withRlsContext } from "./database";
@@ -7,7 +8,10 @@ import { decryptEnvironmentValue } from "./environment-crypto";
 import {
   OrganizationModelProviderConflictError,
   OrganizationModelProviderLimitError,
+  setOrganizationCustomModelListPriceInScope,
   withOrganizationProviderAdministrator,
+  type ConnectedModelListPrice,
+  type ConnectedModelListPricing,
 } from "./organization-model-providers";
 import * as schema from "./schema";
 
@@ -30,7 +34,7 @@ export type OrganizationCompatibleEndpoint = {
   id: string;
   status: "active" | "revoked";
   version: number;
-  /** The non-secret public HTTPS base URL, usually ending in /v1. */
+  /** The non-secret base URL, usually ending in /v1. */
   baseUrl: string;
   api: OrganizationCompatibleEndpointApi;
   label: string | null;
@@ -43,6 +47,12 @@ export type OrganizationCompatibleEndpointModel = {
   connectionId: string;
   upstreamModelId: string;
   label: string | null;
+  /** The reasoning levels the model accepts; null when it declares none. */
+  reasoning: CompatibleModelReasoning | null;
+  /** The catalogue model whose list rate prices it; null when unknown or custom. */
+  listPricingModelId: string | null;
+  /** The administrator's own list rate; null when unknown or priced from a model. */
+  listPricing: ConnectedModelListPricing | null;
   version: number;
   retiredAt: Date | null;
   createdAt: Date;
@@ -69,6 +79,13 @@ function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+function reasoningColumns(reasoning: CompatibleModelReasoning | null) {
+  return {
+    reasoningEfforts: reasoning ? [...reasoning.efforts] : null,
+    defaultReasoningEffort: reasoning?.defaultEffort ?? null,
+  };
+}
+
 function mapEndpoint(row: ConnectionRow): OrganizationCompatibleEndpoint {
   if (row.providerKind !== KIND || !row.endpoint || !row.compatibleApi)
     throw new Error("not an OpenAI-compatible endpoint connection");
@@ -91,6 +108,12 @@ function mapModel(row: ModelRow): OrganizationCompatibleEndpointModel {
     connectionId: row.connectionId,
     upstreamModelId: row.upstreamModelId,
     label: row.label,
+    reasoning:
+      row.reasoningEfforts && row.defaultReasoningEffort
+        ? { efforts: [...row.reasoningEfforts], defaultEffort: row.defaultReasoningEffort }
+        : null,
+    listPricingModelId: row.priceBasisModelId,
+    listPricing: row.listPricing,
     version: row.version,
     retiredAt: row.retiredAt,
     createdAt: row.createdAt,
@@ -131,13 +154,54 @@ async function endpointRow(
   return row ?? null;
 }
 
-/** The organization's active endpoints with their active models, for its administrators. */
+/**
+ * Whether an endpoint's stored key is a real key rather than the no-key
+ * marker. Assumes a key when it can't be read, so a page never offers to add
+ * one over a key it couldn't check.
+ */
+function storedHasKey(
+  key: Uint8Array | null,
+  row: Pick<ConnectionRow, "id" | "accountId" | "credentialEncrypted">,
+): boolean {
+  if (!key || !row.credentialEncrypted) return Boolean(row.credentialEncrypted);
+  try {
+    return decryptEnvironmentValue(key, row.credentialEncrypted) !== COMPATIBLE_MODEL_NO_API_KEY;
+  } catch {
+    console.warn("compatible endpoint key could not be decrypted", {
+      organizationId: row.accountId,
+      connectionId: row.id,
+    });
+    return true;
+  }
+}
+
+/** The encryption key for reading key state; null (assume keys) when unset or malformed. */
+function keyStateKey(settings: Settings | undefined): Uint8Array | null {
+  if (!settings) return null;
+  try {
+    return environmentsEncryptionKeyBytes(settings);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The organization's active endpoints with their active models, for its
+ * administrators. With `keyState`, also whether each sends an API key
+ * (otherwise `hasKey` is null).
+ */
 export async function listOrganizationCompatibleEndpoints(
   db: Database,
   input: { organizationId: string; actorSubjectId: string },
+  options: { keyState?: Settings } = {},
 ): Promise<
-  { endpoint: OrganizationCompatibleEndpoint; models: OrganizationCompatibleEndpointModel[] }[]
+  {
+    endpoint: OrganizationCompatibleEndpoint;
+    models: OrganizationCompatibleEndpointModel[];
+    hasKey: boolean | null;
+  }[]
 > {
+  const key = keyStateKey(options.keyState);
   return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
     const rows = await scopedDb
       .select()
@@ -170,6 +234,7 @@ export async function listOrganizationCompatibleEndpoints(
     return rows.map((row) => ({
       endpoint: mapEndpoint(row),
       models: modelRows.filter((model) => model.connectionId === row.id).map(mapModel),
+      hasKey: options.keyState ? storedHasKey(key, row) : null,
     }));
   });
 }
@@ -201,6 +266,8 @@ export async function createOrganizationCompatibleEndpoint(
     api: OrganizationCompatibleEndpointApi;
     label?: string | null;
     upstreamModelId: string;
+    /** The first model's reasoning levels, already resolved by the caller. */
+    reasoning?: CompatibleModelReasoning | null;
     operationId: string;
   },
 ): Promise<{
@@ -277,6 +344,7 @@ export async function createOrganizationCompatibleEndpoint(
         connectionId: row.id,
         upstreamModelId: input.upstreamModelId,
         label: null,
+        ...reasoningColumns(input.reasoning ?? null),
         createOperationId: input.operationId,
         createRequestHash: requestHash,
         createdBySubjectId: input.actorSubjectId,
@@ -439,6 +507,8 @@ export async function createOrganizationCompatibleEndpointModel(
     connectionId: string;
     upstreamModelId: string;
     label?: string;
+    /** The model's reasoning levels, already resolved by the caller. */
+    reasoning?: CompatibleModelReasoning | null;
     operationId: string;
   },
 ): Promise<OrganizationCompatibleEndpointModel> {
@@ -505,12 +575,88 @@ export async function createOrganizationCompatibleEndpointModel(
         connectionId: input.connectionId,
         upstreamModelId: input.upstreamModelId,
         label: input.label ?? null,
+        ...reasoningColumns(input.reasoning ?? null),
         createOperationId: input.operationId,
         createRequestHash: requestHash,
         createdBySubjectId: input.actorSubjectId,
       })
       .returning();
     if (!row) throw new Error("organization compatible endpoint model create returned no row");
+    return mapModel(row);
+  });
+}
+
+/** Set what one active endpoint model's usage costs (see the shared setter). */
+export async function setOrganizationCompatibleEndpointModelListPrice(
+  db: Database,
+  input: {
+    organizationId: string;
+    actorSubjectId: string;
+    connectionId: string;
+    customModelId: string;
+    expectedVersion: number;
+    price: ConnectedModelListPrice;
+  },
+): Promise<OrganizationCompatibleEndpointModel> {
+  return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
+    const endpoint = await endpointRow(scopedDb, input.organizationId, input.connectionId);
+    if (!endpoint || endpoint.status !== "active")
+      throw new OrganizationModelProviderConflictError();
+    return mapModel(
+      await setOrganizationCustomModelListPriceInScope(scopedDb, { ...input, providerKind: KIND }),
+    );
+  });
+}
+
+/**
+ * Set the reasoning levels of one active endpoint model. The model's version
+ * guards concurrent edits; repeating the change that produced the current
+ * version returns the model unchanged.
+ */
+export async function setOrganizationCompatibleEndpointModelReasoning(
+  db: Database,
+  input: {
+    organizationId: string;
+    actorSubjectId: string;
+    connectionId: string;
+    customModelId: string;
+    expectedVersion: number;
+    reasoning: CompatibleModelReasoning | null;
+  },
+): Promise<OrganizationCompatibleEndpointModel> {
+  const columns = reasoningColumns(input.reasoning);
+  return await withOrganizationProviderAdministrator(db, input, async (scopedDb) => {
+    await lockModels(scopedDb, input.organizationId);
+    const [current] = await scopedDb
+      .select()
+      .from(models)
+      .where(
+        and(
+          eq(models.accountId, input.organizationId),
+          eq(models.providerKind, KIND),
+          eq(models.connectionId, input.connectionId),
+          eq(models.id, input.customModelId),
+          isNull(models.retiredAt),
+        ),
+      )
+      .limit(1);
+    if (!current) throw new OrganizationModelProviderConflictError();
+    const unchanged =
+      JSON.stringify(current.reasoningEfforts ?? null) ===
+        JSON.stringify(columns.reasoningEfforts) &&
+      (current.defaultReasoningEffort ?? null) === columns.defaultReasoningEffort;
+    if (current.version === input.expectedVersion + 1 && unchanged) return mapModel(current);
+    if (current.version !== input.expectedVersion)
+      throw new OrganizationModelProviderConflictError();
+    const endpoint = await endpointRow(scopedDb, input.organizationId, input.connectionId);
+    if (!endpoint || endpoint.status !== "active")
+      throw new OrganizationModelProviderConflictError();
+    const [row] = await scopedDb
+      .update(models)
+      .set({ ...columns, version: current.version + 1, updatedAt: new Date() })
+      .where(and(eq(models.id, current.id), eq(models.version, current.version)))
+      .returning();
+    if (!row) throw new OrganizationModelProviderConflictError();
     return mapModel(row);
   });
 }

@@ -59,6 +59,12 @@ import { lstat, readFile as readLocalFile, readdir } from "node:fs/promises";
 import { posix } from "node:path";
 import { SandboxConfigError, SandboxExactResumeInstanceUnavailableError } from "../errors";
 import {
+  WORKSPACE_RESTORE_BACKUP_PREFIX,
+  WORKSPACE_RESTORE_SCRATCH_GLOBS,
+  WORKSPACE_RESTORE_STAGING_PREFIX,
+  workspaceTarExcludeArgs,
+} from "../workspace-tar-excludes";
+import {
   nextDurableOpId,
   notifyRemoteOperationNotDispatched,
   notifyRemoteOperationTransportSelected,
@@ -404,12 +410,12 @@ function archiveLimitArg(value: number | null): string {
 
 export function archiveRestoreScript(): string {
   return String.raw`
-import os, shutil, sys, tarfile
+import errno, os, shutil, sys, tarfile
 archive, root, staging, backup, max_members, max_bytes, excluded_raw = sys.argv[1:]
 max_members = int(max_members)
 max_bytes = int(max_bytes)
 excluded = [p for p in excluded_raw.split("\n") if p]
-reserved_prefixes = (".opengeni-restore-", ".opengeni-old-")
+reserved_prefixes = (${JSON.stringify(WORKSPACE_RESTORE_STAGING_PREFIX)}, ${JSON.stringify(WORKSPACE_RESTORE_BACKUP_PREFIX)})
 
 def logical(name):
     name = name.replace("\\", "/")
@@ -442,6 +448,63 @@ def workspace_child(path, prefix):
 
 def exists(path):
     return os.path.lexists(path)
+
+def is_tree(path):
+    return os.path.isdir(path) and not os.path.islink(path)
+
+def remove(path):
+    if is_tree(path):
+        shutil.rmtree(path)
+    elif exists(path):
+        os.unlink(path)
+
+class IncompleteMoveError(Exception):
+    pass
+
+def move(src, dst):
+    # Overlayfs refuses to rename a directory that comes from a lower image
+    # layer (EXDEV), so such an entry is copied and then removed. A failed
+    # copy removes what it wrote and leaves src as it was. A failed removal
+    # raises IncompleteMoveError: dst holds the full copy, src what is left of it.
+    try:
+        os.replace(src, dst)
+        return
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+    if exists(dst):
+        raise FileExistsError(errno.EEXIST, "restore destination already exists", dst)
+    try:
+        if is_tree(src):
+            shutil.copytree(src, dst, symlinks=True)
+        else:
+            shutil.copy2(src, dst, follow_symlinks=False)
+    except BaseException:
+        try:
+            remove(dst)
+        except Exception:
+            pass
+        raise
+    try:
+        remove(src)
+    except Exception as error:
+        raise IncompleteMoveError("could not remove the source of a copied entry: " + str(error)) from error
+
+def swap(src, dst, name, moved, incomplete):
+    try:
+        move(src, dst)
+    except IncompleteMoveError:
+        moved.append(name)
+        incomplete.add(name)
+        raise
+    moved.append(name)
+
+def put_back(src, dst, name, incomplete):
+    # An incompletely moved entry left a part of itself at dst; src is whole.
+    if name in incomplete and exists(src):
+        remove(dst)
+    if exists(src):
+        move(src, dst)
 
 with tarfile.open(archive, "r:*") as tf:
     members = tf.getmembers()
@@ -480,37 +543,31 @@ with tarfile.open(archive, "r:*") as tf:
 
 if not os.path.isdir(root):
     raise ValueError("workspace root does not exist")
-staging = workspace_child(staging, ".opengeni-restore-")
-backup = workspace_child(backup, ".opengeni-old-")
+staging = workspace_child(staging, ${JSON.stringify(WORKSPACE_RESTORE_STAGING_PREFIX)})
+backup = workspace_child(backup, ${JSON.stringify(WORKSPACE_RESTORE_BACKUP_PREFIX)})
 shutil.rmtree(backup, ignore_errors=True)
 os.makedirs(backup, mode=0o700, exist_ok=False)
 moved_old = []
 moved_new = []
+incomplete_old = set()
+incomplete_new = set()
 try:
     for name in sorted(os.listdir(root)):
         if name in (os.path.basename(staging), os.path.basename(backup)):
             continue
-        os.replace(os.path.join(root, name), os.path.join(backup, name))
-        moved_old.append(name)
+        swap(os.path.join(root, name), os.path.join(backup, name), name, moved_old, incomplete_old)
     for name in sorted(os.listdir(staging)):
-        os.replace(os.path.join(staging, name), os.path.join(root, name))
-        moved_new.append(name)
+        swap(os.path.join(staging, name), os.path.join(root, name), name, moved_new, incomplete_new)
 except Exception as swap_error:
     rollback_errors = []
     for name in reversed(moved_new):
-        current = os.path.join(root, name)
-        restored = os.path.join(staging, name)
         try:
-            if exists(current):
-                os.replace(current, restored)
+            put_back(os.path.join(root, name), os.path.join(staging, name), name, incomplete_new)
         except Exception as error:
             rollback_errors.append(str(error))
     for name in reversed(moved_old):
-        saved = os.path.join(backup, name)
-        current = os.path.join(root, name)
         try:
-            if exists(saved):
-                os.replace(saved, current)
+            put_back(os.path.join(backup, name), os.path.join(root, name), name, incomplete_old)
         except Exception as error:
             rollback_errors.append(str(error))
     if rollback_errors:
@@ -1513,17 +1570,22 @@ export class OpenSandboxSession {
     );
   }
 
+  /** Top-level globs this session's workspace archive leaves out beyond the
+   * manifest's ephemeral paths. The workspace fingerprint reads the same list,
+   * so what the archive skips and what verification covers never diverge. */
+  workspaceArchiveExcludedGlobs(): readonly string[] {
+    return WORKSPACE_RESTORE_SCRATCH_GLOBS;
+  }
+
   async persistWorkspaceTar(): Promise<Uint8Array> {
     const archivePath = `${PRIVATE_ROOT}/capture-${randomUUID()}.tar`;
-    const excludes = [
-      ...this.state.manifest.ephemeralPersistencePaths(),
-      ".opengeni-old-*",
-      ".opengeni-restore-*",
-    ].sort();
-    const excludeArgs = excludes.flatMap((path) => [
-      shellQuote(`--exclude=${path}`),
-      shellQuote(`--exclude=./${path}`),
-    ]);
+    // The same anchored, escaped exclusions as the workspace fingerprint, so
+    // a restore of this tar verifies; the restore's own staging and backup
+    // folders are top-level globs.
+    const excludeArgs = workspaceTarExcludeArgs(
+      [...this.state.manifest.ephemeralPersistencePaths()],
+      this.workspaceArchiveExcludedGlobs(),
+    );
     const script = String.raw`set -eu
 mkdir -p ${shellQuote(PRIVATE_ROOT)}
 cd ${shellQuote(WORKSPACE_ROOT)}
@@ -1577,8 +1639,8 @@ tar ${excludeArgs.join(" ")} --sort=name --mtime='@0' --owner=0 --group=0 --nume
       });
     }
     const archivePath = `${PRIVATE_ROOT}/restore-${randomUUID()}.tar`;
-    const stagingPath = `${WORKSPACE_ROOT}/.opengeni-restore-${randomUUID()}`;
-    const backupPath = `${WORKSPACE_ROOT}/.opengeni-old-${randomUUID()}`;
+    const stagingPath = `${WORKSPACE_ROOT}/${WORKSPACE_RESTORE_STAGING_PREFIX}${randomUUID()}`;
+    const backupPath = `${WORKSPACE_ROOT}/${WORKSPACE_RESTORE_BACKUP_PREFIX}${randomUUID()}`;
     await this.writeFile({
       path: archivePath,
       content: bytes,

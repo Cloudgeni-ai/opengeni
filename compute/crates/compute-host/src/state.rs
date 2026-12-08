@@ -177,6 +177,12 @@ pub(crate) struct Record {
     /// or was handed on: the host drops only what it has.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handed_off: bool,
+    /// Its removal, a hand-off, keeps this host's copy aside instead of
+    /// deleting it: the service declared this host gone and went on
+    /// without it from an older copy, so this one may hold writes nothing
+    /// else has (see [`crate::layout::aside_dir`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_aside: bool,
     /// Until when the host keeps the room of its first wake booked, in
     /// milliseconds since the Unix epoch: set as it is created, claimed
     /// or adopted here, so an agent that starts before then and finds it
@@ -186,6 +192,13 @@ pub(crate) struct Record {
     /// room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_wake_by_ms: Option<u64>,
+    /// Its guest did not say it wrote its files out as its VM was last
+    /// paused, so writes may live in the VM's memory alone: written by
+    /// each pause, and read only while that VM is still paused. The core
+    /// then saves its memory before its VM ends, whatever its rules say
+    /// (see [`compute_core::Input::Unsynced`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsynced: bool,
 }
 
 /// Whether a sandbox's guest knows which sandbox it is.
@@ -227,7 +240,9 @@ impl Record {
             owner_epoch: OwnerEpoch::FIRST.0,
             saves: 0,
             handed_off: false,
+            set_aside: false,
             first_wake_by_ms: None,
+            unsynced: false,
         }
     }
 
@@ -314,7 +329,9 @@ pub(crate) struct Change {
     backed_up_ms: Option<u64>,
     next_save: bool,
     handed_off: bool,
+    set_aside: bool,
     woke: bool,
+    unsynced: Option<bool>,
     owner: Option<OwnerEpoch>,
     /// The agent link the control service sent last, `None` inside for none;
     /// boxed, as most writes leave it.
@@ -392,6 +409,13 @@ impl Change {
         self
     }
 
+    /// Whether its guest left the pause that begins without saying it
+    /// wrote its files out (see [`Record::unsynced`]).
+    pub fn unsynced(mut self, unsynced: bool) -> Self {
+        self.unsynced = Some(unsynced);
+        self
+    }
+
     /// This host holds the sandbox under owner epoch `owner` from now on.
     /// Its save numbers go on from where they were.
     pub fn owner(mut self, owner: OwnerEpoch) -> Self {
@@ -412,6 +436,13 @@ impl Change {
         self.handed_off = true;
         self.removing = true;
         self
+    }
+
+    /// [`Self::handed_off`], keeping this host's copy aside rather than
+    /// deleting it.
+    pub fn set_aside(mut self) -> Self {
+        self.set_aside = true;
+        self.handed_off()
     }
 
     fn apply_to(self, record: &mut Record) {
@@ -444,8 +475,12 @@ impl Change {
             record.saves += 1;
         }
         record.handed_off |= self.handed_off;
+        record.set_aside |= self.set_aside;
         if self.woke {
             record.first_wake_by_ms = None;
+        }
+        if let Some(unsynced) = self.unsynced {
+            record.unsynced = unsynced;
         }
         if let Some(owner) = self.owner {
             record.owner_epoch = owner.0;
@@ -1012,6 +1047,7 @@ impl Records {
                     owner_epoch: owner.0,
                     saves: 0,
                     handed_off: false,
+                    set_aside: false,
                     // Made from a ready sandbox, which is never saved.
                     only_copy: true,
                     first_wake_by_ms: Some(first_wake_by_ms),

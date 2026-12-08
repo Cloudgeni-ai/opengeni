@@ -54,14 +54,15 @@ integration's tools; the agent saves lasting findings with `knowledge_save`
 under the usual learning policy. No separate ingestion workflow or integration
 scheduler decides what the company should remember.
 
-Integration Knowledge sync (Google Drive, OneDrive, Jira/Confluence) is retired.
-Saved source tasks, whether a frozen `knowledge_source_sync` action or an agent
-task carrying `agentConfig.knowledgeSource`, read as **Sync retired**: new
-fires, manual runs and resume are refused, and queued runs settle failed with
-the retirement reason before any session or model is created. The reasons and
-copy live in `packages/contracts/src/knowledge-source-sync-retirement.ts`.
-Imported Documents, Knowledge entries, source provenance and run history remain
-readable, and old tasks can still be deleted. See [Atlassian](atlassian.md) and
+Integration Knowledge sync (Google Drive, OneDrive, Jira/Confluence) was
+removed. Migration 1275 deleted the leftover source sync tasks with their runs,
+sync state and wakes, and the stored `knowledge_source` facets. Migrations 1419
+to 1430 then detached and dropped the seven sync tables. Requests that
+still carry `agentConfig.knowledgeSource`, or call the remaining source routes
+of the public SDK, answer 410 with the message in
+`packages/contracts/src/knowledge-source-sync-retirement.ts` until the next SDK
+major. Imported Documents, Knowledge entries and source provenance remain
+readable. See [Atlassian](atlassian.md) and
 [Google Drive](google-drive.md) for their MCP connections.
 
 A failed vector-index batch keeps its last completed projection and the durable
@@ -222,7 +223,7 @@ contract passes through unchanged. The model call's history item and timeline
 event record the compact copy the model received; past tool outputs are never
 re-rendered. MCP transport bounds the exact result to 1 MiB before this
 projection, so compaction only shrinks results that already fit; a result that
-is still over 1 MiB for the model spills its exact bytes like any tool. Tests in
+is still larger than the model's inline size is stored and shown as a view like any tool's. Tests in
 `packages/runtime/test/knowledge-model-projection.test.ts` cover exact Codemode
 results, non-mutating model projection, and the unchanged save-preparation shape.
 
@@ -315,13 +316,12 @@ shows its preview, extracted text and a link to related Knowledge. Old
 `view=files` links open the Library filtered to files, and `view=skills` links
 open Capabilities → Skills. Old Memory and Documents links redirect to Knowledge;
 a Documents `?authority=` link, and `?scope=` on `/state`, open the Library
-filtered to that scope (Organization identity > Organization documents uses it).
+filtered to that scope.
 
 **Agent learning** (Settings → Workspace → Agent learning; Knowledge ⋯ → Agent
 learning opens the same page) holds the workspace defaults
 for shared chats and your private-chat defaults, each row Off / Review first /
-Automatic. Organization owners and admins also see an **Organization identity** row there,
-in the same words, for the separate company-profile agent policy. One chat's own
+Automatic. One chat's own
 override lives in the session dock's **Agent** tab, next to its identity and
 capabilities; the composer's **+ → Chat settings** opens it. A new chat still
 sets its draft choice in **+ → Chat settings**, and a schedule on its form.
@@ -391,7 +391,7 @@ All finding types share retrieval, review, permissions and revision history.
 ## Agent learning settings
 
 **Settings → Agent learning** (`/settings?section=learning`) groups three
-destinations together. Knowledge's ⋯ menu, an empty Review and the chat Agent tab
+destinations together. Knowledge's ⋯ menu, an empty Review and the chat Settings tab
 link to it, and old `/state?page=learning` links redirect there. The page also
 links to Knowledge → Review, where Review first changes wait:
 
@@ -408,7 +408,7 @@ snapshots are unchanged; no existing policy is migrated.
 Each destination supports **Automatic**, **Review first** and **Off**. These
 control agent authoring and publication. Off does not remove existing Knowledge,
 disable installed Skills, prevent a human edit, or forbid a human plugin install.
-Organization identity keeps its separate organization owner/admin policy. External
+External
 message sending, tool approvals, secrets and other action permissions remain
 separate from learning policy.
 
@@ -484,6 +484,30 @@ shared workspaces. The generated session is atomically bound to that exact run;
 its audit creator remains the scheduler. Other private scheduled work uses the
 existing private chat or a Personal workspace. Private file attachments require
 verified owner access and a personal destination.
+
+### When an agent's save is refused
+
+Every SQLSTATE 42501 refusal a Knowledge, workspace instruction or Skill write
+can raise is classified by its exact message in one registry,
+`LEARNING_REFUSAL_MESSAGES` in `packages/db/src/learning-refusals.ts`:
+
+- A correction is a fixable choice the agent made: evidence or a source file
+  readers of the destination couldn't open (for example a private file cited as
+  the source of a workspace entry), a reference that is unavailable, or a scope
+  the change must keep. The agent's tool result says what to change; the person
+  sees no notice.
+- A fence is a stale, interrupted or re-scoped attempt or host context. The
+  change was not judged and is retried under current authority; no one sees a
+  notice.
+- A refusal is a genuine decision: Agent learning Off, or not permitted. The
+  agent is asked to tell the person, and the timeline shows "Not saved"
+  through the content-free `_meta` fact the model never sees.
+
+A message missing from the registry is shown as not permitted, so no refusal is
+lost silently. `packages/db/test/learning-refusal-audit-postgres.test.ts` walks
+every routine and trigger reachable from the write routines in the migrated
+schema and fails on an unclassified 42501 message, so a new one is classified
+in the same change that adds it.
 
 ## Review and corrections
 

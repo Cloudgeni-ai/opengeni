@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
   claimTemporalScheduleCleanups,
-  completeTemporalScheduleConnectorCleanup,
+  sessionListChangesFor,
   settleTemporalScheduleCleanup,
   type Database,
   type TemporalScheduleCleanupClaim,
 } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
+import { startWakeablePump } from "./queue-wake-pump";
 
 const CLEANUP_BATCH_SIZE = 32;
 const CLEANUP_CLAIM_SECONDS = 15;
@@ -14,7 +15,6 @@ const CLEANUP_POLL_INTERVAL_MS = 1_000;
 
 type TemporalScheduleCleanupDependencies = {
   db: Database;
-  cleanupConnectorAuthorization?: (claim: TemporalScheduleCleanupClaim) => Promise<void>;
   deleteSchedule: (temporalScheduleId: string) => Promise<void>;
   observability?: Pick<Observability, "info" | "warn" | "error">;
 };
@@ -33,25 +33,20 @@ function cleanupError(error: unknown): string {
   return String(error).slice(0, 2000);
 }
 
+/** When a failed cleanup is due again: the settlement's backoff (1 s doubling, at most 300 s). */
+function cleanupRetryMs(attemptCount: number): number {
+  return Math.min(300, Math.max(1, 2 ** Math.min(attemptCount - 1, 8))) * 1000;
+}
+
 /** Settle exact claims concurrently; every external delete is idempotent. */
 export async function processTemporalScheduleCleanupClaims(
   deps: TemporalScheduleCleanupDependencies,
   claims: readonly TemporalScheduleCleanupClaim[],
+  onRetryAt?: (at: number) => void,
 ): Promise<TemporalScheduleCleanupBatchResult> {
   const results = await Promise.all(
     claims.map(async (claim): Promise<"deleted" | "failed" | "stale"> => {
       try {
-        if (claim.connectorCleanupSnapshot && !claim.connectorCleanupCompletedAt) {
-          if (!deps.cleanupConnectorAuthorization) {
-            throw new Error("scheduled connector cleanup dependency is unavailable");
-          }
-          await deps.cleanupConnectorAuthorization(claim);
-          const completed = await completeTemporalScheduleConnectorCleanup(deps.db, {
-            id: claim.id,
-            claimId: claim.claimId,
-          });
-          if (!completed) return "stale";
-        }
         await deps.deleteSchedule(claim.temporalScheduleId);
         const settled = await settleTemporalScheduleCleanup(deps.db, {
           id: claim.id,
@@ -67,6 +62,7 @@ export async function processTemporalScheduleCleanupClaims(
             error: message,
           });
           if (!settled) return "stale";
+          onRetryAt?.(Date.now() + cleanupRetryMs(claim.attemptCount));
         } catch (settlementError) {
           deps.observability?.error("Temporal schedule cleanup settlement failed", {
             cleanupId: claim.id,
@@ -97,52 +93,44 @@ export async function processTemporalScheduleCleanupClaims(
 /** Claim and process one globally bounded batch. */
 export async function drainTemporalScheduleCleanupOutbox(
   deps: TemporalScheduleCleanupDependencies,
+  onRetryAt?: (at: number) => void,
 ): Promise<TemporalScheduleCleanupBatchResult> {
   const claims = await claimTemporalScheduleCleanups(deps.db, {
     claimId: randomUUID(),
     limit: CLEANUP_BATCH_SIZE,
     claimSeconds: CLEANUP_CLAIM_SECONDS,
   });
-  return await processTemporalScheduleCleanupClaims(deps, claims);
+  return await processTemporalScheduleCleanupClaims(deps, claims, onRetryAt);
 }
 
 /**
  * Start one non-overlapping reconciliation loop. PostgreSQL claims coordinate
  * replicas; an API crash merely delays the exact row until its short claim
- * expires.
+ * expires. When idle it waits for the database's hint that a cleanup was
+ * queued (see `startWakeablePump`).
  */
 export function startTemporalScheduleCleanupPump(
   deps: TemporalScheduleCleanupDependencies,
-  options: { intervalMs?: number } = {},
+  options: { intervalMs?: number; idleMaxMs?: number } = {},
 ): () => Promise<void> {
-  const intervalMs = Math.max(100, options.intervalMs ?? CLEANUP_POLL_INTERVAL_MS);
-  let stopped = false;
-  let running: Promise<void> | undefined;
-
-  const tick = (): void => {
-    if (stopped || running) return;
-    running = drainTemporalScheduleCleanupOutbox(deps)
-      .then((result) => {
+  return startWakeablePump({
+    queues: ["temporal_schedule_cleanup"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs: Math.max(100, options.intervalMs ?? CLEANUP_POLL_INTERVAL_MS),
+    ...(options.idleMaxMs === undefined ? {} : { idleMaxMs: options.idleMaxMs }),
+    pass: async (context) => {
+      try {
+        const result = await drainTemporalScheduleCleanupOutbox(deps, (at) => context.retryAt(at));
         if (result.claimed > 0) {
           deps.observability?.info("Temporal schedule cleanup batch settled", result);
         }
-      })
-      .catch((error: unknown) => {
+        return result.claimed > 0;
+      } catch (error) {
         deps.observability?.error("Temporal schedule cleanup claim failed", {
           error: cleanupError(error),
         });
-      })
-      .finally(() => {
-        running = undefined;
-      });
-  };
-
-  const timer = setInterval(tick, intervalMs);
-  queueMicrotask(tick);
-
-  return async () => {
-    stopped = true;
-    clearInterval(timer);
-    await running;
-  };
+        return true;
+      }
+    },
+  });
 }

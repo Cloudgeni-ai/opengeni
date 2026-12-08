@@ -13,12 +13,16 @@ import {
   sessionTurnFinalReplyFacts,
   sessionTurnHasFinalReplyNudge,
   getSessionEvent,
+  deliverPendingSandboxRestoreNotice,
   getSandboxRecoveryDiscontinuity,
   readSandboxReducedSave,
+  readUnseenSandboxStop,
   getHumanInputResumeForEvent,
   getSessionHumanInputRequest,
   getWorkspace,
   listTurnCodemodeApprovals,
+  listTurnGitHubGatewayApprovals,
+  isGitHubGatewayApprovalId,
   recordUsageEvent,
   registerPendingSessionToolCallInTransaction,
   registerPendingSessionToolCall,
@@ -30,13 +34,17 @@ import {
   hasPendingSteerForTurn,
   nextSessionHistoryPosition,
   persistModelContextSnapshot,
+  ModelContextSnapshotContentCache,
   updateSessionTitleWithEvent,
+  withDatabaseQueryCancellation,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { handOverWaitToSteer } from "./waiting-steer";
+import { withRetainedResultRedaction } from "./secret-output-redaction";
 import { withAppActionApprovalTitle } from "./app-action-confirmation";
 import { withApprovalDisplayTitle } from "./approval-display-title";
 import { startSteerWatch, type SteerWatch } from "./steer-watch";
+import { logContextCompactionFailure, logContextCompactionRequest } from "./compaction-diagnostics";
 import { recordProviderRecoveryOutcome } from "./provider-recovery-metrics";
 import {
   AssistantMessagePhaseTracker,
@@ -89,9 +97,14 @@ import {
   settleContextCompactionInterruption,
 } from "./compaction-interruption";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
-import { type MintedRunGitCredentials } from "../environment";
+import { type MintedRunGitCredentials, type MintedSandboxCodemodeToken } from "../environment";
 import { withFirstPartyTools } from "../goals";
-import { reducedWorkspaceSaveNote, turnInput } from "../run-input";
+import {
+  reducedWorkspaceSaveNote,
+  turnExecutionInterrupted,
+  turnInput,
+  unseenSandboxStopNote,
+} from "../run-input";
 import { createRuntimeBatcher, currentActivityContext, nextStreamEvent } from "../streaming";
 import type {
   TurnActivityServices as ActivityServices,
@@ -105,11 +118,13 @@ import {
   recordContextCompaction,
   recordModelInputTokens,
   recordModelPreparationPhase,
+  measureTurnStartupPhase,
   recordModelStepPhase,
   recordTurnStartupPhase,
   recordTurnWorkerPreparationTotal,
   StreamTimingMetrics,
   turnLifecycleMetricsFor,
+  type ModelRequestPreDispatchStage,
 } from "../../observability-metrics";
 import {
   compactRetainedScreenshotHistory,
@@ -126,8 +141,8 @@ import {
   isCompletedGeneratedImageSdkEvent,
 } from "../generated-images";
 import { programmaticApproval, programmaticContinuationNote } from "../programmatic-approvals";
+import { githubGatewayApproval, githubGatewayContinuationNote } from "../github-gateway-approvals";
 import { CodemodeAttemptDispatcher } from "../codemode-dispatcher";
-import { ToolResultSpill } from "./tool-result-spill";
 import type { WorkspaceMutationOptions } from "./sandbox-runtime";
 import { ownedTurnSandboxForAgent } from "./turn-sandbox-access";
 import { createTurnCredentialLeases } from "./credential-leases";
@@ -151,10 +166,18 @@ import {
   withPublicApprovalFields,
   type RetainedArtifactMetadata,
   type SessionEvent,
+  type SessionEventType,
   type SessionTurn,
 } from "@opengeni/contracts";
 import { createModelCheckpointMemoryCollector } from "../../model-checkpoint-memory-collector";
-import { createModelCallAdmission } from "./model-call-admission";
+import {
+  createModelCallAdmission,
+  createResponseItemBundle,
+  followsResponseUsageCommit,
+  responseSettlementOverlaps,
+  settlesAlongsideResponseItems,
+  type ResponseItemBundle,
+} from "./model-call-admission";
 import { isCoreSourceDisconnectedError } from "./subscription-core-capacity";
 import { revalidatePlacedSubscriptionCore } from "./subscription-core-placed";
 
@@ -168,6 +191,7 @@ import {
   compactionFailureReason,
   safeErrorDiagnostic,
   compactionFailureReasonFromError,
+  compactionFailureProviderMessage,
   compactionFailureTurnEventPayload,
   compactionFirstPreparationEventPayload,
   modelPreparationFailureEventPayload,
@@ -194,6 +218,8 @@ import {
   assertModelResponseLatencyMode,
   processModelResponseTerminalEvent,
   processSessionTitleModelUsageEvent,
+  settleRecordedModelUsage,
+  type ResponseItemsCommit,
   emitModelCallUsage,
   recordModelUsageAndDebitCredits,
   recordAuthoritativeModelCallFact,
@@ -201,6 +227,7 @@ import {
   servedRouteProcessingResidency,
 } from "./model-usage";
 import { flushHeldSessionUsageReceipts } from "./session-usage-custody";
+import { createPhaseTimer, SLOW_TURN_SETTLEMENT_MS } from "./phase-timer";
 import {
   sessionTitleGenerationOptions,
   sessionTitleRoute,
@@ -278,7 +305,6 @@ export type TurnStreamAttemptDeps = {
   historySink: ReturnType<typeof createTurnHistorySink>;
   checkpointBeforeProviderDispatch: () => Promise<void>;
   media: ReturnType<typeof createTurnMediaArtifacts>;
-  toolResultSpill: ToolResultSpill;
   claimedResult: ClaimedResult;
   flushRuntimeBatcher: () => Promise<void>;
   finalizeTurnOpStreamOps: (toolCallIds?: readonly string[]) => Promise<void>;
@@ -303,9 +329,11 @@ export type TurnStreamAttemptDeps = {
   ) => Promise<void>;
   attachCodemodeTokenRenewal: (
     tokenSession?: CodemodeTokenWriterSession,
-    initialExpiresAt?: Date,
+    seeded?: MintedSandboxCodemodeToken,
     initialSandbox?: ResumedTurnSandbox,
   ) => Promise<void>;
+  /** Stops Codemode renewal and returns the bearer a managed setup writes next. */
+  prepareCodemodeTokenSeed: () => Promise<MintedSandboxCodemodeToken | undefined>;
   /** Resolves to the soft failure when the box's own disk refused the files. */
   attachRunCredentialRenewal: (
     credentialSession: RunCredentialCommandSession,
@@ -339,6 +367,7 @@ export type TurnStreamAttemptDeps = {
     initiatingHumanSubjectId: string | null;
     id: string;
     executionGeneration: number;
+    resumedFromPause?: true | undefined;
     model: string;
     source?: string;
   };
@@ -352,6 +381,8 @@ export type TurnStreamAttemptDeps = {
   turnTools: ReturnType<typeof withFirstPartyTools>;
   generateSessionTitleInParallel: boolean;
   sessionTitlePrompt: string;
+  /** The host's `agent.titleInstructions`, if any. */
+  sessionTitleInstructions: string | undefined;
   compactSummarizer: CompactionSummarizer;
   settleDeferredSteerAfterCompaction: () => Promise<RunAgentTurnResult | null>;
   compactionModelHistoryProjector: (
@@ -436,6 +467,9 @@ export async function prepareHistoryWithStartupPhase(input: {
   }
 }
 
+// Attempts that have settled the recorded usage of their turn's earlier attempts.
+const ledgerRecoveredAttempts = new WeakSet<object>();
+
 export async function runTurnStreamAttempt(
   deps: TurnStreamAttemptDeps,
 ): Promise<RunAgentTurnResult> {
@@ -464,7 +498,6 @@ export async function runTurnStreamAttempt(
     historySink,
     checkpointBeforeProviderDispatch,
     media,
-    toolResultSpill,
     claimedResult,
     flushRuntimeBatcher,
     finalizeTurnOpStreamOps,
@@ -504,6 +537,7 @@ export async function runTurnStreamAttempt(
     turnTools,
     generateSessionTitleInParallel,
     sessionTitlePrompt,
+    sessionTitleInstructions,
     compactSummarizer,
     settleDeferredSteerAfterCompaction,
     compactionModelHistoryProjector,
@@ -658,7 +692,29 @@ export async function runTurnStreamAttempt(
       // A permanent recovery fact is repeated as a NEW turn-scoped notice. The
       // existing history stays byte-for-byte intact, including after retries;
       // the durable receipt restores the warning after compaction as well.
-      const workspaceRecoveryNote = await getSandboxRecoveryDiscontinuity(
+      // A verified restore's "restored from an older save" notice whose write
+      // failed after the restore is delivered now, once. Never fails a turn.
+      await deliverPendingSandboxRestoreNotice(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+      }).catch((error: unknown) => {
+        // Still pending: a later turn or restore delivers it. The warning
+        // itself must never fail the turn either.
+        try {
+          observability.warn?.("pending restore notice delivery failed", {
+            ...safeErrorDiagnostic(error),
+            origin: "worker",
+          });
+        } catch {
+          // Diagnostics only.
+        }
+        return false;
+      });
+      // The three optional recovery reads are independent: they start
+      // together, and the discontinuity read (the only one that can fail the
+      // turn) is still awaited first.
+      const workspaceRecoveryNoteRead = getSandboxRecoveryDiscontinuity(
         db,
         input.workspaceId,
         input.sessionId,
@@ -666,18 +722,48 @@ export async function runTurnStreamAttempt(
       );
       // Repeated each turn while the latest save is a reduced one; a turn
       // never fails because this optional notice could not be read.
-      const reducedSave = await (async () =>
+      const reducedSaveRead = (async () =>
         await readSandboxReducedSave(db, input.workspaceId, input.sessionId))().catch(() => null);
+      // A managed sandbox stopped (or lost) since the model's last output is
+      // replaced from its saved /workspace: say so once, before the model
+      // relies on anything outside it. Not for compaction maintenance, which
+      // writes no model output. Optional: never fails a turn.
+      const stopBackend = activeSandboxBackend ?? groupBoxBackend;
+      const unseenStopRead =
+        stopBackend !== "none" &&
+        stopBackend !== "selfhosted" &&
+        stopBackend !== "local" &&
+        turn.source !== "compaction"
+          ? (async () =>
+              await readUnseenSandboxStop(db, input.workspaceId, input.sessionId))().catch(
+              (error: unknown) => {
+                try {
+                  observability.warn?.("sandbox stop notice read failed", {
+                    ...safeErrorDiagnostic(error),
+                    origin: "worker",
+                  });
+                } catch {
+                  // Diagnostics only.
+                }
+                return null;
+              },
+            )
+          : null;
+      const workspaceRecoveryNote = await workspaceRecoveryNoteRead;
+      const reducedSave = await reducedSaveRead;
       const workspaceSaveNote = reducedSave ? reducedWorkspaceSaveNote(reducedSave) : undefined;
+      const unseenStop = unseenStopRead ? await unseenStopRead : null;
+      const sandboxStopNote = unseenStop ? unseenSandboxStopNote(unseenStop) : undefined;
       const prepared = await turnInput(db, runtime, agent, trigger, {
         turnId: activeTurnId,
         fileAuthority: {
           accountId: input.accountId,
           subjectId: fileAuthoritySubjectId,
         },
-        recovering: turn.executionGeneration > 1,
+        recovering: turnExecutionInterrupted(turn),
         ...(workspaceRecoveryNote ? { workspaceRecoveryNote } : {}),
         ...(workspaceSaveNote ? { workspaceSaveNote } : {}),
+        ...(sandboxStopNote ? { sandboxStopNote } : {}),
         programmaticApprovalAcknowledged,
         ...(codemodeContinuationNote ? { codemodeContinuationNote } : {}),
         ...(unavailableSandboxFilesNote ? { unavailableSandboxFilesNote } : {}),
@@ -878,6 +964,9 @@ export async function runTurnStreamAttempt(
   // Set when the stream ended for a Steer, at a step boundary or by cutting
   // the model request short; the stream is then settled as a handover.
   let steerHandover = false;
+  // Set when the stream ended because a model response had no text and no
+  // tool call; the turn then gets one reply reminder, never a re-sample loop.
+  let contentlessResponseHandover = false;
   // Streamed text of a cut-off request that never completed. Never model
   // input; the handover event carries it so the timeline keeps showing it.
   let preemptedCutOffText = "";
@@ -957,6 +1046,7 @@ export async function runTurnStreamAttempt(
       throw new Error("Run input was not prepared");
     }
     steerHandover = false;
+    contentlessResponseHandover = false;
     let compactionHandover: Error | undefined;
     // Keep the fence in step with a Steer the watch already noticed.
     eventing.toolCancellationFenceRef.current?.setForegroundWaitYield(
@@ -970,15 +1060,58 @@ export async function runTurnStreamAttempt(
     // boundary, both during preparation and in-activity recovery. Revalidate
     // the accepted turn's frozen human before another stream can dispatch.
     if (options.requireTerminalModelResponse) await revalidateModelCallAdmission();
+    // An earlier attempt of this turn may have died after a response's usage
+    // committed but before its ledger writes. Finish them (idempotently)
+    // before this attempt's first model request can be admitted. A failed
+    // read or write is retried at this attempt's next stream boundary.
+    // The read runs under the turn's cancellation, which cancels its
+    // statement in PostgreSQL: a slow or blocked settlement must never hold a
+    // cancelled or draining turn out of sight of its abort.
+    if (!ledgerRecoveredAttempts.has(attempt)) {
+      try {
+        await measureTurnStartupPhase(
+          observability,
+          {
+            phase: "earlier_attempt_usage_settlement",
+            provider: turnExecutionPolicy.providerId,
+            backend: activeSandboxBackend ?? groupBoxBackend,
+          },
+          async () =>
+            await withDatabaseQueryCancellation(
+              db,
+              runtimeCancellationSignal,
+              async () =>
+                await settleRecordedModelUsage(settings, db, {
+                  workspaceId: input.workspaceId,
+                  sessionId: input.sessionId,
+                  turnId: activeTurnId,
+                  excludeAttemptId: input.attemptId,
+                  observability,
+                }),
+            ),
+        );
+        ledgerRecoveredAttempts.add(attempt);
+      } catch (error) {
+        observability.warn?.("recorded model usage settlement failed before model admission", {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          attemptId: input.attemptId,
+          errorName: error instanceof Error ? error.name : "unknown",
+        });
+      }
+    }
     const modelCallAdmission = createModelCallAdmission({
       signal: runtimeCancellationSignal,
       admit: () => revalidateModelCallAdmission({ yieldToSteer: true }),
-      observe: (phase, durationSeconds) =>
+      observe: (phase, durationSeconds) => {
         recordModelStepPhase(observability, {
           provider: resolvedModel?.provider.id ?? settings.openaiProvider ?? "openai",
           phase,
           durationSeconds,
-        }),
+        });
+        // The settlement wait ended; this model entry's admission begins.
+        if (phase === "settlement_wait") enterModelRequestStage("admission");
+      },
     });
     const responseCreditPolicyRevisions = new Set<number | undefined>();
     const responseCountBeforeStream = modelResponseState.responseCount;
@@ -989,6 +1122,21 @@ export async function runTurnStreamAttempt(
     // calls. Durable recovery remains call/result based and needs no batch
     // schema or compatibility state.
     let currentToolBatchCallIds = new Set<string>();
+    // The items of the response whose usage is being prepared. They commit
+    // in the same append as that usage (one write before any tool runs).
+    type CollectedResponseItems = ResponseItemBundle<
+      { type: SessionEventType; payload: unknown },
+      SessionEventMutation<"event">
+    >;
+    // Assigned from callbacks: keep the declared type, not a narrowed `null`.
+    let openResponseItems = null as CollectedResponseItems | null;
+    // The items the SDK reported streamed for a response the consumer has not
+    // claimed yet. The claim takes them, whether or not the response had calls.
+    let streamedResponseItems = null as readonly unknown[] | null;
+    const closeResponseItems = () => {
+      openResponseItems?.close();
+      openResponseItems = null;
+    };
     // Content-free per-call family + start time for opengeni_agent_tool_calls_total.
     const toolCallMetricStarts = new Map<
       string,
@@ -1018,48 +1166,104 @@ export async function runTurnStreamAttempt(
     const streamTiming = new StreamTimingMetrics(observability, {
       provider: streamProvider,
     });
+    // A title or other auxiliary request shares the transport but is never the
+    // main request's preparation.
+    const enterModelRequestStage = (stage: ModelRequestPreDispatchStage) => {
+      if (isAuxiliaryProviderDispatch()) return;
+      streamTiming.enterPreDispatchStage(stage);
+    };
+    eventing.enterModelRequestStage = enterModelRequestStage;
     // Wire fingerprint of the latest main request. The next model entry waits
     // for the previous response's settlement, so the response being settled
     // always belongs to the latest dispatched request (as for streamTiming).
     let latestPromptCacheRequest: Promise<PromptCacheRequestFingerprint | null> | null = null;
     let fallbackProviderRequestStartedAt: number | null = null;
     let fallbackProviderRequestLifecycleStartedAt: number | null = null;
-    const recordFallbackProviderDispatchAtWire = async (): Promise<void> => {
-      await checkpointBeforeProviderDispatch();
+    let fallbackProviderRequestIsStartup = true;
+    const publishFallbackProviderEvents = async (events: Parameters<TurnEventPublisher>[0]) => {
+      if (!fallbackProviderRequestIsStartup && eventing.publishInBackground) {
+        // Follow-up lifecycle receipts are observation, not dispatch authority.
+        // The existing ordered lane joins them at the next awaited append and
+        // at finalization; the history/admission checkpoint still gates fetch.
+        eventing.publishInBackground(events);
+      } else {
+        await eventing.publish!(events);
+      }
+    };
+    const fallbackProviderCompletionEvents = (
+      event: Parameters<typeof sdkResponseHasMeaningfulOutput>[0],
+    ): Parameters<TurnEventPublisher>[0] => {
       if (
         providerPublishesNativeRequestEvents ||
-        eventing.firstModelRequestPreparationRecorded ||
-        eventing.firstModelRequestPreparationStartedAt === null
-      ) {
+        fallbackProviderRequestLifecycleStartedAt === null
+      )
+        return [];
+      return [
+        {
+          type: "agent.model.request",
+          occurredAt: new Date(),
+          payload: {
+            phase: "completed",
+            provider: streamProvider,
+            durationMs: Math.round(
+              Math.max(0, performance.now() - fallbackProviderRequestLifecycleStartedAt),
+            ),
+            turnId: activeTurnId,
+            attemptId: input.attemptId,
+            dispatchId,
+            executionGeneration: attempt.executionGeneration,
+            ...eventing.initialModelWireDispatch.payload({ provider: streamProvider, dispatchId }),
+            ...(subscriptionCoreTurnOf(providerTurn)
+              ? { meaningfulOutput: sdkResponseHasMeaningfulOutput(event) }
+              : {}),
+          },
+        },
+      ];
+    };
+    const recordFallbackProviderDispatchAtWire = async (): Promise<void> => {
+      enterModelRequestStage("dispatch_checkpoint");
+      await checkpointBeforeProviderDispatch();
+      if (providerPublishesNativeRequestEvents) {
+        enterModelRequestStage("transport");
         return;
       }
+      enterModelRequestStage("request_audit");
       sandboxState.firstProviderRequestStarted = true;
-      eventing.firstModelRequestPreparationRecorded = true;
-      const preparationDurationMs = Math.max(
-        0,
-        performance.now() - eventing.firstModelRequestPreparationStartedAt,
-      );
-      recordTurnStartupPhase(observability, {
-        phase: "model_request_preparation",
-        provider: turnExecutionPolicy.providerId,
-        backend: activeSandboxBackend ?? groupBoxBackend,
-        outcome: "completed",
-        durationSeconds: preparationDurationMs / 1_000,
-        count: turnTools.length,
-      });
+      fallbackProviderRequestIsStartup = !eventing.firstModelRequestPreparationRecorded;
+      const preparationDurationMs =
+        !eventing.firstModelRequestPreparationRecorded &&
+        eventing.firstModelRequestPreparationStartedAt !== null
+          ? Math.max(0, performance.now() - eventing.firstModelRequestPreparationStartedAt)
+          : null;
+      if (preparationDurationMs !== null) {
+        eventing.firstModelRequestPreparationRecorded = true;
+        recordTurnStartupPhase(observability, {
+          phase: "model_request_preparation",
+          provider: turnExecutionPolicy.providerId,
+          backend: activeSandboxBackend ?? groupBoxBackend,
+          outcome: "completed",
+          durationSeconds: preparationDurationMs / 1_000,
+          count: turnTools.length,
+        });
+      }
       const auditStartedAt = performance.now();
       let auditOutcome: "completed" | "failed" = "completed";
       try {
-        await eventing.publish!([
-          {
-            type: "turn.startup.phase.completed",
-            payload: {
-              phase: "model_preparation",
-              durationMs: Math.round(preparationDurationMs),
-            },
-          },
+        await publishFallbackProviderEvents([
+          ...(preparationDurationMs === null
+            ? []
+            : [
+                {
+                  type: "turn.startup.phase.completed" as const,
+                  payload: {
+                    phase: "model_preparation",
+                    durationMs: Math.round(preparationDurationMs),
+                  },
+                },
+              ]),
           {
             type: "agent.model.request",
+            occurredAt: new Date(),
             payload: {
               phase: "started",
               provider: streamProvider,
@@ -1076,22 +1280,25 @@ export async function runTurnStreamAttempt(
         auditOutcome = "failed";
         throw error;
       } finally {
-        recordTurnStartupPhase(observability, {
-          phase: "model_request_audit",
-          provider: turnExecutionPolicy.providerId,
-          backend: activeSandboxBackend ?? groupBoxBackend,
-          outcome: auditOutcome,
-          durationSeconds: (performance.now() - auditStartedAt) / 1_000,
-          count: turnTools.length,
-        });
+        if (preparationDurationMs !== null) {
+          recordTurnStartupPhase(observability, {
+            phase: "model_request_audit",
+            provider: turnExecutionPolicy.providerId,
+            backend: activeSandboxBackend ?? groupBoxBackend,
+            outcome: auditOutcome,
+            durationSeconds: (performance.now() - auditStartedAt) / 1_000,
+            count: turnTools.length,
+          });
+        }
       }
-      // The required audit itself may have consumed the remaining window.
+      // The required startup audit may have consumed the remaining window.
       // This awaited observer still owns the literal pre-fetch boundary.
       assertProviderOverloadRecoveryActive({
         failureCode: attempt.providerRecoveryPolicyCode,
         providerRecoveryCount: attempt.providerRecoveryCount,
         recoveryStartedAt: attempt.providerRecoveryStartedAt,
       });
+      enterModelRequestStage("transport");
     };
     const ownedEstablished = ownedTurnSandboxForAgent(sandboxState);
     const eagerOwnedSandboxSetup =
@@ -1143,17 +1350,48 @@ export async function runTurnStreamAttempt(
           });
         }
         attempt.modelRequestStarted = true;
+        // Consecutive snapshots of this run repeat nearly all their content.
+        const modelContextContentCache = new ModelContextSnapshotContentCache();
         return await runtime.runStream(agent, runInput!, eventing.modelRunSettings, {
           onCompactionHandover: (error) => {
             compactionHandover = error;
           },
           beforeModelRequest: (point) => {
             streamTiming.onModelRequestEntry(point);
-            return modelCallAdmission.beforeModelRequest(point);
+            const admitted = modelCallAdmission.beforeModelRequest(point);
+            // A transport recheck joins the call's admission; only the model
+            // entry's own admission ends before the request is built.
+            return point === "transport"
+              ? admitted
+              : admitted.then(() => enterModelRequestStage("request_build"));
           },
           onModelResponse: (event) => {
             responseCreditPolicyRevisions.add(creditPolicyRevision);
             return modelCallAdmission.onModelResponse(event);
+          },
+          // No tool of a response runs before its calls are durable: the
+          // pending-call receipt crash recovery resolves, and the created
+          // event. The consumer commits them with the response's usage
+          // (see openResponseItems below).
+          beforeToolExecution: async (items) => {
+            // The producer may get here before the consumer has read the
+            // response's end (the consumer lags while it awaits a write). The
+            // claim then picks these items up. Keep them for it even when the
+            // response has no calls to wait for: its items only close when
+            // they are known, and the next model entry waits for that.
+            // An open bundle is this response's: the previous one closed
+            // before this response's request was admitted.
+            if (openResponseItems?.isOpen()) openResponseItems.streamed(items);
+            else streamedResponseItems = items;
+            await modelCallAdmission.awaitToolCallsDurable(
+              items.flatMap((item) => {
+                const call = pendingToolCallFromSdkEvent({ type: "run_item_stream_event", item });
+                return call ? [call.callId] : [];
+              }),
+            );
+          },
+          onContentlessModelResponse: () => {
+            contentlessResponseHandover = true;
           },
           ...(steerWatch ? { modelPreemption: () => steerWatch?.signal() } : {}),
           signal: runtimeCancellationSignal,
@@ -1169,6 +1407,7 @@ export async function runTurnStreamAttempt(
               attemptId: input.attemptId,
               executionGeneration: attempt.executionGeneration,
               snapshot,
+              contentCache: modelContextContentCache,
             });
           },
           onRuntimeEvent: async (event) => {
@@ -1248,7 +1487,6 @@ export async function runTurnStreamAttempt(
                   for (const receipt of media.generatedImageReceiptsCreatedThisTurn.values()) {
                     await media.materializeGeneratedImageInOwnedSdkSession(receipt, sandboxSession);
                   }
-                  await toolResultSpill.materializeDeferred();
                 },
               }
             : {}),
@@ -1399,9 +1637,10 @@ export async function runTurnStreamAttempt(
       if (fallbackProviderRequestStartedAt === null) return;
       const durationMs = Math.max(0, performance.now() - fallbackProviderRequestStartedAt);
       fallbackProviderRequestStartedAt = null;
-      await eventing.publish!([
+      await publishFallbackProviderEvents([
         {
           type: "agent.model.request",
+          occurredAt: new Date(),
           payload: {
             phase: "first_byte",
             provider: streamProvider,
@@ -1421,18 +1660,60 @@ export async function runTurnStreamAttempt(
     // The local opening tool load and its search result precede the first
     // provider response; they are not its first byte.
     let openingToolLoadInFlight = false;
+    // A response's settlement runs while the consumer reads that response's
+    // own items (its tool calls above all): it commits the response's usage,
+    // history and items in one transaction, releases the response's tools,
+    // then writes the usage ledger alongside them. A result of those tools
+    // waits only for that commit, so it is recorded while the ledger writes
+    // finish. Every other event, the stream end and failure handling wait
+    // for the whole settlement; the producer's next model request already
+    // waits for it through admission.
+    type ResponseSettlement = {
+      settled: Promise<void>;
+      failed: Promise<never>;
+      /** The response's usage and items are durable (or the settlement ended). */
+      committed: Promise<void>;
+    };
+    let responseSettlement: ResponseSettlement | null = null;
+    const awaitResponseSettlement = async () => {
+      const inFlight = responseSettlement;
+      if (!inFlight) return;
+      await inFlight.settled;
+      if (responseSettlement === inFlight) responseSettlement = null;
+    };
     try {
       while (true) {
-        const next = await nextStreamEvent(iterator, activityContext);
+        const read = nextStreamEvent(iterator, activityContext);
+        // A settlement failure ends the attempt now, as when it was awaited
+        // inline, rather than after the response's tools finish. The read it
+        // abandons may still reject; that rejection is already handled.
+        if (responseSettlement) void read.catch(() => undefined);
+        const next = await (responseSettlement
+          ? Promise.race([read, responseSettlement.failed])
+          : read);
         recordStreamBootstrap();
         if (next.done) {
+          closeResponseItems();
+          await awaitResponseSettlement();
           streamDone = true;
           break;
+        }
+        // An item of the response whose usage is being prepared commits with
+        // that usage. Anything else ends the response's items first.
+        const responseItems =
+          openResponseItems?.isOpen() && responseSettlementOverlaps(next.value)
+            ? openResponseItems
+            : null;
+        if (!responseItems) closeResponseItems();
+        if (responseSettlement && !responseSettlementOverlaps(next.value)) {
+          if (followsResponseUsageCommit(next.value)) await responseSettlement.committed;
+          else await awaitResponseSettlement();
         }
         if (next.value.type === "raw_model_stream_event")
           openingToolLoadInFlight = isOpeningToolLoadResponse(next.value.data);
         if (!openingToolLoadInFlight) await settleFallbackProviderFirstByte();
         let stableToolCallIdsToClear: string[] | null = null;
+        let stableToolHistoryCommitted = false;
         let newlyDurableToolCallId: string | null = null;
         let completedCurrentToolBatch = false;
         let retainedScreenshotMetadata: RetainedArtifactMetadata | null = null;
@@ -1446,8 +1727,28 @@ export async function runTurnStreamAttempt(
         const generatedImageReceipt = generatedImage
           ? await media.retainNativeGeneratedImage(generatedImage)
           : null;
+        let responseLatencyFailure: unknown;
+        try {
+          assertModelResponseLatencyMode({
+            event: next.value,
+            requested: turnExecutionPolicy.latencyMode,
+            model: turnExecutionPolicy.productModelId,
+            ...(resolvedModel?.provider.id ? { providerId: resolvedModel.provider.id } : {}),
+          });
+        } catch (error) {
+          responseLatencyFailure = error;
+        }
         const responseSettlementStartedAt = performance.now();
-        const responseResult = await processModelResponseTerminalEvent({
+        // A terminal response settling alongside its items collects them for
+        // its usage commit (see openResponseItems).
+        const collectsResponseItems =
+          settlesAlongsideResponseItems(next.value) && responseLatencyFailure === undefined;
+        let claimedResponseItems = null as CollectedResponseItems | null;
+        let markUsageCommitted = () => {};
+        const usageCommitted = new Promise<void>((resolve) => {
+          markUsageCommitted = resolve;
+        });
+        const responseProcessing = processModelResponseTerminalEvent({
           creditPolicyRevision,
           event: next.value,
           state: modelResponseState,
@@ -1478,6 +1779,21 @@ export async function runTurnStreamAttempt(
           leaseLost: leases.servingLost,
           leaseLostMessage: "Provider credential lease expired during the active turn",
           setLastInputTokens: setLastInputTokensFenced,
+          completionEvents: () => fallbackProviderCompletionEvents(next.value),
+          onCompletionCommitted: () => {
+            fallbackProviderRequestLifecycleStartedAt = null;
+            attempt.providerRecoveryCount = 0;
+          },
+          onUsageCommitted: () => markUsageCommitted(),
+          ...(responseLatencyFailure === undefined
+            ? {
+                checkpoint: (persist) =>
+                  historySink.reconcileConversationTruth({
+                    requireDurable: true,
+                    persist,
+                  }),
+              }
+            : {}),
           contextContributions: eventing.companyBrainContextContributions,
           responseTiming: () => streamTiming.completeResponse(),
           promptCacheRequest: () => {
@@ -1486,14 +1802,78 @@ export async function runTurnStreamAttempt(
             return request;
           },
           processingResidency: turnProcessingResidency,
+          // A new response starts a new tool-call batch. Reset at the claim,
+          // before any of this response's items are read.
+          onClaimed: () => {
+            currentToolBatchCallIds = new Set<string>();
+            currentToolBatchCompletedCallIds = new Set<string>();
+            // Items streamed before this claim belong to this response.
+            const streamedBeforeClaim = streamedResponseItems;
+            streamedResponseItems = null;
+            if (!collectsResponseItems) return;
+            closeResponseItems();
+            claimedResponseItems = createResponseItemBundle<
+              { type: SessionEventType; payload: unknown },
+              SessionEventMutation<"event">
+            >();
+            openResponseItems = claimedResponseItems;
+            if (streamedBeforeClaim) claimedResponseItems.streamed(streamedBeforeClaim);
+            // Start writing the response's streamed text now; its items
+            // follow it in the log.
+            void eventing.batcher?.flush().catch(() => undefined);
+          },
+          ...(collectsResponseItems
+            ? {
+                responseItems: async () => {
+                  const items = claimedResponseItems;
+                  if (!items) return null;
+                  await items.closed;
+                  await eventing.batcher?.flush();
+                  const mutations = [...items.mutations];
+                  return {
+                    events: [...items.events],
+                    ...(mutations.length > 0
+                      ? {
+                          mutate: async (tx, fence) => {
+                            for (const mutate of mutations) {
+                              if (!(await mutate(tx, fence))) return false;
+                            }
+                            return true;
+                          },
+                        }
+                      : {}),
+                    // Its receipts and created events are committed: the
+                    // calls may run.
+                    committed: () => {
+                      for (const callId of items.callIds)
+                        modelCallAdmission.toolCallDurable(callId);
+                    },
+                  } satisfies ResponseItemsCommit;
+                },
+              }
+            : {}),
         });
-        assertModelResponseLatencyMode({
-          event: next.value,
-          requested: turnExecutionPolicy.latencyMode,
-          model: turnExecutionPolicy.productModelId,
-          ...(resolvedModel?.provider.id ? { providerId: resolvedModel.provider.id } : {}),
-        });
-        if (responseResult.status === "processed") {
+        const settledEvent = next.value;
+        const settledStream = eventing.stream;
+        // Release once the response's usage, ledger and completion audit are
+        // settled. The producer checks fresh admission before its next
+        // request; a final response keeps the revision it ran under. The
+        // response's history checkpoint finishes after the release: the next
+        // request's dispatch checkpoint makes the history durable first.
+        let admissionReleased = false;
+        const releaseAdmission = () => {
+          if (admissionReleased) return;
+          admissionReleased = true;
+          modelCallAdmission.settle(settledEvent);
+        };
+        const settleResponse = async () => {
+          const responseResult = await responseProcessing;
+          if (responseResult.status === "processed") {
+            await completeResponseSettlement(responseResult);
+          }
+          releaseAdmission();
+        };
+        const completeResponseSettlement = async (responseResult: { usageReported: boolean }) => {
           const responseUsageSettledAt = performance.now();
           recordModelStepPhase(observability, {
             provider: streamProvider,
@@ -1504,35 +1884,11 @@ export async function runTurnStreamAttempt(
             !providerPublishesNativeRequestEvents &&
             fallbackProviderRequestLifecycleStartedAt !== null
           ) {
-            const durationMs = Math.max(
-              0,
-              performance.now() - fallbackProviderRequestLifecycleStartedAt,
-            );
+            // Usage-bearing responses already committed completion with their
+            // response checkpoint. Providers omitting usage retain an audit.
+            if (!responseResult.usageReported)
+              await publishFallbackProviderEvents(fallbackProviderCompletionEvents(settledEvent));
             fallbackProviderRequestLifecycleStartedAt = null;
-            await eventing.publish!([
-              {
-                type: "agent.model.request",
-                payload: {
-                  phase: "completed",
-                  provider: streamProvider,
-                  durationMs: Math.round(durationMs),
-                  turnId: activeTurnId,
-                  attemptId: input.attemptId,
-                  dispatchId,
-                  executionGeneration: attempt.executionGeneration,
-                  ...eventing.initialModelWireDispatch.payload({
-                    provider: streamProvider,
-                    dispatchId,
-                  }),
-                  // A core-placed turn reports real work for the shared
-                  // capacity breaker (providers with their own request events
-                  // set it there).
-                  ...(subscriptionCoreTurnOf(providerTurn)
-                    ? { meaningfulOutput: sdkResponseHasMeaningfulOutput(next.value) }
-                    : {}),
-                },
-              },
-            ]);
             attempt.providerRecoveryCount = 0;
           }
           if (attempt.providerRecoveryObservation) {
@@ -1544,20 +1900,31 @@ export async function runTurnStreamAttempt(
             });
             attempt.providerRecoveryObservation = undefined;
           }
-          const rawStreamHistory = (eventing.stream.state as { history?: unknown[] }).history;
+          const rawStreamHistory = (settledStream.state as { history?: unknown[] }).history;
           if (Array.isArray(rawStreamHistory)) {
             // The completed image item is normally retained from its own
             // run-item event above. Scan once at the terminal response as
-            // a compatibility backstop before reconciliation can persist
-            // provider bytes. Never rescan history for every token delta.
+            // a compatibility backstop. Every history checkpoint (including
+            // one a tool result may reach before this scan) retains images
+            // itself before persisting, so provider bytes are never stored.
+            // Never rescan history for every token delta.
             await media.retainNativeGeneratedImagesFromHistory(
               rawStreamHistory as Array<Record<string, unknown>>,
             );
           }
           streamSawPerResponseUsage ||= responseResult.usageReported;
-          currentToolBatchCallIds = new Set<string>();
-          currentToolBatchCompletedCallIds = new Set<string>();
-          await historySink.reconcileConversationTruth();
+          releaseAdmission();
+          // The next model request may already be in flight: this checkpoint
+          // must never fail the settlement, which would abort that request
+          // before its usage is recorded. It is best-effort; the next
+          // request's dispatch checkpoint and every turn-ending checkpoint
+          // require durable history and retry it.
+          await historySink.reconcileConversationTruth().catch((error: unknown) => {
+            console.error(
+              "response history checkpoint failed; the next durable checkpoint retries it",
+              safeErrorDiagnostic(error),
+            );
+          });
           const responseSettledAt = performance.now();
           recordModelStepPhase(observability, {
             provider: streamProvider,
@@ -1571,10 +1938,36 @@ export async function runTurnStreamAttempt(
           });
           turnLifecycleMetricsFor(observability).progress({ attemptId: input.attemptId });
           modelCheckpointMemoryCollector.schedule(observability);
+        };
+        if (responseLatencyFailure !== undefined) {
+          await responseProcessing;
+          throw responseLatencyFailure;
         }
-        // Release after settlement. The producer checks fresh admission before
-        // its next request; a final response keeps the revision it ran under.
-        modelCallAdmission.settle(next.value);
+        if (settlesAlongsideResponseItems(next.value)) {
+          // The claim and its response-local resets ran synchronously above;
+          // the rest settles alongside this response's items.
+          const settled = settleResponse();
+          const inFlight: ResponseSettlement = {
+            settled,
+            committed: Promise.race([usageCommitted, settled]),
+            failed: settled.then(
+              () => {
+                if (responseSettlement === inFlight) responseSettlement = null;
+                return new Promise<never>(() => undefined);
+              },
+              (error: unknown) => {
+                // Stop the producer at once: no further tool or model call.
+                modelCallAdmission.fail(error);
+                throw error;
+              },
+            ),
+          };
+          void inFlight.failed.catch(() => undefined);
+          void inFlight.committed.catch(() => undefined);
+          responseSettlement = inFlight;
+        } else {
+          await settleResponse();
+        }
         if (
           next.value.type === "raw_model_stream_event" &&
           isPreemptedModelResponse(next.value.data)
@@ -1749,35 +2142,38 @@ export async function runTurnStreamAttempt(
           const retainedToolImages = toolImageReceipts;
           normalizedSdkEvents = normalizeSdkEvent(
             durableSdkEvent as typeof next.value,
-            retainedScreenshotMetadata
-              ? {
-                  messagePhases,
-                  toolOutputOverride: retainedScreenshotMetadata,
-                  retainedOutputEvidence: retainedScreenshotMetadata.available
-                    ? retainedScreenshotMetadata
-                    : {
-                        available: false,
-                        reason: retainedScreenshotMetadata.reason,
-                      },
-                }
-              : retainedToolImages
+            withRetainedResultRedaction(
+              eventing.secretOutputRedaction,
+              retainedScreenshotMetadata
                 ? {
                     messagePhases,
-                    toolOutputTransform: (output) =>
-                      retainedToolImagesEventOutput(output, retainedToolImages),
+                    toolOutputOverride: retainedScreenshotMetadata,
+                    retainedOutputEvidence: retainedScreenshotMetadata.available
+                      ? retainedScreenshotMetadata
+                      : {
+                          available: false,
+                          reason: retainedScreenshotMetadata.reason,
+                        },
                   }
-                : eventing.commandCompletionNotices && eventing.commandCompletionNotices.size > 0
+                : retainedToolImages
                   ? {
-                      // The model reads finished commands after this tool's
-                      // result; the timeline shows the tool's own output.
                       messagePhases,
                       toolOutputTransform: (output) =>
-                        withoutAppendedCommandCompletions(
-                          output,
-                          eventing.commandCompletionNotices ?? new Set(),
-                        ),
+                        retainedToolImagesEventOutput(output, retainedToolImages),
                     }
-                  : { messagePhases },
+                  : eventing.commandCompletionNotices && eventing.commandCompletionNotices.size > 0
+                    ? {
+                        // The model reads finished commands after this tool's
+                        // result; the timeline shows the tool's own output.
+                        messagePhases,
+                        toolOutputTransform: (output) =>
+                          withoutAppendedCommandCompletions(
+                            output,
+                            eventing.commandCompletionNotices ?? new Set(),
+                          ),
+                      }
+                    : { messagePhases },
+            ),
           );
           const normalizedToolOutput = normalizedSdkEvents.find(
             (event) =>
@@ -1850,9 +2246,9 @@ export async function runTurnStreamAttempt(
           const standaloneStableResult =
             !belongsToCurrentBatch && currentToolBatchCallIds.size === 0;
           if (currentBatchIsStable || standaloneStableResult) {
-            // First commit the exact result with its output event below.
-            // Then persist the SDK's stable complete batch and retire its
-            // proven receipts together, covering both crash boundaries.
+            // The final output commits the stable SDK history and retires the
+            // complete batch in its existing result/event transaction. Partial
+            // parallel batches retain their individual recovery receipts.
             stableToolCallIdsToClear = currentBatchIsStable
               ? [...currentToolBatchCallIds]
               : [completedToolCall.callId];
@@ -1863,20 +2259,24 @@ export async function runTurnStreamAttempt(
           normalizedSdkEvents ??
           normalizeSdkEvent(
             durableSdkEvent as typeof next.value,
-            retainedScreenshotMetadata
-              ? {
-                  messagePhases,
-                  toolOutputOverride: retainedScreenshotMetadata,
-                  retainedOutputEvidence: retainedScreenshotMetadata.available
-                    ? retainedScreenshotMetadata
-                    : {
-                        available: false,
-                        reason: retainedScreenshotMetadata.reason,
-                      },
-                }
-              : { messagePhases },
+            withRetainedResultRedaction(
+              eventing.secretOutputRedaction,
+              retainedScreenshotMetadata
+                ? {
+                    messagePhases,
+                    toolOutputOverride: retainedScreenshotMetadata,
+                    retainedOutputEvidence: retainedScreenshotMetadata.available
+                      ? retainedScreenshotMetadata
+                      : {
+                          available: false,
+                          reason: retainedScreenshotMetadata.reason,
+                        },
+                  }
+                : { messagePhases },
+            ),
           );
         // A model-written copy of a search record is never shown as chat text.
+        let toolCallCollected = false;
         for (const event of evidenceEchoGuard.filter(normalized)) {
           if (event.type === "agent.toolCall.created") {
             const preparedServers = eventing.preparedTools?.mcpServers ?? [];
@@ -1947,8 +2347,32 @@ export async function runTurnStreamAttempt(
               }
             }
             await withMcpCallIdentity((event.payload as { id: string }).id, () =>
-              measureMcpPhase("event_persistence", () => batcher.push(event, checkpoint)),
+              measureMcpPhase("event_persistence", async () => {
+                if (checkpoint && stableToolCallIdsToClear) {
+                  await historySink.reconcileConversationTruth({
+                    requireDurable: true,
+                    completedToolCallIds: stableToolCallIdsToClear,
+                    persist: async (history) => {
+                      await batcher.push(event, async (tx, fence) => {
+                        if (!(await checkpoint(tx, fence))) return false;
+                        return history(tx, fence);
+                      });
+                      return true;
+                    },
+                  });
+                  stableToolHistoryCommitted = true;
+                } else {
+                  await batcher.push(event, checkpoint);
+                }
+              }),
             );
+          } else if (responseItems) {
+            // Committed with the response's usage (closed below).
+            responseItems.events.push(event);
+            if (checkpoint) {
+              responseItems.mutations.push(checkpoint);
+              if (pendingToolCall) toolCallCollected = true;
+            }
           } else {
             await eventing.batcher.push(event, checkpoint);
           }
@@ -1980,6 +2404,14 @@ export async function runTurnStreamAttempt(
               "turn attempt ended while recording an in-flight tool call",
             );
         }
+        // Its receipt and created event are committed: the call may run. A
+        // collected call runs once the response's usage commit carries it.
+        if (pendingToolCall) {
+          if (toolCallCollected) responseItems!.callIds.push(pendingToolCall.callId);
+          else modelCallAdmission.toolCallDurable(pendingToolCall.callId);
+        }
+        if (responseItems && next.value.type === "run_item_stream_event")
+          responseItems.read(next.value.item);
         const videoAcceptance = completedToolCall
           ? videoGenerationAcceptancesByCallId.get(completedToolCall.callId)
           : undefined;
@@ -2004,10 +2436,11 @@ export async function runTurnStreamAttempt(
         // duplicate live SDK marker before a long turn accumulates it.
         releaseMcpResultCustomDataFromSdkEvent(durableSdkEvent);
         if (stableToolCallIdsToClear) {
-          await historySink.reconcileConversationTruth({
-            requireDurable: true,
-            completedToolCallIds: stableToolCallIdsToClear,
-          });
+          if (!stableToolHistoryCommitted)
+            await historySink.reconcileConversationTruth({
+              requireDurable: true,
+              completedToolCallIds: stableToolCallIdsToClear,
+            });
           if (completedCurrentToolBatch) {
             currentToolBatchCallIds = new Set<string>();
             currentToolBatchCompletedCallIds = new Set<string>();
@@ -2032,6 +2465,11 @@ export async function runTurnStreamAttempt(
       // Close this stream before any failure publication; a legitimate
       // compaction retry may start a new, independently fenced generation.
       closeStreamWaitAdmission?.();
+      // A response still settling commits its usage before any failure is
+      // published, with the items read so far; its own failure is the error
+      // being handled here. Admission already failed, so none of its tools runs.
+      closeResponseItems();
+      await responseSettlement?.settled.catch(() => undefined);
       if (fallbackProviderRequestLifecycleStartedAt !== null) {
         const durationMs = Math.max(
           0,
@@ -2039,9 +2477,10 @@ export async function runTurnStreamAttempt(
         );
         fallbackProviderRequestStartedAt = null;
         fallbackProviderRequestLifecycleStartedAt = null;
-        await eventing.publish!([
+        await publishFallbackProviderEvents([
           {
             type: "agent.model.request",
+            occurredAt: new Date(),
             payload: {
               phase: "failed",
               provider: streamProvider,
@@ -2203,7 +2642,7 @@ export async function runTurnStreamAttempt(
               sourceKey: aggregateSourceKey,
               usage: { usage: aggregateUsage },
               normalizedUsage: normalizedAggregateUsage,
-              ...(billing ? { billingPath: billing.billingPath } : {}),
+              ...(billing ? { billingPath: billing.billingPath, billingSnapshot: billing } : {}),
               ...(billing?.upstreamProvider ? { upstreamProvider: billing.upstreamProvider } : {}),
               servingAccountHash: aggregateAccountCtx.servingAccountHash,
               accountChangedFromPrevCall: aggregateAccountCtx.accountChangedFromPrevCall,
@@ -2211,7 +2650,7 @@ export async function runTurnStreamAttempt(
               processingResidency: turnProcessingResidency,
             });
             if (aggregateAuthoritative && billing) {
-              await recordAuthoritativeModelCallFact({
+              const usageSource = await recordAuthoritativeModelCallFact({
                 db,
                 observability,
                 accountId: input.accountId,
@@ -2236,6 +2675,7 @@ export async function runTurnStreamAttempt(
                 model: turnExecutionPolicy.productModelId,
                 externallyBilled: billingState.isExternallyBilledTurn,
                 billing,
+                usageSource,
               });
             }
             if (aggregateAuthoritative && aggregateInput !== null && aggregateInput > 0) {
@@ -2253,16 +2693,29 @@ export async function runTurnStreamAttempt(
         });
       }
     }
-    const programmaticPending = (
-      await listTurnCodemodeApprovals(db, {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        turnId: activeTurnId,
-      })
-    )
-      .filter((operation) => operation.state === "waiting_for_approval")
-      .map(programmaticApproval);
+    const programmaticPending = [
+      ...(
+        await listTurnCodemodeApprovals(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: activeTurnId,
+        })
+      )
+        .filter((operation) => operation.state === "waiting_for_approval")
+        .map(programmaticApproval),
+      // `gh` and Git requests the personal GitHub gateway held for a decision.
+      ...(
+        await listTurnGitHubGatewayApprovals(db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: activeTurnId,
+        })
+      )
+        .filter((request) => request.status === "pending")
+        .map(githubGatewayApproval),
+    ];
     if (eventing.stream.interruptions.length > 0 || programmaticPending.length > 0) {
       await eventing.preparedTools?.inputWaitYield?.sealForSettlement(runtimeCancellationSignal);
       await historySink.reconcileConversationTruth({ requireDurable: true });
@@ -2462,28 +2915,58 @@ export async function runTurnStreamAttempt(
       // the completed step was consumed above. Hand over at this boundary:
       // the turn ends `superseded`, and the Steer runs next on the same,
       // unchanged history.
-      await historySink.reconcileConversationTruth({ requireDurable: true });
-      await subscriptionCoreTurnOf(providerTurn)?.requests?.checkpoint();
-      await finalizeTurnOpStreamOps();
-      await finishParallelSessionTitle();
-      await flushHeldSessionUsageReceipts(db, input.sessionId);
-      const settled = await eventing.settle!({
-        events: [
-          {
-            type: "turn.superseded",
-            payload: {
-              reason: "steer",
-              atModelStep: true,
-              ...(preemptedCutOffText ? { cutOffText: preemptedCutOffText } : {}),
-            },
-          },
-          { type: "session.status.changed", payload: { status: "queued" } },
-        ],
-        turnStatus: "superseded",
-        sessionStatus: "queued",
-        activeTurnId: null,
-        requirePendingSteer: true,
-      });
+      // The replacement waits for every step below; a slow handover is
+      // logged with where it spent its time.
+      const handoverTiming = createPhaseTimer();
+      let handoverOutcome = "failed";
+      const settled = await (async () => {
+        try {
+          await historySink.reconcileConversationTruth({ requireDurable: true });
+          handoverTiming.mark("reconcileMs");
+          await subscriptionCoreTurnOf(providerTurn)?.requests?.checkpoint();
+          handoverTiming.mark("checkpointMs");
+          await finalizeTurnOpStreamOps();
+          handoverTiming.mark("streamOpsMs");
+          await finishParallelSessionTitle();
+          handoverTiming.mark("titleMs");
+          await flushHeldSessionUsageReceipts(db, input.sessionId);
+          handoverTiming.mark("usageReceiptsMs");
+          const result = await eventing.settle!({
+            events: [
+              {
+                type: "turn.superseded",
+                payload: {
+                  reason: "steer",
+                  atModelStep: true,
+                  ...(preemptedCutOffText ? { cutOffText: preemptedCutOffText } : {}),
+                },
+              },
+              { type: "session.status.changed", payload: { status: "queued" } },
+            ],
+            turnStatus: "superseded",
+            sessionStatus: "queued",
+            activeTurnId: null,
+            requirePendingSteer: true,
+          });
+          handoverTiming.mark("settleMs");
+          handoverOutcome =
+            result === "pending_steer_withdrawn" ? result : result ? "superseded" : "stale";
+          return result;
+        } finally {
+          // Also when a step throws: a slow failed handover still delays the Steer.
+          const totalMs = handoverTiming.elapsedMs();
+          if (totalMs >= SLOW_TURN_SETTLEMENT_MS) {
+            observability.warn("slow Steer handover", {
+              sessionId: input.sessionId,
+              turnId: activeTurnId,
+              attemptId: input.attemptId,
+              outcome: handoverOutcome,
+              ...handoverTiming.phases(),
+              totalMs,
+            });
+          }
+        }
+      })();
       if (settled === "pending_steer_withdrawn") {
         // The Steer was withdrawn or claimed in between. Keep working:
         // rebuild the input from the durable history and resume sampling.
@@ -2532,6 +3015,7 @@ export async function runTurnStreamAttempt(
         toolsExecuted: toolsExecuted || finalReplyNudged || durableReplyFacts.toolsExecuted,
         completedGoal: durableReplyFacts.completedGoal,
         suppressedEcho,
+        contentlessResponse: contentlessResponseHandover,
       })
     ) {
       await historySink.reconcileConversationTruth({ requireDurable: true });
@@ -2701,19 +3185,35 @@ export async function runTurnStreamAttempt(
       return eventing.codemodeDispatcher;
     },
   );
-  codemodeContinuationNote = programmaticContinuationNote(codemodeOperations);
+  const gatewayRequests = await listTurnGitHubGatewayApprovals(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    turnId: activeTurnId,
+  });
+  codemodeContinuationNote =
+    [
+      programmaticContinuationNote(codemodeOperations),
+      githubGatewayContinuationNote(gatewayRequests),
+    ]
+      .filter((note): note is string => Boolean(note))
+      .join("\n\n") || undefined;
+  const triggerApprovalId =
+    trigger.type === "user.approvalDecision"
+      ? (trigger.payload as { approvalId?: unknown }).approvalId
+      : undefined;
   programmaticApprovalAcknowledged =
     trigger.type === "user.approvalDecision" &&
-    codemodeOperations.some(
-      (operation) =>
-        operation.operationId === (trigger.payload as { approvalId?: unknown }).approvalId,
-    );
-  const pendingProgrammaticApprovals = codemodeOperations
-    .filter((operation) => operation.state === "waiting_for_approval")
-    .map(programmaticApproval);
+    (codemodeOperations.some((operation) => operation.operationId === triggerApprovalId) ||
+      isGitHubGatewayApprovalId(triggerApprovalId));
+  const pendingProgrammaticApprovals = [
+    ...codemodeOperations
+      .filter((operation) => operation.state === "waiting_for_approval")
+      .map(programmaticApproval),
+    ...gatewayRequests.filter((request) => request.status === "pending").map(githubGatewayApproval),
+  ];
   const openSuffixResume = await settleOpenSuffixResumeIfNeeded({
     additionalApprovals: pendingProgrammaticApprovals,
-    programmaticApprovalAcknowledged,
     db,
     agent,
     accountId: input.accountId,
@@ -2809,6 +3309,7 @@ export async function runTurnStreamAttempt(
             route: titleRoute,
             policy: turnExecutionPolicy,
             prompt: sessionTitlePrompt,
+            titleInstructions: sessionTitleInstructions,
             subscriptionConnectionId: subscription?.connectionId ?? null,
             subscriptionProvider: providerTurn.codexSubscriptionCore
               ? "codex"
@@ -2843,6 +3344,7 @@ export async function runTurnStreamAttempt(
                 resolvedModel: titleRoute.resolvedModel,
                 modelName: titleRoute.modelName,
                 serviceTier,
+                titleInstructions: sessionTitleInstructions,
                 signal,
               }),
             ),
@@ -2914,21 +3416,12 @@ export async function runTurnStreamAttempt(
         }
         await flushRuntimeBatcher();
         await historySink.reconcileConversationTruth({ skipInputOnlyRows: true });
-        observability.warn("context compaction recovery attempted", {
+        logContextCompactionRequest(observability, {
           sessionId: input.sessionId,
           turnId: activeTurnId,
           reason: recoveryKind,
-          ...safeErrorDiagnostic(attemptError),
-          signalTokens: compactionNeeded?.signalTokens,
-          thresholdTokens: compactionNeeded?.thresholdTokens,
-          ...(compactionNeeded?.historyFootprint
-            ? {
-                historyFootprintDimension: compactionNeeded.historyFootprint.dimension,
-                historyFootprintActual: compactionNeeded.historyFootprint.actual,
-                historyFootprintThreshold: compactionNeeded.historyFootprint.threshold,
-              }
-            : {}),
-          ...(requestSizeError ? { ...requestSizeError.requestSize } : {}),
+          compactionNeeded,
+          requestSizeError,
         });
         // When compaction is needed before the turn's first model request,
         // preparation is still open. Settle it as an expected transition and
@@ -3011,6 +3504,7 @@ export async function runTurnStreamAttempt(
               clearRequestedCompaction: recoveryKind === "operator",
               publishLiveEvents: publishCompactionLiveEvents,
               providerRejection: compactionProviderRejection(compactError),
+              providerMessage: compactionFailureProviderMessage(compactError),
             },
           );
           compactionRequestCleared = landmark.requestConsumed;
@@ -3020,10 +3514,10 @@ export async function runTurnStreamAttempt(
           if (deferredSteer) return deferredSteer;
           compactionFailureError = compactError;
           compactionFailureMessage = String(compactionFailureReasonFromError(compactError));
-          observability.warn("context compaction recovery compaction failed", {
+          logContextCompactionFailure(observability, {
             sessionId: input.sessionId,
             turnId: activeTurnId,
-            ...safeErrorDiagnostic(compactError),
+            error: compactError,
           });
         }
         if (!compactionHandled) {

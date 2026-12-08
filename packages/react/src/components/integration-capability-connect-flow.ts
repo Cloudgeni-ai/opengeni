@@ -9,16 +9,32 @@ import {
   type ConnectPopup,
   type ConnectTransport,
 } from "@opengeni/connect";
+import type { ChatClient } from "@opengeni/sdk";
 import { integrationDefinitionIdFromCapabilityId } from "@opengeni/contracts";
+import { organizationAppApproval, type OrganizationAppApproval } from "@opengeni/contracts/connect";
 import type { OpenGeniBrowserClient as OpenGeniClient } from "@opengeni/sdk/browser";
 import { useEffect, useRef, useState } from "react";
 import { attemptHint, type ConnectWindowHost } from "../connect-window-host";
+import {
+  browserSignInMemory,
+  forgetSignIn,
+  forgetSignInsTo,
+  rememberSignIn,
+  signInNeverReturned,
+  unreturnedSignIn,
+} from "../connect-sign-in-memory";
+import type { OrganizationApproval } from "../connect-setup-model";
 import { useConnect } from "../hooks/use-connect";
 import { useOpenGeniText } from "../messages/runtime";
-import { attachSessionCapability } from "../session-capability-policy";
+import {
+  attachSessionCapability,
+  settleFinishedCapabilityCard,
+} from "../session-capability-policy";
+import { fetchSharedQuery } from "../hooks/shared-query";
+import { connectCardSessionQueryKey } from "./mcp-capability-connect-flow";
 
 export type IntegrationCapabilityConnectInput = {
-  client: OpenGeniClient;
+  client: ChatClient<OpenGeniClient>;
   workspaceId: string;
   sessionId: string;
   /** `api:integration:<definition id>` from the agent's recommendation. */
@@ -29,6 +45,12 @@ export type IntegrationCapabilityConnectInput = {
   /** Where the provider's sign-in opens. */
   windows: ConnectWindowHost;
   onConfigured?: (() => void | Promise<void>) | undefined;
+  /**
+   * The chat card this is (its timeline item id): a card that finds setup
+   * already done settles its own wait once, apart from earlier cards for the
+   * same capability in the chat.
+   */
+  cardId?: string | undefined;
 };
 
 export type IntegrationCapabilityAvailability =
@@ -39,7 +61,7 @@ export type IntegrationCapabilityAvailability =
   | { kind: "error" };
 
 type ListedIntegration = Awaited<
-  ReturnType<OpenGeniClient["listApiIntegrations"]>
+  ReturnType<ChatClient<OpenGeniClient>["listApiIntegrations"]>
 >["integrations"][number];
 
 const RESTARTABLE = new Set<ConnectAttempt["state"]>(["failed", "cancelled", "expired"]);
@@ -92,6 +114,13 @@ export type IntegrationCapabilityConnect = {
   notRequester: boolean;
   /** The last attempt ended (failed, cancelled, expired) and a new one can start. */
   restartable: boolean;
+  /**
+   * The person was sent to sign in and never came back, in this card or on an
+   * earlier visit to this connection: offer the help for an organization that
+   * must approve the app first. Null while signing in, and when the provider
+   * answered (its own outcome then says what happened).
+   */
+  organizationApproval: OrganizationApproval | null;
   start: () => void;
   /**
    * Sign in for an attempt that already waits for authorization. It never
@@ -120,13 +149,13 @@ function ownInstances(integrations: readonly ListedIntegration[], definitionId: 
   );
 }
 
-/** The account to reconnect: the most recently used one that lost its sign-in. */
+/** The most recently used account that needs sign-in and was not revoked. */
 export function reconnectCandidate(
   integrations: readonly ListedIntegration[],
   definitionId: string,
 ): ListedIntegration | null {
   const disconnected = ownInstances(integrations, definitionId).filter(
-    (instance) => !instance.connected,
+    (instance) => !instance.connected && !instance.connectionRevoked && !!instance.connectionId,
   );
   const lastUsed = (instance: ListedIntegration) =>
     instance.connectionLastUsedAt ? Date.parse(instance.connectionLastUsedAt) || 0 : 0;
@@ -155,6 +184,7 @@ export function useIntegrationCapabilityConnect({
   returnUrl,
   windows,
   onConfigured,
+  cardId,
 }: IntegrationCapabilityConnectInput): IntegrationCapabilityConnect {
   const t = useOpenGeniText();
   const definitionId = integrationDefinitionIdFromCapabilityId(capabilityId) ?? capabilityId;
@@ -180,6 +210,13 @@ export function useIntegrationCapabilityConnect({
   const [messageStep, setMessageStep] = useState("none");
   const [chatAccessFailed, setChatAccessFailed] = useState(false);
   const [notRequester, setNotRequester] = useState(false);
+  // A sign-in to this connection the person never came back from: an earlier
+  // one (remembered across chats), or one they just left in this card.
+  const [unreturned, setUnreturned] = useState<OrganizationAppApproval | null>(null);
+  const [leftSignIn, setLeftSignIn] = useState<OrganizationAppApproval | null>(null);
+  const [memory] = useState(() =>
+    windows.signInMemory !== undefined ? windows.signInMemory : browserSignInMemory,
+  );
   const lifetime = useRef<AbortController | null>(null);
   const authorization = useRef<AbortController | null>(null);
   const signInWindow = useRef<ConnectPopup | null>(null);
@@ -258,6 +295,27 @@ export function useIntegrationCapabilityConnect({
       }
       if (connectedNow) {
         setAvailability({ kind: "connected" });
+        // Connected before this card did anything, yet the chat may still
+        // wait on it: setup finished where no card saw it. Settle that wait,
+        // as finishing here would have; the server checks it is this card's.
+        void fetchSharedQuery(
+          client,
+          connectCardSessionQueryKey(workspaceId, sessionId),
+          async () => await client.getSession(workspaceId, sessionId, { fresh: true }),
+          { fresh: false },
+        )
+          .then((session) => {
+            if (live() && session?.awaitingConnectionSince)
+              settleFinishedCapabilityCard(
+                client,
+                workspaceId,
+                sessionId,
+                { capabilityId },
+                `${cardId ?? ""}\u0000${session.awaitingConnectionSince}`,
+                abort.signal,
+              );
+          })
+          .catch(() => undefined);
         return;
       }
       const provider = providers.find((entry) => entry.id === definitionId);
@@ -282,6 +340,16 @@ export function useIntegrationCapabilityConnect({
       }
       // A leftover finished meanwhile may already have connected the card.
       setAvailability((shown) => (shown.kind === "connected" ? shown : { kind: "ready" }));
+      // The last time the person was sent to sign in here, they never came
+      // back: often a provider page saying an administrator must approve.
+      const approval = await unreturnedSignIn(
+        memory,
+        controller.transport,
+        workspaceId,
+        definitionId,
+        { signal: abort.signal },
+      ).catch(() => null);
+      if (live()) setUnreturned(approval);
     })().catch(() => {
       if (live()) setAvailability({ kind: "error" });
     });
@@ -299,6 +367,17 @@ export function useIntegrationCapabilityConnect({
   useEffect(() => {
     if (attemptState && RESTARTABLE.has(attemptState)) hints.forget(storageKey);
   }, [attemptState, hints, storageKey]);
+
+  // The provider answered (or setup moved on): no sign-in left to explain.
+  useEffect(() => {
+    if (!attempt || signInNeverReturned(attempt)) return;
+    forgetSignIn(memory, attempt);
+    setUnreturned(null);
+    setLeftSignIn(null);
+  }, [attempt, memory]);
+  useEffect(() => {
+    if (availability.kind === "connected") forgetSignInsTo(memory, workspaceId, definitionId);
+  }, [availability.kind, memory, workspaceId, definitionId]);
 
   // Setup installs the reviewed tools by itself; once it is complete, select
   // them for this chat (default-mode chats pick them up on their own).
@@ -356,6 +435,8 @@ export function useIntegrationCapabilityConnect({
     const pending = new AbortController();
     authorization.current = pending;
     clearMessages();
+    rememberSignIn(memory, next);
+    setLeftSignIn(null);
     setWaiting(true);
     let blocked = false;
     const watched: ConnectNavigation = {
@@ -396,6 +477,12 @@ export function useIntegrationCapabilityConnect({
         }
         if (reason instanceof SignInReopened) return;
         if (reason instanceof SetupCancelled) {
+          // Stopping while the provider's page is still open is how a person
+          // gives up on a "needs admin approval" page.
+          if (next.nextAction.type === "authorize")
+            setLeftSignIn(
+              organizationAppApproval(next.nextAction.url, next.nextAction.organizationApprovalUrl),
+            );
           // End the attempt itself, so finishing in a window left open can't
           // still connect. If it finished just before, show what really
           // happened instead.
@@ -426,8 +513,14 @@ export function useIntegrationCapabilityConnect({
     if (!lifetime.current || lifetime.current.signal.aborted) return;
     // Closing the sign-in window is the person's choice: say so and offer to
     // try again.
-    if (failure instanceof ConnectPopupClosedError) setSignInClosed(true);
-    else if (failure instanceof SignInBlocked) setError(t("connectWindowHost.allowPopups"));
+    if (failure instanceof ConnectPopupClosedError) {
+      setSignInClosed(true);
+      const left = controller.getSnapshot().attempt;
+      if (left?.nextAction.type === "authorize")
+        setLeftSignIn(
+          organizationAppApproval(left.nextAction.url, left.nextAction.organizationApprovalUrl),
+        );
+    } else if (failure instanceof SignInBlocked) setError(t("connectWindowHost.allowPopups"));
     else setError(t("sessionIntegrationCapabilityCard.signInFailed"));
     pin();
   }
@@ -447,8 +540,8 @@ export function useIntegrationCapabilityConnect({
     setBusy(true);
     let signingIn = false;
     void (async () => {
-      // Reconnect an account of yours that lost its sign-in (expired or
-      // revoked), the most recently used one, instead of adding another.
+      // Repair a sign-in that lapsed, but don't silently pin a new sign-in
+      // to a revoked account or transfer an old instance to another account.
       const existing = reconnectCandidate(
         (await client.listApiIntegrations(workspaceId)).integrations,
         definitionId,
@@ -493,6 +586,16 @@ export function useIntegrationCapabilityConnect({
   }
 
   const current = messageStep === stepOf(attempt);
+  const leftBehind = leftSignIn ?? unreturned;
+  const approval =
+    !leftBehind || waiting || busy || availability.kind !== "ready" || attempt?.error
+      ? null
+      : attempt?.nextAction.type === "authorize"
+        ? (organizationAppApproval(
+            attempt.nextAction.url,
+            attempt.nextAction.organizationApprovalUrl,
+          ) ?? leftBehind)
+        : leftBehind;
   return {
     controller,
     attempt,
@@ -512,6 +615,9 @@ export function useIntegrationCapabilityConnect({
     chatAccessFailed,
     notRequester,
     restartable: !!attempt && RESTARTABLE.has(attempt.state),
+    organizationApproval: approval
+      ? { reason: "unfinished", url: approval.approvalUrl, appId: approval.appId }
+      : null,
     start,
     authorizeAttempt: (next: ConnectAttempt) =>
       authorize(next, windowHost.current.open()).catch(reportFailure),

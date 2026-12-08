@@ -2,7 +2,6 @@ import type {
   ModelContextContributionSource,
   ModelContextContributionSummary,
   PreferenceRegistrySnapshot,
-  ResolvedCompanyProfileSnapshot,
   ResolvedWorkspaceInstructionPolicySnapshot,
   SandboxBackend,
   HistoricalMemoryPromptMode,
@@ -22,7 +21,6 @@ export type CompanyBrainContribution = Readonly<{
     | "active_instruction_policy"
     | "legacy_instruction_fallback"
     | "active_preference_descriptor"
-    | "active_company_profile_root"
     | "legacy_standing_working_set"
     | "authorized_skill_descriptor";
   authorityScope: "organization" | "workspace" | "user" | "session";
@@ -80,8 +78,8 @@ export function buildCompanyBrainContributionReceipt(input: {
   instructionPolicy: ResolvedWorkspaceInstructionPolicySnapshot;
   workspaceAgentInstructions: string | null;
   preferences: PreferenceRegistrySnapshot | null;
-  companyProfile: ResolvedCompanyProfileSnapshot;
-  companyProfileIncluded: boolean;
+  /** The turn's recorded organization-profile snapshot; the retired profile itself never contributes. */
+  companyProfileSnapshotId: string;
   workspaceMemory: string | null;
   skillActivations: readonly RuntimeSkillActivation[];
   /** Exact already-bounded index text for server-backed reading, independent of compute. */
@@ -120,17 +118,6 @@ export function buildCompanyBrainContributionReceipt(input: {
         inclusionReason: "active_preference_descriptor",
         authorityScope: descriptor.scope,
         text: JSON.stringify(descriptor),
-      }),
-    );
-  }
-  if (input.companyProfileIncluded && input.companyProfile.profile) {
-    contributions.push(
-      contribution({
-        category: "retrieved_knowledge",
-        source: "company_profile",
-        inclusionReason: "active_company_profile_root",
-        authorityScope: "organization",
-        text: JSON.stringify(input.companyProfile.profile.profile),
       }),
     );
   }
@@ -176,7 +163,7 @@ export function buildCompanyBrainContributionReceipt(input: {
     memoryPromptMode: input.memoryPromptMode,
     instructionPolicySnapshotId: input.instructionPolicy.id,
     preferenceSnapshotId: input.preferences?.id ?? null,
-    companyProfileSnapshotId: input.companyProfile.id,
+    companyProfileSnapshotId: input.companyProfileSnapshotId,
     contributions: Object.freeze(contributions),
   });
 }

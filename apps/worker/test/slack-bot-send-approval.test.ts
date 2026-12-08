@@ -111,6 +111,19 @@ test("a reply names its thread on the card", async () => {
   ]);
 });
 
+test("a message to a person is named as a direct message to them on the card", async () => {
+  const { prepared, hooks } = wrapped({
+    interactive: true,
+    personal: "ask",
+    message: { channelId: "U0MEMBER1", text: "The nightly import failed." },
+  });
+  await hooks.prepare(sendCall());
+  expect(prepared[0]!.call.reviewContext?.targetFacts).toEqual([
+    { label: "Direct message to", value: "U0MEMBER1" },
+    { label: "Message", value: "The nightly import failed." },
+  ]);
+});
+
 test("Block on the person's Slack sends blocks the bot send too", async () => {
   const { prepared, begun, hooks } = wrapped({ interactive: true, personal: "block" });
   expect(await hooks.prepare(sendCall())).toEqual({ managed: true, decision: "block" });
@@ -314,5 +327,6 @@ test("the first-party server routes bot sends through the per-call approval", ()
   expect(opengeni?.requireApproval).toEqual([
     "admin_action_call",
     "slack_bot_send_prepared_message",
+    "github_repository_attach",
   ]);
 });

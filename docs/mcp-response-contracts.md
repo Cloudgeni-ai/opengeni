@@ -202,18 +202,19 @@ still permission-, deployment-, session-, and exact-attempt-catalog-dependent.
 | First-party: `wait_for_input` | Mutation | Durable wait receipt (`status`, absolute `deadlineAt`, operation id/replay fact, next action) |
 | First-party: `session_wait`, `command_wait` | Read/wait | Bounded durable state/event result; timeout is non-mutating and never cancels work |
 | First-party: `rig_propose_change`, `rig_verify`, `rig_promote` | Mutation | v1 receipt |
-| First-party: `session_create`, `session_send_message`, `session_pause`, `session_resume`, `session_steer`, `set_other_session_title` | Mutation | v1 receipt |
+| First-party: `session_create`, `session_queue_message`, `session_pause`, `session_resume`, `session_steer`, `set_other_session_title` | Mutation | v1 receipt |
 | First-party: `secret_save`, `secret_move`, `secret_delete` | Mutation | Item summary and ready references; secret values are never returned. The retired `variable_set_*` and `environment_*` tools are no longer registered. |
 | First-party: `knowledge_save` | Mutation | Bounded revision/publication receipt |
 | First-party: `files_get_download_url` | Read | Bounded access URL/result required to perform the read; not a redundant entity echo |
 | First-party: `github_repositories_list` | List | Existing bounded list/read result |
+| First-party: `github_repository_attach` | Mutation | Bounded attach result (status, repository, ref, mount path, message); attaches only a call a person approved |
 | First-party: `x_accounts_list`, `reddit_accounts_list`, `social_connections_list`, `social_posts_recent` | List | Existing bounded provider/account or aggregate list result |
 | First-party: `x_search_live`, `x_mentions_live`, `x_thread_fetch`, `reddit_search_live`, `reddit_mentions_live`, `reddit_thread_fetch` | Read/list | Existing bounded provider result; the exact connection must match the tool namespace |
 | First-party: `x_posts_sync`, `reddit_posts_sync` | Mutation | Existing bounded sync result; writes the durable social-post store and requires an exact provider-matching connection |
 | First-party: `social_daily_analysis_context` | Read | Existing bounded analysis input projection |
 | First-party: `scheduled_tasks_list` | List | Compact, offset-paginated list result; scheduled-task entity bodies are not returned |
 | First-party: `scheduled_task_runs_list` | List | Existing caller-limited run list; not a redundant mutation echo |
-| First-party: `event_sources_list` | List/read | Compact list of the event sources the caller can use; with `sourceId`, that source and its event types, plus a webhook's format (for its managers) and its last five deliveries |
+| First-party: `event_sources_list` | List/read | Compact list of the event sources the caller can use; with `sourceId`, that source and its event types (condition fields and MCP `argumentsSchema` that every type shares are given once, in `everyEventType`), plus a webhook's format (for its managers) and its last five deliveries |
 | First-party: `events_get` | Read | One stored event by id (data bounded at intake), or a run's event summaries, 50 per page with `nextOffset` |
 | First-party: `event_sources_create_webhook`, `event_sources_update` | Mutation | The source's id, name, preset, status and status reason, plus the address to give the sending app (`registerUrl`); never the signing secret |
 | First-party: `event_sources_delete` | Mutation | The deleted source's id |
@@ -232,7 +233,7 @@ still permission-, deployment-, session-, and exact-attempt-catalog-dependent.
 | First-party: `sandbox_provision` | Action output | Essential provisioning or human enrollment result |
 | First-party: `github_connect_link` | Action output | Essential short-lived browser/configuration result |
 | First-party: `github_token` | Action output | Essential short-lived credential result; callers must handle it as a secret |
-| Codemode catalog tools (dynamic selected tool names) | Exact prepared-tool output | Preserve the exact executor result; Codemode adds no proxy/raw-transfer adaptation. Model-only projections (the 1 MiB spill, compact Knowledge discovery and compact Gmail mail cards) never apply to Codemode |
+| Codemode catalog tools (dynamic selected tool names) | Exact prepared-tool output | Preserve the exact executor result; Codemode adds no proxy/raw-transfer adaptation. Model-only projections (stored-result views, compact Knowledge discovery and compact Gmail mail cards) never apply to Codemode |
 
 Reads, lists, and action outputs are not converted into receipts: their result
 contains information the caller did not already provide. This work removes

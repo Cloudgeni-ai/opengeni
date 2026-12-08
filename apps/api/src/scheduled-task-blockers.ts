@@ -72,6 +72,7 @@ const RETRYABLE_REFUSAL_TEXT: Record<string, string> = {
   monthly_model_cost_limit: "the monthly model cost limit was reached",
   monthly_agent_run_limit: "the monthly run limit was reached",
   session_usage_limit: "the schedule reached its usage limit",
+  account_denied: "the organization can't run agents after a review",
 };
 
 /**
@@ -153,6 +154,13 @@ export function scheduledRunHardBlocker(
       };
     case "scheduled_model_unavailable":
       return { reason: run.error, text: NON_RETRYABLE_REFUSAL_TEXT.scheduled_model_unavailable! };
+    // Its chat can't be started with an agent that is gone, or that became
+    // Only me where the run isn't its owner's Only me chat; no later run can.
+    case "scheduled_agent_unavailable":
+      return {
+        reason: run.error,
+        text: `Its agent was deleted or is no longer shared. Choose another agent, ${RESUME}`,
+      };
     // The database admission and claim fences refuse every run of a task
     // revision whose saved owner authority no longer holds. That stays true
     // for every later run until a person saves the schedule again.
@@ -164,10 +172,32 @@ export function scheduledRunHardBlocker(
   }
 }
 
-function streakBlocker(streak: readonly ScheduledTaskBlockerRun[], laterRuns: boolean): Blocker {
+/** Whether the schedule itself, events aside, has another run after this one. */
+function scheduleRunsAgain(schedule: unknown, run: Pick<ScheduledTaskBlockerRun, "createdAt">) {
+  const parsed = ScheduledTaskScheduleSpec.safeParse(schedule);
+  if (parsed.success && parsed.data.type === "manual") return false;
+  return scheduleCadence(schedule, run).laterRuns;
+}
+
+/** What starts the runs a streak message speaks of. */
+type StreakStarts = { events: boolean; eventsRepeat: boolean; scheduleRepeats: boolean };
+
+function streakBlocker(
+  streak: readonly ScheduledTaskBlockerRun[],
+  laterRuns: boolean,
+  starts: StreakStarts,
+): Blocker {
   const count = streak.length;
-  const runs = count === 1 ? "The last scheduled run was" : `The last ${count} scheduled runs were`;
-  const keepsTrying = laterRuns ? "The schedule keeps trying." : "It has no more runs scheduled.";
+  // Runs an automation with events starts aren't all "scheduled" to its owner.
+  const kind = starts.events ? "" : "scheduled ";
+  const runs = count === 1 ? `The last ${kind}run was` : `The last ${count} ${kind}runs were`;
+  const keepsTrying = !laterRuns
+    ? "It has no more runs scheduled."
+    : starts.eventsRepeat && starts.scheduleRepeats
+      ? "It runs again at its next scheduled time or event."
+      : starts.eventsRepeat
+        ? "It runs again when the next event arrives."
+        : "The schedule keeps trying.";
   // A chat parked on a model account (for example a Codex plan out of usage
   // or no longer connected) stays busy until capacity returns or the chat
   // moves to another model. The newest skip must still say so: an older wait
@@ -218,8 +248,8 @@ function streakBlocker(streak: readonly ScheduledTaskBlockerRun[], laterRuns: bo
     reason: latest.error ?? latest.status,
     text: `${
       count === 1
-        ? "The last scheduled run failed or was skipped."
-        : `The last ${count} scheduled runs failed or were skipped.`
+        ? `The last ${kind}run failed or was skipped.`
+        : `The last ${count} ${kind}runs failed or were skipped.`
     } Open the latest run to see why. ${keepsTrying}`,
   };
 }
@@ -309,7 +339,11 @@ export function decideScheduledTaskBlocker(
     streak.push(run);
   }
   if (streak.length < cadence.streak) return none(latest.id);
-  const soft = streakBlocker(streak, cadence.laterRuns);
+  const soft = streakBlocker(streak, cadence.laterRuns, {
+    events: Boolean(task.events),
+    eventsRepeat: Boolean(task.events && !task.events.once),
+    scheduleRepeats: scheduleRunsAgain(task.schedule, latest),
+  });
   const first = streak.at(-1)!;
   return {
     kind: "block",
@@ -365,8 +399,11 @@ export async function deliverScheduledTaskBlockerNotice(
 }
 
 /** One bounded pass over schedules with a run to review or a notice to deliver. */
-export async function reviewScheduledTaskBlockerInventory(deps: Dependencies): Promise<void> {
-  for (const candidate of await listScheduledTaskBlockerReviews(deps.db)) {
+/** True when some review failed or the page was full: more may be due now. */
+export async function reviewScheduledTaskBlockerInventory(deps: Dependencies): Promise<boolean> {
+  const candidates = await listScheduledTaskBlockerReviews(deps.db);
+  let failed = false;
+  for (const candidate of candidates) {
     try {
       await reviewScheduledTaskBlockers(
         deps.db,
@@ -376,10 +413,12 @@ export async function reviewScheduledTaskBlockerInventory(deps: Dependencies): P
       );
       await deliverScheduledTaskBlockerNotice(deps, candidate.workspace_id, candidate.id);
     } catch (error) {
+      failed = true;
       deps.observability?.error("Scheduled task blocker review will retry", {
         taskId: candidate.id,
         error: errorMessage(error),
       });
     }
   }
+  return failed || candidates.length >= 32;
 }

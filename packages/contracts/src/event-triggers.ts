@@ -17,6 +17,9 @@ import { defineSchema } from "./define-schema";
 /**
  * `workspace` is "This workspace": things that happen in Opengeni itself, such
  * as a meeting's transcript becoming ready, as one person may see them.
+ * `github_personal` is "GitHub (your connection)": merges and releases of the
+ * pull requests and repositories its automations name, read with one person's
+ * own GitHub connection where the workspace has no GitHub app.
  */
 export const EVENT_SOURCE_KINDS = [
   "webhook",
@@ -25,6 +28,7 @@ export const EVENT_SOURCE_KINDS = [
   "gmail",
   "mcp",
   "workspace",
+  "github_personal",
 ] as const;
 export const EventSourceKind = /* @__PURE__ */ defineSchema(() => z.enum(EVENT_SOURCE_KINDS));
 export type EventSourceKind = z.infer<typeof EventSourceKind>;
@@ -288,6 +292,13 @@ export const EVENT_TRIGGER_TYPES_MAX = 32;
 export const EVENT_TRIGGER_CONDITIONS_MAX = 16;
 export const DEFAULT_EVENT_RUNS_PER_HOUR = 30;
 export const MAX_EVENT_RUNS_PER_HOUR = 1000;
+/** The longest quiet period an automation may wait for before an event run. */
+export const MAX_EVENT_QUIET_SECONDS = 900;
+/**
+ * A quiet period never holds a run back longer than this many times its
+ * length after the first event, so a steady stream of events still runs.
+ */
+export const EVENT_QUIET_MAX_WAIT_FACTOR = 3;
 /** Raw delivery bodies are deleted after this many days; delivery rows stay. */
 export const EVENT_DELIVERY_BODY_RETENTION_DAYS = 7;
 /** Normalized events and delivery rows are deleted after this many days. */
@@ -573,24 +584,6 @@ export function currentWebhookAdapter(source: {
   return { adapter: source.adapter, format: source.format };
 }
 
-/**
- * Which webhook something names, for telling whether a source is the one a
- * template wants: `standard`, or `custom` with its preset (null for a format
- * written out by hand). The older `linear` and `sentry` are custom with that
- * preset.
- */
-export function webhookPresetOf(input: {
-  adapter?: WebhookEventAdapter | null | undefined;
-  preset?: string | null | undefined;
-}): { adapter: "standard" | "custom"; preset: string | null } {
-  if (input.adapter === "linear" || input.adapter === "sentry") {
-    return { adapter: "custom", preset: input.adapter };
-  }
-  return input.adapter === "custom"
-    ? { adapter: "custom", preset: input.preset ?? null }
-    : { adapter: "standard", preset: null };
-}
-
 export const EventSourceMcpBinding = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -631,6 +624,13 @@ export const EventSource = /* @__PURE__ */ defineSchema(() =>
     statusReasonCode: z.string().nullable().default(null),
     /** What the app or server said about it, verbatim, when it said something. */
     statusReasonDetail: z.string().nullable().default(null),
+    /**
+     * The source itself is active, but every automation on it is blocked for
+     * a reason about the source (it needs reconnecting, it isn't answering):
+     * `status` then reads `blocked` with that reason. Such a source can still
+     * be picked; fixing it brings its automations back. Absent otherwise.
+     */
+    triggersBlocked: z.literal(true).optional(),
     /** The URL to paste into the sending app. Webhook sources only. */
     webhookUrl: z.string().nullable(),
     /**
@@ -680,6 +680,13 @@ export const CreateEventSourceRequest = /* @__PURE__ */ defineSchema(() =>
       z
         .object({
           kind: z.enum(["github", "slack"]),
+          name: EventSourceName.optional(),
+        })
+        .strict(),
+      z
+        .object({
+          /** The caller's own "GitHub (your connection)" source; one per person. */
+          kind: z.literal("github_personal"),
           name: EventSourceName.optional(),
         })
         .strict(),
@@ -933,6 +940,16 @@ export const InboundEventSummary = /* @__PURE__ */ defineSchema(() =>
     summary: true,
     url: true,
     actor: true,
+  }).extend({
+    /**
+     * Only the automation's owner may see what this event is about (a
+     * "This workspace" event about their private meeting or chat): its run
+     * is an Only me chat, and anyone else reading the run history gets the
+     * event without its subject, summary, link or actor. Stated for every
+     * This workspace event; one stored before it was stated is treated as
+     * owner-only in run history.
+     */
+    ownerOnly: z.boolean().optional(),
   }),
 );
 export type InboundEventSummary = z.infer<typeof InboundEventSummary>;
@@ -1154,6 +1171,19 @@ export const ScheduledTaskEventsInput = /* @__PURE__ */ defineSchema(() =>
       maxRunsPerHour: z.number().int().min(1).max(MAX_EVENT_RUNS_PER_HOUR).optional(),
       /** Finish the automation after its first run, whichever trigger fires first. */
       once: z.boolean().optional(),
+      /**
+       * One run per subject (a pull request, an issue, a thread): events
+       * about different subjects start separate runs, and a subject's next
+       * run waits while the chat of its previous run is still working.
+       */
+      runPerSubject: z.boolean().optional(),
+      /**
+       * Start a run only once no new event about it has arrived for this many
+       * seconds (and at the latest three times this after the first), so a
+       * burst becomes one run. Null keeps the default: a few seconds after the
+       * first event.
+       */
+      quietSeconds: z.number().int().min(0).max(MAX_EVENT_QUIET_SECONDS).nullable().optional(),
     })
     .strict(),
 );
@@ -1165,6 +1195,10 @@ export const ScheduledTaskEvents = /* @__PURE__ */ defineSchema(() =>
     triggers: z.array(EventTrigger),
     maxRunsPerHour: z.number().int(),
     once: z.boolean(),
+    /** Events about different subjects start separate runs. Absent from older servers. */
+    runPerSubject: z.boolean().default(false),
+    /** The quiet period before a run, in seconds; null is the default settle delay. */
+    quietSeconds: z.number().int().nullable().default(null),
     /** When a once-automation finished. */
     completedAt: Timestamp.nullable(),
     /** When the storm guard last held events back; null when it is not holding any. */
@@ -1236,3 +1270,5 @@ export const ListEventTypesResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({ sourceId: Uuid, eventTypes: z.array(EventTypeDescriptor) }).strict(),
 );
 export type ListEventTypesResponse = z.infer<typeof ListEventTypesResponse>;
+
+export * from "./event-type-names";

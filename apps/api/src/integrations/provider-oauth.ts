@@ -1,18 +1,30 @@
 import { integrationAvailable, requireIntegrationAvailable } from "./teams-rollout";
-import { GOOGLE_DRIVE_NATIVE_RETIRED_MESSAGE } from "@opengeni/contracts/google-drive-native-retirement";
-import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
+import {
+  readOrganizationIntegrationPolicyForServing,
+  withOrganizationIntegrationAcquisition,
+} from "@opengeni/db/organization-integration-policy";
 import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { oauthAccountFailureMessage } from "./oauth-account-identity";
+import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
+import {
+  oauthCallbackBrowserAccepted,
+  oauthCallbackNeedsSignIn,
+  oauthStateBrowserBinding,
+  type OAuthCallbackBrowser,
+  type OAuthStateBrowserBinding,
+} from "./oauth-browser-binding";
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
 
 import {
   integrationDefinitionProviderDomain,
   integrationDefinitionById,
+  CORE_INTEGRATION_DEFINITIONS,
   type IntegrationDefinition,
 } from "@opengeni/capabilities";
 import {
+  findIntegrationsOauthClientEntry,
   parseIntegrationsOauthClientsJson,
-  type IntegrationOAuthClientConfig,
   type Settings,
 } from "@opengeni/config";
 import {
@@ -21,6 +33,8 @@ import {
   OAuthStartResponse,
   type ApiIntegrationOAuthStartRequest,
   type ConnectionOwnership,
+  type OrganizationIntegrationPolicy,
+  oauthSignInToFinishPath,
 } from "@opengeni/contracts";
 import {
   integrationKeyForConnectProvider,
@@ -33,10 +47,13 @@ import {
   decryptEnvironmentValue,
   encryptEnvironmentValue,
   getConnectionMetadata,
+  integrationsOperatorOAuthClientKey,
+  legacyOperatorClientSecretCopy,
   loadConnectionCredentialForBroker,
   persistProviderOAuthConnection,
   getConnectAttempt,
   finishConnectOperation,
+  isConnectionAccountIdentityConflict,
 } from "@opengeni/db";
 import { createSignedState, readSignedState } from "@opengeni/github";
 import {
@@ -48,6 +65,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { connectSetupPermission, requireConnectOwnerAuthority } from "@opengeni/core";
 import {
+  consentScopesForDefinitions,
   microsoftAdminConsentUrl,
   microsoftAuthorizationNotGranted,
 } from "./microsoft-admin-consent";
@@ -86,6 +104,8 @@ type ProviderOAuthClient = {
   clientId: string;
   clientSecret?: string;
   tokenEndpointAuthMethod: "none" | "client_secret_post" | "client_secret_basic";
+  /** Its key in OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON. */
+  configKey: string;
 };
 
 type ProviderOAuthState = {
@@ -96,6 +116,9 @@ type ProviderOAuthState = {
   subjectId: string;
   ownership: ConnectionOwnership;
   personalOwnerVerified: boolean;
+  /** Absent only on states minted before browser binding. */
+  browserProof?: OAuthStateBrowserBinding["browserProof"];
+  browserBinding?: string;
   definitionId: string;
   definitionFingerprint: string;
   providerDomain: string;
@@ -131,6 +154,7 @@ type ProviderOAuthFailureReason =
   | "state_invalid"
   | "state_expired"
   | "state_replayed"
+  | "browser_mismatch"
   | "provider_denied"
   | "missing_code"
   | "client_unavailable"
@@ -162,6 +186,8 @@ export async function startApiIntegrationProviderOAuth(
      * route from the live authenticated principal, never inferred here.
      */
     personalOwnershipAllowed: boolean;
+    /** How the callback proves it finishes in the starter's browser (oauth-browser-binding.ts). */
+    browserBinding: OAuthStateBrowserBinding;
     externalContinuation?: ExternalActorContinuation;
     connectAttemptId?: string;
     /**
@@ -220,10 +246,23 @@ export async function startApiIntegrationProviderOAuth(
     });
   }
   assertConnectionOwnershipAllowedForPrincipal(ownership, input.personalOwnershipAllowed);
-  const authorizeScopes = uniqueStrings([
-    ...(existing?.grantedScopes ?? []),
-    ...definition.authentication.scopes,
-  ]);
+  // Ask for what the integrations on this account need now (the requested one
+  // plus those already bound to a reconnected account, while still offered),
+  // never for the account's historical grants: the administrator approval link
+  // covers exactly the offered set, so a grant it never approved would send the
+  // person back to "Need admin approval". Microsoft and Google tokens still
+  // report every scope the account keeps (incremental consent).
+  const policy = await readOrganizationIntegrationPolicyForServing(deps.db, {
+    accountId: input.accountId,
+  });
+  const boundDefinitionIds = new Set(existingMetadata?.authorizedDefinitionIds ?? []);
+  const authorizeScopes = consentScopesForDefinitions(
+    providerConsentDefinitions(
+      deps.settings,
+      { workspaceId: input.workspaceId, policy },
+      definition,
+    ).filter((other) => other.id === definition.id || boundDefinitionIds.has(other.id)),
+  );
   const client = providerClientForDefinition(deps.settings, definition);
   const verifier = randomBytes(48).toString("base64url");
   const key = requireEnvironmentEncryption(deps.settings);
@@ -232,12 +271,13 @@ export async function startApiIntegrationProviderOAuth(
   const returnPath = safeReturnPath(
     input.payload.returnPath ?? workspaceIntegrationsPath(input.workspaceId),
   );
-  const state = createSignedState(requireIntegrationsStateSecret(deps.settings), {
+  const fullState = createSignedState(requireIntegrationsStateSecret(deps.settings), {
     kind: PROVIDER_OAUTH_STATE_KIND,
     // Signed record that a live principal was checked; the callback has no
     // principal of its own and enforces exactly this decision.
     ...connectOwnerStateFields(input, input.personalOwnershipAllowed),
     ownership,
+    ...input.browserBinding,
     definitionId: definition.id,
     definitionFingerprint: providerDefinitionFingerprint(definition),
     providerDomain,
@@ -266,6 +306,14 @@ export async function startApiIntegrationProviderOAuth(
         }
       : {}),
   });
+  const state = await referenceOAuthState(deps.db, deps.settings, {
+    flow: "provider",
+    state: fullState,
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    connectAttemptId: input.connectAttemptId,
+  });
   const authorizationUrl = new URL(definition.authentication.authorizationUrl);
   authorizationUrl.searchParams.set("response_type", "code");
   authorizationUrl.searchParams.set("client_id", client.clientId);
@@ -283,6 +331,12 @@ export async function startApiIntegrationProviderOAuth(
     authorizationUrl.searchParams.set("include_granted_scopes", "true");
     authorizationUrl.searchParams.set("prompt", "consent select_account");
   }
+  if (existingMetadata?.providerEmail) {
+    authorizationUrl.searchParams.set("login_hint", existingMetadata.providerEmail);
+    // Let the provider use the hint; forcing the picker works against it.
+    if (definition.provider.id === "google") authorizationUrl.searchParams.set("prompt", "consent");
+    else authorizationUrl.searchParams.delete("prompt");
+  }
   return OAuthStartResponse.parse({
     state,
     authorizationUrl: authorizationUrl.toString(),
@@ -297,6 +351,8 @@ export async function completeApiIntegrationProviderOAuth(
     state?: string | undefined;
     error?: string | undefined;
     errorDescription?: string | undefined;
+    /** What the callback request proves about its browser; see oauth-browser-binding.ts. */
+    browser?: OAuthCallbackBrowser | undefined;
     requestUrl: string;
   },
 ): Promise<{ redirectTo: string; exactReturn?: boolean }> {
@@ -305,10 +361,24 @@ export async function completeApiIntegrationProviderOAuth(
   let state: ProviderOAuthState | null = null;
   let exactReturnUrl: string | undefined;
   let connectOperation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
+  // This callback holds the attempt's operation: it must finish it either way.
+  let operationClaimed = false;
   // A built-in integration's setup finishes here, not in the app that started it.
   let curatedAttempt: ConnectAttempt | null = null;
+  // What `state` stands for; the provider itself only ever sees `input.state`.
+  let fullState = input.state;
   try {
-    state = readProviderOAuthState(input.state, deps.settings);
+    fullState = await resolveOAuthStateReference(deps.db, deps.settings, input.state);
+    state = readProviderOAuthState(fullState, deps.settings);
+    // Before any attempt is claimed or nonce consumed: a consent finished in
+    // someone else's browser leaves the starter's attempt untouched (CASA 3.2.2).
+    if (!oauthCallbackBrowserAccepted(state, input.browser)) {
+      // Started in the app and returned to a browser signed in to no one: the
+      // browser signs in and this callback runs again, as that person.
+      if (input.code && !input.error && oauthCallbackNeedsSignIn(state, input.browser))
+        return { redirectTo: `${returnBaseUrl}${oauthSignInToFinishPath(input.requestUrl)}` };
+      throw new ProviderOAuthCallbackError("browser_mismatch");
+    }
     if (state.connectAttemptId) {
       const stored = await getConnectAttempt(deps.db, state, state.connectAttemptId);
       if (
@@ -336,6 +406,7 @@ export async function completeApiIntegrationProviderOAuth(
         Boolean(input.code && !input.error),
       );
       if (claim.status === "replayed") return { redirectTo: exactReturnUrl, exactReturn: true };
+      operationClaimed = true;
     }
     requireProviderOAuthOwner(state);
     await requireProviderOAuthGrant(deps, state);
@@ -350,7 +421,7 @@ export async function completeApiIntegrationProviderOAuth(
     if (!consumed) throw new ProviderOAuthCallbackError("state_replayed");
     if (connectOperation && (input.error || !input.code)) {
       const denial = input.error
-        ? microsoftDenial(deps.settings, state, apiBaseUrl, input.error, input.errorDescription)
+        ? await microsoftDenial(deps, state, apiBaseUrl, input.error, input.errorDescription)
         : null;
       await finishConnectOperation(deps.db, state, {
         ...connectOperation,
@@ -444,6 +515,13 @@ export async function completeApiIntegrationProviderOAuth(
     if (existingMetadata && existingMetadata.providerPrincipalId !== identity.principalId) {
       throw new ProviderOAuthCallbackError("account_mismatch");
     }
+    // A sign-in asks only for what the account's services need now, and a
+    // narrower request revokes nothing: Microsoft and Google report every scope
+    // the account still holds. A token that reports none keeps the account's
+    // earlier recorded grants alongside the requested ones.
+    if (token.scopes.length === 0 && existing) {
+      grantedScopes = uniqueStrings([...existing.grantedScopes, ...grantedScopes]);
+    }
     let refreshToken = token.refreshToken;
     if (!refreshToken && existing) {
       const previous = await loadConnectionCredentialForBroker(deps.db, deps.settings, {
@@ -473,11 +551,10 @@ export async function completeApiIntegrationProviderOAuth(
         scope: grantedScopes.join(" "),
         token_endpoint: definition.authentication.tokenUrl,
         client_id: client.clientId,
+        // Refresh reads the configured client's current secret through the
+        // connection's oauth_client binding; this copy only serves earlier releases.
         ...(client.clientSecret
-          ? {
-              client_secret: client.clientSecret,
-              token_endpoint_auth_method: client.tokenEndpointAuthMethod,
-            }
+          ? legacyOperatorClientSecretCopy(client.clientSecret, client.tokenEndpointAuthMethod)
           : { token_endpoint_auth_method: "none" }),
       }),
     );
@@ -506,6 +583,12 @@ export async function completeApiIntegrationProviderOAuth(
       kind: "oauth2",
       status: "active",
       credentialEncrypted,
+      oauthClient: {
+        source: "operator",
+        key: integrationsOperatorOAuthClientKey(client.configKey),
+        clientId: client.clientId,
+        tokenEndpoint: definition.authentication.tokenUrl,
+      },
       grantedScopes,
       expiresAt: token.expiresAt,
       metadata,
@@ -521,8 +604,13 @@ export async function completeApiIntegrationProviderOAuth(
           }
         : {}),
     };
+    // Another live row already holds this account: a conflict, not a crash.
     const persist = (database: import("@opengeni/db").Database) =>
-      persistProviderOAuthConnection(database, persistenceInput);
+      persistProviderOAuthConnection(database, persistenceInput).catch((error: unknown) => {
+        if (isConnectionAccountIdentityConflict(error))
+          throw new ProviderOAuthCallbackError("connection_conflict");
+        throw error;
+      });
     if (connectOperation) {
       // Null (unreadable in time) saves the account and finishes it later.
       const owner = state;
@@ -622,11 +710,31 @@ export async function completeApiIntegrationProviderOAuth(
       }),
     };
   } catch (error) {
-    if (exactReturnUrl !== undefined) return { redirectTo: exactReturnUrl, exactReturn: true };
     const reason = providerOAuthFailureReason(error);
+    if (state) {
+      console.warn(
+        `[connect] provider sign-in callback failed ${JSON.stringify({
+          providerId: state.definitionId,
+          ...(connectOperation ? { attemptId: connectOperation.attemptId } : {}),
+          reason,
+          ...(reason === "persistence_failed" && error instanceof Error
+            ? { error: error.name }
+            : {}),
+        })}`,
+      );
+    }
+    // The app reads the attempt, not this redirect: one left claimed reads as
+    // a sign-in that never came back, with nothing saved and no reason given.
+    if (state && connectOperation && operationClaimed)
+      await settleFailedProviderConnectAttempt(deps, state, connectOperation, reason);
+    if (exactReturnUrl !== undefined) return { redirectTo: exactReturnUrl, exactReturn: true };
     // An unreadable state carries no return path; an authentic but aged one
     // still names its workspace and is reported as expired.
-    const failure = state ? null : oauthStateFailureReturn(deps.settings, input.state);
+    const failure = state
+      ? null
+      : oauthStateFailureReturn(deps.settings, fullState, {
+          providerError: input.error,
+        });
     return {
       redirectTo: providerOAuthReturnUrl(
         returnBaseUrl,
@@ -638,6 +746,48 @@ export async function completeApiIntegrationProviderOAuth(
         },
       ),
     };
+  }
+}
+
+/**
+ * Ends a connect attempt this callback claimed and could not finish as
+ * failed, with the reason. The failure happened before or inside the commit
+ * that saves the account, so nothing was saved; an operation that did finish
+ * keeps its result (its receipt replays). Asks for no grant, like the MCP
+ * callback's: the grant may be exactly what failed.
+ */
+async function settleFailedProviderConnectAttempt(
+  deps: ApiRouteDeps,
+  state: ProviderOAuthState,
+  operation: { attemptId: string; operationId: string; inputDigest: string },
+  reason: ProviderOAuthFailureReason,
+): Promise<void> {
+  try {
+    await finishConnectOperation(deps.db, state, {
+      ...operation,
+      commit: async (_tx, current) => ({
+        ...current,
+        revision: current.revision + 1,
+        state: "failed",
+        nextAction: { type: "none" },
+        error: {
+          code: reason,
+          message:
+            reason === "account_mismatch"
+              ? current.account && current.account.label !== state.providerDomain
+                ? `Sign in as ${current.account.label} to reconnect. To use a different account, add it separately.`
+                : oauthAccountFailureMessage(reason)
+              : "Authorization could not be verified. Your previous connection is unchanged. Start a new connection attempt.",
+          retryable: true,
+        },
+      }),
+    });
+  } catch (settlementError) {
+    console.warn("[connect] could not record a failed provider sign-in", {
+      attemptId: operation.attemptId,
+      reason,
+      error: settlementError instanceof Error ? settlementError.name : "unknown",
+    });
   }
 }
 
@@ -668,30 +818,24 @@ function providerClientForDefinition(
   settings: Settings,
   definition: IntegrationDefinition,
 ): ProviderOAuthClient {
+  // Google Drive connects through its MCP connection, never provider OAuth.
   if (definition.id === "google-drive")
-    throw new HTTPException(410, { message: GOOGLE_DRIVE_NATIVE_RETIRED_MESSAGE });
-  const configured = parseIntegrationsOauthClientsJson(settings.integrationsOauthClientsJson);
-  const candidates = providerClientKeys(definition);
-  let entry: IntegrationOAuthClientConfig | undefined;
-  for (const candidate of candidates) {
-    entry = configured[candidate] ?? configured[candidate.replace(/\/+$/, "")];
-    if (entry) break;
-  }
-  if (!entry) {
-    const normalized = new Set(candidates.map((value) => value.replace(/\/+$/, "")));
-    entry = Object.entries(configured).find(([key]) =>
-      normalized.has(key.replace(/\/+$/, "")),
-    )?.[1];
-  }
-  if (!entry) {
+    throw new HTTPException(410, { message: "Google Drive connects through its MCP connection." });
+  const configured = findIntegrationsOauthClientEntry(
+    parseIntegrationsOauthClientsJson(settings.integrationsOauthClientsJson),
+    providerClientKeys(definition),
+  );
+  if (!configured) {
     throw new HTTPException(503, {
       message: `${definition.name} requires an operator OAuth client configuration`,
     });
   }
+  const { key, entry } = configured;
   return {
     clientId: entry.clientId,
     ...(entry.clientSecret ? { clientSecret: entry.clientSecret } : {}),
     tokenEndpointAuthMethod: entry.tokenEndpointAuthMethod,
+    configKey: key,
   };
 }
 
@@ -707,31 +851,112 @@ export function isApiIntegrationProviderOAuthState(
   }
 }
 
-/** Microsoft denial with an administrator approval link, or null for other providers. */
-function microsoftDenial(
+function configuredClientId(settings: Settings, definition: IntegrationDefinition): string | null {
+  try {
+    return providerClientForDefinition(settings, definition).clientId;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The services one consent for `definition` covers: the requested service and
+ * every other service of the same provider this workspace offers through the
+ * same app. Offered means what the workspace's Connect catalog lists: rolled
+ * out to the workspace, signed in through the same app and callback, and
+ * allowed by the organization's integration policy. The requested service is
+ * always included. Both the administrator approval link (all of them) and a
+ * person's sign-in (the requested service plus those already bound to the
+ * account) are cut from this one set, so a sign-in never asks for a permission
+ * the approval link left out.
+ */
+export function providerConsentDefinitions(
   settings: Settings,
+  offer: { workspaceId: string; policy: OrganizationIntegrationPolicy },
+  definition: IntegrationDefinition,
+): IntegrationDefinition[] {
+  const clientId = configuredClientId(settings, definition);
+  const redirectPath = providerOAuthCallbackPath(definition);
+  const allowed = (definitionId: string) =>
+    offer.policy.mode === "unrestricted" ||
+    offer.policy.allowedIntegrationKeys.includes(
+      integrationKeyForConnectProvider(definitionId) ?? "",
+    );
+  const siblings = CORE_INTEGRATION_DEFINITIONS.filter(
+    (other) =>
+      other.id !== definition.id &&
+      clientId !== null &&
+      other.provider.id === definition.provider.id &&
+      other.provider.domain === definition.provider.domain &&
+      providerOAuthCallbackPath(other) === redirectPath &&
+      integrationAvailable(settings, offer.workspaceId, other.id) &&
+      allowed(other.id) &&
+      configuredClientId(settings, other) === clientId,
+  );
+  return [definition, ...siblings];
+}
+
+/**
+ * The link an organization's administrator opens once to approve every
+ * Microsoft service this workspace offers through the same app
+ * (`providerConsentDefinitions`: Outlook Mail and Calendar together), so a
+ * person adding another later needs no second approval. Services the workspace
+ * does not offer are left out, so IT is not asked for OneDrive or SharePoint
+ * access to approve mail. Null for other providers or without a configured
+ * client.
+ */
+export function microsoftOrganizationApprovalUrl(
+  settings: Settings,
+  offer: { workspaceId: string; policy: OrganizationIntegrationPolicy },
+  definition: IntegrationDefinition,
+  apiBaseUrl: string,
+): string | null {
+  if (definition.provider.id !== "microsoft") return null;
+  const clientId = configuredClientId(settings, definition);
+  if (!clientId) return null;
+  return microsoftAdminConsentUrl({
+    clientId,
+    redirectUri: `${apiBaseUrl}${providerOAuthCallbackPath(definition)}`,
+    definitions: providerConsentDefinitions(settings, offer, definition),
+  });
+}
+
+/**
+ * `microsoftOrganizationApprovalUrl` for a workspace, reading its
+ * organization's current integration policy. Reads nothing for other providers.
+ */
+export async function microsoftOrganizationApprovalUrlForWorkspace(
+  deps: Pick<ApiRouteDeps, "db" | "settings">,
+  scope: { accountId: string; workspaceId: string },
+  definition: IntegrationDefinition,
+  apiBaseUrl: string,
+): Promise<string | null> {
+  if (definition.provider.id !== "microsoft") return null;
+  const policy = await readOrganizationIntegrationPolicyForServing(deps.db, {
+    accountId: scope.accountId,
+  });
+  return microsoftOrganizationApprovalUrl(
+    deps.settings,
+    { workspaceId: scope.workspaceId, policy },
+    definition,
+    apiBaseUrl,
+  );
+}
+
+/** Microsoft denial with an administrator approval link, or null for other providers. */
+async function microsoftDenial(
+  deps: Pick<ApiRouteDeps, "db" | "settings">,
   state: ProviderOAuthState,
   apiBaseUrl: string,
   error: string,
   description: string | undefined,
-): ReturnType<typeof microsoftAuthorizationNotGranted> | null {
+): Promise<ReturnType<typeof microsoftAuthorizationNotGranted> | null> {
   const definition = integrationDefinitionById(state.definitionId);
-  if (!definition || definition.provider.id !== "microsoft") return null;
-  let clientId: string;
-  try {
-    clientId = providerClientForDefinition(settings, definition).clientId;
-  } catch {
-    return null;
-  }
-  return microsoftAuthorizationNotGranted({
-    error,
-    description,
-    adminConsentUrl: microsoftAdminConsentUrl({
-      clientId,
-      redirectUri: `${apiBaseUrl}${providerOAuthCallbackPath(definition)}`,
-      definition,
-    }),
-  });
+  const adminConsentUrl = definition
+    ? await microsoftOrganizationApprovalUrlForWorkspace(deps, state, definition, apiBaseUrl)
+    : null;
+  if (!adminConsentUrl) return null;
+  return microsoftAuthorizationNotGranted({ error, description, adminConsentUrl });
 }
 
 function providerOAuthCallbackPath(definition: IntegrationDefinition): string {
@@ -834,6 +1059,7 @@ function readProviderOAuthState(raw: string | undefined, settings: Settings): Pr
     subjectId: requiredStateString(payload.subjectId),
     ownership,
     personalOwnerVerified: personalOwnerVerifiedInState(payload),
+    ...oauthStateBrowserBinding(payload),
     definitionId: requiredStateString(payload.definitionId),
     definitionFingerprint: requiredStateString(payload.definitionFingerprint),
     providerDomain: requiredStateString(payload.providerDomain),

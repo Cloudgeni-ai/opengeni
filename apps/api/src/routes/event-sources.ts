@@ -34,6 +34,9 @@ import {
   scheduledTaskViewerForGrant,
   sendTestEvent,
   updateEventSourceForViewer,
+  withSlackSourceSharing,
+  changedSourceWithTriggerHealth,
+  withTriggerHealth,
   type ApiRouteDeps,
   type EventSourceViewer,
 } from "@opengeni/core";
@@ -42,8 +45,10 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { githubAppWebhookPort } from "../github-access";
+import { handleVerifiedGitHubAppDelivery } from "../github-installation-sync";
 import { integrationBaseUrl } from "../integrations/oauth-client";
 import { parseRequestBody, parseRequestJson, readBoundedRawBody } from "../http/request-body";
+import { requireAiProcessingConsent } from "./ai-processing-consent";
 
 /**
  * Event sources: webhook endpoints and connected apps that deliver events into
@@ -94,8 +99,16 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
   }
 
   app.get("/v1/workspaces/:workspaceId/event-sources", async (c) => {
-    const { viewer, workspaceId } = await viewerFor(c, "scheduled_tasks:run");
-    const sources = await listEventSources(db, workspaceId, viewer.subjectId);
+    const { grant, viewer, workspaceId } = await viewerFor(c, "scheduled_tasks:run");
+    const sources = await withTriggerHealth(
+      db,
+      workspaceId,
+      await withSlackSourceSharing(
+        db,
+        { accountId: grant.accountId, workspaceId },
+        await listEventSources(db, workspaceId, viewer.subjectId),
+      ),
+    );
     return c.json(
       ListEventSourcesResponse.parse({
         sources: sources
@@ -148,9 +161,12 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
   });
 
   app.get("/v1/workspaces/:workspaceId/event-sources/:sourceId", async (c) => {
-    const { viewer, workspaceId } = await viewerFor(c, "scheduled_tasks:run");
-    const source = await requireEventSource(db, viewer, workspaceId, sourceIdParam(c), "use");
-    return c.json(EventSource.parse(forViewer(viewer, eventSourceForClient(source, baseUrl(c)))));
+    const { grant, viewer, workspaceId } = await viewerFor(c, "scheduled_tasks:run");
+    const [source] = await withSlackSourceSharing(db, { accountId: grant.accountId, workspaceId }, [
+      await requireEventSource(db, viewer, workspaceId, sourceIdParam(c), "use"),
+    ]);
+    const [shown] = await withTriggerHealth(db, workspaceId, [source!]);
+    return c.json(EventSource.parse(forViewer(viewer, eventSourceForClient(shown!, baseUrl(c)))));
   });
 
   app.patch("/v1/workspaces/:workspaceId/event-sources/:sourceId", async (c) => {
@@ -169,7 +185,26 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
         ? { billingOrigin: await resolveTurnBillingOrigin(db, { grant }) }
         : {}),
     });
-    return c.json(EventSource.parse(forViewer(viewer, updated)));
+    // A Slack source whose bot is no longer shared here reads as blocked, as
+    // on GET and in the list.
+    const [shared] = await withSlackSourceSharing(db, { accountId: grant.accountId, workspaceId }, [
+      { ...source, status: updated.status },
+    ]);
+    const shown =
+      shared!.status === updated.status
+        ? updated
+        : {
+            ...updated,
+            status: shared!.status,
+            statusReason: shared!.statusReason,
+            statusReasonCode: shared!.statusReasonCode,
+            statusReasonDetail: shared!.statusReasonDetail,
+          };
+    return c.json(
+      EventSource.parse(
+        forViewer(viewer, await changedSourceWithTriggerHealth(db, workspaceId, source, shown)),
+      ),
+    );
   });
 
   app.delete("/v1/workspaces/:workspaceId/event-sources/:sourceId", async (c) => {
@@ -194,6 +229,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.post("/v1/workspaces/:workspaceId/event-sources/:sourceId/test", async (c) => {
     const { grant, viewer, workspaceId } = await viewerFor(c, "scheduled_tasks:manage");
+    await requireAiProcessingConsent(c, deps);
     const source = await requireEventSource(db, viewer, workspaceId, sourceIdParam(c), "manage");
     const body = await c.req.json().catch(() => ({}));
     const request = parseRequestBody(SendTestEventRequest, body ?? {}, {
@@ -217,6 +253,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
     "/v1/workspaces/:workspaceId/event-sources/:sourceId/deliveries/:deliveryId/replay",
     async (c) => {
       const { grant, viewer, workspaceId } = await viewerFor(c, "scheduled_tasks:manage");
+      await requireAiProcessingConsent(c, deps);
       const source = await requireEventSource(db, viewer, workspaceId, sourceIdParam(c), "manage");
       const deliveryId = c.req.param("deliveryId");
       if (!z.string().uuid().safeParse(deliveryId).success) {
@@ -257,8 +294,10 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
   });
 
   // The deployment's GitHub App sends every webhook here. The App's webhook
-  // secret authenticates GitHub; each delivery goes to the GitHub source of
-  // every workspace bound to its installation and repository.
+  // secret authenticates GitHub. Installation and repository events keep
+  // bound workspaces' repository allowlists in line with GitHub; each
+  // delivery also goes to the GitHub source of every workspace bound to its
+  // installation and repository.
   app.post(GITHUB_WEBHOOK_PATH, async (c) => {
     const body = await readBoundedRawBody(
       c.req.raw,
@@ -270,6 +309,7 @@ export function registerEventSourceRoutes(app: Hono, deps: ApiRouteDeps): void {
       settings: deps.settings,
       headers: c.req.raw.headers,
       body,
+      onVerified: async (delivery) => await handleVerifiedGitHubAppDelivery(deps, delivery),
     });
     switch (result.outcome) {
       case "not_found":

@@ -32,6 +32,7 @@ import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { apiErrorDetails, userErrorTextWithoutReference } from "@opengeni/react/ui/api-error";
+import { ContentSwap, useHeldWhileLoading } from "@opengeni/react/ui/content-swap";
 import {
   Toolbar,
   ToolbarFilterChips,
@@ -72,6 +73,62 @@ export interface LibraryView {
 
 export function initialLibraryView(): LibraryView {
   return { query: "", scope: "all", filters: {}, layout: "list" };
+}
+
+/** The Library's search, scope, layout and filters in the /state address. */
+export const LIBRARY_SEARCH_PARAMS = [
+  "q",
+  "scope",
+  "layout",
+  "added",
+  "type",
+  "status",
+  "show",
+] as const;
+export type LibrarySearchParam = (typeof LIBRARY_SEARCH_PARAMS)[number];
+type LibraryFilterParam = Exclude<LibrarySearchParam, "q" | "scope" | "layout">;
+
+/** Filter values the address may carry; anything else is dropped. */
+function filterOptions(): Record<LibraryFilterParam, readonly string[]> {
+  return {
+    added: ADDED_GROUP.options.map((option) => option.id),
+    type: TYPE_FILTERS,
+    status: STATUS_GROUPS[0]!.options.map((option) => option.id),
+    show: STATUS_GROUPS[1]!.options.map((option) => option.id),
+  };
+}
+
+export function libraryViewFromSearch(
+  values: Readonly<Record<LibrarySearchParam, string>>,
+): LibraryView {
+  const filters: ToolbarFilterValue = {};
+  for (const [group, allowed] of Object.entries(filterOptions())) {
+    const ids = values[group as LibraryFilterParam]
+      .split(",")
+      .filter((id, index, all) => allowed.includes(id) && all.indexOf(id) === index);
+    if (ids.length > 0) filters[group] = ids;
+  }
+  const scope = values.scope;
+  return {
+    query: values.q,
+    scope:
+      scope === "workspace" || scope === "personal" || scope === "organization" ? scope : "all",
+    filters,
+    layout: values.layout === "collections" ? "collections" : "list",
+  };
+}
+
+export function librarySearchFromView(view: LibraryView): Record<LibrarySearchParam, string> {
+  const filter = (group: LibraryFilterParam) => (view.filters[group] ?? []).join(",");
+  return {
+    q: view.query,
+    scope: view.scope === "all" ? "" : view.scope,
+    layout: view.layout === "collections" ? "collections" : "",
+    added: filter("added"),
+    type: filter("type"),
+    status: filter("status"),
+    show: filter("show"),
+  };
 }
 
 const TYPE_FILTERS: KnowledgeEntryKind[] = [
@@ -485,14 +542,23 @@ export function LibraryTab({
   const noun = (count: number) =>
     collections ? (count === 1 ? "collection" : "collections") : count === 1 ? "entry" : "entries";
 
+  // Another scope, layout or filter keeps the old entries, dimmed, until the
+  // new ones are in, instead of a skeleton flash.
+  const swapKey = JSON.stringify([view.layout, view.scope, view.filters, fileId ?? null]);
+  const loaded = useHeldWhileLoading(
+    list.loading && list.entries.length === 0 ? undefined : list.entries,
+    swapKey,
+    workspaceId,
+  );
+  const entries = loaded.value ?? [];
   let body: ReactNode;
-  if (list.loading && list.entries.length === 0) {
+  if (loaded.value === undefined) {
     body = (
       <RowList label="Knowledge" columns={ENTRY_COLUMNS} flush busy>
         <ListRowSkeleton count={5} />
       </RowList>
     );
-  } else if (list.error && list.entries.length === 0) {
+  } else if (list.error && entries.length === 0) {
     body = (
       <ErrorMessage
         title="Couldn't load the Library"
@@ -508,7 +574,7 @@ export function LibraryTab({
     );
   } else if (nothingAtAll) {
     body = <LibraryEmpty canAdd={canAdd} canUpload={canUpload} onAdd={onAdd} onUpload={onUpload} />;
-  } else if (collections && list.entries.length === 0 && !filtered) {
+  } else if (collections && entries.length === 0 && !filtered) {
     body = (
       <EmptyState
         variant="inline"
@@ -520,7 +586,7 @@ export function LibraryTab({
         }
       />
     );
-  } else if (list.entries.length === 0) {
+  } else if (entries.length === 0) {
     body = (
       <EmptyState
         variant="inline"
@@ -554,7 +620,7 @@ export function LibraryTab({
       <div className="flex min-w-0 flex-col gap-4">
         <EntryList
           label={searching ? "Search results" : collections ? "Collections" : "Knowledge"}
-          entries={list.entries}
+          entries={entries}
           actions={actions}
           searching={searching}
           status={status}
@@ -649,7 +715,9 @@ export function LibraryTab({
           <KnowledgeSearchFallback reason={list.fallbackReason} workspaceId={workspaceId} />
         ) : null}
       </div>
-      <div className="min-w-0">{body}</div>
+      <ContentSwap swapKey={loaded.key} stale={loaded.stale}>
+        {body}
+      </ContentSwap>
     </div>
   );
 }

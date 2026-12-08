@@ -17,6 +17,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::cgroup::Protection;
 use crate::spec::VmSpec;
 
 /// The file name the Firecracker binary must have: the jailer names every
@@ -132,6 +133,8 @@ pub struct Launch<'a> {
     /// Whether the kernel may compress the running VM's memory in RAM
     /// (zswap, never written to a swap device) when the host is short.
     pub compress_running: bool,
+    /// How its request is kept from reclaim for others.
+    pub protection: Protection,
 }
 
 /// The jailer's command line for `spec`.
@@ -164,21 +167,27 @@ pub fn jailer_args(spec: &VmSpec, jail: &Jail, launch: &Launch<'_>) -> Vec<OsStr
     );
     push("--cgroup", format!("memory.swap.max={compressible}").into());
     // What the VM is guaranteed: its requested memory is kept from reclaim
-    // for others (reclaim the agent asks of this group itself, to compress
-    // it, is not held back), and contended processors are shared by
-    // request. `memory.low` rather than `memory.min`: admission keeps the
-    // requests within the host, so the kernel always finds unprotected
-    // memory first, and should it not, slowing a VM beats the out-of-memory
-    // killer that `memory.min` would call instead.
-    let low = u64::from(spec.memory_request_mib) << 20;
-    push("--cgroup", format!("memory.low={low}").into());
+    // for others as the engine says (reclaim the agent asks of this group
+    // itself, to compress it, is not held back), and contended processors
+    // are shared by request.
+    let request = u64::from(spec.memory_request_mib) << 20;
+    let file = match launch.protection {
+        Protection::Low => "memory.low",
+        Protection::Min => "memory.min",
+    };
+    push("--cgroup", format!("{file}={request}").into());
     push(
         "--cgroup",
         format!("cpu.weight={}", spec.cpu_weight.clamp(1, 10_000)).into(),
     );
-    if let Some(limit) = spec.memory_limit {
-        push("--cgroup", format!("memory.max={limit}").into());
-    }
+    // Every VM has a ceiling, its guest memory and what running it takes
+    // besides, so a VMM taken over from inside can never take the host's
+    // memory; a ready-pool fill is held lower, to what it booked.
+    let ceiling = spec.memory_ceiling();
+    let limit = spec
+        .memory_limit
+        .map_or(ceiling, |limit| limit.min(ceiling));
+    push("--cgroup", format!("memory.max={limit}").into());
     if let Some(netns) = launch.netns {
         push("--netns", netns.into());
     }
@@ -306,7 +315,7 @@ mod tests {
         let mut spec = spec("/srv/vm/firecracker/abc/root", "abc");
         spec.memory_request_mib = 128;
         spec.cpu_weight = 50;
-        spec.memory_limit = Some(1 << 30);
+        spec.memory_limit = Some(1 << 28);
         let jail = Jail::new(&spec).unwrap();
         let args = jailer_args(
             &spec,
@@ -316,6 +325,7 @@ mod tests {
                 cgroup_parent: Path::new("compute"),
                 netns: Some(Path::new("/run/netns/ogc-abc")),
                 compress_running: false,
+                protection: Protection::Low,
             },
         );
         let text: Vec<String> = args
@@ -328,9 +338,37 @@ mod tests {
              --chroot-base-dir /srv/vm --cgroup-version 2 --parent-cgroup compute \
              --cgroup memory.zswap.writeback=0 --cgroup memory.zswap.max=0 \
              --cgroup memory.swap.max=0 --cgroup memory.low=134217728 --cgroup cpu.weight=50 \
-             --cgroup memory.max=1073741824 --netns /run/netns/ogc-abc --new-pid-ns \
+             --cgroup memory.max=268435456 --netns /run/netns/ogc-abc --new-pid-ns \
              -- --api-sock /api.sock"
         );
+    }
+
+    #[test]
+    fn every_vm_gets_a_memory_ceiling_that_no_limit_exceeds() {
+        let mut spec = spec("/srv/vm/firecracker/abc/root", "abc");
+        let jail = Jail::new(&spec).unwrap();
+        let launch = Launch {
+            binary: Path::new("/opt/bin/firecracker"),
+            cgroup_parent: Path::new("compute"),
+            netns: None,
+            compress_running: false,
+            protection: Protection::Low,
+        };
+        let max = |spec: &VmSpec| -> Vec<String> {
+            jailer_args(spec, &jail, &launch)
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .filter(|arg| arg.starts_with("memory.max="))
+                .collect()
+        };
+        // 256 MiB of guest memory, the fixed overhead and 1/32 of it.
+        let ceiling = (256 << 20) + crate::VMM_OVERHEAD + (8 << 20);
+        assert_eq!(spec.memory_ceiling(), ceiling);
+        assert_eq!(max(&spec), [format!("memory.max={ceiling}")]);
+        spec.memory_limit = Some(128 << 20);
+        assert_eq!(max(&spec), [format!("memory.max={}", 128 << 20)]);
+        spec.memory_limit = Some(64 << 30);
+        assert_eq!(max(&spec), [format!("memory.max={ceiling}")]);
     }
 
     #[test]
@@ -345,6 +383,7 @@ mod tests {
                 cgroup_parent: Path::new("compute"),
                 netns: None,
                 compress_running: true,
+                protection: Protection::Min,
             },
         );
         let text: Vec<String> = args
@@ -355,5 +394,8 @@ mod tests {
         assert!(text.contains("--cgroup memory.zswap.writeback=0"), "{text}");
         assert!(text.contains("--cgroup memory.zswap.max=max"), "{text}");
         assert!(text.contains("--cgroup memory.swap.max=max"), "{text}");
+        // Its request is never taken for others (ADR 44).
+        assert!(text.contains("--cgroup memory.min=268435456"), "{text}");
+        assert!(!text.contains("memory.low"), "{text}");
     }
 }

@@ -264,13 +264,13 @@ describe("readable per-turn rows", () => {
       await flush();
       expect(
         r.container.querySelector('[data-og-recorded-outcome="wait"] summary')?.textContent,
-      ).toMatch(/^Waiting for 1 agent/);
+      ).toMatch(/^Waiting for 1\u00a0agent/);
       await r.rerender(timeline([...first, ...resumed, ...answer]));
       await flush();
       expect(r.container.querySelectorAll("[data-og-exchange-status]")).toHaveLength(2);
       expect(
         r.container.querySelector('[data-og-recorded-outcome="wait"] summary')?.textContent,
-      ).toMatch(/^Waited for 1 agent · \d+s/);
+      ).toMatch(/^Waited for 1\u00a0agent · \d+s/);
       expect(topLevelMessages(r.container)).toEqual([
         "The worker is still running.",
         "312 users signed up.",
@@ -358,6 +358,7 @@ describe("readable per-turn rows", () => {
         <MessageTimeline
           events={[
             ...waiting,
+            event("user.approvalDecision", { approvalId: "same", decision: "approve" }),
             event("session.status.changed", { status: "running" }, null),
             event("agent.toolCall.output", { id: "same", output: "approved result" }),
             event("agent.message.delta", {
@@ -379,6 +380,40 @@ describe("readable per-turn rows", () => {
     } finally {
       await r.unmount();
     }
+  });
+
+  test("an approval wait that ended without an answer never reads as answered", async () => {
+    const render = async (decided: boolean) => {
+      sequence = 0;
+      const events = [
+        event("turn.started", {}),
+        event("agent.toolCall.created", { id: "draft", name: "update_draft", arguments: {} }),
+        event("session.requiresAction", {
+          approvals: [{ id: "draft", name: "update_draft", rawItem: { callId: "draft" } }],
+        }),
+        event("session.status.changed", { status: "requires_action" }, null),
+        ...(decided
+          ? [event("user.approvalDecision", { approvalId: "draft", decision: "approve" })]
+          : []),
+        event("session.status.changed", { status: "running" }, null),
+        event("agent.message.delta", { text: "Carrying on.", phase: "commentary" }),
+      ];
+      const r = await renderComponent(
+        <MessageTimeline events={events} turnSummary={{ rolling: true }} />,
+      );
+      await flush();
+      const text = r.container.textContent ?? "";
+      const checked = r.container.querySelector("svg.lucide-check") !== null;
+      await r.unmount();
+      return { text, checked };
+    };
+    const unanswered = await render(false);
+    expect(unanswered.text).toContain("Not answered.");
+    expect(unanswered.text).not.toContain("You responded");
+    expect(unanswered.checked).toBe(false);
+    const answered = await render(true);
+    expect(answered.text).not.toContain("Not answered.");
+    expect(answered.checked).toBe(true);
   });
 
   test("completed standalone compaction remains visible without an eternal Working header", async () => {
@@ -632,7 +667,8 @@ describe("capacity limit rows", () => {
     ];
   }
 
-  const GUIDANCE = "Try again after your quota resets, or switch to another model or provider.";
+  const GUIDANCE =
+    "Your message will be answered as soon as there is room. To continue sooner, switch to another model.";
   const statusRow = (container: HTMLElement) => {
     const status = container.querySelector("[data-og-exchange-status]");
     const header = status?.closest<HTMLElement>("[data-og-work-header]");
@@ -640,7 +676,7 @@ describe("capacity limit rows", () => {
     return { status, header };
   };
 
-  test("a blocked turn says Usage limit reached once, with no clock and no empty disclosure", async () => {
+  test("a blocked turn says Waiting for capacity once, with no clock and no empty disclosure", async () => {
     const r = await renderComponent(
       <MessageTimeline events={blocked()} turnSummary={{ rolling: true }} />,
     );
@@ -648,14 +684,14 @@ describe("capacity limit rows", () => {
       await flush();
       const { status, header } = statusRow(r.container);
       // Five hours parked on a limit: no elapsed time is counted.
-      expect(status.textContent).toBe("Usage limit reached");
-      expect(header.textContent).toBe("Usage limit reached");
+      expect(status.textContent).toBe("Waiting for capacity");
+      expect(header.textContent).toBe("Waiting for capacity");
       expect(r.container.querySelector("[data-og-exchange-wait-detail]")?.textContent).toBe(
         GUIDANCE,
       );
       expect(r.container.textContent).not.toMatch(/automatic|continues/i);
       expect(r.container.textContent).not.toContain("No Codex subscription");
-      expect(r.container.textContent?.split(/limit reached/i).length).toBe(2);
+      expect(r.container.textContent?.split(/waiting for capacity/i).length).toBe(2);
       expect(r.container.querySelector("[role=status]")).toBeNull();
       // Nothing to reveal: no chevron, no toggle, no fold content.
       expect(header.tagName).not.toBe("BUTTON");
@@ -682,7 +718,7 @@ describe("capacity limit rows", () => {
     try {
       await flush();
       const { status, header } = statusRow(r.container);
-      expect(status.textContent).toBe("Usage limit reached");
+      expect(status.textContent).toBe("Waiting for capacity");
       expect(r.container.querySelector("[data-og-exchange-wait-detail]")?.textContent).toBe(
         GUIDANCE,
       );
@@ -706,7 +742,7 @@ describe("capacity limit rows", () => {
     try {
       await flush();
       const trigger = statusTrigger(r.container);
-      expect(trigger.textContent).toStartWith("Usage limit reached");
+      expect(trigger.textContent).toStartWith("Waiting for capacity");
       expect(trigger.textContent).not.toMatch(/\d+[smh]\b/);
       expect(trigger.querySelector(".lucide-chevron-right")).not.toBeNull();
       const guidance = () =>

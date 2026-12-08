@@ -5,7 +5,15 @@ import {
 } from "./site-permissions";
 
 export const BRIDGE_PROTOCOL_VERSION = 1 as const;
-export const NATIVE_HOST_NAME = "ai.opengeni.browser" as const;
+const NATIVE_HOST_NAME = "ai.opengeni.browser";
+declare const __EXTENSION_BRANDED__: boolean | undefined;
+
+/** Branded builds use the ID assigned by Chrome, including store-assigned IDs. */
+export function nativeHostName(extensionId: string): string {
+  return typeof __EXTENSION_BRANDED__ !== "undefined" && __EXTENSION_BRANDED__
+    ? `${NATIVE_HOST_NAME}.${extensionId}`
+    : NATIVE_HOST_NAME;
+}
 
 export type AttachedTab = {
   id: string;
@@ -165,9 +173,13 @@ const DEBUGGER_DOMAINS = new Set([
 // raising Chrome; without it Chrome holds every mouse event sent to a hidden
 // tab for about five seconds. Chrome clears it when the debugger detaches.
 // Inspector.enable only reports a crashed tab, so the agent stops waiting on it.
+// Emulation.clearDeviceMetricsOverride only removes an emulated size: a
+// screenshot of a tab Chrome had to be asked again to draw can leave its
+// temporary emulation behind, and clearing it lets the tab follow its window.
 // DOMSnapshot is read-only privacy discovery, including closed shadow roots.
 const DEBUGGER_METHODS = new Set([
   "Emulation.setFocusEmulationEnabled",
+  "Emulation.clearDeviceMetricsOverride",
   "Inspector.enable",
   "DOMSnapshot.captureSnapshot",
 ]);

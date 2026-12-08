@@ -180,7 +180,14 @@ describe("Site bridge request ownership", () => {
       try {
         await expect(
           connected.site.tools.docs!.search!({}, { expectedDefinitionDigest: pin as string }),
-        ).rejects.toMatchObject({ code: "invalid_request" });
+        ).rejects.toMatchObject({
+          // A refusal that ran nothing reaches the Site typed and plain, with
+          // the validation's own code kept on `details`, and is not retried.
+          code: "site_tool_unavailable",
+          retryable: false,
+          outcomeUnknown: false,
+          details: { code: "invalid_request" },
+        });
         expect(bodies).toHaveLength(1);
         expect(bodies[0]).toHaveProperty("expectedDefinitionDigest", pin);
         expect(effects).toBe(0);
@@ -397,6 +404,41 @@ describe("Site bridge request ownership", () => {
     childBootstrap.close();
     toolChannel.port2.close();
     for (const channel of channels) channel.port1.close();
+  });
+
+  test("a frame the browser re-created gets its own bootstrap; a page in the same window never does", () => {
+    const channels: MessageChannel[] = [];
+    let closeActiveCount = 0;
+    const lease = new SiteBridgeDocumentLease(
+      () => undefined,
+      () => {
+        closeActiveCount += 1;
+      },
+      () => {
+        const channel = new MessageChannel();
+        channels.push(channel);
+        return channel;
+      },
+    );
+    const posted: string[] = [];
+    const frameWindow = (name: string) =>
+      ({ postMessage: () => posted.push(name) }) as Pick<Window, "postMessage">;
+    const first = frameWindow("first");
+    expect(lease.load(first)).toBe(true);
+    // Moved in the DOM: a new window, the old one's ports are revoked.
+    const second = frameWindow("second");
+    expect(lease.load(second)).toBe(true);
+    expect(closeActiveCount).toBe(1);
+    expect(posted).toEqual(["first", "second"]);
+    // That window's document navigating is revoked, and stays revoked.
+    expect(lease.load(second)).toBe(false);
+    expect(lease.load(second)).toBe(false);
+    expect(posted).toEqual(["first", "second"]);
+    lease.close();
+    for (const channel of channels) {
+      channel.port1.close();
+      channel.port2.close();
+    }
   });
 });
 

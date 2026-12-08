@@ -6,8 +6,16 @@ import { sql, type SQL } from "drizzle-orm";
  * process, and its provider outcome is still unknown. Two owners leave this
  * shape:
  *
- * - a turn attempt closed `lease_lost_recoverable` or `failed` (worker death,
- *   redispatch exhaustion, credential-lease loss);
+ * - a turn request the database marked orphaned (`orphaned_at`, migration
+ *   1899). It is marked in the transaction that makes it unsettleable,
+ *   whatever the reason: its turn reached a final status (completed, failed,
+ *   cancelled by Stop, superseded by Steer, withdrawn), since a finished turn
+ *   has no attempt left to settle it; or its attempt closed
+ *   `lease_lost_recoverable`, since the worker is gone and the turn's next
+ *   attempt never adopts the old one's requests. A deferred check refuses an
+ *   open, unmarked request of a finished turn, so no ending is missed. A
+ *   request of a paused or waiting turn stays unmarked until the turn ends:
+ *   its owner may still be draining it on the same box;
  * - an API-direct request (Files, Terminal, Browser and similar surfaces)
  *   whose API process died mid-operation. A live direct request heartbeats its
  *   holder for the whole operation and settles its admission before releasing
@@ -25,9 +33,10 @@ import { sql, type SQL } from "drizzle-orm";
  * a warm capture only when it is a point-in-time image and then records itself
  * as having run around writers, and the request is rejected only in the cold
  * commit after the exact box was terminated or proven gone. A late settlement
- * by a still-running owner is then fenced. Pause, Steer and cancellation
- * closures keep their requests as writers because the replacement attempt
- * resumes the same box; the holder clause is defence in depth for turns.
+ * by a still-running owner is then fenced. That matters for Stop and Steer:
+ * their turn holder is dropped eagerly, so a request still draining after the
+ * turn finished is treated as orphaned at once, under exactly those capture
+ * and fencing rules. The holder clause is defence in depth for turns.
  */
 export function crashedWorkerOrphanAdmissionSql(admission: SQL): SQL {
   return sql`(
@@ -37,18 +46,7 @@ export function crashedWorkerOrphanAdmissionSql(admission: SQL): SQL {
       (
         ${admission}.actor_kind = 'turn'
         and ${admission}.holder_kind = 'turn'
-        and exists (
-          select 1 from session_turn_attempts orphan_owner
-          where orphan_owner.account_id = ${admission}.account_id
-            and orphan_owner.workspace_id = ${admission}.workspace_id
-            and orphan_owner.session_id = ${admission}.session_id
-            and orphan_owner.turn_id = ${admission}.turn_id
-            and orphan_owner.id = ${admission}.attempt_id
-            and orphan_owner.id = ${admission}.actor_id
-            and orphan_owner.execution_generation = ${admission}.execution_generation
-            and orphan_owner.state = 'closed'
-            and orphan_owner.outcome in ('lease_lost_recoverable', 'failed')
-        )
+        and ${admission}.orphaned_at is not null
       ) or (
         ${admission}.actor_kind = 'direct'
         and ${admission}.holder_kind = 'direct'
@@ -222,6 +220,58 @@ export function sessionQuiescenceCandidateAttemptIdsSql(scope: SessionAttemptSco
         and latest.session_id = ${scope.sessionId}
       order by latest.started_at desc, latest.id desc
       limit 1
+    )
+  )`;
+}
+
+/**
+ * A cheap test that must hold whenever some attempt of the session still owns
+ * the physical-quiescence gate, in any writer mode. Its three parts follow the
+ * three ways an exact attempt can await its receipt:
+ *
+ * - a pending writer, which needs an unsettled admission or an active retained
+ *   process in the session (`sessionPendingWriterAttemptIdsSql` is non-empty);
+ * - a settled or rejected-stale Pause/Steer interruption of a closed attempt
+ *   whose receipt is still missing;
+ * - same-turn recovery debt, which only the session's newest attempt can carry
+ *   (it needs an `interrupted_recoverable` outcome and no successor; newest
+ *   uses the same order as the candidate set).
+ *
+ * When it is false the exact predicate is false in the same snapshot, so the
+ * caller can answer without the exact query. That query mostly costs planning:
+ * its row-security subqueries take tens of milliseconds to plan on every call,
+ * and nearly every session has none of these rows. When it is true the caller
+ * still runs the exact predicate unchanged.
+ */
+export function sessionMayAwaitQuiescenceSql(scope: SessionAttemptScope): SQL {
+  return sql`(
+    exists ${sessionPendingWriterAttemptIdsSql(scope)}
+    or exists (
+      select 1
+      from session_attempt_interruptions interruption
+      join session_turn_attempts attempt
+        on attempt.workspace_id = interruption.workspace_id
+        and attempt.session_id = interruption.session_id
+        and attempt.id = interruption.attempt_id
+      where interruption.workspace_id = ${scope.workspaceId}
+        and interruption.session_id = ${scope.sessionId}
+        and interruption.state in ('settled', 'rejected_stale')
+        and attempt.state = 'closed'
+        and attempt.quiesced_at is null
+    )
+    or exists (
+      select 1
+      from (
+        select latest.state, latest.quiesced_at, latest.outcome
+        from session_turn_attempts latest
+        where latest.workspace_id = ${scope.workspaceId}
+          and latest.session_id = ${scope.sessionId}
+        order by latest.started_at desc, latest.id desc
+        limit 1
+      ) newest
+      where newest.state = 'closed'
+        and newest.quiesced_at is null
+        and newest.outcome = 'interrupted_recoverable'
     )
   )`;
 }

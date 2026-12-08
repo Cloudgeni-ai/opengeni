@@ -9,6 +9,8 @@ Overview: §2–4/§6; subsystems: §13; updates: §14.
 ---
 
 Keys/coupons: [providers](model-providers.md), [billing](deployment.md).
+Internal grants reuse the private ops ledger operator:
+[internal credit operations](internal-credit-operations.md).
 Organization subscription plans (runtime catalog, period credit and seats):
 [foundation contract](subscription-plans.md). No plan row preserves existing behavior.
 `apps/api/src/billing-subscriptions.ts` owns Stripe subscription synchronization;
@@ -45,6 +47,8 @@ before owned setup; see [run lifecycle](run-lifecycle.md#agent-loop-request-life
 
 Worker pre-dispatch timing, nested phase boundaries and the real-PostgreSQL
 comparison harness: [startup round trips](design/turn-predispatch-round-trips.md).
+Per-step response/tool checkpoint consolidation and its production-worker
+benchmark: [agent-step latency](design/agent-step-latency.md).
 HTTP/Temporal first-request measurements, independent metadata overlap and
 unchanged-request proof: [turn startup latency](design/turn-startup-latency.md).
 Continuation account resolution reuses the claim's locked session connector
@@ -62,6 +66,27 @@ External workspace routes resolve their organization-local mapping before native
 workspace authorization. All native-workspace HTTP middleware shares the same
 route-namespace/UUID admission boundary; lookup failures propagate to HTTP
 diagnostics rather than being treated as missing workspaces.
+HTTP session responses with `Accept: application/json; opengeni-session=chat` use
+`apps/api/src/routes/session-chat-response.ts` to omit operator instructions, skill
+bodies and the full effective-tool catalog. SDK `client.withSessionResponse("chat")` selects
+this signal and compact return types; the default remains the full SDK contract.
+The console/mobile and packaged React chat's owned clients opt in and the browser
+relay enforces it; public hooks/providers preserve the supplied client's choice.
+Clients without the preference retain the full response.
+Using `Accept` avoids a new CORS request-header requirement on older APIs. Explicit
+`GET .../sessions/:sessionId/configuration` reads retain those fields under
+session-control authority; internal runtime/MCP session projections are unchanged.
+The dependency-free `packages/contracts/src/browser-response-headers.ts` owns the
+browser response-header contract, re-exported by the SDK and shared by API CORS
+and the packaged relay. History reads warn once when required headers are unreadable.
+Bounded HTTP reads reuse successful workspace admission within the exact
+Request and database handle; each caller still checks its own permission.
+Session GETs also reuse the existing request-local authority-fact reader, not
+host authorization decisions. Writes and long-lived stream reauthorization
+read fresh authority. Established external identities use the shared membership
+fence and read-only lookup activated by migration 1343; first use keeps the
+exclusive provisioning path. Client configuration shares its catalog metadata
+and voice-readiness projections within the call, never across requests.
 Visibility differs from `agentAccess`; Personal Knowledge follows the verified
 active-turn user. Links never merge users.
 [Product integration](product-integration.md),
@@ -142,13 +167,22 @@ ordinary subject/host list scope, reads immutable command launch targets, and us
 the existing session command cancellation path; it does not create a separate
 process registry or agent tool surface.
 
-Hosted tool-call `status` survives replay; other annotations are stripped
-(`packages/codex/src/hosted-call-status.ts`).
+`status` survives replay on every item type whose Responses input schema requires
+it (hosted calls, apply_patch, computer, local shell, program output); other
+annotations are stripped (`packages/codex/src/replay-status.ts`).
 
 ### 3.1 Postgres is durable truth; NATS is transport
 
 Postgres commits precede notifications. NATS carries fanout, invalidations,
 request/reply and machine streams, never commit evidence.
+
+Connected Machine socket credentials retain their five-minute revocation bound.
+Exact runner leases fence routing and event ingestion; enrollment-token renewal
+updates future dials in place. The native supervisor owns and closes
+each generation's control and bulk socket tasks independently of retained work,
+preparing the replacement pair before the broker-reported JWT deadline without
+changing the exact runner lease.
+See [Connected Machines](connected-machines.md#control-transport-recovery).
 
 API replicas share the `opengeni-agent-state-ingestion` Core NATS queue group
 for machine heartbeat/event and Hello persistence. One member handles each
@@ -237,7 +271,11 @@ lists. Web and desktop share the dirty-scope renderer, so unchanged roots, pins,
 expanded branches and project windows no longer poll. Missing listener support,
 transaction-only database handles, finite HTTP/1 batches and external host ACLs
 retain polling. The source is `packages/db/src/session-list-notifications.ts`; the
-authorized batch is `apps/api/src/http/session-list-hints.ts`.
+authorized batch is `apps/api/src/http/session-list-hints.ts`. Each subscriber
+keeps one authorization/write in flight and one coalesced dirty set. A timer tick
+blocked by I/O flushes when it settles; fast reads keep the normal cadence.
+More than 512 dirty IDs becomes the existing
+content-free reconcile-all hint; reconnect generations still discard stale reads.
 
 SSE replays/backfills Postgres and subscribes to fanout. Reads byte-bound prefixes
 before transfer; oversized events travel intact/alone. Short pages never prove
@@ -248,6 +286,11 @@ Raw-isolation rollback:
 validation active while restoring wide-session locking and compatibility writes.
 
 Task-tree [locking invariants](run-lifecycle.md).
+Turn finalization joins physical writers and mandatory run-credential pointer
+cleanup, but not best-effort deletion of attempt-private secret files outside
+the workspace. That deletion uses the original recipient sessions, never route
+resolution or workspace capture admission; provider unavailability cannot keep
+an otherwise finished turn or its worker alive. See [run lifecycle](run-lifecycle.md).
 Connection-use validation follows that lifecycle order with shared read fences
 and the existing fair workspace-control queue; independent validations do not
 exclusively lock each other, while lifecycle changes still exclude validation.
@@ -296,7 +339,9 @@ Canonical: `packages/events/src/index.ts`, `apps/api/src/http/sse.ts`,
 
 Settled one-shot and bounded interval schedules retire to `paused` when they
 cannot fire again. The existing 24-hour Temporal catch-up window and pending
-occurrences remain authoritative. Retirement atomically enqueues external
+occurrences remain authoritative; fires it replays after downtime merge into
+one catch-up run ([`scheduled-task-access.md`](scheduled-task-access.md),
+"Missed and repeated fires"). Retirement atomically enqueues external
 schedule reconciliation; its per-schedule lock rereads the latest saved task,
 so a concurrent future reschedule is preserved.
 
@@ -342,7 +387,9 @@ See [run lifecycle](run-lifecycle.md) for the durability and retry boundaries.
 Subscription serving revisions are attempt-scoped; the accepted model and
 frozen connection authority remain the logical turn's contract. Shared-core
 placement, candidate-aware capacity waits and lease-backed switch events use
-the same provider-neutral eligibility rules. The worker's serving hooks live
+the same provider-neutral eligibility rules. A Codex turn fails rather than
+parking when the placement snapshot proves only model entitlement refusals.
+The worker's serving hooks live
 in `apps/worker/src/activities/agent-turn/subscription-serving-capacity.ts`;
 the metadata-only catalog helper also serves control-worker recovery without
 loading provider credentials. Remote-compaction conversion and UI activation
@@ -407,6 +454,12 @@ Recoverable shutdown transactionally creates a Postgres workflow wake that
 stays unacknowledged until closed-attempt quiescence, so close/exit races cannot
 orphan recovery.
 
+Committed session wakes drain independently of recovery discovery, pause timers,
+and title migration fanout. The dispatcher heartbeats actual delivery progress
+and retries stalled attempts durably; ancillary producers use a separate
+maintenance execution. The unchanged ten-second delivery cadence recovers a
+producer that exits after commit but before signaling. See [run-lifecycle.md](run-lifecycle.md).
+
 A command stays attempt-owned until durable exact-provider-identity adoption.
 The reaper recovers missed adoption for closed legacy Modal commands under its
 exact claim. Original identity, output and unknown outcome remain intact;
@@ -426,9 +479,11 @@ inventory classifier. Results are discarded after resolution, arrivals during a
 read start a fresh batch, and claims still revalidate the command. Missing rows
 remain unacknowledged so exits racing adoption retain their heartbeat retry.
 Pushes cannot steal an active reaper claim; a racing push preserves an immediate retry. The runner
-retries unacknowledged terminal records on reconnect and its existing heartbeat
-cadence over the bulk connection. Completion collectors use independent ingestion
-capacity and yield before their claim expires, preserving heartbeat/control liveness.
+sends `OperationCompleted` and its operation inventory on the control connection,
+never queued behind output frames on the bulk connection, and retries
+unacknowledged terminal records on reconnect and with every heartbeat. Completion
+collectors use independent ingestion capacity, follow one output attachment to
+the exit frame and yield before their claim expires, preserving heartbeat/control liveness.
 An exact-operation delivery receipt stops notification retries after durable server
 ownership; it never grants output custody. A dedicated first-notification timestamp
 bypasses polling backoff once, while failed collection keeps reconciliation backoff.
@@ -440,6 +495,16 @@ audit only. Replaceable fanout follows commit. Separate conversation history
 uses sequence cursors; `packages/db/src/session-event-slices.ts` transfers bounded
 message-scalar slices, never whole histories. Exact tool-name/call-ID filters use
 trigger-maintained metadata to avoid detoasting skipped arguments and outputs.
+A session's Skill folders are its largest value. They are stored once per
+workspace in `session_skill_sets` and named by `sessions.skill_set_digest`, so
+children and repeated chats with the same folders share one row (see
+[session Skill sets](session-storage-lifecycle.md#session-skill-sets)). The
+`sessions` row model omits them: whole-row reads, `.returning()` and
+event-write locks never read them. Only readers that return a complete
+`Session` select them, through `schema.sessionSkillColumns` and
+`sessionSkillsColumn` in the same statement, and responses that never carry
+them (the compact chat projection) read with `skills: "omit"`. See
+[the measurements](benchmarks/session-skills-row-model.md).
 Exact tool-name pages merge two disjoint ordered index branches in one statement:
 bounded non-null name projections and legacy/oversized-name fallbacks. Each
 branch retains its keyset and limit; names keep the database collation and no
@@ -606,14 +671,9 @@ unique exact-text anchors; full replacement requires explicit intent. Active-hea
 CAS and budgets apply. Retired writers remain audit/compatibility evidence. See
 [`knowledge.md`](knowledge.md).
 
-Organization identity has a separate organization-owner autonomy policy: Off rejects
-agent-authored changes before proposal creation, Review first (`suggest`) binds human
-confirmation, and Automatic activates eligible proposals without another
-prompt. Every mode requires an exact live turn from the active organization
-owner and the company-profile compare-and-swap lifecycle; workspace Learning
-mode and admin authority cannot widen this scope. The web app shows it as an
-owner-only row on Settings > Agent learning, in the same Off / Review first /
-Automatic words as the workspace modes, while each store stays separate.
+The organization identity (company profile) is retired: it never reaches a
+prompt, and its agent tools are no longer offered (see
+[`company-profile.md`](company-profile.md)).
 
 Accepted conversation and tool content stays intact at its canonical boundary;
 Opengeni does not rewrite arbitrary credential-like text. Configured secrets
@@ -712,6 +772,19 @@ subject-scoped database fence limits this self-service lifecycle to ten
 additional organizations per human; invitation memberships do not consume it.
 First-sign-in onboarding and invitation precedence remain a separate one-shot
 path.
+
+Opengeni Console (`/console`, `apps/api/src/routes/console.ts`) gives
+organization owners and admins, and members with a Console role (Viewer or
+Editor, `apps/api/src/routes/console-roles.ts`), never API keys or external users, read-only
+review of sessions in workspaces the product manages
+(`organization_managed_workspaces`): shared sessions and private sessions of
+`external_user:` owners, never an Opengeni account's private chat. The review
+level (full, metadata, off) and the reviewable-session predicate are applied in
+SQL on every read (`packages/db/src/console.ts`), each open is audit-logged
+before it is returned, and team workspaces expose cost and counts only. On its
+own host (`console.*`, `*.console.*`) the web app keeps every page in Console,
+and the API builds auth, invitation and Stripe return links on the request's
+allowed host. See [`opengeni-console.md`](opengeni-console.md).
 
 Canonical: `packages/core/src/access/index.ts`,
 `packages/core/src/session-authorization.ts`, `packages/db/src/runtime-posture.ts`,
@@ -846,6 +919,12 @@ retention and consumer-generation acknowledgments remain engine-owned.
 Attempt-owned `run_on` commands use the same bounded observation and durable
 session-command adoption as attached exec. A running receipt transfers custody
 before the API returns; HTTP disconnection never requests a process stop.
+After a Connected Machine command's foreground consumer ends without terminal
+proof, turn cleanup retries durable stop-request adoption using the original
+enrollment, connection and operation. Cancellation and observation cannot block
+that independent handoff. Only committed ledger custody or terminal proof
+releases the writer; a failed handoff keeps it joined. Cleanup never replays the
+command, changes its route, or acknowledges retained output.
 They gain no duration limit. Unix streamed commands remain eligible
 for update handover; browser-controller holds have their own progress reason.
 The same admission proof produces bounded category/count update-blocker
@@ -988,7 +1067,7 @@ Link renewal locks the enrollment before sampling the database clock, checking
 the owner/instance and extending its lease in one statement; a longer heartbeat
 lease is preserved. Refusal codes and renewal cadence are unchanged.
 Compute sleeps idle sandboxes, so compute leases never idle-drain; group end
-(chat/workspace deletion) drains them and the reaper deletes the sandbox and
+(chat/workspace deletion, or every chat of the group archived) drains them and the reaper deletes the sandbox and
 revokes its `sandbox` enrollment. See [compute backend](compute-backend.md).
 
 Home-compute selection proves establishment authority; invalid pointers reconcile
@@ -1152,9 +1231,14 @@ readers. A major release or deprecation period never permits a break; an
 incompatible design ships as a new version beside the old one, with
 version-specific adapters over shared application logic. `bun run
 check:public-api` and the major-changeset guard enforce it in CI.
+The [published SDK integration lane](api-compatibility-testing.md) runs current
+source and pinned npm builds against the current API and worker. The static
+guard also prevents silently removing tested versions from this bounded matrix;
+the matrix is not a limit on the compatibility promise.
 
 Official builds expose `serverVersion` in health and client config; nothing
-negotiates at runtime.
+negotiates at runtime. `x-opengeni-sdk-version` is optional, content-free
+request/trace metadata, never an admission gate or metric label.
 
 `x-opengeni-api-contract` fences only cookie-authenticated browser mutations
 ([details](product-integration.md#api-contract-revision)).
@@ -1196,8 +1280,8 @@ Canonical: `packages/contracts/src/work-claims.ts`,
 ### 3.12 Usage allowances constrain debits, not authority
 
 Org admins set budgets; workspace admins split members. Counters permit
-overshoot, not reservations; shares may oversubscribe. Default-off
-`OPENGENI_USAGE_ALLOWANCES_ENABLED` gates producers until consumers enforce.
+overshoot, not reservations; shares may oversubscribe.
+`OPENGENI_USAGE_ALLOWANCES_ENABLED=false` (default `true`) opts out of new policies.
 Canonical: [`usage-allowances.md`](usage-allowances.md).
 
 Read-only authorization and counter projections do not mint write capabilities:
@@ -1307,10 +1391,12 @@ provider require boundaries without requiring a full runtime dependency tree.
 ### 4.1 Request and event path
 
 1. `apps/api` establishes perimeter, trace, authentication, workspace/grant.
+   iOS app inference admission checks the signed-in person's current
+   [AI processing consent](product-integration.md#native-app-ai-processing-consent).
 2. Routes call `@opengeni/core`; validated state/events/queue/control/audit/wake
    intent commit in Postgres.
-3. Child spans time creation; fanout/wake overlap post-commit;
-   both settle before response reload. Notifications never prove admission:
+3. Child spans time creation; fanout/wake start post-commit, detached from
+   the response; the wake outbox repairs a lost wake. Notifications never prove admission:
    queued turns/pending Agent Steer cannot acknowledge durable wakes without
    attempt-fenced Postgres claims.
 4. Workflows dispatch durable obligations. Workers claim turns/register attempts
@@ -1348,6 +1434,14 @@ Large or high-frequency bytes take separate paths:
 Realtime: [`run-lifecycle.md`](run-lifecycle.md); public transport:
 [`../packages/sdk/README.md`](../packages/sdk/README.md). Azure Live adaptation:
 `packages/sdk/src/azure-live-transport.ts` and `apps/api/src/azure-live.ts`.
+Native ringing prepares session data and a microphone-free local SDP offer.
+Only hosts advertising a native silent-audio gate, with matching server support,
+also establish the provider connection in a call-bound `preparing` mode. That
+mode does not pause chat work or publish call lifecycle events; Answer promotes
+the winning phone and releases its held context bridge. Other hosts still acquire
+the microphone and connect on Answer. Provider configuration caching, cleanup,
+native capability requirements and the measured setup boundary are described in
+[`realtime call setup`](design/realtime-call-setup.md).
 
 ### 4.3 Dependency direction
 
@@ -1435,7 +1529,7 @@ flowchart LR
 Send and Steer create durable turn intent. A normal human Send is promoted to
 Steer-equivalent replacement only when the active, unpaused, admissible branch
 is waiting with no live attempt: in `requires_action`, or in
-`waiting_capacity` on a parked subscription turn (`sendTakesOverActiveWait`);
+`waiting_capacity` on a parked provider turn (`sendTakesOverActiveWait`);
 checked-out queue edits, paused sessions, and other active lifecycle states
 keep ordinary Send ordering. Human prompts are the reorderable
 queue surface; machine-origin inputs remain typed records and join a turn only
@@ -1446,6 +1540,11 @@ input whose durable pending-event sequence was inside the resume attempt's
 frozen start boundary. Pause blocks
 admission without pretending that physical execution has already stopped.
 Cancel fences a session subtree and is terminal for the affected sessions.
+
+A definitive API-key credit refusal parks the accepted turn on the same durable
+capacity waiter as an unusable subscription account. Ordinary machine inputs
+remain pending and do not advance the provider recheck timer. See
+[Run lifecycle](run-lifecycle.md) for the exact-turn resume and notification rules.
 
 Steer inserts ahead of every queued Send and replaces the current direction.
 An ownerless current turn (approval, human input, recovery or capacity wait) is
@@ -1548,6 +1647,19 @@ keeps the earlier behaviour: it inserts the interruption row, moves the row to
 the head and stops the live attempt now, including tool calls in flight. The
 workspace setting `busySend` (`queue` by default) and the composer's `busySend`
 option only choose which of the two an ordinary Send uses while a turn runs.
+Under `busySend: "steer"` the composer does not decide from its own copy of the
+session: it submits `delivery: "steer_or_send"` (on the Steer route or a draft
+submit), and `submitHumanPromptInTransaction` resolves it under the same branch
+and queue locks that start and settle turns. It becomes a Steer when the branch
+is active, not admission-blocked, the message is not waiting for a machine owner,
+and either a turn is active or a runnable queued turn is about to start; in that
+"just starting" case the Steer is ordered behind the first runnable turn (and any
+Steers already behind it) so that turn claims first and hands over at its first
+model step. Otherwise it is a plain Send: an idle session starts a turn and a
+paused one queues without being resumed. Only the resolved `steer` or `send` is
+recorded on the event, turn and routing; the request hash keeps `steer_or_send`,
+so an exact retry replays the first decision and the same key with another
+delivery is refused.
 
 Active compaction is the other exception: while a claimed standalone
 compaction is running, or an ordinary attempt's latest compaction landmark is
@@ -1668,6 +1780,12 @@ Tool approval and structured human input durably interrupt execution. The worker
 retains exact protocol state without pairing unfinished calls into model history.
 Responses bind the pending request, target turn, execution generation, requester,
 and current authorization.
+Pending secret questions project save destinations separately from the frozen
+question. The database shares the asking turn's vault reach between this
+projection, answer admission, and live-attempt reference resolution.
+Verified external users acting through `asUser()` with `secrets:write` can
+answer into their own vault when that reach permits it; this does not confer
+native sign-in for other cards.
 
 See [Tool approvals](tool-approvals.md) for canonical policy, portable review and durable programmatic continuation.
 
@@ -1683,6 +1801,11 @@ Canonical: [`human-input.md`](human-input.md),
 Accepted turns freeze model choice, provider/deployment routing, billing,
 governance, initiating authority, and tool/connection delegations. Recovery
 reuses these snapshots, never mutable workspace defaults.
+
+Chat streaming completion is checked in `packages/runtime/src/model-provider-routing.ts`
+before the SDK can release tool calls: transport EOF alone is not completion.
+Missing primary-choice finish evidence stops without automatic replay; see
+[`model-providers.md`](model-providers.md).
 
 Built-in tool and MCP-server defaults inherit independently when their
 `settings.sessionToolDefaults` key is absent. Arrays, including empty ones,
@@ -1734,10 +1857,17 @@ errors or a failure of every catalog entry. See [startup decisions and measureme
 
 Always-visible first-request local tools (closed set): `exec_command`,
 `write_stdin`, `apply_patch`, `view_image`, `skill_read`, `repository_skill_read`,
-`request_human_input`, `list_models` (lists, never switches models),
-[`privacy_facts`](privacy-facts.md) (privacy and data-handling facts), optional
-[`code_search`](code-search.md), and optional provider
-[`web_search`/`web_fetch`](web-search.md). Authorized first-party harness control
+`request_human_input`, optional [`code_search`](code-search.md), and optional
+provider [`web_search`/`web_fetch`](web-search.md). `list_models` (lists, never
+switches models) and [`privacy_facts`](privacy-facts.md) (privacy and
+data-handling facts) follow the session's frozen first-request tools revision
+(`sessions.first_request_tools_revision`, migration 1513): sessions from before
+it keep both in every request; newer sessions find them through tool search by
+exact name whenever the turn has the search router for other tools, and keep
+them in the request when it does not, so they never bring the router on their
+own. From revision 2, `tool_result_read` (the reader of tool results too large
+to show whole) is in every request instead of behind search; earlier sessions
+keep it deferred. Authorized first-party harness control
 tools (`opengeni__goal_*` lifecycle, `opengeni__command_read`/`command_wait`,
 `opengeni__wait_for_input`) are also always visible; the `opengeni` server then
 joins the first-request barrier. Other non-MCP functions/non-eager MCP schemas require search.
@@ -1785,6 +1915,11 @@ Knowledge, artifacts, notifications and any new first-party tool) never resolve
 them: they store or forward reference text, and the receiving work resolves it
 at its own execution boundary. Only a short, justified list of first-party
 tools receives values (`packages/runtime/src/secret-argument-resolution.ts`).
+A shared service connection (a workspace API-key connection whose stored
+headers are references) resolves in the connection resolver for each request,
+as the `service_connection` vault principal with the workspace's own reach
+(`packages/core/src/domain/vaults/service-connection-credentials.ts`; see
+[`secrets.md`](secrets.md#shared-service-connections)).
 Opt-in credential profiles (workspace, plus session additions children inherit)
 name variables whose references the attempt's resolver turns into values for
 each command's own environment at the same boundary
@@ -1828,7 +1963,9 @@ Discovery uses field-aware retrieval and optional generic decision-model selecti
 The shared typed predicate/choice/score interface is `@opengeni/decisions`, used by
 both discovery and the code-search judge. Deployment-owned Jev, OpenAI Decisions
 or OpenRouter Decisions credentials are explicit, separate from conversational
-models. See [`decision-models.md`](decision-models.md) for configuration, usage and
+models. The public stateless API reuses the same configured adapter, with an optional
+independent public model category that defaults to the shared model and never
+changes agent decisions. See [`decision-models.md`](decision-models.md) for configuration, usage and
 verified provider boundaries; no ordinary-chat inference fallback is implied.
 Native Responses routes retain hosted search and native function loading; generic
 routes return compact alternatives and append selected schemas after the result.
@@ -1858,10 +1995,9 @@ Library, Instructions and Review tabs on the Knowledge page (`/state`).
 `apps/web/src/components/knowledge/knowledge-page.tsx` owns that page's
 navigation, including old Files, Skills, Memory and Documents links (a Documents
 `?authority=` link keeps its scope as the Library filter). Agent learning has one
-home per scope in the web app: workspace and private-chat defaults (plus the
-owner-only organization identity row) on Settings > Agent learning (also opened
+home per scope in the web app: workspace and private-chat defaults on Settings > Agent learning (also opened
 from Knowledge's ⋯ menu), and one
-chat's override in the session dock's Agent tab beside its identity and
+chat's override in the session dock's Settings tab beside its identity and
 capabilities (`packages/react/src/app/components/session/agent-configuration-panel.tsx`);
 the composer's Chat settings opens that tab. Groups appear
 as collections; detailed finding types are optional browsing metadata. File previews, revision-pinned
@@ -1898,6 +2034,14 @@ Canonical: [`knowledge.md`](knowledge.md),
 [`artifact-engine.md`](artifact-engine.md), and
 [`artifact-collaboration.md`](artifact-collaboration.md).
 
+The sidebar's links and groups are one `sidebar_layouts` row per workspace
+default plus one per person's overlay (hide, add, order), merged and
+access-filtered by `packages/core/src/application/sidebar-layout.ts` from the
+pure model in `packages/contracts/src/sidebar-layout.ts`. Apps opened from it
+render as pages (`apps/$appId/$`) kept open by `AppPages` in
+`packages/react/src/app/routes/app-page.tsx`. Canonical:
+[`sidebar-layout.md`](sidebar-layout.md).
+
 ### 5.7 Usage, limits, and billing
 
 Organization credit alerts use `packages/db/src/billing-credit-notifications.ts`
@@ -1913,6 +2057,15 @@ because a recipient is a workspace administrator. See
 [credit notifications](credit-notifications.md) for thresholds, delivery ambiguity,
 API/SDK and the transaction-compatible top-up enqueue seam.
 
+Opt-in automatic credit top-ups use the API's
+`apps/api/src/billing-auto-top-up-maintenance.ts` keyset discovery loop and the
+tagged billing webhook handlers. Both construct the same durable payment service
+with `packages/db/src/billing-auto-top-up-notifications.ts` as the shared outbox
+adapter. Fresh-charge activation is independent of recovery: reserved payments
+and undelivered terminal notifications continue reconciling while the feature is
+off. See [automatic credit top-ups](automatic-credit-top-ups.md) for consent,
+canonical PaymentIntent recovery, tax-inclusive caps and the invoice boundary.
+
 Connected subscriptions serve app-origin work on qualifying paid plans, with
 no usage fee. API-origin work refuses them at admission and before model calls;
 omitted API models skip subscription defaults. Origin is inherited by children,
@@ -1925,10 +2078,14 @@ Model-scoped promotions retain offer identity and initial eligibility on each gr
 Audited `credit_promotion_policy_revisions` can update coverage for existing and
 new scoped grants without a restart. Each paid call retains its admitted revision
 for settlement; the next call reads current policy. `packages/db/src/credit-balances.ts` owns the general/promotional split and
-eligible balance calculation. Model settlement serializes by account, consumes
-eligible grants before general credits, and inserts `credit_debit_allocations`
-with the idempotent debit in one transaction. A settled zero-cost receipt cannot
-be charged later on retry. Non-model resources spend general credits only.
+eligible balance calculation. Model settlement charges the response's full price
+after use (`applyCreditDebitAfterUse`), like other Opengeni-funded resources: it
+serializes by account, consumes eligible grants before general credits, and
+inserts `credit_debit_allocations` with the idempotent debit in one transaction.
+Whatever grants do not cover is taken from general credit, which may go below
+zero; later grants and top-ups net against it. A retry never charges a settled
+response again, including a zero-cost or capped receipt from earlier releases.
+Non-model resources spend general credits only.
 Legacy grants remain unrestricted. Stripe checkout metadata records scoped status and initial eligibility
 before the customer confirms; webhook and status recovery share fulfillment.
 Deployment policy, activation order and customer flow: [scoped promotional
@@ -2045,20 +2202,22 @@ Manifests and `.changeset/config.json` own publication; this map describes respo
 | --- | --- | --- |
 | `apps/api` | `@opengeni/api-router` | Hono HTTP composition, middleware, routes, MCP transport, SSE, and API-side control adapters over core |
 | `apps/worker` | `@opengeni/worker-bundle` | Temporal workflows, control/turn activities, agent execution, maintenance pumps, and worker lifecycle |
-| `apps/web` | `opengeni-web` | Stock React/Vite operator console consuming the public SDK and React packages |
+| `apps/web` | `opengeni-web` | Stock React/Vite operator console consuming the public SDK and React packages, including Opengeni Console under `/console` ([`opengeni-console.md`](opengeni-console.md)) |
 | `apps/desktop` | `@opengeni/desktop-app` | Opengeni desktop app for macOS, Windows and Linux, built on `@opengeni/desktop` |
 | `apps/browser-extension` | `@opengeni/browser-extension` | Browser attachment extension; a leaf client, not session authority ([README](../apps/browser-extension/README.md), [privacy](../apps/browser-extension/PRIVACY.md)) |
-| `apps/site-gateway` | `@opengeni/site-gateway` | Cloudflare Worker serving published Sites on `<label>.<sites domain>`: host lookup, viewer sign-in cookies, signed forwarding to `/v1/site-runtime`, short generation-keyed HTML caching and edge headers; no authorization of its own ([README](../apps/site-gateway/README.md)) |
+| `apps/site-gateway` | `@opengeni/site-gateway` | Cloudflare Worker serving published Sites on `<label>.<sites domain>`: host lookup, viewer sign-in cookies, signed forwarding to `/v1/site-runtime`, short generation-keyed HTML caching and edge headers; no authorization of its own ([README](../apps/site-gateway/README.md)). Self-hosted, the same code runs on workerd from the Helm chart ([`self-hosted-app-runtime.md`](self-hosted-app-runtime.md)) |
 | `apps/mobile` | Standalone Expo app `opengeni-mobile` (own `bun.lock`) | iOS and Android client: web sign-in for its own app credential, accounts, workspace switching, settings, and push; a leaf client ([README](../apps/mobile/README.md)) |
 
 The standalone `apps/api` entrypoint installs a one-shot fatal process
 boundary before configuration or dependency startup. Startup failures,
 unhandled promise rejections, and uncaught exceptions emit only reviewed
 structural diagnostics plus an opaque correlation id, drain accepted OTLP
-exports for a bounded interval, and then exit nonzero. Exception messages,
-stacks, enumerable fields, and arbitrary rejection values never cross the
-public telemetry boundary. Embedded API composition does not install process
-handlers because its host owns process lifecycle. One class is survivable once
+exports for a bounded interval, and then exit nonzero. The fatal log also
+includes a reviewed cause class and code and up to three reviewed source
+locations without requiring an exporter. Exception messages, raw stacks,
+arbitrary fields and rejection values never cross the public telemetry boundary.
+Embedded API composition does not install process handlers because its host
+owns process lifecycle. One class is survivable once
 the API is serving: an unhandled rejection that only reports a lost database
 connection (`isDatabaseConnectionLoss` in `packages/db/src/persistence-errors.ts`:
 SQLSTATE 57P01-57P03/08xxx, exact node-postgres socket-loss sentences, and
@@ -2081,7 +2240,7 @@ behind a generic 500, so its session lookups run through
 | `packages/contracts` | `@opengeni/contracts` | Cross-boundary schemas, enums, permissions, events, capability descriptors, and tokens |
 | `packages/connect` | `@opengeni/connect` | Framework-neutral connection setup, navigation, polling and account-selection contracts |
 | `packages/config` | `@opengeni/config` | Settings parsing, validation, defaults, and derived runtime configuration |
-| `packages/network` | `@opengeni/network` | DNS-pinned, bounded credential-bearing HTTP transport and shared MCP OAuth discovery semantics |
+| `packages/network` | `@opengeni/network` | DNS-pinned, bounded credential-bearing HTTP transport, deployment exact-host private-network exceptions ([configuration](workspace-integrations.md#trusted-private-network-destinations)), and shared MCP OAuth discovery semantics |
 | `packages/decisions` | `@opengeni/decisions` | Provider-neutral predicate/choice/score model interface and OpenAI/OpenRouter typed Decisions transports; no conversational fallback |
 | `packages/jev` | `@opengeni/jev` | Existing Jev client, adapter to the shared decision-model interface, and provider-neutral `code_search` engine |
 | `packages/core` | `@opengeni/core` | Framework-neutral access, domain, billing, and dependency seams |
@@ -2099,6 +2258,7 @@ behind a generic 500, so its session lookups run through
 | `packages/vaults-bitwarden` | `@opengeni/vaults-bitwarden` | Bitwarden and Vaultwarden vault provider over the server's client API with the account's personal API key; decrypts locally, keeps no values, loaded only by dynamic import from the API and worker |
 | `packages/codemode` | `@opengeni/codemode` | Attempt-frozen programmatic tool catalog and execution client |
 | `packages/ogtool` | `@opengeni/ogtool` | CLI over the Codemode catalog and journal |
+| `packages/cli` | `opengeni` | `opengeni` command-line interface: `agents deploy` (YAML agent files to an organization, through `PUT .../agents/by-key/:key/apply`) and `agents export`; ships the agent file JSON Schema (`schemas/agent.schema.json`, generated from `OrgAgentFile`) |
 | `packages/codex` | `@opengeni/codex` | Codex subscription authentication, transport, and provider normalization |
 | `packages/xai-subscription` | `@opengeni/xai-subscription` | SuperGrok/xAI subscription authentication and transport |
 | `packages/subscriptions` | `@opengeni/subscriptions` | Pure provider-neutral subscription policy: settings, eligibility, placement, failover order, quota model, adapter types |
@@ -2185,10 +2345,17 @@ rules with MCP, workers and embedded hosts.
 Composer submission's shared command, `packages/core/src/application/composer-submit.ts`,
 serves stock HTTP and in-process embedding hosts, owning validation, draft rotation,
 event append, turn routing, receipt/replay behavior, and the response contract.
-Web Send rebases drafts (including unavailable files), aligns
-file-only text with create, freezes edits, preserves late voice transcripts
-(`packages/react/src/hooks/use-voice-input.ts`, `packages/react/src/app/lib/use-new-session-draft.tsx`,
-`packages/react/src/app/routes/sessions-index.tsx`), and protects sibling drafts.
+Send wins over the saved draft: create and composer submit carry the content
+in the box and are never refused because the draft changed. The request's
+expected draft revision is only the basis for clearing the draft after
+acceptance, which happens only while the draft still holds what was sent, so a
+newer draft from another of the person's devices stays. Draft saves publish a
+content-free `workspace.drafts.changed` hint to the author's own workspace live
+stream; idle composers re-read and follow it, and autosave lands on top of a
+newer draft (latest typing wins). Web Send aligns file-only text with create,
+freezes edits and preserves late voice transcripts
+(`packages/react/src/hooks/use-voice-input.ts`, `packages/react/src/hooks/use-new-session-draft.ts`,
+`packages/react/src/app/routes/sessions-index.tsx`).
 
 Canonical: `apps/api/src/app.ts`, `apps/api/src/routes/`, and
 `packages/core/src/`.
@@ -2270,7 +2437,19 @@ colliding paths get identity-suffixed paths, and invalid definitions are
 skipped, each with a structured `tool_catalog_degraded` warning. Runtime MCP
 listing also collapses repeated tool names per server.
 Event metadata preserves identity and approvals. Local tools use the
-final combined attempt environment.
+final combined attempt environment. Agent Codemode paths are
+`[namespace, tool]` with the same readable server namespace as model wire names
+([MCP surfaces](mcp-surfaces.md#tool-names-the-name-to-call-and-the-name-to-ask-by));
+the workspace gateway behind Sites keeps `[serverId, tool]`. Codemode clients
+resolve reference names with `resolveCatalogTool` (`@opengeni/codemode`), and
+the native client mirrors it. A definition's in-process `discloses` hook names
+tools a model call makes available (a Skill's `tools:`); the lazy transport
+freezes them on the call like an entry tool's companions.
+A renamed first-party tool keeps its former name as a hidden alias that every
+name resolver accepts and no listing shows (the `site_*` tools are now
+`app_*`); see [MCP surfaces](mcp-surfaces.md#tool-names-the-name-to-call-and-the-name-to-ask-by).
+User-facing copy calls Sites "apps" and integrations "connected tools"; code
+identifiers, routes, tables and SDK names keep `site`.
 
 First-party contract projection, opacity checks, omission preservation:
 `apps/api/src/mcp/contract-input.ts`. Union diagnostics:
@@ -2283,6 +2462,25 @@ Preparation is singleflight per epoch; unchanged identities and Connected Machin
 skip it. No hooks replay, provider creation, or manifest changes.
 Wiring: `apps/worker/src/sandbox-routing.ts` and
 `apps/worker/src/activities/agent-turn/sandbox-runtime.ts`.
+
+Bundled shell tools: every placement's shell has `rg` and `jq` pinned by
+SHA-256 in `packages/runtime/src/sandbox/shell-tools-manifest.ts` (licence
+notices beside it): official release builds, except the Linux jq, a static musl
+build of the official jq source that `scripts/build-static-jq.sh` reproduces
+and `agent/vendor/jq/` holds, because jq's own Linux builds link glibc. Their
+directory is appended to the end of PATH, so a system copy always wins, and
+nothing is downloaded when a command runs. The machine agent embeds
+its own target's build (`agent/crates/opengeni-agent/src/shell_tools.rs`) and
+extends each command's PATH, covering compute sandboxes, selfhosted task
+containers, Connected Machines and run_on targets. For other managed backends
+the worker carries per-architecture Linux bundles and the `shell-tools` setup
+hook installs one beside the Codemode client (signed download, else the
+provider's file API; skipped when the image has both tools, and for a day
+after a box could not install them), at
+`/workspace/.opengeni/shell-tools/rg-<version>-jq-<version>`. The hook and the
+PATH line ride with the managed Codemode client, so an agent without Codemode
+on those backends keeps only the image's own tools. Image and release
+builds get the bytes from `scripts/fetch-shell-tools.ts`.
 
 Codemode adds attempt scope, active-attempt fencing, a durable operation journal,
 sandbox delivery and recovery. Programmatic review uses a linked durable action
@@ -2417,6 +2615,16 @@ Canonical: `packages/core/src/domain/github-action-policies.ts`,
 `apps/api/src/routes/github.ts`, and
 `apps/web/src/components/capabilities/use-github-integration.tsx`.
 
+Repositories mounted as the person (Your GitHub) reach GitHub through the API:
+Git through the personal smart-HTTP broker, and `gh` in managed sandboxes
+through the personal GitHub gateway, which adds the person's token per request
+and maps each REST or GraphQL request (and each push that deletes or rewrites a
+ref) to the same `github_personal` action policy, recording asks in
+`connector_action_requests`. Canonical: `apps/api/src/routes/personal-github-git-broker.ts`,
+`apps/api/src/routes/personal-github-gateway.ts`,
+`apps/api/src/integrations/github-gateway-requests.ts`, and the `gh` wrapper in
+`packages/runtime/src/index.ts`; see [`personal-github.md`](personal-github.md).
+
 Canonical: [`capabilities.md`](capabilities.md),
 [`integrations-design.md`](integrations-design.md),
 [`mcp-surfaces.md`](mcp-surfaces.md), and [`credentials.md`](credentials.md).
@@ -2439,6 +2647,22 @@ full observations; Code Mode receives local image handles. Human computer contro
 requires consent. Computer frames bind screenshot digest to controller/session/target;
 runtime, API and SDK independently verify. The browser extension only attaches;
 Lightpanda is semantic-only.
+
+Completed browser downloads use the same bounded-transfer pattern as recordings:
+browserd's download store joins in-flight exports by operation, retains completed
+receipts in SQLite, and keeps uploading when a request stops waiting. The save
+route opts into 202 upload progress with `respondAsync=true`; the SDK repeats the
+same operation until it gets the existing materialized-file receipt. Callers
+without that query keep the final-only response. Progress is transport-internal,
+not a new agent tool result. Workspace import still verifies size and SHA-256,
+replays an already-matching destination, and only replaces a differing file on
+the first authorized dispatch. Its command wait is 20 minutes (curl transfer
+timeout: 15 minutes), separate from the controller's one-minute default request.
+
+Managed Chromium serializes viewport actions with other actions on the same
+tab. A viewer can opt into fitting its panel; this cannot replace a tab's
+explicit viewport, and only viewer-fitted sizes carry to new tabs. The console
+only scales its frames and does not request a fit.
 
 `packages/browserd/src/page-protection.ts` owns the shared protected-field
 policy for DOM reads, editable-value confirmation and accessibility reads.
@@ -2537,13 +2761,18 @@ ungranted input, clipboard, power and display changes. Default frame/action
 convergence does not complete the legacy desktop-seat and producer migration.
 
 Connected Machine canaries [embed matching helpers](../scripts/bake-agent.sh).
-The install API refuses partial baked targets. Embedded helpers precede adjacent
-downloads. See [distribution](deployment.md#agent-binary-distribution).
+Only the agent is baked; the install API refuses partial baked targets and
+answers 404 for a baked target's standalone helpers. Embedded helpers precede
+adjacent downloads. See [distribution](deployment.md#agent-binary-distribution).
 
 Managed download tools use the existing explicit workspace-save API; bytes stay controller-private until saved.
 
 Linux managed-browser cleanup and recovery share exact profile/executable and
 process-birth checks in [`linux-process-identity.ts`](../packages/browserd/src/linux-process-identity.ts).
+Every process browserd leaves running beyond a single call (a managed browser,
+desktop helpers, Lightpanda) carries a controller-renewed lease and a guard in
+its own process scope that stops it once no controller holds or adopts it
+([`process-lease.ts`](../packages/browserd/src/process-lease.ts)).
 
 On a person's Linux machine, managed Chromium runs in its own network namespace
 bridged to the host by pasta ([`browser-network-isolation.ts`](../packages/browserd/src/browser-network-isolation.ts)),
@@ -2689,6 +2918,12 @@ separately from Documents/editable artifacts. Agents publish signed-upload IDs,
 without hashes/sizes. Source JSON allows 64 MiB; HTML follows storage limits.
 Retrieval yields download URLs; the opaque-origin srcDoc viewer/bridge also
 serves session docks, filtered before pagination by version `sourceSessionId`.
+A version may also carry the files of a split build (`asset_manifest`:
+content-addressed objects per workspace plus a random per-version token); its
+HTML gets a `<base href>` for that version's folder, served immutable by the
+gateway (`/_og/a/...`) and, for the console frame, by the API
+(`/v1/app-assets/...`), with the token as the capability since app frames send
+no credentials ([published-sites.md](published-sites.md#multi-file-apps)).
 
 Site Data gives each published Site persistent JSON collections and files
 (Postgres `site_data_*` tables behind the backend-neutral `SiteDataStore`,
@@ -2696,13 +2931,47 @@ bytes in object storage). Data belongs to the Site, not a version; collection
 access modes are enforced only in the API, Site frames reach it through the
 existing Site HTTP channel with host-pinned `current` routes only and always
 with viewer reach, and managers see it in the Site page's Data tab. See [`site-data.md`](site-data.md).
+App data changes (records added, changed or removed; Site SQL writes) are
+`app.*` facts in `workspace_activity_events`, written only while a "This
+workspace" source or a workspace webhook listens, so automations and webhooks
+react to them with the usual chain limit (`packages/db/src/app-activity-events.ts`).
+
+App data syncs fill Site Data from a connected tool without a model run. A
+sync is a scheduled task with action `app_sync`: the worker's dispatch records
+the run and queues it (`app_sync_queue`), and an executor loop in every API
+replica calls the tool through the workspace tool gateway as the owner or each
+opted-in person and writes through the Site Data write path (or the Site SQL
+service for a table target). Claims carry a lease token that every renewal and
+settle checks; `app_sync_keys` records the keys a sync wrote for
+`removeMissing`. Apps ask the platform host to confirm personal opt-ins
+(bridge `syncs.optIn`). See [`app-sync.md`](app-sync.md).
+
+App webhooks let other services post JSON into one shared collection of an
+app (`app_webhooks`, public `POST /v1/webhooks/apps/:workspaceId/:webhookId`,
+bearer secret or HMAC signature), written through the Site Data write path as
+`webhook:<id>` while the person who saved it still manages the app, so the
+normal change events fire. `site.notify` (inbox notifications from an app
+page) is routed but not enabled yet: its trigger calls an owner definer that
+writes chat-less inbox items and native push once a follow-up migration grants
+the runtime EXECUTE on it. See
+[`app-webhooks.md`](app-webhooks.md).
 
 Site SQL is the optional per-Site database next to it: one SQLite-backed
-Durable Object per Site in the Sites gateway Worker, reached only by the API
+Durable Object per Site in the Sites gateway Worker, stored in Cloudflare's EU
+jurisdiction (older databases move there on first use), reached only by the API
 through a signed internal gateway route. Postgres keeps the definitions
 (settings, migrations and named queries) so the database can be rebuilt; Site
 pages run only named queries with `:viewer` bound by the API. See
-[`site-data.md`](site-data.md#site-sql-optional-cloudflare-storage).
+[`site-data.md`](site-data.md#site-sql-optional-cloudflare-storage). Self-hosted,
+the gateway runs on workerd in the cluster with the databases on its volume
+([`self-hosted-app-runtime.md`](self-hosted-app-runtime.md)).
+
+App packages export an app's current version and data definitions (no data
+unless the author includes demo data) as one file and install it into another
+workspace as a new app, or upgrade an existing app in place (a dry-run plan,
+then only what is new; destructive changes need explicit confirmation). Files
+`app_export` stores for agents are recorded in `app_package_exports` and an
+API pump deletes them after 24 hours. See [`app-packages.md`](app-packages.md).
 
 Workspace/session discovery shares `/artifact-catalog` across Sites, editable
 artifacts, generated images, and published files, preserving existing content
@@ -2719,6 +2988,14 @@ require publishing and target-domain read authority ([library](artifact-library.
 
 Published-file links use `Markdown.artifactHref`; `retained-file-preview.tsx`
 previews media/PDF via authorized APIs; `sandbox:` opens the inspector.
+Workspace-aware Markdown resolves UUID `artifact:` references through the SDK's
+`resolveOpenGeniLinkTarget` before invoking the existing file/Site resolvers.
+One authenticated `artifact-catalog/:id/resolve` read checks both domains with
+their existing visibility rules and returns the kind; readable files retain
+precedence on UUID collisions. The paginated catalog is not an ID lookup.
+`artifact-link-scope.tsx` owns the React lookup lifecycle and retry; native hosts
+use the same SDK helper. Explicit console paths and 32-hex editable references
+remain synchronous and existing message text is never rewritten.
 Stored-byte routes share `http/user-content.ts` ([`artifact-library.md`](artifact-library.md)).
 
 Canonical: [`site-conversations.md`](site-conversations.md), [`artifact-engine.md`](artifact-engine.md),
@@ -2809,7 +3086,10 @@ not change accepted delivery. The lazy embedded voice entry reuses
 `SessionRealtimeControl` and its catalog rather than owning another call flow.
 
 `OpenGeniChat` uses the reusable `useNewConversation`/`NewConversationView`
-pair (`NewConversation` is the standalone assembled component). The stock
+pair (`NewConversation` is the standalone assembled component), keeping the
+controller above its view switch: from Send until creation settles it renders
+the conversation with a `null` id and the controller's `pendingPrompt`, and the
+same mounted conversation continues with the created id. The stock
 controller owns a click's immutable request/idempotency key, uncertain retry,
 scope fences, and unsent draft/file/policy handoff. `initialDraft` on the native
 composer seeds local content without inventing its server revision. Host
@@ -2875,6 +3155,13 @@ checks desktop/mobile chunks.
 
 Products use server-side SDK proxies/optional React surfaces; in-process
 embedding preserves boundaries.
+
+For human browser and computer viewers the product's session proxy authenticates
+the user as usual. Only attachment POSTs may carry its asserted, deployment-allowed
+viewer origin. The browser opens the returned, scoped frame transport directly;
+human actions still use the authenticated session proxy. This does not add an
+origin to API CORS or change console attachments. See
+[`product-integration.md`](product-integration.md#live-browser-and-computer-viewers).
 
 `.agents/skills/opengeni-client` guides implementation only. Product backends
 select end-user runtime Skills independently; never attach implementation guidance. See
@@ -3206,8 +3493,11 @@ Topics: [`README.md`](README.md).
 | Schedules | `packages/core/src/domain/scheduled-tasks.ts`, `apps/api/src/temporal-schedule-sync.ts`, `apps/worker/src/activities/scheduled-tasks.ts` | [`reliability-fixes.md`](reliability-fixes.md), [`scheduled-task-access.md`](scheduled-task-access.md), [`slack-bot.md`](slack-bot.md) |
 | Event-triggered automations | `packages/core/src/domain/event-triggers/` | [`automations-and-events.md`](design/automations-and-events.md) |
 | Child sessions or depth policy | `packages/core/src/domain/sessions.ts`, `packages/core/src/session-authorization.ts` | [`nested-agent-depth.md`](nested-agent-depth.md) |
-| Bots: chat description, avatar and bot templates | `packages/contracts/src/bots.ts`, `apps/api/src/mcp/session-profile-tools.ts`, `apps/api/src/routes/bot-templates.ts`, `packages/core/src/domain/bot-templates.ts`, `packages/db/src/bot-templates.ts` | [`bots.md`](bots.md) |
-| Agents (Slack agents and bot templates merged; expand/contract) | `packages/db/src/agents-schema.ts`, `packages/db/drizzle/1243_agents.sql`, `packages/db/drizzle/1244_session_agents.sql` | [`agents.md`](agents.md) |
+| Bots: chat description, avatar and bot templates | `packages/contracts/src/bots.ts`, `apps/api/src/mcp/session-profile-tools.ts`, `apps/api/src/routes/bot-templates.ts`, `packages/core/src/domain/bot-templates.ts`, `packages/db/src/agents.ts` (bot templates are agents) | [`bots.md`](bots.md) |
+| Agents (Slack agents and bot templates merged; expand/contract, legacy drop) | `packages/db/src/agents-schema.ts`, `packages/db/src/agents.ts`, `packages/db/drizzle/1243_agents.sql`, `packages/db/drizzle/1244_session_agents.sql`, `packages/db/drizzle/1380_agent_slack_install_workspace.sql` (contract), `packages/db/drizzle/1445_slack_agents_drop.sql` (legacy drop) | [`agents.md`](agents.md) |
+| Agents in the app: Agents page, agent page and form, composer agent chip, chat header chip, Slack availability | `packages/react/src/app/components/agents/`, `packages/react/src/app/lib/agents.tsx`, `packages/react/src/app/lib/composer-agent.tsx`, `packages/react/src/app/lib/session-agent.ts`, `apps/web/src/routes/agents.tsx`, `apps/web/src/components/agents/` | [`agents.md`](agents.md) |
+| Console agents (organization agents): data layer, management API, tool servers and end users' tool logins | `packages/contracts/src/organization-agents.ts`, `packages/db/src/organization-agents.ts`, `packages/db/drizzle/1505_organization_agents.sql`, `packages/core/src/domain/org-tool-servers.ts`, `apps/api/src/routes/organization-agents.ts` | [`agents.md`](agents.md#console-agents) |
+| Console agents at runtime: create, worker chats, claim gate, tool logins, publish moves | `packages/core/src/domain/org-agents.ts`, `packages/core/src/domain/org-agent-moves.ts`, `packages/db/src/organization-agent-runtime.ts`, `apps/worker/src/activities/agent-turn/org-agent-tool-logins.ts`, `apps/worker/src/activities/org-agent-publish-move.ts` | [`run-lifecycle.md`](run-lifecycle.md#organization-agents) |
 | Automatic or human session titles | `packages/contracts/src/session-titles.ts`, `apps/api/src/mcp/server.ts`, `packages/core/src/domain/sessions.ts`, `apps/worker/src/activities/agent-turn/session-title.ts`, `packages/db/src/` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Realtime browser conversation | `packages/sdk/src/realtime.ts`, `packages/react/src/realtime/`, `apps/api/src/session-realtime-context.ts` | [`run-lifecycle.md`](run-lifecycle.md), package READMEs |
 | Conversation target context / cross-session receipt reads | `packages/contracts/src/session-target.ts`, `packages/db/src/session-target.ts`, `apps/api/src/mcp/server.ts` | [`session-monitoring-mcp.md`](session-monitoring-mcp.md); non-authoritative context, existing Send/Steer delivery |
@@ -3228,6 +3518,8 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Advisory work discovery or durable work claims | `packages/contracts/src/work-claims.ts`, `packages/db/src/work-claims.ts`, `packages/db/src/index.ts`, `apps/api/src/` | [`work-discovery.md`](work-discovery.md), [`agent-session-authority.md`](agent-session-authority.md) |
 | Schema, repository, RLS, or migration | `packages/db/src/`, `packages/db/drizzle/` | [`force-rls-migration-backfills.md`](force-rls-migration-backfills.md) |
 | Organization, personal resources, or private sessions | `packages/db/src/`, `packages/core/src/access/` | [`organization-tenancy.md`](organization-tenancy.md) |
+| Human account deletion | `apps/api/src/routes/account-deletion.ts`, `apps/worker/src/workflows/account-deletion.ts`, `packages/db/src/account-deletion.ts` | [`account-deletion.md`](account-deletion.md) |
+| Opengeni Console review, managed workspaces, review level or audit log | `packages/contracts/src/console.ts`, `packages/db/src/console.ts`, `apps/api/src/routes/console.ts`, the web app's `/console` routes | [`opengeni-console.md`](opengeni-console.md) |
 | Organization API-key policies, presets, or shared-workspace scope | `packages/contracts/src/organization-access.ts`, `packages/core/src/access/`, `apps/api/src/routes/api-keys.ts` | [`product-integration.md`](product-integration.md#explicit-organization-key-policies) |
 | Organization recovery custody or workspace ownership | `packages/contracts/src/organization-recovery.ts`, `packages/db/src/organization-recovery.ts`, `apps/api/src/routes/organization-recovery.ts` | [`organization-recovery.md`](organization-recovery.md), [`organization-tenancy.md`](organization-tenancy.md) |
 | Vaults, `{{secret:…}}` references, secret delivery, or secret reads | `packages/contracts/src/vaults.ts`, `packages/core/src/domain/vaults/`, `packages/db/src/vaults.ts`, `packages/vaults/`, `apps/api/src/routes/vaults.ts` | [`secrets.md`](secrets.md) |
@@ -3262,13 +3554,18 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Knowledge retrieval, source preparation, or review | `packages/db/src/knowledge-entries.ts`, `packages/core/src/domain/knowledge*.ts`, `apps/api/src/routes/knowledge.ts` | [`knowledge.md`](knowledge.md), [`scoped-knowledge.md`](scoped-knowledge.md) |
 | Knowledge, Skills, instructions, organization identity, or Agent learning | `packages/db/src/`, `packages/runtime/src/workspace-governance.ts`, `packages/runtime/src/agent-instructions/` | [`workspace-state.md`](workspace-state.md) and the linked authority doc |
 | Editable artifacts | `packages/artifact-tool/`, `packages/core/src/domain/editable-artifacts/` | [`artifact-engine.md`](artifact-engine.md), [`artifact-collaboration.md`](artifact-collaboration.md) |
-| Site Data (Site collections, files, access modes, quotas) | `packages/db/src/site-data.ts`, `packages/db/src/site-data-policy.ts`, `apps/api/src/site-data/`, `apps/api/src/routes/site-data.ts`, `apps/api/src/mcp/site-data-tools.ts`, `packages/sdk/src/site-data.ts` | [`site-data.md`](site-data.md) |
+| App webhooks and app notifications (`site.notify`) | `packages/contracts/src/app-webhook.ts`, `packages/db/src/app-webhooks.ts`, `apps/api/src/app-webhooks/service.ts`, `apps/api/src/app-notify/service.ts`, `apps/api/src/routes/app-webhooks.ts`, `apps/api/src/mcp/app-webhook-tools.ts` | [`app-webhooks.md`](app-webhooks.md) |
+| App server code (`site.server.fetch`, Dynamic Workers) | `packages/contracts/src/app-server.ts`, `packages/db/src/app-server.ts`, `apps/api/src/app-server/`, `apps/api/src/routes/app-server.ts`, `apps/api/src/mcp/app-server-tools.ts`, `apps/site-gateway/src/app-server.ts`, `packages/sdk/src/site-server.ts` | [`app-server-code.md`](app-server-code.md) |
+| App data sync (no-model refresh of Site Data from a connected tool) | `packages/contracts/src/app-sync.ts`, `packages/db/src/app-sync.ts`, `apps/api/src/app-sync/service.ts`, `apps/api/src/routes/app-sync.ts`, `apps/api/src/mcp/app-sync-tools.ts`, `apps/worker/src/activities/scheduled-tasks.ts`, `packages/react/src/app/lib/app-sync-opt-in.tsx` | [`app-sync.md`](app-sync.md) |
+| Site Data (Site collections, files, access modes, quotas, App change events) | `packages/db/src/site-data.ts`, `packages/db/src/site-data-policy.ts`, `packages/db/src/app-activity-events.ts`, `apps/api/src/site-data/`, `apps/api/src/routes/site-data.ts`, `apps/api/src/mcp/site-data-tools.ts`, `packages/sdk/src/site-data.ts` | [`site-data.md`](site-data.md) |
+| App packages (export, install, upgrade with Skills and automations, updates and going back, the Apps page, export file cleanup, syncs hook) | `packages/contracts/src/app-package.ts`, `apps/api/src/app-packages/`, `apps/api/src/routes/app-packages.ts`, `apps/api/src/mcp/app-package-tools.ts`, `packages/react/src/app/routes/apps.tsx` | [`app-packages.md`](app-packages.md) |
 | Generated images or media | `apps/worker/src/activities/generated-images.ts`, `packages/contracts/src/image-generation.ts` | [`image-generation.md`](image-generation.md) |
 | Composer voice input and dictation | `packages/contracts/src/recordings.ts`, `apps/api/src/routes/recordings.ts`, `packages/react/src/hooks/use-voice-input.ts` | [`transcription.md`](transcription.md) |
-| Stateless single model calls (Chat Completions) or session titles | `apps/api/src/model-calls/`, `apps/api/src/routes/chat-completions.ts`, `packages/runtime/src/single-model-call.ts` | [`chat-completions.md`](chat-completions.md) |
+| Stateless model calls (chat and typed decisions) or session titles | `apps/api/src/model-calls/`, `apps/api/src/routes/chat-completions.ts`, `apps/api/src/routes/decisions.ts`, `packages/runtime/src/single-model-call.ts`, `packages/runtime/src/configured-decision-model.ts` | [`chat-completions.md`](chat-completions.md), [`model-inference.md`](model-inference.md) |
 | Composer draft submission or native embedding host seam | `packages/core/src/application/composer-submit.ts`, `apps/api/src/routes/sessions.ts`, `packages/react/src/embedded-session-client.ts` | [`embedding.md`](embedding.md), package READMEs, and §7.1 |
 | Providers and social connectors | `apps/api/src/integrations/`, `apps/api/src/mcp/server.ts`, `packages/core/src/application/new-session-drafts.ts`, `packages/network/src/mcp-oauth-discovery.ts`, `packages/github/` | [`integrations-design.md`](integrations-design.md), [`github-app.md`](github-app.md), [`google-drive.md`](google-drive.md), [`slack-bot.md`](slack-bot.md), [`social-connectors.md`](social-connectors.md), [`fiken.md`](fiken.md) |
-| Microsoft Teams delegated tools and bot conversations | `packages/capabilities/src/integration-definitions.ts`, `apps/api/src/integrations/teams-bot.ts`, `apps/api/src/integrations/teams-protocol.ts`, `apps/api/src/integrations/teams-group.ts`, `packages/db/src/teams-conversations.ts` | [`microsoft-teams-release-readiness.md`](microsoft-teams-release-readiness.md) |
+| Microsoft Teams delegated tools and bot conversations | `packages/capabilities/src/integration-definitions.ts`, `apps/api/src/integrations/teams-bot.ts`, `apps/api/src/integrations/teams-protocol.ts`, `apps/api/src/integrations/teams-group.ts`, `apps/api/src/integrations/teams-admin-proof.ts`, `apps/api/src/integrations/teams-onboarding-limit.ts`, `packages/db/src/teams-conversations.ts` | [`microsoft-teams-release-readiness.md`](microsoft-teams-release-readiness.md) |
+| Nango-backed integrations (backend switch, Connect, proxy, tools bridge, usage) | `packages/contracts/src/nango.ts`, `packages/capabilities/src/nango.ts`, `packages/db/src/nango-integrations.ts`, `packages/core/src/domain/nango-integrations.ts`, `packages/runtime/src/nango-transport.ts`, `packages/runtime/src/nango-tools-mcp.ts`, `apps/api/src/integrations/nango-connect.ts`, `scripts/operator/nango.ts` | [`nango.md`](nango.md) |
 | Slack user-token MCP tools and shared provider quota | `packages/runtime/src/slack-rest-mcp.ts`, `packages/contracts/src/slack-rest-mcp.ts`, `packages/db/src/slack-api-rate-limits.ts` | [`design/first-party-mcp-bridges.md`](design/first-party-mcp-bridges.md), [`slack-bot.md`](slack-bot.md) |
 | Slack app identity and icons | `packages/contracts/src/slack-bot-scopes.ts`, `scripts/generate-slack-bot-icons.ts`, `deploy/slack/` | [`slack-bot.md`](slack-bot.md) |
 | Slack bot availability, scheduled posting and prepared delivery | `packages/db/src/organization-slack-bots.ts`, `apps/api/src/routes/slack-bot-access.ts`, `apps/api/src/integrations/slack-bot.ts` | [`slack-bot.md`](slack-bot.md) |
@@ -3309,6 +3606,7 @@ release gate. See [merge batcher](merge-batcher.md) and [main CI](main-ci.md).
 | Build, CI, publishing, or release evidence | `package.json`, `.github/workflows/`, `scripts/release/` | [`../CONTRIBUTING.md`](../CONTRIBUTING.md), [`../AGENTS.md`](../AGENTS.md), [`main-ci.md`](main-ci.md) |
 | Merge batcher and batch CI | `scripts/batcher/`, `.github/workflows/merge-batcher.yml`, `.github/workflows/ci.yml` | [`merge-batcher.md`](merge-batcher.md), [`../AGENTS.md`](../AGENTS.md) |
 | Logs, traces, metrics, or dashboards | `packages/observability/`, `deploy/observability/` | [`application-observability.md`](application-observability.md), [`deployment.md`](deployment.md) Observability |
+| Per-turn timing profiles (where a turn's time went) | `packages/db/src/turn-timing-profile.ts`, `packages/db/src/turn-timing-profile-store.ts`, `apps/worker/src/activities/turn-timing-profiles.ts` | [`turn-timing-profiles.md`](turn-timing-profiles.md) |
 
 ---
 
@@ -3397,8 +3695,9 @@ auto-installs, and reuses source preview/pinned installation. Popular/trending
 feeds are excluded.
 
 Existing library installations remain manageable; uninstalled legacy entries
-are unadvertised. `bundled_default_skills` includes document parsing independently
-of editable-artifact tools.
+are unadvertised. `bundled_default_skills` includes document parsing and the
+`code-review` guide (adapted from OpenAI Codex's Apache-2.0 review rubric, see its
+`SOURCES.md`) independently of editable-artifact tools.
 
 Plugin marketplace discovery uses `scripts/refresh-plugin-catalog.ts` →
 `data/catalog/plugins-snapshot.json` → the workspace-authorized capabilities
@@ -3429,6 +3728,12 @@ generation checks. SQL scheduled-run admission and live claim lock the selected
 installation before its sharing row and validate the frozen sharing generation
 and target workspace; neither requires installing another bot locally. Personal Slack Add and Reconnect use distinct creation and
 exact-identity replacement semantics. See [Slack](slack-bot.md).
+A verified Slack event callback is recorded into the Slack event source of the
+bot's home workspace and of every workspace the live share covers
+(`packages/core/src/domain/event-triggers/slack-source.ts`, migrations 1538
+and 1552, one indexed lookup per callback once 1552's definer is granted);
+the shared workspaces' deliveries are written after Slack is acknowledged;
+see [Slack events for automations](slack-bot.md#slack-events-for-automations).
 
 Workspace `defaultExecutionTarget` selects the placement of new root chats.
 Explicit session placement and child inheritance take precedence. Schedules
@@ -3474,4 +3779,8 @@ against authenticated membership changes. Changes retire the old route rather
 than transferring history. Native admission rechecks all linked members, sender
 permissions and the exact group allowlist; each outbound part revalidates the
 provider roster. Personal routes and private-session authority remain separate.
+Welcome, help and unlink replies are fixed text chosen by installation and link
+state, never agent turns; agent replies carry Teams' AI label and feedback
+buttons, and feedback invokes are recorded as ordinary Opengeni feedback on the
+chat and turn.
 See [Teams release readiness](microsoft-teams-release-readiness.md).

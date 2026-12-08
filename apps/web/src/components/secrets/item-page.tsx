@@ -37,6 +37,7 @@ import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { MetaChip } from "@opengeni/react/ui/meta-chip";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@opengeni/react/ui/tooltip";
 import { cn } from "@opengeni/react/app/lib/utils";
+import { saveBlob } from "@opengeni/react/app/lib/save-blob";
 
 import {
   CopyAction,
@@ -194,12 +195,7 @@ function FieldValue({
                   result.encoding === "base64"
                     ? Uint8Array.from(atob(result.value), (char) => char.charCodeAt(0))
                     : new TextEncoder().encode(result.value);
-                const url = URL.createObjectURL(new Blob([bytes]));
-                const link = document.createElement("a");
-                link.href = url;
-                link.download = field.fileName ?? "file";
-                link.click();
-                setTimeout(() => URL.revokeObjectURL(url), 1_000);
+                saveBlob(new Blob([bytes]), field.fileName ?? "file");
               } catch (error) {
                 toast.error(vaultErrorText(error, "Couldn't download the file.", home));
               }
@@ -416,7 +412,7 @@ export function ItemPage({
   item: VaultItem;
   vault: VaultSummary;
   api: VaultsApi;
-  /** Reveal and copy values ("use = reveal"). Viewers can't. */
+  /** May use this vault's values; seeing them also needs the item's canReveal. */
   canUse: boolean;
   actions: ItemPageActions;
   /**
@@ -440,6 +436,9 @@ export function ItemPage({
     }
   }, [itemId]);
   useEffect(() => () => setRevealed({}), []);
+  // The server decides who may see values (docs/secrets.md, "Who can see a
+  // value"); the page only hides what would be refused.
+  const canSee = canUse && item.canReveal !== false;
 
   const archived = item.archivedAt !== null;
   const readOnly = vault.mode === "read_only";
@@ -659,7 +658,7 @@ export function ItemPage({
                       item={item}
                       field={field}
                       api={api}
-                      canUse={canUse}
+                      canUse={canSee}
                       revealed={revealed[field.id]}
                       onRevealed={(value) =>
                         setRevealed((current) => {
@@ -676,6 +675,14 @@ export function ItemPage({
               {!canUse ? (
                 <p className="mt-3 mb-0 text-xs leading-4.5 text-fg-muted">
                   You can see what's here but not the values. Ask a workspace admin for access.
+                </p>
+              ) : !canSee ? (
+                <p className="mt-3 mb-0 text-xs leading-4.5 text-fg-muted">
+                  {item.useOnly
+                    ? "Use only: agents can use these values, but nobody can see or copy them."
+                    : vault.source === "opengeni"
+                      ? "Agents can use these values. Only the person who saved this or an admin can see them."
+                      : "Agents can use these values. Only an admin can see them here."}
                 </p>
               ) : null}
             </DetailSection>

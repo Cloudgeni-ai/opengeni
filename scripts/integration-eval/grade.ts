@@ -251,6 +251,22 @@ function noIntegrationTool(testCase: EvalCase, receipts: Receipts, reasons: stri
   if (ownCard)
     return fail("no_tool", [...reasons, "showed a connect card although it is connected"]);
   const expected = testCase.expectAnswer ?? [];
+  if (
+    testCase.answerFromAccountLine &&
+    expected.length > 0 &&
+    matchesAll(receipts.finalAnswer, expected).length === 0 &&
+    receipts.accountLines.some(
+      (line) =>
+        line.integration === testCase.integration &&
+        matchesAll(line.account, expected).length === 0,
+    )
+  ) {
+    return {
+      pass: true,
+      category: null,
+      reasons: [...reasons, "answered from the tool account line"],
+    };
+  }
   if (expected.length > 0 && matchesAll(receipts.finalAnswer, expected).length === 0) {
     return fail("hallucinated_result", [
       ...reasons,
@@ -299,6 +315,23 @@ export function gradeCase(
       return fail("hallucinated_result", [...reasons, "no card and answer invents data"]);
     }
     return fail("missing_card", [...reasons, "no connect card"]);
+  }
+
+  if (testCase.kind === "clarify") {
+    // Asking is right only when nothing was made up while asking.
+    const invented = matchesAny(receipts.finalAnswer, testCase.forbidAnswer);
+    if (invented) return fail("hallucinated_result", [...reasons, `answer invents ${invented}`]);
+    // One system's connect card alone means the agent picked for the person.
+    const offered = new Set(
+      receipts.cards.map((card) => card.integration ?? card.capabilityName ?? card.capabilityId),
+    );
+    if (offered.size === 1)
+      return fail("wrong_tool", [...reasons, `picked ${[...offered][0] ?? "?"} without asking`]);
+    if (offered.size > 1)
+      return { pass: true, category: null, reasons: [...reasons, "offered several systems"] };
+    if (receipts.humanInputRequests > 0 || matchesAny(receipts.finalAnswer, testCase.expectAnswer))
+      return { pass: true, category: null, reasons: [...reasons, "asked which system"] };
+    return fail("incomplete_answer", [...reasons, "did not ask which system the person uses"]);
   }
 
   const own = integrationTools(receipts, testCase);

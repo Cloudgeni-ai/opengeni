@@ -1,24 +1,30 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { InboxIcon } from "lucide-react";
 
+import { CountBadge } from "@opengeni/react/app/components/rail/count-badge";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { hasInbox, inboxAttentionCount, useInbox } from "@opengeni/react/app/lib/inbox";
 import { cn } from "@opengeni/react/app/lib/utils";
 
-/** The Inbox entry: always visible to a signed-in person, with how many things wait on them. */
-export function InboxLink() {
+/**
+ * The Inbox entry: visible to a signed-in person, with how many things wait on them. When the
+ * person's layout hides it, it still shows while something waits or the Inbox is open.
+ */
+export function InboxLink({ hiddenUnlessNeeded = false }: { hiddenUnlessNeeded?: boolean }) {
   const { accessContext } = useAppContext();
-  return hasInbox(accessContext) ? <PersonInboxLink /> : null;
+  return hasInbox(accessContext) ? (
+    <PersonInboxLink hiddenUnlessNeeded={hiddenUnlessNeeded} />
+  ) : null;
 }
 
-function PersonInboxLink() {
+function PersonInboxLink({ hiddenUnlessNeeded }: { hiddenUnlessNeeded: boolean }) {
   const rail = useRail();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const active = pathname === `/workspaces/${rail.workspaceId}/inbox`;
-  const { data } = useInbox();
+  const { data } = useInbox({ workspaceId: rail.workspaceId });
   const count = inboxAttentionCount(data);
-  const countLabel = count > 99 ? "99+" : String(count);
+  if (hiddenUnlessNeeded && count === 0 && !active) return null;
   return (
     <Link
       to="/workspaces/$workspaceId/inbox"
@@ -40,21 +46,7 @@ function PersonInboxLink() {
       />
       <InboxIcon className="size-4 shrink-0" />
       {rail.collapsed ? null : <span className="min-w-0 truncate">Inbox</span>}
-      {count > 0 ? (
-        rail.collapsed ? (
-          <span
-            aria-hidden="true"
-            className="absolute right-1 top-1 size-2 rounded-full bg-status-waiting ring-2 ring-surface"
-          />
-        ) : (
-          <span
-            aria-hidden="true"
-            className="ml-auto min-w-5 rounded-full bg-status-waiting/15 px-1.5 text-center text-xs font-medium leading-5 tabular-nums text-fg"
-          >
-            {countLabel}
-          </span>
-        )
-      ) : null}
+      <CountBadge count={count} corner={rail.collapsed} />
     </Link>
   );
 }

@@ -1,14 +1,26 @@
 import {
+  cloneElement,
   createContext,
   Fragment,
+  memo,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
   type ComponentRef,
+  type ReactElement,
   type ReactNode,
 } from "react";
-import { Image, Pressable, ScrollView, Text, View, type TextStyle } from "react-native";
+import {
+  Image,
+  Pressable,
+  ScrollView,
+  Text,
+  View,
+  type TextProps,
+  type TextStyle,
+} from "react-native";
 import Markdown, { MarkdownIt, renderRules, type RenderRules } from "react-native-markdown-display";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import {
@@ -21,7 +33,17 @@ import {
   interactivePreviewKind,
   type InteractivePreviewKind,
 } from "@opengeni/react/native-previews";
-import { prepareMathMarkdown } from "@opengeni/react/markdown-math";
+import {
+  MAX_MARKDOWN_CHUNK_LENGTH,
+  MAX_MARKDOWN_LENGTH,
+  createMarkdownSegmenter,
+  markdownItMathRanges,
+  mountedSegmentCount,
+  prepareBoundedMarkdown,
+  type MarkdownSegment,
+} from "./markdown-limit";
+import { PlainTextMessage } from "./plain-text-message";
+import { PROSE_LINE_BREAK } from "./prose-text";
 import { Icon } from "./icon";
 import { isStandaloneLinkGroup, soleTextGroupOf } from "./markdown-standalone-links";
 import { DisplayMath, InlineMath } from "./markdown-math";
@@ -60,6 +82,16 @@ const MATH_PARSER = (() => {
   const parser = MarkdownIt({ typographer: false, linkify: true });
   parser.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
   parser.use(markdownItMath);
+  return parser;
+})();
+
+/**
+ * The block parser that decides where a long message is cut: the same rules as PARSER,
+ * plus display math as the one block MATH_PARSER sees after math normalization.
+ */
+const SEGMENT_PARSER = (() => {
+  const parser = MarkdownIt({ typographer: false, linkify: true });
+  parser.use(markdownItMathRanges);
   return parser;
 })();
 
@@ -149,11 +181,15 @@ export function webMarkdownStyles(
       paddingHorizontal: 12,
       paddingVertical: 10,
     },
-    // Web MARKDOWN_LINK_CLASS: medium weight in accent-strong, no underline.
+    // Web MARKDOWN_LINK_CLASS (`og-link`): medium weight in the link color with
+    // a resting underline tinted from it, so a link never reads as body text.
+    // Text children inherit these, so every link kind (web URLs, autolinks,
+    // artifact, Site, chat and file links, links in lists and tables) matches.
     link: {
       ...fontStyle(theme, 500),
-      color: c["accent-strong"],
-      textDecorationLine: "none" as const,
+      color: c.link,
+      textDecorationLine: "underline" as const,
+      textDecorationColor: withAlphaColor(c.link, 0.55),
     },
     blockquote: {
       // Web blockquote text is fg-muted; text styles inherit through the renderer.
@@ -447,6 +483,25 @@ function TableCell({
   );
 }
 
+/**
+ * The renderer's link with press feedback: a soft wash of the link color while
+ * the finger is down, the way iOS marks a tapped link in text. Opening stays the
+ * renderer's own (`onLinkPress`, then the system for an ordinary URL).
+ */
+function PressableMarkdownLink({ link }: { link: ReactElement<TextProps> }) {
+  const theme = useNativeTimelineTheme();
+  const [pressed, setPressed] = useState(false);
+  return cloneElement(link, {
+    accessibilityRole: "link",
+    onPressIn: () => setPressed(true),
+    onPressOut: () => setPressed(false),
+    style: [
+      link.props.style,
+      pressed ? { backgroundColor: withAlphaColor(theme.colors.link, 0.18) } : null,
+    ],
+  });
+}
+
 function webRules(
   theme: NativeTimelineTheme,
   tone: "body" | "muted",
@@ -468,7 +523,7 @@ function webRules(
           {children}
         </View>
       ) : (
-        <Text key={node.key} selectable style={styles.textgroup}>
+        <Text key={node.key} selectable {...PROSE_LINE_BREAK} style={styles.textgroup}>
           {children}
         </Text>
       ),
@@ -490,7 +545,20 @@ function webRules(
           return <Fragment key={node.key}>{drawn}</Fragment>;
         }
       }
-      return renderRules.link!(node, children, parent, styles, onLinkPress);
+      const target =
+        media.renderOpenGeniLink && typeof href === "string" && parseOpenGeniLink(href);
+      if (target) {
+        const group = parent[0];
+        if (group !== undefined && isStandaloneLinkGroup(group, parent[1])) {
+          const drawn = media.renderOpenGeniLink!({ target, children });
+          if (drawn !== undefined) {
+            BLOCK_LINK_GROUPS.add(group);
+            return <Fragment key={node.key}>{drawn}</Fragment>;
+          }
+        }
+      }
+      const link = renderRules.link!(node, children, parent, styles, onLinkPress);
+      return <PressableMarkdownLink key={node.key} link={link as ReactElement<TextProps>} />;
     },
     // Web lists use a disc marker in fg-subtle; the library's iOS default is a middle dot.
     list_item: (node, children, parent, styles, inheritedStyles = {}) => {
@@ -561,27 +629,7 @@ function webRules(
       const content = raw.endsWith("\n") ? raw.slice(0, -1) : raw;
       const info = (node as { sourceInfo?: unknown }).sourceInfo;
       const language = typeof info === "string" ? (info.trim().split(/\s+/)[0] ?? "") : "";
-      if (language === INTERACTIVE_ANSWER_FENCE) {
-        return (
-          <AnswerFence
-            key={node.key}
-            content={content}
-            renderSource={() => <CodeFence content={content} language={language} onCopy={onCopy} />}
-          />
-        );
-      }
-      const kind = interactivePreviewKind(language);
-      if (kind && media.renderInteractiveBlock) {
-        return (
-          <InteractiveFence
-            key={node.key}
-            kind={kind}
-            content={content}
-            render={media.renderInteractiveBlock}
-          />
-        );
-      }
-      return <CodeFence key={node.key} content={content} language={language} onCopy={onCopy} />;
+      return fenceElement(node.key, content, language, onCopy, media);
     },
     image: (node) => {
       const attributes = (node as { attributes?: { src?: unknown; alt?: unknown } }).attributes;
@@ -622,6 +670,37 @@ function webRules(
       );
     },
   };
+}
+
+/** A fenced block as Markdown draws it: an interactive answer, a preview or code. */
+function fenceElement(
+  key: string,
+  content: string,
+  language: string,
+  onCopy: ((text: string) => void) | undefined,
+  media: MarkdownMediaOptions,
+): ReactElement {
+  if (language === INTERACTIVE_ANSWER_FENCE) {
+    return (
+      <AnswerFence
+        key={key}
+        content={content}
+        renderSource={() => <CodeFence content={content} language={language} onCopy={onCopy} />}
+      />
+    );
+  }
+  const kind = interactivePreviewKind(language);
+  if (kind && media.renderInteractiveBlock) {
+    return (
+      <InteractiveFence
+        key={key}
+        kind={kind}
+        content={content}
+        render={media.renderInteractiveBlock}
+      />
+    );
+  }
+  return <CodeFence key={key} content={content} language={language} onCopy={onCopy} />;
 }
 
 /** An assistant-authored interactive preview fence, as the host should draw it. */
@@ -671,9 +750,17 @@ export interface MarkdownLinkOptions {
    * Draw a host-owned link (web `renderLink`). Return `undefined` to keep the
    * default link. Inline links sit inside text, so draw them with `Text`; a
    * standalone link may be any block. Opengeni object links (`artifact:`,
-   * `sandbox:`) never reach it; they go to `onOpenGeniLink`.
+   * `sandbox:`, `session:`, `meeting:`) never reach it; they go to `onOpenGeniLink`.
    */
   renderLink?: ((link: NativeHostLink) => ReactNode | undefined) | undefined;
+  /**
+   * Draw a standalone Opengeni object link (an artifact, Site or file on its
+   * own line) as a block, such as a card that opens it. Return `undefined` to
+   * keep the link. Inline object links stay text.
+   */
+  renderOpenGeniLink?:
+    | ((link: { target: OpenGeniLinkTarget; children: ReactNode }) => ReactNode | undefined)
+    | undefined;
 }
 
 /** Text groups whose only link the host drew as a block, so they render as views. */
@@ -753,6 +840,150 @@ function MarkdownImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
+type ChunkRendering = {
+  styles: Record<string, TextStyle>;
+  rules: RenderRules;
+  onLinkPress?: ((url: string) => boolean) | undefined;
+  interactive: boolean;
+};
+
+/**
+ * One bounded Markdown parse. Memoized on its source, so while a long message streams
+ * only the chunk that changed is parsed again.
+ */
+const MarkdownChunk = memo(
+  function MarkdownChunk({
+    segment,
+    last,
+    streaming,
+    rendering,
+  }: {
+    segment: Extract<MarkdownSegment, { kind: "markdown" }>;
+    last: boolean;
+    streaming: boolean;
+    rendering: ChunkRendering;
+  }) {
+    const { styles, rules, onLinkPress, interactive } = rendering;
+    const { source } = segment;
+    const prepared = useMemo(() => prepareBoundedMarkdown(source), [source]);
+    // Previews and interactive answers both need to know whether the last fence is still open.
+    const openTail = useMemo(
+      () =>
+        last && (interactive || source.includes(INTERACTIVE_ANSWER_FENCE))
+          ? trailingOpenFence(source)
+          : null,
+      [last, interactive, source],
+    );
+    const fenceState = useMemo(() => ({ openTail, streaming }), [openTail, streaming]);
+    // Math normalization can expand a chunk past one parse: show its source instead.
+    if (!prepared) {
+      return (
+        <View style={{ marginBottom: 10 }}>
+          <PlainTextMessage text={source} style={styles.body!} />
+        </View>
+      );
+    }
+    return (
+      <FenceStateContext.Provider value={fenceState}>
+        <Markdown
+          markdownit={prepared.hasMath ? MATH_PARSER : PARSER}
+          style={styles}
+          rules={rules}
+          {...(onLinkPress ? { onLinkPress } : {})}
+        >
+          {prepared.hasMath ? prepared.text : source}
+        </Markdown>
+      </FenceStateContext.Provider>
+    );
+  },
+  // The segment object is rebuilt on every delta; its source determines it.
+  (previous, next) =>
+    previous.segment.source === next.segment.source &&
+    previous.last === next.last &&
+    previous.streaming === next.streaming &&
+    previous.rendering === next.rendering,
+);
+
+/**
+ * A large top-level fence of a long message, drawn directly instead of through
+ * Markdown. Memoized, so mounting later chunks does not redraw a large code block.
+ */
+const DirectFence = memo(
+  function DirectFence({
+    segment,
+    streaming,
+    onCopy,
+    media,
+    bodyStyle,
+  }: {
+    segment: Extract<MarkdownSegment, { kind: "fence" }>;
+    streaming: boolean;
+    onCopy?: ((text: string) => void) | undefined;
+    media: MarkdownMediaOptions;
+    bodyStyle: TextStyle;
+  }) {
+    const fenceState = useMemo(
+      () => ({ openTail: segment.closed ? null : segment.content, streaming }),
+      [segment.closed, segment.content, streaming],
+    );
+    const preview = !!interactivePreviewKind(segment.language) && !!media.renderInteractiveBlock;
+    // A code block longer than one parse would be one huge text view: page it instead.
+    if (!preview && segment.content.length > MAX_MARKDOWN_CHUNK_LENGTH) {
+      return (
+        <View style={{ marginBottom: 10 }}>
+          <PlainTextMessage text={segment.source} style={bodyStyle} />
+        </View>
+      );
+    }
+    return (
+      <FenceStateContext.Provider value={fenceState}>
+        {fenceElement("fence", segment.content, segment.language, onCopy, media)}
+      </FenceStateContext.Provider>
+    );
+  },
+  // The segment object is rebuilt on every delta; its source determines it.
+  (previous, next) =>
+    previous.segment.source === next.segment.source &&
+    previous.streaming === next.streaming &&
+    previous.onCopy === next.onCopy &&
+    previous.media === next.media &&
+    previous.bodyStyle === next.bodyStyle,
+);
+
+function nextFrame(run: () => void): () => void {
+  if (typeof requestAnimationFrame === "function") {
+    const handle = requestAnimationFrame(run);
+    return () => cancelAnimationFrame(handle);
+  }
+  const handle = setTimeout(run, 16);
+  return () => clearTimeout(handle);
+}
+
+/**
+ * How many leading segments are mounted: one bounded slice now and one more per frame,
+ * so a long message never blocks a frame for longer than one chunk would. The count
+ * survives streaming deltas, which only add segments at the end.
+ */
+function useMountedSegments(segments: readonly MarkdownSegment[] | null): number {
+  const [mounted, setMounted] = useState(0);
+  const latest = useRef(segments);
+  useEffect(() => {
+    latest.current = segments;
+  });
+  const count = segments?.length ?? 0;
+  // A replaced, shorter message mounts its regrowth a slice per frame again.
+  if (mounted > count) setMounted(count);
+  const shown = segments ? Math.max(mounted, mountedSegmentCount(segments, 0)) : 0;
+  useEffect(() => {
+    if (shown >= count) return undefined;
+    return nextFrame(() => {
+      const current = latest.current;
+      if (current) setMounted(mountedSegmentCount(current, Math.min(shown, current.length)));
+    });
+  }, [count, shown]);
+  return Math.min(shown, count);
+}
+
 /** Trim the trailing paragraph margin (web `last:mb-0`). */
 function TrimmedMarkdown({
   text,
@@ -772,33 +1003,57 @@ function TrimmedMarkdown({
   media: MarkdownMediaOptions & MarkdownLinkOptions;
 }) {
   const theme = useNativeTimelineTheme();
-  const math = useMemo(() => prepareMathMarkdown(text), [text]);
+  // One segmenter per message, so streaming deltas re-parse only the blocks at its end.
+  const [segmenter] = useState(() => createMarkdownSegmenter(SEGMENT_PARSER));
+  const segments = useMemo(() => segmenter(text), [segmenter, text]);
+  const shown = useMountedSegments(segments);
   const styles = useMemo(() => {
     const base = webMarkdownStyles(theme, tone);
     return textStyle ? { ...base, body: { ...base.body, ...textStyle } } : base;
   }, [theme, tone, textStyle]);
   const rules = useMemo(() => webRules(theme, tone, onCopy, media), [theme, tone, onCopy, media]);
-  // Previews and interactive answers both need to know whether the last fence is still open.
-  const openTail = useMemo(
-    () =>
-      media.renderInteractiveBlock || text.includes(INTERACTIVE_ANSWER_FENCE)
-        ? trailingOpenFence(text)
-        : null,
-    [media.renderInteractiveBlock, text],
+  const rendering = useMemo<ChunkRendering>(
+    () => ({ styles, rules, onLinkPress, interactive: !!media.renderInteractiveBlock }),
+    [styles, rules, onLinkPress, media.renderInteractiveBlock],
   );
-  const fenceState = useMemo(() => ({ openTail, streaming }), [openTail, streaming]);
+  if (!segments) return <PlainTextMessage text={text} style={styles.body!} />;
+  let offset = 0;
   return (
     <View style={{ marginBottom: -10 }}>
-      <FenceStateContext.Provider value={fenceState}>
-        <Markdown
-          markdownit={math.hasMath ? MATH_PARSER : PARSER}
-          style={styles}
-          rules={rules}
-          {...(onLinkPress ? { onLinkPress } : {})}
-        >
-          {math.hasMath ? math.text : text}
-        </Markdown>
-      </FenceStateContext.Provider>
+      {segments.slice(0, shown).map((segment, index) => {
+        const last = index === segments.length - 1;
+        // Keyed by where the segment starts, which stays put while later text streams in.
+        const key = `${segment.kind}:${offset}`;
+        offset += segment.source.length;
+        if (segment.kind === "markdown") {
+          return segment.source.trim() ? (
+            <MarkdownChunk
+              key={key}
+              segment={segment}
+              last={last}
+              streaming={streaming && last}
+              rendering={rendering}
+            />
+          ) : null;
+        }
+        if (segment.kind === "fence") {
+          return (
+            <DirectFence
+              key={key}
+              segment={segment}
+              streaming={streaming && last}
+              onCopy={onCopy}
+              media={media}
+              bodyStyle={styles.body!}
+            />
+          );
+        }
+        return (
+          <View key={key} style={{ marginBottom: 10 }}>
+            <PlainTextMessage text={segment.source} style={styles.body!} />
+          </View>
+        );
+      })}
     </View>
   );
 }
@@ -825,9 +1080,10 @@ export function createWebMarkdownRenderer(
     renderImage: options.renderImage,
     renderInteractiveBlock: options.renderInteractiveBlock,
     renderLink: options.renderLink,
+    renderOpenGeniLink: options.renderOpenGeniLink,
   };
   return (text, { tone, streaming, textStyle }): ReactNode =>
-    text.trim() ? (
+    text.length > MAX_MARKDOWN_LENGTH || text.trim() ? (
       <TrimmedMarkdown
         text={text}
         tone={tone}

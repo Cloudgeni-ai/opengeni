@@ -1,4 +1,10 @@
 import type { IntegrationDefinition } from "@opengeni/capabilities";
+import type { ConnectResultPageText } from "@opengeni/config";
+import {
+  MICROSOFT_ADMIN_CONSENT_STATE,
+  microsoftAdminConsentUrl as adminConsentUrl,
+} from "@opengeni/contracts/connect";
+import { connectResultPage } from "./connect-finished-page";
 
 /**
  * Microsoft 365 organizations can require an administrator to approve an app
@@ -10,29 +16,39 @@ import type { IntegrationDefinition } from "@opengeni/capabilities";
  */
 
 /** State value that marks the admin-consent round trip on the shared callback. */
-export const MICROSOFT_ADMIN_CONSENT_STATE = "microsoft_admin_consent";
+export { MICROSOFT_ADMIN_CONSENT_STATE };
 
-const GRAPH_RESOURCE = "https://graph.microsoft.com";
-const OIDC_SCOPES = new Set(["offline_access", "openid", "profile", "email"]);
 // AADSTS65001 consent missing, 90093/90094/90095 the user may not grant these
 // permissions and an administrator has to.
 const ADMIN_REQUIRED_CODES = /AADSTS(65001|90093|90094|90095)\b/;
 
-/** Organization-wide approval link an administrator opens to approve the app. */
+/**
+ * The scopes one consent for these services asks for, each once and the first
+ * service's own first. A person's sign-in and the administrator approval link
+ * both take their scopes from here (over `providerConsentDefinitions`), so the
+ * sign-in never asks for a permission the approval left out.
+ */
+export function consentScopesForDefinitions(
+  definitions: readonly IntegrationDefinition[],
+): string[] {
+  return [...new Set(definitions.flatMap((definition) => definition.authentication.scopes))];
+}
+
+/**
+ * Organization-wide approval link an administrator opens to approve the app,
+ * for the Graph permissions of every given definition at once, so approving
+ * mail also covers calendar and a person adding it later needs no new approval.
+ */
 export function microsoftAdminConsentUrl(input: {
   clientId: string;
   redirectUri: string;
-  definition: IntegrationDefinition;
+  definitions: readonly IntegrationDefinition[];
 }): string {
-  const scopes = input.definition.authentication.scopes
-    .filter((scope) => !OIDC_SCOPES.has(scope))
-    .map((scope) => (scope.includes("://") ? scope : `${GRAPH_RESOURCE}/${scope}`));
-  const url = new URL("https://login.microsoftonline.com/organizations/v2.0/adminconsent");
-  url.searchParams.set("client_id", input.clientId);
-  url.searchParams.set("scope", scopes.join(" "));
-  url.searchParams.set("redirect_uri", input.redirectUri);
-  url.searchParams.set("state", MICROSOFT_ADMIN_CONSENT_STATE);
-  return url.toString();
+  return adminConsentUrl({
+    clientId: input.clientId,
+    redirectUri: input.redirectUri,
+    scopes: consentScopesForDefinitions(input.definitions),
+  });
 }
 
 /** True when Microsoft says only an administrator can grant the requested access. */
@@ -55,7 +71,7 @@ export function microsoftAuthorizationNotGranted(input: {
       state: "failed",
       error: {
         code: "admin_consent_required",
-        message: `Your organization requires a Microsoft 365 administrator to approve this app first. Send your administrator this approval link: ${input.adminConsentUrl} After they approve, connect again.`,
+        message: `Your organization requires a Microsoft administrator to approve this app first. Send your administrator this approval link: ${input.adminConsentUrl} After they approve, connect again.`,
         retryable: true,
       },
     };
@@ -72,23 +88,31 @@ export function microsoftAuthorizationNotGranted(input: {
   };
 }
 
-/** Result page an administrator lands on after the approval link. */
-export function microsoftAdminConsentResultPage(query: {
-  adminConsent?: string | undefined;
-  error?: string | undefined;
-}): Response {
+/**
+ * Result page an administrator lands on after the approval link, in the
+ * deployment's words (`OPENGENI_CONNECT_RESULT_PAGE_TEXT_JSON`).
+ */
+export function microsoftAdminConsentResultPage(
+  query: {
+    adminConsent?: string | undefined;
+    error?: string | undefined;
+  },
+  text: ConnectResultPageText = {},
+): Response {
   const granted = query.adminConsent?.toLowerCase() === "true" && !query.error;
-  const title = granted ? "Approved" : "Not approved";
-  const body = granted
-    ? "People in your organization can now connect their Microsoft 365 accounts. Ask them to connect again."
-    : "Microsoft did not record an approval. Open the approval link again with a Microsoft 365 administrator account.";
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5;color:#1f2328}h1{font-size:1.4rem}</style></head><body><h1>${title}</h1><p>${body}</p><p>You can close this window.</p></body></html>`;
-  return new Response(html, {
+  return connectResultPage({
+    text,
     status: granted ? 200 : 400,
-    headers: {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store",
-      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
-    },
+    title: granted
+      ? (text.adminApprovedTitle ?? "Approved")
+      : (text.adminNotApprovedTitle ?? "Not approved"),
+    lines: [
+      granted
+        ? (text.adminApprovedBody ??
+          "People in your organization can now connect. Ask them to try again.")
+        : (text.adminNotApprovedBody ??
+          "Microsoft did not record an approval. Open the approval link again with a Microsoft administrator account."),
+      text.closeWindow ?? "You can close this window.",
+    ],
   });
 }

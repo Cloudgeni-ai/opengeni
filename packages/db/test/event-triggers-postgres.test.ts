@@ -11,11 +11,13 @@ import {
 } from "@opengeni/contracts";
 import {
   appendSessionEvents,
+  BODY_HASH_DEDUPE_WINDOW_MS,
   bootstrapWorkspace,
   bindGitHubInstallationRepositories,
   claimEventTriggerDispatch,
   createDb,
   createEventSource,
+  createRecording,
   createScheduledTask,
   createScheduledTaskRun,
   createSession,
@@ -23,6 +25,8 @@ import {
   deleteEventSource,
   enqueueSessionTurn,
   eventOccurrenceProducerKey,
+  eventProducerOwnerOnly,
+  eventSummariesForReader,
   findAppEventSource,
   getEventOccurrenceForRun,
   getEventRunOccurrence,
@@ -39,8 +43,10 @@ import {
   listGitHubEventRoutes,
   listInboundEvents,
   listWorkspaceActivityEventsForSource,
+  listWorkspaceRecordingEventsForSource,
   markEventOccurrenceStarted,
   markScheduledTaskRunFailedIfQueued,
+  recordScheduledTaskAdmissionRefusal,
   pruneEventIntake,
   recordEventDelivery,
   recordEventOccurrenceStartFailure,
@@ -48,8 +54,11 @@ import {
   resolveEventIngressRoute,
   retireExhaustedScheduledTask,
   reviewScheduledTaskBlockers,
+  deleteScheduledTask,
+  getScheduledTaskRevisionAuthority,
   setScheduledTaskEvents,
   updateEventSource,
+  updateRecording,
   updateScheduledTask,
   withWorkspaceRls,
   type DbClient,
@@ -101,7 +110,15 @@ async function workspace() {
 type Space = Awaited<ReturnType<typeof workspace>>;
 
 /** An automation; `owner` makes it a person's (runs then need that person's authority). */
-async function task(space: Space, options: { owner?: string; schedule?: unknown } = {}) {
+async function task(
+  space: Space,
+  options: {
+    owner?: string;
+    schedule?: unknown;
+    agentId?: string;
+    runMode?: "new_session_per_run" | "reusable_session";
+  } = {},
+) {
   return createScheduledTask(client.db, {
     accountId: space.accountId,
     workspaceId: space.workspaceId,
@@ -110,9 +127,15 @@ async function task(space: Space, options: { owner?: string; schedule?: unknown 
     status: "active",
     schedule: options.schedule ?? { type: "manual" },
     temporalScheduleId: `schedule-${crypto.randomUUID()}`,
-    runMode: "new_session_per_run",
+    runMode: options.runMode ?? "new_session_per_run",
     overlapPolicy: "buffer_one",
-    agentConfig: { prompt: "Look at what happened", resources: [], tools: [], metadata: {} },
+    agentConfig: {
+      prompt: "Look at what happened",
+      resources: [],
+      tools: [],
+      metadata: {},
+      ...(options.agentId ? { agentId: options.agentId } : {}),
+    },
     metadata: {},
     createdBy: options.owner
       ? { kind: "subject", subjectId: options.owner }
@@ -194,6 +217,15 @@ async function settings(space: Space, taskId: string) {
   return row;
 }
 
+/** Due again only by the claim's start deadline: a minute, unless its runs start. */
+async function expectStartDeadline(space: Space, taskId: string) {
+  const due = (await settings(space, taskId))?.dispatch_due_at;
+  expect(due).toBeTruthy();
+  const inMs = new Date(due!).getTime() - Date.now();
+  expect(inMs).toBeGreaterThan(50_000);
+  expect(inMs).toBeLessThanOrEqual(61_000);
+}
+
 async function makeDue(space: Space, taskId: string) {
   await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
     scoped.execute(
@@ -215,6 +247,15 @@ async function inboxStatuses(space: Space, taskId: string) {
 
 async function run(value: ScheduledTask, triggerType: "scheduled" | "event", producerKey: string) {
   const depth = await getNestedAgentDepthDeploymentPolicy(client.db);
+  // A person's automation runs with the authority its owner saved it with.
+  const causalHumanAuthority = value.ownerSubjectId
+    ? await getScheduledTaskRevisionAuthority(client.db, {
+        accountId: value.accountId,
+        workspaceId: value.workspaceId,
+        taskId: value.id,
+        taskAuthorityRevision: value.authorityRevision,
+      })
+    : null;
   const runId = crypto.randomUUID();
   return createScheduledTaskRun(client.db, {
     runId,
@@ -247,8 +288,8 @@ async function run(value: ScheduledTask, triggerType: "scheduled" | "event", pro
       },
       personalConnectionDelegations: [],
       personalResourceAuthoritySubjectId: null,
-      causalHumanSubjectId: null,
-      causalHumanAuthority: null,
+      causalHumanSubjectId: causalHumanAuthority?.subjectId ?? null,
+      causalHumanAuthority,
       xaiProviderAccountAuthoritySnapshot: { version: 1, scope: "workspace" },
       claudeProviderAccountAuthoritySnapshot: { version: 1, scope: "workspace" },
       claudeAuthoritySubjectId: null,
@@ -691,6 +732,160 @@ describe("deliveries and matching", () => {
       [],
     );
   });
+
+  test("one delivery starts one run per agent; its other automations record a skipped duplicate", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const reviewer = crypto.randomUUID();
+    const helper = crypto.randomUUID();
+    const oldest = await task(space, { agentId: reviewer });
+    const newer = await task(space, { agentId: reviewer });
+    const otherAgent = await task(space, { agentId: helper });
+    const noAgent = await task(space);
+    for (const automation of [newer, oldest, otherAgent, noAgent]) {
+      await setScheduledTaskEvents(client.db, {
+        ...space,
+        taskId: automation.id,
+        triggers: [{ sourceId: source.id, ...everything }],
+      });
+    }
+    const first = await deliver(space, source.id, [event("comment.created")]);
+    expect([...first.matchedTaskIds].sort()).toEqual([oldest.id, otherAgent.id, noAgent.id].sort());
+    expect(await inboxStatuses(space, oldest.id)).toEqual(["pending"]);
+    expect(await inboxStatuses(space, newer.id)).toEqual([]);
+    const skipped = await shared!.admin<{ status: string; error: string; trigger_type: string }[]>`
+      select status, error, trigger_type from scheduled_task_runs where task_id = ${newer.id}`;
+    expect([...skipped]).toEqual([
+      { status: "skipped", error: "duplicate_agent_run", trigger_type: "event" },
+    ]);
+    // The same automation wins every time, and a skipped duplicate is not a blocker.
+    const second = await deliver(space, source.id, [event("comment.created")]);
+    expect(second.matchedTaskIds).toContain(oldest.id);
+    expect(second.matchedTaskIds).not.toContain(newer.id);
+    // One skipped run per streak, not one per delivery.
+    const [{ count } = { count: 0 }] = await shared!.admin<{ count: number }[]>`
+      select count(*)::int as count from scheduled_task_runs where task_id = ${newer.id}`;
+    expect(count).toBe(1);
+    let reviewed: string[] | null = null;
+    await reviewScheduledTaskBlockers(client.db, space.workspaceId, newer.id, (review) => {
+      reviewed = review.runs.map((entry) => entry.id);
+      return { kind: "none", reviewedRunId: null };
+    });
+    expect(reviewed ?? []).toEqual([]);
+    // Pausing the winner lets the other automation of the agent run.
+    await updateScheduledTask(client.db, space.workspaceId, oldest.id, { status: "paused" });
+    const third = await deliver(space, source.id, [event("comment.created")]);
+    expect(third.matchedTaskIds).toContain(newer.id);
+  });
+
+  test("the run-per-agent rule is per event and per owner, and passes over a held-back automation", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const agentId = crypto.randomUUID();
+    const onIssues = await task(space, { agentId });
+    const onComments = await task(space, { agentId });
+    const someoneElse = await task(space, { agentId, owner: space.subjectId });
+    await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: onIssues.id,
+      triggers: [{ sourceId: source.id, ...everything, eventTypes: ["issue.opened"] }],
+    });
+    for (const automation of [onComments, someoneElse]) {
+      await setScheduledTaskEvents(client.db, {
+        ...space,
+        taskId: automation.id,
+        triggers: [{ sourceId: source.id, ...everything, eventTypes: ["comment.created"] }],
+      });
+    }
+    // Each event reaches one automation of the agent; none is dropped.
+    const both = await deliver(space, source.id, [event("issue.opened"), event("comment.created")]);
+    expect([...both.matchedTaskIds].sort()).toEqual(
+      [onIssues.id, onComments.id, someoneElse.id].sort(),
+    );
+    expect(await inboxStatuses(space, onComments.id)).toEqual(["pending"]);
+    const receipts = await shared!.admin<{ task_id: string }[]>`
+      select task_id from scheduled_task_runs where error = 'duplicate_agent_run'
+        and task_id in ${shared!.admin([onIssues.id, onComments.id, someoneElse.id])}`;
+    expect([...receipts]).toEqual([]);
+
+    // Both of the agent's workspace automations now take comments: the older
+    // one wins, unless the storm guard is holding it back.
+    await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: onIssues.id,
+      triggers: [{ sourceId: source.id, ...everything, eventTypes: ["comment.created"] }],
+    });
+    const comment = await deliver(space, source.id, [event("comment.created")]);
+    expect(comment.matchedTaskIds).toContain(onIssues.id);
+    expect(comment.matchedTaskIds).not.toContain(onComments.id);
+    await shared!.admin`update scheduled_task_event_settings set throttled_since = now()
+      where task_id = ${onIssues.id}`;
+    const held = await deliver(space, source.id, [event("comment.created")]);
+    expect(held.matchedTaskIds).toContain(onComments.id);
+    expect(held.matchedTaskIds).not.toContain(onIssues.id);
+  });
+});
+
+describe("body digests (webhooks without a delivery id)", () => {
+  async function age(space: Space, deliveryId: string) {
+    await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.execute(
+        sql`update event_deliveries set received_at = now() - interval '25 hours'
+          where id = ${deliveryId}`,
+      ),
+    );
+  }
+
+  test("the same body is a retry within the window and a new event after it", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const body = new TextEncoder().encode('{"status":"green"}');
+    const digest = createHash("sha256").update(body).digest("hex");
+    const send = () =>
+      recordEventDelivery(client.db, {
+        accountId: space.accountId,
+        workspaceId: space.workspaceId,
+        sourceId: source.id,
+        status: "accepted",
+        reason: null,
+        dedupeKey: `sha256:${digest}`,
+        dedupeWindowMs: BODY_HASH_DEDUPE_WINDOW_MS,
+        body,
+        bodyBytes: body.byteLength,
+        bodySha256: digest,
+        headers: {},
+        events: [event("status")],
+        match,
+        settleMs: 0,
+      });
+    const first = await send();
+    expect(first.duplicate).toBe(false);
+    expect(first.eventIds).toHaveLength(1);
+    const retry = await send();
+    expect(retry).toMatchObject({ duplicate: true, eventIds: [] });
+    expect(retry.delivery.id).toBe(first.delivery.id);
+    // A day later the same body is a new event, recorded once more.
+    await age(space, first.delivery.id);
+    const later = await send();
+    expect(later.duplicate).toBe(false);
+    expect(later.delivery.id).not.toBe(first.delivery.id);
+    expect(later.eventIds).toHaveLength(1);
+    expect((await send()).duplicate).toBe(true);
+    const listed = await listEventDeliveries(client.db, space.workspaceId, source.id, {
+      limit: 10,
+    });
+    expect(listed.deliveries).toHaveLength(2);
+  });
+
+  test("a sender's own delivery id stays the same delivery however late it repeats", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const first = await deliver(space, source.id, [event("a")], "webhook-id:fixed");
+    await age(space, first.delivery.id);
+    const repeated = await deliver(space, source.id, [event("a")], "webhook-id:fixed");
+    expect(repeated.duplicate).toBe(true);
+    expect(repeated.delivery.id).toBe(first.delivery.id);
+  });
 });
 
 describe("dispatch", () => {
@@ -719,12 +914,13 @@ describe("dispatch", () => {
     expect(dispatch.start).toHaveLength(1);
     const occurrenceId = dispatch.start[0]!.id;
     expect(await inboxStatuses(space, automation.id)).toEqual(["batched", "batched"]);
-    expect((await settings(space, automation.id))?.dispatch_due_at).toBeNull();
+    await expectStartDeadline(space, automation.id);
     // Nothing more to do until another event arrives.
     expect(await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id)).toEqual({
       start: [],
       throttleNotice: null,
       chainLimitNotice: null,
+      ownerOnlyNotice: null,
     });
     const occurrence = await getEventOccurrenceForRun(client.db, space.workspaceId, occurrenceId);
     expect(occurrence?.eventCount).toBe(2);
@@ -763,6 +959,103 @@ describe("dispatch", () => {
     await makeDue(space, automation.id);
     const retry = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
     expect(retry.start).toEqual([{ ...occurrence!, startAttempts: 1 }]);
+  });
+
+  test("a dispatcher that dies before starting its claimed run leaves it to the next claim", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("a")]);
+    const claimed = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(claimed.start).toHaveLength(1);
+    // The dispatcher crashes here: no start, no recorded failure. A minute later
+    // the automation is due again by itself and the same run comes back.
+    await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.execute(
+        sql`update scheduled_task_event_settings
+          set dispatch_due_at = dispatch_due_at - interval '61 seconds'
+          where task_id = ${automation.id}`,
+      ),
+    );
+    expect(
+      (await listDueEventTriggerTasks(client.db, 500)).some((due) => due.taskId === automation.id),
+    ).toBe(true);
+    const again = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(again.start.map((entry) => entry.id)).toEqual([claimed.start[0]!.id]);
+    // Once it starts, the deadline only costs one empty claim.
+    await markEventOccurrenceStarted(client.db, space.workspaceId, claimed.start[0]!.id);
+    await makeDue(space, automation.id);
+    expect(
+      (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id)).start,
+    ).toEqual([]);
+    expect((await settings(space, automation.id))?.dispatch_due_at).toBeNull();
+  });
+
+  test("a dispatcher that loses the claim leaves the winner's start deadline alone", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("a")]);
+    const deadline = async () =>
+      (
+        await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+          rawRows<{ at: Date | null }>(
+            scoped,
+            sql`select dispatch_start_deadline_at as at from scheduled_task_event_settings
+              where task_id = ${automation.id}`,
+          ),
+        )
+      )[0]?.at ?? null;
+    // Two dispatchers listed the automation as due; one claims its run.
+    const won = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(won.start).toHaveLength(1);
+    const marked = await deadline();
+    expect(marked).not.toBeNull();
+    // The other finds it no longer due (or locked) and claims nothing.
+    expect(
+      (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id)).start,
+    ).toEqual([]);
+    expect(await deadline()).toEqual(marked);
+    // So a new event still makes the automation due at once.
+    await deliver(space, source.id, [event("b")]);
+    const due = (await settings(space, automation.id))?.dispatch_due_at;
+    expect(new Date(due!).getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
+  });
+
+  test("the start deadline never holds new events back", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("a")]);
+    const [first] = (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id))
+      .start;
+    await markEventOccurrenceStarted(client.db, space.workspaceId, first!.id);
+    await deliver(space, source.id, [event("b")]);
+    const due = (await settings(space, automation.id))?.dispatch_due_at;
+    expect(new Date(due!).getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
+    const next = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(next.start).toHaveLength(1);
+  });
+
+  test("a failed start waits out its backoff, not the start deadline", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("a")]);
+    const [occurrence] = (
+      await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id)
+    ).start;
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      await recordEventOccurrenceStartFailure(
+        client.db,
+        space.workspaceId,
+        occurrence!.id,
+        "Temporal unavailable",
+      );
+      if (attempt === 5) break;
+      await makeDue(space, automation.id);
+      const retry = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+      expect(retry.start.map((entry) => entry.id)).toEqual([occurrence!.id]);
+    }
+    // Five failures back off 160 seconds, past the one-minute start deadline.
+    const due = new Date((await settings(space, automation.id))!.dispatch_due_at!).getTime();
+    expect(due).toBeGreaterThan(Date.now() + 120_000);
   });
 
   test("the storm guard holds events back and the next run carries them together", async () => {
@@ -961,6 +1254,7 @@ describe("dispatch", () => {
       start: [],
       throttleNotice: null,
       chainLimitNotice: null,
+      ownerOnlyNotice: null,
     });
     expect(await inboxStatuses(space, automation.id)).toEqual(["skipped"]);
   });
@@ -997,6 +1291,429 @@ describe("dispatch", () => {
     expect((await getScheduledTaskEvents(client.db, space.workspaceId, [automation.id])).size).toBe(
       0,
     );
+  });
+});
+
+describe("one run per subject, after a quiet period (migration 1873)", () => {
+  async function armed(
+    space: Space,
+    policy: { runPerSubject?: boolean; quietSeconds?: number | null; maxRunsPerHour?: number },
+    runMode?: "new_session_per_run" | "reusable_session",
+  ) {
+    const source = await webhookSource(space);
+    const automation = await task(space, runMode ? { runMode } : {});
+    const events = await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: automation.id,
+      triggers: [{ sourceId: source.id, ...everything }],
+      ...policy,
+    });
+    return { source, automation, events: events! };
+  }
+
+  async function force(write: (tx: postgres.TransactionSql) => Promise<unknown>) {
+    await shared!.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await write(tx);
+    });
+  }
+
+  /** Move every pending inbox row of the automation `seconds` into the past. */
+  async function age(taskId: string, seconds: number, where: "all" | "first" = "all") {
+    await force(
+      (tx) => tx`update scheduled_task_event_inbox
+        set created_at = created_at - make_interval(secs => ${seconds})
+        where task_id = ${taskId} and status = 'pending'
+          and (${where} = 'all' or id = (select id from scheduled_task_event_inbox
+            where task_id = ${taskId} and status = 'pending' order by created_at, id limit 1))`,
+    );
+  }
+
+  async function subjectsOf(space: Space, occurrenceId: string) {
+    const occurrence = await getEventOccurrenceForRun(client.db, space.workspaceId, occurrenceId);
+    return occurrence?.summaries.map((summary) => [summary.subject, summary.type]);
+  }
+
+  test("the policy is stored, read back, kept when omitted and cleared with null", async () => {
+    const space = await workspace();
+    const { source, automation, events } = await armed(space, {
+      runPerSubject: true,
+      quietSeconds: 120,
+    });
+    expect(events).toMatchObject({ runPerSubject: true, quietSeconds: 120 });
+    const kept = await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: automation.id,
+      triggers: [{ sourceId: source.id, ...everything }],
+      maxRunsPerHour: 10,
+    });
+    expect(kept).toMatchObject({ runPerSubject: true, quietSeconds: 120, maxRunsPerHour: 10 });
+    const cleared = await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: automation.id,
+      triggers: [{ sourceId: source.id, ...everything }],
+      runPerSubject: false,
+      quietSeconds: null,
+    });
+    expect(cleared).toMatchObject({ runPerSubject: false, quietSeconds: null });
+    const plain = await armed(space, {});
+    expect(plain.events).toMatchObject({ runPerSubject: false, quietSeconds: null });
+  });
+
+  test("events about different subjects start separate runs, each carrying its own events", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space, { runPerSubject: true });
+    const at = (seconds: number) => ({
+      occurredAt: new Date(Date.now() - 10_000 + seconds * 1000),
+    });
+    await deliver(space, source.id, [
+      event("opened", { subject: "acme/api#1", ...at(1) }),
+      event("opened", { subject: "acme/api#2", ...at(2) }),
+      event("synchronize", { subject: "acme/api#1", ...at(3) }),
+      event("ping", { subject: null, ...at(4) }),
+    ]);
+    const dispatch = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(dispatch.start).toHaveLength(3);
+    const groups = await Promise.all(dispatch.start.map((entry) => subjectsOf(space, entry.id)));
+    expect(groups).toEqual(
+      expect.arrayContaining([
+        [
+          ["acme/api#1", "opened"],
+          ["acme/api#1", "synchronize"],
+        ],
+        [["acme/api#2", "opened"]],
+        [[null, "ping"]],
+      ]),
+    );
+    expect(await inboxStatuses(space, automation.id)).toEqual([
+      "batched",
+      "batched",
+      "batched",
+      "batched",
+    ]);
+    await expectStartDeadline(space, automation.id);
+  });
+
+  test("without the policy every subject still shares one run", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space, {});
+    await deliver(space, source.id, [
+      event("opened", { subject: "acme/api#1" }),
+      event("opened", { subject: "acme/api#2" }),
+    ]);
+    const dispatch = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(dispatch.start).toHaveLength(1);
+  });
+
+  test("a quiet period waits until the burst settles, and at most three times its length", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space, { runPerSubject: true, quietSeconds: 60 });
+    await deliver(space, source.id, [event("synchronize", { subject: "acme/api#1" })]);
+    // The delivery makes it due once the quiet period could have passed.
+    const due = new Date((await settings(space, automation.id))!.dispatch_due_at!).getTime();
+    expect(due).toBeGreaterThan(Date.now() + 50_000);
+    await makeDue(space, automation.id);
+    const early = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(early.start).toEqual([]);
+    expect(await inboxStatuses(space, automation.id)).toEqual(["pending"]);
+    const rescheduled = new Date((await settings(space, automation.id))!.dispatch_due_at!);
+    expect(rescheduled.getTime()).toBeGreaterThan(Date.now() + 50_000);
+    // Another push 50 seconds later starts the quiet period again.
+    await age(automation.id, 50);
+    await deliver(space, source.id, [event("synchronize", { subject: "acme/api#1" })]);
+    await age(automation.id, 30);
+    await makeDue(space, automation.id);
+    expect(
+      (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id)).start,
+    ).toEqual([]);
+    // Quiet for a full period: one run carries both pushes.
+    await age(automation.id, 31);
+    await makeDue(space, automation.id);
+    const settled = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(settled.start).toHaveLength(1);
+    expect(await subjectsOf(space, settled.start[0]!.id)).toEqual([
+      ["acme/api#1", "synchronize"],
+      ["acme/api#1", "synchronize"],
+    ]);
+    await markEventOccurrenceStarted(client.db, space.workspaceId, settled.start[0]!.id);
+    // A steady stream still runs once its first event waited three periods.
+    await deliver(space, source.id, [event("synchronize", { subject: "acme/api#2" })]);
+    await age(automation.id, 181, "first");
+    await deliver(space, source.id, [event("synchronize", { subject: "acme/api#2" })]);
+    await makeDue(space, automation.id);
+    const capped = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(capped.start).toHaveLength(1);
+  });
+
+  test("a subject waits while its previous run is starting or its chat works; others go ahead", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space, { runPerSubject: true });
+    await deliver(space, source.id, [event("opened", { subject: "acme/api#1" })]);
+    const [first] = (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id))
+      .start;
+    // Its run has not started yet: a push to it waits, another pull request goes ahead.
+    await deliver(space, source.id, [
+      event("synchronize", { subject: "acme/api#1", occurredAt: new Date(Date.now() - 2_000) }),
+      event("opened", { subject: "acme/api#2", occurredAt: new Date(Date.now() - 1_000) }),
+    ]);
+    const meanwhile = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    // The first occurrence comes back as a start retry until it is marked started.
+    expect(meanwhile.start.map((entry) => entry.id)).toContain(first!.id);
+    const other = meanwhile.start.filter((entry) => entry.id !== first!.id);
+    expect(other).toHaveLength(1);
+    expect(await subjectsOf(space, other[0]!.id)).toEqual([["acme/api#2", "opened"]]);
+    expect((await inboxStatuses(space, automation.id)).sort()).toEqual([
+      "batched",
+      "batched",
+      "pending",
+    ]);
+    // Started, with a chat that is still working.
+    await markEventOccurrenceStarted(client.db, space.workspaceId, first!.id);
+    await markEventOccurrenceStarted(client.db, space.workspaceId, other[0]!.id);
+    const eventRun = await run(automation, "event", eventOccurrenceProducerKey(first!.id));
+    const session = await createSession(client.db, {
+      accountId: space.accountId,
+      workspaceId: space.workspaceId,
+      initialMessage: "Review it",
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      visibility: "workspace_shared",
+      subjectId: space.subjectId,
+      createdBy: { kind: "subject", subjectId: space.subjectId },
+    } as Parameters<typeof createSession>[1]);
+    await force(async (tx) => {
+      await tx`update scheduled_task_runs set status = 'dispatched', session_id = ${session.id}
+        where id = ${eventRun.id}`;
+      await tx`update sessions set status = 'running' where id = ${session.id}`;
+    });
+    await makeDue(space, automation.id);
+    const working = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(working.start).toEqual([]);
+    // It is checked again shortly.
+    const recheck = new Date((await settings(space, automation.id))!.dispatch_due_at!).getTime();
+    expect(recheck).toBeGreaterThan(Date.now() + 20_000);
+    expect(recheck).toBeLessThan(Date.now() + 40_000);
+    // The chat settles: the waiting push becomes its own run.
+    await force((tx) => tx`update sessions set status = 'idle' where id = ${session.id}`);
+    await makeDue(space, automation.id);
+    const after = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(after.start).toHaveLength(1);
+    expect(await subjectsOf(space, after.start[0]!.id)).toEqual([["acme/api#1", "synchronize"]]);
+    await expectStartDeadline(space, automation.id);
+  });
+
+  test("an automation that continues one chat never holds a subject for that chat", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space, { runPerSubject: true }, "reusable_session");
+    await deliver(space, source.id, [event("opened", { subject: "acme/api#1" })]);
+    const [first] = (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id))
+      .start;
+    await markEventOccurrenceStarted(client.db, space.workspaceId, first!.id);
+    // The kept chat is working on pull request 1.
+    const eventRun = await run(automation, "event", eventOccurrenceProducerKey(first!.id));
+    const session = await createSession(client.db, {
+      accountId: space.accountId,
+      workspaceId: space.workspaceId,
+      initialMessage: "Review it",
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      visibility: "workspace_shared",
+      subjectId: space.subjectId,
+      createdBy: { kind: "subject", subjectId: space.subjectId },
+    } as Parameters<typeof createSession>[1]);
+    await force(async (tx) => {
+      await tx`update scheduled_task_runs set status = 'dispatched', session_id = ${session.id}
+        where id = ${eventRun.id}`;
+      await tx`update sessions set status = 'running' where id = ${session.id}`;
+    });
+    // Pushes to both pull requests still start their runs; the overlap
+    // policy decides what the working chat does with them.
+    await deliver(space, source.id, [
+      event("synchronize", { subject: "acme/api#1", occurredAt: new Date(Date.now() - 2_000) }),
+      event("synchronize", { subject: "acme/api#2", occurredAt: new Date(Date.now() - 1_000) }),
+    ]);
+    await makeDue(space, automation.id);
+    const next = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(next.start).toHaveLength(2);
+    expect(await inboxStatuses(space, automation.id)).toEqual(["batched", "batched", "batched"]);
+  });
+
+  test("a chat that never settles holds its subject for at most two hours", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space, { runPerSubject: true });
+    await deliver(space, source.id, [event("opened", { subject: "acme/api#1" })]);
+    const [first] = (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id))
+      .start;
+    await deliver(space, source.id, [event("synchronize", { subject: "acme/api#1" })]);
+    expect(
+      (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id)).start.map(
+        (entry) => entry.id,
+      ),
+    ).toEqual([first!.id]);
+    await force(
+      (tx) => tx`update scheduled_task_event_occurrences
+        set created_at = now() - interval '121 minutes' where id = ${first!.id}`,
+    );
+    await makeDue(space, automation.id);
+    const released = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(released.start.map((entry) => entry.id)).toContain(first!.id);
+    expect(released.start).toHaveLength(2);
+  });
+
+  test("the storm guard counts each subject's run and holds the rest", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space, { runPerSubject: true, maxRunsPerHour: 2 });
+    await deliver(space, source.id, [
+      event("opened", { subject: "acme/api#1" }),
+      event("opened", { subject: "acme/api#2" }),
+      event("opened", { subject: "acme/api#3" }),
+    ]);
+    const dispatch = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(dispatch.start).toHaveLength(2);
+    expect(await inboxStatuses(space, automation.id)).toEqual(["batched", "batched", "pending"]);
+    expect((await settings(space, automation.id))?.throttled_since).toBeTruthy();
+    // The two runs must start within a minute; once they have, the rest
+    // wait for the hour.
+    await expectStartDeadline(space, automation.id);
+    for (const started of dispatch.start) {
+      await markEventOccurrenceStarted(client.db, space.workspaceId, started.id);
+    }
+    await makeDue(space, automation.id);
+    const held = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(held.start).toEqual([]);
+    const state = await settings(space, automation.id);
+    expect(new Date(state!.dispatch_due_at!).getTime()).toBeGreaterThan(Date.now() + 3_000_000);
+  });
+
+  test("a once-automation takes every subject in its one run", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const automation = await task(space);
+    await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: automation.id,
+      triggers: [{ sourceId: source.id, ...everything }],
+      once: true,
+      runPerSubject: true,
+    });
+    await deliver(space, source.id, [
+      event("opened", { subject: "acme/api#1" }),
+      event("opened", { subject: "acme/api#2" }),
+    ]);
+    const dispatch = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(dispatch.start).toHaveLength(1);
+  });
+});
+
+describe("a blocked automation with no chat tells its owner in the inbox (migrations 1562, 1571)", () => {
+  const sync = "opengeni_private.sync_scheduled_task_blocker_inbox_notice_v1(uuid)";
+
+  async function blockWith(
+    space: Space,
+    automation: ScheduledTask,
+    state: "paused" | "notified",
+  ): Promise<string> {
+    // A refused occurrence, as dispatch records it (no accepted execution).
+    const failed = await recordScheduledTaskAdmissionRefusal(client.db, {
+      workspaceId: space.workspaceId,
+      taskId: automation.id,
+      taskAuthorityRevision: automation.authorityRevision,
+      taskExecutionDigest: automation.executionDigest,
+      triggerType: "event",
+      producerKey: `scheduled-task-event:${crypto.randomUUID()}`,
+      reason: "scheduled_authority_unavailable",
+      retryable: false,
+    });
+    await reviewScheduledTaskBlockers(client.db, space.workspaceId, automation.id, () => ({
+      kind: "block",
+      state,
+      reason: "scheduled_agent_unavailable",
+      message: "Its agent was deleted or is no longer shared.",
+      blockedRunId: failed.id,
+      blockedSince: new Date(),
+      reviewedRunId: failed.id,
+      notice: null,
+    }));
+    return failed.id;
+  }
+
+  async function inbox(taskId: string) {
+    const rows = await shared!.admin<
+      {
+        status: string;
+        title: string;
+        subtitle: string;
+        body: string;
+        link: { url: string; label: string };
+        recipient_subject_id: string;
+        source_key: string;
+      }[]
+    >`select status, title, subtitle, body, link, recipient_subject_id, source_key
+      from opengeni_private.inbox_items
+      where session_id is null and source_key like ${`scheduled-task-blocker:${taskId}:%`}
+      order by created_at, source_key`;
+    return [...rows];
+  }
+
+  test("the runtime may sync the notice (1571)", async () => {
+    const [grant] = await shared!.admin<{ allowed: boolean }[]>`
+      select has_function_privilege('opengeni_app', ${sync}, 'EXECUTE') as allowed`;
+    expect(grant!.allowed).toBe(true);
+  });
+
+  test("the owner is told once per blocked episode, and it resolves when cleared", async () => {
+    const space = await workspace();
+    const automation = await task(space, { owner: space.subjectId });
+    // Refusals are recorded only while it is active, so the paused episode comes last.
+    const first = await blockWith(space, automation, "notified");
+    const [notice] = await inbox(automation.id);
+    expect(notice).toMatchObject({
+      status: "open",
+      title: "Automation needs attention",
+      subtitle: "When something happens",
+      body: "Its agent was deleted or is no longer shared.",
+      recipient_subject_id: space.subjectId,
+      source_key: `scheduled-task-blocker:${automation.id}:${first}`,
+      link: {
+        url: `/workspaces/${space.workspaceId}/automations?taskId=${automation.id}`,
+        label: "Open automation",
+      },
+    });
+    // A new blocked episode replaces it; the earlier one is settled.
+    const second = await blockWith(space, automation, "paused");
+    expect(
+      (await inbox(automation.id)).map((row) => [row.source_key.split(":").at(-1), row.status]),
+    ).toEqual([
+      [first, "resolved"],
+      [second, "open"],
+    ]);
+    expect((await inbox(automation.id)).at(-1)).toMatchObject({
+      title: "Automation paused itself",
+      body: "Its agent was deleted or is no longer shared. It stays paused until someone resumes it.",
+    });
+    await reviewScheduledTaskBlockers(client.db, space.workspaceId, automation.id, () => ({
+      kind: "clear",
+      reviewedRunId: null,
+    }));
+    expect((await inbox(automation.id)).every((row) => row.status === "resolved")).toBe(true);
+    // An automation no person owns tells nobody.
+    const unowned = await task(space);
+    await blockWith(space, unowned, "paused");
+    expect(await inbox(unowned.id)).toEqual([]);
+    // Deleting the automation settles its notice.
+    const moved = await task(space, { owner: space.subjectId });
+    await blockWith(space, moved, "notified");
+    expect((await inbox(moved.id)).map((row) => row.status)).toEqual(["open"]);
+    await deleteScheduledTask(client.db, space.workspaceId, moved.id);
+    expect((await inbox(moved.id)).every((row) => row.status === "resolved")).toBe(true);
   });
 });
 
@@ -1128,7 +1845,7 @@ describe("Opengeni's own events (migration 1105)", () => {
       workspaceId: space.workspaceId,
       sourceId,
       subjectId,
-      since: new Date(Date.now() - 10 * 60_000),
+      position: { since: new Date(Date.now() - 10 * 60_000), afterXact: "0", legacySince: null },
       limit: 100,
     });
     return read.events;
@@ -1351,7 +2068,12 @@ describe("Opengeni's own events (migration 1105)", () => {
     await markEventOccurrenceStarted(client.db, space.workspaceId, limited.start[0]!.id);
     await deliver(space, source.id, [event("loop again", { chainDepth: 5 })]);
     const again = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
-    expect(again).toEqual({ start: [], throttleNotice: null, chainLimitNotice: null });
+    expect(again).toEqual({
+      start: [],
+      throttleNotice: null,
+      chainLimitNotice: null,
+      ownerOnlyNotice: null,
+    });
     expect((await inboxStatuses(space, automation.id)).sort()).toEqual([
       "batched",
       "batched",
@@ -1376,5 +2098,192 @@ describe("Opengeni's own events (migration 1105)", () => {
       eventRetentionSeconds: 2_592_000,
     });
     expect((await facts(space)).map((fact) => fact.type)).toEqual(["turn.failed"]);
+  });
+
+  test("the feed says whether everyone in the workspace may see a chat or usage fact", async () => {
+    const space = await workspace();
+    const bob = await member(space);
+    const adaSource = await listen(space);
+    const bobSource = await listen(space, bob);
+    const privateChat = await chat(space, bob);
+    const sharedChat = await chat(space, bob, "workspace_shared");
+    // A shared chat row started in Bob's private Slack thread is his alone.
+    const slackChat = await chat(space, bob, "workspace_shared");
+    const connectionId = crypto.randomUUID();
+    await shared!.admin`insert into connections
+        (id, account_id, workspace_id, provider_domain, kind, status, credential_encrypted)
+      values (${connectionId}, ${space.accountId}, ${space.workspaceId}, 'slack.com',
+        'app_install', 'active', '\\x00'::bytea)`;
+    await shared!.admin`insert into slack_interactions
+        (account_id, workspace_id, connection_id, slack_team_id, slack_channel_id,
+         slack_thread_ts, route_key, triggering_provider_event_id, owning_subject_id,
+         visibility, session_reservation_id)
+      values (${space.accountId}, ${space.workspaceId}, ${connectionId}, 'T1', 'D1',
+        '1700000000.0001', ${`route-${crypto.randomUUID()}`}, 'Ev1', ${bob}, 'private',
+        (select root_session_id from sessions where id = ${slackChat.sessionId}))`;
+    await append(privateChat, space, "turn.completed", { output: "Private" });
+    await append(sharedChat, space, "turn.completed", { output: "Shared" });
+    await append(slackChat, space, "turn.completed", { output: "Slack DM" });
+    await shared!.admin`insert into opengeni_private.workspace_allowance_notifications
+        (account_id, workspace_id, period_key, subject_id, threshold, payload)
+      values (${space.accountId}, ${space.workspaceId}, ${`period-${crypto.randomUUID()}`},
+        ${bob}, 1, ${shared!.admin.json({ used: 10, limit: 10 })})`;
+    // Ada never hears Bob's private Slack thread, though its chat row is shared.
+    expect(
+      (await seen(space, adaSource.id, space.subjectId))
+        .filter((fact) => fact.sessionId !== null)
+        .map((fact) => fact.sessionId),
+    ).toEqual([sharedChat.sessionId]);
+    const bobSees = await seen(space, bobSource.id, bob);
+    expect(bobSees.map((fact) => [fact.sessionId, fact.sharedWithWorkspace])).toEqual([
+      [privateChat.sessionId, false],
+      [sharedChat.sessionId, true],
+      [slackChat.sessionId, false],
+      [null, false],
+      [null, false],
+    ]);
+  });
+
+  test("the feed says whether everyone in the workspace may see a meeting, as it is now", async () => {
+    const space = await workspace();
+    const source = await listen(space);
+    const actor = { workspaceId: space.workspaceId, subjectId: space.subjectId };
+    const meeting = async (title: string, visibility: "private" | "workspace") => {
+      const recordingId = crypto.randomUUID();
+      await createRecording(client.db, {
+        ...actor,
+        accountId: space.accountId,
+        recordingId,
+        title,
+        visibility,
+        tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+      });
+      return recordingId;
+    };
+    const privateMeeting = await meeting("Salary talk", "private");
+    const sharedMeeting = await meeting("Standup", "workspace");
+    const madePrivate = await meeting("Hiring plan", "workspace");
+    await updateRecording(client.db, { ...actor, recordingId: madePrivate, visibility: "private" });
+    const read = await listWorkspaceRecordingEventsForSource(client.db, {
+      workspaceId: space.workspaceId,
+      sourceId: source.id,
+      subjectId: space.subjectId,
+      position: { since: new Date(Date.now() - 10 * 60_000), afterXact: "0", legacySince: null },
+      limit: 100,
+    });
+    const sharedOf = new Map(
+      read.events.map((fact) => [fact.recordingId, fact.sharedWithWorkspace] as const),
+    );
+    expect(sharedOf.get(privateMeeting)).toBe(false);
+    expect(sharedOf.get(sharedMeeting)).toBe(true);
+    // Its earlier events were about a shared meeting; it is private now.
+    expect(sharedOf.get(madePrivate)).toBe(false);
+  });
+
+  test("a private event makes its run owner-only; other readers of the history see only which event", async () => {
+    const space = await workspace();
+    const bob = await member(space);
+    const source = await listen(space);
+    // A shared automation of the owner's, listening to their own "This workspace".
+    const automation = await task(space, { owner: space.subjectId });
+    expect(automation.visibility).toBe("workspace");
+    await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: automation.id,
+      triggers: [{ sourceId: source.id, ...everything }],
+    });
+    const transcriptReady = (title: string, visibility: string, secondsAgo: number) =>
+      event("recording.transcript.ready", {
+        occurredAt: new Date(Date.now() - secondsAgo * 1_000),
+        subject: title,
+        summary: `Transcript ready: ${title}`,
+        actor: { kind: "unknown", name: null },
+        data: { visibility, recordingId: crypto.randomUUID(), title },
+      });
+    const occurrenceOf = async (events: StoredEventInput[]) => {
+      await deliver(space, source.id, events);
+      const dispatch = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+      expect(dispatch.start).toHaveLength(1);
+      const id = dispatch.start[0]!.id;
+      await markEventOccurrenceStarted(client.db, space.workspaceId, id);
+      return (await getEventOccurrenceForRun(client.db, space.workspaceId, id))!;
+    };
+
+    const mixed = await occurrenceOf([
+      transcriptReady("Salary talk", "private", 2),
+      transcriptReady("Standup", "workspace", 1),
+    ]);
+    expect(mixed.summaries.map((summary) => [summary.subject, summary.ownerOnly])).toEqual([
+      ["Salary talk", true],
+      ["Standup", false],
+    ]);
+    const mixedKey = eventOccurrenceProducerKey(mixed.id);
+    expect(await eventProducerOwnerOnly(client.db, space.workspaceId, mixedKey)).toBe(true);
+    const history = mixed.summaries;
+    const owner = space.subjectId;
+    expect(
+      eventSummariesForReader(history, { ownerSubjectId: owner, readerSubjectId: bob }),
+    ).toEqual([
+      expect.objectContaining({
+        type: "recording.transcript.ready",
+        ownerOnly: true,
+        subject: null,
+        summary: "",
+        url: null,
+        actor: { kind: "unknown", name: null },
+      }),
+      expect.objectContaining({ subject: "Standup", summary: "Transcript ready: Standup" }),
+    ]);
+    expect(
+      eventSummariesForReader(history, { ownerSubjectId: owner, readerSubjectId: owner }).map(
+        (summary) => summary.subject,
+      ),
+    ).toEqual(["Salary talk", "Standup"]);
+    // A key or service reading the history is not the owner either.
+    expect(
+      eventSummariesForReader(history, { ownerSubjectId: owner, readerSubjectId: null })[0]
+        ?.summary,
+    ).toBe("");
+    // History stored before ownerOnly was stated keeps This workspace events from others.
+    const legacy = history.map(({ ownerOnly: _, ...rest }) => rest);
+    expect(
+      eventSummariesForReader(legacy, { ownerSubjectId: owner, readerSubjectId: bob }).map(
+        (summary) => summary.subject,
+      ),
+    ).toEqual([null, null]);
+    expect(
+      eventSummariesForReader(legacy, { ownerSubjectId: owner, readerSubjectId: owner }).map(
+        (summary) => summary.subject,
+      ),
+    ).toEqual(["Salary talk", "Standup"]);
+
+    const sharedOnly = await occurrenceOf([transcriptReady("Retro", "workspace", 1)]);
+    expect(sharedOnly.summaries[0]?.ownerOnly).toBe(false);
+    const sharedKey = eventOccurrenceProducerKey(sharedOnly.id);
+    expect(await eventProducerOwnerOnly(client.db, space.workspaceId, sharedKey)).toBe(false);
+    // An event that doesn't say counts as private.
+    const unsaid = await occurrenceOf([
+      event("turn.completed", { actor: { kind: "unknown", name: null }, data: {} }),
+    ]);
+    expect(unsaid.summaries[0]?.ownerOnly).toBe(true);
+  });
+
+  test("only This workspace events can be owner-only", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space, "private");
+    const automation = await task(space, { owner: space.subjectId });
+    await setScheduledTaskEvents(client.db, {
+      ...space,
+      taskId: automation.id,
+      triggers: [{ sourceId: source.id, ...everything }],
+    });
+    await deliver(space, source.id, [event("deploy", { data: { visibility: "private" } })]);
+    const dispatch = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    const occurrence = await getEventOccurrenceForRun(
+      client.db,
+      space.workspaceId,
+      dispatch.start[0]!.id,
+    );
+    expect(occurrence?.summaries[0]?.ownerOnly).toBeUndefined();
   });
 });

@@ -4,6 +4,7 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 
 mock.module("@tanstack/react-router", () => ({
+  useNavigate: () => () => Promise.resolve(),
   Link: ({
     children,
     to,
@@ -26,6 +27,7 @@ GlobalRegistrator.register();
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { Link } = await import("@tanstack/react-router");
 const { SettingsShell, settingsHomeLink } = await import("./settings-sidebar");
+const { foldAdvancedSettings } = await import("./settings-advanced");
 const { CpuIcon, SlidersHorizontalIcon, SparklesIcon } = await import("lucide-react");
 const originalMatchMedia = window.matchMedia;
 let narrow = true;
@@ -423,5 +425,76 @@ test("search finds settings by name and keeps the keyboard in the rail", async (
   } finally {
     await act(async () => root.unmount());
     container.remove();
+  }
+});
+
+test("Advanced stays folded until opened, and is open while it holds the current page", async () => {
+  narrow = false;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const sections = foldAdvancedSettings([
+    {
+      id: "workspace",
+      label: "Workspace",
+      groups: [
+        {
+          items: [
+            {
+              id: "workspace:general",
+              label: "General",
+              icon: SlidersHorizontalIcon,
+              link: <a href="#general" />,
+            },
+            {
+              id: "workspace:developer",
+              label: "Developer",
+              icon: SlidersHorizontalIcon,
+              link: <a href="#developer" />,
+            },
+          ],
+        },
+      ],
+    },
+  ]);
+  const render = async (activeId: string) =>
+    await act(async () =>
+      root.render(
+        <main>
+          <SettingsShell
+            label="Settings"
+            back={{ label: "Back to sessions", link: <a href="#back" /> }}
+            home={settingsHomeLink("workspace")}
+            sections={sections}
+            activeId={activeId}
+            currentPage="General"
+            currentScope="Workspace"
+            page={{ title: "General" }}
+          >
+            <p>Page body</p>
+          </SettingsShell>
+        </main>,
+      ),
+    );
+  const developer = () => container.querySelector('a[href="#developer"]');
+  const header = () =>
+    container.querySelector<HTMLButtonElement>('[data-settings-section="advanced"] button')!;
+  try {
+    await render("workspace:general");
+    expect(header().textContent).toBe("Advanced");
+    expect(header().getAttribute("aria-expanded")).toBe("false");
+    expect(developer()).toBeNull();
+    // No per-row buttons to move pages around.
+    expect(container.textContent).not.toContain("Move to More");
+    await act(async () => header().click());
+    expect(developer()).not.toBeNull();
+    await act(async () => header().click());
+    expect(developer()).toBeNull();
+
+    // A deep link to an Advanced page shows it open.
+    await render("workspace:developer");
+    expect(header().getAttribute("aria-expanded")).toBe("true");
+    expect(developer()).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
   }
 });

@@ -1,5 +1,9 @@
 # Organization tenancy foundation
 
+For self-offboarding during account erasure, sole-member organization closure,
+and the effect of an organization's retention policy, see
+[Self-service account deletion](account-deletion.md).
+
 This document is the current implementation map for the accepted
 [organization-tenancy ADR](design/organization-tenancy-slice-a-2026-08-11.md).
 
@@ -274,8 +278,7 @@ admins only). For each it says where it works (a machine or sandbox environment
 always works in the workspace it came from) and where it opens: in this
 workspace when it works here, else in the first workspace by name that it
 works in and the viewer can open, else nowhere. A caller those lists refuse
-(anyone but an organization owner or admin, or an agent acting as itself), or
-a server that has not granted a list yet (`complete: false`), gets the
+(anyone but an organization owner or admin, or an agent acting as itself) gets the
 organization ones that work in the current workspace, and the page says so.
 The Skills row counts the organization's Skills and says how many don't work
 here (the Skills list already holds those for the people who manage them).
@@ -762,7 +765,7 @@ The managed-human API surface is:
   with `/members`. External (`external_user:`) and service subjects, suspended
   and offboarded people, and other organizations never appear; outsiders get
   `403`. Until the deployment grants the definer it answers
-  `{ "available": false, "members": [] }`, and the People page tells members
+  `{ "available": false, "members": [] }`, and the organization Members page tells members
   only owners and admins can see who is there;
 - `PATCH /v1/organizations/:organizationId/workspaces/:workspaceId` plus its
   `/settings` route, `PUT
@@ -812,6 +815,48 @@ administrator for `opengeni:local/default`. Invitation and member lifecycle,
 private-session, and recovery operations remain managed-human-only. API keys,
 configured access, delegated bearers, services, and agents are rejected from
 the local exception.
+
+### Paged administration directory (1699)
+
+`GET /v1/organizations/:organizationId/overview` returns the organization, its
+role catalog, `workspaceCount` (every shared workspace) and one page of shared
+workspaces in name order, at most 200 (`limit`, 0 for the summary only).
+`nextCursor` reads the next page with the same `query`, a case-insensitive part
+of a workspace name. Each workspace carries `memberCount` and one page of its
+roster (`memberLimit`, default 100, at most 200); `organizationMembershipId`
+narrows every roster to one person. `GET
+/v1/organizations/:organizationId/workspaces/:workspaceId` reads one shared
+workspace and pages its roster with `memberCursor`; a Personal or unknown
+workspace is a 404. A cursor the server did not issue is a 422.
+
+Before migration 1699, `get_organization_administration_overview` returned
+every shared workspace and every roster in one response and refused the whole
+overview with SQLSTATE 54000 above 500 shared workspaces or 1000 access rows in
+one roster. Because the same function is the organization-administrator
+authority check for several routes, those routes failed for such an
+organization too. Migration 1699 keeps the function's name, signature and
+grants and replaces its body: each call reads one bounded page, taking the page
+request from the transaction-local setting `opengeni.organization_administration_page`
+(JSON), which it clears before anything else. With no setting it returns the
+first page, which stays within the old bounds, so the previous release keeps
+working during a rolling deploy. Authority-only callers request `limit: 0`.
+Migrations 1700 and 1701 add the indexes the pages seek on. The members list
+(`list_organization_administration_members`) previews at most 50 shared
+workspaces per member with `sharedWorkspaceCount`; its refusal above 1000
+members remains and maps to `422 limit_exceeded`. No designed size refusal is a
+500.
+
+Product users are not members. Since migration 1716 the members list leaves
+out `external_user:` memberships (the end users an embedding product manages
+through the API), and its 1000-member bound leaves them out too. Owners and
+admins read them with `GET /v1/organizations/:organizationId/product-users`
+(`q`, `cursor`, `limit` up to 100): the same definer with the
+`opengeni.organization_administration_members` setting
+`{ "kind": "product_users", ... }` returns one page ordered by source and then
+name, the name and email the product sent, the product's id, workspace
+previews and a total. Revoked memberships are left out. Suspend, restore and
+remove go through the member `PATCH` with the product user's `id`. The
+membership row and the subject prefix are unchanged, so no backfill is needed.
 
 ### Pre-registration invitations and signup convergence (0314)
 
@@ -864,18 +909,29 @@ setup. A reused link only redirects and never mints another session. `dual` and
 `broker` modes leave it off: there, sign-in belongs to the isolated browser
 transaction (see `docs/browser-login-session-sets.md`).
 
-This is a deliberate trade-off with two known edges. While an unused link is
-live (one hour), whoever holds it gets a session for a brand-new, empty
-account; anyone who can read that mailbox could already reset the password.
-The reverse case is pre-account takeover: someone signs up with another
-person's email and a password they know, and that person clicks the
-unsolicited link. Before auto sign-in the victim met a sign-in wall and had to
-reset the password, which revokes sessions and locks the other party out; now
-the victim is signed in and may start using an account whose password someone
-else holds. Every verification email therefore says to ignore it if the
-recipient did not create an Opengeni account. Signing in only when the link is
-opened in the browser that signed up would close that edge and remains a
-possible follow-up.
+While an unused link is live (one hour), whoever holds it gets a session for a
+brand-new, empty account; anyone who can read that mailbox could already
+reset the password. Every verification email also says to ignore it if the
+recipient did not create an Opengeni account.
+
+Verification proves who controls the address, not who chose the stored
+password, so only the newest sign-up's link verifies an address
+(`apps/api/src/auth/managed-sign-up-verification.ts`). While the address is
+unverified, every email sign-up for it replaces the account's password with
+its own, under the auth user's row lock, and the response is the same as for
+a new address. Every verification link (sign-up, repeated sign-up or a
+requested new email) carries a keyed digest of the password stored when it
+was sent, in its signed token. Following a link checks that digest against the
+stored password under the same lock: the current link verifies the address
+with that sign-up's password, from any browser or device (or a mail scanner
+that follows it first), and revokes existing sessions; a link from an earlier
+sign-up gets the ordinary invalid-link answer (`error=INVALID_TOKEN`) and the
+person can request a new email. A repeated sign-up's link keeps the callback
+URL that sign-up asked for. This closes pre-account takeover, where someone
+signs up with another person's address and a password they know and the owner
+later signs up and verifies the address: the owner's sign-up replaced that
+password and invalidated the earlier link. A sign-up never adds a password to
+an account created without one (for example through Google or GitHub).
 
 ### Post-sign-in organization setup and one-time invited-user setup (0348)
 
@@ -938,6 +994,13 @@ selectable there (client config carries no credential-readiness or policy
 signal), the step leads with starting to chat on that model and presents every
 connection or purchase as an optional upgrade. An unconfirmed or unreadable
 catalog shows the ordinary choice screen instead.
+On Stripe-billed deployments without starting credits, the step leads with the
+cheapest self-service paid plan from the runtime catalog (`GET
+/v1/billing/subscription/plans`): its price, monthly credit and seats, one
+primary checkout action, and the next plan as a secondary choice. Buying credits
+stays in the list of ways to pay but no longer opens by default. Organizations
+already on a paid plan, deployments without plans, and an unreadable catalog
+keep the ordinary choice screen.
 Connecting selects a model from the connected family (Codex, SuperGrok, or the
 provider key) in the human’s actor-private new-session draft with its expected
 revision, preserving the other draft fields, and never falls back to the free
@@ -993,6 +1056,15 @@ enabled private-session setting, event, and immutable evidence. Since 0611 the
 receipt is evidence only and Only me is on by default without it. The application role
 can execute only the public creation capability and has no direct DML on either
 receipt table or access to the owner-only activation helper.
+
+A local-access install (`OPENGENI_PRODUCT_ACCESS_MODE=local`, the Helm chart's
+default) has one built-in person, subject `dev`, with an active organization
+membership and owner access to the Local workspace. That person owns Only me
+chats there like a signed-in person on a managed install: the session-tenancy
+gates accept the in-process local bootstrap (never a delegated bearer or an
+agent), and migration 1869 lets `open_private_session_create_capability` admit
+`dev` only in the `opengeni:local`/`default` organization, which only the local
+bootstrap creates. Every other check is unchanged.
 
 Beyond that switch, owners and admins choose the default audience for new chats
 and schedules and whether admins see Only me schedule summaries
@@ -1085,7 +1157,14 @@ key derived from the server secret, with a short expiry), so a relay that sees
 it learns no account or workspace id. It sends nothing it can't sign. One
 middleware on every MCP endpoint (`/v1/mcp` and everything under
 `/v1/workspaces/:workspaceId/mcp`, including `/mcp/files` and `/mcp/docs`)
-verifies the header first (a proof Opengeni didn't sign is `403`). Each
+verifies the header first. A proof this deployment can't open comes from
+another Opengeni deployment's agent (for example staging connected to
+production), and so does one it can open (deployments sharing a secret) when
+a check for it fails only because neither its workspace nor that workspace's
+organization exists here; that caller is an outside client, exactly as if it
+sent no header. A workspace this deployment deleted from an organization it
+still has stays its own and fails closed, a failed read fails closed, and an
+expired proof this deployment signed is refused (`403`). Each
 endpoint, right after it authorizes the request, names the workspace or
 organization it reached; any request beyond the handshake (`initialize`,
 `ping` and listing tools, resources and prompts) is then refused with
@@ -1496,7 +1575,7 @@ organization key provisions (an embedding product's per-tenant
 `ensureWorkspace`/`og.workspaceId({ tenant })`) is an ordinary shared workspace
 in this inventory even though no human is a member of it, so an owner who
 cannot open a tenant's sessions grants themself (or anyone else) a role on it
-from Organization → Workspaces (**Join**) or Organization → People → the person →
+from Organization → Workspaces (**Join**) or Organization → Members → the person →
 **Workspace access**, both of which call the same
 `PUT /v1/organizations/:organizationId/workspaces/:workspaceId/members/:membershipId`
 lifecycle. Lists longer than eight shared workspaces offer a name search.
@@ -1591,6 +1670,46 @@ no admin service account holds, and change or delete only member service
 accounts. A legacy `workspace:admin` key counts as owner-level. Admin rights in
 one organization grant nothing in another; API keys and agents never qualify
 through the admin role.
+
+A key never gets a permission its creator doesn't hold. When an organization
+admin who isn't the owner, or an agent or personal key acting as a person,
+creates a key or changes its access, every permission must also be one they
+could give wherever the key reaches (`organizationKeyCreatorGives` in
+`@opengeni/contracts`, which the Create API key form uses too). Organization
+powers (`account:read`, `workspace:create`, `billing:read`, `api_keys:manage`
+and so on) count only when held in their own organization grant. In each
+selected workspace they give what their own access there could give a
+workspace key; organization administration counts as administering every
+shared workspace, so an admin gives everyday work everywhere but `secrets:read`
+and `members:manage` only where they hold them literally. A key for every
+workspace also reaches workspaces created later, so it gets only what they can
+give in any workspace: never `secrets:read` or `members:manage` from an
+admin, and nothing beyond organization powers from an agent attempt token,
+whose access is one workspace. Such a token's `api_keys:manage` and
+`usage_allowances:manage` came from a workspace (a Workspace admin gives them
+for workspace keys), so it gives no key those powers. An agent or personal key
+acting as such a person also stays within its own access setting. A change never takes away what the
+key already had, but it can't reach further than before, so renaming or
+narrowing a key always works. If the key's access (or its holder's role)
+changes while the server checks an update, the update is refused with 409;
+retrying it checks again. The refusal (403)
+names what was withheld. Anything holding the owner's literal `account:admin`
+(the owner signed in, and agents given the owner's administration, which
+setup flows use to mint full keys) and organization keys are unaffected; the
+owner's personal key or connected agent without it stays within its own
+access setting: an explicit key keeps its exact policy
+ceiling, and a full key holds key administration only the owner gives.
+
+A chat agent's token carries the chat's permissions to organization routes
+too, so organization powers in a chat's agent permissions (`account:read`,
+`account:admin`, `workspace:create`, `billing:read`, `billing:manage`) need
+whoever starts the chat, changes its tool policy or creates a schedule to hold
+each in their own organization grant (or `account:admin`), the rule for
+workspace keys, over HTTP and the first-party MCP tools alike. A child chat
+keeps what its parent's agent literally holds. A Workspace admin role never
+covers them. Existing keys are never
+narrowed by this rule. Recorded as a security exception in
+[the API compatibility policy](design/api-compatibility-policy.md#exception-log).
 
 - Role is `admin` or `member`, never owner. A member's keys never hold
   `account:admin`, `members:manage`, `billing:manage`, `api_keys:manage` or

@@ -105,7 +105,6 @@ let db: Database;
 const settings = testSettings({
   productAccessMode: "managed",
   sandboxSelfhostedEnabled: true,
-  agentOpStreamEnabled: true,
   sandboxSelfhostedExecTimeoutMs: 30_000,
   selfhostedRelayUrl: "wss://relay.example",
 });
@@ -547,6 +546,7 @@ describe("M7 worker routing — wrapTurnBoxWithRouting + a real DB pointer + set
         });
         const holderId = sandboxLeaseHolderIdForAttempt(workspaceMutationFence.attemptId);
         const acquired = await acquireLease(db, {
+          computePolicy: "unbounded_test_fixture",
           accountId,
           workspaceId,
           sandboxGroupId: session.sandboxGroupId,
@@ -929,6 +929,7 @@ describe("M7 worker routing — wrapTurnBoxWithRouting + a real DB pointer + set
         sessionId: session.id,
       });
       const acquired = await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         accountId,
         workspaceId,
         sandboxGroupId: session.sandboxGroupId,
@@ -1070,6 +1071,7 @@ describe("M7 worker routing — wrapTurnBoxWithRouting + a real DB pointer + set
     // Seed the durable warm home so a same-target route epoch change exercises
     // the worker's lease-backed home resolver instead of the static fallback.
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: session.sandboxGroupId,
@@ -1824,6 +1826,7 @@ describe("M7 worker routing — wrapTurnBoxWithRouting + a real DB pointer + set
       sandboxBackend: "modal",
     });
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: session.sandboxGroupId,
@@ -1941,6 +1944,7 @@ describe("M7 worker routing — wrapTurnBoxWithRouting + a real DB pointer + set
       },
     };
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: session.sandboxGroupId,

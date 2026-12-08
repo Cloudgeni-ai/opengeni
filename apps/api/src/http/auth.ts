@@ -1,9 +1,10 @@
-import { resolveFirstPartyDelegationSecret, type Settings } from "@opengeni/config";
+import { resolveFirstPartyDelegationVerificationSecrets, type Settings } from "@opengeni/config";
 import { verifyDelegatedAccessToken } from "@opengeni/contracts";
 import { verifiedDelegatedHumanAuthorizationForRequest } from "@opengeni/core";
 import type { Context, MiddlewareHandler } from "hono";
 import { ANALYTICS_CONSENT_PATH } from "../routes/analytics-consent";
 import { CLIENT_ERRORS_PATH } from "../routes/client-errors";
+import { CONSOLE_CONTENT_SECURITY_PATH } from "./console-content-security";
 import { isDesktopDistributionPath } from "../routes/desktop-distribution";
 import { installExactPaths, isInstallRedirectPath } from "../routes/install";
 import {
@@ -11,6 +12,7 @@ import {
   isMcpOAuthResourcePath,
   mcpOAuthBearerToken,
 } from "../mcp-oauth";
+import { isOrganizationIdentityIssuerPublicPath } from "../mcp-auto-connect";
 
 // The signed-out read of a chat share link (routes/session-share-links.ts).
 const SHARED_SESSION_PUBLIC_PATH = /^\/v1\/shared-sessions\/[^/]+$/;
@@ -23,6 +25,7 @@ const connectedMachineProtocolPaths = new Set([
   "/v1/enrollments/device/start",
   "/v1/enrollments/device/poll",
   "/v1/enrollments/renew",
+  "/v1/enrollments/remove",
 ]);
 const githubInstallationLinkPathPattern = /^\/v1\/workspaces\/[^/]+\/github\/installations$/;
 
@@ -59,10 +62,20 @@ function isAuthExempt(c: Context, settings: Settings): boolean {
   if (settings.mcpOauthEnabled && isMcpOAuthPublicProtocolPath(path)) {
     return true;
   }
+  // An organization's Opengeni issuer: its discovery document and public
+  // signing keys, which outside apps read to check auto-connect ID-JAGs.
+  if (c.req.method === "GET" && isOrganizationIdentityIssuerPublicPath(path)) {
+    return true;
+  }
   if (settings.mcpOauthEnabled && isMcpOAuthResourcePath(path) && mcpOAuthBearerToken(c.req.raw)) {
     return true;
   }
   if (path === "/v1/config/client") {
+    return true;
+  }
+  // The console policy's external origins: public configuration the web
+  // server reads before anyone signs in (they appear in the policy header).
+  if (c.req.method === "GET" && path === CONSOLE_CONTENT_SECURITY_PATH) {
     return true;
   }
   // The Site gateway authenticates every site-runtime call with its own
@@ -97,6 +110,11 @@ function isAuthExempt(c: Context, settings: Settings): boolean {
   if (c.req.method === "POST" && path.startsWith("/v1/webhooks/events/")) {
     return true;
   }
+  // App webhooks: the webhook's secret (bearer or signature), checked by the
+  // intake over the raw body before reading anything.
+  if (c.req.method === "POST" && path.startsWith("/v1/webhooks/apps/")) {
+    return true;
+  }
   // The GitHub App's webhooks: GitHub's signature with the App's webhook secret.
   if (c.req.method === "POST" && path === "/v1/webhooks/github") {
     return true;
@@ -113,8 +131,12 @@ function isAuthExempt(c: Context, settings: Settings): boolean {
     path === "/v1/integrations/oauth/callback" ||
     path === "/v1/integrations/provider-oauth/callback" ||
     path === "/v1/integrations/github-personal/oauth/callback" ||
-    path === "/v1/integrations/google-drive/callback" ||
     path === "/v1/integrations/oauth/client-metadata.json" ||
+    // Nango Connect: signed state plus browser binding (integrations/nango-connect.ts).
+    (c.req.method === "GET" && path === "/v1/integrations/nango/connect") ||
+    (c.req.method === "POST" && path === "/v1/integrations/nango/connect/complete") ||
+    // Nango's webhooks: HMAC over the raw body with the webhook signing key.
+    (c.req.method === "POST" && path === "/v1/integrations/nango/webhook") ||
     // The sign-in popup's static last page; it reads nothing.
     (c.req.method === "GET" && path === "/v1/integrations/connect/finished") ||
     path === "/v1/integrations/slack/callback" ||
@@ -137,6 +159,12 @@ function isAuthExempt(c: Context, settings: Settings): boolean {
   // the images are public vendor logos, digest-keyed by content, and the route
   // itself enforces the catalog-assets/ prefix lock and extension whitelist.
   if (path.startsWith("/v1/catalog-assets/")) {
+    return true;
+  }
+  // Asset files of multi-file app versions, loaded by opaque-origin app
+  // frames that carry no credentials. The version's unguessable token in the
+  // path is the only authority (routes/app-assets.ts).
+  if ((c.req.method === "GET" || c.req.method === "HEAD") && path.startsWith("/v1/app-assets/")) {
     return true;
   }
   // A bot's avatar picture, fetched by Slack without credentials. The signed
@@ -203,12 +231,12 @@ async function isAuthorized(c: Context, settings: Settings): Promise<boolean> {
   // access resolver. Deployment-only surfaces such as /metrics still require
   // the static deployment key. The resolver enforces exact account, workspace,
   // principal, and permissions; attempt-bound surfaces add live-attempt fences.
-  const delegationSecret = resolveFirstPartyDelegationSecret(settings);
+  const delegationSecrets = resolveFirstPartyDelegationVerificationSecrets(settings);
   return Boolean(
     c.req.path.startsWith("/v1/") &&
     bearer &&
-    delegationSecret &&
-    (await verifyDelegatedAccessToken(delegationSecret, bearer)),
+    delegationSecrets.length > 0 &&
+    (await verifyDelegatedAccessToken(delegationSecrets, bearer)),
   );
 }
 

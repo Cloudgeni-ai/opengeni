@@ -199,21 +199,6 @@ export async function setSiteSqlEnabled(
   });
 }
 
-/** The ids of a workspace's Sites that ever turned Site SQL on. */
-export async function listSiteSqlSiteIds(
-  db: Database,
-  scope: { accountId: string; workspaceId: string },
-): Promise<string[]> {
-  return withRlsContext(db, scope, async (tx) => {
-    const rows = await rawRows<{ site_id: string }>(
-      tx,
-      sql`select site_id from site_sql_databases where workspace_id = ${scope.workspaceId}
-        order by site_id`,
-    );
-    return rows.map((row) => row.site_id);
-  });
-}
-
 /**
  * Run `fn` holding the Site's database row lock, so migrations, rebuilds and
  * resets of one Site never interleave. The row must exist (Site SQL turned on
@@ -226,7 +211,7 @@ export async function withSiteSqlDatabaseLock<T>(
 ): Promise<T> {
   return scoped(db, scope, async (tx) => {
     const [row] = await rawRows<DatabaseRow>(tx, selectDatabase(scope, true));
-    if (!row) throw new SiteSqlStoreError("not_found", "Site SQL is not set up for this Site");
+    if (!row) throw new SiteSqlStoreError("not_found", "App SQL is not set up for this app");
     return fn(tx, toDatabase(row));
   });
 }
@@ -261,7 +246,7 @@ export function siteSqlMigrationQuotaError(): SiteSqlStoreError {
   const limit = SITE_SQL_HARD_LIMITS.migrationBytesPerSite;
   return new SiteSqlStoreError(
     "quota_exceeded",
-    `A Site's migrations hold at most ${limit / (1024 * 1024)} MiB of SQL together; load data with site_sql_import instead of a migration, or reset with schema "drop" and start from one consolidated migration`,
+    `An app's migrations hold at most ${limit / (1024 * 1024)} MiB of SQL together; load data with app_sql_import instead of a migration, or reset with schema "drop" and start from one consolidated migration`,
     { quota: "migration_bytes_per_site", limit },
   );
 }
@@ -298,7 +283,7 @@ export async function appendSiteSqlMigration(
       where workspace_id = ${scope.workspaceId} and site_id = ${scope.siteId}
       returning migration_count`,
   );
-  if (!counter) throw new SiteSqlStoreError("not_found", "Site SQL is not set up for this Site");
+  if (!counter) throw new SiteSqlStoreError("not_found", "App SQL is not set up for this app");
   const [row] = await rawRows<MigrationRow>(
     tx,
     sql`insert into site_sql_migrations

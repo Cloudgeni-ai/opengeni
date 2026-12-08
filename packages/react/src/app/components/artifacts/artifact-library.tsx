@@ -13,6 +13,7 @@ import {
   PanelsTopLeftIcon,
   PinIcon,
   PinOffIcon,
+  Trash2Icon,
   UsersIcon,
 } from "lucide-react";
 import {
@@ -21,6 +22,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type MouseEvent,
@@ -29,6 +31,7 @@ import {
 import { toast } from "../../lib/toast";
 
 import { Button } from "../../../ui/button";
+import { ConfirmDialog } from "../../../ui/confirm-dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,6 +44,7 @@ import { ListRow, ListRowSkeleton, RowList, type RowListColumn } from "../../../
 import { MetaChip } from "../../../ui/meta-chip";
 import { Notice } from "../../../ui/notice";
 import { RelativeTime } from "../../../ui/relative-time";
+import { SECTION_TITLE_CLASS } from "../../../ui/section";
 import { SegmentedControl } from "../../../ui/segmented-control";
 import { Skeleton } from "../../../ui/skeleton";
 import { StatusBadge } from "../../../ui/status-badge";
@@ -54,6 +58,14 @@ import {
   type ToolbarFilterValue,
 } from "../../../ui/toolbar";
 import { useAppContext } from "../../app-context";
+import {
+  SITE_PREVIEW_TIMEOUT_MS,
+  SITE_PREVIEW_WIDTH,
+  sitePreviewDocument,
+  sitePreviewPainted,
+} from "@opengeni/sdk/site-preview";
+import { useContentHosting } from "../../../lib/content-hosting";
+import { htmlFrameHostSrc, useHtmlFrameHost } from "../../../components/artifacts/html-frame-host";
 import { hasWorkspacePermission } from "../../lib/permissions";
 import { invalidateArtifactCatalog } from "../../lib/use-artifact-catalog";
 import { useDuplicateSite } from "../../lib/use-duplicate-site";
@@ -80,8 +92,9 @@ import {
   rememberArtifactView,
   type ArtifactView,
 } from "../../lib/artifact-library-view";
+import { useSimplifiedInterface } from "../../lib/simplified-interface";
 import { cn } from "../../lib/utils";
-import { siteViewArtifactsReturn, type ArtifactReturnSearch } from "../../lib/routes";
+import type { ArtifactReturnSearch } from "../../lib/routes";
 import { ArtifactKindTile, ArtifactTypeIcon } from "./artifact-page-chrome";
 import { useCopyArtifactLink } from "./copy-artifact-link";
 
@@ -97,6 +110,11 @@ const ArtifactViewer = lazy(() =>
 const IMAGE_GLYPH = <ImageIcon className="size-4 text-fg-subtle" aria-hidden />;
 
 export type ArtifactPinAction = (item: ArtifactCatalogItem, pinned: boolean) => Promise<void>;
+/**
+ * Deletes a document, spreadsheet or presentation (archives it, so it leaves
+ * the list and no longer opens), then refreshes the list.
+ */
+export type ArtifactArchiveAction = (item: ArtifactCatalogItem) => Promise<void>;
 
 function PinnedMarker() {
   return (
@@ -181,9 +199,12 @@ function useLibraryFileAudience(workspaceId: string, item: ArtifactCatalogItem) 
 export function ArtifactThumbnail({
   children,
   placeholder = IMAGE_GLYPH,
+  whileInView = false,
 }: {
   children: ReactNode;
   placeholder?: ReactNode | undefined;
+  /** Unmount the children again once they leave the viewport (live Site frames). */
+  whileInView?: boolean | undefined;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
@@ -196,16 +217,18 @@ export function ArtifactThumbnail({
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
+        const entry = entries.at(-1);
+        if (!entry) return;
+        if (entry.isIntersecting) {
           setVisible(true);
-          observer.disconnect();
-        }
+          if (!whileInView) observer.disconnect();
+        } else if (whileInView) setVisible(false);
       },
       { rootMargin: "200px 0px" },
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [whileInView]);
   return (
     <div ref={host} className="flex h-full w-full items-center justify-center">
       {visible ? children : placeholder}
@@ -285,14 +308,23 @@ function opensInViewer(item: ArtifactCatalogItem) {
   return item.kind === "image" || item.kind === "file";
 }
 
+/**
+ * What a page adds to one artifact: badges beside it, entries in its ⋯ menu,
+ * and the seed of its tile's hue (an app from a ready-made package keeps
+ * that package's hue).
+ */
+export type ArtifactItemExtras = { badges?: ReactNode; menu?: ReactNode; seed?: string };
+
 type ArtifactOpenOptions = {
   workspaceId: string;
   item: ArtifactCatalogItem;
+  extras?: ArtifactItemExtras | undefined;
   sessionId?: string | undefined;
   onSelect?: ((item: ArtifactCatalogItem) => void) | undefined;
   /** A plain click on an image or file shows it in the list's viewer instead. */
   onView?: ((item: ArtifactCatalogItem) => void) | undefined;
   onPin?: ArtifactPinAction | undefined;
+  onArchive?: ArtifactArchiveAction | undefined;
   loading?: boolean | undefined;
   browseSearch?: ArtifactReturnSearch | undefined;
 };
@@ -305,10 +337,12 @@ type ArtifactOpenOptions = {
 function useArtifactOpen({
   workspaceId,
   item,
+  extras,
   sessionId,
   onSelect,
   onView,
   onPin,
+  onArchive,
   loading = false,
   browseSearch,
 }: ArtifactOpenOptions) {
@@ -324,6 +358,29 @@ function useArtifactOpen({
     hasWorkspacePermission(accessContext, workspaceId, "artifacts:publish");
   const [pinning, setPinning] = useState(false);
   const pinInFlight = useRef(false);
+  const [confirmingArchive, setConfirmingArchive] = useState(false);
+  const deleted = useRef(false);
+  // A deleted item leaves the list with its menu, so focus moves to the search.
+  const focusAfterDelete = {
+    get current() {
+      return deleted.current
+        ? document.querySelector<HTMLElement>('input[aria-label="Search artifacts by title"]')
+        : null;
+    },
+  };
+  const canArchive = Boolean(onArchive && isEditableKind(item.kind) && item.status === "active");
+  const archive = async () => {
+    if (!onArchive) return false;
+    try {
+      await onArchive(item);
+      deleted.current = true;
+      toast(`Deleted ${item.title}`);
+      return true;
+    } catch (error) {
+      toast.error("Couldn't delete", { description: userErrorText(error) });
+      return false;
+    }
+  };
   const togglePin = async () => {
     if (!onPin || pinInFlight.current || loading) return;
     pinInFlight.current = true;
@@ -345,13 +402,10 @@ function useArtifactOpen({
     onSelect
       ? onSelect(item)
       : item.kind === "site"
-        ? // A Site opens in the Site view, with its chat beside it. From the
-          // Artifacts page it carries that page's query, so the Site view's
-          // Back returns to the page as it was.
+        ? // An app opens on its own page, the same however it's opened.
           void navigate({
-            to: "/workspaces/$workspaceId/sites/$siteId",
-            params: { workspaceId, siteId: item.id },
-            ...(browseSearch ? { search: siteViewArtifactsReturn(browseSearch) } : {}),
+            to: "/workspaces/$workspaceId/apps/$appId/$",
+            params: { workspaceId, appId: item.id, _splat: "" },
           })
         : void navigate({
             to: artifactRoute(item.kind),
@@ -364,6 +418,7 @@ function useArtifactOpen({
         <PanelsTopLeftIcon />
         Open
       </DropdownMenuItem>
+      {extras?.menu}
       {onPin ? (
         <DropdownMenuItem disabled={pinning || loading} onSelect={() => void togglePin()}>
           {item.pinned ? <PinOffIcon /> : <PinIcon />}
@@ -399,22 +454,49 @@ function useArtifactOpen({
         <LinkIcon />
         Copy link
       </DropdownMenuItem>
+      {canArchive ? (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onSelect={() => setConfirmingArchive(true)}>
+            <Trash2Icon />
+            Delete…
+          </DropdownMenuItem>
+        </>
+      ) : null}
     </>
   );
+  const archiveDialog = canArchive ? (
+    <ConfirmDialog
+      open={confirmingArchive}
+      onOpenChange={setConfirmingArchive}
+      title={`Delete ${item.title}?`}
+      description="It's removed from Artifacts and can't be opened again."
+      confirmLabel={`Delete ${artifactKindLabel[item.kind].toLowerCase()}`}
+      pendingLabel="Deleting…"
+      restoreFocusFallbackRef={focusAfterDelete}
+      onConfirm={archive}
+    />
+  ) : null;
   const activate = onView && opensInViewer(item) ? () => onView(item) : open;
   return {
     open: activate,
     menu,
-    dialog: audience.dialog,
+    dialog: (
+      <>
+        {audience.dialog}
+        {archiveDialog}
+      </>
+    ),
     // Links keep a real href (new tab, copy); a plain click stays in the router.
     link: onSelect
       ? null
       : {
-          href: browseSearch
-            ? `${artifactPath(workspaceId, item)}${stringifySearch(
-                item.kind === "site" ? siteViewArtifactsReturn(browseSearch) : browseSearch,
-              )}`
-            : artifactPath(workspaceId, item, sessionId),
+          href:
+            item.kind === "site"
+              ? artifactPath(workspaceId, item)
+              : browseSearch
+                ? `${artifactPath(workspaceId, item)}${stringifySearch(browseSearch)}`
+                : artifactPath(workspaceId, item, sessionId),
           onClick: (event: MouseEvent<HTMLElement>) => {
             if (!isPlainClick(event)) return;
             event.preventDefault();
@@ -447,10 +529,12 @@ const ARTIFACT_COLUMNS: RowListColumn[] = [
 export function ArtifactRow({
   workspaceId,
   item,
+  extras,
   sessionId,
   onSelect,
   onView,
   onPin,
+  onArchive,
   loading,
   browseSearch,
 }: {
@@ -460,16 +544,20 @@ export function ArtifactRow({
   onSelect?: ((item: ArtifactCatalogItem) => void) | undefined;
   onView?: ((item: ArtifactCatalogItem) => void) | undefined;
   onPin?: ArtifactPinAction | undefined;
+  onArchive?: ArtifactArchiveAction | undefined;
   loading?: boolean | undefined;
   browseSearch?: ArtifactReturnSearch | undefined;
+  extras?: ArtifactItemExtras | undefined;
 }) {
   const { open, menu, link, dialog } = useArtifactOpen({
     workspaceId,
     item,
+    extras,
     sessionId,
     onSelect,
     onView,
     onPin,
+    onArchive,
     loading,
     browseSearch,
   });
@@ -482,7 +570,7 @@ export function ArtifactRow({
           item.kind === "image" ? (
             <ImageTile workspaceId={workspaceId} item={item} />
           ) : (
-            <ArtifactKindTile kind={item.kind} />
+            <ArtifactKindTile kind={item.kind} seed={extras?.seed ?? item.id} />
           )
         }
         title={item.title}
@@ -505,6 +593,10 @@ export function ArtifactRow({
             <StatusBadge variant="dot" tone="neutral">
               Archived
             </StatusBadge>
+          ) : extras?.badges ? (
+            <span className="relative z-10 inline-flex flex-wrap items-center gap-1.5">
+              {extras.badges}
+            </span>
           ) : undefined
         }
         cells={{ updated: <RelativeTime date={item.updatedAt} /> }}
@@ -522,24 +614,24 @@ export function ArtifactRow({
 // ---------------------------------------------------------------------------
 
 /*
- * A Site's card shows its published HTML as a still: a srcdoc frame with an
- * empty sandbox (no scripts, forms, popups or same-origin) and a policy that
- * blocks every network request, so a card never runs Site code or phones
- * home. The first element of the document is the policy, so it always lands
- * in <head> whatever the Site's own markup.
+ * A Site's card shows its published HTML as it looks when opened, laid out at
+ * a desktop width and scaled into the card like a screenshot.
  *
- * The frame also requires the same policy from outside (the `csp` attribute,
- * CSP Embedded Enforcement), so browsers that support it enforce the policy
- * on the srcdoc document before any of its markup is parsed or speculatively
- * preloaded. The in-document policy keeps other browsers covered.
+ * With an HTML frame host configured (a page with a strict policy, see
+ * `configureContentHosting`), the card renders the preview document of
+ * `@opengeni/sdk/site-preview` there: the page's own scripts run in an
+ * opaque-origin frame that may run scripts and nothing else (no same-origin,
+ * forms, popups or navigation of the console), with no Site bridge, and its
+ * policy blocks the page's fetch and XHR calls (images, scripts and its own
+ * navigation can still reach the network). The page reports whether it
+ * painted anything; until it does the card keeps its type glyph, and a page
+ * that stays blank (or never reports) leaves the glyph in place.
+ *
+ * Without a frame host, the same preview document runs in a srcdoc frame
+ * with the same sandbox (scripts only, opaque origin), as a Site's own
+ * viewer does. A page that navigates itself away (it reports leaving) is
+ * dropped back to the glyph. Live frames run only while their card is near the viewport.
  */
-const SITE_STILL_POLICY =
-  "default-src 'none'; img-src data: blob:; media-src data: blob:; font-src data:; style-src 'unsafe-inline'";
-// `csp` is a standard iframe attribute React passes through but doesn't type.
-const SITE_STILL_FRAME_POLICY = { csp: SITE_STILL_POLICY };
-export function siteStillDocument(html: string) {
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${SITE_STILL_POLICY}"><meta name="color-scheme" content="light">${html}`;
-}
 
 // Display HTML per published version, shared across remounts (tabs, search).
 const siteHtmlCache = new Map<string, Promise<string>>();
@@ -577,6 +669,121 @@ function useSiteHtml(workspaceId: string, item: ArtifactCatalogItem) {
   return state?.key === key ? state.html : undefined;
 }
 
+/*
+ * Previews load a few at a time, so a page of cards never runs every Site's
+ * scripts at once. A slot is held from mount until the preview reports.
+ */
+const SITE_PREVIEW_SLOTS = 3;
+let sitePreviewsLoading = 0;
+const sitePreviewQueue: Array<() => void> = [];
+
+function releaseSitePreviewSlot() {
+  const next = sitePreviewQueue.shift();
+  if (next) next();
+  else sitePreviewsLoading = Math.max(0, sitePreviewsLoading - 1);
+}
+
+/* Pictures are drawn by the API a few at a time too. */
+const PICTURE_REQUEST_SLOTS = 4;
+let pictureRequestsRunning = 0;
+const pictureRequestQueue: Array<() => void> = [];
+
+function limitPictureRequest<T>(request: () => Promise<T>): Promise<T> {
+  return new Promise<void>((resolve) => {
+    if (pictureRequestsRunning < PICTURE_REQUEST_SLOTS) {
+      pictureRequestsRunning += 1;
+      resolve();
+    } else pictureRequestQueue.push(resolve);
+  })
+    .then(request)
+    .finally(() => {
+      const next = pictureRequestQueue.shift();
+      if (next) next();
+      else pictureRequestsRunning -= 1;
+    });
+}
+
+function useSitePreviewSlot(enabled: boolean): { granted: boolean; release: () => void } {
+  const [granted, setGranted] = useState(false);
+  const heldRef = useRef(false);
+  const release = useCallback(() => {
+    if (!heldRef.current) return;
+    heldRef.current = false;
+    releaseSitePreviewSlot();
+  }, []);
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    const grant = () => {
+      if (!active) return releaseSitePreviewSlot();
+      heldRef.current = true;
+      setGranted(true);
+    };
+    if (sitePreviewsLoading < SITE_PREVIEW_SLOTS) {
+      sitePreviewsLoading += 1;
+      grant();
+    } else sitePreviewQueue.push(grant);
+    return () => {
+      active = false;
+      const queued = sitePreviewQueue.indexOf(grant);
+      if (queued >= 0) sitePreviewQueue.splice(queued, 1);
+      release();
+    };
+  }, [enabled, release]);
+  return { granted, release };
+}
+
+type SitePreviewState = "loading" | "painted" | "blank";
+/* Site versions found blank, by `id:versionId`. */
+const blankSitePreviews = new Set<string>();
+
+/*
+ * A preview is marked pending in this tab's session storage while it runs. A
+ * page that hangs the browser never clears its mark, so after a reload that
+ * version keeps its glyph instead of hanging the library again.
+ */
+const PENDING_SITE_PREVIEW = "opengeni:site-preview:pending:";
+/*
+ * Marks set by this tab. A tab that leaves normally (reload, sign-out,
+ * navigation) clears them on pagehide; a hung tab never gets there.
+ */
+const activeSitePreviewMarks = new Set<string>();
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => {
+    for (const versionKey of activeSitePreviewMarks) {
+      try {
+        sessionStorage.removeItem(PENDING_SITE_PREVIEW + versionKey);
+      } catch {
+        // Best effort.
+      }
+    }
+    activeSitePreviewMarks.clear();
+  });
+}
+const hungSitePreviews: ReadonlySet<string> = (() => {
+  const hung = new Set<string>();
+  try {
+    for (let index = 0; index < sessionStorage.length; index += 1) {
+      const key = sessionStorage.key(index);
+      if (key?.startsWith(PENDING_SITE_PREVIEW)) hung.add(key.slice(PENDING_SITE_PREVIEW.length));
+    }
+  } catch {
+    // No session storage: nothing to remember.
+  }
+  return hung;
+})();
+
+function markSitePreviewPending(versionKey: string, pending: boolean) {
+  if (pending) activeSitePreviewMarks.add(versionKey);
+  else activeSitePreviewMarks.delete(versionKey);
+  try {
+    if (pending) sessionStorage.setItem(PENDING_SITE_PREVIEW + versionKey, "1");
+    else sessionStorage.removeItem(PENDING_SITE_PREVIEW + versionKey);
+  } catch {
+    // Best effort.
+  }
+}
+
 function SiteStill({
   workspaceId,
   item,
@@ -587,25 +794,287 @@ function SiteStill({
   placeholder: ReactNode;
 }) {
   const html = useSiteHtml(workspaceId, item);
+  const [preview, setPreview] = useState<{ html: string; state: SitePreviewState } | null>(null);
   if (!html) return placeholder;
+  const versionKey = `${item.id}:${item.versionId}`;
+  // A page found blank (or that hung the tab last time) isn't run again.
+  const state =
+    preview?.html === html
+      ? preview.state
+      : blankSitePreviews.has(versionKey) || hungSitePreviews.has(versionKey)
+        ? "blank"
+        : "loading";
+  const finish = (next: SitePreviewState, remember = true) => {
+    if (next === "blank" && remember) {
+      blankSitePreviews.add(versionKey);
+      if (blankSitePreviews.size > SITE_HTML_CACHE_LIMIT)
+        blankSitePreviews.delete(blankSitePreviews.values().next().value!);
+    }
+    setPreview({ html, state: next });
+  };
   return (
-    // Drawn at three times the card's width and scaled down, like a screenshot;
-    // a touch dimmer in dark so a white page doesn't glare.
-    <div
-      className="pointer-events-none absolute inset-0 overflow-hidden bg-white dark:brightness-[0.88]"
-      inert
-    >
-      <iframe
-        title={`Preview of ${item.title}`}
-        sandbox=""
-        {...SITE_STILL_FRAME_POLICY}
-        srcDoc={siteStillDocument(html)}
-        loading="lazy"
-        tabIndex={-1}
-        aria-hidden
-        className="absolute top-0 left-0 h-[300%] w-[300%] origin-top-left scale-[0.3333] border-0 bg-white"
-      />
+    <>
+      {state === "painted" ? null : placeholder}
+      {state === "blank" ? null : (
+        // A touch dimmer in dark, so a white page doesn't glare.
+        <div
+          className={cn(
+            "pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-200 dark:brightness-[0.88]",
+            state === "painted" ? "opacity-100" : "opacity-0",
+          )}
+          inert
+        >
+          <SiteStillFrame
+            key={html}
+            title={`Preview of ${item.title}`}
+            html={html}
+            versionKey={versionKey}
+            onSettled={(painted, reported) => finish(painted ? "painted" : "blank", reported)}
+            onLeft={() => finish("blank")}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The frame's box, and the scale that fits a desktop-width page into it. */
+function useSitePreviewScale(hostRef: { current: HTMLDivElement | null }) {
+  const [box, setBox] = useState<{ width: number; height: number } | null>(null);
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const measure = () => {
+      const width = host.clientWidth;
+      const height = host.clientHeight;
+      if (width > 0 && height > 0)
+        setBox((current) =>
+          current && current.width === width && current.height === height
+            ? current
+            : { width, height },
+        );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [hostRef]);
+  if (!box) return null;
+  const scale = box.width / SITE_PREVIEW_WIDTH;
+  return { scale, height: Math.ceil(box.height / scale) };
+}
+
+function SiteStillFrame({
+  title,
+  html,
+  versionKey,
+  onSettled,
+  onLeft,
+}: {
+  title: string;
+  html: string;
+  versionKey: string;
+  /** `reported` is false when the page never said, so it may be tried again later. */
+  onSettled: (painted: boolean, reported: boolean) => void;
+  /** The page navigated itself away: drop it. */
+  onLeft: () => void;
+}) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const frameHostSrc = htmlFrameHostSrc(useContentHosting().htmlFrameHost);
+  const live = frameHostSrc !== null;
+  // The page's theme, read once the card is placed; a later switch doesn't
+  // re-run the page.
+  const [theme, setTheme] = useState<"light" | "dark" | null>(null);
+  useEffect(() => setTheme(surroundingTheme(hostRef.current)), []);
+  const documentHtml = useMemo(
+    () => (theme ? sitePreviewDocument(html, { theme }) : html),
+    [html, theme],
+  );
+  const { granted: slotGranted, release: releaseSlot } = useSitePreviewSlot(true);
+  const fit = useSitePreviewScale(hostRef);
+  const onSettledRef = useRef(onSettled);
+  onSettledRef.current = onSettled;
+  const onLeftRef = useRef(onLeft);
+  onLeftRef.current = onLeft;
+  const settledRef = useRef(false);
+  // Loads of the frame: a srcdoc page loads once, so a second load is it
+  // navigating away; a frame host frame counts only loads after its page's
+  // own (the first of those may be the page itself, so leaving is a second).
+  // A new window is the browser re-creating the frame (the card moved in the
+  // DOM): its page loads again, so counting starts over.
+  const loadsRef = useRef(0);
+  const loadsWindowRef = useRef<Window | null>(null);
+  const onFrameLoad = (afterPage: boolean) => {
+    const frameWindow = frameRef.current?.contentWindow ?? null;
+    if (frameWindow !== loadsWindowRef.current) {
+      loadsWindowRef.current = frameWindow;
+      loadsRef.current = 0;
+    }
+    if (afterPage && ++loadsRef.current > 1) onLeftRef.current();
+  };
+  const settle = useCallback(
+    (painted: boolean, reported: boolean) => {
+      if (settledRef.current) return;
+      settledRef.current = true;
+      markSitePreviewPending(versionKey, false);
+      releaseSlot();
+      onSettledRef.current(painted, reported);
+    },
+    [releaseSlot, versionKey],
+  );
+  const frameHost = useHtmlFrameHost({
+    frameRef,
+    enabled: live && slotGranted && theme !== null,
+    html: documentHtml,
+    mode: "interactive",
+  });
+  // The frame is mounted once its box is measured; its time runs from then.
+  const mounted = fit !== null && slotGranted && theme !== null;
+  useEffect(() => {
+    if (!mounted) return;
+    if (!settledRef.current) markSitePreviewPending(versionKey, true);
+    const receive = (event: MessageEvent) => {
+      // Only this card's own opaque-origin frame can report.
+      const frameWindow = frameRef.current?.contentWindow;
+      if (!frameWindow || event.source !== frameWindow || event.origin !== "null") return;
+      const painted = sitePreviewPainted(event.data);
+      if (painted === null) return;
+      // After its report, a page only says "not painted" when it leaves
+      // (navigates itself away): drop it.
+      if (settledRef.current) {
+        if (!painted) onLeftRef.current();
+      } else settle(painted, true);
+    };
+    window.addEventListener("message", receive);
+    const timer = setTimeout(() => settle(false, false), SITE_PREVIEW_TIMEOUT_MS);
+    return () => {
+      window.removeEventListener("message", receive);
+      clearTimeout(timer);
+      markSitePreviewPending(versionKey, false);
+    };
+  }, [mounted, settle, versionKey]);
+  const frameStyle = fit
+    ? {
+        width: `${SITE_PREVIEW_WIDTH}px`,
+        height: `${fit.height}px`,
+        transform: `scale(${fit.scale})`,
+      }
+    : undefined;
+  return (
+    <div ref={hostRef} className="absolute inset-0">
+      {!fit || !slotGranted || !theme ? null : live ? (
+        <iframe
+          ref={frameRef}
+          title={title}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          src={frameHostSrc}
+          onLoad={() => onFrameLoad(frameHost.onFrameLoad())}
+          tabIndex={-1}
+          aria-hidden
+          className={SITE_STILL_FRAME_CLASS}
+          // A page that follows the system's scheme follows the card's theme.
+          style={{ ...frameStyle, colorScheme: theme }}
+        />
+      ) : (
+        <iframe
+          ref={frameRef}
+          title={title}
+          sandbox="allow-scripts"
+          referrerPolicy="no-referrer"
+          srcDoc={documentHtml}
+          onLoad={() => onFrameLoad(true)}
+          tabIndex={-1}
+          aria-hidden
+          className={SITE_STILL_FRAME_CLASS}
+          style={{ ...frameStyle, colorScheme: theme }}
+        />
+      )}
     </div>
+  );
+}
+
+/** The theme the card is shown in: its nearest `data-og-theme`, else the system's. */
+function surroundingTheme(element: Element | null): "light" | "dark" {
+  const marked = element?.closest("[data-og-theme]")?.getAttribute("data-og-theme");
+  if (marked === "light" || marked === "dark") return marked;
+  if (element?.closest(".dark")) return "dark";
+  return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
+}
+
+const SITE_STILL_FRAME_CLASS = "absolute top-0 left-0 origin-top-left border-0 bg-white";
+
+/*
+ * Documents, spreadsheets and presentations show a picture of their first
+ * page, sheet or slide: a static SVG of shapes and text the API draws from the
+ * current head. It is shown as an image, so nothing in it can run.
+ */
+const editablePictureCache = new Map<string, Promise<string>>();
+const EDITABLE_PICTURE_CACHE_LIMIT = 48;
+/* A failed picture is remembered for a minute, so remounting cards doesn't redo it. */
+const EDITABLE_PICTURE_RETRY_MS = 60_000;
+
+function useEditablePicture(workspaceId: string, item: ArtifactCatalogItem) {
+  const { client, accessKeyVersion } = useAppContext();
+  const key = `${accessKeyVersion}:${workspaceId}:${item.id}:${item.updatedAt}`;
+  const [state, setState] = useState<{ key: string; src: string | null } | null>(null);
+  useEffect(() => {
+    let active = true;
+    let request = editablePictureCache.get(key);
+    if (!request) {
+      const loading = limitPictureRequest(() =>
+        client.getEditableArtifactPreview(workspaceId, item.id),
+      ).then((svg) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+      request = loading;
+      editablePictureCache.set(key, loading);
+      if (editablePictureCache.size > EDITABLE_PICTURE_CACHE_LIMIT)
+        editablePictureCache.delete(editablePictureCache.keys().next().value!);
+      loading.catch(() =>
+        setTimeout(() => {
+          if (editablePictureCache.get(key) === loading) editablePictureCache.delete(key);
+        }, EDITABLE_PICTURE_RETRY_MS),
+      );
+    }
+    request.then(
+      (src) => active && setState({ key, src }),
+      () => active && setState({ key, src: null }),
+    );
+    return () => {
+      active = false;
+    };
+  }, [client, item.id, key, workspaceId]);
+  return state?.key === key ? state.src : undefined;
+}
+
+function EditablePicture({
+  workspaceId,
+  item,
+  placeholder,
+}: {
+  workspaceId: string;
+  item: ArtifactCatalogItem;
+  placeholder: ReactNode;
+}) {
+  const src = useEditablePicture(workspaceId, item);
+  const [failed, setFailed] = useState<string | null>(null);
+  if (!src || failed === src) return placeholder;
+  return (
+    <img
+      src={src}
+      alt=""
+      aria-hidden
+      draggable={false}
+      onError={() => setFailed(src)}
+      className={cn(
+        "absolute inset-0 size-full bg-white object-cover dark:brightness-[0.88]",
+        // A sheet reads from its top-left cell; a page or slide from its top centre.
+        item.kind === "spreadsheet" ? "object-left-top" : "object-top",
+      )}
+    />
   );
 }
 
@@ -650,8 +1119,16 @@ function ArtifactPreview({
   if (item.kind === "site" && item.versionId)
     return (
       <div className="absolute inset-0">
-        <ArtifactThumbnail placeholder={placeholder}>
+        <ArtifactThumbnail placeholder={placeholder} whileInView>
           <SiteStill workspaceId={workspaceId} item={item} placeholder={placeholder} />
+        </ArtifactThumbnail>
+      </div>
+    );
+  if (item.kind === "document" || item.kind === "spreadsheet" || item.kind === "presentation")
+    return (
+      <div className="absolute inset-0">
+        <ArtifactThumbnail placeholder={placeholder}>
+          <EditablePicture workspaceId={workspaceId} item={item} placeholder={placeholder} />
         </ArtifactThumbnail>
       </div>
     );
@@ -665,8 +1142,11 @@ export function ArtifactCard({
   onSelect,
   onView,
   onPin,
+  onArchive,
   loading,
   browseSearch,
+  quiet = false,
+  extras,
 }: {
   workspaceId: string;
   item: ArtifactCatalogItem;
@@ -674,16 +1154,22 @@ export function ArtifactCard({
   onSelect?: ((item: ArtifactCatalogItem) => void) | undefined;
   onView?: ((item: ArtifactCatalogItem) => void) | undefined;
   onPin?: ArtifactPinAction | undefined;
+  onArchive?: ArtifactArchiveAction | undefined;
   loading?: boolean | undefined;
   browseSearch?: ArtifactReturnSearch | undefined;
+  /** Borderless, on a soft tile (the session panel). */
+  quiet?: boolean | undefined;
+  extras?: ArtifactItemExtras | undefined;
 }) {
   const { open, menu, link, dialog } = useArtifactOpen({
     workspaceId,
     item,
+    extras,
     sessionId,
     onSelect,
     onView,
     onPin,
+    onArchive,
     loading,
     browseSearch,
   });
@@ -699,14 +1185,17 @@ export function ArtifactCard({
   return (
     <li
       className={cn(
-        "group relative flex min-w-0 flex-col overflow-hidden rounded-[14px] border border-border bg-surface",
-        "transition-colors duration-[120ms] hover:border-border-strong",
+        "group relative flex min-w-0 flex-col overflow-hidden rounded-[14px]",
+        quiet
+          ? "transition-colors duration-[120ms] hover:bg-surface-2/60"
+          : "border border-border bg-surface transition-colors duration-[120ms] hover:border-border-strong",
         "has-[[data-card-action]:focus-visible]:outline-2 has-[[data-card-action]:focus-visible]:outline-offset-2 has-[[data-card-action]:focus-visible]:outline-brand/55",
       )}
     >
       <div
         className={cn(
-          "relative aspect-[16/10] w-full overflow-hidden border-b border-border bg-surface-2",
+          "relative aspect-[16/10] w-full overflow-hidden bg-surface-2",
+          quiet ? "rounded-[12px]" : "border-b border-border",
           archived && "opacity-70 grayscale",
         )}
       >
@@ -724,7 +1213,12 @@ export function ArtifactCard({
           ) : null}
         </span>
       ) : null}
-      <div className="flex min-w-0 items-start gap-2 px-3.5 pt-3 pb-3.5">
+      <div
+        className={cn(
+          "flex min-w-0 items-start gap-2",
+          quiet ? "px-1 pt-2 pb-1.5" : "px-3.5 pt-3 pb-3.5",
+        )}
+      >
         <div className="min-w-0 flex-1">
           {link ? (
             <a {...actionProps} data-card-action="" href={link.href} onClick={link.onClick}>
@@ -744,6 +1238,12 @@ export function ArtifactCard({
           <p className="mt-0.5 truncate text-xs leading-4.5 text-fg-subtle">
             {artifactKindLabel[item.kind]} · {updatedMeta(item)}
           </p>
+          {extras?.badges ? (
+            // Above the card's stretched link, so a badge can be a button.
+            <div className="relative z-10 mt-2 flex flex-wrap items-center gap-1.5">
+              {extras.badges}
+            </div>
+          ) : null}
         </div>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -811,12 +1311,17 @@ export function ArtifactLibrary({
   onLoadMore,
   onSelect,
   onPin,
+  onArchive,
   compact = false,
   emptyAction,
   onEmptyChange,
   artifactKindsHidden = false,
   browseSearch,
   viewer = false,
+  itemExtras,
+  empty,
+  lead,
+  listTitle,
 }: {
   workspaceId: string;
   sessionId?: string | undefined;
@@ -831,6 +1336,7 @@ export function ArtifactLibrary({
   onSelect?: ((item: ArtifactCatalogItem) => void) | undefined;
   /** Omitted for viewers without permission to change workspace pins. */
   onPin?: ArtifactPinAction | undefined;
+  onArchive?: ArtifactArchiveAction | undefined;
   /**
    * The session's artifact panel: no page tabs, so the type filter joins the
    * Filter menu.
@@ -852,7 +1358,18 @@ export function ArtifactLibrary({
    * (the session panel). The workspace library browses on artifact pages.
    */
   viewer?: boolean | undefined;
+  /** Badges and menu entries a page adds to each artifact (the Apps page's versions). */
+  itemExtras?: ((item: ArtifactCatalogItem) => ArtifactItemExtras | undefined) | undefined;
+  /** The first-run empty state's words, when the page lists some kinds only. */
+  empty?: { title: string; description: string } | undefined;
+  /**
+   * Shown under the search bar, above the list (the Apps page's Ready-made
+   * apps), so the search bar heads both. The list then gets `listTitle`.
+   */
+  lead?: ReactNode | undefined;
+  listTitle?: string | undefined;
 }) {
+  const { productName } = useSimplifiedInterface();
   const [view, setView] = useState<ArtifactView>(readArtifactView);
   const changeView = (next: ArtifactView) => {
     setView(next);
@@ -940,10 +1457,13 @@ export function ArtifactLibrary({
   } else if (nothingAtAll) {
     body = (
       <EmptyState
-        variant={compact ? "inline" : "page"}
+        variant={compact || lead ? "inline" : "page"}
         icon={<PanelsTopLeftIcon />}
-        title="No artifacts yet"
-        description="Sites, images, documents, spreadsheets and presentations Opengeni makes show up here."
+        title={empty?.title ?? "No artifacts yet"}
+        description={
+          empty?.description ??
+          `Apps, images, documents, spreadsheets and presentations ${productName} makes show up here.`
+        }
         action={emptyAction}
       />
     );
@@ -955,7 +1475,7 @@ export function ArtifactLibrary({
           searching
             ? `No ${kindLabel} match "${filters.q.trim()}".`
             : filters.status === "archived"
-              ? `No archived ${kindLabel}. Archived Sites keep their versions and can be restored.`
+              ? `No archived ${kindLabel}. Archived apps keep their versions and can be restored.`
               : `No ${kindLabel} yet.`
         }
         action={
@@ -987,7 +1507,7 @@ export function ArtifactLibrary({
           <ul
             aria-label={searching ? "Search results" : "Artifacts"}
             aria-busy={loading || undefined}
-            className={GALLERY_GRID}
+            className={cn(GALLERY_GRID, compact && "gap-x-3 gap-y-2")}
           >
             {items.map((item) => (
               <ArtifactCard
@@ -998,8 +1518,11 @@ export function ArtifactLibrary({
                 onSelect={onSelect}
                 onView={viewer ? showInViewer : undefined}
                 onPin={onPin}
+                onArchive={onArchive}
                 loading={loading}
                 browseSearch={browseSearch}
+                quiet={compact}
+                extras={itemExtras?.(item)}
               />
             ))}
           </ul>
@@ -1019,8 +1542,10 @@ export function ArtifactLibrary({
                 onSelect={onSelect}
                 onView={viewer ? showInViewer : undefined}
                 onPin={onPin}
+                onArchive={onArchive}
                 loading={loading}
                 browseSearch={browseSearch}
+                extras={itemExtras?.(item)}
               />
             ))}
           </RowList>
@@ -1055,7 +1580,7 @@ export function ArtifactLibrary({
           <ToolbarSearch
             value={filters.q}
             onValueChange={(q) => onFiltersChange({ ...filters, q })}
-            placeholder="Search artifacts"
+            placeholder={filters.kind === "site" ? "Search apps" : "Search artifacts"}
             aria-label="Search artifacts by title"
             maxLength={200}
           />
@@ -1080,7 +1605,18 @@ export function ArtifactLibrary({
         ) : null}
       </div>
       {hiddenKindsNotice ? (
-        <Notice title="Sites and documents are hidden">{ARTIFACT_ACCESS_REQUIRED}</Notice>
+        <Notice title="Apps and documents are hidden">{ARTIFACT_ACCESS_REQUIRED}</Notice>
+      ) : null}
+      {lead ? (
+        // Shown only when the lead draws something (it may have nothing to offer).
+        <div className="hidden min-w-0 flex-col gap-4 has-[>[data-library-lead]>*]:flex">
+          <div data-library-lead="" className="contents">
+            {lead}
+          </div>
+          {listTitle && !nothingAtAll ? (
+            <h2 className={cn(SECTION_TITLE_CLASS, "pt-4")}>{listTitle}</h2>
+          ) : null}
+        </div>
       ) : null}
       <div className="min-w-0">{body}</div>
       {viewing ? (
@@ -1100,6 +1636,7 @@ export function ArtifactLibrary({
                   sessionId={sessionId}
                   onSelect={onSelect}
                   onPin={onPin}
+                  onArchive={onArchive}
                   loading={loading}
                   browseSearch={browseSearch}
                 />

@@ -16,6 +16,7 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
+  getSessionTurnSurfaces,
   initializeSessionStartAtomically,
   recordUsageEvent,
   registerHostExportConsumer,
@@ -362,6 +363,41 @@ describe("turn surface analytics (real PostgreSQL)", () => {
     expect(await turnSurface(agentTurn.claimed.turn.id)).toBe("agent");
   });
 
+  test("a turn's surfaces name where the person reads the chat: the latest person-entered turn", async () => {
+    // A host app's chat: the person writes from the host, then scheduled runs continue it.
+    const host = await startedSession("host-reader", "embedded");
+    const hostRun = await submit(host, { text: "scheduled run", surface: "scheduled" });
+    expect(await getSessionTurnSurfaces(app.db, host.workspaceId, hostRun.turnId)).toEqual({
+      surface: "scheduled",
+      personSurface: "embedded",
+    });
+    // A later console message makes the console the place the person reads it.
+    const web = await submit(host, { text: "from the console", surface: "web" });
+    expect(await getSessionTurnSurfaces(app.db, host.workspaceId, web.turnId)).toEqual({
+      surface: "web",
+      personSurface: "web",
+    });
+    const consoleRun = await submit(host, { text: "next scheduled run", surface: "scheduled" });
+    expect(await getSessionTurnSurfaces(app.db, host.workspaceId, consoleRun.turnId)).toEqual({
+      surface: "scheduled",
+      personSurface: "web",
+    });
+    // ...but an earlier turn is judged from what came before it, not after.
+    expect(await getSessionTurnSurfaces(app.db, host.workspaceId, hostRun.turnId)).toEqual({
+      surface: "scheduled",
+      personSurface: "embedded",
+    });
+
+    // A chat no person wrote to has no person surface.
+    const scheduled = await startedSession("scheduled-reader", "scheduled");
+    expect(await getSessionTurnSurfaces(app.db, scheduled.workspaceId, scheduled.turn.id)).toEqual({
+      surface: "scheduled",
+      personSurface: null,
+    });
+    // A turn outside this workspace is not found.
+    expect(await getSessionTurnSurfaces(app.db, scheduled.workspaceId, hostRun.turnId)).toBeNull();
+  });
+
   test("the surface is immutable after admission and both columns are fixed-list checked", async () => {
     const ctx = await startedSession("immutable", "api_key");
     // postgres.js queries are lazy thenables; wrap them so `rejects` gets a Promise.
@@ -388,5 +424,110 @@ describe("turn surface analytics (real PostgreSQL)", () => {
         opengeni_private.analytics_model_provider('self-hosted-llm') as registry,
         opengeni_private.analytics_model_provider('has spaces') as bad`;
     expect(provider).toEqual({ known: "azure", registry: "registry", bad: null });
+  });
+
+  test("failed turns export their code, origin and recovery hint through the failure companion", async () => {
+    const ctx = await startedSession("failure", "web");
+    await drainEvents();
+    const claim = await claimNext(ctx);
+    const settled = await applySessionTurnSettlement(app.db, ctx.workspaceId, {
+      sessionId: ctx.session.id,
+      turnId: claim.claimed.turn.id,
+      triggerEventId: claim.claimed.turn.triggerEventId,
+      attemptId: claim.attemptId,
+      turnStatus: "failed",
+      sessionStatus: "idle",
+      activeTurnId: null,
+      events: [
+        {
+          type: "turn.failed",
+          payload: {
+            error: "None of the Codex subscriptions can run this model.",
+            code: "subscription_account_refused",
+            recovery: "user_message",
+            failureOrigin: "customer_plan",
+          },
+        },
+        { type: "session.status.changed", payload: { status: "idle" } },
+      ],
+    });
+    expect(settled.action).toBe("settled");
+    // A malformed failure exports nothing through the companion.
+    await appendSessionEvents(app.db, ctx.workspaceId, ctx.session.id, [
+      {
+        type: "turn.failed",
+        payload: { error: "x", code: "Not A Code", failureOrigin: "elsewhere", recoveryHint: 7 },
+      },
+    ]);
+    const leaseToken = crypto.randomUUID();
+    const { claimed, sidecars } = await shared.admin.begin(async (tx) => {
+      const claimedRows = await tx<Array<{ export_cursor: string; event_type: string }>>`
+        select export_cursor, event_type from opengeni_host_export.claim_host_export_batch(
+          'session_event', ${EVENT_CONSUMER}, ${leaseToken}::uuid, 'failure-test', 30, 256, 4194304
+        )`;
+      const sidecarRows = await tx<
+        Array<{
+          export_cursor: string;
+          failure_code: string | null;
+          failure_origin: string | null;
+          failure_recovery: string | null;
+        }>
+      >`
+        select export_cursor, failure_code, failure_origin, failure_recovery
+        from opengeni_host_export.host_export_claim_failure_sidecars(
+          'session_event', ${EVENT_CONSUMER}, ${leaseToken}::uuid
+        )`;
+      return { claimed: [...claimedRows], sidecars: [...sidecarRows] };
+    });
+    expect(sidecars.map((row) => String(row.export_cursor))).toEqual(
+      claimed.map((row) => String(row.export_cursor)),
+    );
+    const byCursor = new Map(sidecars.map((row) => [String(row.export_cursor), row]));
+    const failed = claimed
+      .filter((row) => row.event_type === "turn.failed")
+      .map((row) => byCursor.get(String(row.export_cursor)));
+    expect(failed).toEqual([
+      expect.objectContaining({
+        failure_code: "subscription_account_refused",
+        failure_origin: "customer_plan",
+        failure_recovery: "user",
+      }),
+      expect.objectContaining({ failure_code: null, failure_origin: null, failure_recovery: null }),
+    ]);
+    for (const row of claimed.filter((entry) => entry.event_type !== "turn.failed")) {
+      expect(byCursor.get(String(row.export_cursor))).toMatchObject({
+        failure_code: null,
+        failure_origin: null,
+        failure_recovery: null,
+      });
+    }
+    await acknowledgeHostExportBatch(exporter.db, {
+      kind: "session_event",
+      consumerId: EVENT_CONSUMER,
+      leaseToken,
+    });
+    const [acl] = await shared.admin<Array<{ public_execute: boolean }>>`
+      select has_function_privilege(
+        'public',
+        'opengeni_host_export.host_export_claim_failure_sidecars(text, text, uuid)',
+        'EXECUTE'
+      ) as public_execute`;
+    expect(acl!.public_execute).toBe(false);
+    // Every role can call the failure companion exactly when it can call the
+    // analytics companion (exporters yes, the runtime role no).
+    const mismatched = await shared.admin<Array<{ rolname: string }>>`
+      select r.rolname
+      from pg_roles r
+      where not r.rolsuper
+        and has_function_privilege(
+          r.oid,
+          'opengeni_host_export.host_export_claim_failure_sidecars(text, text, uuid)',
+          'EXECUTE'
+        ) is distinct from has_function_privilege(
+          r.oid,
+          'opengeni_host_export.host_export_claim_analytics_sidecars(text, text, uuid)',
+          'EXECUTE'
+        )`;
+    expect(mismatched.map((row) => row.rolname)).toEqual([]);
   });
 });

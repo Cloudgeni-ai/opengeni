@@ -914,11 +914,12 @@ function adoptRetainedProcessAsBackgroundCommandForTurn(
       backend: ResolvedActiveBackend;
       process: RoutingRetainedProcess;
       command?: string | undefined;
+      processGroupMarker?: string | undefined;
     }) => Promise<void>)
   | undefined {
   const fence = ids.workspaceMutationFence;
   if (!fence) return undefined;
-  return async ({ backend, process, command }) => {
+  return async ({ backend, process, command, processGroupMarker }) => {
     const durable = await getRetainedProcess(services.db, {
       workspaceId: ids.workspaceId,
       sessionId: ids.sessionId,
@@ -946,6 +947,7 @@ function adoptRetainedProcessAsBackgroundCommandForTurn(
       processId: process.id,
       expected: retainedProcessSettlementIdentity(durable),
       command: command ?? "Background command",
+      ...(processGroupMarker ? { processGroupMarker } : {}),
     });
   };
 }
@@ -1716,8 +1718,8 @@ function opStreamDepsFor(
   outputReleaseSupported = false,
   connectionGeneration?: number,
 ): SelfhostedOpStreamDeps | undefined {
-  const { settings, bus, opJournal } = services;
-  if (!machineAdvertisesOpStream || settings.agentOpStreamEnabled !== true || !bus) {
+  const { bus, opJournal } = services;
+  if (!machineAdvertisesOpStream || !bus) {
     return undefined;
   }
   return {

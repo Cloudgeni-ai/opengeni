@@ -40,4 +40,23 @@ describe("workspace model catalog projection", () => {
     expect(findPickerRow(rows, "codex/gpt-5.6-luna")).toBeNull();
     expect(rows.map((row) => row.id)).toEqual(["gpt-5.6-sol"]);
   });
+
+  test("Amazon Bedrock (deployment IAM) rows from the catalog are selectable", () => {
+    // The row the API returns for a Bedrock model with only IAM credentials.
+    const bedrock: WorkspaceModelCatalogModel = {
+      ...catalogModel("bedrock/eu.anthropic.claude-sonnet-5-5"),
+      label: "Claude Sonnet 5.5 (EU)",
+      provider: "opengeni",
+      providerLabel: "Opengeni",
+      api: "anthropic-messages",
+      billing: { upstreamPayer: "deployment", metering: "opengeni_credits" },
+      availability: { status: "unknown", selectable: true, reason: null, checkedAt: null },
+    };
+    const rows = projectPickerRows(t, [bedrock]);
+    expect(findPickerRow(rows, bedrock.id)).toMatchObject({
+      id: bedrock.id,
+      selectable: true,
+      unavailableReason: null,
+    });
+  });
 });

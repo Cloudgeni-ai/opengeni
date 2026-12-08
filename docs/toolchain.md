@@ -4,7 +4,7 @@ The fast path for contributors: what runs typecheck, lint, and format, and why.
 
 ## Package manager & runtime
 
-**Bun 1.4.4** end to end — install, run, test, and script execution, including every native
+**Bun 1.4.5** end to end — install, run, test, and script execution, including every native
 `Bun.build` bundler and `bun test` runner. `.bun-version` is the
 canonical exact pin; `bun run check:bun-version` verifies every package, workflow, container,
 and native-builder mirror. There is no `npm`/`pnpm`/`yarn` lockfile in this repo; use
@@ -19,7 +19,8 @@ Specialized build boundaries remain explicit:
 - `apps/web` uses Vite/Rolldown because TanStack Router and Tailwind provide supported Vite
   plugins and Opengeni's payload budgets depend on custom Rolldown chunk groups;
 - Temporal owns the deterministic workflow webpack bundle consumed by its Worker API;
-- `packages/ogtool` uses Bun's bundler for its portable all-in-one CommonJS executable.
+- `packages/ogtool` and `packages/cli` use Bun's bundler for their portable all-in-one CommonJS
+  executables.
 
 The one intentional package-manager exception is the registry transport inside
 `bun run release:publish`. Bun launches the local Changesets CLI, while Changesets invokes

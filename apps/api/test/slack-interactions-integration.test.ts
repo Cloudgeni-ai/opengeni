@@ -29,6 +29,7 @@ import {
   claimSessionWorkForAttempt,
   createConnection,
   createDb,
+  createAgent,
   createRig,
   setWorkspaceDefaultRig,
   bindAuthorizedGitHubInstallationRepositories,
@@ -71,8 +72,10 @@ import {
   personalConnectionDelegationSourceForGrant,
   createSlackEventSource,
   createSessionForRequest,
+  settleSlackEventRecordings,
   updateSessionTitle,
   type ApiRouteDeps,
+  type AppDependencies,
   type SessionWorkflowClient,
 } from "@opengeni/core";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -95,9 +98,13 @@ import {
 import { SLACK_AGENT_SUGGESTION_ASK_ACTION_ID } from "../src/integrations/slack-agents";
 import { proposeSlackAgentFromChat } from "../src/integrations/slack-agent-proposals";
 import { assertSlackTaskUploadTarget } from "../src/integrations/slack-task-file-upload";
+import { createApp } from "../src/app";
 import {
   slackMrkdwnFromMarkdown,
   slackMrkdwnKeepingClaudeCiteTags,
+  slackMrkdwnKeepingObjectLinks,
+  slackMrkdwnKeepingProviderTracking,
+  slackObjectLinkUrl,
 } from "../src/integrations/slack-mrkdwn";
 import {
   OPEN_SLACK_AGENT_FIRST_PARTY_MCP_TOOLS,
@@ -133,6 +140,13 @@ test("Slack context selection deduplicates defaults and respects the deployment 
   expect(selected.filter((tool) => tool === "slack_bot_list_channels")).toHaveLength(1);
   expect(selected).not.toContain("slack_bot_post_message");
   expect(selected).not.toContain("slack_bot_delete_message");
+  // A workspace's own defaults may leave out tools the deployment default has;
+  // a chat started from Slack still gets its whole read surface.
+  expect(
+    slackTaskFirstPartyMcpTools(testSettings(), {
+      sessionToolDefaults: { firstPartyMcpTools: ["sessions_list"] },
+    }),
+  ).toEqual(["sessions_list", ...SLACK_READ_ONLY_CONTEXT_TOOLS]);
 
   const restricted = slackTaskFirstPartyMcpTools(
     testSettings({
@@ -1359,6 +1373,11 @@ async function activeOrganizationMember(accountId: string, subjectId: string) {
     values (${accountId}, ${subjectId}, 'active', ${personal!.id})`;
 }
 
+/** The whole API app over these deps, with its middleware, as a browser reaches it. */
+function fullApp(deps: ApiRouteDeps): Hono {
+  return createApp(deps as unknown as AppDependencies);
+}
+
 /** A workspace GitHub App repository resource, as the website picker attaches it. */
 function appRepository(id: number, name: string) {
   return {
@@ -1537,7 +1556,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     ["app_mention", true],
     ["reaction", true],
   ] as const) {
-    test(`${trigger} ${retryShell ? "recovers a pending shell with" : "starts with"} workspace defaults instead of the actor's website selections`, async () => {
+    test(`${trigger} ${retryShell ? "recovers a pending shell with" : "starts with"} workspace defaults and the form's repositories instead of the actor's other website selections`, async () => {
       if (!available) return;
       const value = await fixture({
         slackWorkspaceRouting: true,
@@ -1608,11 +1627,12 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
         eventRouteSecret: null,
       });
       // The workspace GitHub App catalog. Every bound repository is offered;
-      // 99 is visible to the App but was never granted to this workspace.
+      // 99 is visible to the App through an installation this workspace never
+      // bound.
       const githubRepository = (
         id: number,
         name: string,
-        extra: { archived?: boolean; sizeKb?: number } = {},
+        extra: { archived?: boolean; sizeKb?: number; installationId?: number } = {},
       ) => ({
         id,
         installationId: 71,
@@ -1642,13 +1662,12 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
           githubRepository(46, "retired", { archived: true, sizeKb: 90 }),
           githubRepository(47, "blank", { archived: false, sizeKb: 0 }),
           githubRepository(48, "automatic"),
-          githubRepository(99, "unbound"),
+          githubRepository(99, "unbound", { installationId: 72 }),
         ],
       };
-      // What this person used recently in this workspace: their own website
-      // sessions. Another member's session, one older than 30 days and a
-      // repository that was itself attached automatically never count, and
-      // archived or empty repositories are skipped.
+      // What this person used recently in this workspace. None of it counts:
+      // a Slack task starts with the repositories in the person's new-chat
+      // form, as a new chat in the app would, not a union of recent use.
       const ownerGrant = await getWorkspaceGrant(
         client.db,
         value.owner.subjectId,
@@ -1682,9 +1701,11 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
           0,
         ),
       ];
-      // The website draft is one chat's explicit narrowing: no connectors, no
-      // Opengeni tools, an extra Variable Set, a restricted permission set and
-      // a different repository. None of it may reach a Slack task.
+      // The website draft narrows connectors, Opengeni tools and permissions,
+      // none of which may reach a Slack task. Its repositories do, in form
+      // order, through the workspace App catalog: an archived one and a
+      // repository the catalog does not offer are skipped. One GitHub reports
+      // at size 0 is kept, as a new chat in the app keeps it.
       const draftRepository = {
         kind: "repository" as const,
         uri: "https://github.com/example/draft-only.git",
@@ -1693,7 +1714,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       const save = (
         workspaceId: string,
         subjectId: string,
-        resources: (typeof draftRepository)[],
+        resources: Array<typeof draftRepository | ReturnType<typeof appRepository>>,
       ) =>
         withWorkspaceSubjectRls(client.db, workspaceId, subjectId, (db) =>
           saveNewSessionDraftInTransaction(db, {
@@ -1715,7 +1736,15 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
             },
           }),
         );
-      await save(target.workspaceId, value.owner.subjectId, [draftRepository]);
+      await save(target.workspaceId, value.owner.subjectId, [
+        appRepository(44, "stale"),
+        appRepository(46, "retired"),
+        draftRepository,
+        appRepository(47, "blank"),
+        appRepository(43, "service"),
+      ]);
+      // Another member's form never counts.
+      await save(target.workspaceId, value.otherSubjectId, [appRepository(45, "theirs")]);
       await save(value.owner.workspaceId, value.owner.subjectId, []);
       const timestamp = "1700000999.000001";
       value.slack.reactionContexts.set(`${channelId}:${timestamp}`, {
@@ -1806,10 +1835,30 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
           reasoning_effort: string;
         }[]
       >`select resources, variable_set_ids, tools, tool_policy, first_party_mcp_tools, first_party_mcp_permissions, initial_message, reasoning_effort from sessions where id = ${interaction!.session_id}`;
-      // The person's own recently used repositories, most recent first, on
-      // the default branch and best effort; never the draft's, another
-      // member's, a stale one, an archived one or an empty one.
+      // The repositories in the person's own form, in form order, on the
+      // default branch and best effort; never their recently used ones,
+      // another member's, an archived one or one the catalog does not offer.
       expect(session!.resources).toEqual([
+        {
+          kind: "repository",
+          uri: "https://github.com/example-owner/stale.git",
+          ref: "main",
+          mountPath: "repos/github.com/example-owner/stale",
+          provider: "github",
+          githubInstallationId: 71,
+          githubRepositoryId: 44,
+          optional: true,
+        },
+        {
+          kind: "repository",
+          uri: "https://github.com/example-owner/blank.git",
+          ref: "main",
+          mountPath: "repos/github.com/example-owner/blank",
+          provider: "github",
+          githubInstallationId: 71,
+          githubRepositoryId: 47,
+          optional: true,
+        },
         {
           kind: "repository",
           uri: "https://github.com/example-owner/service.git",
@@ -1818,16 +1867,6 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
           provider: "github",
           githubInstallationId: 71,
           githubRepositoryId: 43,
-          optional: true,
-        },
-        {
-          kind: "repository",
-          uri: "https://github.com/example-owner/project.git",
-          ref: "main",
-          mountPath: "repos/github.com/example-owner/project",
-          provider: "github",
-          githubInstallationId: 71,
-          githubRepositoryId: 42,
           optional: true,
         },
       ]);
@@ -1850,11 +1889,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       // the Slack read tools are guaranteed on top rather than frozen in.
       expect(session!.tool_policy.firstPartyMode).toBe("workspace_default");
       expect(session!.tool_policy.firstPartyAdditions).toEqual(
-        trigger === "reaction"
-          ? undefined
-          : SLACK_READ_ONLY_CONTEXT_TOOLS.filter(
-              (tool) => !DEFAULT_FIRST_PARTY_MCP_TOOLS.includes(tool),
-            ),
+        trigger === "reaction" ? undefined : [...SLACK_READ_ONLY_CONTEXT_TOOLS],
       );
       // An explicitly chosen model narrows nothing and still carries over.
       expect(session!.reasoning_effort).toBe("high");
@@ -3233,13 +3268,16 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
         },
       },
     });
+    // Through the real app, so its workspace middleware applies: these people
+    // have no access to the workspace.
+    const api = fullApp(value.deps);
     const basePath = `/v1/workspaces/${value.owner.workspaceId}/integrations/slack/user-link-intents`;
     const as = (userId: string) => ({
       "content-type": "application/json",
       "x-test-managed-user": userId,
     });
     const prepare = async (userId: string, slackUserId: string) => {
-      const response = await value.app.request(basePath, {
+      const response = await api.request(basePath, {
         method: "POST",
         headers: as(userId),
         body: JSON.stringify({
@@ -3260,7 +3298,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       };
     };
     const link = (userId: string, requestId: string, expectedVersion: number) =>
-      value.app.request(`${basePath}/${requestId}/link`, {
+      api.request(`${basePath}/${requestId}/link`, {
         method: "POST",
         headers: as(userId),
         body: JSON.stringify({ expectedVersion, idempotencyKey: crypto.randomUUID() }),
@@ -3271,6 +3309,8 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     expect(prepared).toMatchObject({
       status: "prepared",
       version: 1,
+      canLink: true,
+      slackAccountLabel: "@Sam Lee (sam.lee) in Slack interaction test Slack",
       organizationMemberLink: {
         slackAccountLabel: "@Sam Lee (sam.lee) in Slack interaction test Slack",
       },
@@ -3278,7 +3318,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     expect(
       await getSlackBotUserLink(client.db, value.owner.workspaceId, value.connectionId, "U0SAM"),
     ).toBeNull();
-    const polled = await value.app.request(`${basePath}/${prepared.id}`, {
+    const polled = await api.request(`${basePath}/${prepared.id}`, {
       headers: as(memberId),
     });
     expect(await polled.json()).toMatchObject({
@@ -3309,7 +3349,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     // A cancelled request asks for a fresh link rather than refusing the member.
     const cancelledSlackUserId = `U_CANCELLED_${crypto.randomUUID()}`;
     const toCancel = await prepare(memberId, cancelledSlackUserId);
-    const cancelled = await value.app.request(`${basePath}/${toCancel.id}/cancel`, {
+    const cancelled = await api.request(`${basePath}/${toCancel.id}/cancel`, {
       method: "POST",
       headers: as(memberId),
       body: JSON.stringify({ expectedVersion: 1, idempotencyKey: crypto.randomUUID() }),
@@ -3330,7 +3370,11 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     // Someone outside the organization is not offered it and can't force it.
     const outsiderSlackUserId = `U_OUTSIDER_${crypto.randomUUID()}`;
     const outsider = await prepare(outsiderId, outsiderSlackUserId);
-    expect(outsider).toMatchObject({ status: "prepared", organizationMemberLink: null });
+    expect(outsider).toMatchObject({
+      status: "prepared",
+      canLink: false,
+      organizationMemberLink: null,
+    });
     expect((await link(outsiderId, outsider.id, 1)).status).toBe(403);
     expect(
       await getSlackBotUserLink(
@@ -3342,6 +3386,146 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     ).toBeNull();
     // Nor can anyone confirm another person's request.
     expect((await link(memberId, outsider.id, 1)).status).toBe(400);
+    // Someone else's request gets the same answer whatever version they send.
+    for (const action of ["link", "request-access", "cancel"]) {
+      for (const expectedVersion of [1, 9]) {
+        const response = await api.request(`${basePath}/${outsider.id}/${action}`, {
+          method: "POST",
+          headers: as(memberId),
+          body: JSON.stringify({ expectedVersion, idempotencyKey: crypto.randomUUID() }),
+        });
+        expect(`${action}@${expectedVersion}:${response.status}`).toBe(
+          `${action}@${expectedVersion}:400`,
+        );
+      }
+    }
+    // They can ask the workspace for access instead.
+    const asked = await api.request(`${basePath}/${outsider.id}/request-access`, {
+      method: "POST",
+      headers: as(outsiderId),
+      body: JSON.stringify({ expectedVersion: 1, idempotencyKey: crypto.randomUUID() }),
+    });
+    expect(asked.status).toBe(200);
+    expect(await asked.json()).toMatchObject({ status: "pending", version: 2 });
+    expect(
+      await getWorkspaceGrant(client.db, `user:${outsiderId}`, value.owner.workspaceId),
+    ).toBeNull();
+    // The routes stay closed to anyone not signed in.
+    expect(
+      (
+        await api.request(basePath, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ linkToken: "x" }),
+        })
+      ).status,
+    ).toBe(401);
+  });
+
+  test("a workspace member's opened link links nothing until they confirm which Slack account it is", async () => {
+    if (!available) return;
+    const value = await fixture({ ownerPermissions: ["sessions:create", "sessions:read"] });
+    const memberId = value.owner.subjectId.replace(/^user:/, "");
+    await shared!.admin`
+      insert into auth_users (id, name, email, email_verified)
+      values (${memberId}, 'Slack linker', ${`${memberId}@example.test`}, true)`;
+    await shared!.admin`
+      insert into auth_identities (id, user_id, provider_id, account_id)
+      values (${crypto.randomUUID()}, ${memberId}, 'credential', ${memberId})`;
+    const identity = await synchronizeCanonicalHumanLoginBindings(client.db, memberId);
+    await shared!.admin`
+      insert into auth_sessions (
+        id, user_id, token, expires_at, identity_id, identity_revision, auth_revision
+      ) values (
+        ${`session-${memberId}`}, ${memberId}, ${crypto.randomUUID()}, now() + interval '1 hour',
+        ${identity.identityId}, ${identity.identityRevision}, ${identity.authRevision}
+      )`;
+    Reflect.set(value.deps, "managedAuth", {
+      api: {
+        getSession: async ({ headers }: { headers: Headers }) => {
+          const userId = headers.get("x-test-managed-user");
+          return {
+            headers: new Headers(),
+            response: userId
+              ? {
+                  session: {
+                    id: `session-${userId}`,
+                    userId,
+                    expiresAt: new Date(Date.now() + 60_000),
+                  },
+                  user: { id: userId, email: `${userId}@example.test`, name: "Slack linker" },
+                }
+              : null,
+          };
+        },
+      },
+    });
+    const api = fullApp(value.deps);
+    const headers = { "content-type": "application/json", "x-test-managed-user": memberId };
+    const linkToken = createSlackUserLinkToken(signingMaterial, {
+      workspaceId: value.owner.workspaceId,
+      connectionId: value.connectionId,
+      slackTeamId: value.teamId,
+      slackUserId: "U0SAM",
+    });
+    const basePath = `/v1/workspaces/${value.owner.workspaceId}/integrations/slack/user-link-intents`;
+    const storedLinks = async () =>
+      await shared!.admin<{ subjectId: string }[]>`
+        select subject_id as "subjectId" from slack_bot_user_links
+        where connection_id = ${value.connectionId} and slack_user_id = 'U0SAM'`;
+
+    // Opening the link (which may have come from someone else) only prepares
+    // it, naming the Slack account, even though the member could link it.
+    const prepareResponse = await api.request(basePath, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ linkToken }),
+    });
+    expect(prepareResponse.status).toBe(201);
+    const prepared = (await prepareResponse.json()) as { id: string; version: number };
+    expect(prepared).toMatchObject({
+      status: "prepared",
+      version: 1,
+      canLink: true,
+      slackAccountLabel: "@Sam Lee (sam.lee) in Slack interaction test Slack",
+      organizationMemberLink: null,
+    });
+    expect([...(await storedLinks())]).toEqual([]);
+    // Preparing again, or reading it, links nothing either.
+    expect(
+      await (
+        await api.request(basePath, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ linkToken }),
+        })
+      ).json(),
+    ).toMatchObject({ id: prepared.id, status: "prepared", version: 1 });
+    expect(
+      await (await api.request(`${basePath}/${prepared.id}`, { headers })).json(),
+    ).toMatchObject({ status: "prepared", version: 1, canLink: true });
+    expect([...(await storedLinks())]).toEqual([]);
+
+    // Only the explicit confirmation, at the version shown, links it.
+    const link = (expectedVersion: number) =>
+      api.request(`${basePath}/${prepared.id}/link`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ expectedVersion, idempotencyKey: crypto.randomUUID() }),
+      });
+    expect((await link(2)).status).toBe(409);
+    expect([...(await storedLinks())]).toEqual([]);
+    const linked = await link(1);
+    expect(linked.status).toBe(200);
+    expect(await linked.json()).toMatchObject({ status: "completed", version: 2 });
+    expect([...(await storedLinks())]).toEqual([{ subjectId: value.owner.subjectId }]);
+
+    // The route that linked on first use is gone.
+    const legacy = await api.request(
+      `/v1/workspaces/${value.owner.workspaceId}/integrations/slack/user-links`,
+      { method: "POST", headers, body: JSON.stringify({ linkToken }) },
+    );
+    expect(legacy.status).toBe(404);
   });
 
   test("reaction ingress filters disabled, legacy-scope, wrong-emoji, and disallowed-channel events before content fetch", async () => {
@@ -6506,6 +6690,13 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     expect(session!.initial_model_context).toContain("attachments/slack/01-incident.png");
     expect(objectStore.objects.size).toBe(1);
     expect(value.slack.calls.filter((call) => call.method === "files.info")).toHaveLength(1);
+    // A channel mention is a workspace task: its imported image stays a workspace file.
+    const importedOwners = await shared!.admin<{ owners: string[] | null }[]>`
+      select private_owner_subject_ids as owners
+      from files
+      where workspace_id = ${value.owner.workspaceId}
+        and object_key like '%/slack-reactions/%'`;
+    expect(importedOwners.map((row) => row.owners)).toEqual([null]);
   });
 
   test("limited threaded file invocations prioritize the exact attachment message without a second history read", async () => {
@@ -6785,6 +6976,16 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     expect(messages[1]!.model_context).not.toContain("initial-context.png");
     expect(objectStore.objects.size).toBe(2);
     expect(value.slack.calls.filter((call) => call.method === "files.info")).toHaveLength(2);
+    // A bot DM is fenced to its owner, and so are the images imported into it.
+    const importedOwners = await shared!.admin<{ owners: string[] | null }[]>`
+      select private_owner_subject_ids as owners
+      from files
+      where workspace_id = ${value.owner.workspaceId}
+        and object_key like '%/slack-reactions/%'`;
+    expect(importedOwners.map((row) => row.owners)).toEqual([
+      [value.owner.subjectId],
+      [value.owner.subjectId],
+    ]);
   });
 
   test("an interaction bound before compact messages keeps its exact first message, Status, and controls card", async () => {
@@ -7683,6 +7884,90 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     );
   });
 
+  test("an empty new-chat form starts a Slack task without repositories, whatever was used recently", async () => {
+    if (!available) return;
+    const value = await fixture({
+      ownerPermissions: ["sessions:create", "sessions:read", "sessions:control", "github:use"],
+    });
+    await bindExampleGitHubInstallation(value.owner, value.owner.subjectId, [42]);
+    const catalog = { calls: 0 };
+    (value.deps as { githubAppApi?: ApiRouteDeps["githubAppApi"] }).githubAppApi = {
+      getInstallation: async ({ installationId }) => ({
+        installationId,
+        accountId: 7100,
+        accountLogin: "example-owner",
+        accountType: "User",
+        suspended: false,
+      }),
+      listRepositories: async () => {
+        catalog.calls += 1;
+        return [
+          {
+            id: 42,
+            installationId: 71,
+            fullName: "example-owner/project",
+            name: "project",
+            private: true,
+            htmlUrl: "https://github.com/example-owner/project",
+            cloneUrl: "https://github.com/example-owner/project.git",
+            defaultBranch: "main",
+            accountLogin: "example-owner",
+            accountType: "User",
+          },
+        ];
+      },
+    };
+    // The person worked on this repository in the app just now, but their
+    // new-chat form is empty, as a new chat in the app would start.
+    const ownerGrant = await getWorkspaceGrant(
+      client.db,
+      value.owner.subjectId,
+      value.owner.workspaceId,
+    );
+    await seedRecentSession(value.deps, ownerGrant!, [appRepository(42, "project")], 0);
+    await withWorkspaceSubjectRls(client.db, value.owner.workspaceId, value.owner.subjectId, (db) =>
+      saveNewSessionDraftInTransaction(db, {
+        accountId: value.owner.accountId,
+        workspaceId: value.owner.workspaceId,
+        subjectId: value.owner.subjectId,
+        expectedRevision: 0,
+        text: "",
+        resources: [],
+        tools: [],
+        toolsProvided: false,
+        model: value.deps.settings.openaiModel,
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        options: {},
+      }),
+    );
+    catalog.calls = 0;
+    expect(
+      (
+        await postEvent(value.app, {
+          teamId: value.teamId,
+          eventId: `E_EMPTY_FORM_${crypto.randomUUID()}`,
+          event: {
+            type: "message",
+            channel_type: "im",
+            user: value.ownerSlackUserId,
+            channel: "D_EMPTY_FORM",
+            ts: "1764100000.000002",
+            text: "Check the project build",
+          },
+        })
+      ).status,
+    ).toBe(200);
+    await drainAll(value.deps);
+    const [interaction] = await interactions(value.owner.workspaceId);
+    expect(interaction?.session_id).toBeTruthy();
+    const [session] = await shared!.admin<{ resources: unknown[] }[]>`
+      select resources from sessions where id = ${interaction!.session_id}`;
+    // Recent use no longer counts: no repositories, and GitHub is never asked.
+    expect(session!.resources).toEqual([]);
+    expect(catalog.calls).toBe(0);
+  });
+
   test("a GitHub outage starts a Slack task without repositories instead of failing it", async () => {
     if (!available) return;
     const value = await fixture({
@@ -7704,12 +7989,22 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
         return [];
       },
     };
-    const grant = await getWorkspaceGrant(
-      client.db,
-      value.owner.subjectId,
-      value.owner.workspaceId,
+    await withWorkspaceSubjectRls(client.db, value.owner.workspaceId, value.owner.subjectId, (db) =>
+      saveNewSessionDraftInTransaction(db, {
+        accountId: value.owner.accountId,
+        workspaceId: value.owner.workspaceId,
+        subjectId: value.owner.subjectId,
+        expectedRevision: 0,
+        text: "",
+        resources: [appRepository(42, "project")],
+        tools: [],
+        toolsProvided: false,
+        model: value.deps.settings.openaiModel,
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        options: {},
+      }),
     );
-    await seedRecentSession(value.deps, grant!, [appRepository(42, "project")], 1);
     catalog.failing = true;
     catalog.calls = 0;
     const errors: unknown[][] = [];
@@ -7743,7 +8038,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     const [session] = await shared!.admin<{ resources: unknown[] }[]>`
       select resources from sessions where id = ${interaction!.session_id}`;
     expect(session!.resources).toEqual([]);
-    // The recent repository was found and GitHub was asked, once, and failed.
+    // The form has a repository, so GitHub was asked, once, and failed.
     expect(catalog.calls).toBe(1);
     const acknowledgement = value.slack.posts.find(isStartMessage);
     expect(acknowledgement).toBeDefined();
@@ -10896,6 +11191,182 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     expect(completed).toEqual({ request_digest: digestOf(earlier), status: "completed" });
   });
 
+  test("keeps the formatting an earlier release bound before source links lost hosted-search tracking", async () => {
+    if (!available) return;
+    const value = await fixture();
+    await postEvent(value.app, {
+      teamId: value.teamId,
+      eventId: `E_MRKDWN_TRACKING_${crypto.randomUUID()}`,
+      event: {
+        type: "message",
+        channel_type: "im",
+        user: value.ownerSlackUserId,
+        channel: "D_MRKDWN_TRACKING",
+        ts: "1762000000.000003",
+        text: "Which rule applies?",
+      },
+    });
+    await drainAll(value.deps);
+    const [route] = await interactions(value.owner.workspaceId);
+    const output =
+      "**Rule 4-1** applies ([example.com](https://example.com/rules/4-1?_t_q=which+rule&utm_source=openai)).";
+    const formatted = slackMrkdwnFromMarkdown(output);
+    const earlier = slackMrkdwnKeepingProviderTracking(output);
+    expect(formatted).toBe("*Rule 4-1* applies (<https://example.com/rules/4-1|example.com>).");
+    expect(new Set([output, formatted, earlier]).size).toBe(3);
+    value.slack.failuresByText.set("applies", { status: 429, retryAfterSeconds: 30 });
+    await appendSessionEvents(client.db, value.owner.workspaceId, route!.session_id, [
+      { type: "turn.completed", payload: { output } },
+    ]);
+    expect(await drainSlackInteractionsOnce(value.deps)).toBe(true);
+    const attempted = value.slack.postAttempts.at(-1)!;
+    expect(attempted.text).toBe(formatted);
+    const operationId = attempted.clientMessageId!;
+    const digestOf = (text: string) =>
+      createHmac("sha256", environmentsEncryptionKeyBytes(value.deps.settings)!)
+        .update(
+          JSON.stringify({
+            operationId,
+            connectionId: value.connectionId,
+            targetKind: "channel",
+            targetId: attempted.channel,
+            threadTimestamp: attempted.threadTimestamp || null,
+            text,
+            blocks: null,
+          }),
+        )
+        .digest("hex");
+
+    // The claim the previous release would have left: its formatting, which
+    // kept the tracking, with the provider call rejected.
+    await shared!.admin`
+      update slack_bot_post_operations set request_digest = ${digestOf(earlier)}
+      where connection_id = ${value.connectionId} and operation_id = ${operationId}`;
+    value.slack.failuresByText.clear();
+    await expireSlackProviderCooldown(value);
+    await shared!.admin`
+      update slack_interactions set delivery_retry_at = now() where id = ${route!.id}`;
+    const postsBefore = value.slack.posts.length;
+    expect(await drainSlackInteractionsOnce(value.deps)).toBe(true);
+    expect(await drainSlackInteractionsOnce(value.deps)).toBe(false);
+
+    // The retry keeps the bound bytes under the same operation, and posts once.
+    expect(value.slack.posts.slice(postsBefore)).toEqual([
+      expect.objectContaining({ text: earlier, clientMessageId: operationId }),
+    ]);
+    const [completed] = await shared!.admin<{ request_digest: string; status: string }[]>`
+      select request_digest, status from slack_bot_post_operations
+      where connection_id = ${value.connectionId} and operation_id = ${operationId}`;
+    expect(completed).toEqual({ request_digest: digestOf(earlier), status: "completed" });
+  });
+
+  test("keeps the formatting an earlier release bound before tables and Opengeni links were rewritten", async () => {
+    if (!available) return;
+    const value = await fixture();
+    await postEvent(value.app, {
+      teamId: value.teamId,
+      eventId: `E_MRKDWN_OBJECTS_${crypto.randomUUID()}`,
+      event: {
+        type: "message",
+        channel_type: "im",
+        user: value.ownerSlackUserId,
+        channel: "D_MRKDWN_OBJECTS",
+        ts: "1762000000.000004",
+        text: "Which rule applies?",
+      },
+    });
+    await drainAll(value.deps);
+    const [route] = await interactions(value.owner.workspaceId);
+    const output = [
+      "**Rule 4-1** applies ([example.com](https://example.com/rules/4-1?utm_source=openai)):",
+      "",
+      "| Rule | Fee |",
+      "| --- | --- |",
+      "| 4-1 | 10 |",
+      "",
+      "![Fee chart](artifact:5b2905c5-68c6-4d43-9c30-fdcefbd3a74e)",
+    ].join("\n");
+    // Delivery links Opengeni objects to the console, in this chat's workspace.
+    const baseUrl = value.deps.settings.webBaseUrl ?? value.deps.settings.publicBaseUrl;
+    expect(baseUrl).toBeTruthy();
+    const formatted = slackMrkdwnFromMarkdown(
+      output,
+      slackObjectLinkUrl({
+        baseUrl,
+        workspaceId: value.owner.workspaceId,
+        sessionId: route!.session_id,
+      }),
+    );
+    const earlier = slackMrkdwnKeepingObjectLinks(output);
+    expect(formatted).toBe(
+      [
+        "*Rule 4-1* applies (<https://example.com/rules/4-1|example.com>):",
+        "",
+        "```",
+        "Rule | Fee",
+        "-----|----",
+        "4-1  | 10",
+        "```",
+        "",
+        `<${new URL(`/workspaces/${value.owner.workspaceId}/artifacts/files/5b2905c5-68c6-4d43-9c30-fdcefbd3a74e?fromSession=${route!.session_id}`, baseUrl!).toString()}|Fee chart>`,
+      ].join("\n"),
+    );
+    // Every earlier rendering differs, so only this one can match the claim.
+    expect(
+      new Set([
+        output,
+        formatted,
+        earlier,
+        slackMrkdwnKeepingProviderTracking(output),
+        slackMrkdwnKeepingClaudeCiteTags(output),
+      ]).size,
+    ).toBe(4);
+    value.slack.failuresByText.set("applies", { status: 429, retryAfterSeconds: 30 });
+    await appendSessionEvents(client.db, value.owner.workspaceId, route!.session_id, [
+      { type: "turn.completed", payload: { output } },
+    ]);
+    expect(await drainSlackInteractionsOnce(value.deps)).toBe(true);
+    const attempted = value.slack.postAttempts.at(-1)!;
+    expect(attempted.text).toBe(formatted);
+    const operationId = attempted.clientMessageId!;
+    const digestOf = (text: string) =>
+      createHmac("sha256", environmentsEncryptionKeyBytes(value.deps.settings)!)
+        .update(
+          JSON.stringify({
+            operationId,
+            connectionId: value.connectionId,
+            targetKind: "channel",
+            targetId: attempted.channel,
+            threadTimestamp: attempted.threadTimestamp || null,
+            text,
+            blocks: null,
+          }),
+        )
+        .digest("hex");
+
+    // The claim the previous release would have left: its formatting, which
+    // kept tables and Opengeni links as written, with the provider call rejected.
+    await shared!.admin`
+      update slack_bot_post_operations set request_digest = ${digestOf(earlier)}
+      where connection_id = ${value.connectionId} and operation_id = ${operationId}`;
+    value.slack.failuresByText.clear();
+    await expireSlackProviderCooldown(value);
+    await shared!.admin`
+      update slack_interactions set delivery_retry_at = now() where id = ${route!.id}`;
+    const postsBefore = value.slack.posts.length;
+    expect(await drainSlackInteractionsOnce(value.deps)).toBe(true);
+    expect(await drainSlackInteractionsOnce(value.deps)).toBe(false);
+
+    // The retry keeps the bound bytes under the same operation, and posts once.
+    expect(value.slack.posts.slice(postsBefore)).toEqual([
+      expect.objectContaining({ text: earlier, clientMessageId: operationId }),
+    ]);
+    const [completed] = await shared!.admin<{ request_digest: string; status: string }[]>`
+      select request_digest, status from slack_bot_post_operations
+      where connection_id = ${value.connectionId} and operation_id = ${operationId}`;
+    expect(completed).toEqual({ request_digest: digestOf(earlier), status: "completed" });
+  });
+
   test("posts one bounded pointer card when a worker the human started needs input", async () => {
     if (!available) return;
     const value = await fixture({ slackOrchestrationNotices: { childRequiresAction: true } });
@@ -11980,6 +12451,104 @@ describe("Slack event source", () => {
       where source_id = ${source.id} and convert_from(body, 'UTF8') like '%Something private%'`;
     expect(private_!.count).toBe(0);
   }, 90_000);
+
+  test("reaches the workspaces the organization shares the bot with, until sharing stops", async () => {
+    if (!available) return;
+    const value = await fixture({ eventTriggers: true, routedWorkspaceName: "Support" });
+    const target = value.routed!;
+    const add = async (workspaceId: string) =>
+      await createSlackEventSource({
+        db: client.db,
+        accountId: value.owner.accountId,
+        workspaceId,
+        createdBySubjectId: value.owner.subjectId,
+      });
+    // Not shared yet: the other workspace has no Slack bot.
+    await expect(add(target.workspaceId)).rejects.toThrow("Connect Slack to this workspace first");
+    await shared!.admin`
+      insert into opengeni_private.organization_slack_bot_access(
+        connection_id, account_id, home_workspace_id, enabled, generation, updated_by_subject_id)
+      values (${value.connectionId}, ${value.owner.accountId}, ${value.owner.workspaceId},
+        true, 1, ${value.owner.subjectId})`;
+    const homeSource = await add(value.owner.workspaceId);
+    const sharedSource = await add(target.workspaceId);
+    expect(sharedSource).toMatchObject({
+      kind: "slack",
+      workspaceId: target.workspaceId,
+      externalKey: `team:${value.teamId}`,
+      visibility: "workspace",
+    });
+    // Adding it again returns the same source.
+    expect((await add(target.workspaceId)).id).toBe(sharedSource.id);
+
+    const post = async (eventId: string, ts: string, text: string) => {
+      const response = await value.app.request(
+        signedRequest(
+          "/v1/integrations/slack/events",
+          JSON.stringify({
+            type: "event_callback",
+            team_id: value.teamId,
+            api_app_id: "A_OPENGENI",
+            event_id: eventId,
+            event_time: 1_761_200_000,
+            authorizations: [{ team_id: value.teamId, user_id: value.botUserId, is_bot: true }],
+            event: {
+              type: "message",
+              channel: "C_SUPPORT",
+              channel_type: "channel",
+              user: value.otherSlackUserId,
+              text,
+              ts,
+            },
+          }),
+          "application/json",
+        ),
+      );
+      expect(response.status).toBe(200);
+      // Slack is answered first; the shared workspaces' deliveries land after.
+      await settleSlackEventRecordings();
+    };
+    const summaries = async (workspaceId: string, sourceId: string) =>
+      (await listInboundEvents(client.db, workspaceId, { sourceIds: [sourceId], limit: 10 })).events
+        .map((event) => event.summary)
+        .sort();
+    const setAccess = async (enabled: boolean, workspaceIds: string[] | null) =>
+      await shared!.admin`
+        update opengeni_private.organization_slack_bot_access
+        set enabled = ${enabled}, workspace_ids = ${workspaceIds}::uuid[], generation = generation + 1
+        where connection_id = ${value.connectionId}`;
+
+    await post("Ev_1", "1761200001.000100", "Shared with every workspace");
+    // Narrowed to another workspace: the shared one no longer hears.
+    await setAccess(true, [crypto.randomUUID()]);
+    await post("Ev_2", "1761200002.000100", "Narrowed elsewhere");
+    await setAccess(true, [target.workspaceId]);
+    await post("Ev_3", "1761200003.000100", "Shared with this workspace");
+    // Revoked: only the home workspace still hears.
+    await setAccess(false, null);
+    await post("Ev_4", "1761200004.000100", "Sharing turned off");
+
+    const message = (text: string) => `Message in channel C_SUPPORT: ${text}`;
+    expect(await summaries(value.owner.workspaceId, homeSource.id)).toEqual(
+      [
+        "Shared with every workspace",
+        "Narrowed elsewhere",
+        "Shared with this workspace",
+        "Sharing turned off",
+      ]
+        .map(message)
+        .sort(),
+    );
+    expect(await summaries(target.workspaceId, sharedSource.id)).toEqual(
+      ["Shared with every workspace", "Shared with this workspace"].map(message).sort(),
+    );
+    // A revoked share also stops new shared sources.
+    const other = await createWorkspace(client.db, {
+      accountId: value.owner.accountId,
+      name: "Unshared",
+    });
+    await expect(add(other.id)).rejects.toThrow("Connect Slack to this workspace first");
+  }, 90_000);
 });
 
 describe("Slack agents", () => {
@@ -12064,15 +12633,25 @@ describe("Slack agents", () => {
     const [chat] = await agentInteractions(value.routed!.workspaceId);
     expect(chat).toMatchObject({ slack_agent_id: analytics.id });
     const [session] = await shared!.admin<
-      { initial_message: string; instructions: string | null; metadata: Record<string, unknown> }[]
-    >`select initial_message, instructions, metadata from sessions where id = ${chat!.session_id}`;
+      {
+        initial_message: string;
+        instructions: string | null;
+        metadata: Record<string, unknown>;
+        agent_id: string | null;
+        agent_prompt_revision: number | null;
+      }[]
+    >`select initial_message, instructions, metadata, agent_id::text, agent_prompt_revision
+      from sessions where id = ${chat!.session_id}`;
     expect(session!.initial_message).toContain("revenue last week?");
     expect(session!.initial_message).not.toContain("+analytics");
     expect(session!.metadata).toMatchObject({
       slackAgent: { id: analytics.id, name: "Analytics" },
     });
+    // The chat is bound to the agent at its current revision; the agent's own
+    // Instructions reach it through the agent prompt layer, never copied here.
+    expect(session).toMatchObject({ agent_id: analytics.id, agent_prompt_revision: 1 });
     expect(session!.instructions).toContain("You are Analytics");
-    expect(session!.instructions).toContain("Always sign off as Analytics.");
+    expect(session!.instructions).not.toContain("Always sign off as Analytics.");
     expect(session!.instructions).toContain("Handles incidents.");
     expect(session!.instructions).toContain("- Ops Desk (");
     expect(session!.instructions).not.toContain("+ops-desk");
@@ -12092,6 +12671,34 @@ describe("Slack agents", () => {
       "1765000000.000100",
     );
     expect(await agentInteractions(value.routed!.workspaceId)).toHaveLength(1);
+  }, 90_000);
+
+  test("an agent made in the app answers by name in Slack with no Slack step", async () => {
+    if (!available) return;
+    const { value, home } = await agentFixture();
+    const { agent } = await createAgent(client.db, home, {
+      visibility: "workspace",
+      ownerSubjectId: null,
+      name: "Growth Analyst",
+      description: "Talks about growth and usage numbers.",
+      avatar: null,
+      instructions: "Answer with numbers.",
+      firstMessage: "",
+      memoryEnabled: false,
+      origin: "app",
+      sourceSessionId: null,
+      createdBySubjectId: value.owner.subjectId,
+      maxPerWorkspace: 100,
+    });
+
+    await mention(value, "C_AGENTS", "1765000000.000300", "+growth analyst how many users?");
+
+    const [chat] = await agentInteractions(value.owner.workspaceId);
+    expect(chat).toMatchObject({ slack_agent_id: agent.id });
+    const [session] = await shared!.admin<{ agent_id: string | null; initial_message: string }[]>`
+      select agent_id::text, initial_message from sessions where id = ${chat!.session_id}`;
+    expect(session!.agent_id).toBe(agent.id);
+    expect(session!.initial_message).toContain("how many users?");
   }, 90_000);
 
   test("a channel set to an agent answers plain mentions; naming another agent switches the thread", async () => {
@@ -12632,6 +13239,87 @@ describe("Slack agents", () => {
     expect(await agentInteractions(value.owner.workspaceId)).toHaveLength(0);
   }, 90_000);
 
+  test("the channel picker offers agents and workspaces as separate menu groups", async () => {
+    if (!available) return;
+    const { value, analytics } = await agentFixture();
+    await mention(value, "C_WHO_ANSWERS", "1765000003.000100", "what changed this week?");
+
+    const card = value.slack.posts.find((post) => post.text.startsWith("Who should answer"));
+    expect(card).toBeDefined();
+    type Menu = {
+      type: string;
+      option_groups?: Array<{
+        label: { text: string };
+        options: Array<{ text: { text: string }; value: string }>;
+      }>;
+      text?: { text: string };
+    };
+    const blocks = card!.blocks as Array<{ type: string; elements?: Menu[] }>;
+    const row = blocks.find((block) => block.type === "actions")!.elements!;
+    expect(row.map((element) => element.type)).toEqual(["static_select", "button"]);
+    expect(row[1]!.text!.text).toBe("Not now");
+    const groups = row[0]!.option_groups!.map((group) => [
+      group.label.text,
+      group.options.map((option) => option.text.text),
+    ]);
+    const names = await shared!.admin<{ name: string }[]>`
+      select name from workspaces
+      where id in (${value.owner.workspaceId}, ${value.routed!.workspaceId})`;
+    // The fixture agents' avatar is the 📊 emoji.
+    expect(groups[0]).toEqual(["Agents", ["📊 Analytics", "📊 Ops Desk"]]);
+    expect(groups[1]![0]).toBe("Workspaces");
+    expect([...(groups[1]![1] as string[])].sort()).toEqual(names.map((r) => r.name).sort());
+    expect(JSON.stringify(card!.blocks)).not.toContain("Opengeni in ");
+
+    // Asking again while the card is open re-posts through the same operation
+    // and puts no second card up.
+    const cards = value.slack.posts.length;
+    await mention(value, "C_WHO_ANSWERS", "1765000003.000200", "and another thing");
+    expect(value.slack.posts).toHaveLength(cards);
+    expect(await agentInteractions(value.owner.workspaceId)).toHaveLength(0);
+    expect(await agentInteractions(value.routed!.workspaceId)).toHaveLength(0);
+
+    // Picking the agent in the menu starts its chat and remembers it.
+    const chosen = row[0]!.option_groups![0]!.options[0]!.value;
+    const response = await value.app.request(
+      signedRequest(
+        "/v1/integrations/slack/interactions",
+        new URLSearchParams({
+          payload: JSON.stringify({
+            type: "block_actions",
+            team: { id: value.teamId },
+            user: { id: value.ownerSlackUserId },
+            channel: { id: card!.channel },
+            message: { ts: card!.timestamp },
+            actions: [
+              {
+                type: "static_select",
+                action_id: "opengeni.route.select",
+                block_id: "opengeni-route-choice",
+                action_ts: "1765000003.000300",
+                selected_option: {
+                  text: { type: "plain_text", text: "📊 Analytics" },
+                  value: chosen,
+                },
+              },
+            ],
+          }),
+        }).toString(),
+        "application/x-www-form-urlencoded",
+      ),
+    );
+    expect(response.status).toBe(200);
+    await drainAll(value.deps);
+    const [chat] = await agentInteractions(value.routed!.workspaceId);
+    expect(chat).toMatchObject({ slack_agent_id: analytics.id });
+    const stored = await getSlackChannelRoute(
+      client.db,
+      { accountId: value.owner.accountId, workspaceId: value.owner.workspaceId },
+      { connectionId: value.connectionId, slackChannelId: "C_WHO_ANSWERS" },
+    );
+    expect(stored?.slackAgentId).toBe(analytics.id);
+  }, 90_000);
+
   test("with no agents, routing reads a +name as ordinary text", async () => {
     if (!available) return;
     const value = await fixture({ slackWorkspaceRouting: true });
@@ -13106,8 +13794,9 @@ describe("Slack agents", () => {
 
     const agents = async () =>
       await shared!.admin<{ id: string; name: string; knowledge_collection_id: string | null }[]>`
-        select id, name, knowledge_collection_id from slack_agents
-        where connection_id = ${value.connectionId} and name = 'Finance'`;
+        select a.id, a.name, a.memory_collection_id as knowledge_collection_id
+        from agents a join agent_slack_installs i on i.agent_id = a.id
+        where i.connection_id = ${value.connectionId} and a.name = 'Finance'`;
     const press = async (actionId: string, userId: string) =>
       await pressSlackButton(value, {
         post: card,
@@ -13447,7 +14136,7 @@ describe("Open Slack agents", () => {
       expect(permission).not.toMatch(/:(write|manage|admin|publish)$/u);
     }
     expect(session.instructions).toContain("You are Front Desk");
-    expect(session.instructions).toContain("never personal accounts");
+    expect(session.instructions).toContain("You act as yourself, not as the asker");
 
     const [turn] = await turns(chat!.session_id!);
     expect(turn).toMatchObject({

@@ -3,6 +3,7 @@ import {
   ComputerNativeCommand,
   interactionDriverDiagnostic,
   type InteractionDriverDiagnostic,
+  type InteractionFailureReason,
 } from "@opengeni/contracts";
 import { boundComputerNativeReceipt } from "@opengeni/interaction";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -10,6 +11,7 @@ import { connect, type Socket } from "node:net";
 import { summarizeUpdateBlockers, type UpdateBlocker } from "./update-admission";
 import {
   BROWSER_ACTION_NOTE_KIND_VERSIONS,
+  BROWSER_ACTION_RECEIPT_FAILURE_REASON_PARAMETER,
   BROWSER_ACTION_RECEIPT_NOTES_PARAMETER,
   BROWSER_ACTION_RECEIPT_TARGETS_PARAMETER,
   BROWSER_OBSERVATION_NOTICES_PARAMETER,
@@ -20,6 +22,8 @@ import {
   BROWSER_PROFILE_ARTIFACT_FORMAT,
   BrowserActionCommand,
   BrowserDownloadExportRequest,
+  BrowserDownloadUploadRequest,
+  BrowserDownloadUploadStatus,
   BrowserRecordingExportReceipt,
   BrowserRecordingExportRequest,
   BrowserRecordingStartRequest,
@@ -131,6 +135,9 @@ type BrowserSocketData = {
   subscription: BrowserFrameSubscription | null;
   expiryTimer: ReturnType<typeof setTimeout> | null;
   closed: boolean;
+  openedAt: number;
+  framesSent: number;
+  lastSentAt: number | null;
 };
 
 type ComputerSessionAuthority = ComputerSessionReference & {
@@ -661,6 +668,12 @@ export class BrowserControlServer {
       routeNeedsControl(segments, request),
     );
     const reference = binding(authority);
+    if (segments.length === 4 && segments[3] === "frame-health") {
+      if (request.method !== "GET") {
+        throw new ProtocolError("invalid_action", "method not allowed", 405);
+      }
+      return success(this.frameHealth(reference));
+    }
     if (segments.length === 4 && segments[3] === "targets") {
       if (request.method === "GET") {
         return await browserReadResponse(
@@ -713,10 +726,11 @@ export class BrowserControlServer {
         request,
         async () => await this.supervisor.action(command, observationNotices(url)),
       );
-      // Older clients parse receipts strictly. Return resolved targets and
-      // per-action notes only to a caller that asked for them, and only the
-      // note kinds its version of the receipt knows.
-      const { targets, notes, ...base } = receipt;
+      // Older clients parse receipts strictly. Return resolved targets,
+      // per-action notes and the operator-only failure reason only to a
+      // caller that asked for them, and only the note kinds its version of
+      // the receipt knows.
+      const { targets, notes, failureReason, ...base } = receipt;
       const notesVersion = Number(url.searchParams.get(BROWSER_ACTION_RECEIPT_NOTES_PARAMETER));
       const knownNotes = notes?.filter(
         (note) => BROWSER_ACTION_NOTE_KIND_VERSIONS[note.kind] <= notesVersion,
@@ -728,6 +742,10 @@ export class BrowserControlServer {
           ? { targets }
           : {}),
         ...(knownNotes !== undefined && knownNotes.length > 0 ? { notes: knownNotes } : {}),
+        ...(failureReason !== undefined &&
+        url.searchParams.get(BROWSER_ACTION_RECEIPT_FAILURE_REASON_PARAMETER) === "1"
+          ? { failureReason }
+          : {}),
       });
     }
     if (
@@ -791,7 +809,12 @@ export class BrowserControlServer {
       if (request.method !== "POST") {
         throw new ProtocolError("invalid_action", "method not allowed", 405);
       }
-      const sync = BrowserPasskeySyncRequest.safeParse(await readJson(request));
+      // The owner rides in the query, which controllers that predate it ignore.
+      const owner = url.searchParams.get("owner");
+      const body = await readJson(request);
+      const sync = BrowserPasskeySyncRequest.safeParse(
+        owner !== null && isRecord(body) ? { ...body, owner } : body,
+      );
       if (!sync.success) {
         throw new ProtocolError("invalid_action", "passkey sync request is invalid", 400);
       }
@@ -917,6 +940,28 @@ export class BrowserControlServer {
       }
       return success(await this.supervisor.exportDownload(reference, exported.data));
     }
+    if (segments.length === 6 && segments[3] === "downloads" && segments[5] === "uploads") {
+      if (request.method !== "POST") {
+        throw new ProtocolError("invalid_action", "method not allowed", 405);
+      }
+      const downloadId = requireUuid(segments[4], "download id");
+      const uploading = BrowserDownloadUploadRequest.safeParse(await readJson(request));
+      if (!uploading.success) {
+        throw new ProtocolError("invalid_action", "download export authority is invalid", 400);
+      }
+      if (uploading.data.downloadId !== downloadId) {
+        throw new ProtocolError(
+          "operation_conflict",
+          "download export targets another resource",
+          409,
+        );
+      }
+      return success(
+        BrowserDownloadUploadStatus.parse(
+          await this.supervisor.uploadDownload(reference, uploading.data),
+        ),
+      );
+    }
     if (segments.length === 5 && segments[3] === "operations") {
       if (request.method !== "GET") {
         throw new ProtocolError("invalid_action", "method not allowed", 405);
@@ -1022,6 +1067,13 @@ export class BrowserControlServer {
                 ? // A separate header: older readers reject unknown metadata fields
                   // but ignore unknown headers.
                   { "x-opengeni-browser-frame-note": "inexact-scrollbars" }
+                : {}),
+              ...(frame.hiddenScrolledHeight
+                ? {
+                    "x-opengeni-browser-frame-hidden-scrolled-height": String(
+                      frame.hiddenScrolledHeight,
+                    ),
+                  }
                 : {}),
             },
           }),
@@ -1718,6 +1770,9 @@ export class BrowserControlServer {
         subscription: null,
         expiryTimer: null,
         closed: false,
+        openedAt: Date.now(),
+        framesSent: 0,
+        lastSentAt: null,
       },
       headers: { "sec-websocket-protocol": BROWSER_CONTROL_WEBSOCKET_PROTOCOL },
     });
@@ -2072,6 +2127,42 @@ export class BrowserControlServer {
     });
   }
 
+  /** The session's frame streams and the live views reading them, so the
+   * caller can record why a view stopped getting frames. States, counts and
+   * times only: no page content. */
+  private frameHealth(reference: BrowserSessionReference) {
+    const now = Date.now();
+    const sockets = [...this.sockets].flatMap((socket) => {
+      const data = socket.data;
+      if (
+        data.kind !== "browser" ||
+        data.closed ||
+        data.reference.browserSessionId !== reference.browserSessionId ||
+        data.reference.controllerGeneration !== reference.controllerGeneration
+      ) {
+        return [];
+      }
+      return [
+        {
+          targetId: data.targetId,
+          ageMs: now - data.openedAt,
+          subscribed: data.subscription !== null,
+          framesSent: data.framesSent,
+          sinceLastSentMs: data.lastSentAt === null ? null : now - data.lastSentAt,
+          bufferedBytes: socket.getBufferedAmount(),
+        },
+      ];
+    });
+    const health = this.supervisor.frameStreamHealth(reference);
+    return {
+      browserSessionId: reference.browserSessionId,
+      controllerGeneration: reference.controllerGeneration,
+      windowParking: health?.windowParking ?? null,
+      streams: health?.streams ?? [],
+      sockets,
+    };
+  }
+
   private onSocketClose(socket: BrowserSocket): void {
     if (socket.data.closed) return;
     socket.data.closed = true;
@@ -2141,6 +2232,8 @@ export class BrowserControlServer {
           break;
         }
         sent += 1;
+        data.framesSent = sent;
+        data.lastSentAt = Date.now();
         if (sent === 1) {
           console.info(
             JSON.stringify({
@@ -2453,7 +2546,7 @@ async function browserReadResponse<T>(
         true,
         503,
         undefined,
-        interactionDriverDiagnostic(error),
+        { diagnostic: interactionDriverDiagnostic(error) },
       );
     }
     return respond(value);
@@ -2462,7 +2555,9 @@ async function browserReadResponse<T>(
 
 /** The protocol failure for a thrown value. A driver failure also carries an
  * operator diagnostic beside the error (never inside it, so callers and models
- * see the same error) and is reported to `onDriverFailure` for local logs. */
+ * see the same error) and is reported to `onDriverFailure` for local logs. A
+ * typed driver error's operator-only failure reason travels beside the error
+ * the same way. */
 function protocolResponse(
   error: unknown,
   onDriverFailure?: (diagnostic: InteractionDriverDiagnostic) => void,
@@ -2473,15 +2568,20 @@ function protocolResponse(
     retryable: boolean,
     status: number,
     details?: Record<string, string>,
+    failureReason?: InteractionFailureReason,
   ): Response => {
-    if (code !== "driver_failed") return failureResponse(code, message, retryable, status, details);
+    if (code !== "driver_failed")
+      return failureResponse(code, message, retryable, status, details, { failureReason });
     const diagnostic = interactionDriverDiagnostic(error);
     try {
       onDriverFailure?.(diagnostic);
     } catch {
       // Diagnostics must never alter the controller response contract.
     }
-    return failureResponse(code, message, retryable, status, details, diagnostic);
+    return failureResponse(code, message, retryable, status, details, {
+      diagnostic,
+      failureReason,
+    });
   };
   if (error instanceof BrowserWorkingRuntimeUnavailableError) {
     return fail(
@@ -2516,12 +2616,26 @@ function protocolResponse(
     );
   }
   if (error instanceof InteractionDefiniteDriverError) {
-    return fail(error.code, error.message, false, interactionStatus(error.code));
+    return fail(
+      error.code,
+      error.message,
+      false,
+      interactionStatus(error.code),
+      undefined,
+      error.failureReason,
+    );
   }
   // A driver that cannot tell whether its change happened (a tab close whose
   // browser connection ended) says so, so the caller checks before retrying.
   if (error instanceof InteractionOutcomeUnknownDriverError) {
-    return fail(error.code, error.message, error.retryable, interactionStatus(error.code));
+    return fail(
+      error.code,
+      error.message,
+      error.retryable,
+      interactionStatus(error.code),
+      undefined,
+      error.failureReason,
+    );
   }
   // One reply the browser connection refused (too large, or not JSON) failed
   // only this request; the same request would fail again, a smaller one not.
@@ -2576,7 +2690,10 @@ function failureResponse(
   retryable: boolean,
   status: number,
   details?: Record<string, string>,
-  diagnostic?: InteractionDriverDiagnostic,
+  beside: {
+    diagnostic?: InteractionDriverDiagnostic | undefined;
+    failureReason?: InteractionFailureReason | undefined;
+  } = {},
 ): Response {
   const headers: Record<string, string> = { "cache-control": "no-store" };
   if (status === 401) headers["www-authenticate"] = "Bearer";
@@ -2586,7 +2703,9 @@ function failureResponse(
       protocolVersion: BROWSER_CONTROL_PROTOCOL_VERSION,
       ok: false,
       error: { code, message, retryable, ...(details ? { details } : {}) },
-      ...(diagnostic ? { diagnostic } : {}),
+      ...(beside.diagnostic ? { diagnostic: beside.diagnostic } : {}),
+      // Clients that predate the field ignore it.
+      ...(beside.failureReason ? { failureReason: beside.failureReason } : {}),
     }),
     { status, headers },
   );
@@ -2615,7 +2734,7 @@ function routeNeedsControl(segments: readonly string[], request: Request): boole
   if (
     segments[3] === "actions" ||
     segments[3] === "external-auth" ||
-    (segments[3] === "downloads" && segments[5] === "exports") ||
+    (segments[3] === "downloads" && (segments[5] === "exports" || segments[5] === "uploads")) ||
     (segments[3] === "recordings" && request.method === "POST") ||
     (segments[3] === "operations" && request.method === "POST")
   ) {

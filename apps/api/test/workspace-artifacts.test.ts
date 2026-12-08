@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
+  AppBadgesResponse,
   SiteOpenedResponse,
   SiteProjectResponse,
   SiteSidebarStateResponse,
@@ -23,13 +24,16 @@ import {
 import {
   bootstrapWorkspace,
   createChannel,
+  createConnection,
   createDb,
+  createPostgresSiteDataStore,
   createSession,
   createWorkspaceArtifact,
   deleteWorkspace,
   persistAttemptToolCatalog,
   publishWorkspaceArtifactVersion,
   type DbClient,
+  type SiteDataLimits,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -40,7 +44,24 @@ import { Hono } from "hono";
 import postgres from "postgres";
 
 import { registerWorkspaceArtifactRoutes } from "../src/routes/workspace-artifacts";
+import { registerArtifactCatalogRoutes } from "../src/routes/artifact-catalog";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
+
+const SITE_DATA_TEST_LIMITS: SiteDataLimits = {
+  recordBytesPerSite: 1_000_000,
+  maxRecordBytes: 10_000,
+  maxCollectionsPerSite: 5,
+  fileBytesPerSite: 1_000_000,
+  maxFileBytes: 100_000,
+  workspaceBytes: 10_000_000,
+  maxRecordsPerCollection: 1_000,
+  viewerWritesPerMinute: 1_000,
+  siteWritesPerMinute: 1_000,
+  viewerReadsPerMinute: 1_000,
+  managerWritesPerMinute: 1_000,
+  siteValidationMsPerMinute: 5_000,
+  workspaceValidationMsPerMinute: 20_000,
+};
 
 const SIGNING_SECRET = "workspace-artifacts-test-signing-secret";
 const externalAdminUrl = process.env.OPENGENI_ARTIFACT_AUTHORITY_POSTGRES_ADMIN_URL?.trim();
@@ -55,6 +76,8 @@ let otherGrant: Grant;
 let objectStorage: ObjectStorageDependency;
 const objects = new Map<string, { bytes: Uint8Array; contentType: string }>();
 let objectPutCount = 0;
+const PUBLISHED_HTML =
+  '<!doctype html><main>Published through MCP</main><script>const top = document.querySelector("main");</script>';
 
 async function acquireWorkspaceArtifactsTestDatabase(): Promise<SharedTestDatabase | null> {
   if (Boolean(externalAdminUrl) !== Boolean(externalAppUrl)) {
@@ -172,6 +195,10 @@ beforeAll(async () => {
     },
   } as unknown as ObjectStorageDependency;
   app = new Hono();
+  registerArtifactCatalogRoutes(app, {
+    settings: testSettings({ productAccessMode: "local", delegationSecret: SIGNING_SECRET }),
+    db: client.db,
+  } as ApiRouteDeps);
   registerWorkspaceArtifactRoutes(app, {
     settings: testSettings({
       productAccessMode: "local",
@@ -210,6 +237,39 @@ async function request(
   if (init.body) headers.set("content-type", "application/json");
   return await app.request(`http://x${path}`, { ...init, headers });
 }
+
+test("UUID link lookup uses real visibility and file precedence across artifact domains", async () => {
+  const base = `/v1/workspaces/${grant.workspaceId}`;
+  const created = await request(grant, ["artifacts:publish"], `${base}/published-artifacts`, {
+    method: "POST",
+    body: JSON.stringify({
+      title: "Link resolution",
+      html: "<!doctype html><h1>app</h1>",
+      idempotencyKey: crypto.randomUUID(),
+    }),
+  });
+  expect(created.status, await created.clone().text()).toBe(201);
+  const { artifact } = WorkspaceArtifactMutationResponse.parse(await created.json());
+  const path = `${base}/artifact-catalog/${artifact.id}/resolve`;
+  const read = () => request(grant, ["artifacts:read", "files:read"], path);
+  expect(await (await read()).json()).toEqual({ artifactId: artifact.id, kind: "site" });
+  await shared.admin`INSERT INTO files(id,account_id,workspace_id,status,filename,safe_filename,content_type,size_bytes,sha256,bucket,object_key)
+    VALUES(${artifact.id},${grant.accountId},${grant.workspaceId},'ready','link.txt','link.txt','text/plain',10,${"a".repeat(64)},'fixture',${artifact.id})`;
+  expect(await (await read()).json()).toEqual({ artifactId: artifact.id, kind: "file" });
+  // Another workspace cannot discover either half of the collision.
+  const foreign = await request(
+    otherGrant,
+    ["artifacts:read", "files:read"],
+    `/v1/workspaces/${otherGrant.workspaceId}/artifact-catalog/${artifact.id}/resolve`,
+  );
+  expect(foreign.status).toBe(404);
+  const missing = await request(
+    grant,
+    ["artifacts:read", "files:read"],
+    `${base}/artifact-catalog/${crypto.randomUUID()}/resolve`,
+  );
+  expect(missing.status).toBe(404);
+});
 
 test("direct uploads publish large HTML with optional downloadable source and immutable retries", async () => {
   const base = `/v1/workspaces/${grant.workspaceId}/published-artifacts`;
@@ -349,7 +409,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
       workspaceId: grant.workspaceId,
       artifactId: crypto.randomUUID(),
       slug: `ambiguous-create-${suffix}`,
-      title: "Ambiguously committed Site",
+      title: "Ambiguously committed app",
       description: null,
       visibility: "workspace_shared",
       ownerSubjectId: null,
@@ -657,7 +717,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
         body: JSON.stringify({
           status: "archived",
           expectedCurrentVersionId: created.version.id,
-          reason: "Temporarily unpublish the Site",
+          reason: "Temporarily unpublish the app",
           idempotencyKey: "archive-site",
         }),
       },
@@ -674,7 +734,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
           body: JSON.stringify({
             status: "archived",
             expectedCurrentVersionId: created.version.id,
-            reason: "Temporarily unpublish the Site",
+            reason: "Temporarily unpublish the app",
             idempotencyKey: "archive-site",
           }),
         })
@@ -699,7 +759,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
         body: JSON.stringify({
           status: "active",
           expectedCurrentVersionId: created.version.id,
-          reason: "Restore the Site",
+          reason: "Restore the app",
           idempotencyKey: "restore-site",
         }),
       },
@@ -734,7 +794,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
     expect(String(immutableError)).toContain("workspace artifact history is immutable");
   }, 60_000);
 
-  test("duplicates a Site's current version into a new Site, idempotently", async () => {
+  test("duplicates an app's current version into a new app, idempotently", async () => {
     const base = `/v1/workspaces/${grant.workspaceId}/published-artifacts`;
     const publishPermissions: Permission[] = ["artifacts:publish", "documents:search"];
     const original = WorkspaceArtifactMutationResponse.parse(
@@ -865,7 +925,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
     ).toBe(409);
   }, 60_000);
 
-  test("records a person opening a Site, which orders its sidebar row", async () => {
+  test("records a person opening an app, which orders its sidebar row", async () => {
     const base = `/v1/workspaces/${grant.workspaceId}/published-artifacts`;
     const site = WorkspaceArtifactMutationResponse.parse(
       await (
@@ -913,7 +973,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
     ).toBe(422);
   }, 60_000);
 
-  test("pins and archives a Site row in this person's sidebar without changing the Site", async () => {
+  test("pins and archives an app row in this person's sidebar without changing the app", async () => {
     const base = `/v1/workspaces/${grant.workspaceId}/published-artifacts`;
     const site = WorkspaceArtifactMutationResponse.parse(
       await (
@@ -971,7 +1031,105 @@ describe("workspace artifact API and PostgreSQL authority", () => {
     ).toBe(404);
   }, 60_000);
 
-  test("moves a Site row to another project like a chat, without changing the Site", async () => {
+  test("lists the person's app badges from the app's badge rules and mutes them per person", async () => {
+    const base = `/v1/workspaces/${grant.workspaceId}/published-artifacts`;
+    const badgesPath = `/v1/workspaces/${grant.workspaceId}/app-badges`;
+    const site = WorkspaceArtifactMutationResponse.parse(
+      await (
+        await requestAsCanonicalLocalHuman(base, {
+          method: "POST",
+          body: JSON.stringify({
+            title: "Badge board",
+            html: "<!doctype html><h1>Badges</h1>",
+            idempotencyKey: "badge-board",
+          }),
+        })
+      ).json(),
+    );
+    const appBase = `${base}/${site.artifact.id}`;
+    const badgeOf = async () => {
+      const response = await requestAsCanonicalLocalHuman(badgesPath);
+      expect(response.status).toBe(200);
+      return AppBadgesResponse.parse(await response.json()).badges.find(
+        (badge) => badge.appId === site.artifact.id,
+      );
+    };
+    // No rule: no badge.
+    expect(await badgeOf()).toBeUndefined();
+    // The app's data, as an agent working for someone else writes it.
+    const store = createPostgresSiteDataStore(client.db);
+    const agent = {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      siteId: site.artifact.id,
+      role: "manager" as const,
+      principal: "user:someone-else",
+      actor: "agent:session:badges",
+      framed: false,
+    };
+    const defined = await store.defineCollection(
+      agent,
+      {
+        name: "decisions",
+        accessMode: "shared",
+        badge: { count: { where: [{ field: "status", op: "eq", value: "open" }] }, dot: true },
+      },
+      SITE_DATA_TEST_LIMITS,
+    );
+    expect(defined.collection.badge).toEqual({
+      count: { where: [{ field: "status", op: "eq", value: "open" }] },
+      dot: true,
+    });
+    await store.write(
+      agent,
+      [
+        { op: "insert", collection: "decisions", data: { status: "open" } },
+        { op: "insert", collection: "decisions", data: { status: "done" } },
+      ],
+      { limits: SITE_DATA_TEST_LIMITS },
+    );
+    expect(await badgeOf()).toEqual({ appId: site.artifact.id, count: 1, dot: true, muted: false });
+    // Opening the app clears the dot; the count stays until the person acts.
+    expect(
+      (await requestAsCanonicalLocalHuman(`${appBase}/opened`, { method: "POST" })).status,
+    ).toBe(200);
+    expect(await badgeOf()).toEqual({
+      appId: site.artifact.id,
+      count: 1,
+      dot: false,
+      muted: false,
+    });
+
+    const muted = await requestAsCanonicalLocalHuman(`${appBase}/sidebar`, {
+      method: "PUT",
+      body: JSON.stringify({ badgeMuted: true }),
+    });
+    expect(SiteSidebarStateResponse.parse(await muted.json())).toMatchObject({
+      badgeMuted: true,
+      pinned: false,
+    });
+    expect(await badgeOf()).toMatchObject({ count: 1, muted: true });
+
+    // A Site page cannot read anyone's badges; reading needs artifacts:read.
+    const fromSite = await withSiteSessionOrigin(
+      { siteId: site.artifact.id, title: "Badge board" },
+      () => requestAsCanonicalLocalHuman(badgesPath),
+    );
+    expect(fromSite.status).toBe(403);
+    expect((await request(grant, ["sessions:read"], badgesPath)).status).toBe(403);
+    // Another workspace's grant cannot read this workspace's badges.
+    expect(
+      (
+        await request(
+          otherGrant,
+          ["artifacts:read"],
+          `/v1/workspaces/${grant.workspaceId}/app-badges`,
+        )
+      ).status,
+    ).toBe(403);
+  }, 60_000);
+
+  test("moves an app row to another project like a chat, without changing the app", async () => {
     const base = `/v1/workspaces/${grant.workspaceId}/published-artifacts`;
     const site = WorkspaceArtifactMutationResponse.parse(
       await (
@@ -1038,7 +1196,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
     ).toBe(404);
   }, 60_000);
 
-  test("reads a Site's current version alone, for an open Site view's checks", async () => {
+  test("reads an app's current version alone, for an open app view's checks", async () => {
     const base = `/v1/workspaces/${grant.workspaceId}/published-artifacts`;
     const site = WorkspaceArtifactMutationResponse.parse(
       await (
@@ -1180,6 +1338,9 @@ describe("workspace artifact API and PostgreSQL authority", () => {
       if (!createdText || createdText.type !== "text") throw new Error("missing MCP text result");
       if (createdResult.isError) throw new Error(createdText.text);
       const created = WorkspaceArtifactMutationResponse.parse(JSON.parse(createdText.text));
+      expect(JSON.parse(createdText.text).artifactReference).toBe(
+        `[Open app](artifact:${created.artifact.id})`,
+      );
       expect(
         JSON.parse(createdText.text).warnings.map((warning: { code: string }) => warning.code),
       ).toEqual(["page_heavy"]);
@@ -1246,15 +1407,20 @@ describe("workspace artifact API and PostgreSQL authority", () => {
       expect(JSON.parse(sourceText.text).downloads.html.url).toStartWith(
         "https://storage.example.test/",
       );
+      // Too large to return inline: only the signed URL.
+      expect(JSON.parse(sourceText.text).downloads.html).not.toHaveProperty("content");
       expect(JSON.parse(sourceText.text).downloads.source).toBeNull();
       expect(JSON.parse(sourceText.text)).not.toHaveProperty("html");
+      expect(JSON.parse(sourceText.text).artifactReference).toBe(
+        `[Open app](artifact:${created.artifact.id})`,
+      );
 
       const publishedResult = await mcp.callTool({
         name: "artifacts_publish",
         arguments: {
           artifactId: created.artifact.id,
           expectedCurrentVersionId: created.version.id,
-          html: "<!doctype html><main>Published through MCP</main>",
+          html: PUBLISHED_HTML,
           idempotencyKey: "agent-publish-map",
         },
       });
@@ -1262,9 +1428,30 @@ describe("workspace artifact API and PostgreSQL authority", () => {
       if (!publishedText || publishedText.type !== "text")
         throw new Error("missing MCP publish result");
       const published = WorkspaceArtifactMutationResponse.parse(JSON.parse(publishedText.text));
-      expect(JSON.parse(publishedText.text)).not.toHaveProperty("warnings");
+      expect(JSON.parse(publishedText.text).artifactReference).toBe(
+        `[Open app](artifact:${published.artifact.id})`,
+      );
+      // The page's script stops on `const top` in a browser and draws
+      // nothing: published, with a warning that says why.
+      const publishedWarnings = JSON.parse(publishedText.text).warnings;
+      expect(publishedWarnings.map((warning: { code: string }) => warning.code)).toEqual([
+        "script_error",
+      ]);
+      expect(publishedWarnings[0].message).toContain("`top`");
       expect(published.version.sourceAttemptId).toBe(attempt.attemptId);
       expect(published.version.sourceExecutionGeneration).toBe(attempt.executionGeneration);
+
+      // A small app's source comes back inline, so the agent reads it in one call.
+      const smallSourceResult = await mcp.callTool({
+        name: "artifacts_get_source",
+        arguments: { artifactId: created.artifact.id },
+      });
+      const smallSourceText = smallSourceResult.content.find((item) => item.type === "text");
+      if (!smallSourceText || smallSourceText.type !== "text")
+        throw new Error("missing MCP small source result");
+      const smallSource = JSON.parse(smallSourceText.text);
+      expect(smallSource.downloads.html.content).toBe(PUBLISHED_HTML);
+      expect(smallSource.downloads.html.url).toStartWith("https://storage.example.test/");
 
       const rollbackResult = await mcp.callTool({
         name: "artifacts_rollback",
@@ -1416,7 +1603,124 @@ describe("workspace artifact API and PostgreSQL authority", () => {
     }
   }, 60_000);
 
-  test("prevents attempts from retaining Site tools outside their immutable catalog", async () => {
+  test("an agent's app on its own account route also declares that connector, and a retry replays", async () => {
+    // An agent sees only its own account routes; the turn's frozen binding
+    // names the connector behind the route (a workspace account here; a
+    // personal one pairs the same way once its sender delegation is frozen).
+    const connection = await createConnection(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      providerDomain: "crm.example",
+      kind: "oauth2",
+      credentialEncrypted: "unused-test-credential",
+      metadata: {},
+    });
+    const connectionId = connection.id;
+    const route = `account-${crypto.randomUUID().replaceAll("-", "")}`;
+    const connectionRef = {
+      providerDomain: "crm.example",
+      kind: "oauth2" as const,
+      subjectScope: "workspace" as const,
+      connectionId,
+    };
+    const attempt = await seedAttempt(grant, {
+      permissions: ["artifacts:publish"],
+      tools: ["artifacts_create"],
+      mcpAccountBindings: [
+        {
+          serverId: route,
+          canonicalServerId: "crm",
+          connectionId,
+          originWorkspaceId: grant.workspaceId,
+          subjectScope: "workspace",
+          ownerSubjectId: null,
+          connectionAuthorityGeneration: 1, // a new connection's first generation
+          accountLabel: "ada@example.com",
+          providerDomain: "crm.example",
+          kind: "oauth2",
+          connectionRef,
+        },
+      ],
+    });
+    await persistArtifactAttemptCatalog(grant, attempt, [{ serverId: route, toolName: "query" }]);
+    const server = buildOpenGeniMcpServer(
+      {
+        settings: testSettings(),
+        db: client.db,
+        objectStorage,
+        bus: new MemoryEventBus(),
+      } as ApiRouteDeps,
+      {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        subjectId: "worker:first-party-mcp",
+        permissions: ["artifacts:publish"],
+        principalKind: "agent_attempt",
+        metadata: {
+          sessionId: attempt.sessionId,
+          turnId: attempt.turnId,
+          attemptId: attempt.attemptId,
+          executionGeneration: attempt.executionGeneration,
+          firstPartyMcpTools: ["artifacts_create"],
+        },
+      },
+    );
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const mcp = new Client({ name: "workspace-artifact-paired-tools-test", version: "1" });
+    await server.connect(serverTransport);
+    await mcp.connect(clientTransport);
+    const suffix = crypto.randomUUID();
+    const create = async (requestedTools: Array<{ serverId: string; toolName: string }>) => {
+      const result = await mcp.callTool({
+        name: "artifacts_create",
+        arguments: {
+          title: "Paired app tools",
+          html: "<!doctype html><main>CRM</main>",
+          requestedTools,
+          idempotencyKey: `paired-${suffix}-${requestedTools.map((tool) => tool.serverId).join("-")}`,
+        },
+      });
+      const text = result.content.find((item) => item.type === "text");
+      if (!text || text.type !== "text") throw new Error("missing create result");
+      return { isError: result.isError === true, text: text.text };
+    };
+    try {
+      const declared = [{ serverId: route, toolName: "query" }];
+      const first = await create(declared);
+      if (first.isError) throw new Error(first.text);
+      const created = WorkspaceArtifactMutationResponse.parse(JSON.parse(first.text));
+      expect(created.version.requestedTools).toEqual([
+        { serverId: route, toolName: "query" },
+        { serverId: "crm", toolName: "query" },
+      ]);
+      // A retry with the list as declared is the same publication.
+      const retry = await create(declared);
+      if (retry.isError) throw new Error(retry.text);
+      const replayed = WorkspaceArtifactMutationResponse.parse(JSON.parse(retry.text));
+      expect(replayed.replayed).toBe(true);
+      expect(replayed.version.id).toBe(created.version.id);
+      // Declaring the connector itself next to the publisher's own route is
+      // the same declaration, stored once.
+      const explicit = await create([
+        { serverId: route, toolName: "query" },
+        { serverId: "crm", toolName: "query" },
+      ]);
+      if (explicit.isError) throw new Error(explicit.text);
+      expect(
+        WorkspaceArtifactMutationResponse.parse(JSON.parse(explicit.text)).version.requestedTools,
+      ).toEqual([
+        { serverId: route, toolName: "query" },
+        { serverId: "crm", toolName: "query" },
+      ]);
+      // A connector none of the attempt's routes belongs to is still refused.
+      const foreign = await create([{ serverId: "billing", toolName: "query" }]);
+      expect(foreign.isError).toBe(true);
+    } finally {
+      await Promise.all([mcp.close(), server.close()]);
+    }
+  }, 60_000);
+
+  test("prevents attempts from retaining app tools outside their immutable catalog", async () => {
     const attempt = await seedAttempt(grant, {
       permissions: ["artifacts:publish"],
       tools: ["artifacts_create", "artifacts_publish", "artifacts_rollback", "artifacts_restore"],
@@ -1497,7 +1801,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
       const deniedCreate = await mcp.callTool({
         name: "artifacts_create",
         arguments: {
-          title: "Unauthorized Site tool",
+          title: "Unauthorized app tool",
           html: "<!doctype html><main>Denied</main>",
           requestedTools: [{ serverId: "inventory", toolName: "delete_item" }],
           idempotencyKey: `denied-create-${suffix}`,
@@ -1531,7 +1835,7 @@ describe("workspace artifact API and PostgreSQL authority", () => {
       const allowedCreate = await mcp.callTool({
         name: "artifacts_create",
         arguments: {
-          title: "Authorized Site tool",
+          title: "Authorized app tool",
           html: "<!doctype html><main>Allowed</main>",
           requestedTools: [{ serverId: "docs", toolName: "search" }],
           idempotencyKey: `allowed-create-${suffix}`,
@@ -1741,6 +2045,8 @@ async function seedAttempt(
   options: {
     permissions?: Permission[] | null;
     tools?: FirstPartyMcpToolName[];
+    /** The turn's accepted MCP account bindings, frozen when it is accepted. */
+    mcpAccountBindings?: unknown[];
   } = {},
 ): Promise<Attempt> {
   const session = await createSession(client.db, {
@@ -1758,17 +2064,24 @@ async function seedAttempt(
     ...(options.tools === undefined ? {} : { firstPartyMcpTools: options.tools }),
   });
   const executionGeneration = 3;
-  const [turn] = await shared.admin<{ id: string }[]>`
+  // The binding fence reads each bound connection in the turn's own scope.
+  const [turn] = await shared.admin.begin(async (tx) => {
+    await tx`select set_config('opengeni.account_id', ${targetGrant.accountId}, true),
+      set_config('opengeni.workspace_id', ${targetGrant.workspaceId}, true)`;
+    return await tx<{ id: string }[]>`
     INSERT INTO session_turns (
       account_id, workspace_id, session_id, trigger_event_id, temporal_workflow_id,
       status, position, prompt, model, reasoning_effort, sandbox_backend,
-      execution_generation, initiator_kind, initiator_subject_id, initiator_context
+      execution_generation, initiator_kind, initiator_subject_id, initiator_context,
+      mcp_account_bindings
     ) VALUES (
       ${targetGrant.accountId}, ${targetGrant.workspaceId}, ${session.id}, gen_random_uuid(),
       ${`artifact-wf-${crypto.randomUUID()}`}, 'running', 0, 'Publish artifact',
       'gpt-5.6-sol', 'medium', 'none', ${executionGeneration}, 'subject',
-      ${targetGrant.subjectId}, '{"accepted":true}'::jsonb
+      ${targetGrant.subjectId}, '{"accepted":true}'::jsonb,
+      ${options.mcpAccountBindings ? tx.json(options.mcpAccountBindings as never) : null}::jsonb
     ) RETURNING id`;
+  });
   const attemptId = crypto.randomUUID();
   await shared.admin.begin(async (tx) => {
     await tx`
@@ -1811,7 +2124,7 @@ async function persistArtifactAttemptCatalog(
     entries: identities.map(({ approval = "none", ...identity }) => ({
       identity,
       modelName: `${identity.serverId}__${identity.toolName}`,
-      codemodePath: [identity.serverId, identity.toolName],
+      codemodePath: [identity.serverId.replace(/[^A-Za-z0-9_$]/gu, "_"), identity.toolName],
       inputSchema: { type: "object" },
       source: identity.serverId === "docs" ? "docs" : "mcp",
       approval,

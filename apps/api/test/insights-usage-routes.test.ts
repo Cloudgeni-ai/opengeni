@@ -112,7 +112,7 @@ function responseFor(input: Parameters<typeof core.getInsightsUsage>[1]): Insigh
 }
 
 describe("unified Insights route discipline", () => {
-  test("additive source contracts cannot silently widen the raw implementation; its ranges are served", () => {
+  test("the inventory cursor is organization-usage only; unsupported source queries remain rejected", () => {
     for (const organization of [false, true])
       for (const calls of [false, true]) {
         for (const query of [
@@ -132,6 +132,9 @@ describe("unified Insights route discipline", () => {
           ...(!calls ? [{ groupBy: "source" }, { groupBy: "session" }, { groupBy: "plan" }] : []),
         ])
           expect(insightsRawQuerySupported(query, organization, calls)).toBe(false);
+        expect(insightsRawQuerySupported({ automationCursor: "opaque" }, organization, calls)).toBe(
+          organization && !calls,
+        );
       }
   });
   test("registers all four endpoints and bounded route labels", () => {
@@ -241,6 +244,94 @@ describe("unified Insights route discipline", () => {
       },
     });
     expect((await result.json()).prior).toBeNull();
+  });
+
+  test("the spending notice's usage view: credits by chat or person over bounded UTC days, billing readers only", async () => {
+    const read = spyOn(core, "getInsightsUsage").mockImplementation(async (_db, input) =>
+      responseFor(input),
+    );
+    spies.push(read);
+    const app = appFor();
+    const chart = `/v1/organizations/${accountId}/insights/usage?range=custom&from=2026-11-24&to=2026-12-07&groupBy=rootSession&seriesGroups=true&payer=opengeni_credits`;
+    const day = `/v1/organizations/${accountId}/insights/usage?range=custom&from=2026-12-07&to=2026-12-07&groupBy=person&seriesGroups=true&payer=opengeni_credits&person=user:ada`;
+    // Workspace admins without billing access never see the organization's per-person spend.
+    for (const path of [chart, day]) {
+      expect(
+        (
+          await app.request(`http://x${path}`, {
+            headers: { authorization: await token(["workspace:admin", "workspace:read"]) },
+          })
+        ).status,
+      ).toBe(403);
+    }
+    expect(read).not.toHaveBeenCalled();
+    const authorization = await token(["billing:read"]);
+    expect((await app.request(`http://x${chart}`, { headers: { authorization } })).status).toBe(
+      200,
+    );
+    expect((await app.request(`http://x${day}`, { headers: { authorization } })).status).toBe(200);
+    expect(read.mock.calls.map((call) => call[1].query)).toMatchObject([
+      {
+        range: "custom",
+        from: "2026-11-24",
+        to: "2026-12-07",
+        groupBy: "rootSession",
+        payer: ["opengeni_credits"],
+      },
+      {
+        range: "custom",
+        from: "2026-12-07",
+        to: "2026-12-07",
+        groupBy: "person",
+        payer: ["opengeni_credits"],
+        person: ["user:ada"],
+      },
+    ]);
+    expect(read.mock.calls.every((call) => call[1].workspaceId === null)).toBe(true);
+  });
+
+  test("usage accepts agent grouping and agentId filters; calls still refuse agentId", async () => {
+    const agentId = "33333333-3333-4333-8333-333333333333";
+    for (const organization of [false, true]) {
+      expect(insightsRawQuerySupported({ groupBy: "agent" }, organization, false)).toBe(true);
+      expect(insightsRawQuerySupported({ agentId, range: "30d" }, organization, false)).toBe(true);
+      expect(insightsRawQuerySupported({ agentId }, organization, true)).toBe(false);
+    }
+    const read = spyOn(core, "getInsightsUsage").mockImplementation(async (_db, input) =>
+      responseFor(input),
+    );
+    spies.push(read);
+    const app = appFor();
+    const admin = await token(["workspace:admin"]);
+    const result = await app.request(
+      `http://x/v1/workspaces/${workspaceId}/insights/usage?range=30d&groupBy=agent&agentId=${agentId}`,
+      { headers: { authorization: admin } },
+    );
+    expect(result.status).toBe(200);
+    expect(read.mock.calls[0]![1]).toMatchObject({
+      query: { range: "30d", groupBy: "agent", agentId: [agentId] },
+    });
+    // The usage gate is unchanged: billing-only and read-only callers stay out.
+    for (const permissions of [["workspace:read"], ["sessions:read"]] as Permission[][]) {
+      const denied = await app.request(
+        `http://x/v1/workspaces/${workspaceId}/insights/usage?range=30d&agentId=${agentId}`,
+        { headers: { authorization: await token(permissions) } },
+      );
+      expect(denied.status).toBe(403);
+    }
+    expect(read).toHaveBeenCalledTimes(1);
+    for (const query of ["agentId=not-a-uuid", `agentId=${agentId},`]) {
+      const invalid = await app.request(
+        `http://x/v1/workspaces/${workspaceId}/insights/usage?${query}`,
+        { headers: { authorization: admin } },
+      );
+      expect(invalid.status).toBe(400);
+    }
+    const calls = await app.request(
+      `http://x/v1/workspaces/${workspaceId}/insights/calls?agentId=${agentId}`,
+      { headers: { authorization: admin } },
+    );
+    expect(calls.status).toBe(400);
   });
 
   test("malformed calls cursors return 400 in both scopes before database access", async () => {

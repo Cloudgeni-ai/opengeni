@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import type { Settings } from "@opengeni/config";
 import type { EventDeliveryStatus } from "@opengeni/contracts";
-import type { EventSourceRecord, StoredEventInput } from "@opengeni/db";
+import {
+  BODY_HASH_DEDUPE_WINDOW_MS,
+  type EventSourceRecord,
+  type StoredEventInput,
+} from "@opengeni/db";
 import { GITHUB_RETAINED_HEADERS, githubOwnLogins, readGitHubDelivery } from "./github-events";
 import { boundEvent } from "./normalize";
 import { readSlackDelivery } from "./slack-events";
@@ -23,13 +27,31 @@ export function sha256Hex(body: Uint8Array | string): string {
   return createHash("sha256").update(body).digest("hex");
 }
 
+/**
+ * How a delivery the sender gave no identity is told apart from its retries:
+ * by its body's digest, within BODY_HASH_DEDUPE_WINDOW_MS. The same body
+ * after that is a new event.
+ */
+export function bodyDigestDedupe(bodySha256: string): {
+  dedupeKey: string;
+  dedupeWindowMs: number;
+} {
+  return { dedupeKey: `sha256:${bodySha256}`, dedupeWindowMs: BODY_HASH_DEDUPE_WINDOW_MS };
+}
+
 /** Logins of this deployment's own GitHub App, whose events are Opengeni's. */
 export function deploymentGitHubOwnLogins(settings: DeliveryReadingSettings): Set<string> {
   return githubOwnLogins([settings.githubAppSlug]);
 }
 
+/** What reading a delivery needs to know about its source. */
+export type DeliveryReadingSource = Pick<
+  EventSourceRecord,
+  "kind" | "status" | "statusReason" | "adapter" | "format"
+>;
+
 function readSourceDelivery(
-  source: EventSourceRecord,
+  source: DeliveryReadingSource,
   settings: DeliveryReadingSettings,
   input: { headers: Headers; body: Uint8Array; receivedAt: Date },
 ): WebhookAdapterReading {
@@ -78,7 +100,7 @@ export type DeliveryOutcome = {
  * event deduplication (`refire`).
  */
 export function readDelivery(input: {
-  source: EventSourceRecord;
+  source: DeliveryReadingSource;
   settings: DeliveryReadingSettings;
   headers: Headers;
   body: Uint8Array;

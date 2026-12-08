@@ -3,14 +3,30 @@ import type {
   SiteToolConnectPrompt,
   SiteToolConsentDecision,
   SiteToolConsentPrompt,
+  SiteToolFailurePrompt,
 } from "@opengeni/sdk/site";
 import { useEffect, useRef, useState } from "react";
 import { toolReviewAction } from "@opengeni/contracts";
+import {
+  PERSONAL_GITHUB_CAPABILITY_ID,
+  personalGitHubSetupPath,
+} from "@opengeni/contracts/personal-github";
 import { McpConnectionCard } from "../../components/session-mcp-capability-card";
+import { useOpenGeniText } from "../../messages/runtime";
+import { Button } from "../../ui/button";
 import { ConfirmDialog } from "../../ui/confirm-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../../ui/dialog";
 import { CheckboxField } from "../../ui/field";
 import { SelectMenu } from "../../ui/select-menu";
 import { useAppContext } from "../app-context";
+import { usePage } from "./navigation";
 
 // The confirmation and connect card for Site tool calls. Loaded only when a
 // Site asks, so the console's eager pages never carry it.
@@ -131,22 +147,33 @@ export function SiteToolConsentDialog({
     onDecision(decision);
   };
   const account = prompt.accounts.find((item) => identityKey(item.identity) === selected);
-  const from =
+  // Whose account the action runs as: the chosen account (and whether the
+  // workspace shares it), or the viewer when no account is involved.
+  const shared = account?.shared === true ? " · Shared with workspace" : "";
+  const runsAs =
     prompt.accounts.length > 1 ? (
-      <SelectMenu
-        variant="native"
-        size="sm"
-        aria-label="From"
-        value={selected}
-        onValueChange={choose}
-        options={prompt.accounts.map((item) => ({
-          value: identityKey(item.identity),
-          label: item.account,
-        }))}
-      />
+      <span className="flex min-w-0 items-center gap-2">
+        <SelectMenu
+          variant="native"
+          size="sm"
+          aria-label="Runs as"
+          value={selected}
+          onValueChange={choose}
+          options={prompt.accounts.map((item) => ({
+            value: identityKey(item.identity),
+            label: item.account,
+          }))}
+        />
+        {shared ? <span className="shrink-0 text-fg-muted">Shared with workspace</span> : null}
+      </span>
     ) : account ? (
-      account.account
-    ) : null;
+      <>
+        {account.account}
+        {shared ? <span className="text-fg-muted">{shared}</span> : null}
+      </>
+    ) : (
+      "You"
+    );
   return (
     <ConfirmDialog
       open
@@ -166,27 +193,21 @@ export function SiteToolConsentDialog({
         })
       }
     >
-      {from || summary.rows.length > 0 ? (
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2 text-sm">
-          {from ? (
-            <>
-              <dt className="text-fg-muted">From</dt>
-              <dd className="min-w-0 truncate">{from}</dd>
-            </>
-          ) : null}
-          {summary.rows.map((row) => (
-            <div key={row.label} className="contents">
-              <dt className="text-fg-muted">{row.label}</dt>
-              <dd className="min-w-0 break-words">{row.value}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2 text-sm">
+        <dt className="text-fg-muted">Runs as</dt>
+        <dd className="min-w-0 truncate">{runsAs}</dd>
+        {summary.rows.map((row) => (
+          <div key={row.label} className="contents">
+            <dt className="text-fg-muted">{row.label}</dt>
+            <dd className="min-w-0 break-words">{row.value}</dd>
+          </div>
+        ))}
+      </dl>
       {review === "failed" ? (
         <p className="text-sm text-danger">Couldn't read this from the selected account.</p>
       ) : null}
       <CheckboxField
-        label="Always allow for this Site"
+        label={account ? "Always allow on this app from this account" : "Always allow on this app"}
         checked={alwaysAllow}
         onCheckedChange={setAlwaysAllow}
       />
@@ -214,6 +235,8 @@ export function SiteToolConnect({
     if (!capabilityId) onDone(false);
   }, [capabilityId, onDone]);
   if (!capabilityId) return null;
+  if (capabilityId === PERSONAL_GITHUB_CAPABILITY_ID)
+    return <SiteToolPersonalGitHub workspaceId={request.workspaceId} onDone={onDone} />;
   return (
     <McpConnectionCard
       client={client}
@@ -229,5 +252,158 @@ export function SiteToolConnect({
       }}
       onClose={() => onDone(connected.current)}
     />
+  );
+}
+
+export type RecoverRequest = SiteToolFailurePrompt & { workspaceId: string };
+
+/**
+ * A Site tool call that didn't complete, in plain words with one action:
+ * Reconnect that same account, Try again, or Close. The original error is
+ * behind Details only.
+ */
+export function SiteToolRecover({
+  request,
+  onDone,
+}: {
+  request: RecoverRequest;
+  onDone: (again: boolean) => void;
+}) {
+  const { failure } = request;
+  const t = useOpenGeniText();
+  const answered = useRef(false);
+  const answer = (again: boolean) => {
+    if (answered.current) return;
+    answered.current = true;
+    onDone(again);
+  };
+  if (failure.reconnect?.capabilityId === PERSONAL_GITHUB_CAPABILITY_ID)
+    return <SiteToolPersonalGitHub workspaceId={request.workspaceId} onDone={answer} />;
+  if (failure.reconnect)
+    return (
+      <SiteToolReconnect
+        workspaceId={request.workspaceId}
+        reconnect={failure.reconnect}
+        onDone={answer}
+      />
+    );
+  const retry = failure.retryable;
+  const hint =
+    (failure.code === "site_tool_permission_denied" || failure.code === "site_tool_blocked") &&
+    failure.system
+      ? t("siteToolRecover.askWhoeverManages", { system: failure.system })
+      : failure.code === "site_tool_not_available_for_viewer"
+        ? t("siteToolRecover.askSiteOwner")
+        : null;
+  return (
+    <Dialog open onOpenChange={(open) => (open ? undefined : answer(false))}>
+      <DialogContent showCloseButton={false} className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="text-base">{failure.message}</DialogTitle>
+          {hint ? <DialogDescription>{hint}</DialogDescription> : null}
+        </DialogHeader>
+        {failure.detail ? (
+          <details className="text-sm text-fg-muted">
+            <summary className="cursor-pointer select-none">{t("siteToolRecover.details")}</summary>
+            <p className="mt-2 break-words">{failure.detail}</p>
+          </details>
+        ) : null}
+        <DialogFooter>
+          <Button
+            type="button"
+            variant={retry ? "default" : "ghost"}
+            className="min-h-11"
+            autoFocus
+            onClick={() => answer(retry)}
+          >
+            {retry ? t("siteToolRecover.tryAgain") : t("siteToolRecover.close")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * The existing connect card, signing in to the same connection again: the
+ * viewer's own, or the workspace's shared one.
+ */
+function SiteToolReconnect({
+  workspaceId,
+  reconnect,
+  onDone,
+}: {
+  workspaceId: string;
+  reconnect: NonNullable<RecoverRequest["failure"]["reconnect"]>;
+  onDone: (connected: boolean) => void;
+}) {
+  const { client } = useAppContext();
+  const connected = useRef(false);
+  return (
+    <McpConnectionCard
+      client={client}
+      workspaceId={workspaceId}
+      capabilityId={reconnect.capabilityId}
+      name={reconnect.name}
+      returnUrl={window.location.href}
+      reconnectConnectionId={reconnect.connectionId}
+      personalOnly={!reconnect.shared}
+      dialogOnly
+      onConfigured={() => {
+        connected.current = true;
+        onDone(true);
+      }}
+      onClose={() => onDone(connected.current)}
+    />
+  );
+}
+
+/**
+ * Your GitHub is set up on its own settings page: connect or reconnect, and
+ * All my repositories, which the app's GitHub tools run on.
+ */
+function SiteToolPersonalGitHub({
+  workspaceId,
+  onDone,
+}: {
+  workspaceId: string;
+  onDone: (done: boolean) => void;
+}) {
+  const t = useOpenGeniText();
+  const page = usePage();
+  const [opened, setOpened] = useState(false);
+  const answered = useRef(false);
+  const answer = (done: boolean) => {
+    if (answered.current) return;
+    answered.current = true;
+    onDone(done);
+  };
+  const open = () => {
+    page.open(`${page.origin()}${personalGitHubSetupPath(workspaceId)}`);
+    setOpened(true);
+  };
+  return (
+    <Dialog open onOpenChange={(next) => (next ? undefined : answer(false))}>
+      <DialogContent showCloseButton={false} className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="text-base">{t("siteToolPersonalGitHub.title")}</DialogTitle>
+          <DialogDescription>{t("siteToolPersonalGitHub.description")}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" variant="ghost" className="min-h-11" onClick={() => answer(false)}>
+            {t("siteToolRecover.close")}
+          </Button>
+          {opened ? (
+            <Button type="button" className="min-h-11" autoFocus onClick={() => answer(true)}>
+              {t("siteToolRecover.tryAgain")}
+            </Button>
+          ) : (
+            <Button type="button" className="min-h-11" autoFocus onClick={open}>
+              {t("siteToolPersonalGitHub.open")}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

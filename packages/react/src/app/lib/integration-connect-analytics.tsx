@@ -16,7 +16,7 @@
 // closed the authorization window), `abandoned` (best effort: the setup
 // dialog was closed, the page was left, or the person came back from a
 // provider redirect without an outcome), and `outcome_unknown`.
-import type { PRODUCT_LIFECYCLE_FACT_ATTRIBUTES } from "@opengeni/contracts";
+import { nangoConnectionClass, type PRODUCT_LIFECYCLE_FACT_ATTRIBUTES } from "@opengeni/contracts";
 import { useCallback, useEffect, useRef } from "react";
 
 import { captureAnalyticsEvent } from "./analytics-observer";
@@ -108,6 +108,8 @@ const DOMAIN_CLASSES: ReadonlyArray<readonly [ConnectionClass, readonly string[]
  */
 export function integrationClassFromDomain(domain: string | null | undefined): ConnectionClass {
   let host = (domain ?? "").trim().toLowerCase();
+  // A Nango-backed connection's domain is `nango:<integration key>`.
+  if (host.startsWith("nango:")) return nangoConnectionClass(host.slice("nango:".length));
   try {
     if (host.includes("/")) host = new URL(host).hostname;
   } catch {

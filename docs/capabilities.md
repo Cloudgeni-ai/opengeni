@@ -38,6 +38,10 @@ one they turned on, while it is on
 or changing it hands to whoever did so); one an admin or another person turned
 on, one with no recorded installer and one an admin turned off stay with
 admins. `GET …/capabilities` returns `canRemove` on each item for the caller.
+An integration admin deletes a custom MCP server that is not on, such as one
+whose first Connect failed and so has no installation, with
+`DELETE …/capabilities/:id`: its catalog entry and any installation go;
+connected accounts stay. `canRemove` is true for admins on such a server.
 Turning a server off for everyone (`POST …/capabilities/:id/disable`) stays
 with admins; servers a plugin brings go with their plugin, a server the
 organization serves here is turned off here instead (`canRemove: false`), and
@@ -162,6 +166,15 @@ every catalog read, session create, approval-policy read and worker claim.
   **From <workspace>**; it is managed in the origin workspace. Its owner can
   still set its approvals in Personal, stored for the Personal workspace like
   any of its own connectors.
+- When the owner's account behind it stops working (`needs_reauth`, `error`
+  or `revoked`), the catalog keeps listing it, through the listing-only
+  `includeLapsed` opt-in, as not runnable (`runtime.available: false`,
+  readiness `attention`), so it shows as needing reconnecting rather than
+  vanishing, and is never a default tool or offered as ready. Nothing runs or
+  binds it. A new chat or tool-policy change that still names it is accepted
+  and keeps it chosen but not run until it is reconnected; a new chat's first
+  turn records an `account_inactive` gap for it. Any other unknown connector id
+  is still refused.
 
 API Integrations follow the same rules
 (`personalWorkspaceExtensionApiIntegrations`): a curated definition (for
@@ -190,6 +203,14 @@ turns sign in to it:
 - `each_person`: everyone connects their own account to the server's OAuth,
   as with a workspace connector enabled for personal accounts. Google's MCP
   servers only allow this.
+- `auto_connect`: everyone has their own account, but Opengeni connects them
+  the first time they use it, with no sign-in screen: the organization's
+  Opengeni issuer signs an ID-JAG for them and the app, which trusts that
+  issuer, issues their token. Only for MCP servers whose authorization server
+  accepts the JWT bearer grant, checked before adding
+  (`checkOrganizationConnectorAutoConnect`) and tested with
+  `testOrganizationConnectorAutoConnect`. See
+  [Integrations design § 5.5](integrations-design.md#55-auto-connect-opengeni-as-the-id-jag-issuer).
 - `organization_key`: request headers held by the organization, probed and
   then stored encrypted exactly like
   [credential headers](#credential-headers). The API returns header names only.
@@ -322,6 +343,8 @@ The probe runs with those headers, and on success the values are stored encrypte
 
 Registry entries that declare required headers are tagged `requires-credentials` and cannot be enabled until the declared headers are supplied.
 
+Header values given here are stored as written: a `{{secret:…}}` reference is not resolved. To keep a server's key in a workspace or organization vault, connect it as a shared service connection instead (an admin's **Add a shared key**, or the connect flow with ownership `workspace`); Opengeni stores the reference and reads the value only when it calls the tool. See [Shared service connections](secrets.md#shared-service-connections).
+
 The generic `capability_catalog_items` and `capability_installations` tables are
 MCP-only. Skills, Plugins, and Integration Definitions are projected
 from their dedicated authoritative ledgers, and their mutations use their
@@ -356,6 +379,23 @@ metadata, reports the required authentication without returning credentials,
 and returns the exact revision id and SHA-256. Install re-fetches the source and
 returns `409` if either immutable fact changed, so unreviewed tools are never
 installed from a stale preview.
+
+The Microsoft Graph definitions read one commit-pinned copy of Graph's OpenAPI
+document (`MICROSOFT_GRAPH_OPENAPI_PIN`, a msgraph-metadata commit URL plus its
+SHA-256), never the moving upstream branch, so their tools change only when the
+pin is reviewed and moved; a document whose digest differs is refused. `bun
+scripts/graph-openapi-pin.ts` checks the pin, and `--diff <commit>` prints, per
+definition, the reviewed operations a candidate lacks and the operations
+entering or leaving each generic path scope. Each definition offers a reviewed
+operation allowlist with hand-written names and descriptions (an allowlist entry
+may name its own `operationId` and `requestPath`; path parameters follow the
+request path). A definition may also opt in to `genericPathScope`: three more
+tools find operations under its path prefixes in the pinned document and call
+one by its concrete path, one tool for GET (read) and one for other methods
+(change, Ask by default). The path must match an in-scope operation segment by
+segment, each value is encoded into its segment, and the call takes the same
+credential, redirect and response handling as any reviewed tool. Outlook Mail,
+Calendar, Contacts and OneDrive opt in with their earlier prefix scopes.
 
 Authenticated Integrations require an existing active Connection for the exact
 provider domain. The selected Connection's Personal/workspace ownership and
@@ -506,17 +546,14 @@ The projection reports only whether a provider cursor exists; page tokens,
 delta links, and other cursor contents remain private durable state.
 Integration definition upgrades migrate same-key facets without losing
 configuration, cursor, lifecycle status, evidence timestamps, or owner edges,
-and reject an upgrade that would silently remove a configured facet. The one
-exception is a retired Knowledge Source facet: a configured binding keeps its
-historical definition when a new revision no longer publishes it.
+and reject an upgrade that would silently remove a configured facet.
 
 The Knowledge Source facet kind (`knowledge_source`, for example the former
-Drive and OneDrive `drive-content` facets) is retired. No integration publishes
-it, configuring one returns 410, and its browse and source routes return 410.
-Existing bindings stay listed as retired with Remove only; unconfigured ones are
-hidden. Stored selections, imported records and run history remain available
-as evidence. New recurring Drive or OneDrive work uses an ordinary agent
-schedule with the account's tools. See [Google Drive](google-drive.md) for the
+Drive and OneDrive `drive-content` facets) was removed with integration
+Knowledge sync; migration 1275 deleted its stored definitions and bindings. The
+kind stays in the public SDK enum until the next major, and the facet browse
+and source routes answer 410. Recurring Drive or OneDrive work uses an ordinary
+agent schedule with the account's tools. See [Google Drive](google-drive.md) for the
 Drive MCP connection and its access limits.
 Generic browser editing refuses required object or array fields unless a
 provider-specific flow owns them, so OneDrive and future rich schemas cannot be
@@ -732,6 +769,12 @@ version; omission is rejected and a stale version returns `409`, so two
 administrators cannot silently overwrite each other's accepted source
 revision.
 
+GitHub reads are anonymous unless the deployment sets
+`OPENGENI_SKILL_IMPORT_GITHUB_TOKEN`, which moves them from GitHub's shared
+per-IP limit to the token's own. The token is only sent to `api.github.com`,
+and with it every read first confirms the repository is public, so a token that
+can see private repositories still imports only public Skills.
+
 The authoritative persistence model stores the immutable Plugin version, Skill
 facet, exact text files, workspace installation, and component owners under
 FORCE RLS. Runtime materialization revalidates the stored artifact and digest
@@ -796,13 +839,37 @@ If the MCP endpoint initializes successfully, the enabled MCP is returned by the
 
 ## Web Flow
 
-The **Capabilities** view has exactly three top-level sections, in this order:
-**Integrations**, **Connectors**, and **Bundles**. The first two are
-connections - something that holds an identity in another product. The third is
-not: a Bundle is a named collection of tools and instructions.
+The **Capabilities** page is the one setup page, with three tabs:
+**Connections**, **Skills** and **Ready-made**
+(`apps/web/src/components/capabilities/setup-tabs.tsx`). Each tab is its own
+address: `/plugins?section=skills|ready-made` (no `section` is Connections).
+Ready-made also takes `?kind=agent|app|skill` to show one kind. Older `?section=plugins` and `?section=gallery` links
+open Ready-made, and `/capabilities` links keep working. Knowledge keeps its
+own page (`/state`). The simplified interface's Capabilities page shows only
+connections.
 
-The heading outline says the same thing: exactly three `<h2>`s, one per
-section. The Featured strip, the discovery controls, **Enabled**, **Custom
+Every tab lists what you have first, then suggestions, in the same row
+(`CapabilityCatalogRow`): logo or initial, name, one line and one action.
+Rows you have show a status line in place of the description, with whose it
+is where that is known ("Installed · Workspace", "Installed · Yours"), and no
+glyph unless they need attention (`ConnectionInstalled`).
+
+**Ready-made** lists ready-made agents (`packages/core/src/agent-templates`)
+and reviewed library skills (`GET /v1/workspaces/:workspaceId/skills/library`,
+SDK `listLibrarySkills`, every installable library skill with `enabled` once
+added; the capability catalog lists only added ones), grouped by each item's own `team` (an agent
+template's `team`, a library skill's `metadata.team`), alphabetically, with
+items without one under **More**. One click adds an item through the same
+paths as elsewhere: `createAgentFromTemplate` and `installLibrarySkill`. An
+added item opens instead. Ready-made apps are on the Apps page
+([app packages](app-packages.md#ready-made-apps)).
+
+The **Connections** tab has two top-level sections: **Integrations** and
+**Connectors**, both connections - something that holds an identity in another
+product. Bundles (named collections of tools and instructions) show on
+**Ready-made**.
+
+The heading outline says the same thing: one `<h2>` per section. The Featured strip, the discovery controls, **Enabled**, **Custom
 APIs**, and **Browse** all render *inside* the Connectors `<section>` element,
 and Enabled and Browse are `<h3>`s under it - they are views of Connectors, not
 surfaces of their own.
@@ -810,12 +877,11 @@ surfaces of their own.
 **Integrations** are built and run by Opengeni: Slack, GitHub, Outlook Mail,
 Outlook Calendar, Outlook Contacts, OneDrive, SharePoint, and Microsoft Teams. These integrations receive
 events, post as Opengeni, or hold their own identity in the other product.
-Previous Google Drive and Atlassian connections retain historical cleanup
-surfaces; their native source setup is retired. Every integration's page renders through the same component
+Google Drive and Atlassian connect only through their hosted MCP servers; the
+removed native source connections are not shown. Every integration's page renders through the same component
 (`apps/web/src/components/capabilities/integration-page.tsx`) fed by one plain view-model
 (`integration-view-model.ts`); one adapter hook per provider
 (`use-slack-integration.tsx`, `use-github-integration.tsx`,
-`use-google-drive-integration.tsx`, `use-atlassian-integration.tsx`,
 `use-outlook-mail-integration.tsx`, `use-outlook-calendar-integration.tsx`,
 `use-outlook-contacts-integration.tsx`, `use-onedrive-integration.tsx`,
 `use-sharepoint-integration.tsx`) maps
@@ -831,7 +897,12 @@ GitHub's Options block includes the attempt-frozen action approval policy for
 each available acting identity. `Create and update work`, `Submit reviews`, and
 `Merge pull requests` each select Ask every time, Allow, or Block. They are
 separate so autonomous pull-request creation never implies autonomous review or
-merge. The stock UI reads and writes the public GitHub action-policy endpoints;
+merge. Your GitHub also has `Settings and deletions` (API group `sensitive`,
+default Ask): what agents do with `gh` and Git that is hard to undo, such as
+repository settings, secrets, environments, deletions and tag or
+default-branch changes (see [`personal-github.md`](personal-github.md)). The
+workspace app has no such group, and setting it for the app is a 400. The
+stock UI reads and writes the public GitHub action-policy endpoints;
 it does not mutate connector-policy rows directly.
 
 - Connections, Skills, and Plugins share `CapabilityCatalogRow` from
@@ -985,6 +1056,16 @@ Ordinary new sessions include two first-party Opengeni tools:
   the current session for an exact catalog result. Calling it does not install,
   enable, connect, or grant anything. The exact turn attempt fences the event,
   and the signed-in human must confirm the provider domain and complete setup.
+  Every result says whether a card is in the chat (`cardShown`, with its
+  `eventId`). `tool_search` posts the same card itself, through this tool,
+  when a search clearly names one integration the person can connect (see
+  `docs/mcp-surfaces.md`, "Human integration setup in chat").
+- An integration whose connections each need a value first (for example one
+  environment's address) declares those connect-time inputs in
+  `@opengeni/contracts/capability-connect-inputs`. Its catalog match lists
+  them as `setup.connectInputs`, and its card asks the person for them, filled
+  in with any `inputs` the agent passed that follow the entry's rule. The card
+  adds the connection with `connectFor`, and the API applies the same rule.
 - `custom_mcp_setup_request` posts a human review card for a remote HTTPS MCP
   endpoint not yet in the workspace catalog. The agent may propose a name and
   exact URL, but cannot register or contact the server. The signed-in human
@@ -1028,8 +1109,11 @@ including when the account's sign-in expired or was revoked. The card
 `SessionConversation` / `OpenGeniChat` embeds, including session-proxy embeds)
 always connects the viewer's own personal account, never a workspace account.
 It starts a personal Connect attempt for a new account, or reconnects the
-viewer's expired or revoked account (the most recently used one when there are
-several), opens the provider sign-in in a popup from the same click, and lets
+viewer's account if its sign-in expired (the most recently used one when there
+are several). A revoked connection is left alone: the viewer chooses an account
+in a fresh sign-in, without moving the old instance or its tools to another
+account. An explicit reconnect in settings still requires the original account.
+The card opens the provider sign-in in a popup from the same click and lets
 the shared setup view install the definition's reviewed tools for that
 account. It then selects them for the chat and asks the chat to
 continue (`continueAfterCapabilitySetup`), so the agent resumes the request
@@ -1038,6 +1122,20 @@ a shared chat a teammate connects their own account, and the agent continues
 only for the person whose request it was. When Microsoft reports that an
 administrator must approve the app, the card shows the administrator approval
 link with a copy button and a **Try again** action.
+`ConnectPanel` shows the same help, including when the person left Microsoft's
+"Need admin approval" page with Cancel: the attempt then ends `cancelled` with
+the approval link stored in its error. A plain cancel that stores no link
+closes quietly.
+
+A sign-in popup started with `finishInPopup` ends on
+`/v1/integrations/connect/finished`, a small page that closes itself, and an
+administrator who opens the approval link lands on a short result page. The
+API renders both outside any app, so set their wording in the deployment's
+language with `OPENGENI_CONNECT_RESULT_PAGE_TEXT_JSON`, for example
+`{"lang":"nb","signInFinishedTitle":"Du kan lukke dette vinduet","adminApprovedTitle":"Godkjent"}`.
+The fields are `lang`, `signInFinishedTitle`, `signInFinishedBody`,
+`adminApprovedTitle`, `adminApprovedBody`, `adminNotApprovedTitle`,
+`adminNotApprovedBody` and `closeWindow`. Any field left out stays in English.
 
 Installing a reviewed definition's tools for your own personal account counts
 as connecting your own account, so it needs only `connections:personal`
@@ -1078,6 +1176,10 @@ host-owned GitHub authority.
 
 ## Google Drive MCP connection
 
+An operator can serve Drive through Nango instead; reads then come from Drive
+REST through the Nango proxy and `create_file`/`copy_file` are not offered (see
+[`nango.md`](nango.md)).
+
 Google Drive appears as one personal catalog MCP connection. Its reads, search,
 downloads, copies and uploads use Google's official
 `https://drivemcp.googleapis.com/mcp/v1` server. The same selected connection
@@ -1106,6 +1208,9 @@ are retained. See [Google Drive](google-drive.md) for operator setup, supported
 tools, limits and explicit replacement of old source schedules.
 
 ## Gmail MCP bridge
+
+An operator can serve Gmail through Nango's managed app; the tool surface stays
+the same and requests go through the Nango proxy (see [`nango.md`](nango.md)).
 
 The reviewed Gmail connector uses Opengeni's REST-backed MCP bridge. Its
 historical `https://gmailmcp.googleapis.com/mcp/v1` connection identity remains
@@ -1137,6 +1242,12 @@ authorization/token origins are pinned, and the RFC 8707 `resource` parameter
 is omitted from Google's authorization, token, and refresh requests. The MCP
 resource remains stored in the encrypted bundle and bound to the runtime
 connection.
+Gmail, Drive and Calendar share one Google client per deployment, so none of
+them sends `include_granted_scopes`: a Gmail token holds only Gmail scopes, and
+the consent screen lists only what that connector asks for. A first connection
+shows Google's account picker (`prompt=consent select_account`); reconnecting
+an account sends its verified email as `login_hint` with `prompt=consent`, so
+Google signs in that account rather than the one the browser used last.
 
 Gmail connections are personal-only; every member connects their own mailbox.
 Personal account selection is frozen for the initiating user's accepted work,
@@ -1213,6 +1324,10 @@ and [restricted-scope verification requirements](https://developers.google.com/i
 
 ## Google Calendar bridge
 
+An operator can serve Calendar through Nango's managed app; the tool surface
+stays the same and requests go through the Nango proxy (see
+[`nango.md`](nango.md)).
+
 Google Calendar uses the same reviewed REST-bridge design as Gmail. The catalog
 row's `https://calendarmcp.googleapis.com/mcp/v1` resource (Google's hosted
 Calendar MCP URL) is the connection and consent identity, but setup, tool
@@ -1277,8 +1392,9 @@ already-hydrated upstream document or a precomputed `importRows` snapshot for
 offline reruns.
 Every refresh also screens logos: it fetches each row's `logoSourceUrl` and
 clears it when the image is only a generated letter placeholder (an SVG of
-rectangles and one or two text characters), so the product's own monogram
-shows instead of a hotlinked letter. The header's `logoScreen` lists
+rectangles and one or two text characters), so the product's own fallback (the
+service's site icon through the image proxy, else the monogram) shows instead
+of a hotlinked letter. The header's `logoScreen` lists
 the cleared rows and counts unreachable logos, which are left unchanged.
 `bun run catalog:screen-logos` reruns the screen on the committed snapshot;
 run `bun run format` on the snapshot afterwards. The importer and the vendoring
@@ -1394,8 +1510,15 @@ OAuth start uses to find an operator client in
 `@opengeni/config`). When it is `false`, the web Connectors page (Featured,
 Popular, Browse) and the embedded `ConnectionDiscovery` do not offer the row.
 A row stays reachable when it is already enabled, the workspace has a
-connection for it, or the connection list could not be read. To offer such a
-connector, register an OAuth client with the provider using the redirect URI
+connection for it, or the connection list could not be read. The agent
+follows the same rule (`deploymentCannotConnect` in
+`@opengeni/contracts/personal-integration-setup`, also set by the Google
+connector setup gate): for a row that is not enabled, `capability_catalog_search`
+reports `setup.status: "unavailable"` with no `nextAction` and the catalog note,
+`capability_authorization_request` posts no card, tool search does not name it
+as connectable, and a card already in a chat says it can't be connected here.
+To offer such a connector, register an OAuth client with the provider using the
+redirect URI
 `<OPENGENI_PUBLIC_BASE_URL>/v1/integrations/oauth/callback`, then add it to
 `OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON` under the listed issuer. No catalog
 change is needed. Gmail and the hosted Slack MCP are not listed because their
@@ -1417,7 +1540,8 @@ The importer copies a vendored asset into object storage under the same
 `catalog-assets/...` key a fetched logo would use, in every mode: `--skip-logos`
 suppresses only network fetches for the uncurated long tail, because a
 vendored copy adds no third-party dependency. A curated `logoSourceUrl: null`
-(currently Gmail and Mobbin, which publish no reusable logo licence) always
+(currently Gmail, Google Drive and Google Calendar, whose marks ship with the
+product UI instead) always
 wins: no asset is vendored for such a row and a stray vendored file for it is
 ignored. A vendored entry whose recorded source no longer matches the row's
 effective source, or whose bytes no longer match its digest, is not served;
@@ -1458,8 +1582,9 @@ through the same validation as vendored logos, including the SVG active-content
 check, and the first that passes is stored digest-keyed under
 `catalog-assets/mcp-icons/<server host>/` and recorded as the item's
 `logoAssetPath`. The browser therefore never loads an icon from the server's
-host. A server without a usable icon keeps the monogram, and icon problems
-never fail the connection. Shared registry rows keep their curated logo, and
+host. A server without a usable icon shows its site's own icon instead, where
+the page loads remote images through its image proxy, else the monogram; icon
+problems never fail the connection. Shared registry rows keep their curated logo, and
 editing a custom item keeps the logo its server supplied. An existing
 connection picks up its server's icon the next time it is connected or
 enabled.

@@ -1,11 +1,14 @@
+import { accountDeletionWork } from "@opengeni/db";
+import { z } from "zod";
+import { startAccountDeletionDispatch } from "./account-deletion";
 import { createHash } from "node:crypto";
-import { scheduledTaskKnowledgeSource } from "@opengeni/contracts";
 import {
   dbSearchPath,
   getSettings,
-  resolveFirstPartyDelegationSecret,
+  resolveFirstPartyDelegationVerificationSecrets,
   resolveNatsCalloutConfig,
-  resolveNatsControlPlaneAuth,
+  resolveControlSigning,
+  resolveNatsComponentAuth,
   retryStartupDependency,
   startupRetryOptions,
   temporalConnectionOptions,
@@ -17,7 +20,7 @@ import type {
   SessionAuthorizationPort,
 } from "@opengeni/contracts";
 import {
-  assertRuntimeDatabasePosture,
+  assertRuntimeDatabaseReadiness,
   isRetryableRuntimeDatabaseStartupError,
   createDb,
   databasePasswordFileOptions,
@@ -26,13 +29,20 @@ import {
   defaultDatabasePreparedStatements,
   eventOccurrenceProducerKey,
   markSessionWorkflowWakeDelivered,
+  reportRuntimeDatabaseDegraded,
   runtimeDatabaseReadyCheck,
   type Database,
   type EventOccurrenceToStart,
 } from "@opengeni/db";
-import { createNatsEventBus, type ResponderConnection } from "@opengeni/events";
+import {
+  createControlRequestSigner,
+  createNatsEventBus,
+  type ResponderConnection,
+} from "@opengeni/events";
+import { startBedrockModelDiscovery } from "@opengeni/runtime/bedrock";
 import {
   createObservability,
+  errorCauseAttributes,
   installCpuSamplingSignal,
   logStartupDependencyRetry,
   traceClientCalls,
@@ -44,9 +54,11 @@ import { isArtifactRuntimeConfigured } from "@opengeni/artifact-tool/runtime/dev
 import {
   installComputeAgentPlane,
   resolveCatalogSettings,
+  scheduledTaskSpringForwardFires,
   SESSION_WORKFLOW_WAKE_DISPATCH_REQUESTED_SIGNAL,
   SESSION_WORKFLOW_WAKE_DISPATCHER_WORKFLOW_ID,
   SESSION_WORKFLOW_WAKE_DISPATCHER_WORKFLOW_TYPE,
+  settleSlackEventRecordings,
 } from "@opengeni/core";
 import {
   Connection,
@@ -54,6 +66,7 @@ import {
   ScheduleNotFoundError,
   ScheduleOverlapPolicy,
   WorkflowExecutionAlreadyStartedError,
+  WorkflowNotFoundError,
 } from "@temporalio/client";
 import type { ScheduleOptions, ScheduleSpec, ScheduleUpdateOptions } from "@temporalio/client";
 import {
@@ -73,17 +86,21 @@ import { startSlackInteractionPump } from "./integrations/slack-interactions";
 import { startSlackAgentUpdatePump } from "./integrations/slack-agent-updates";
 import { startMemorySlackPublicationPump } from "./memory-slack-delivery";
 import { startTemporalScheduleCleanupPump } from "./temporal-schedule-cleanup";
+import { startWorkspaceDeletionCleanupPump } from "./workspace-deletion-cleanup";
 import { closeNativeExternalVaultProviders } from "./integrations/external-vault-providers";
 import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
 import { createTemporalScheduleSynchronizer } from "./temporal-schedule-sync";
 import { startNativePushDispatchPump } from "./native-push-dispatch";
 import { startWorkspaceWebhookDispatchPump } from "./workspace-webhook-dispatch";
+import { startAppSyncPump } from "./app-sync/service";
+import { startAppPackageExportSweepPump } from "./app-packages/exports";
 import {
   startEventIntakePrunePump,
+  startGitHubWebhookReconcilerPump,
   startEventTriggerDispatchPump,
   startEventSubscriptionPump,
 } from "./event-trigger-dispatch";
-import { cleanupScheduledTaskConnectorAuthorization } from "./scheduled-task-deletion";
+import { githubWebhookRedeliveryPort } from "./github-access";
 import {
   EDITABLE_ARTIFACT_LIVE_WEBSOCKET_MAX_MESSAGE_BYTES,
   EditableArtifactWebSocketTransport,
@@ -99,8 +116,14 @@ import {
   apiRequestBindingsForIdleTimeout,
 } from "./http/request-idle-timeout";
 import { startApiMetricsListener } from "./http/metrics-listener";
+import {
+  apiHttpDrainDeadlineMs,
+  apiRequestBindingsForServerDrain,
+  createHttpServerDrain,
+} from "./http/server-drain";
 import { createLocalBrowserBoundary } from "./http/local-browser-boundary";
 import { dispatchApiWebSocketUpgrade } from "./http/websocket-upgrade-dispatch";
+import { lastResortErrorResponse, serveWithLastResortError } from "./http/nosniff";
 import {
   startComputeAgentGateway,
   type ComputeGatewayHandle,
@@ -144,6 +167,11 @@ export async function createTemporalWorkflowClient(
   client: SessionWorkflowClient;
   documentIndexer: DocumentIndexClient;
   startScheduledTaskEventRun: (occurrence: EventOccurrenceToStart) => Promise<void>;
+  startOrgAgentPublishMove: (input: {
+    accountId: string;
+    agentId: string;
+    operationId: string;
+  }) => Promise<void>;
   close: () => Promise<void>;
 }> {
   const connection = await Connection.connect(temporalConnectionOptions(settings));
@@ -367,6 +395,20 @@ export async function createTemporalWorkflowClient(
         throw error;
       }
     },
+    startImportedRecordingSummary: async (input) => {
+      try {
+        await temporal.workflow.start("recordingImportedSummaryWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          // One per version: a repeated import never starts a second summary.
+          workflowId: `recording-imported-summary:${input.versionId}`,
+          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
+          args: [input],
+        });
+      } catch (error) {
+        if (isWorkflowAlreadyStarted(error)) return;
+        throw error;
+      }
+    },
     startBrowserRecordingVideo: async (input) => {
       try {
         await temporal.workflow.start("browserRecordingVideoWorkflow", {
@@ -422,6 +464,26 @@ export async function createTemporalWorkflowClient(
       } catch (error) {
         if (isWorkflowAlreadyStarted(error)) return;
         throw error;
+      }
+    },
+    startAccountDeletion: async (requestId) => {
+      const workflowId = `account-deletion-${requestId}`;
+      try {
+        const execution = await temporal.workflow.getHandle(workflowId).describe();
+        if (execution.status.name === "RUNNING") return;
+      } catch (error) {
+        if (!(error instanceof WorkflowNotFoundError)) throw error;
+      }
+      const ticket = await accountDeletionWork(db, "ticket", { requestId }, z.uuid());
+      try {
+        await temporal.workflow.start("accountDeletionWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId,
+          workflowIdReusePolicy: "ALLOW_DUPLICATE",
+          args: [{ requestId, ticket }],
+        });
+      } catch (error) {
+        if (!isWorkflowAlreadyStarted(error)) throw error;
       }
     },
     scheduleTransientObjectDeletion: async ({ workspaceId, objectKeys, deleteAfter }) => {
@@ -481,6 +543,25 @@ export async function createTemporalWorkflowClient(
         if (!isWorkflowAlreadyStarted(error)) throw error;
       }
     },
+    // A publish that moves running chats. One operation, one run.
+    startOrgAgentPublishMove: async (input) => {
+      try {
+        await temporal.workflow.start("orgAgentPublishMoveWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId: `org-agent-publish-move-${input.operationId}`,
+          workflowIdReusePolicy: "REJECT_DUPLICATE",
+          args: [
+            {
+              accountId: input.accountId,
+              agentId: input.agentId,
+              operationId: input.operationId,
+            },
+          ],
+        });
+      } catch (error) {
+        if (!isWorkflowAlreadyStarted(error)) throw error;
+      }
+    },
     close: async () => {
       await connection.close();
     },
@@ -516,6 +597,13 @@ export async function startApi(options: StartApiOptions = {}) {
   const settings = options.settings ?? getSettings();
   const observability =
     options.observability ?? createObservability(settings, { component: "api" });
+  // Amazon Bedrock: list the Claude models the account offers before serving.
+  await startBedrockModelDiscovery(settings, {
+    onError: (error) =>
+      observability.warn("Amazon Bedrock model discovery failed", {
+        error: error instanceof Error ? error.message : String(error),
+      }),
+  });
   // Step I: standalone → dbSchema unset → searchPath undefined → today's plain
   // handle (public). Embedded → scoped to the dedicated schema + the host's RLS
   // strategy.
@@ -545,11 +633,19 @@ export async function startApi(options: StartApiOptions = {}) {
     expectedRole: settings.runtimeDatabaseRole,
     targetSchema: settings.dbSchema.trim() || "public",
   } as const;
-  // The PRIVILEGED control-plane NATS login (M-AUTH): when the server runs with
-  // auth_callout, api/worker authenticate as a static account user permitted to
-  // request exact generation-fenced agent RPC subjects. Null in local dev
-  // (anonymous connect — the bus default).
-  const controlPlaneAuth = resolveNatsControlPlaneAuth(settings);
+  // One reporter for startup and readiness, so a degraded posture logs once.
+  const reportDegradedPosture = reportRuntimeDatabaseDegraded(observability, "api");
+  // The API's own NATS login (M-AUTH): when the server runs with auth_callout,
+  // the API signs in as a static user limited to its own subjects
+  // (packages/events/src/nats-permissions.ts). Null in local dev (anonymous
+  // connect — the bus default).
+  const controlPlaneAuth = resolveNatsComponentAuth(settings, "api");
+  // Connected Machine control requests sent from this process are signed when
+  // the deployment has a control signing key.
+  const controlSigning = resolveControlSigning(settings);
+  const controlRequestSigner = controlSigning
+    ? createControlRequestSigner(controlSigning.privateKeyPem)
+    : undefined;
   try {
     // Browser, Computer, Terminal, and Files can cold-create the home sandbox
     // directly from this API process. Resolve the same private-registry Modal
@@ -565,7 +661,7 @@ export async function startApi(options: StartApiOptions = {}) {
     );
     await retryStartupDependency(
       "PostgreSQL runtime posture",
-      () => assertRuntimeDatabasePosture(dbClient.db, databasePosture),
+      () => assertRuntimeDatabaseReadiness(dbClient.db, databasePosture, reportDegradedPosture),
       { ...retryOptions, onRetry, shouldRetry: isRetryableRuntimeDatabaseStartupError },
     );
     const resolvedCatalog = await retryStartupDependency(
@@ -585,7 +681,10 @@ export async function startApi(options: StartApiOptions = {}) {
           controlPlaneAuth
             ? { user: controlPlaneAuth.user, pass: controlPlaneAuth.password }
             : undefined,
-          observabilityEventBusOptions(observability),
+          {
+            ...observabilityEventBusOptions(observability),
+            ...(controlRequestSigner ? { controlRequestSigner } : {}),
+          },
         ),
       {
         ...retryOptions,
@@ -609,7 +708,7 @@ export async function startApi(options: StartApiOptions = {}) {
     throw new Error("Opengeni API startup dependencies were not initialized");
   }
   // Compute sandboxes reach their agent over this process's bus and database.
-  installComputeAgentPlane({ db: dbClient.db, bus, settings });
+  installComputeAgentPlane({ db: dbClient.db, bus });
   // Calls made while serving a request become child spans of its request span.
   const createdObjectStorage = createObjectStorage(settings);
   const objectStorage = createdObjectStorage
@@ -622,37 +721,59 @@ export async function startApi(options: StartApiOptions = {}) {
         db: dbClient.db,
         bus,
         objectStorage,
+        pdfConversion: settings.artifactPdfConversionDeployed,
       });
     } catch (error) {
       await Promise.allSettled([bus.close(), workflowClient.close(), dbClient.close()]);
       throw error;
     }
   }
-  const { app, routeDeps, renewBrowserHolds } = createAppComposition({
-    ...startApiSessionAuthorizationOverride(options),
-    settings,
-    db: dbClient.db,
-    bus,
-    workflowClient: traceClientCalls(workflowClient.client, "temporal"),
-    documentIndexer: traceClientCalls(workflowClient.documentIndexer, "temporal"),
-    objectStorage,
-    ...(editableArtifactComposition
-      ? {
-          editableArtifacts: editableArtifactComposition.application,
-          editableArtifactExports: editableArtifactComposition.durableExports,
-          editableArtifactAgent: editableArtifactComposition.agent,
-          editableArtifactOfficeImports: editableArtifactComposition.officeImports,
-        }
-      : {}),
-    observability,
-    readinessChecks: {
-      db: runtimeDatabaseReadyCheck(dbClient.db, databasePosture),
+  const { app, routeDeps, renewBrowserHolds, stopBillingAutoTopUps } = createAppComposition(
+    {
+      ...startApiSessionAuthorizationOverride(options),
+      settings,
+      db: dbClient.db,
+      bus,
+      workflowClient: traceClientCalls(workflowClient.client, "temporal"),
+      documentIndexer: traceClientCalls(workflowClient.documentIndexer, "temporal"),
+      orgAgentPublishMoveStarter: workflowClient.startOrgAgentPublishMove,
+      objectStorage,
+      ...(editableArtifactComposition
+        ? {
+            editableArtifacts: editableArtifactComposition.application,
+            editableArtifactExports: editableArtifactComposition.durableExports,
+            editableArtifactAgent: editableArtifactComposition.agent,
+            editableArtifactOfficeImports: editableArtifactComposition.officeImports,
+          }
+        : {}),
+      observability,
+      readinessChecks: {
+        db: runtimeDatabaseReadyCheck(dbClient.db, databasePosture, reportDegradedPosture),
+      },
     },
-  });
+    { startBillingAutoTopUps: true },
+  );
   if (!routeDeps.editableArtifacts) {
     observability.warn("editable artifact engine is not composed", {
       subsystem: "editable_artifacts",
       behavior: "http_and_websocket_fail_closed",
+    });
+  }
+  const rotatingSecrets = [
+    ["OPENGENI_DELEGATION_SECRET_PREVIOUS", settings.delegationSecretPrevious],
+    ["OPENGENI_BETTER_AUTH_SECRET_PREVIOUS", settings.betterAuthSecretPrevious],
+    [
+      "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS",
+      settings.githubAppManifestStateSecretPrevious,
+    ],
+  ]
+    .filter(([, value]) => value?.trim())
+    .map(([name]) => name);
+  if (rotatingSecrets.length > 0) {
+    // The retired value is still trusted; unset it once the rotation's wait
+    // is over (docs/deployment.md, "Rotating signing secrets").
+    observability.warn("a retired signing secret is still accepted", {
+      settings: rotatingSecrets.join(","),
     });
   }
   const artifactWebSockets = new EditableArtifactWebSocketTransport(
@@ -660,7 +781,7 @@ export async function startApi(options: StartApiOptions = {}) {
     editableArtifactSourceSessionAuthorizer(routeDeps),
   );
   const interactionFrameProxies = new InteractionFrameProxyTransport(
-    resolveFirstPartyDelegationSecret(settings),
+    resolveFirstPartyDelegationVerificationSecrets(settings),
   );
   // WebSocket upgrades bypass the Hono app, so the local-mode browser boundary
   // (http/local-browser-boundary.ts) is applied to them in the dispatcher;
@@ -695,24 +816,51 @@ export async function startApi(options: StartApiOptions = {}) {
     new OfficeWorkbookWebSocketTransport(officeWorkbookRelayFor(routeDeps)),
     ...(computeGateway ? [computeGateway.gateway] : []),
   ];
+  // One drain for both listeners: from SIGTERM their responses close their
+  // connections, live streams end and WebSockets go away (http/server-drain.ts).
+  const httpDrain = createHttpServerDrain();
   const server = Bun.serve<ApiWebSocketConnection>({
     hostname: settings.apiHost,
     port: settings.apiPort,
     idleTimeout: API_SERVER_IDLE_TIMEOUT_SECONDS,
-    fetch: (request, bunServer) => {
-      const upgrade = dispatchApiWebSocketUpgrade(
-        request,
-        bunServer,
-        webSocketUpgrades,
-        localBrowserBoundary,
-      );
+    fetch: httpDrain.fetch((request, bunServer: Bun.Server<ApiWebSocketConnection>) => {
+      let upgrade: ReturnType<typeof dispatchApiWebSocketUpgrade>;
+      try {
+        upgrade = dispatchApiWebSocketUpgrade(
+          request,
+          bunServer,
+          webSocketUpgrades,
+          localBrowserBoundary,
+        );
+      } catch (error) {
+        observability.error("Opengeni API WebSocket upgrade failed", {
+          errorClass: "UnhandledUpgradeFailure",
+          errorCode: "unhandled_upgrade_failure",
+          origin: "api",
+          ...errorCauseAttributes(error),
+        });
+        return lastResortErrorResponse();
+      }
       if (upgrade.handled) return upgrade.response;
-      return app.fetch(request, {
-        ...apiRequestBindingsForTransportPeer(bunServer.requestIP(request)?.address),
-        ...apiRequestBindingsForIdleTimeout((seconds) => bunServer.timeout(request, seconds)),
-      });
-    },
-    websocket: {
+      // Hono re-throws values that are not Error instances past its onError;
+      // answer those with a generic 500 that still carries nosniff.
+      return serveWithLastResortError(
+        () =>
+          app.fetch(request, {
+            ...apiRequestBindingsForTransportPeer(bunServer.requestIP(request)?.address),
+            ...apiRequestBindingsForIdleTimeout((seconds) => bunServer.timeout(request, seconds)),
+            ...apiRequestBindingsForServerDrain(httpDrain.signal),
+          }),
+        (error) =>
+          observability.error("Opengeni API request failed outside the error handler", {
+            errorClass: "UnhandledRequestFailure",
+            errorCode: "unhandled_request_failure",
+            origin: "api",
+            ...errorCauseAttributes(error),
+          }),
+      );
+    }),
+    websocket: httpDrain.websocket<ApiWebSocketConnection>({
       maxPayloadLength: EDITABLE_ARTIFACT_LIVE_WEBSOCKET_MAX_MESSAGE_BYTES,
       backpressureLimit: 16 * 1024 * 1024,
       closeOnBackpressureLimit: true,
@@ -721,9 +869,10 @@ export async function startApi(options: StartApiOptions = {}) {
       close: (socket) => socket.data.transportClosed(),
       ping: (socket) => socket.data.heard?.(),
       pong: (socket) => socket.data.heard?.(),
-    },
+      drain: (socket) => socket.data.drain?.(),
+    }),
   });
-  const metricsServer = startApiMetricsListener(settings, observability);
+  const metricsServer = startApiMetricsListener(settings, observability, httpDrain, dbClient.db);
   const billingAppUrl = settings.webBaseUrl ?? settings.publicBaseUrl;
   const stopBillingCreditNotificationDelivery =
     routeDeps.managedAuth && billingAppUrl
@@ -731,6 +880,7 @@ export async function startApi(options: StartApiOptions = {}) {
           dbClient.db,
           routeDeps.managedEmailTransport,
           billingAppUrl,
+          { environment: settings.environment },
         )
       : undefined;
   const stopSlackInteractionPump = settings.slackSigningSecret
@@ -753,13 +903,18 @@ export async function startApi(options: StartApiOptions = {}) {
   });
   const stopTemporalScheduleCleanupPump = startTemporalScheduleCleanupPump({
     db: dbClient.db,
-    cleanupConnectorAuthorization: async (claim) =>
-      await cleanupScheduledTaskConnectorAuthorization(routeDeps, claim),
     deleteSchedule: async (temporalScheduleId) => {
       await workflowClient.client.deleteScheduledTaskSchedule({ temporalScheduleId });
     },
     observability,
   });
+  const stopWorkspaceDeletionCleanupPump = startWorkspaceDeletionCleanupPump({
+    db: dbClient.db,
+    settings,
+    objectStorage: routeDeps.objectStorage ?? null,
+    observability,
+  });
+  const stopAccountDeletionDispatch = startAccountDeletionDispatch(routeDeps);
   const stopScheduledTaskLifecyclePump = startScheduledTaskLifecyclePump({
     db: dbClient.db,
     sync: (task) => workflowClient.client.syncScheduledTask({ task }),
@@ -773,7 +928,25 @@ export async function startApi(options: StartApiOptions = {}) {
     startRun: (occurrence) => workflowClient.startScheduledTaskEventRun(occurrence),
     observability,
   });
+  // App data syncs: runs the worker queued, executed here where connected
+  // tools and Site Data are (docs/app-sync.md).
+  const stopAppSyncPump = startAppSyncPump(routeDeps);
+  // Package files app_export stored for download, deleted once they expire.
+  const stopAppPackageExportSweepPump = startAppPackageExportSweepPump({
+    db: dbClient.db,
+    objectStorage: routeDeps.objectStorage,
+    observability,
+  });
   const stopEventIntakePrunePump = startEventIntakePrunePump({ db: dbClient.db, observability });
+  const githubRedelivery = githubWebhookRedeliveryPort(routeDeps);
+  const stopGitHubWebhookReconcilerPump = githubRedelivery
+    ? startGitHubWebhookReconcilerPump({
+        db: dbClient.db,
+        settings,
+        github: githubRedelivery,
+        observability,
+      })
+    : async () => undefined;
   const stopBrowserHoldRenewalPump = startBrowserHoldRenewalPump(renewBrowserHolds, observability);
   const stopEventSubscriptionPump = startEventSubscriptionPump({
     db: dbClient.db,
@@ -793,7 +966,7 @@ export async function startApi(options: StartApiOptions = {}) {
   // workspace-scoped user JWT. Gated on the selfhosted flag + a resolvable callout
   // config; without the callout plane it never starts (selfhosted agents simply
   // cannot connect — graceful). It runs on its OWN connection (the callout auth
-  // user), separate from the privileged control-plane bus.
+  // user), separate from the API's own event bus login.
   let authCalloutResponder: ResponderConnection | undefined;
   // Compute sandboxes run the same agent, so their heartbeats and Hellos are
   // ingested whenever the compute gateway serves them.
@@ -850,10 +1023,19 @@ export async function startApi(options: StartApiOptions = {}) {
   return {
     server,
     close: async () => {
-      server.stop(true);
+      // Prevent another charge/recovery pass while other shutdown pumps drain.
+      const billingAutoTopUpsStopped = stopBillingAutoTopUps();
+      // Drain HTTP rather than resetting sockets: a keep-alive client still
+      // sending on a pooled socket must get the response its request produced.
+      // Requests keep the database, bus and workflow client until they finish,
+      // so those close only after the drain.
+      const httpDrainDeadline = apiHttpDrainDeadlineMs(settings.apiShutdownGraceMs);
+      const httpDrained = Promise.allSettled([
+        httpDrain.stop(server, httpDrainDeadline),
+        ...(metricsServer ? [httpDrain.stop(metricsServer, httpDrainDeadline)] : []),
+      ]);
       // Start private CLI session cleanup even if another service's drain stalls.
       const vaultProvidersClosed = closeNativeExternalVaultProviders().catch(() => undefined);
-      metricsServer?.stop(true);
       await stopBillingCreditNotificationDelivery?.();
       stopSlackInteractionPump?.();
       await stopSlackAgentUpdatePump?.();
@@ -862,15 +1044,28 @@ export async function startApi(options: StartApiOptions = {}) {
       stopMetricsIngestion?.();
       stopHelloIngestion?.();
       await stopTemporalScheduleCleanupPump();
+      await stopWorkspaceDeletionCleanupPump();
+      await stopAccountDeletionDispatch();
       await stopScheduledTaskLifecyclePump();
       await stopEventTriggerDispatchPump();
+      await stopAppSyncPump();
+      await stopAppPackageExportSweepPump();
       await stopEventIntakePrunePump();
+      await stopGitHubWebhookReconcilerPump();
       await stopBrowserHoldRenewalPump();
       await stopEventSubscriptionPump();
       await stopWorkspaceWebhookDispatchPump();
       await stopNativePushDispatchPump();
+      await billingAutoTopUpsStopped;
+      await httpDrained;
+      // Slack callbacks answered during the drain may still be recording into
+      // the workspaces their bot is shared with.
+      await settleSlackEventRecordings(httpDrainDeadline);
       // Write queued presence before the database pool closes.
       await routeDeps.userPresence?.close().catch(() => undefined);
+      await routeDeps.decisions?.flushUsage().catch(() => {
+        observability.error("Decision usage receipts remain pending at shutdown");
+      });
       await Promise.allSettled([
         vaultProvidersClosed,
         Promise.resolve(editableArtifactComposition?.close()),
@@ -900,6 +1095,8 @@ if (import.meta.main) {
     const api = await startApi({ settings, observability });
     installApiShutdownHandlers({
       close: api.close,
+      // The time the pod gives the process after SIGTERM.
+      timeoutMs: settings.apiShutdownGraceMs,
       onFailure: () =>
         observability.warn("Opengeni API shutdown did not finish cleanly", {
           errorCode: "api_shutdown_failed",
@@ -927,7 +1124,17 @@ export function shouldCreateScheduleAfterUpdateError(error: unknown): boolean {
   return error instanceof ScheduleNotFoundError;
 }
 
-export function temporalScheduleSpec(schedule: ScheduledTaskScheduleSpec): ScheduleSpec {
+/**
+ * How far ahead a calendar schedule's spring-forward fires are written. A fire
+ * of a schedule whose spec is a year old asks for it to be written again
+ * (`SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS`), so it never runs out.
+ */
+export const SCHEDULED_TASK_SPEC_HORIZON_MS = 3 * 365 * 24 * 60 * 60 * 1000;
+
+export function temporalScheduleSpec(
+  schedule: ScheduledTaskScheduleSpec,
+  now: Date = new Date(),
+): ScheduleSpec {
   if (schedule.type === "manual") {
     throw new Error("manual scheduled tasks do not have a Temporal Schedule spec");
   }
@@ -939,6 +1146,14 @@ export function temporalScheduleSpec(schedule: ScheduledTaskScheduleSpec): Sched
     };
   }
   if (schedule.type === "calendar") {
+    // Temporal matches the local time literally, so a time the clocks skip
+    // never fires. Those days run at the first minute after the skip instead
+    // (docs/scheduled-task-access.md, "Missed and repeated fires").
+    const springForward = scheduledTaskSpringForwardFires(
+      schedule,
+      now,
+      new Date(now.getTime() + SCHEDULED_TASK_SPEC_HORIZON_MS),
+    ).map((fire) => ({ ...fire, second: 0 }));
     return {
       calendars: [
         {
@@ -947,6 +1162,7 @@ export function temporalScheduleSpec(schedule: ScheduledTaskScheduleSpec): Sched
           second: 0,
           ...(schedule.daysOfWeek ? { dayOfWeek: schedule.daysOfWeek } : {}),
         },
+        ...springForward,
       ],
       timezone: schedule.timeZone,
     };
@@ -1030,12 +1246,7 @@ function temporalScheduleOptions(task: ScheduledTask, taskQueue: string): Schedu
 }
 
 function scheduledTaskEffectivelyPaused(task: ScheduledTask): boolean {
-  if (task.status === "paused") return true;
-  if (!scheduledTaskKnowledgeSource(task)) return false;
-  const control = task.metadata.knowledgeSourceSync;
-  if (!control || typeof control !== "object") return false;
-  const record = control as Record<string, unknown>;
-  return record.sourceEnabled === false || record.connectionPaused === true;
+  return task.status === "paused";
 }
 
 function temporalScheduleUpdateOptions(options: ScheduleOptions): ScheduleUpdateOptions {

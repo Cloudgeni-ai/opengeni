@@ -3,18 +3,25 @@ import {
   type AppActionTarget,
   type AppActionTargets,
 } from "@opengeni/contracts/app-actions";
-import { connectionAccountIdentityLabel } from "@opengeni/contracts/connection-account-label";
+import { connectionAccountLabel } from "@opengeni/contracts/connection-account-label";
+import type { ToolReviewContext } from "@opengeni/contracts";
+import { scheduleSummary, targetDay, targetMoment } from "@opengeni/contracts/target-wording";
+import { CONSOLE_TEST_CHAT_SUBJECT_PREFIX } from "@opengeni/contracts/organization-agents";
 import { and, eq, isNull, or, sql, type AnyColumn } from "drizzle-orm";
 import {
+  rawRows,
   setSubjectRlsContext,
   withAccountRls,
   withRlsContext,
+  withWorkspaceRls,
   withWorkspaceSubjectRls,
   type Database,
 } from "./database";
 import { connectionSubjectVisibility } from "./connection-metadata";
 import { getManagedUserProfilesByIds, getRig } from "./index";
 import { listOrganizationMcpConnections } from "./mcp-oauth";
+import { getSessionCreator } from "./console-roles";
+import { findOrgAgentTestWorkspace, getOrgAgent } from "./organization-agents";
 import {
   getOrganizationInvitationForAdministration,
   listOrganizationMembers,
@@ -48,6 +55,13 @@ export async function resolveAppActionTargets(
     onLookupError?: (error: unknown, parameter: string) => void;
     /** How long one lookup may take before the card asks without it. */
     timeoutMs?: number;
+    /**
+     * False reads only whether the target is there for this person, and its
+     * version: not the values an approval compares, some of them large.
+     */
+    values?: boolean;
+    /** Read only this path parameter's target. */
+    only?: string;
   },
   args: unknown,
 ): Promise<AppActionTargets> {
@@ -79,6 +93,7 @@ export async function resolveAppActionTargets(
     Object.entries(call.ids).map(async ([parameter, id]) => {
       // The chat's own workspace reads as "this workspace"; nothing to look up.
       if (parameter === "workspaceId" && id === scope.workspaceId) return null;
+      if (scope.only !== undefined && parameter !== scope.only) return null;
       const lookup = lookupFor(segments, parameter);
       if (!lookup) return null;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -95,6 +110,7 @@ export async function resolveAppActionTargets(
             id,
             segments,
             organization: segments[2] === "organizations",
+            values: scope.values !== false,
           }),
           new Promise<never>((_, reject) => {
             timer = setTimeout(
@@ -208,6 +224,8 @@ type LookupContext = {
   segments: readonly string[];
   /** The route lives under /v1/organizations/:organizationId. */
   organization: boolean;
+  /** Whether to read the values an update's approval compares; see `resolveAppActionTargets`. */
+  values: boolean;
 };
 type Lookup = (where: LookupContext) => Promise<AppActionTarget>;
 
@@ -221,23 +239,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 function canonicalUuid(id: string): void {
   if (!UUID.test(id)) unresolved();
 }
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** "14 Oct 2026", in UTC. */
-export function targetDay(value: Date | string | null | undefined): string | undefined {
-  const date = value ? new Date(value) : null;
-  if (!date || Number.isNaN(date.getTime())) return undefined;
-  return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
-}
-
-/** "14 Oct 2026, 07:41 UTC". */
-export function targetMoment(value: Date | string | null | undefined): string | undefined {
-  const day = targetDay(value);
-  if (!day) return undefined;
-  const date = new Date(value!);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${day}, ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`;
-}
+export { scheduleSummary, targetDay, targetMoment };
 
 type Fact = { label: string; value: string };
 function facts(...entries: Array<[string, string | null | undefined]>): Fact[] {
@@ -509,6 +511,7 @@ const connectionLookup = workspaceRow(
         status: schema.connections.status,
         subjectId: schema.connections.subjectId,
         metadata: schema.connections.metadata,
+        label: schema.connections.label,
         createdAt: schema.connections.createdAt,
         lastUsedAt: schema.connections.lastUsedAt,
       })
@@ -526,8 +529,8 @@ const connectionLookup = workspaceRow(
     return { ...row, name: await integrationName(db, row.providerDomain) };
   },
   (row) => {
-    const account = connectionAccountIdentityLabel(
-      (row.metadata ?? {}) as Record<string, unknown>,
+    const account = connectionAccountLabel(
+      { metadata: (row.metadata ?? {}) as Record<string, unknown>, label: row.label },
       "",
     );
     return {
@@ -596,18 +599,18 @@ const organizationMcpConnectionLookup: Lookup = async (where) => {
   });
   return row
     ? {
-        kind: "connected app",
-        name: row.clientName?.trim() || "Unnamed app",
+        kind: "connected agent",
+        name: row.clientName?.trim() || "Unnamed agent",
         facts: facts(
           ["Connected", targetMoment(row.connectedAt)],
           ["Last used", targetDay(row.lastUsedAt) ?? "Never"],
         ),
       }
-    : missing("connected app");
+    : missing("connected agent");
 };
 
 const siteLookup = workspaceRow(
-  "Site",
+  "app",
   "artifacts:read",
   async (db, workspaceId, id, where) =>
     (
@@ -628,68 +631,11 @@ const siteLookup = workspaceRow(
         .limit(1)
     )[0],
   (row) => ({
-    kind: "Site",
+    kind: "app",
     name: row.title?.trim() || row.slug,
     facts: facts(["Last changed", targetMoment(row.updatedAt)]),
   }),
 );
-
-const DAY_NAMES: Record<string, string> = {
-  MONDAY: "Mondays",
-  TUESDAY: "Tuesdays",
-  WEDNESDAY: "Wednesdays",
-  THURSDAY: "Thursdays",
-  FRIDAY: "Fridays",
-  SATURDAY: "Saturdays",
-  SUNDAY: "Sundays",
-};
-
-/** "Mondays at 08:00 (Europe/Oslo)", "Every 2 hours", "Only when started". */
-export function scheduleSummary(schedule: unknown): string | undefined {
-  if (!schedule || typeof schedule !== "object") return undefined;
-  const spec = schedule as Record<string, unknown>;
-  const pad = (n: unknown) => String(n).padStart(2, "0");
-  switch (spec.type) {
-    case "manual":
-      return "Only when started";
-    case "once": {
-      const at = targetMoment(typeof spec.runAt === "string" ? spec.runAt : undefined);
-      return at ? `Once, ${at}` : undefined;
-    }
-    case "interval": {
-      const seconds = Number(spec.everySeconds);
-      if (!Number.isInteger(seconds) || seconds <= 0) return undefined;
-      const [unit, size] =
-        seconds % 86_400 === 0
-          ? (["day", 86_400] as const)
-          : seconds % 3_600 === 0
-            ? (["hour", 3_600] as const)
-            : seconds % 60 === 0
-              ? (["minute", 60] as const)
-              : (["second", 1] as const);
-      const count = seconds / size;
-      return count === 1 ? `Every ${unit}` : `Every ${count} ${unit}s`;
-    }
-    case "calendar": {
-      if (!Number.isInteger(spec.hour) || !Number.isInteger(spec.minute)) return undefined;
-      const days = Array.isArray(spec.daysOfWeek)
-        ? spec.daysOfWeek.flatMap((day) =>
-            DAY_NAMES[String(day)] ? [DAY_NAMES[String(day)]!] : [],
-          )
-        : [];
-      const when =
-        days.length === 0 || days.length === 7
-          ? "Every day"
-          : days.length === 1
-            ? days[0]!
-            : `${days.slice(0, -1).join(", ")} and ${days.at(-1)}`;
-      const zone = typeof spec.timeZone === "string" ? spec.timeZone : "UTC";
-      return `${when} at ${pad(spec.hour)}:${pad(spec.minute)} (${zone})`;
-    }
-    default:
-      return undefined;
-  }
-}
 
 const scheduledTaskLookup = workspaceRow(
   "scheduled task",
@@ -702,6 +648,13 @@ const scheduledTaskLookup = workspaceRow(
           status: schema.scheduledTasks.status,
           schedule: schema.scheduledTasks.schedule,
           createdAt: schema.scheduledTasks.createdAt,
+          visibility: schema.scheduledTasks.visibility,
+          runMode: schema.scheduledTasks.runMode,
+          overlapPolicy: schema.scheduledTasks.overlapPolicy,
+          // Its prompt and model; not read when only presence is asked.
+          agentConfig: where.values
+            ? schema.scheduledTasks.agentConfig
+            : sql<unknown>`null`.as("agent_config"),
         })
         .from(schema.scheduledTasks)
         .where(
@@ -722,8 +675,40 @@ const scheduledTaskLookup = workspaceRow(
       ["Status", row.status === "paused" ? "Paused" : undefined],
       ["Created", targetMoment(row.createdAt)],
     ),
+    // As its update request names them, so an approval shows what changes.
+    current: {
+      values: {
+        name: row.name,
+        schedule: row.schedule,
+        visibility: row.visibility === "private" ? "private" : "workspace",
+        runMode: row.runMode,
+        overlapPolicy: row.overlapPolicy,
+        status: row.status,
+        ...scheduledTaskAgentValues(row.agentConfig),
+      },
+    },
   }),
 );
+
+/**
+ * A schedule's prompt, model and effort, by every path its update request
+ * sets them at: `prompt`, `agentConfig.*` and `agentConfigPatch.*`.
+ */
+function scheduledTaskAgentValues(agentConfig: unknown): Record<string, unknown> {
+  const config =
+    agentConfig && typeof agentConfig === "object" && !Array.isArray(agentConfig)
+      ? (agentConfig as Record<string, unknown>)
+      : {};
+  const values: Record<string, unknown> = {};
+  if (typeof config.prompt === "string") values.prompt = config.prompt;
+  for (const name of ["prompt", "model", "reasoningEffort"]) {
+    const value = typeof config[name] === "string" ? config[name] : null;
+    if (name === "prompt" && value === null) continue;
+    values[`agentConfig.${name}`] = value;
+    values[`agentConfigPatch.${name}`] = value;
+  }
+  return values;
+}
 
 /**
  * Each key route touches one kind of key, as the API's do: an organization's
@@ -1032,38 +1017,147 @@ const webhookLookup: Lookup = async (where) => {
 function named(
   kind: string,
   permission: string,
-  table:
-    | typeof schema.channels
-    | typeof schema.documentBases
-    | typeof schema.botTemplates
-    | typeof schema.automationTemplates,
+  table: typeof schema.channels | typeof schema.documentBases | typeof schema.automationTemplates,
 ): Lookup {
   return workspaceRow(
     kind,
     permission,
-    async (db, workspaceId, id, where) =>
+    async (db, workspaceId, id) =>
       (
         await db
           .select({ name: table.name, createdAt: table.createdAt })
           .from(table)
-          .where(
-            and(
-              eq(table.id, id),
-              eq(table.workspaceId, workspaceId),
-              // A private bot template is its creator's alone.
-              table === schema.botTemplates
-                ? or(
-                    eq(schema.botTemplates.visibility, "workspace"),
-                    eq(schema.botTemplates.createdBySubjectId, where.subjectId),
-                  )
-                : undefined,
-            ),
-          )
+          .where(and(eq(table.id, id), eq(table.workspaceId, workspaceId)))
           .limit(1)
       )[0],
-    (row) => ({ kind, name: row.name, facts: facts(["Created", targetDay(row.createdAt)]) }),
+    (row) => ({
+      kind,
+      name: row.name,
+      facts: facts(["Created", targetDay(row.createdAt)]),
+      current: { values: { name: row.name } },
+    }),
   );
 }
+
+/**
+ * An agent (bot templates are agents too): an Only me agent is its owner's
+ * alone.
+ */
+const agentLookup = (kind: string): Lookup =>
+  workspaceRow(
+    kind,
+    "sessions:read",
+    async (db, workspaceId, id, where) =>
+      (
+        await rawRows<AgentTargetRow>(
+          db,
+          where.values
+            ? sql`select a.name, a.created_at, a.description, a.avatar, a.visibility,
+                a.organization_access, a.edit_access, a.memory_enabled, a.tool_permissions,
+                a.skills, a.version, r.instructions
+              from agents a
+              left join agent_revisions r on r.agent_id = a.id and r.revision = a.current_revision
+              where a.id = ${id}::uuid and a.workspace_id = ${workspaceId}::uuid
+                and (a.visibility = 'workspace' or a.owner_subject_id = ${where.subjectId})
+              limit 1`
+            : sql`select a.name, a.created_at, a.version
+              from agents a
+              where a.id = ${id}::uuid and a.workspace_id = ${workspaceId}::uuid
+                and (a.visibility = 'workspace' or a.owner_subject_id = ${where.subjectId})
+              limit 1`,
+        )
+      )[0],
+    (row) => ({
+      kind,
+      name: row.name,
+      facts: facts(["Created", targetDay(row.created_at)]),
+      // As its update request names them, so an approval shows what changes.
+      current: {
+        values:
+          row.visibility === undefined
+            ? {}
+            : {
+                name: row.name,
+                description: row.description ?? "",
+                avatar: row.avatar ?? null,
+                visibility:
+                  row.visibility === "private"
+                    ? "private"
+                    : row.organization_access === true
+                      ? "organization"
+                      : "workspace",
+                editAccess: row.edit_access === "everyone" ? "everyone" : "creator_and_admins",
+                memoryEnabled: row.memory_enabled === true,
+                toolPermissions: Array.isArray(row.tool_permissions) ? row.tool_permissions : [],
+                skills: Array.isArray(row.skills) ? row.skills : [],
+                ...(typeof row.instructions === "string" ? { instructions: row.instructions } : {}),
+              },
+        revision: String(row.version),
+      },
+    }),
+  );
+
+/** The rest is absent when only presence and version were read. */
+type AgentTargetRow = {
+  name: string;
+  created_at: Date | string;
+  version: number | string;
+  description?: string | null;
+  avatar?: unknown;
+  visibility?: string;
+  organization_access?: boolean | null;
+  edit_access?: string | null;
+  memory_enabled?: boolean | null;
+  tool_permissions?: unknown;
+  skills?: unknown;
+  instructions?: string | null;
+};
+
+/** An organization (Console) agent of the chat's own organization, for its admins. */
+const organizationAgentLookup: Lookup = async (where) => {
+  ownOrganization(where);
+  await organizationMay(where, "account:admin");
+  canonicalUuid(where.id);
+  const agent = await getOrgAgent(
+    where.db,
+    where.accountId,
+    { id: where.id },
+    { includeArchived: true },
+  );
+  return agent
+    ? { kind: "organization agent", name: agent.name, facts: facts(["Key", agent.key]) }
+    : missing("organization agent");
+};
+
+/**
+ * A Console test chat, named only to the person who started it (as the
+ * test-chats routes serve it): anyone else's reads as not found.
+ */
+const consoleTestChatLookup: Lookup = async (where) => {
+  ownOrganization(where);
+  canonicalUuid(where.id);
+  const workspaceId = await findOrgAgentTestWorkspace(where.db, where.accountId);
+  if (!workspaceId) return missing("test chat");
+  const creator = await getSessionCreator(where.db, workspaceId, where.id);
+  if (
+    creator?.kind !== "service" ||
+    creator.subjectId !== `${CONSOLE_TEST_CHAT_SUBJECT_PREFIX}${where.subjectId}`
+  ) {
+    return missing("test chat");
+  }
+  const [row] = await withWorkspaceRls(where.db, workspaceId, (db) =>
+    rawRows<{ title: string | null; created_at: Date | string }>(
+      db,
+      sql`select title, created_at from sessions
+        where id = ${where.id}::uuid and workspace_id = ${workspaceId}::uuid limit 1`,
+    ),
+  );
+  return {
+    kind: "test chat",
+    name: row?.title?.trim() || "Untitled test chat",
+    facts: facts(["Started", row ? targetDay(row.created_at) : undefined]),
+  };
+};
 
 /** A rig through the rig routes' own read, which applies its scope and status. */
 const rigLookup: Lookup = async (where) => {
@@ -1480,7 +1574,10 @@ const LOOKUPS: Record<string, Lookup> = {
   "document-bases/:baseId": named("document collection", "documents:search", schema.documentBases),
   "documents/:documentId": documentLookup,
   "event-sources/:sourceId": eventSourceLookup,
-  "bot-templates/:templateId": named("bot template", "sessions:read", schema.botTemplates),
+  "bot-templates/:templateId": agentLookup("bot template"),
+  "agents/:agentId": agentLookup("agent"),
+  "organizations/agents/:agentId": organizationAgentLookup,
+  "test-chats/:sessionId": consoleTestChatLookup,
   "automation-templates/:templateId": named(
     "automation template",
     "scheduled_tasks:run",
@@ -1512,6 +1609,10 @@ const KNOWN_PARENTS = new Set([
 /** The lookup for one path id, or undefined when its route has none. */
 export function appActionTargetLookupKey(path: string, parameter: string): string | undefined {
   const segments = path.split("/");
+  // A Console test chat is a chat of the organization's test workspace, not
+  // of a workspace in the path.
+  if (parameter === "sessionId" && segments[segments.indexOf(`:${parameter}`) - 1] === "test-chats")
+    return "test-chats/:sessionId";
   if (LOOKUPS[`:${parameter}`]) return `:${parameter}`;
   const index = segments.indexOf(`:${parameter}`);
   if (index < 0) return undefined;
@@ -1545,7 +1646,15 @@ export async function savedAppActionApprovalCard(
     turnId: string;
     approvalId: string;
   },
-): Promise<{ title: string; targetFacts: Fact[] } | undefined> {
+): Promise<
+  | {
+      title: string;
+      targetFacts: Fact[];
+      before?: NonNullable<ToolReviewContext["before"]>;
+      after?: NonNullable<ToolReviewContext["after"]>;
+    }
+  | undefined
+> {
   const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
   const row = await withRlsContext(db, scope, async (scoped) => {
     const [found] = await scoped
@@ -1569,5 +1678,10 @@ export async function savedAppActionApprovalCard(
   const context = row?.reviewContext;
   const title = typeof context?.title === "string" ? context.title.trim() : "";
   if (!title) return undefined;
-  return { title, targetFacts: context?.targetFacts ?? [] };
+  return {
+    title,
+    targetFacts: context?.targetFacts ?? [],
+    ...(context?.before ? { before: context.before } : {}),
+    ...(context?.before && context.after ? { after: context.after } : {}),
+  };
 }

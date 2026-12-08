@@ -67,6 +67,28 @@ test("a single oversized fact links to complete review rather than truncating or
   expect(JSON.stringify(slackToolReviewBlocks(oversized, true))).not.toContain("x".repeat(2801));
 });
 
+test("an action whose account still needs access is approved in the chat, not in Slack", () => {
+  const needsAccess: ToolActionReview = {
+    ...review,
+    accessNeeded: {
+      providerDomain: "gmail.googleapis.com",
+      connectionId: "synthetic-connection",
+      scopes: ["https://www.googleapis.com/auth/gmail.modify"],
+    },
+  };
+  expect(slackToolReviewCanDecide(review)).toBe(true);
+  expect(slackToolReviewCanDecide(needsAccess)).toBe(false);
+  // The review keeps it after the decision, so a retried Slack post is the same.
+  const settled: ToolActionReview = {
+    ...needsAccess,
+    status: "approved",
+    availableActions: [],
+    revision: "new",
+  };
+  expect(slackToolReviewCanDecide(settled)).toBe(false);
+  expect(slackToolReviewBlocks(settled, true)).toEqual(slackToolReviewBlocks(needsAccess, true));
+});
+
 test("only a server's confirmation is answerable in Slack; a form is answered in Opengeni", () => {
   const confirm = slackServerQuestion({
     server: "Docs",
@@ -185,4 +207,55 @@ test("in Slack, nothing the agent sent can add a line that reads as a server fac
   expect(lines.some((line) => /^\s*scheduled task:/i.test(line))).toBe(false);
   expect(lines.some((line) => /^\s*last used:/i.test(line))).toBe(false);
   expect(lines.join("\n")).not.toMatch(/[\u0085\u2028\u2029]/u);
+});
+
+test("a first-party call that states its target lists those facts in Slack, not its raw arguments", () => {
+  const attach = { repository: "acme/ops", ref: "release" };
+  const context = {
+    kind: "generic" as const,
+    title: "Attach acme/ops to this chat",
+    targetFacts: [
+      { label: "Repository", value: "acme/ops" },
+      { label: "Branch", value: "release" },
+      { label: "Access", value: "Workspace GitHub App" },
+      { label: "Note", value: "Removed from this chat earlier" },
+    ],
+  };
+  const fields = toolReviewFields(attach, context, "github_repository_attach");
+  expect(fields).toEqual({
+    fields: context.targetFacts.map((fact, index) => ({
+      path: `/$target/${index}`,
+      label: fact.label,
+      preview: fact.value,
+      truncated: false,
+    })),
+    moreFields: 0,
+  });
+  const lines = slackToolReviewBlocks(
+    {
+      ...review,
+      consequence: undefined,
+      effects: [],
+      ...toolReviewAction("github_repository_attach", attach, context),
+      ...fields,
+      reason: "This action asks first by default.",
+      accountLabel: null,
+      samples: [],
+    },
+    true,
+  ).flatMap((block) => (block.type === "section" ? block.text.text.split("\n") : []));
+  expect(lines).toEqual([
+    "Attach acme/ops to this chat",
+    "Repository: acme/ops",
+    "Branch: release",
+    "Access: Workspace GitHub App",
+    "Note: Removed from this chat earlier",
+    "This action asks first by default.",
+  ]);
+  // Without stated facts, a call still lists its own arguments.
+  expect(
+    toolReviewFields(attach, { kind: "generic" }, "github_repository_attach").fields.map(
+      (field) => field.path,
+    ),
+  ).toEqual(["/repository", "/ref"]);
 });

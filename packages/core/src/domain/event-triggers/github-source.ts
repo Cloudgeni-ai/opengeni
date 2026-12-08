@@ -12,7 +12,12 @@ import {
   type EventSourceRecord,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { readDelivery, retainedSourceHeaders, sha256Hex } from "./delivery-intake";
+import {
+  bodyDigestDedupe,
+  readDelivery,
+  retainedSourceHeaders,
+  sha256Hex,
+} from "./delivery-intake";
 import {
   githubDeliveryInstallationId,
   githubDeliveryRepositoryId,
@@ -177,12 +182,27 @@ export type GitHubWebhookIntakeResult =
   | { outcome: "unreadable"; reason: string }
   | { outcome: "received"; deliveries: number };
 
+/** One delivery whose signature matched the App's webhook secret. */
+export type VerifiedGitHubDelivery = {
+  /** The `X-GitHub-Event` header, such as `installation_repositories`. */
+  event: string;
+  payload: Record<string, unknown>;
+  installationId: number | null;
+  receivedAt: Date;
+};
+
 /**
  * One delivery from the deployment's GitHub App. Nothing is parsed before the
  * signature is checked over the exact raw body. A route only names candidate
  * workspaces: each must still be bound to the installation and allowed the
  * delivery's repository, so a workspace sees events of exactly the
  * repositories its agents can use.
+ *
+ * `onVerified` sees every verified delivery, even when event triggers are
+ * off (the App's installation events keep workspace repository allowlists in
+ * line with GitHub). It runs after the delivery reached the event sources, so
+ * an event that removes a repository still reaches the workspaces that could
+ * use it. It must not throw.
  */
 export async function receiveGitHubWebhook(input: {
   db: Database;
@@ -190,10 +210,12 @@ export async function receiveGitHubWebhook(input: {
   headers: Headers;
   body: Uint8Array;
   receivedAt?: Date;
+  onVerified?: (delivery: VerifiedGitHubDelivery) => Promise<void>;
 }): Promise<GitHubWebhookIntakeResult> {
   const secret = input.settings.githubWebhookSecret?.trim();
   const routeSecret = eventRouteSecret(input.settings);
-  if (input.settings.eventTriggersEnabled !== true || !secret || !routeSecret) {
+  const triggersEnabled = input.settings.eventTriggersEnabled === true && routeSecret !== null;
+  if (!secret || (!triggersEnabled && !input.onVerified)) {
     return { outcome: "not_found" };
   }
   if (!verifyGitHubWebhook({ secret, headers: input.headers, body: input.body })) {
@@ -207,45 +229,110 @@ export async function receiveGitHubWebhook(input: {
     throw error;
   }
   const installationId = githubDeliveryInstallationId(payload);
-  const repositoryId = githubDeliveryRepositoryId(payload);
-  if (installationId === null || repositoryId === null)
-    return { outcome: "received", deliveries: 0 };
-  const routes = await listGitHubEventRoutes(input.db, routeSecret, installationId);
   const receivedAt = input.receivedAt ?? new Date();
+  try {
+    const deliveries =
+      triggersEnabled && routeSecret
+        ? await deliverToGitHubEventSources(input, routeSecret, payload, installationId, receivedAt)
+        : 0;
+    return { outcome: "received", deliveries };
+  } finally {
+    if (input.onVerified) {
+      await input.onVerified({
+        event: input.headers.get("x-github-event")?.trim() ?? "",
+        payload,
+        installationId,
+        receivedAt,
+      });
+    }
+  }
+}
+
+/**
+ * Record one verified delivery at every bound workspace's GitHub source. A
+ * workspace whose recording fails doesn't keep the others from theirs; the
+ * delivery then fails as a whole (GitHub sees a 500), so GitHub's record
+ * shows it failed and the reconciler asks for it again. The workspaces that
+ * stored it already skip it then by its delivery id.
+ */
+async function deliverToGitHubEventSources(
+  input: { db: Database; settings: Settings; headers: Headers; body: Uint8Array },
+  routeSecret: Uint8Array,
+  payload: Record<string, unknown>,
+  installationId: number | null,
+  receivedAt: Date,
+): Promise<number> {
+  const repositoryId = githubDeliveryRepositoryId(payload);
+  if (installationId === null || repositoryId === null) return 0;
+  const routes = await listGitHubEventRoutes(input.db, routeSecret, installationId);
   const bodySha256 = sha256Hex(input.body);
   const githubDeliveryId = input.headers.get("x-github-delivery")?.trim();
   let deliveries = 0;
+  const failures: unknown[] = [];
   for (const route of routes) {
-    const allowed = await areGitHubRepositoriesAllowedForWorkspace(
-      input.db,
-      route.workspaceId,
-      installationId,
-      [repositoryId],
-    );
-    if (!allowed) continue;
-    const source = await getEventSource(input.db, route.workspaceId, route.sourceId);
-    if (!source || source.kind !== "github") continue;
-    const outcome = readDelivery({
-      source,
-      settings: input.settings,
-      headers: input.headers,
-      body: input.body,
-      receivedAt,
-      refire: false,
-    });
-    await recordEventDelivery(input.db, {
-      accountId: source.accountId,
-      workspaceId: source.workspaceId,
-      sourceId: source.id,
-      ...outcome,
-      dedupeKey: githubDeliveryId ? `github:${githubDeliveryId}` : `sha256:${bodySha256}`,
-      body: input.body,
-      bodyBytes: input.body.byteLength,
-      bodySha256,
-      headers: retainedSourceHeaders(source, input.headers),
-      match: eventMatchesTrigger,
-    });
-    deliveries += 1;
+    try {
+      deliveries += await deliverToGitHubEventSource(input, route, {
+        installationId,
+        repositoryId,
+        bodySha256,
+        githubDeliveryId,
+        receivedAt,
+      });
+    } catch (error) {
+      failures.push(error);
+    }
   }
-  return { outcome: "received", deliveries };
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures,
+      `GitHub delivery was not recorded for ${failures.length} of ${routes.length} workspaces: ${errorMessage(failures[0])}`,
+    );
+  }
+  return deliveries;
+}
+
+async function deliverToGitHubEventSource(
+  input: { db: Database; settings: Settings; headers: Headers; body: Uint8Array },
+  route: { workspaceId: string; sourceId: string },
+  delivery: {
+    installationId: number;
+    repositoryId: number;
+    bodySha256: string;
+    githubDeliveryId: string | undefined;
+    receivedAt: Date;
+  },
+): Promise<number> {
+  const { installationId, repositoryId, bodySha256, githubDeliveryId, receivedAt } = delivery;
+  const allowed = await areGitHubRepositoriesAllowedForWorkspace(
+    input.db,
+    route.workspaceId,
+    installationId,
+    [repositoryId],
+  );
+  if (!allowed) return 0;
+  const source = await getEventSource(input.db, route.workspaceId, route.sourceId);
+  if (!source || source.kind !== "github") return 0;
+  const outcome = readDelivery({
+    source,
+    settings: input.settings,
+    headers: input.headers,
+    body: input.body,
+    receivedAt,
+    refire: false,
+  });
+  await recordEventDelivery(input.db, {
+    accountId: source.accountId,
+    workspaceId: source.workspaceId,
+    sourceId: source.id,
+    ...outcome,
+    ...(githubDeliveryId
+      ? { dedupeKey: `github:${githubDeliveryId}` }
+      : bodyDigestDedupe(bodySha256)),
+    body: input.body,
+    bodyBytes: input.body.byteLength,
+    bodySha256,
+    headers: retainedSourceHeaders(source, input.headers),
+    match: eventMatchesTrigger,
+  });
+  return 1;
 }

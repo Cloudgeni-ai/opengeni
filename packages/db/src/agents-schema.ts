@@ -39,6 +39,26 @@ export const agents = pgTable(
     avatar: jsonb("avatar").$type<SessionAvatar>(),
     memoryEnabled: boolean("memory_enabled").notNull().default(false),
     memoryCollectionId: uuid("memory_collection_id"),
+    /**
+     * Who can use it: anyone in the organization (from chat integrations),
+     * not only the workspace. Only meaningful on a shared agent. Read
+     * together with `agent_slack_installs.open` until the contract step.
+     */
+    organizationAccess: boolean("organization_access").notNull().default(false),
+    /**
+     * Who can edit a shared agent (1561): `creator_and_admins` (the default,
+     * and every agent made before it) or `everyone` in its workspace.
+     */
+    editAccess: text("edit_access")
+      .$type<"creator_and_admins" | "everyone">()
+      .notNull()
+      .default("creator_and_admins"),
+    /** Can use rules (1517): [{connector, tool, permission}]. */
+    toolPermissions: jsonb("tool_permissions").$type<unknown[]>().notNull().default([]),
+    /** Skills listed on the agent page (1517): [{name}]. Display only. */
+    skills: jsonb("skills").$type<unknown[]>().notNull().default([]),
+    /** The ready-made agent it was added from (1517). */
+    templateKey: text("template_key"),
     currentRevision: integer("current_revision").notNull().default(1),
     origin: text("origin").$type<"slack_agent" | "bot_template" | "app" | "slack">().notNull(),
     sourceSessionId: uuid("source_session_id"),
@@ -64,8 +84,9 @@ export const agents = pgTable(
 );
 
 /**
- * Immutable agent content: Instructions (up to 20,000 characters), First
- * message, and the name and description as of the revision. Home workspace
+ * Immutable agent content: Instructions (up to 20,000 characters from a person,
+ * longer with an older First message joined), and the name and description as of
+ * the revision. `first_message` is empty since 1452. Home workspace
  * only, never organization readable; the runtime may only read and insert.
  */
 export const agentRevisions = pgTable(
@@ -108,6 +129,8 @@ export const agentSlackInstalls = pgTable(
     accountId: uuid("account_id").notNull(),
     workspaceId: uuid("workspace_id").notNull(),
     connectionId: uuid("connection_id").notNull(),
+    /** The Slack installation's own workspace (migrations 1380 and 1439). */
+    installWorkspaceId: uuid("install_workspace_id").notNull(),
     slackTeamId: text("slack_team_id").notNull(),
     nameKey: text("name_key").notNull(),
     open: boolean("open").notNull().default(false),

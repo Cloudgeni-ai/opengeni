@@ -28,7 +28,7 @@ export {
 // `export * from "./sandbox"`, so existing consumers (apps/worker) are
 // unchanged.
 
-import type { Settings } from "@opengeni/config";
+import type { SandboxCreateAdmission, Settings } from "@opengeni/config";
 import {
   collectSandboxEnvironment,
   deploymentSandboxBackend,
@@ -61,14 +61,27 @@ export {
   captureWorkspaceArchiveForStorage,
   disposeWorkspaceArchive,
   findRebuildableWorkspacePaths,
+  workspaceCaptureStillRunning,
   probeRemoteWorkspaceSize,
   WORKSPACE_SIZE_PROBE_TIMEOUT_SECONDS,
   REBUILDABLE_WORKSPACE_DIRECTORY_NAMES,
+  workspaceArchiveObjectRestoresFromSpool,
   workspaceSizeFromArchiveDescriptor,
   type RebuildableWorkspacePaths,
   type WorkspaceSizeProbe,
   type VerifiedWorkspaceArchivePayload,
 } from "./workspace-archive";
+export {
+  WorkspaceTarStreamValidator,
+  workspaceTarStreamSession,
+  type WorkspaceTarStreamSession,
+} from "./workspace-tar-stream";
+import {
+  hydrateWorkspaceTarStreamFromSpool,
+  readWorkspaceArchiveSpool,
+  workspaceTarProtectedPaths,
+  workspaceTarStreamSession,
+} from "./workspace-tar-stream";
 
 import {
   BROWSER_CONTROL_PORT,
@@ -99,6 +112,7 @@ import { sandboxBackendForSdkBackendId } from "./select";
 import {
   SandboxBackendNotServedError,
   SandboxConfigError,
+  SandboxCreateNotAdmittedError,
   SandboxExactResumeReplacedError,
   SandboxProviderContinuityUnavailableError,
   SandboxResumeIdentityMismatchError,
@@ -112,6 +126,7 @@ import {
   verifyRestoredWorkspace,
   verifyRestoredWorkspaceContents,
   workspaceArchiveExcludedPaths,
+  workspaceArchiveHydrationFailureSummary,
   WorkspaceArchiveIntegrityError,
   type VerifiedWorkspaceArchive,
   type WorkspaceArchiveDescriptor,
@@ -151,6 +166,10 @@ export { OpStreamExecClient, type OpStreamOutputFrame } from "./selfhosted/op-st
 export {
   replayConnectedCommandOutput,
   connectedCommandExitProof,
+  connectedCommandFailureReason,
+  connectedCommandReplayDeadline,
+  ConnectedCommandCollectionError,
+  type ConnectedCommandCollectionFailure,
 } from "./selfhosted/terminal-replay";
 
 // The provider registry surface — the descriptor table self-test, the per-
@@ -167,6 +186,7 @@ export {
   SANDBOX_BACKEND_NOT_SERVED_CODE,
   SandboxBackendNotServedError,
   SandboxConfigError,
+  SandboxCreateNotAdmittedError,
   SandboxExactResumeInstanceUnavailableError,
   SandboxExactResumeReplacedError,
   SandboxProviderContinuityUnavailableError,
@@ -246,6 +266,7 @@ export {
   modalSandboxAttributionEnvironment,
   modalSandboxAttributionTags,
   resolveModalCheckpointProviderBinding,
+  resolveModalTurnProviderBinding,
   findModalProviderCreateReceipt,
   resolveModalCheckpointProviderBindingForLiveSandbox,
   resolveModalCheckpointProviderBindingForSession,
@@ -387,6 +408,7 @@ export {
   type BrowserControlPlacementSession,
   type BrowserControlScreenshotOptions,
   type BrowserControlFrame,
+  type BrowserFrameHealthValue,
   type BrowserStateDownloadGrant,
   type BrowserStateUploadGrant,
   type BrowserViewGrant,
@@ -452,6 +474,18 @@ export {
   type SecretStdinCarry,
 } from "./secret-delivery";
 
+// Secret leak guard: no git commit or push of a value Opengeni delivered.
+export {
+  SecretLeakGuard,
+  SecretLedgerKey,
+  gitLeakPlan,
+  secretLedgerKeyFor,
+  secretLeakMessage,
+  type SecretLeak,
+  type SecretLeakGuardRunner,
+  type SecretLedgerWriter,
+} from "./secret-leak-guard";
+
 // Credential profiles: per-command environment variables resolved from secret
 // references at the same exec boundary (docs/secrets.md).
 export {
@@ -466,17 +500,38 @@ export {
   type CredentialEnvironmentResult,
 } from "./credential-profile-delivery";
 
-// Session-specific Codemode token routing. The manifest retains one stable
-// legacy pointer for warm-box env parity; every session command selects its own
-// hashed token file off-manifest.
+// Attempt-specific Codemode token routing. The manifest retains one stable
+// legacy pointer for warm-box env parity; every command selects the hashed
+// token file of the turn attempt that started it, off-manifest.
 export {
   CodemodeTokenPathError,
-  codemodeTokenFileForSession,
+  NO_CODEMODE_TOKEN_FILE,
+  codemodeTokenFileForAttempt,
   codemodeTokenFileFromEnvironment,
   withCodemodeTokenEnvironment,
   withCodemodeTokenSession,
   withCodemodeTokenClient,
+  type CodemodeTokenOwner,
 } from "./codemode-token";
+
+// Platform credential files (Git tokens, Codemode bearer) live outside the
+// workspace; commands on older boxes select that directory off-manifest.
+export {
+  SANDBOX_PLATFORM_CREDENTIALS_DIR,
+  platformCredentialSelectionLine,
+} from "./platform-credentials";
+
+// Per-chat Git credential directories on a shared box: every chat's commands
+// select their own broker pass, routes, helper and provider CLI selection.
+export {
+  GIT_SESSION_CONFIG_LINES,
+  gitSessionDirectoryExport,
+  gitSessionEnvironmentLines,
+  gitSessionKey,
+  withGitSessionClient,
+  withGitSessionEnvironment,
+  withGitSessionSession,
+} from "./git-session";
 
 // Exact-attempt Codemode authority. Shared by ordinary turn execution and
 // one-off Connected Machine execution so neither surface can drift into a
@@ -564,6 +619,8 @@ export {
   type ChannelAExecResult,
   type ChannelAEmitter,
   type SandboxChannelAServiceOptions,
+  type SandboxFilePathOptions,
+  type SandboxFilePathScope,
   type FsWriteFilesRequest,
   type FsWriteFilesResponse,
   type RepositoryDiscoveryDegradedReason,
@@ -595,6 +652,10 @@ export {
   NEVER_SENT_DETAIL_KEY,
   CONNECTION_REPLACED_DETAIL_KEY,
   AGENT_UNANSWERED_DETAIL_KEY,
+  AGENT_UNRESPONSIVE_DETAIL_KEY,
+  AGENT_UNRESPONSIVE_MACHINE_DETAIL_KEY,
+  AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY,
+  type UnresponsiveAgentRecovery,
   agentNotAnsweredReason,
   isAgentNotAnswered,
   requestWithoutWaking,
@@ -619,6 +680,7 @@ export {
 export {
   AGENT_LINK_LOST_HEADER,
   AGENT_UNANSWERED_HEADER,
+  ANSWER_IF_FULL_HEADER,
   NO_WAKE_HEADER,
 } from "./selfhosted/control-replay";
 // The transport-agnostic per-op observation seam (out-of-band telemetry — metrics
@@ -695,10 +757,20 @@ export {
   ComputeControlClient,
   ComputeControlError,
   isComputeSandboxNotFound,
+  isComputeTemplateGone,
   type ComputeCreateRequest,
   type ComputeSandboxView,
+  type ComputeTemplateView,
   type ComputeWokenView,
 } from "./compute/control";
+export {
+  buildComputeEnvironmentTemplate,
+  computeEnvironmentTemplateName,
+  computeSourceImage,
+  deleteComputeTemplate,
+  resolveComputeProviderBinding,
+  type ComputeProviderBinding,
+} from "./providers/compute";
 export {
   getComputeAgentPlane,
   setComputeAgentPlane,
@@ -717,6 +789,8 @@ export {
   type ComputeCreateIdentity,
   type ComputeSessionState,
   type ComputeTurnDeps,
+  type UnresponsiveComputeMachine,
+  UNRESPONSIVE_RECOVERY_MS,
 } from "./compute/session";
 export {
   COMPUTE_METADATA,
@@ -751,6 +825,7 @@ export {
   OP_STREAM_RECONNECT_HOLD_MS,
   OP_STREAM_SILENCE_TIMEOUT_MS,
   OP_START_RESEND_HORIZON_MS,
+  OP_START_UNANSWERED_MS,
   querySelfhostedOp,
   releaseSelfhostedOpOutput,
   type ExactSelfhostedOpControlInput,
@@ -1297,7 +1372,8 @@ export function readWorkspaceArchiveFromEnvelopeSessionState(
     return undefined;
   }
   try {
-    return Uint8Array.from(Buffer.from(b64, "base64"));
+    const decoded = Buffer.from(b64, "base64");
+    return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
   } catch {
     return undefined;
   }
@@ -2105,6 +2181,18 @@ function settingsForWorkspaceArchiveRestore(
       modalImageId: archive.nativeSnapshot!.snapshotId,
     };
   }
+  if (
+    workspacePersistence === "snapshot_directory" &&
+    settings.modalWorkspacePersistence === "tar"
+  ) {
+    // An operator who configures tar keeps every save in their own object
+    // storage. A directory snapshot only has to be mounted over the fresh
+    // workspace, which the Modal session does whatever mode it saves in, so
+    // the destination is created in tar mode and never writes another native
+    // snapshot. A filesystem snapshot holds the whole machine, which a tar of
+    // the workspace would not, so those sessions stay as they are.
+    return settings;
+  }
   return workspacePersistence && settings.modalWorkspacePersistence !== workspacePersistence
     ? { ...settings, modalWorkspacePersistence: workspacePersistence }
     : settings;
@@ -2121,47 +2209,91 @@ function settingsForWorkspaceArchiveRestore(
  *  - warm reattach: deserialize the envelope sessionState → client.resume(state)
  *    (no lock; R4-safe). `resume-only` propagates provider NotFound.
  *  - `create-or-restore`: the elected owner may replace a missing warm instance,
- *    or create directly from a cold/null envelope.
+ *    or create directly from a cold/null envelope. Only the holder lease
+ *    admission elected may create, so this mode requires its
+ *    SandboxCreateAdmission.
  */
 export async function establishSandboxSessionFromEnvelope(
   settings: Settings,
   envelope: Record<string, unknown> | null,
-  opts: {
-    sessionId: string;
+  opts: EstablishSandboxSessionOptions,
+): Promise<EstablishedSandboxSession> {
+  const admission = opts.recovery === "create-or-restore" ? opts.admission : null;
+  // Checked at run time too: an untyped caller must not create unadmitted.
+  if (opts.recovery === "create-or-restore" && !admission) {
+    throw new SandboxCreateNotAdmittedError(
+      opts.backendOverride ??
+        (envelope?.backendId as string | undefined) ??
+        settings.sandboxBackend,
+    );
+  }
+  return await establishAdmittedSandboxSession(settings, envelope, { ...opts, admission });
+}
+
+/** How establishSandboxSessionFromEnvelope may reach a box: `resume-only`
+ * never creates one; `create-or-restore` may, and requires the
+ * SandboxCreateAdmission lease admission issued to the elected spawner. */
+export type EstablishSandboxSessionOptions = EstablishSandboxSessionCommonOptions &
+  (
+    | { recovery: "resume-only" }
+    | {
+        recovery: "create-or-restore";
+        /** The permission to create this box (AcquireLeaseResult spawner's
+         * createAdmission). A compute sandbox's agent is enrolled under its
+         * lease identity. */
+        admission: SandboxCreateAdmission;
+      }
+  );
+
+type EstablishSandboxSessionCommonOptions = {
+  sessionId: string;
+  loadHostWorkspaceArchive?: (ref: WorkspaceArchiveObjectRef) => Promise<WorkspaceArchiveSpool>;
+  backendOverride?: SandboxBackend;
+  environment?: Record<string, string>;
+  onSandboxCreated?: SandboxCreatedCallback;
+  /** Durable lease owners fence the attempt before invoking a provider create.
+   * Called for each physical attempt, including logical-image fallback. A
+   * rejected hook prevents dispatch; a lost create reply is never permission
+   * to invoke the fallback under the same unresolved operation. */
+  onBeforeSandboxCreate?: (
+    settings: Settings,
+    intent?: ModalCreateIntent,
+    providerContext?: unknown,
+  ) => Promise<void>;
+  /** Called after archive hydration but immediately before the exact workspace
+   * fingerprint probe. Lease-aware callers persist `verifying` here so a box
+   * is never observable as ready while verification is in flight. */
+  onWorkspaceRestoreVerifying?: (descriptor: WorkspaceArchiveDescriptor) => Promise<void>;
+  metrics?: RuntimeMetricsHooks;
+  /** Exact pre-optimization sandbox settings. When a provider-immutable rig
+   * image is missing, retry from this logical image identity rather than
+   * guessing from a possibly absent tag or falling through to provider
+   * defaults. */
+  logicalFallbackSettings?: Settings;
+  /** Isolated conformance-test/embedding seam. Ordinary runtime callers use
+   * the validated provider registry. */
+  clientFactory?: (
+    backend: SandboxBackend,
+    settings: Settings,
+    environment: Record<string, string>,
+  ) => unknown;
+};
+
+/** The lease a created compute box's agent is enrolled under. */
+function computeCreateIdentity(admission: SandboxCreateAdmission): ComputeCreateIdentity {
+  return {
+    accountId: admission.accountId,
+    workspaceId: admission.workspaceId,
+    sandboxGroupId: admission.sandboxGroupId,
+  };
+}
+
+async function establishAdmittedSandboxSession(
+  settings: Settings,
+  envelope: Record<string, unknown> | null,
+  opts: EstablishSandboxSessionCommonOptions & {
     recovery: "create-or-restore" | "resume-only";
-    loadHostWorkspaceArchive?: (ref: WorkspaceArchiveObjectRef) => Promise<WorkspaceArchiveSpool>;
-    backendOverride?: SandboxBackend;
-    environment?: Record<string, string>;
-    /** The lease a created box belongs to. A compute sandbox's agent is
-     * enrolled under it, so creating one requires it; other backends ignore it. */
-    createIdentity?: ComputeCreateIdentity;
-    onSandboxCreated?: SandboxCreatedCallback;
-    /** Durable lease owners fence the attempt before invoking a provider create.
-     * Called for each physical attempt, including logical-image fallback. A
-     * rejected hook prevents dispatch; a lost create reply is never permission
-     * to invoke the fallback under the same unresolved operation. */
-    onBeforeSandboxCreate?: (
-      settings: Settings,
-      intent?: ModalCreateIntent,
-      providerContext?: unknown,
-    ) => Promise<void>;
-    /** Called after archive hydration but immediately before the exact workspace
-     * fingerprint probe. Lease-aware callers persist `verifying` here so a box
-     * is never observable as ready while verification is in flight. */
-    onWorkspaceRestoreVerifying?: (descriptor: WorkspaceArchiveDescriptor) => Promise<void>;
-    metrics?: RuntimeMetricsHooks;
-    /** Exact pre-optimization sandbox settings. When a provider-immutable rig
-     * image is missing, retry from this logical image identity rather than
-     * guessing from a possibly absent tag or falling through to provider
-     * defaults. */
-    logicalFallbackSettings?: Settings;
-    /** Isolated conformance-test/embedding seam. Ordinary runtime callers use
-     * the validated provider registry. */
-    clientFactory?: (
-      backend: SandboxBackend,
-      settings: Settings,
-      environment: Record<string, string>,
-    ) => unknown;
+    admission: SandboxCreateAdmission | null;
   },
 ): Promise<EstablishedSandboxSession> {
   const envelopeBackend =
@@ -2234,6 +2366,9 @@ export async function establishSandboxSessionFromEnvelope(
   // entering this seam. This is the SOLE archive-replay path, shared by the
   // NotFound warm-reattach path and the cold-restore branch (b) below.
   const coldRestore = async (resumeFallbackState?: unknown): Promise<EstablishedSandboxSession> => {
+    // Only the holder lease admission elected may create a box.
+    const admission = opts.admission;
+    if (!admission) throw new SandboxCreateNotAdmittedError(backend);
     // Parse/verify lazily: a warm resume-by-id does not consume its retained
     // archive, so a legacy live box remains resumable. Creation/restoration is
     // the boundary that requires complete durable metadata.
@@ -2243,23 +2378,28 @@ export async function establishSandboxSessionFromEnvelope(
     );
     const objectRef = parseWorkspaceArchiveObjectRef(archiveState?.workspaceArchiveRef);
     const objectDescriptor = parseWorkspaceArchiveDescriptor(workspaceArchiveMetadata);
+    const hostProjection =
+      objectDescriptor?.version === 1 &&
+      objectDescriptor.workspace.projection === "sdk_local_archive_v1";
     if (
-      process.platform === "linux" &&
       objectRef &&
       objectDescriptor?.version === 1 &&
-      objectDescriptor.workspace.projection === "sdk_local_archive_v1" &&
+      (!hostProjection || process.platform === "linux") &&
       opts.loadHostWorkspaceArchive
     ) {
-      // Local/Docker restore a host-backed archive natively. Any other backend
-      // hydrates a portable tar converted from it, so a deployment that changes
-      // sandbox backend can still continue chats archived before the change.
+      // Every object-storage tar is read through a verified disk spool, never
+      // one in-memory buffer. Local/Docker restore a host-backed archive
+      // natively. Any other backend hydrates a portable tar converted from it,
+      // so a deployment that changes sandbox backend can still continue chats
+      // archived before the change. A portable tar streams from the spool into
+      // a session that can extract a stream.
       if (
         objectRef.sha256 !== objectDescriptor.archiveSha256 ||
         objectRef.bytes !== objectDescriptor.archiveBytes
       ) {
         throw new WorkspaceArchiveIntegrityError(
-          "archive_metadata_invalid",
-          "Host archive object reference does not match its descriptor",
+          hostProjection ? "archive_metadata_invalid" : "archive_hash_mismatch",
+          "Workspace archive object reference does not match its descriptor",
         );
       }
       workspaceArchive = { kind: "host_spool", descriptor: objectDescriptor, ref: objectRef };
@@ -2288,8 +2428,10 @@ export async function establishSandboxSessionFromEnvelope(
         }
       }
       // The selected native artifact is the durable authority for its restore
-      // protocol. The process setting governs new sandboxes only: a mode rollout
-      // must not make an older, verified Modal snapshot impossible to hydrate.
+      // protocol: a mode rollout must not make an older, verified Modal
+      // snapshot impossible to hydrate. The process setting governs what the
+      // destination saves from then on only where that is safe (tar after a
+      // directory snapshot); otherwise the destination keeps the artifact's mode.
       const restoreSettings = settingsForWorkspaceArchiveRestore(
         backend,
         settings,
@@ -2362,7 +2504,7 @@ export async function establishSandboxSessionFromEnvelope(
         if (backend === "compute") {
           return await candidate.create!(
             { manifest: createManifest },
-            opts.createIdentity ? { opengeniCreateIdentity: opts.createIdentity } : undefined,
+            { opengeniCreateIdentity: computeCreateIdentity(admission) },
           );
         }
         return await candidate.create!({ manifest: createManifest });
@@ -2491,9 +2633,19 @@ export async function establishSandboxSessionFromEnvelope(
       if (workspaceArchive) {
         const hydrate = (restored as { hydrateWorkspace?: (data: Uint8Array) => Promise<void> })
           .hydrateWorkspace;
+        const spooledHostProjection =
+          workspaceArchive.kind === "host_spool" &&
+          workspaceArchive.descriptor.workspace.projection === "sdk_local_archive_v1";
+        // A portable tar read from object storage streams into a session that
+        // can extract a stream; any other session hydrates it from memory.
+        const tarStream =
+          workspaceArchive.kind === "host_spool" && !spooledHostProjection
+            ? workspaceTarStreamSession(restored)
+            : null;
         if (
           !createdFromFilesystemSnapshot &&
-          (workspaceArchive.kind !== "host_spool" || !hostBackedBackend) &&
+          !(spooledHostProjection && hostBackedBackend) &&
+          !tarStream &&
           typeof hydrate !== "function"
         ) {
           await terminateCreatedSandbox(createdClient, restored, restoredState);
@@ -2514,7 +2666,7 @@ export async function establishSandboxSessionFromEnvelope(
             );
           }
           // Directory/tar hydration operates on the attributed destination.
-          if (workspaceArchive.kind === "host_spool" && hostBackedBackend) {
+          if (spooledHostProjection && hostBackedBackend) {
             // This is the exact newly-created, unpublished destination. The lease
             // restore fence must exclude admitted writers until verification ends;
             // descriptor-relative filesystem access alone is not writer isolation.
@@ -2528,7 +2680,7 @@ export async function establishSandboxSessionFromEnvelope(
             await restoreHostWorkspaceArchive(root, hostSpool!, {
               archiveLimits: Reflect.get(restored as object, "archiveLimits"),
             });
-          } else if (workspaceArchive.kind === "host_spool") {
+          } else if (workspaceArchive.kind === "host_spool" && spooledHostProjection) {
             const portable = await convertHostWorkspaceArchiveToTar(hostSpool!, {
               excludedPaths: workspaceArchiveExcludedPaths(restored),
               mtimeSeconds: Date.parse(workspaceArchive.descriptor.capturedAt) / 1000,
@@ -2549,6 +2701,23 @@ export async function establishSandboxSessionFromEnvelope(
             }
             await hydrate!.call(restored, portable.bytes);
             portableContents = portable.contents;
+          } else if (workspaceArchive.kind === "host_spool") {
+            // A portable tar from object storage: the spool was verified
+            // against the descriptor before create, and the stream re-hashes
+            // what it forwards, so a changed spool still fails closed.
+            if (tarStream) {
+              await hydrateWorkspaceTarStreamFromSpool(
+                tarStream,
+                hostSpool!,
+                workspaceArchive.descriptor,
+                {
+                  rejectRelPaths: workspaceTarProtectedPaths(restored),
+                  archiveLimits: Reflect.get(restored as object, "archiveLimits"),
+                },
+              );
+            } else {
+              await hydrate!.call(restored, await readWorkspaceArchiveSpool(hostSpool!));
+            }
           } else if (!createdFromFilesystemSnapshot) {
             await hydrate!.call(restored, workspaceArchive.bytes);
           }
@@ -2559,6 +2728,10 @@ export async function establishSandboxSessionFromEnvelope(
             (restored as { state?: unknown }).state,
           );
           if (error instanceof WorkspaceArchiveIntegrityError) throw error;
+          // The caller only sees the wrapped code; say here why it failed.
+          console.warn(
+            `[sandbox] cold-restore hydration failed for revision ${workspaceArchive.descriptor.revision}: ${workspaceArchiveHydrationFailureSummary(error)}`,
+          );
           throw new WorkspaceArchiveIntegrityError(
             "archive_hydration_failed",
             `failed to hydrate selected workspace archive revision ${workspaceArchive.descriptor.revision}`,

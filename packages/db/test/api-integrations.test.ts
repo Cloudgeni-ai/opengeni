@@ -572,6 +572,191 @@ describe("API Integration persistence", () => {
     });
   }, 60_000);
 
+  test("a new revision installed by one person moves other people's personal instances too", async () => {
+    // Each person's personal Connection is visible only to them, but a new
+    // revision moves every instance of the integration in the workspace.
+    if (!available || !client) return;
+    const suffix = crypto.randomUUID();
+    const earlierSubjectId = `user:api-integration-upgrade-earlier-${suffix}`;
+    const laterSubjectId = `user:api-integration-upgrade-later-${suffix}`;
+    const personalInstall = async (subjectId: string, revision: "1" | "2") => {
+      const connection = await createConnection(client!.db, {
+        accountId: first.accountId,
+        workspaceId: first.workspaceId,
+        subjectId,
+        providerDomain: "inventory.example.com",
+        kind: "api_key",
+        credentialEncrypted: "test-only-personal-encrypted-bundle",
+        grantedScopes: ["inventory.read", "inventory.write"],
+        createdBySubjectId: subjectId,
+      });
+      const base = integrationInput(connection.id, `inventory-upgrade-${suffix.slice(0, 8)}`);
+      const installed = await installApiIntegration(client!.db, {
+        ...base,
+        subjectId,
+        ownership: "subject",
+        // The earlier person let the change tool run without asking.
+        ...(revision === "1" ? { autoApprovedTools: ["update_item"] } : {}),
+        revision: {
+          ...base.revision,
+          id: `openapi:${revision.repeat(24)}`,
+          contentSha256: revision.repeat(64),
+          // The newer revision changes a selected tool, so moving the earlier
+          // person's instance also resets their preferences for it.
+          tools: base.revision.tools.map((tool) =>
+            revision === "2" && tool.id === "update_item"
+              ? {
+                  ...tool,
+                  description: "Update an inventory item's fields.",
+                  inputSchema: {
+                    type: "object",
+                    properties: { id: { type: "string" }, name: { type: "string" } },
+                  },
+                }
+              : tool,
+          ),
+        },
+      });
+      return { ...installed, connectionId: connection.id, input: base };
+    };
+    const earlier = await personalInstall(earlierSubjectId, "1");
+    expect(
+      (await listInstalledApiIntegrations(client.db, first.workspaceId, earlierSubjectId))[0]!
+        .requireApproval,
+    ).toEqual([]);
+    const later = await personalInstall(laterSubjectId, "2");
+
+    expect(later.instanceId).not.toBe(earlier.instanceId);
+    // The changed tool asks the earlier person again, though the later
+    // person made the change.
+    expect(
+      (await listInstalledApiIntegrations(client.db, first.workspaceId, earlierSubjectId))[0]!
+        .requireApproval,
+    ).toEqual(["update_item"]);
+    const expectInstances = async () => {
+      for (const [subjectId, own] of [
+        [earlierSubjectId, earlier],
+        [laterSubjectId, later],
+      ] as const)
+        expect(
+          await listInstalledApiIntegrations(client!.db, first.workspaceId, subjectId),
+        ).toEqual([
+          expect.objectContaining({
+            instanceId: own.instanceId,
+            revision: expect.objectContaining({ id: `openapi:${"2".repeat(24)}` }),
+            connectionRef: expect.objectContaining({ connectionId: own.connectionId }),
+            connectionStatus: "active",
+          }),
+        ]);
+    };
+    await expectInstances();
+
+    // Moving the earlier person's instance gives the later person no hold on
+    // it: they still cannot bind it to their own Connection.
+    await expect(
+      installApiIntegration(client.db, {
+        ...later.input,
+        subjectId: laterSubjectId,
+        ownership: "subject",
+        connectionId: later.connectionId,
+        instanceKey: earlier.instanceKey,
+        displayName: "Later person's inventory",
+        revision: {
+          ...later.input.revision,
+          id: `openapi:${"2".repeat(24)}`,
+          contentSha256: "2".repeat(64),
+        },
+      }),
+    ).rejects.toBeInstanceOf(IntegrationFacetBindingOwnershipConflictError);
+    await expectInstances();
+  }, 60_000);
+
+  test("moving other people's instances to a new revision never narrows what they can reach", async () => {
+    if (!available || !client) return;
+    const suffix = crypto.randomUUID();
+    const key = `inventory-reach-${suffix.slice(0, 8)}`;
+    const install = async (
+      subjectId: string,
+      revision: InstallApiIntegrationInput["revision"],
+      choices: Partial<InstallApiIntegrationInput> = {},
+    ) => {
+      const connection = await createConnection(client!.db, {
+        accountId: first.accountId,
+        workspaceId: first.workspaceId,
+        subjectId,
+        providerDomain: "inventory.example.com",
+        kind: "api_key",
+        credentialEncrypted: "test-only-personal-encrypted-bundle",
+        grantedScopes: ["inventory.read", "inventory.write"],
+        createdBySubjectId: subjectId,
+      });
+      return await installApiIntegration(client!.db, {
+        ...integrationInput(connection.id, key),
+        subjectId,
+        ownership: "subject",
+        revision,
+        ...choices,
+      });
+    };
+    const base = integrationInput(undefined, key).revision;
+    if (base.protocol !== "openapi") throw new Error("The fixture is an OpenAPI revision");
+    // The newer revision drops update_item, adds archive_item and a generic
+    // change tool that reaches operations no other tool covers.
+    const newer: InstallApiIntegrationInput["revision"] = {
+      ...base,
+      id: `openapi:${"2".repeat(24)}`,
+      contentSha256: "2".repeat(64),
+      tools: [
+        base.tools[0]!,
+        { ...base.tools[1]!, id: "archive_item", operationKey: "archiveItem", name: "Archive" },
+        {
+          ...base.tools[1]!,
+          id: "call_change_operation",
+          operationKey: "callChangeOperation",
+          name: "Call API change operation",
+          safety: "destructive",
+        },
+      ],
+      bindings: {
+        list_items: base.bindings.list_items!,
+        archive_item: { ...base.bindings.update_item!, pathTemplate: "/items/{id}/archive" },
+        call_change_operation: {
+          method: "post",
+          pathTemplate: "/",
+          serverUrl: "https://inventory.example.com/v1/",
+          parameters: [],
+          genericPath: { role: "change" },
+        },
+      },
+    };
+    const everything = `user:api-integration-reach-all-${suffix}`;
+    const some = `user:api-integration-reach-some-${suffix}`;
+    const kept = `user:api-integration-reach-kept-${suffix}`;
+    const later = `user:api-integration-reach-later-${suffix}`;
+    await install(everything, base);
+    await install(some, base, { allowedTools: ["update_item"] });
+    await install(kept, base, { allowedTools: ["list_items"] });
+    await install(later, newer);
+
+    const allowed = async (subjectId: string) => {
+      const [instance] = await listInstalledApiIntegrations(
+        client!.db,
+        first.workspaceId,
+        subjectId,
+      );
+      expect(instance!.revision.id).toBe(newer.id);
+      return [...instance!.allowedTools].sort();
+    };
+    // Every tool before: every tool after.
+    expect(await allowed(everything)).toEqual(
+      ["archive_item", "call_change_operation", "list_items"].sort(),
+    );
+    // A chosen tool that was dropped stays reachable through the generic tool.
+    expect(await allowed(some)).toEqual(["call_change_operation"]);
+    // A choice the new revision keeps is left exactly as it was.
+    expect(await allowed(kept)).toEqual(["list_items"]);
+  }, 60_000);
+
   test("keeps a victim personal instance unchanged across cross-subject rebind attempts", async () => {
     if (!available || !client || !shared) return;
     const suffix = crypto.randomUUID();
@@ -1162,7 +1347,7 @@ describe("API Integration persistence", () => {
       facetDefinitions: [
         {
           facetKey: "drive-content",
-          kind: "knowledge_source",
+          kind: "inbound_trigger",
           configSchema: {
             type: "object",
             required: ["sources"],
@@ -1232,7 +1417,7 @@ describe("API Integration persistence", () => {
           binding: null,
         },
         {
-          definition: { facetKey: "drive-content", kind: "knowledge_source" },
+          definition: { facetKey: "drive-content", kind: "inbound_trigger" },
           binding: null,
         },
       ],
@@ -1441,105 +1626,6 @@ describe("API Integration persistence", () => {
       remainingOwners: [],
     });
 
-    const microsoftConnection = await createConnection(client.db, {
-      accountId: first.accountId,
-      workspaceId: first.workspaceId,
-      providerDomain: "onedrive.example.test",
-      kind: "oauth2",
-      credentialEncrypted: "onedrive-facet-encrypted-bundle",
-      grantedScopes: ["files.read"],
-      createdBySubjectId: first.subjectId,
-    });
-    const microsoftBase = integrationInput(microsoftConnection.id, "generic-onedrive");
-    const microsoftInput: InstallApiIntegrationInput = {
-      ...microsoftBase,
-      name: "Generic OneDrive",
-      providerDomain: "onedrive.example.test",
-      baseUrl: "https://onedrive.example.test/v1/",
-      sourceUrl: "https://onedrive.example.test/openapi.json",
-      authScheme: { kind: "oauth2" },
-      requiredScopes: ["files.read"],
-      instanceKey: "legal",
-      facetDefinitions: [
-        {
-          facetKey: "drive-content",
-          kind: "knowledge_source",
-          configSchema: {
-            type: "object",
-            required: ["sourceId", "sourceKind"],
-            properties: {
-              sourceId: { type: "string", minLength: 1, maxLength: 512 },
-              sourceKind: {
-                type: "string",
-                enum: ["my_drive", "shared_library", "folder"],
-              },
-            },
-            additionalProperties: false,
-          },
-          capabilities: {
-            provider: "microsoft-onedrive",
-            connectionRequired: true,
-            cursor: "delta_link",
-          },
-        },
-      ],
-      revision: {
-        ...microsoftBase.revision,
-        bindings: Object.fromEntries(
-          Object.entries(microsoftBase.revision.bindings).map(([key, binding]) => [
-            key,
-            { ...binding, serverUrl: "https://onedrive.example.test/v1/" },
-          ]),
-        ),
-      },
-    };
-    const microsoftInstalled = await installApiIntegration(client.db, microsoftInput);
-    const microsoftFeature = await configureIntegrationFacet(client.db, {
-      accountId: first.accountId,
-      workspaceId: first.workspaceId,
-      subjectId: first.subjectId,
-      capabilityId: microsoftInput.capabilityId,
-      instanceKey: "legal",
-      facetKey: "drive-content",
-      displayName: "Legal library",
-      config: { sourceId: "library:legal", sourceKind: "shared_library" },
-      idempotencyKey: crypto.randomUUID(),
-    });
-    expect(microsoftFeature.binding).toMatchObject({
-      kind: "knowledge_source",
-      connectionId: microsoftConnection.id,
-      config: { sourceId: "library:legal", sourceKind: "shared_library" },
-    });
-    // Knowledge-source facets are retired. A revision that no longer publishes
-    // one keeps the configured binding readable on its historical definition
-    // instead of refusing the upgrade or dropping user data.
-    await installApiIntegration(client.db, {
-      ...microsoftInput,
-      facetDefinitions: [],
-      expectedInstanceVersion: microsoftInstalled.instanceVersion,
-      revision: {
-        ...microsoftInput.revision,
-        id: "openapi:444444444444444444444444",
-        contentSha256: "4".repeat(64),
-      },
-    });
-    const retiredSource = (
-      await listIntegrationInstanceFacets(
-        client.db,
-        first.workspaceId,
-        first.subjectId,
-        microsoftInput.capabilityId,
-        "legal",
-      )
-    ).facets.find((facet) => facet.definition.facetKey === "drive-content");
-    expect(retiredSource).toMatchObject({
-      definition: { facetKey: "drive-content", kind: "knowledge_source" },
-      binding: {
-        id: microsoftFeature.binding.id,
-        status: "active",
-        config: { sourceId: "library:legal", sourceKind: "shared_library" },
-      },
-    });
     await expect(
       listIntegrationInstanceFacets(
         client.db,

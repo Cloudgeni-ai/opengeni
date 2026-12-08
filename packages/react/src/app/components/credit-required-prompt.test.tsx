@@ -1,8 +1,9 @@
 import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
-import { act, type ReactNode } from "react";
+import { act, createContext, useContext, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { BillingPlanBalance } from "@opengeni/sdk";
+import { PurchasePresentationProvider } from "../lib/purchase-presentation";
 
 type TestBillingSummary = {
   mode: "stripe" | "disabled";
@@ -47,10 +48,14 @@ mock.module("../lib/navigation", () => ({
   ),
 }));
 
+// Complete: bun shares module mocks across the test files of one process.
+const MockAppContext = createContext<unknown>(null);
+// A stable Provider value; tests swap its client.
+const providedContext: { client: unknown } = { client };
 mock.module("../app-context", () => ({
-  useAppContext: () => ({
-    client,
-  }),
+  AppContext: MockAppContext,
+  useAppContext: () => useContext(MockAppContext) ?? { client },
+  useOptionalAppContext: () => useContext(MockAppContext),
 }));
 
 mock.module("../../ui/dialog", () => ({
@@ -83,6 +88,7 @@ beforeAll(() => {
 let root: Root | undefined;
 afterEach(async () => {
   await act(async () => root?.unmount());
+  providedContext.client = client;
   document.body.replaceChildren();
   getBilling.mockClear();
   getBilling.mockImplementation(async () => ({
@@ -93,6 +99,175 @@ afterEach(async () => {
 });
 
 describe("credit required prompt", () => {
+  test("iOS presentation keeps an empty-balance explanation but no card, top-up or promo actions", async () => {
+    const getBillingCardVerification = mock(async () => ({
+      required: true,
+      verified: false,
+      canVerify: true,
+    }));
+    const custom = { ...client, getBillingCardVerification } as unknown as Parameters<
+      typeof CreditRequiredPromptView
+    >[0]["client"];
+    providedContext.client = custom;
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <PurchasePresentationProvider showPurchasePrompts={false}>
+          <MockAppContext.Provider value={providedContext}>
+            <EmptyCreditsNotice
+              workspaceId="workspace-a"
+              accountId="account-a"
+              canBuyCredits
+              canReadBilling
+            />
+            <CreditRequiredPromptView
+              client={custom}
+              open
+              workspaceId="workspace-a"
+              accountId="account-a"
+              canBuyCredits
+              onOpenChange={() => {}}
+            />
+          </MockAppContext.Provider>
+        </PurchasePresentationProvider>,
+      ),
+    );
+    expect(container.textContent).toContain("No credits left");
+    expect(container.textContent).toContain("Couldn’t start the request");
+    expect(container.textContent).toContain("Use your own provider account");
+    expect(container.textContent).not.toMatch(/add a card|add credits|have a code|stripe/i);
+    expect(getBillingCardVerification).not.toHaveBeenCalled();
+    expect(createBillingCheckout).not.toHaveBeenCalled();
+  });
+
+  test("a Free organization without a verified card is offered Add a card for its Free credit", async () => {
+    const plan: BillingPlanBalance = {
+      key: "free",
+      label: "Free",
+      status: "active",
+      creditGrantedMicros: 0,
+      creditRemainingMicros: 0,
+      periodResetAt: null,
+      seatsUsed: 1,
+      seatLimit: 5,
+      cancelAtPeriodEnd: false,
+    };
+    getBilling.mockResolvedValue({ mode: "stripe", balance: { balanceMicros: 0, plan } });
+    const card = { required: true, verified: false, canVerify: true };
+    const getBillingCardVerification = mock(async () => ({
+      accountId: "account-a",
+      card: null,
+      ...card,
+    }));
+    const custom = {
+      ...client,
+      getBillingSubscriptionPlans: async () => ({ plan, plans: [] }),
+      getBillingCardVerification,
+    } as unknown as Parameters<typeof CreditRequiredPromptView>[0]["client"];
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    const render = async () =>
+      act(async () =>
+        root!.render(
+          <CreditRequiredPromptView
+            client={custom}
+            open
+            workspaceId="workspace-a"
+            accountId="account-a"
+            canBuyCredits
+            onOpenChange={() => {}}
+          />,
+        ),
+      );
+    await render();
+    expect(getBillingCardVerification).toHaveBeenCalledWith({ accountId: "account-a" });
+    expect(container.textContent).toContain("Add a card so this organization can get Free credit.");
+    expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toContain(
+      "Add a card",
+    );
+    // Verified (or not gated): no card offer.
+    await act(async () => root!.unmount());
+    card.verified = true;
+    root = createRoot(container);
+    await render();
+    expect(container.textContent).not.toContain("Add a card");
+  });
+
+  test("a new organization not yet enrolled in Free is offered Add a card too", async () => {
+    getBilling.mockResolvedValue({ mode: "stripe", balance: { balanceMicros: 0 } });
+    const getBillingCardVerification = mock(async () => ({
+      accountId: "account-a",
+      card: null,
+      required: true,
+      verified: false,
+      canVerify: true,
+    }));
+    const custom = { ...client, getBillingCardVerification } as unknown as Parameters<
+      typeof CreditRequiredPromptView
+    >[0]["client"];
+    const container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(
+        <CreditRequiredPromptView
+          client={custom}
+          open
+          workspaceId="workspace-a"
+          accountId="account-a"
+          canBuyCredits
+          onOpenChange={() => {}}
+        />,
+      ),
+    );
+    expect(container.textContent).toContain("Add a card so this organization can get Free credit.");
+  });
+
+  test("the empty-credits notice offers Add a card to an unverified Free owner", async () => {
+    const card = { required: true, verified: false, canVerify: true };
+    const getBillingCardVerification = mock(async () => ({
+      accountId: "account-a",
+      card: null,
+      ...card,
+    }));
+    providedContext.client = { ...client, getBillingCardVerification };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const render = async () => {
+      root = createRoot(container);
+      await act(async () =>
+        root!.render(
+          <MockAppContext.Provider value={providedContext}>
+            <EmptyCreditsNotice
+              workspaceId="workspace-a"
+              accountId="account-a"
+              canBuyCredits
+              canReadBilling
+            />
+          </MockAppContext.Provider>,
+        ),
+      );
+      await act(async () => await new Promise((resolve) => setTimeout(resolve, 0)));
+    };
+    await render();
+    expect(getBillingCardVerification).toHaveBeenCalledWith({ accountId: "account-a" });
+    expect(container.textContent).toContain("Add a card for Free credit");
+    expect(container.textContent).not.toContain("Add credits");
+    expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toContain(
+      "Add a card",
+    );
+    // Someone who can't add the card (not the owner) keeps the credit notice.
+    await act(async () => root!.unmount());
+    card.canVerify = false;
+    await render();
+    expect(container.textContent).toContain("Add credits to start chatting");
+    expect(container.textContent).not.toContain("Add a card");
+    providedContext.client = client;
+  });
+
   test("an enrolled Free account offers plans while a disabled catalog preserves the legacy action", async () => {
     const plan: BillingPlanBalance = {
       key: "free",

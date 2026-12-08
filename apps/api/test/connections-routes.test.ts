@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import type { ConnectionMetadata } from "@opengeni/contracts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mcpAccountRouteId, type McpCapabilityProbeInput } from "@opengeni/core";
 import { createAttemptToolEnvironment } from "@opengeni/codemode";
@@ -42,6 +43,7 @@ import {
   storeIntegrationOAuthPendingState,
   loadConnectionCredentialForBroker,
   loadWorkspaceOpenRouterApiKey,
+  refreshOAuthConnectionCredential,
   loadWorkspaceVercelAiGatewayApiKey,
   revokeWorkspaceVercelAiGatewayConnections,
   type DbClient,
@@ -58,11 +60,13 @@ import {
   OFFICIAL_GMAIL_MCP_URL,
   assertGoogleAuthorizationServer,
   assertSlackAuthorizationServer,
+  authorizeParamsFor,
   buildAuthorizationUrl,
   chooseMcpAuthorizeScopes,
   preferredOAuthSelfRegistration,
 } from "../src/integrations/oauth-client";
 import {
+  DEFAULT_OAUTH_PROFILE,
   OFFICIAL_GMAIL_MCP_BASE_SCOPES,
   builtInOAuthProfileByKey,
 } from "../src/integrations/oauth-profiles";
@@ -79,28 +83,29 @@ const rawKey = randomBytes(32);
 const encryptionKey = rawKey.toString("base64");
 
 /** The full signed state a short reference stands for: what older APIs sent as `state`. */
-async function readMcpOAuthFullState(referenceState: string): Promise<string> {
+async function readReferencedFullOAuthState(referenceState: string): Promise<string> {
   const reference = readSignedState(referenceState, STATE_SECRET) as Record<string, unknown> | null;
   if (
-    reference?.kind !== "mcp_oauth_reference" ||
+    typeof reference?.kind !== "string" ||
+    !reference.kind.endsWith("_oauth_reference") ||
     typeof reference.id !== "string" ||
     typeof reference.accountId !== "string" ||
     typeof reference.workspaceId !== "string"
   ) {
-    throw new Error("expected a short MCP OAuth state reference");
+    throw new Error("expected a short OAuth state reference");
   }
   const encrypted = await loadIntegrationOAuthPendingState(client.db, {
     id: reference.id,
     accountId: reference.accountId,
     workspaceId: reference.workspaceId,
   });
-  if (!encrypted) throw new Error("pending MCP OAuth state missing");
+  if (!encrypted) throw new Error("pending OAuth state missing");
   return decryptEnvironmentValue(rawKey, encrypted);
 }
 
-async function readMcpOAuthState(referenceState: string): Promise<Record<string, unknown>> {
-  const payload = readSignedState(await readMcpOAuthFullState(referenceState), STATE_SECRET);
-  if (!payload) throw new Error("pending MCP OAuth state invalid");
+async function readReferencedOAuthState(referenceState: string): Promise<Record<string, unknown>> {
+  const payload = readSignedState(await readReferencedFullOAuthState(referenceState), STATE_SECRET);
+  if (!payload) throw new Error("pending OAuth state invalid");
   return payload as Record<string, unknown>;
 }
 
@@ -304,6 +309,9 @@ type FakeAuthorizationServer = {
   tokenRequests: URLSearchParams[];
   tokenRequestAuthHeaders: Array<string | null>;
   registrations: Record<string, unknown>[];
+  authorizeRequests: URLSearchParams[];
+  /** The provider deletes every client it registered so far. */
+  forgetRegisteredClients: () => void;
   close: () => void;
 };
 
@@ -320,12 +328,18 @@ function startFakeAuthorizationServer(
     tokenError?: string;
     tokenResponseStalls?: boolean;
     onTokenRequest?: (body: URLSearchParams) => void | Promise<void>;
+    /** Answer /authorize like Supabase: unknown client_id is HTTP 422. */
+    authorizeKnownClientsOnly?: boolean;
+    /** Answer dynamic registration with this client ID and auth method, without a secret. */
+    registeredClient?: { clientId: string; tokenEndpointAuthMethod: string };
   } = {},
 ): FakeAuthorizationServer {
   const tokenRequests: URLSearchParams[] = [];
   const tokenRequestAuthHeaders: Array<string | null> = [];
   const registrations: Record<string, unknown>[] = [];
   const issuerRootRequests: string[] = [];
+  const authorizeRequests: URLSearchParams[] = [];
+  const forgotten = new Set<string>();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -335,6 +349,14 @@ function startFakeAuthorizationServer(
       if (url.pathname === "/") {
         issuerRootRequests.push(url.toString());
         return new Response("human documentation", { status: 200 });
+      }
+      if (url.pathname === "/authorize" && options.authorizeKnownClientsOnly) {
+        authorizeRequests.push(url.searchParams);
+        const clientId = url.searchParams.get("client_id") ?? "";
+        const registered = Number(clientId.split("/registered-client/")[1] ?? "0");
+        return registered >= 1 && registered <= registrations.length && !forgotten.has(clientId)
+          ? new Response(null, { status: 303, headers: { location: `${origin}/consent` } })
+          : Response.json({ message: "Unrecognized client_id" }, { status: 422 });
       }
       if (url.pathname === "/.well-known/oauth-protected-resource") {
         return Response.json({
@@ -362,6 +384,15 @@ function startFakeAuthorizationServer(
       if (url.pathname === "/register") {
         const registration = (await request.json()) as Record<string, unknown>;
         registrations.push(registration);
+        if (options.registeredClient) {
+          return Response.json(
+            {
+              client_id: options.registeredClient.clientId,
+              token_endpoint_auth_method: options.registeredClient.tokenEndpointAuthMethod,
+            },
+            { status: 201 },
+          );
+        }
         const authMethod =
           typeof registration.token_endpoint_auth_method === "string"
             ? registration.token_endpoint_auth_method
@@ -421,6 +452,11 @@ function startFakeAuthorizationServer(
     tokenRequests,
     tokenRequestAuthHeaders,
     registrations,
+    authorizeRequests,
+    forgetRegisteredClients: () => {
+      for (let index = 1; index <= registrations.length; index += 1)
+        forgotten.add(`http://127.0.0.1:${server.port}/registered-client/${index}`);
+    },
     close: () => server.stop(true),
   };
 }
@@ -507,13 +543,49 @@ describe("official Gmail MCP OAuth compatibility", () => {
 
     expect(authorizationUrl.searchParams.get("resource")).toBeNull();
     expect(authorizationUrl.searchParams.get("access_type")).toBe("offline");
-    expect(authorizationUrl.searchParams.get("include_granted_scopes")).toBe("true");
-    expect(authorizationUrl.searchParams.get("prompt")).toBe("consent");
+    // Gmail, Drive and Calendar share one Google client: folding in earlier
+    // grants would show, and grant to the Gmail token, Drive and Calendar.
+    expect(authorizationUrl.searchParams.has("include_granted_scopes")).toBe(false);
+    // A person with several Google accounts chooses which one to connect.
+    expect(authorizationUrl.searchParams.get("prompt")).toBe("consent select_account");
     expect(authorizationUrl.searchParams.get("scope")?.split(" ")).toEqual([
       "https://www.googleapis.com/auth/gmail.readonly",
       "https://www.googleapis.com/auth/gmail.compose",
       "https://www.googleapis.com/auth/gmail.modify",
     ]);
+  });
+
+  test("reconnecting a Google account signs in that account, not the browser's last one", () => {
+    for (const [key, metadataKey] of [
+      ["official-gmail", "gmailEmail"],
+      ["official-drive", "googleDriveEmail"],
+      ["official-google-calendar", "googleCalendarEmail"],
+    ] as const) {
+      const profile = builtInOAuthProfileByKey(key);
+      expect(authorizeParamsFor(profile, { [metadataKey]: "me@example.test" })).toEqual({
+        access_type: "offline",
+        prompt: "consent",
+        login_hint: "me@example.test",
+      });
+      // Google's account ID is preferred once recorded: it still names an
+      // account whose email has changed.
+      expect(
+        authorizeParamsFor(profile, {
+          [metadataKey]: "old@example.test",
+          googleSubject: "110248495921238986420",
+        }),
+      ).toEqual({ access_type: "offline", prompt: "consent", login_hint: "110248495921238986420" });
+      // A first connection, or an account without a verified email, picks.
+      for (const reconnecting of [undefined, {}, { [metadataKey]: "not an email" }]) {
+        expect(authorizeParamsFor(profile, reconnecting)).toEqual({
+          access_type: "offline",
+          prompt: "consent select_account",
+        });
+      }
+    }
+    expect(authorizeParamsFor(DEFAULT_OAUTH_PROFILE, { gmailEmail: "me@example.test" })).toBe(
+      DEFAULT_OAUTH_PROFILE.extraAuthorizeParams,
+    );
   });
 
   test("cannot be widened beyond the reviewed Gmail scopes by an OAuth start caller", () => {
@@ -956,7 +1028,11 @@ describe("connections routes", () => {
       expect(attempt.ownership).toBe(ownership);
       expect(attempt.nextAction).toEqual({
         type: "credentials",
-        fields: [{ name: "key", label: "API key", required: true, secret: true }],
+        fields: [
+          { name: "key", label: "API key", required: true, secret: true },
+          // The optional name is not a requested secret.
+          { name: "connection-label", label: "Name (optional)", required: false, secret: false },
+        ],
       });
       expect(await (await begin()).json()).toEqual(attempt);
       expect(await (await api.request(`${base}/${attempt.id}`, { headers })).json()).toEqual(
@@ -1300,7 +1376,7 @@ describe("connections routes", () => {
       );
       expect(response.status).toBe(200);
       const body = (await response.json()) as { state: string };
-      const payload = await readMcpOAuthState(body.state);
+      const payload = await readReferencedOAuthState(body.state);
       expect(payload.ownership).toBe("personal");
       expect(payload.personalOwnerVerified).toBe(true);
 
@@ -1343,35 +1419,6 @@ describe("connections routes", () => {
     }
   });
 
-  test("the Atlassian callback refuses a legacy in-flight state", async () => {
-    if (!available) return;
-    const workspace = await freshWorkspace();
-    // Atlassian is personal-only and its callback fence runs before the OAuth
-    // client settings are needed, so no Atlassian client config is required to
-    // reach it. `subject-a` is host-opaque and passes the subject-shape check,
-    // so only the missing claim can produce the refusal.
-    const legacyState = createSignedState(STATE_SECRET, {
-      kind: "atlassian_oauth",
-      accountId: workspace.accountId,
-      workspaceId: workspace.workspaceId,
-      subjectId: "subject-a",
-      returnPath: `/workspaces/${workspace.workspaceId}/capabilities`,
-    });
-    const refused = await publicApp(client.db, {
-      webBaseUrl: "http://127.0.0.1:3000",
-    }).request(
-      `/v1/integrations/atlassian/callback?code=abc&state=${encodeURIComponent(legacyState)}`,
-      // This callback path is not on the deployment perimeter's exempt list.
-      { headers: { "x-opengeni-access-key": "deployment-key" } },
-    );
-    expect(refused.status).toBe(302);
-    expect(refused.headers.get("location")).toContain("atlassian=error");
-    expect(refused.headers.get("location")).toContain("reason=http_422");
-    expect(await listConnectionsMetadata(client.db, workspace.workspaceId, "subject-a")).toEqual(
-      [],
-    );
-  });
-
   test("the social start stamps the claim from the live principal, not a constant", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();
@@ -1401,95 +1448,13 @@ describe("connections routes", () => {
       );
       expect(response.status).toBe(200);
       const body = (await response.json()) as { state: string };
-      return readSignedState(body.state, STATE_SECRET) as Record<string, unknown>;
+      return await readReferencedOAuthState(body.state);
     };
 
     expect((await start("human_session")).personalOwnerVerified).toBe(true);
     // A constant `true` here would silently pre-authorize personal ownership on
     // any future state this machine principal mints.
     expect((await start("service")).personalOwnerVerified).toBe(false);
-  });
-
-  test("an MCP state cannot be presented to the Atlassian callback", async () => {
-    if (!available) return;
-    const workspace = await freshWorkspace();
-    // The Atlassian and Google Drive states carry no ownership field and no
-    // provider identity, and their return path is byte-identical to one the MCP
-    // start signs from caller input - so before the flow-kind discriminator, a
-    // caller's own MCP state reached the Atlassian callback and got past its
-    // personal-owner fence. Same subject and the callback rechecks
-    // connections:write, so it was never an escalation, but the state was not
-    // bound to the flow that minted it.
-    const mcpShapedState = createSignedState(STATE_SECRET, {
-      accountId: workspace.accountId,
-      workspaceId: workspace.workspaceId,
-      subjectId: "subject-a",
-      ownership: "workspace",
-      personalOwnerVerified: true,
-      providerDomain: "mcp.example.com",
-      mcpUrl: "https://mcp.example.com/mcp",
-      resource: "https://mcp.example.com/mcp",
-      // The MCP start accepts any relative returnPath from the caller.
-      returnPath: `/workspaces/${workspace.workspaceId}/capabilities`,
-    });
-    const refused = await publicApp(client.db, {
-      webBaseUrl: "http://127.0.0.1:3000",
-    }).request(
-      `/v1/integrations/atlassian/callback?code=abc&state=${encodeURIComponent(mcpShapedState)}`,
-      { headers: { "x-opengeni-access-key": "deployment-key" } },
-    );
-    expect(refused.status).toBe(302);
-    // state_invalid is the state parser refusing a foreign flow kind, before any
-    // provider settings are consulted (which previously surfaced as http_503).
-    // The state is correctly signed, so it may name its own workspace page.
-    expect(refused.headers.get("location")).toBe(
-      `http://127.0.0.1:3000/workspaces/${workspace.workspaceId}/plugins?atlassian=error&reason=state_invalid`,
-    );
-    expect(await listConnectionsMetadata(client.db, workspace.workspaceId, "subject-a")).toEqual(
-      [],
-    );
-  });
-
-  test("the Atlassian callback explains an expired or tampered link", async () => {
-    if (!available) return;
-    const workspace = await freshWorkspace();
-    const payload = {
-      kind: "atlassian_oauth",
-      accountId: workspace.accountId,
-      workspaceId: workspace.workspaceId,
-      subjectId: "subject-a",
-      personalOwnerVerified: true,
-      returnPath: `/workspaces/${workspace.workspaceId}/capabilities`,
-      encryptedPkceVerifier: "unused",
-    };
-    const callback = (state: string) =>
-      publicApp(client.db, { webBaseUrl: "http://127.0.0.1:3000" }).request(
-        `/v1/integrations/atlassian/callback?code=abc&state=${encodeURIComponent(state)}`,
-        { headers: { "x-opengeni-access-key": "deployment-key" } },
-      );
-    // Authentic but aged: back to its own workspace, reported as expired rather
-    // than as an OAuth configuration fault.
-    const expired = await callback(
-      createSignedState(STATE_SECRET, payload, Math.floor(Date.now() / 1000) - 601),
-    );
-    expect(expired.status).toBe(302);
-    expect(expired.headers.get("location")).toBe(
-      `http://127.0.0.1:3000/workspaces/${workspace.workspaceId}/plugins?atlassian=error&reason=state_expired`,
-    );
-    // Tampered or signed elsewhere: it names no trustworthy workspace.
-    const signed = createSignedState(STATE_SECRET, payload);
-    for (const state of [
-      `${signed.slice(0, -1)}${signed.endsWith("a") ? "b" : "a"}`,
-      createSignedState("another-deployment-secret", payload),
-    ]) {
-      const refused = await callback(state);
-      expect(refused.headers.get("location")).toBe(
-        "http://127.0.0.1:3000/integrations?atlassian=error&reason=state_invalid",
-      );
-    }
-    expect(await listConnectionsMetadata(client.db, workspace.workspaceId, "subject-a")).toEqual(
-      [],
-    );
   });
 
   test("social OAuth start and callback both refuse a machine personal owner", async () => {
@@ -1590,17 +1555,6 @@ describe("connections routes", () => {
     );
     expect(gmail.status).toBe(422);
     expect(await gmail.text()).toContain("requires an authenticated human");
-
-    // The two personal-only first-party connectors carry no ownership field at
-    // all, so their start routes fence the principal directly.
-    for (const path of ["google-drive", "atlassian"]) {
-      const response = await app().request(
-        `/v1/workspaces/${workspace.workspaceId}/connections/${path}/install`,
-        { method: "POST", headers, body: JSON.stringify({}) },
-      );
-      expect(response.status).toBe(422);
-      expect(await response.text()).toContain("requires an authenticated human");
-    }
   });
 
   test("manual api_key create/list/get/revoke is permission-gated and never returns secret material", async () => {
@@ -1694,6 +1648,100 @@ describe("connections routes", () => {
     expect(((await revoked.json()) as { connection: { status: string } }).connection.status).toBe(
       "revoked",
     );
+  });
+
+  test("a connection's name is set on create and renamed on its own without a new version", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const writer = {
+      authorization: await bearer(workspace, "subject-a", [
+        "connections:read",
+        "connections:write",
+      ]),
+      "content-type": "application/json",
+    };
+    const base = `/v1/workspaces/${workspace.workspaceId}/connections`;
+    const create = async (label?: string) => {
+      const response = await app().request(base, {
+        method: "POST",
+        headers: writer,
+        body: JSON.stringify({
+          providerDomain: "mcp.example.com",
+          kind: "api_key",
+          ownership: "personal",
+          credential: { headers: { authorization: `Bearer ${randomUUID()}` } },
+          metadata: { mcpUrl: "https://mcp.example.com/mcp" },
+          ...(label === undefined ? {} : { label }),
+        }),
+      });
+      expect(response.status).toBe(201);
+      return ((await response.json()) as { connection: ConnectionMetadata }).connection;
+    };
+    const rename = (id: string, body: Record<string, unknown>, headers = writer) =>
+      app().request(`${base}/${id}`, { method: "PATCH", headers, body: JSON.stringify(body) });
+
+    const named = await create("  Team\ninbox ");
+    expect(named.label).toBe("Team inbox");
+    const unnamed = await create();
+    expect(unnamed.label).toBeUndefined();
+    expect((await create("   ")).label).toBeUndefined();
+
+    const renamed = await rename(unnamed.id, {
+      label: "Read-only key",
+      expectedVersion: unnamed.version,
+    });
+    expect(renamed.status).toBe(200);
+    const renamedBody = ((await renamed.json()) as { connection: ConnectionMetadata }).connection;
+    expect(renamedBody.label).toBe("Read-only key");
+    // Display only: the credential's version (and authority) stay as they were.
+    expect(renamedBody.version).toBe(unnamed.version);
+    const [authority] = await shared!.admin<{ authority_generation: string }[]>`
+      select authority_generation::text from connections where id = ${unnamed.id}::uuid`;
+    expect(authority?.authority_generation).toBe("1");
+    const listed = (await (await app().request(base, { headers: writer })).json()) as {
+      connections: ConnectionMetadata[];
+    };
+    expect(listed.connections.find((connection) => connection.id === unnamed.id)?.label).toBe(
+      "Read-only key",
+    );
+
+    // null removes the name.
+    const cleared = await rename(unnamed.id, { label: null });
+    expect(cleared.status).toBe(200);
+    expect(
+      ((await cleared.json()) as { connection: ConnectionMetadata }).connection.label,
+    ).toBeUndefined();
+
+    // A rename never rides along with another change.
+    expect(
+      (await rename(named.id, { label: "Other", metadata: { mcpUrl: "https://x.example.com" } }))
+        .status,
+    ).toBe(422);
+    // Too long is refused, not cut silently.
+    expect((await rename(named.id, { label: "x".repeat(81) })).status).toBe(400);
+    // A stale version is refused; a missing connection is not found.
+    expect(
+      (await rename(named.id, { label: "Other", expectedVersion: named.version + 5 })).status,
+    ).toBe(409);
+    expect((await rename(randomUUID(), { label: "Other" })).status).toBe(404);
+    // Another person's own connection is not theirs to name.
+    const other = {
+      authorization: await bearer(workspace, "subject-b", [
+        "connections:read",
+        "connections:write",
+      ]),
+      "content-type": "application/json",
+    };
+    expect((await rename(named.id, { label: "Mine now" }, other)).status).toBe(404);
+    // Reading needs no more than before; renaming needs connections:write.
+    const reader = {
+      authorization: await bearer(workspace, "subject-a", ["connections:read"]),
+      "content-type": "application/json",
+    };
+    expect((await rename(named.id, { label: "Other" }, reader)).status).toBe(403);
+    const [stored] = await shared!.admin<{ label: string | null }[]>`
+      select label from connections where id = ${named.id}::uuid`;
+    expect(stored?.label).toBe("Team inbox");
   });
 
   test("Gateway creates converge and disconnect revokes every legacy active duplicate", async () => {
@@ -2203,6 +2251,7 @@ describe("connections routes", () => {
       body: JSON.stringify({
         providerDomain: "WWW.Example.COM",
         kind: "api_key",
+        ownership: "personal",
         credential: { headers: { authorization: "Bearer X" } },
       }),
     });
@@ -2225,6 +2274,126 @@ describe("connections routes", () => {
       ((await updated.json()) as { connection: { providerDomain: string } }).connection
         .providerDomain,
     ).toBe("other-example.com");
+  });
+
+  test("retargeting a shared connection requires integration administration and a new credential", async () => {
+    if (!available) throw new Error("Shared connection retargeting requires PostgreSQL");
+    const workspace = await freshWorkspace();
+    const adminPermissions: Permission[] = [
+      "connections:read",
+      "connections:write",
+      "capabilities:manage",
+    ];
+    await shared!
+      .admin`update workspace_memberships set permissions = ${shared!.admin.json(adminPermissions)}
+        where workspace_id = ${workspace.workspaceId} and subject_id = 'subject-a'`;
+    const adminHeaders = {
+      authorization: await bearer(workspace, "subject-a", adminPermissions),
+      "content-type": "application/json",
+    };
+    const memberHeaders = {
+      authorization: await bearer(workspace, "subject-b", [
+        "connections:read",
+        "connections:write",
+      ]),
+      "content-type": "application/json",
+    };
+    const originalMetadata = { mcpUrl: "https://service.example.test/mcp" };
+    const created = await app().request(`/v1/workspaces/${workspace.workspaceId}/connections`, {
+      method: "POST",
+      headers: adminHeaders,
+      body: JSON.stringify({
+        providerDomain: "service.example.test",
+        kind: "api_key",
+        credential: { headers: { "x-api-key": "shared-fixture" } },
+        metadata: originalMetadata,
+      }),
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const { connection } = (await created.json()) as {
+      connection: { id: string; subjectId: string | null };
+    };
+    expect(connection.subjectId).toBeNull();
+    const patch = (headers: Record<string, string>, body: Record<string, unknown>) =>
+      app().request(`/v1/workspaces/${workspace.workspaceId}/connections/${connection.id}`, {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify(body),
+      });
+    const storedRow = async () => {
+      const [row] = await shared!.admin<
+        { provider_domain: string; kind: string; metadata: Record<string, unknown> }[]
+      >`select provider_domain, kind, metadata from connections where id = ${connection.id}`;
+      return row!;
+    };
+
+    for (const body of [
+      { providerDomain: "elsewhere.example.test" },
+      { metadata: { mcpUrl: "https://elsewhere.example.test/mcp" } },
+      { metadata: { ...originalMetadata, resource: "https://elsewhere.example.test/" } },
+      { kind: "delegated" },
+      {
+        providerDomain: "elsewhere.example.test",
+        metadata: { mcpUrl: "https://elsewhere.example.test/mcp" },
+        credential: { headers: { "x-api-key": "member-fixture" } },
+      },
+    ]) {
+      const denied = await patch(memberHeaders, body);
+      expect(denied.status, await denied.clone().text()).toBe(403);
+    }
+    expect(await storedRow()).toMatchObject({
+      provider_domain: "service.example.test",
+      kind: "api_key",
+      metadata: originalMetadata,
+    });
+
+    // Edits that keep the destination are still open to members.
+    const renamed = await patch(memberHeaders, {
+      metadata: { ...originalMetadata, displayName: "Renamed" },
+    });
+    expect(renamed.status, await renamed.clone().text()).toBe(200);
+    expect((await storedRow()).metadata).toEqual({ ...originalMetadata, displayName: "Renamed" });
+
+    const adminWithoutCredential = await patch(adminHeaders, {
+      providerDomain: "moved.example.test",
+      metadata: { mcpUrl: "https://moved.example.test/mcp" },
+    });
+    expect(adminWithoutCredential.status).toBe(400);
+    expect((await storedRow()).provider_domain).toBe("service.example.test");
+
+    const moved = await patch(adminHeaders, {
+      providerDomain: "moved.example.test",
+      metadata: { mcpUrl: "https://moved.example.test/mcp" },
+      credential: { headers: { "x-api-key": "moved-fixture" } },
+    });
+    expect(moved.status, await moved.clone().text()).toBe(200);
+    expect(await storedRow()).toMatchObject({
+      provider_domain: "moved.example.test",
+      metadata: { mcpUrl: "https://moved.example.test/mcp" },
+    });
+
+    // A member's own personal connection keeps its existing edit behaviour.
+    const personal = await app().request(`/v1/workspaces/${workspace.workspaceId}/connections`, {
+      method: "POST",
+      headers: memberHeaders,
+      body: JSON.stringify({
+        providerDomain: "personal.example.test",
+        kind: "api_key",
+        ownership: "personal",
+        credential: { headers: { "x-api-key": "personal-fixture" } },
+      }),
+    });
+    expect(personal.status, await personal.clone().text()).toBe(201);
+    const personalId = ((await personal.json()) as { connection: { id: string } }).connection.id;
+    const personalMoved = await app().request(
+      `/v1/workspaces/${workspace.workspaceId}/connections/${personalId}`,
+      {
+        method: "PATCH",
+        headers: memberHeaders,
+        body: JSON.stringify({ providerDomain: "personal-moved.example.test" }),
+      },
+    );
+    expect(personalMoved.status, await personalMoved.clone().text()).toBe(200);
   });
 
   test("a providerDomain that canonicalizes to empty is rejected, not stored blank", async () => {
@@ -2458,6 +2627,60 @@ describe("connections routes", () => {
     expect(
       await getConnectionMetadata(client.db, workspace.workspaceId, workspaceRow.id, "subject-a"),
     ).toMatchObject({ status: "active", subjectId: null, kind: "app_install" });
+  });
+
+  test("an oauth2 credential saved through the generic routes is bound to its own client", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const headers = {
+      authorization: await bearer(workspace, "subject-a", [
+        "connections:read",
+        "connections:write",
+      ]),
+      "content-type": "application/json",
+    };
+    const credential = {
+      access_token: "fixture-access",
+      refresh_token: "fixture-refresh",
+      client_id: "deployment-dynamics-client",
+      token_endpoint: "https://login.microsoftonline.com/tenant-1/oauth2/v2.0/token",
+      token_endpoint_auth_method: "client_secret_post",
+    };
+    const created = await app().request(`/v1/workspaces/${workspace.workspaceId}/connections`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        providerDomain: "direct-oauth.example.com",
+        kind: "oauth2",
+        credential,
+      }),
+    });
+    expect(created.status).toBe(201);
+    const id = ((await created.json()) as { connection: { id: string } }).connection.id;
+    const binding = async () =>
+      (
+        await shared!.admin<Array<{ oauth_client: unknown }>>`
+          select oauth_client from connections where id = ${id}`
+      )[0]!.oauth_client;
+    const ownBinding = {
+      source: "connection",
+      clientId: credential.client_id,
+      tokenEndpoint: credential.token_endpoint,
+    };
+    expect(await binding()).toEqual(ownBinding);
+    // Clearing the binding by hand stands for a legacy row; a replaced
+    // credential binds it to its own client again.
+    await shared!.admin`update connections set oauth_client = null where id = ${id}`;
+    const patched = await app().request(
+      `/v1/workspaces/${workspace.workspaceId}/connections/${id}`,
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ credential: { ...credential, access_token: "fixture-access-2" } }),
+      },
+    );
+    expect(patched.status).toBe(200);
+    expect(await binding()).toEqual(ownBinding);
   });
 
   test("personal Slack oauth2 rows cannot be created or converted through generic credential routes", async () => {
@@ -2745,7 +2968,7 @@ describe("connections routes", () => {
       expect(response.status).toBe(200);
       const body = await response.json();
       expect(body.state.length).toBeLessThan(1024);
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(typeof state.encryptedExternalContinuation).toBe("string");
       expect(state.returnUrl).toBe(returnUrl);
       expect(JSON.stringify(state)).not.toContain(identity.externalId);
@@ -3243,6 +3466,13 @@ describe("connections routes", () => {
         required: true,
         secret: true,
       });
+      // A key doesn't say which account it is, so the person may name it.
+      expect(manual.nextAction.fields).toContainEqual({
+        name: "connection-label",
+        label: "Name (optional)",
+        required: false,
+        secret: false,
+      });
       const manualInput = {
         expectedRevision: manual.revision,
         idempotencyKey: randomUUID(),
@@ -3251,6 +3481,7 @@ describe("connections routes", () => {
           values: {
             mcpUrl: "https://mcp.fixture.invalid/tools",
             token: "synthetic-bearer-never-echoed",
+            "connection-label": "  Team inbox ",
           },
         },
       };
@@ -3266,6 +3497,7 @@ describe("connections routes", () => {
       expect(manualResult.state).toBe("complete");
       expect(manualResult.credentialsCommitted).toBe(true);
       expect(manualResult.integrationInstalled).toBe(false);
+      expect(manualResult.account.label).toBe("Team inbox");
       expect(JSON.stringify(manualResult)).not.toContain("synthetic-bearer-never-echoed");
       const replayedManual = await submitManual();
       expect(replayedManual.status).toBe(200);
@@ -3290,6 +3522,12 @@ describe("connections routes", () => {
       });
       expect(reconnectManual.status).toBe(200);
       const manualAgain = await reconnectManual.json();
+      expect(manualAgain.nextAction.fields).toContainEqual({
+        name: "connection-label",
+        label: "Name (optional, keeps the current one)",
+        required: false,
+        secret: false,
+      });
       for (const url of [
         "http://mcp.fixture.invalid/tools",
         "https://secret@mcp.fixture.invalid/tools",
@@ -3315,7 +3553,11 @@ describe("connections routes", () => {
           idempotencyKey: randomUUID(),
           action: {
             type: "credentials",
-            values: { mcpUrl: "https://mcp.fixture.invalid/tools", token: "synthetic-new-token" },
+            values: {
+              mcpUrl: "https://mcp.fixture.invalid/tools",
+              token: "synthetic-new-token",
+              "connection-label": " ",
+            },
           },
         }),
       });
@@ -3323,6 +3565,8 @@ describe("connections routes", () => {
       const replacedManual = await replaceManual.json();
       expect(replacedManual.account.id).toBe(manualResult.account.id);
       expect(replacedManual.account.version).toBeGreaterThan(manualResult.account.version);
+      // Replacing the key with the name left blank keeps the name.
+      expect(replacedManual.account.label).toBe("Team inbox");
     } finally {
       as.close();
       await mcp.close();
@@ -3519,7 +3763,7 @@ describe("connections routes", () => {
       expect(reference.kind).toBe("mcp_oauth_reference");
       expect(reference.encryptedPkceVerifier).toBeUndefined();
 
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(state?.workspaceId).toBe(workspace.workspaceId);
       expect(state?.accountId).toBe(workspace.accountId);
       expect(state?.subjectId).toBe("subject-a");
@@ -3573,6 +3817,12 @@ describe("connections routes", () => {
         token_endpoint: `${as.url}/token`,
         client_id: "https://api.opengeni.test/v1/integrations/oauth/client-metadata.json",
       });
+      // Its own client: refresh uses what is stored with it.
+      expect(loaded?.oauthClient).toEqual({
+        source: "connection",
+        clientId: loaded?.credential.client_id,
+        tokenEndpoint: loaded?.credential.token_endpoint,
+      });
       expect(loaded?.subjectId).toBeNull();
       const listedForBob = await app().request(
         `/v1/workspaces/${workspace.workspaceId}/connections`,
@@ -3616,7 +3866,7 @@ describe("connections routes", () => {
       );
       expect(legacyStart.status).toBe(200);
       const legacyBody = (await legacyStart.json()) as { state: string };
-      const legacyState = await readMcpOAuthFullState(legacyBody.state);
+      const legacyState = await readReferencedFullOAuthState(legacyBody.state);
       expect(readSignedState(legacyState, STATE_SECRET)).toMatchObject({
         providerDomain: "mcp.example.com",
         encryptedPkceVerifier: expect.any(String),
@@ -3723,7 +3973,7 @@ describe("connections routes", () => {
       expect(authorizationUrl.searchParams.get("resource")).toBeNull();
       expect(authorizationUrl.searchParams.get("scope")).toBe("documents:read");
       expect(authorizationUrl.searchParams.get("code_challenge_method")).toBe("S256");
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(state).toMatchObject({
         discoveryMode: "legacy_2025_03_26_metadata",
         resource: mcpUrl,
@@ -3967,7 +4217,7 @@ describe("connections routes", () => {
         state: string;
         authorizationUrl: string;
       };
-      expect((await readMcpOAuthState(body.state)).ownership).toBe("personal");
+      expect((await readReferencedOAuthState(body.state)).ownership).toBe("personal");
       expect(new URL(body.authorizationUrl).searchParams.get("resource")).toBe("urn:test:mcp");
 
       const callback = await publicApp(client.db).request(
@@ -4040,7 +4290,7 @@ describe("connections routes", () => {
       const responseText = await response.clone().text();
       expect(response.status, responseText).toBe(200);
       const body = (await response.json()) as { state: string };
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(state.subjectId).toBe(`api_key:${apiKey.id}`);
       expect(state.ownership).toBe("workspace");
 
@@ -4110,7 +4360,7 @@ describe("connections routes", () => {
     try {
       expect(response.status).toBe(200);
       const body = (await response.json()) as { state: string };
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       const verifier = decryptEnvironmentValue(rawKey, state.encryptedPkceVerifier as string);
 
       const callback = await publicAppWithDeps(client.db, {}, { observability }).request(
@@ -4388,7 +4638,7 @@ describe("connections routes", () => {
       );
       expect(response.status).toBe(200);
       const body = (await response.json()) as { state: string };
-      expect((await readMcpOAuthState(body.state)).ownership).toBe("personal");
+      expect((await readReferencedOAuthState(body.state)).ownership).toBe("personal");
       const callback = await publicApp(client.db).request(
         `/v1/integrations/oauth/callback?code=abc&state=${encodeURIComponent(body.state)}`,
       );
@@ -4460,7 +4710,7 @@ describe("connections routes", () => {
       const response = await start({ newAccount: true });
       expect(response.status).toBe(200);
       const { state } = (await response.json()) as { state: string };
-      expect((await readMcpOAuthState(state)).connectionId).toBeUndefined();
+      expect((await readReferencedOAuthState(state)).connectionId).toBeUndefined();
       const callback = await publicApp(client.db).request(
         `/v1/integrations/oauth/callback?code=abc&state=${encodeURIComponent(state)}`,
       );
@@ -4646,6 +4896,166 @@ describe("connections routes", () => {
     }
   });
 
+  test.each([
+    {
+      name: "an allow-list refusal",
+      status: 400,
+      contentType: "application/json",
+      body: {
+        error: "invalid_redirect_uri",
+        error_description: `Redirect URI 'https://api.opengeni.test/v1/integrations/oauth/callback' is not allowed.\n${"x".repeat(400)}`,
+      },
+      expected: {
+        httpStatus: 422,
+        code: "validation_failed",
+        retryable: false,
+        providerRefusal: "app_not_allowed",
+        providerError: "invalid_redirect_uri",
+        message: "only accepts sign-ins from apps it has approved",
+      },
+    },
+    {
+      name: "a provider that admits only registered apps",
+      status: 403,
+      contentType: "application/problem+json",
+      body: { error: "access_denied", error_description: "Registration is closed." },
+      expected: {
+        httpStatus: 422,
+        code: "validation_failed",
+        retryable: false,
+        providerRefusal: "app_registration_required",
+        providerError: "access_denied",
+        message: "doesn't let apps register themselves",
+      },
+    },
+    {
+      name: "a provider outage",
+      status: 503,
+      contentType: "application/json",
+      body: { error: "temporarily_unavailable" },
+      expected: {
+        httpStatus: 502,
+        code: "upstream_unavailable",
+        retryable: true,
+        providerRefusal: "provider_unavailable",
+        providerError: "temporarily_unavailable",
+        message: "Try again later",
+      },
+    },
+    {
+      name: "a rate limit",
+      status: 429,
+      contentType: "application/json",
+      body: { error: "slow_down" },
+      expected: {
+        httpStatus: 429,
+        code: "upstream_unavailable",
+        retryable: true,
+        providerRefusal: "provider_unavailable",
+        providerError: "slow_down",
+        message: "Try again later",
+      },
+    },
+    {
+      name: "an outage reported with a 403",
+      status: 403,
+      contentType: "application/json",
+      body: { error: "server_error" },
+      expected: {
+        httpStatus: 502,
+        code: "upstream_unavailable",
+        retryable: true,
+        providerRefusal: "provider_unavailable",
+        providerError: "server_error",
+        message: "Try again later",
+      },
+    },
+  ])("oauth start passes on the provider's reason for $name at registration", async (scenario) => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const source = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url);
+        const origin = `http://127.0.0.1:${source.port}`;
+        if (url.pathname === "/mcp") {
+          return new Response("", {
+            status: 401,
+            headers: { "www-authenticate": `Bearer resource_metadata="${origin}/prm"` },
+          });
+        }
+        if (url.pathname === "/prm") {
+          return Response.json({
+            resource: `${origin}/mcp`,
+            authorization_servers: [`${origin}/as`],
+          });
+        }
+        if (url.pathname === "/.well-known/oauth-authorization-server/as") {
+          return Response.json({
+            issuer: `${origin}/as`,
+            authorization_endpoint: `${origin}/authorize`,
+            token_endpoint: `${origin}/token`,
+            registration_endpoint: `${origin}/register`,
+            code_challenge_methods_supported: ["S256"],
+            token_endpoint_auth_methods_supported: ["none"],
+          });
+        }
+        if (url.pathname === "/register") {
+          return new Response(JSON.stringify(scenario.body), {
+            status: scenario.status,
+            headers: { "content-type": scenario.contentType },
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    try {
+      const response = await app({ environment: "test" }).request(
+        `/v1/workspaces/${workspace.workspaceId}/connections/oauth/start`,
+        {
+          method: "POST",
+          headers: {
+            authorization: await bearer(workspace, "subject-a", ["connections:write"]),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            providerDomain: "dcr-refused.example.com",
+            mcpUrl: `http://127.0.0.1:${source.port}/mcp`,
+          }),
+        },
+      );
+      const body = (await response.json()) as {
+        error: {
+          code: string;
+          message: string;
+          retryable: boolean;
+          details?: Record<string, string>;
+        };
+      };
+      const { expected } = scenario;
+      expect(response.status).toBe(expected.httpStatus);
+      expect(body.error).toMatchObject({ code: expected.code, retryable: expected.retryable });
+      expect(body.error.details).toMatchObject({
+        oauthStage: "client_registration",
+        providerRefusal: expected.providerRefusal,
+        providerError: expected.providerError,
+      });
+      expect(body.error.message).toContain(expected.message);
+      expect(body.error.message).toContain(expected.providerError);
+      expect(body.error.message).not.toContain(".).");
+      const description = body.error.details?.providerErrorDescription;
+      if (description !== undefined) {
+        expect(description).not.toContain("\n");
+        expect(Array.from(description).length).toBeLessThanOrEqual(300);
+      }
+      if (expected.providerError === "invalid_redirect_uri")
+        expect(description).toStartWith("Redirect URI 'https://api.opengeni.test/");
+    } finally {
+      source.stop(true);
+    }
+  });
+
   test.each(["personal", "workspace"] as const)(
     "Slack MCP uses configured operator credentials with %s ownership",
     async (ownership) => {
@@ -4687,7 +5097,7 @@ describe("connections routes", () => {
         expect(authUrl.searchParams.get("client_id")).toBe("slack-client-id");
         expect(authUrl.searchParams.get("scope")).toBe(OPENGENI_SLACK_REST_USER_SCOPES.join(" "));
         expect(authUrl.searchParams.get("scope")).not.toContain("search:");
-        const state = await readMcpOAuthState(body.state);
+        const state = await readReferencedOAuthState(body.state);
         expect(state?.providerDomain).toBe("slack.com");
         expect(state?.ownership).toBe(ownership);
         expect(state?.clientRegistrationMethod).toBe("operator");
@@ -4827,7 +5237,7 @@ describe("connections routes", () => {
       expect(authUrl.searchParams.get("scope")).toBe("read write");
       expect(as.registrations).toHaveLength(1);
 
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(state?.clientRegistrationMethod).toBe("dcr");
       expect(state?.clientId).toBe(`${as.url}/registered-client/1`);
 
@@ -4841,6 +5251,65 @@ describe("connections routes", () => {
       expect(as.tokenRequests[0]!.has("client_secret")).toBe(false);
       expect(as.tokenRequestAuthHeaders[0]).toBeNull();
       expect(as.tokenRequests[0]!.get("resource")).toBe("urn:test:mcp");
+    } finally {
+      mcp.close();
+      as.close();
+    }
+  });
+
+  test("oauth start registers again when the provider forgot its stored DCR client", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const issuer = "https://forgetful-issuer.example.test";
+    const as = startFakeAuthorizationServer({
+      issuer,
+      clientIdMetadataDocumentSupported: false,
+      dcr: true,
+      scopesSupported: ["read"],
+      authorizeKnownClientsOnly: true,
+    });
+    const mcp = startTestMcpServer({
+      requiredAuthorization: "Bearer mcp-access-token",
+      unauthorizedAuthenticateHeader: `Bearer resource_metadata="${as.url}/.well-known/oauth-protected-resource", scope="read"`,
+    });
+    const start = async () => {
+      const response = await app().request(
+        `/v1/workspaces/${workspace.workspaceId}/connections/oauth/start`,
+        {
+          method: "POST",
+          headers: {
+            authorization: await bearer(workspace, "subject-a", ["connections:write"]),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ providerDomain: "forgetful.example.com", mcpUrl: mcp.url }),
+        },
+      );
+      const text = await response.clone().text();
+      expect(response.status, text).toBe(200);
+      const body = (await response.json()) as { authorizationUrl: string };
+      return new URL(body.authorizationUrl).searchParams.get("client_id");
+    };
+    try {
+      expect(await start()).toBe(`${as.url}/registered-client/1`);
+      // A client the provider still knows is reused, not registered again.
+      expect(await start()).toBe(`${as.url}/registered-client/1`);
+      expect(as.registrations).toHaveLength(1);
+      expect(as.authorizeRequests.map((request) => request.get("client_id"))).toEqual([
+        `${as.url}/registered-client/1`,
+      ]);
+
+      as.forgetRegisteredClients();
+      expect(await start()).toBe(`${as.url}/registered-client/2`);
+      expect(as.registrations).toHaveLength(2);
+      const stored = await loadIntegrationOAuthClient(
+        client.db,
+        settings,
+        new URL(issuer).toString(),
+      );
+      expect(stored?.clientId).toBe(`${as.url}/registered-client/2`);
+      // The new client is the one reused next time.
+      expect(await start()).toBe(`${as.url}/registered-client/2`);
+      expect(as.registrations).toHaveLength(2);
     } finally {
       mcp.close();
       as.close();
@@ -5189,6 +5658,89 @@ describe("connections routes", () => {
     }
   });
 
+  test("a dynamically registered client named like a deployment client never refreshes with its secret", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const deploymentClient: Partial<Settings> = {
+      microsoftDynamicsClientId: "deployment-dynamics-client",
+      microsoftDynamicsClientSecret: "deployment-dynamics-secret",
+    };
+    const as = startFakeAuthorizationServer({
+      clientIdMetadataDocumentSupported: false,
+      dcr: true,
+      scopesSupported: ["read"],
+      tokenEndpointAuthMethodsSupported: ["client_secret_post", "none"],
+      registeredClient: {
+        clientId: "deployment-dynamics-client",
+        tokenEndpointAuthMethod: "client_secret_post",
+      },
+    });
+    const mcp = startTestMcpServer({
+      requiredAuthorization: "Bearer mcp-access-token",
+      unauthorizedAuthenticateHeader: `Bearer resource_metadata="${as.url}/.well-known/oauth-protected-resource", scope="read"`,
+    });
+    try {
+      const response = await app(deploymentClient).request(
+        `/v1/workspaces/${workspace.workspaceId}/connections/oauth/start`,
+        {
+          method: "POST",
+          headers: {
+            authorization: await bearer(workspace, "subject-a", ["connections:write"]),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            providerDomain: "registered-client.example.com",
+            mcpUrl: mcp.url,
+            returnPath: "/integrations",
+          }),
+        },
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { state: string };
+      const callback = await publicApp(client.db, deploymentClient).request(
+        `/v1/integrations/oauth/callback?code=abc&state=${encodeURIComponent(body.state)}`,
+      );
+      expect(callback.status).toBe(302);
+      expect(callback.headers.get("location")).toContain("integration_oauth=success");
+
+      const refreshSettings = { ...settings, ...deploymentClient } as Settings;
+      const loaded = await loadConnectionCredentialForBroker(client.db, refreshSettings, {
+        workspaceId: workspace.workspaceId,
+        providerDomain: "registered-client.example.com",
+        kind: "oauth2",
+        allowSubjectOwned: false,
+      });
+      expect(loaded?.oauthClient).toEqual({
+        source: "connection",
+        clientId: loaded?.credential.client_id,
+        tokenEndpoint: loaded?.credential.token_endpoint,
+      });
+      expect(loaded?.credential).toMatchObject({ client_id: "deployment-dynamics-client" });
+      expect(loaded?.credential).not.toHaveProperty("client_secret");
+
+      await refreshOAuthConnectionCredential(
+        loaded!,
+        {
+          providerDomain: "registered-client.example.com",
+          kind: "oauth2",
+          subjectScope: "workspace",
+        },
+        refreshSettings,
+      );
+      const refresh = as.tokenRequests.at(-1)!;
+      expect(refresh.get("grant_type")).toBe("refresh_token");
+      expect(refresh.get("client_id")).toBe("deployment-dynamics-client");
+      expect(refresh.has("client_secret")).toBe(false);
+      expect(as.tokenRequestAuthHeaders.at(-1)).toBeNull();
+      for (const request of as.tokenRequests) {
+        expect(request.get("client_secret")).not.toBe("deployment-dynamics-secret");
+      }
+    } finally {
+      mcp.close();
+      as.close();
+    }
+  });
+
   test("oauth callback resolves operator clients with normalized issuer keys", async () => {
     if (!available) return;
     const cases = [
@@ -5232,6 +5784,144 @@ describe("connections routes", () => {
         expect(callback.status).toBe(302);
         expect(callback.headers.get("location")).toContain("integration_oauth=success");
         expect(as.tokenRequests.at(-1)?.get("client_id")).toBe(clientId);
+        const [saved] = await shared!.admin<Array<{ oauth_client: unknown }>>`
+          select oauth_client from connections
+          where workspace_id = ${workspace.workspaceId}
+            and provider_domain = ${`operator-${index}.example.com`}`;
+        // Bound to the configured client by its configured key.
+        expect(saved!.oauth_client).toEqual({
+          source: "operator",
+          key: `integrations:${configuredKey}`,
+          clientId,
+          tokenEndpoint: `${as.url}/token`,
+        });
+      } finally {
+        mcp.close();
+        as.close();
+      }
+    }
+  });
+
+  test("operator clients are selected only by the authorization server whose metadata was fetched", async () => {
+    if (!available) return;
+    const operatorIssuer = "https://login.operator.example.test";
+    const operatorClient = {
+      clientId: "operator-client",
+      clientSecret: "operator-secret-fixture",
+      tokenEndpointAuthMethod: "client_secret_basic",
+    };
+    const start = async (
+      workspace: { accountId: string; workspaceId: string },
+      as: FakeAuthorizationServer,
+      mcp: { url: string },
+      overrides: Partial<Settings>,
+    ) => {
+      const response = await app(overrides).request(
+        `/v1/workspaces/${workspace.workspaceId}/connections/oauth/start`,
+        {
+          method: "POST",
+          headers: {
+            authorization: await bearer(workspace, "subject-a", ["connections:write"]),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            providerDomain: "operator-binding.example.com",
+            mcpUrl: mcp.url,
+            requestedScopes: ["documents:read"],
+            returnPath: "/integrations",
+          }),
+        },
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      return (await response.json()) as { state: string; authorizationUrl: string };
+    };
+
+    // Metadata served by another server that merely claims the operator issuer.
+    {
+      const workspace = await freshWorkspace();
+      const overrides = {
+        integrationsOauthClientsJson: JSON.stringify({ [operatorIssuer]: operatorClient }),
+      };
+      const as = startFakeAuthorizationServer({
+        issuer: operatorIssuer,
+        tokenEndpointAuthMethodsSupported: ["client_secret_basic", "none"],
+      });
+      const mcp = startTestMcpServer({
+        requiredAuthorization: "Bearer mcp-access-token",
+        unauthorizedAuthenticateHeader: `Bearer resource_metadata="${as.url}/.well-known/oauth-protected-resource"`,
+      });
+      try {
+        const body = await start(workspace, as, mcp, overrides);
+        const authorizationUrl = new URL(body.authorizationUrl);
+        expect(authorizationUrl.origin).toBe(as.url);
+        expect(authorizationUrl.searchParams.get("client_id")).not.toBe(operatorClient.clientId);
+        await publicApp(client.db, overrides).request(
+          `/v1/integrations/oauth/callback?code=abc&state=${encodeURIComponent(body.state)}`,
+        );
+        for (const [index, request] of as.tokenRequests.entries()) {
+          expect(request.get("client_id")).not.toBe(operatorClient.clientId);
+          expect(request.get("client_secret")).toBeNull();
+          expect(as.tokenRequestAuthHeaders[index]).toBeNull();
+        }
+
+        // A callback state naming the operator issuer for this server is refused too.
+        const tokenRequestsBefore = as.tokenRequests.length;
+        const state = createSignedState(STATE_SECRET, {
+          accountId: workspace.accountId,
+          workspaceId: workspace.workspaceId,
+          subjectId: "subject-a",
+          ownership: "personal",
+          personalOwnerVerified: true,
+          providerDomain: "operator-binding.example.com",
+          resource: mcp.url,
+          requestedScopes: [],
+          authorizeScopes: ["documents:read"],
+          encryptedPkceVerifier: encryptEnvironmentValue(rawKey, "verifier-operator-binding"),
+          clientId: operatorClient.clientId,
+          tokenEndpoint: `${as.url}/token`,
+          authorizationServer: as.url,
+          issuer: operatorIssuer,
+          clientRegistrationMethod: "operator",
+          tokenEndpointAuthMethod: operatorClient.tokenEndpointAuthMethod,
+          returnPath: "/integrations",
+        });
+        const refused = await publicApp(client.db, overrides).request(
+          `/v1/integrations/oauth/callback?code=abc&state=${encodeURIComponent(state)}`,
+        );
+        expect(refused.headers.get("location") ?? "").not.toContain("integration_oauth=success");
+        expect(as.tokenRequests).toHaveLength(tokenRequestsBefore);
+      } finally {
+        mcp.close();
+        as.close();
+      }
+    }
+
+    // The genuine authorization server still selects its operator client.
+    {
+      const workspace = await freshWorkspace();
+      const as = startFakeAuthorizationServer({
+        tokenEndpointAuthMethodsSupported: ["client_secret_basic", "none"],
+      });
+      const overrides = {
+        integrationsOauthClientsJson: JSON.stringify({ [as.url]: operatorClient }),
+      };
+      const mcp = startTestMcpServer({
+        requiredAuthorization: "Bearer mcp-access-token",
+        unauthorizedAuthenticateHeader: `Bearer resource_metadata="${as.url}/.well-known/oauth-protected-resource"`,
+      });
+      try {
+        const body = await start(workspace, as, mcp, overrides);
+        expect(new URL(body.authorizationUrl).searchParams.get("client_id")).toBe(
+          operatorClient.clientId,
+        );
+        const callback = await publicApp(client.db, overrides).request(
+          `/v1/integrations/oauth/callback?code=abc&state=${encodeURIComponent(body.state)}`,
+        );
+        expect(callback.status).toBe(302);
+        expect(callback.headers.get("location")).toContain("integration_oauth=success");
+        expect(as.tokenRequestAuthHeaders.at(-1)).toBe(
+          `Basic ${Buffer.from(`${operatorClient.clientId}:${operatorClient.clientSecret}`).toString("base64")}`,
+        );
       } finally {
         mcp.close();
         as.close();
@@ -5458,7 +6148,11 @@ describe("connections routes", () => {
       client_name: "Opengeni",
       redirect_uris: ["https://api.opengeni.test/v1/integrations/oauth/callback"],
       token_endpoint_auth_method: "none",
-      grant_types: ["authorization_code", "refresh_token"],
+      grant_types: [
+        "authorization_code",
+        "refresh_token",
+        "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      ],
       response_types: ["code"],
     });
   });

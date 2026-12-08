@@ -119,7 +119,7 @@ settings; nested objects are replacements, so merge desired changes with the
 read version.
 
 ```json
-{"sessionAgentDefaults":{"identity":"You are Acme's product assistant. Be brief and factual.","capabilities":"none"}}
+{"sessionAgentDefaults":{"capabilities":"none"}}
 ```
 
 ```bash
@@ -128,7 +128,9 @@ ogcurl GET "/v1/workspaces/$WORKSPACE_ID"
 ```
 
 SDK: `updateWorkspaceSettings(workspaceId, settings)`, `getWorkspace(workspaceId)`.
-Skip an unchanged desired configuration.
+Skip an unchanged desired configuration. Workspace defaults carry no identity
+(`sessionAgentDefaults.identity` is deprecated and ignored): set it in each
+session's `agent`.
 
 The proxy admits each resolved user on their first request. Only with explicit
 provisioning (advanced), admit an authenticated product user: save a UUID
@@ -230,7 +232,9 @@ the smoke session in step 7):
 
 Add write-only `headers` or the supported
 `connectionRef`; never place a secret in the URL. Read the created session's
-`effectiveToolPolicy`/`effectiveTools` and then actually call a safe product
+`effectiveToolPolicy`; for the full `effectiveTools` catalog use the backend
+`GET /v1/workspaces/{workspaceId}/sessions/{sessionId}/configuration` read
+(`sessions:control` plus session access). Then actually call a safe product
 tool. `requireApproval: true` asks on every call; `false` removes this local
 policy but not catalog floors; an array asks on those exact MCP tool names.
 To change an attached server's policy:

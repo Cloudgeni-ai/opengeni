@@ -144,28 +144,43 @@ async function withPickedWorkspaces<T>(write: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * The organization an owner or admin manages through this request (see
+ * requireOrganizationIntegrationAdmin); browser mutations must be same-origin.
+ */
+export async function requireOrganizationIntegrationScope(
+  c: Context,
+  deps: ApiRouteDeps,
+  organizationId: string | undefined,
+): Promise<{ accountId: string; subjectId: string; context: AccessContext }> {
+  const id = z.string().uuid().safeParse(organizationId);
+  if (!id.success) throw new HTTPException(422, { message: "invalid organization id" });
+  const context = await requireAccessContext(c, deps);
+  const accountId = id.data.toLowerCase();
+  let authorization: AccessGrantAuthorization | undefined;
+  if (!accountScopedApiKeyWorkspaceAuthority(context)) {
+    if (deps.settings.productAccessMode === "local") {
+      authorization = (await requireCanonicalLocalAccountAdministrator(c, deps, accountId))
+        .authorization;
+    } else {
+      const grant = context.workspaceGrants.find((candidate) => candidate.accountId === accountId);
+      if (grant) authorization = accessGrantAuthorizationFromContext(context, grant);
+    }
+  }
+  const subjectId = requireOrganizationIntegrationAdmin(context, accountId, authorization);
+  if (!accountScopedApiKeyWorkspaceAuthority(context) && !["GET", "HEAD"].includes(c.req.method))
+    requireSameOriginBrowserMutation(c, deps);
+  c.header("cache-control", "private, no-store");
+  return { accountId, subjectId, context };
+}
+
 export function registerOrganizationIntegrationRoutes(app: Hono, deps: ApiRouteDeps): void {
   const scope = async (c: Context) => {
-    const id = z.string().uuid().safeParse(c.req.param("organizationId"));
-    if (!id.success) throw new HTTPException(422, { message: "invalid organization id" });
-    const context = await requireAccessContext(c, deps);
-    const accountId = id.data.toLowerCase();
-    let authorization: AccessGrantAuthorization | undefined;
-    if (!accountScopedApiKeyWorkspaceAuthority(context)) {
-      if (deps.settings.productAccessMode === "local") {
-        authorization = (await requireCanonicalLocalAccountAdministrator(c, deps, accountId))
-          .authorization;
-      } else {
-        const grant = context.workspaceGrants.find(
-          (candidate) => candidate.accountId === accountId,
-        );
-        if (grant) authorization = accessGrantAuthorizationFromContext(context, grant);
-      }
-    }
-    const subjectId = requireOrganizationIntegrationAdmin(context, accountId, authorization);
-    if (!accountScopedApiKeyWorkspaceAuthority(context) && !["GET", "HEAD"].includes(c.req.method))
-      requireSameOriginBrowserMutation(c, deps);
-    c.header("cache-control", "private, no-store");
+    const { accountId, subjectId } = await requireOrganizationIntegrationScope(
+      c,
+      deps,
+      c.req.param("organizationId"),
+    );
     return { accountId, subjectId };
   };
   const { requireKey, requireDeployableUrl: requireUrl } = integrationRouteConfiguration(

@@ -181,6 +181,18 @@ folder, so the connections and registration are unchanged: no new enrollment
 and no new machine. Actions such as turning computer use off wait for a move
 in progress, so they apply to the agent as it then is.
 
+Turning it on in another workspace first tries the connection this computer
+already has: the host's `allowAgents` (normally `allowAgentsOnComputer` from
+`@opengeni/sdk/this-computer`) lets the person's agents use it there. When
+that workspace doesn't list the connection as the person's own, it throws
+`ComputerNotListedError` (`code: "computer_not_listed"`), an expected answer,
+and the computer is set up as new for that workspace. Only that error does so;
+any other failure is reported and never turns into a second enrollment of the
+same computer. A host that calls `allowAgentsOnComputer` on its server should
+pass the code on (for example as a `404` carrying it) instead of answering
+`500`, and rethrow it to `@opengeni/agent-host` with the same `code`;
+`isComputerNotListedError` recognizes either form.
+
 The computer never has two agents or none:
 
 - The helper must keep running, with the same process, for the whole settle

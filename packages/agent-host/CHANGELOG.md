@@ -1,5 +1,508 @@
 # @opengeni/agent-host
 
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/sdk@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/sdk@6.46.1
+
+## 6.46.0
+
+### Patch Changes
+
+- Updated dependencies [f7f8bcb]
+- Updated dependencies [6e8b232]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [aa863a7]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [d3122ae]
+- Updated dependencies [03f8484]
+- Updated dependencies [ab466be]
+- Updated dependencies [2abbfc8]
+- Updated dependencies [12bfd00]
+- Updated dependencies [641c896]
+- Updated dependencies [92a123a]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [8d971d0]
+- Updated dependencies [4ce4d70]
+- Updated dependencies [1cb7489]
+- Updated dependencies [8ba3032]
+- Updated dependencies [11788d3]
+  - @opengeni/sdk@6.46.0
+
+## 6.45.1
+
+### Patch Changes
+
+- @opengeni/sdk@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- e2a6007: `allowAgentsOnComputer` from `@opengeni/sdk/this-computer` now throws the exported `ComputerNotListedError` (`code: "computer_not_listed"`, same message) when the workspace doesn't list the computer's connection as the person's own, so hosts can tell this expected answer from a real failure with `isComputerNotListedError` instead of matching text. `@opengeni/agent-host` sets the computer up as new in another workspace only on that error; any other failure to let agents in is reported instead of enrolling the computer a second time. Both packages export the error, its code and the check.
+- Updated dependencies [e2a6007]
+  - @opengeni/sdk@6.45.0
+
+## 6.44.0
+
+### Patch Changes
+
+- Updated dependencies [eb6c41f]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [da4e39d]
+- Updated dependencies [e0a40f3]
+- Updated dependencies [14e743f]
+- Updated dependencies [93ab3bf]
+- Updated dependencies [c59e09a]
+  - @opengeni/sdk@6.44.0
+
+## 6.43.0
+
+### Patch Changes
+
+- Updated dependencies [bc56bf0]
+- Updated dependencies [240a57e]
+- Updated dependencies [2d054b6]
+- Updated dependencies [b9a1fd6]
+- Updated dependencies [78df5ae]
+- Updated dependencies [1450728]
+- Updated dependencies [214dec3]
+- Updated dependencies [3b59865]
+  - @opengeni/sdk@6.43.0
+
+## 6.42.1
+
+### Patch Changes
+
+- @opengeni/sdk@6.42.1
+
+## 6.42.0
+
+### Patch Changes
+
+- Updated dependencies [9d0896d]
+- Updated dependencies [bf87544]
+- Updated dependencies [cd461f0]
+- Updated dependencies [42dc05c]
+- Updated dependencies [826dcce]
+- Updated dependencies [b7064b0]
+- Updated dependencies [ebca2a8]
+  - @opengeni/sdk@6.42.0
+
+## 6.41.0
+
+### Patch Changes
+
+- Updated dependencies [bbbeecf]
+  - @opengeni/sdk@6.41.0
+
+## 6.40.0
+
+### Patch Changes
+
+- Updated dependencies [8a8579a]
+- Updated dependencies [2a4f625]
+  - @opengeni/sdk@6.40.0
+
+## 6.39.0
+
+### Patch Changes
+
+- Updated dependencies [e4598af]
+- Updated dependencies [e4598af]
+- Updated dependencies [fb71d94]
+- Updated dependencies [b8a49e1]
+  - @opengeni/sdk@6.39.0
+
+## 6.38.0
+
+### Patch Changes
+
+- Updated dependencies [f1289fa]
+- Updated dependencies [5b2cd0d]
+- Updated dependencies [b193d0c]
+- Updated dependencies [47f4951]
+- Updated dependencies [b902e4e]
+  - @opengeni/sdk@6.38.0
+
+## 6.37.3
+
+### Patch Changes
+
+- @opengeni/sdk@6.37.3
+
+## 6.37.2
+
+### Patch Changes
+
+- @opengeni/sdk@6.37.2
+
+## 6.37.1
+
+### Patch Changes
+
+- @opengeni/sdk@6.37.1
+
+## 6.37.0
+
+### Patch Changes
+
+- Updated dependencies [c778f4a]
+- Updated dependencies [a2ad192]
+- Updated dependencies [ee17f5d]
+- Updated dependencies [9f7efdb]
+- Updated dependencies [a0b9135]
+  - @opengeni/sdk@6.37.0
+
+## 6.36.0
+
+### Patch Changes
+
+- 7c70b38: Show an app-managed computer as connecting while its local agent is running but the server reports it offline.
+- Updated dependencies [f2c07c2]
+- Updated dependencies [8ace4d4]
+- Updated dependencies [27832fd]
+- Updated dependencies [27832fd]
+- Updated dependencies [27832fd]
+- Updated dependencies [59235cb]
+- Updated dependencies [b1abd39]
+- Updated dependencies [e765d11]
+- Updated dependencies [4e1a07f]
+- Updated dependencies [86bef5d]
+- Updated dependencies [55539f1]
+- Updated dependencies [66fc51d]
+- Updated dependencies [db606a9]
+- Updated dependencies [27832fd]
+- Updated dependencies [f2c07c2]
+- Updated dependencies [b1abd39]
+- Updated dependencies [837e58f]
+- Updated dependencies [b7b28cf]
+- Updated dependencies [92fb3ca]
+  - @opengeni/sdk@6.36.0
+
+## 6.35.0
+
+### Patch Changes
+
+- b626e29: Branded browser extensions use their own native host registration so they can run alongside Opengeni Browser and connect to their own desktop runtime. Update the branded extension and its agent together; the standard Opengeni Browser host name is unchanged.
+- Updated dependencies [5fe41ba]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [7eda7f0]
+- Updated dependencies [fa938cd]
+- Updated dependencies [e7eb28c]
+- Updated dependencies [5c3c4e6]
+- Updated dependencies [8bf1ec2]
+  - @opengeni/sdk@6.35.0
+
+## 6.34.0
+
+### Patch Changes
+
+- Updated dependencies [e292b4a]
+  - @opengeni/sdk@6.34.0
+
+## 6.33.0
+
+### Patch Changes
+
+- Updated dependencies [03d58fd]
+  - @opengeni/sdk@6.33.0
+
+## 6.32.0
+
+### Patch Changes
+
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+- Updated dependencies [afb7be7]
+  - @opengeni/sdk@6.32.0
+
+## 6.31.1
+
+### Patch Changes
+
+- @opengeni/sdk@6.31.1
+
+## 6.31.0
+
+### Patch Changes
+
+- Updated dependencies [cafa73f]
+- Updated dependencies [993bd7b]
+- Updated dependencies [46d677b]
+  - @opengeni/sdk@6.31.0
+
+## 6.30.1
+
+### Patch Changes
+
+- @opengeni/sdk@6.30.1
+
+## 6.30.0
+
+### Patch Changes
+
+- Updated dependencies [133db2c]
+- Updated dependencies [df0c5ac]
+  - @opengeni/sdk@6.30.0
+
+## 6.29.2
+
+### Patch Changes
+
+- @opengeni/sdk@6.29.2
+
+## 6.29.1
+
+### Patch Changes
+
+- Updated dependencies [5b05b73]
+- Updated dependencies [825e714]
+  - @opengeni/sdk@6.29.1
+
+## 6.29.0
+
+### Patch Changes
+
+- @opengeni/sdk@6.29.0
+
+## 6.28.0
+
+### Patch Changes
+
+- @opengeni/sdk@6.28.0
+
+## 6.27.1
+
+### Patch Changes
+
+- @opengeni/sdk@6.27.1
+
+## 6.27.0
+
+### Patch Changes
+
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+- Updated dependencies [5d63995]
+  - @opengeni/sdk@6.27.0
+
+## 6.26.0
+
+### Patch Changes
+
+- Updated dependencies [6d7ea1e]
+- Updated dependencies [c8efcb0]
+- Updated dependencies [20e4937]
+  - @opengeni/sdk@6.26.0
+
+## 6.25.0
+
+### Patch Changes
+
+- Updated dependencies [e126cb5]
+- Updated dependencies [81570f9]
+- Updated dependencies [bfd2970]
+  - @opengeni/sdk@6.25.0
+
+## 6.24.1
+
+### Patch Changes
+
+- Updated dependencies [e5ce845]
+  - @opengeni/sdk@6.24.1
+
+## 6.24.0
+
+### Patch Changes
+
+- e6c9e45: A Connected Machine background command no longer reads as running for minutes after it finished when its session switched to another machine and back, and its output keeps flowing to the session after such a switch. When a reader attached to a command that had produced a large backlog (thousands of output frames, for example a test run that finished while the session was elsewhere), the agent sent the whole backlog into its 1,024-frame output queue at once and dropped every frame past the queue's depth, including the exit frame. Nothing re-sent them until the reader's 30-second silence check, which recovered about one queue's worth per check, so collecting a 6,600-frame command took more than three minutes, and a large enough backlog could never be collected within one collector's claim. The agent now holds its next frame while the queue is full and sends it as soon as the queue drains, so nothing is dropped for want of room. Collectors store replayed output a batch per transaction instead of one transaction per frame, so a retry that replays frames an earlier collector already stored gets further each time. A look at a running command now follows its attachment until it holds everything the machine had retained when it attached, instead of stopping after a quarter of a second with the same prefix every time, and `command_read`/`command_wait` in a later attempt read a running command from the machine its ledger names (not the session's current machine). `readExisting` takes an `untilCaughtUp` option, `appendSessionCommandOutputs` stores several chunks of one command in one transaction, and `connectedCommandOutputLook` reads a session's running command from its ledger locator.
+  - @opengeni/sdk@6.24.0
+
+## 6.23.0
+
+### Patch Changes
+
+- Updated dependencies [f6a7c28]
+  - @opengeni/sdk@6.23.0
+
+## 6.22.0
+
+### Patch Changes
+
+- aff49c5: The agent ships the embedded browser controller whose browser checkpoints leave sites' service worker caches behind, so pausing and resuming a managed browser for a large web app moves a few MB instead of hundreds.
+- 3bf1c71: A Connected Machine command's completion no longer reaches its session minutes late on a slow uplink. The agent sent the few-byte completion notice, its retries and its operation inventory through the same first-in-first-out connection as command output, so the notice waited behind every output frame already queued (or was dropped from a full queue) until the next reconnect. The agent now sends them on its control connection, repeating an unacknowledged completion with every heartbeat. Opengeni's collector also used to give up on a completed command's output after five seconds without it, attach again (queuing the same frames once more) and back off for up to five minutes; it now follows one attachment until the exit arrives or its claim budget ends. `replayConnectedCommandOutput` requires a deadline for terminal replays. Failed completion, inventory collection, probe, settlement and output release warnings now carry a closed `reason` code (`claim_deadline`, `exit_frontier_not_reached`, `exit_frontier_mismatch`, `output_transport_unavailable`, `control_<code>`, `database_<sqlstate>` or `unclassified`), exported by the new `connectedCommandFailureReason`, since telemetry does not export error text.
+- Updated dependencies [d50092b]
+  - @opengeni/sdk@6.22.0
+
+## 6.21.0
+
+### Patch Changes
+
+- Updated dependencies [ef4c334]
+- Updated dependencies [6ac2cd4]
+  - @opengeni/sdk@6.21.0
+
+## 6.20.1
+
+### Patch Changes
+
+- @opengeni/sdk@6.20.1
+
+## 6.20.0
+
+### Patch Changes
+
+- Updated dependencies [c624443]
+- Updated dependencies [e37485b]
+  - @opengeni/sdk@6.20.0
+
+## 6.19.0
+
+### Patch Changes
+
+- 65cb26f: Agent 0.1.161 ships the embedded browser controller that relaunches a managed browser whose process was killed while the controller was stopping, instead of refusing it permanently.
+- 227650c: A Connected Machine update the server stops hearing about no longer stays stuck. An update outlives the connection its request arrived on, since each connection lasts only as long as its five-minute broker credential, but the agent sent its progress through that connection, so progress after it closed could be lost: a failed or still-waiting update could read as `waiting_for_idle` with no blockers for good, on the release promoted back then, and the server never asked again because an accepted update was the agent's to finish. The agent now reports update progress through its current connection. The server treats an unfinished update it has not heard about for 30 minutes (an unanswered request after 10) as lost, and the next heartbeat, or Update now, replaces it with a request for the release promoted now. An agent still carrying the old update refuses it as busy updating and is asked again later. `beginEnrollmentAgentUpdate` takes an optional `replaceUnfinishedBefore` for this.
+- Updated dependencies [a85adef]
+  - @opengeni/sdk@6.19.0
+
+## 6.18.0
+
+### Patch Changes
+
+- bd21ead: A finished command no longer keeps a file descriptor open while the agent holds its output. When a command's output spills to disk, the agent kept the spool segment's append handle open until the output was released or evicted, so every completed command waiting for its final acknowledgement held one descriptor. Retained results can number in the thousands, which a 1024 soft limit can't cover. A busy sandbox then hit `EMFILE` and couldn't start `/bin/sh` for new commands. Writing the command's exit record now closes the handle, and reads open their own as before. Running commands are unchanged.
+- Updated dependencies [f313a0e]
+- Updated dependencies [6813960]
+- Updated dependencies [9188c1d]
+- Updated dependencies [3105a8b]
+- Updated dependencies [a16189c]
+  - @opengeni/sdk@6.18.0
+
+## 6.17.0
+
+### Patch Changes
+
+- Updated dependencies [43aa19d]
+- Updated dependencies [deccb54]
+- Updated dependencies [389de66]
+- Updated dependencies [42ef2a2]
+- Updated dependencies [241ce71]
+  - @opengeni/sdk@6.17.0
+
+## 6.16.0
+
+### Patch Changes
+
+- Updated dependencies [86e5358]
+  - @opengeni/sdk@6.16.0
+
+## 6.15.0
+
+### Patch Changes
+
+- Updated dependencies [708848c]
+- Updated dependencies [60d067d]
+- Updated dependencies [f92ff08]
+- Updated dependencies [060c983]
+- Updated dependencies [bf804ef]
+- Updated dependencies [6a5023d]
+- Updated dependencies [02ac654]
+- Updated dependencies [b0fce89]
+- Updated dependencies [9885d37]
+- Updated dependencies [7a83f9b]
+  - @opengeni/sdk@6.15.0
+
+## 6.14.0
+
+### Patch Changes
+
+- Updated dependencies [c976c87]
+- Updated dependencies [904eae7]
+- Updated dependencies [7c926f8]
+  - @opengeni/sdk@6.14.0
+
+## 6.13.0
+
+### Patch Changes
+
+- Updated dependencies [1c7aa2a]
+  - @opengeni/sdk@6.13.0
+
+## 6.12.0
+
+### Patch Changes
+
+- Updated dependencies [64fd53f]
+- Updated dependencies [2e7c01e]
+- Updated dependencies [281af3a]
+- Updated dependencies [e9222e0]
+- Updated dependencies [8cc1ddd]
+- Updated dependencies [98938f0]
+- Updated dependencies [3929153]
+- Updated dependencies [2e1e9c6]
+- Updated dependencies [2e749ad]
+- Updated dependencies [fcdf7de]
+- Updated dependencies [bee1e4c]
+- Updated dependencies [65e1fb9]
+- Updated dependencies [c0b9f88]
+  - @opengeni/sdk@6.12.0
+
+## 6.11.0
+
+### Patch Changes
+
+- cd52481: A command's `kill -1` no longer takes a Linux Connected Machine agent offline. `kill -1` signals every process of the user, so the agent stopped, and a foreground agent's keeper stopped it for good. The agent now keeps running when one of its own commands sends it `SIGTERM` or `SIGINT`, including from a short-lived sender that already exited while a command was running or had just ended. The keeper ignores stop signals from the agent's commands, lets the agent decide about senders that already exited, and starts again an agent such a signal ended (`SIGHUP`, `SIGQUIT`, `SIGUSR2`). Nothing is blocked: the command still receives every signal, and the service manager, the desktop app, Ctrl-C, `opengeni-agent stop` or a `kill` from a shell outside the agent's commands still stop it. On Windows each command now runs on a hidden console of its own, so a Ctrl-C event a command sends to its whole console no longer stops the agent. `kill 0` and `kill -<group>` already reached only the command's own process group; a new test keeps it that way.
+- d677983: A workspace root or home folder that the machine agent (0.1.155) creates again is now complete before any command can start in it. Before, the folder appeared first and got its owner and mode afterwards, so a command racing to start there could begin in a folder still owned by the agent with the agent's umask mode. If the agent couldn't give a run-as user's home to that user, it left that half-made folder behind, and the command ran in it. On Linux and macOS the agent now makes the folder under a private name, sets its owner and mode, and moves it into place without replacing anything. If the owner can't be set, the agent removes it and that one command fails as not found. When the agent can't make a missing folder again, that not-found error now also says why, for example "(it was missing and creating it again failed: Permission denied (os error 13))". On macOS, the developer-tools check behind the Git identity probe now also uses the agent's retained `/dev/null`, so it keeps working when `/dev/null` was removed.
+- 42cd370: When the separately installed Opengeni Agent runs this computer, the desktop app now reports which machine it is in the workspace. Its status left the enrollment out in that case, so Settings › Computer use could not find the computer in the machine list and showed screen control and Chrome as Off while agents were using both, and the Runs on menu did not mark the computer as "This computer". The app-run case already reported it.
+- Updated dependencies [9bb1b56]
+- Updated dependencies [7e92bda]
+- Updated dependencies [71395d6]
+- Updated dependencies [d8e2bbc]
+- Updated dependencies [a505ce8]
+- Updated dependencies [840a780]
+- Updated dependencies [9d52126]
+- Updated dependencies [2a02889]
+- Updated dependencies [888aaf5]
+- Updated dependencies [d96bc4d]
+- Updated dependencies [7ab60df]
+- Updated dependencies [e10e748]
+- Updated dependencies [1b8dc89]
+- Updated dependencies [7d86f8b]
+- Updated dependencies [3f64150]
+- Updated dependencies [486e0bf]
+- Updated dependencies [cd349e6]
+- Updated dependencies [ba482ea]
+- Updated dependencies [6abf872]
+- Updated dependencies [b1b8f58]
+- Updated dependencies [6d81049]
+- Updated dependencies [57748cf]
+- Updated dependencies [3b81d9b]
+- Updated dependencies [d355388]
+- Updated dependencies [d8e2bbc]
+- Updated dependencies [b9523c1]
+- Updated dependencies [cf9358a]
+  - @opengeni/sdk@6.11.0
+
 ## 6.10.0
 
 ### Patch Changes

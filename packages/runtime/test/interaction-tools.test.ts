@@ -36,7 +36,6 @@ import {
 } from "../src/interaction-tools";
 import { computerObservationText } from "../src/computer-model-text";
 import { MCP_MAX_TOOL_RESULT_BYTES, mcpSerializedSizeBytes } from "../src/mcp-network";
-import { modelToolResultFits } from "../src/tool-result-spill";
 
 const accountId = randomUUID();
 const workspaceId = randomUUID();
@@ -48,6 +47,25 @@ const computerSessionId = randomUUID();
 const now = "2026-08-10T12:00:00.000Z";
 
 describe("interaction attempt tools", () => {
+  test("browser_open offers ephemeral contexts only where the server accepts them", () => {
+    const browserOpen = (ephemeralBrowserContexts?: boolean) =>
+      createInteractionAttemptToolDefinitions({
+        transport: unusedTransport(),
+        workspaceId,
+        sessionId,
+        selectedTools: ["browser_open"],
+        permissions: ["sessions:control"],
+        ...(ephemeralBrowserContexts === undefined ? {} : { ephemeralBrowserContexts }),
+      }).find((tool) => tool.identity.toolName === "browser_open")!;
+    for (const tool of [browserOpen(), browserOpen(false)]) {
+      expect(tool.description).not.toContain("ephemeral_context");
+      expect((tool.inputSchema.properties as Record<string, unknown>).storageMode).toBeUndefined();
+    }
+    const enabled = browserOpen(true);
+    expect(enabled.description).toContain("storageMode=ephemeral_context");
+    expect((enabled.inputSchema.properties as Record<string, unknown>).storageMode).toBeDefined();
+  });
+
   test("every native CUA tool exposes one top-level object schema", () => {
     const definitions = createInteractionAttemptToolDefinitions({
       transport: partialTransport({ callNativeComputerTool: async () => ({}) as never }),
@@ -396,6 +414,39 @@ describe("interaction attempt tools", () => {
       "An upload action takes paths of files in this session's workspace",
     );
     expect(act.description).toContain("a sandbox_file_publish artifactId");
+  });
+
+  test("browser_act does not expose the viewer-only viewport fit mode", () => {
+    const [act] = createInteractionAttemptToolDefinitions({
+      workspaceId,
+      sessionId,
+      selectedTools: ["browser_act"],
+      permissions: ["sessions:control"],
+      transport: partialTransport({}),
+    });
+    const schema = JSON.stringify(act!.inputSchema);
+    expect(schema).toContain('"viewport"');
+    expect(schema).not.toContain('"fit"');
+  });
+
+  test("computer_observe and browser_screenshot both say how to save the screenshot to a file", () => {
+    const definitions = createInteractionAttemptToolDefinitions({
+      workspaceId,
+      sessionId,
+      selectedTools: ["computer_observe", "browser_screenshot"],
+      permissions: ["sessions:read", "sessions:control"],
+      transport: partialTransport({}),
+    });
+    const description = (name: string) =>
+      definitions.find((definition) => definition.modelName === `interaction__${name}`)!
+        .description;
+    expect(description("browser_screenshot")).toContain("tab.screenshot({saveTo})");
+    expect(description("computer_observe")).toContain(
+      "computer.targets.use(targetId).screenshot({saveTo})",
+    );
+    for (const name of ["computer_observe", "browser_screenshot"]) {
+      expect(description(name)).toContain("--save-image <path>");
+    }
   });
 
   test("browser and computer entry tools tell the model to solve CAPTCHAs itself", () => {
@@ -1161,7 +1212,6 @@ describe("interaction attempt tools", () => {
     const model = await discover("model");
     expect(model.isError).not.toBe(true);
     expect(mcpSerializedSizeBytes(model)).toBeLessThanOrEqual(768 * 1024);
-    expect(modelToolResultFits(model)).toBe(true);
     const selected = model.structuredContent as {
       browsers: BrowserSession[];
       computers: ComputerSession[];
@@ -1806,6 +1856,130 @@ describe("interaction attempt tools", () => {
     },
   );
 
+  describe("a browser the default open would reuse but that can never be continued", () => {
+    const replacementId = randomUUID();
+    const unavailable = () =>
+      new OpenGeniApiError(
+        409,
+        JSON.stringify({
+          error: {
+            code: "conflict",
+            message:
+              "Current browser is unavailable: its last launch has no completed record of a browser process, so its working copy cannot be continued. Its browser record and recovery state are preserved",
+            retryable: false,
+          },
+        }),
+      );
+    const scenario = (refusal: string | null) => {
+      const dead = discoveredBrowserSession(browserSessionId, sessionId);
+      dead.lifecycle = "active";
+      dead.controller = {
+        controllerId: "synthetic-controller",
+        controllerGeneration: "controller-1",
+        placementInstanceId: "placement-1",
+      };
+      const replacement = discoveredBrowserSession(replacementId, sessionId);
+      replacement.lifecycle = "active";
+      replacement.controller = {
+        controllerId: "synthetic-controller",
+        controllerGeneration: "controller-2",
+        placementInstanceId: "placement-1",
+      };
+      const target = { ...browserTarget(), browserSessionId: replacementId };
+      const creates: Array<{ operationId: string }> = [];
+      const ended: string[] = [];
+      const definitions = createInteractionAttemptToolDefinitions({
+        transport: {
+          ...partialTransport({
+            getBrowserSession: async () => dead,
+            listBrowserSessions: async () => ({ revision: 1, sessions: [dead] }),
+            listBrowserTargets: async (_workspaceId, id) => {
+              if (id === browserSessionId) throw unavailable();
+              return {
+                browserSessionId: id,
+                controllerGeneration: "controller-2",
+                targets: [target],
+              };
+            },
+            observeBrowserTarget: async () => browserObservation(target),
+            createBrowserSession: async (_workspaceId, request) => {
+              creates.push(request as unknown as { operationId: string });
+              return { session: replacement } as never;
+            },
+            controlBrowserSessionLifecycle: async (_workspaceId, id) => {
+              ended.push(id);
+              throw new Error("the old browser must be kept");
+            },
+          }),
+          inspectBrowserSessionWorkingCopy: async () =>
+            ({
+              browserSessionId,
+              controllerGeneration: "controller-1",
+              adoptable: refusal === null,
+              refusal,
+              explanation: "synthetic",
+              manifest: null,
+              platformSupported: true,
+              profileIdentityMatches: null,
+              profileInUse: false,
+              receipt: null,
+              freshness: { status: "unknown", latestCheckpointAt: null },
+              activeAdoption: null,
+            }) as never,
+        },
+        workspaceId,
+        sessionId,
+        selectedTools: ["browser_open"],
+        permissions: ["sessions:control"],
+      });
+      const operationId = randomUUID();
+      const open = async (input: Record<string, unknown>) =>
+        await definitions[0]!.execute(input, {
+          operationId,
+          caller: { kind: "model", subjectId: "model:test" },
+        });
+      return { open, creates, ended, operationId };
+    };
+    const text = (result: { content: Array<{ type: string; text?: string }> }) =>
+      result.content.flatMap((part) => (part.type === "text" ? [part.text!] : [])).join("\n");
+
+    test("is replaced by a new browser, and the result says so", async () => {
+      const { open, creates, ended, operationId } = scenario("receipt_not_adoptable");
+      const result = await open({});
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        session: { id: replacementId, lifecycle: "active" },
+      });
+      expect(creates).toHaveLength(1);
+      // Its own operation, not the one this call's ID names.
+      expect(creates[0]!.operationId).not.toBe(operationId);
+      expect(ended).toEqual([]);
+      expect(text(result as never)).toContain(
+        `BrowserSession ${browserSessionId} cannot be continued (its last launch left no record of a running browser), so this opened a new browser, BrowserSession ${replacementId}, without its sign-ins and tabs. The old one is kept; use the new ID from now on.`,
+      );
+    });
+
+    test.each([
+      ["a copy that can be adopted", null],
+      ["a copy a process may still use", "process_state_unknown"],
+    ])("is not replaced over %s", async (_label, refusal) => {
+      const { open, creates } = scenario(refusal);
+      const result = await open({});
+      expect(result).toMatchObject({
+        isError: true,
+        structuredContent: { error: { code: "conflict" } },
+      });
+      expect(creates).toEqual([]);
+    });
+
+    test("named by its ID, it is not replaced", async () => {
+      const { open, creates } = scenario("receipt_not_adoptable");
+      const result = await open({ browserSessionId });
+      expect(result).toMatchObject({ isError: true });
+      expect(creates).toEqual([]);
+    });
+  });
+
   describe("a stopped browser whose working directory was moved, copied or restored", () => {
     const digest = "ab".repeat(32);
     const inspection = (overrides: Record<string, unknown> = {}) => ({
@@ -2279,6 +2453,80 @@ describe("interaction attempt tools", () => {
       );
     },
   );
+
+  test("browser_open naming a session in the person's Chrome that still read as active when Chrome had reconnected continues in that profile", async () => {
+    // The server ends such a session only when it is next used (here, by the
+    // tab read), so the open first sees it active.
+    const deviceId = randomUUID();
+    const replacementId = randomUUID();
+    const stale = discoveredBrowserSession(browserSessionId, sessionId);
+    stale.lifecycle = "active";
+    stale.placement = { kind: "attached_device", deviceId };
+    stale.controller = {
+      controllerId: "opengeni-browserd",
+      controllerGeneration: "controller-1",
+      placementInstanceId: "chrome-generation-1",
+    };
+    const replacement = discoveredBrowserSession(replacementId, sessionId);
+    replacement.lifecycle = "active";
+    replacement.placement = { kind: "attached_device", deviceId };
+    replacement.controller = {
+      controllerId: "opengeni-browserd",
+      controllerGeneration: "controller-2",
+      placementInstanceId: "chrome-generation-2",
+    };
+    const target = { ...browserTarget(), browserSessionId: replacementId };
+    let ended = false;
+    const creates: Array<Record<string, unknown>> = [];
+    const definitions = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        getBrowserSession: async (_workspaceId, id) =>
+          id === browserSessionId
+            ? ended
+              ? reconnectedAttachedBrowser(deviceId)
+              : stale
+            : replacement,
+        listBrowserSessions: async () => ({ revision: 1, sessions: [] }),
+        createBrowserSession: async (_workspaceId, request) => {
+          creates.push(request as unknown as Record<string, unknown>);
+          return { session: replacement } as never;
+        },
+        listBrowserTargets: async (_workspaceId, id) => {
+          if (id === browserSessionId) {
+            ended = true;
+            throw new OpenGeniApiError(409, "BrowserSession controller authority changed");
+          }
+          return {
+            browserSessionId: replacementId,
+            controllerGeneration: "controller-2",
+            targets: [target],
+          };
+        },
+        observeBrowserTarget: async () => browserObservation(target),
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["browser_open"],
+      permissions: ["sessions:read", "sessions:control"],
+    });
+    const result = await definitions[0]!.execute(
+      { browserSessionId },
+      { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
+    );
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      session: { id: replacementId, lifecycle: "active" },
+    });
+    expect(creates).toEqual([
+      expect.objectContaining({ placement: { kind: "attached_device", deviceId } }),
+    ]);
+    const text = result.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n");
+    expect(text).toContain(
+      `BrowserSession ${browserSessionId} ended when the person's Chrome reconnected; this continues in the same Chrome profile as BrowserSession ${replacementId}. Use the new ID from now on.`,
+    );
+  });
 
   test.each([
     ["browser_observe", { targetId: "tab-1" }],
@@ -3415,6 +3663,10 @@ describe("interaction attempt tools", () => {
         bridges?: Array<{ enrollmentId: string; sandboxId: string | null; machineName: string }>;
         activeSandboxId?: string | null;
         sessions?: BrowserSession[];
+        /** The agent also has the Connect card tool. */
+        cardTool?: boolean;
+        /** The deployment's own browser extension. */
+        browserExtension?: { name: string; installUrl: string };
       } = {},
     ) => {
       let createRequest: Record<string, unknown> | null = null;
@@ -3452,9 +3704,12 @@ describe("interaction attempt tools", () => {
         },
         workspaceId,
         sessionId,
-        selectedTools: ["browser_open"],
+        selectedTools: machines.cardTool
+          ? ["browser_open", "capability_authorization_request"]
+          : ["browser_open"],
         permissions: ["sessions:control"],
         ...(postSetupCard ? { postSetupCard } : {}),
+        ...(machines.browserExtension ? { browserExtension: machines.browserExtension } : {}),
       });
       const result = await definitions[0]!.execute(
         { placement: { kind: "attached_device" } },
@@ -3514,7 +3769,9 @@ describe("interaction attempt tools", () => {
       const { result, createRequest } = await open([gone], undefined, { sessions: [stale] });
       expect(createRequest).toBeNull();
       expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.structuredContent)).toContain("No Chrome profile is connected");
+      expect(JSON.stringify(result.structuredContent)).toContain(
+        "Their own Chrome isn't connected right now",
+      );
       expect(JSON.stringify(result.structuredContent)).not.toContain(stale.id);
     });
 
@@ -3596,16 +3853,20 @@ describe("interaction attempt tools", () => {
     });
 
     test("explains how to connect Chrome when no profile is connected", async () => {
-      const { result, createRequest } = await open([
-        profile("Old", "2026-10-15T11:00:00.000Z", { state: "disconnected" }),
-      ]);
+      const { result, createRequest } = await open(
+        [profile("Old", "2026-10-15T11:00:00.000Z", { state: "disconnected" })],
+        undefined,
+        { cardTool: true },
+      );
       expect(createRequest).toBeNull();
       expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.structuredContent)).toContain("No Chrome profile is connected");
+      expect(JSON.stringify(result.structuredContent)).toContain(
+        "Their own Chrome isn't connected right now",
+      );
       expect(JSON.stringify(result.structuredContent)).toContain("attached_browser_unavailable");
       // Without a card poster, the model is told to post the card itself.
       expect(JSON.stringify(result.structuredContent)).toContain(
-        "capability_authorization_request (capabilityId api:connected-machine)",
+        "capability_authorization_request (capabilityId api:connected-machine), and tell them",
       );
     });
 
@@ -3614,7 +3875,7 @@ describe("interaction attempt tools", () => {
       const chatUrl = "https://app.example.test/workspaces/w/sessions/s";
       const { result, createRequest } = await open([], async (blocker, toolName) => {
         posted.push({ code: blocker.code, purpose: blocker.purpose, toolName });
-        return { chatUrl };
+        return { reader: "elsewhere", chatUrl };
       });
       expect(posted).toEqual([
         { code: "attached_browser_unavailable", purpose: "chrome", toolName: "browser_open" },
@@ -3623,11 +3884,38 @@ describe("interaction attempt tools", () => {
       expect(result.isError).toBe(true);
       const text = JSON.stringify(result.structuredContent);
       expect(text).toContain("attached_browser_unavailable");
-      expect(text).toContain("No Chrome profile is connected");
+      expect(text).toContain("Their own Chrome isn't connected right now");
       expect(text).toContain("A card that fixes this is now posted in this chat");
       expect(text).toContain("do not post another card");
       expect(text).toContain(chatUrl);
       expect(text).not.toContain("capability_authorization_request");
+    });
+
+    test("in a host app, points to the card without a product name, link or jargon", async () => {
+      const { result } = await open([], async () => ({ reader: "here", chatUrl: null }), {
+        browserExtension: { name: "Host Browser", installUrl: "https://host.example.test/ext" },
+      });
+      expect(result.isError).toBe(true);
+      const text = JSON.stringify(result.structuredContent);
+      expect(text).toContain("attached_browser_unavailable");
+      expect(text).toContain("A card that fixes this is now posted in this chat");
+      expect(text).toContain("tell them in one short, plain sentence to use it");
+      expect(text).not.toContain("Opengeni");
+      expect(text).not.toContain("http");
+      expect(text).not.toContain("Chrome profile");
+      expect(text).not.toContain("somewhere else");
+    });
+
+    test("without a card, a host app's own extension is the next step", async () => {
+      const { result } = await open([], async () => null, {
+        cardTool: true,
+        browserExtension: { name: "Host Browser", installUrl: "https://host.example.test/ext" },
+      });
+      const text = JSON.stringify(result.structuredContent);
+      expect(text).toContain("Offer the fix in this reply");
+      expect(text).toContain("https://host.example.test/ext");
+      expect(text).not.toContain("chromewebstore.google.com");
+      expect(text).not.toContain("Opengeni");
     });
 
     test("asks the model to offer the fix when the card can't be posted", async () => {
@@ -3637,16 +3925,21 @@ describe("interaction attempt tools", () => {
           throw new Error("turn replaced");
         },
       ]) {
-        const { result } = await open([], poster);
-        expect(result.isError).toBe(true);
-        const text = JSON.stringify(result.structuredContent);
-        expect(text).toContain("attached_browser_unavailable");
-        expect(text).not.toContain("now posted in this chat");
-        expect(text).toContain("Offer the fix in this reply");
-        expect(text).toContain(
-          "capability_authorization_request (capabilityId api:connected-machine)",
-        );
-        expect(text).toContain("chromewebstore.google.com");
+        for (const cardTool of [true, false]) {
+          const { result } = await open([], poster, { cardTool });
+          expect(result.isError).toBe(true);
+          const text = JSON.stringify(result.structuredContent);
+          expect(text).toContain("attached_browser_unavailable");
+          expect(text).not.toContain("now posted in this chat");
+          expect(text).toContain("Offer the fix in this reply");
+          // The card tool is named only to an agent that has it.
+          if (cardTool)
+            expect(text).toContain(
+              "capability_authorization_request (capabilityId api:connected-machine)",
+            );
+          else expect(text).not.toContain("capability_authorization_request");
+          expect(text).toContain("chromewebstore.google.com");
+        }
       }
     });
 
@@ -3654,7 +3947,7 @@ describe("interaction attempt tools", () => {
       let posts = 0;
       const { result } = await open([profile("Personal", "2026-10-15T10:00:00.000Z")], async () => {
         posts += 1;
-        return { chatUrl: null };
+        return { reader: "here", chatUrl: null };
       });
       expect(result.isError).toBeFalsy();
       expect(posts).toBe(0);
@@ -3668,6 +3961,48 @@ describe("interaction attempt tools", () => {
       expect(text).toContain("can't fix it here");
       expect(text).not.toContain("now posted in this chat");
       expect(text).not.toContain("capability_authorization_request");
+    });
+  });
+
+  test("a computer that failed to start reports why instead of an opened computer", async () => {
+    const failedId = randomUUID();
+    const opened = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        listComputerSessions: async () => ({ revision: 0, sessions: [] }),
+        createComputerSession: async () =>
+          ({
+            session: {
+              ...discoveredComputerSession(failedId, sessionId),
+              lifecycle: "failed",
+              failureCode: "driver_failed",
+            },
+            operation: {
+              state: "failed",
+              error: {
+                code: "driver_failed",
+                message: "The desktop driver could not start on this machine.",
+                retryable: false,
+              },
+            },
+          }) as never,
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["computer_open"],
+      permissions: ["sessions:read", "sessions:control"],
+    })[0]!.execute(
+      { mode: "new" },
+      { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:fixture" } },
+    );
+
+    // As for a browser that did not start, the start error is the result.
+    await expect(opened).rejects.toMatchObject({
+      status: 502,
+      code: "driver_failed",
+      retryable: false,
+      message: expect.stringContaining(
+        `ComputerSession ${failedId} did not start: The desktop driver could not start`,
+      ),
     });
   });
 
@@ -3689,7 +4024,7 @@ describe("interaction attempt tools", () => {
         permissions: ["sessions:read", "sessions:control"],
         postSetupCard: async (blocker, toolName) => {
           posted.push({ code: blocker.code, toolName });
-          return { chatUrl: null };
+          return { reader: "here", chatUrl: null };
         },
       })[0]!.execute(
         { mode: "new" },
@@ -6431,6 +6766,95 @@ describe("interaction attempt tools", () => {
     expect(mac.structuredContent).not.toHaveProperty("existing");
   });
 
+  test("computer_open on macOS uses a running app's window when macOS cannot launch it", async () => {
+    // An app run from a folder macOS does not know: listed, not installed.
+    const vm: ComputerTarget = {
+      ...computerTarget(),
+      id: "cua:window:74:2838",
+      applicationId: "UTM",
+      title: "Windows",
+      focused: false,
+    };
+    const other: ComputerTarget = {
+      ...computerTarget(),
+      id: "cua:window:51:12",
+      applicationId: "iPhone Mirroring",
+      title: "iPhone Mirroring",
+      current: true,
+    };
+    const session = { ...activeComputerSession(), platform: "macos" as const };
+    const observed: string[] = [];
+    const captured: string[] = [];
+    let targets = [other, vm];
+    const definitions = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        getComputerSession: async () => session,
+        listComputerTargets: async () => ({
+          computerSessionId,
+          controllerGeneration: "controller-1",
+          targets,
+        }),
+        observeComputerTarget: async (_w, _s, targetId) => {
+          observed.push(targetId);
+          return computerObservation(targets.find((target) => target.id === targetId)!);
+        },
+        captureComputerTarget: async (_w, _s, targetId) => {
+          captured.push(targetId);
+          return {
+            frameId: "frame-1",
+            computerSessionId,
+            controllerGeneration: "controller-1",
+            targetId,
+            targetGeneration: vm.targetGeneration,
+            sequence: 0,
+            mediaType: "image/jpeg" as const,
+            width: 640,
+            height: 400,
+            capturedAt: now,
+            sha256: "0".repeat(64),
+            data: Uint8Array.of(0xff, 0xd8, 0xff, 0xd9),
+          };
+        },
+        actInComputer: async (_w, _s, value) => ({
+          ...computerReceipt(value.operationId, computerObservation(other)),
+          state: "failed",
+          observation: null,
+          error: {
+            code: "invalid_action",
+            message:
+              "CUA launch_app refused the operation: No installed macOS app found for bundle_id 'com.utmapp.UTM'.",
+            retryable: false,
+          },
+        }),
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["computer_open"],
+      permissions: ["sessions:read", "sessions:control"],
+    });
+    const open = async (applicationId: string) =>
+      await definitions[0]!.execute(
+        { computerSessionId, applicationId, includeScreenshot: true },
+        { operationId: randomUUID(), caller: { kind: "model" as const, subjectId: "model:test" } },
+      );
+
+    const found = await open("UTM");
+    expect(observed).toEqual([vm.id]);
+    expect(found.structuredContent).toMatchObject({ existing: { target: { id: vm.id } } });
+    expect(captured).toEqual([vm.id]);
+
+    // With no window of the app, another app's window is never captured.
+    targets = [other];
+    captured.length = 0;
+    const missing = await open("UTM");
+    expect(missing.structuredContent).toMatchObject({ launch: { state: "failed" } });
+    expect(captured).toEqual([]);
+    expect(missing.content.at(-1)).toEqual({
+      type: "text",
+      text: "No screenshot: no window of UTM was observed. Check computer_targets for its window.",
+    });
+  });
+
   test("computer_open never reports a launch that ran, or may have run, as failed", async () => {
     const screen: ComputerTarget = {
       ...computerTarget(),
@@ -7146,7 +7570,7 @@ describe("interaction attempt tools", () => {
     );
     expect(result.content[1]).toEqual({
       type: "text",
-      text: "Not zoomed: this Opengeni server does not support region, so this is the full screenshot of the target.",
+      text: "Not zoomed: this server does not support region, so this is the full screenshot of the target.",
     });
     expect(result.content[2]).toMatchObject({ type: "image" });
   });
@@ -7351,6 +7775,60 @@ describe("interaction attempt tools", () => {
         { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
       ),
     ).rejects.toThrow("window capture is not available");
+  });
+
+  test("observes a window from its tree, saying why, when its picture is refused", async () => {
+    const target = computerTarget();
+    const observation = { ...computerObservation(target), frameId: null };
+    const message = `${target.id} is still open, but no usable picture of it could be taken, even when tried again a moment later, for example while a dialog sticks out past it. Its elements can still be read and used with semantic actions; observe it again for pixels once the dialog is closed.`;
+    let capture: () => never = () => {
+      throw new OpenGeniApiError(
+        422,
+        JSON.stringify({
+          error: { code: "validation_failed", message, retryable: false, outcomeUnknown: false },
+        }),
+      );
+    };
+    const definitions = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        observeComputerTarget: async () => observation,
+        captureComputerTarget: async () => capture(),
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["computer_observe"],
+      permissions: ["sessions:read"],
+    });
+    const observe = () =>
+      definitions[0]!.execute(
+        { computerSessionId, targetId: target.id },
+        { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
+      );
+    const result = await observe();
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).not.toHaveProperty("capturedFrame");
+    expect(result.content).toEqual([
+      { type: "text", text: computerObservationText(observation) },
+      { type: "text", text: `No screenshot: ${message}` },
+    ]);
+
+    // An outage is not a refused picture: the observation still fails.
+    capture = () => {
+      throw new OpenGeniApiError(
+        503,
+        JSON.stringify({
+          error: {
+            code: "upstream_unavailable",
+            message: "The workspace is temporarily unavailable — retry.",
+            retryable: true,
+            outcomeUnknown: false,
+          },
+        }),
+      );
+    };
+    const outage = await observe();
+    expect(outage.isError).toBe(true);
+    expect(outage.structuredContent).toMatchObject({ error: { code: "upstream_unavailable" } });
   });
 
   test("returns browser pixels only when a still image is requested", async () => {
@@ -8101,6 +8579,7 @@ describe("interaction attempt tools", () => {
             capturedAt: now,
             data: image,
             inexactScrollbars: true,
+            hiddenScrolledHeight: 1604,
           };
         },
       }),
@@ -8121,7 +8600,7 @@ describe("interaction attempt tools", () => {
       mediaType: "image/jpeg",
       width: 120,
       height: 200,
-      note: "Some scrollbars could not be kept for this full-page capture, so content beside them may be offset by up to a scrollbar's width.",
+      note: "This image leaves out content that scrolls inside the page's own areas: one holds 1604 CSS px below what it shows. To capture it, scroll within that area and take more screenshots, or, if the area grows with the window, set the viewport 1604 px taller and capture again. Some scrollbars could not be kept for this full-page capture, so content beside them may be offset by up to a scrollbar's width.",
     });
     expect(result.content[1]).toEqual({
       type: "image",
@@ -9608,7 +10087,7 @@ describe("open reuses only a session on the chat's current machine", () => {
       permissions: ["sessions:read", "sessions:control"],
       postSetupCard: async (blocker, toolName, options) => {
         posted.push({ code: blocker.code, toolName, ...options });
-        return { chatUrl: null };
+        return { reader: "here", chatUrl: null };
       },
     });
     const result = await definitions[0]!.execute(

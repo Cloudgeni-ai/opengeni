@@ -4,21 +4,34 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import {
+  SESSION_ARCHIVE_FORMAT_VERSION,
+  SESSION_ARCHIVE_PURGE_TABLES,
   SESSION_ARCHIVE_RESTORE_TABLES,
+  SESSION_ARCHIVE_TRANSCRIPT_FORMAT,
   applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
   createSession,
   getSession,
+  listSessionArchiveCandidates,
+  peekSessionWork,
   persistModelContextSnapshot,
+  readSessionArchiveTranscriptEvents,
   submitHumanPromptInTransaction,
+  toPostgresLosslessJson,
   unarchiveSession,
   withWorkspaceSessionActivityRls,
 } from "@opengeni/db";
+import { writeCompressedJsonLines } from "@opengeni/storage";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { createSessionArchiveActivities } from "../src/activities/session-archive";
+import postgres from "postgres";
+import {
+  SESSION_ARCHIVE_PURGE_BATCH_ROWS,
+  createSessionArchiveActivities,
+  type ArchiveIdleSessionsResult,
+} from "../src/activities/session-archive";
 import type { ActivityServices } from "../src/activities/types";
 
 let shared: SharedTestDatabase;
@@ -175,7 +188,7 @@ async function restorableRows(scope: { workspaceId: string; sessionId: string })
 }
 
 /** Archive activities whose object storage is an in-memory map. */
-function inMemoryArchive(objects: Map<string, Uint8Array>) {
+function inMemoryArchive(objects: Map<string, Uint8Array>, idleDays = 30) {
   return createSessionArchiveActivities(
     async () =>
       ({
@@ -183,7 +196,7 @@ function inMemoryArchive(objects: Map<string, Uint8Array>) {
         bus: { publish: async () => undefined },
         objectStorage: { deleteObject: async (key: string) => void objects.delete(key) } as never,
         observability: { info: () => undefined, warn: () => undefined } as never,
-        settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: 30 }),
+        settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: idleDays }),
       }) as unknown as ActivityServices,
     {
       upload: async (_storage, key, spool) => {
@@ -216,6 +229,75 @@ async function contentState(sessionId: string) {
 }
 
 describe("idle-session archive worker", () => {
+  /**
+   * The transcript as the archive wrote it before making it from the bundle's
+   * rows (a second read of every kept event, 500 at a time), decompressed.
+   */
+  async function rereadTranscript(scope: Awaited<ReturnType<typeof idleSession>>) {
+    const directory = await mkdtemp(join(tmpdir(), "session-archive-transcript-"));
+    try {
+      let events = 0;
+      const spool = await writeCompressedJsonLines(
+        join(directory, "transcript.jsonl.zst"),
+        async (write) => {
+          await write(
+            JSON.stringify({
+              format: SESSION_ARCHIVE_TRANSCRIPT_FORMAT,
+              version: SESSION_ARCHIVE_FORMAT_VERSION,
+              workspaceId: scope.workspaceId,
+              sessionId: scope.sessionId,
+            }),
+          );
+          for (let afterSequence = 0; ;) {
+            const page = await readSessionArchiveTranscriptEvents(client.db, scope, {
+              afterSequence,
+              limit: 500,
+            });
+            for (const event of page) await write(JSON.stringify({ event }));
+            events += page.length;
+            if (page.length < 500) break;
+            afterSequence = page.at(-1)!.sequence;
+          }
+          await write(JSON.stringify({ end: true, events }));
+        },
+      );
+      const text = new TextDecoder().decode(zstdDecompressSync(await readFile(spool.path)));
+      return { text, events };
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * Archive the session and check its stored transcript against a second read
+   * of its kept events: the same text, the same event count in the footer and
+   * manifest, and a manifest size and digest that match the stored object.
+   */
+  async function archiveMatchesReread(scope: Awaited<ReturnType<typeof idleSession>>) {
+    const expected = await rereadTranscript(scope);
+    const objects = new Map<string, Uint8Array>();
+    const result = await inMemoryArchive(objects).archiveIdleSessions();
+    expect(result.failed).toBe(0);
+    const [row] =
+      await shared.admin`select content_archive from sessions where id = ${scope.sessionId}`;
+    const manifest = row!.content_archive as {
+      transcript: { key: string; bytes: number; sha256: string; events: number };
+    };
+    const stored = objects.get(manifest.transcript.key)!;
+    const text = new TextDecoder().decode(zstdDecompressSync(stored));
+    expect(text).toBe(expected.text);
+    expect(JSON.parse(text.trimEnd().split("\n").at(-1)!)).toEqual({
+      end: true,
+      events: expected.events,
+    });
+    expect(manifest.transcript).toMatchObject({
+      bytes: stored.length,
+      sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"),
+      events: expected.events,
+    });
+    return expected;
+  }
+
   test("does nothing but recovery while the deployment leaves archiving off", async () => {
     await idleSession();
     const upload = mock(async () => undefined);
@@ -293,6 +375,140 @@ describe("idle-session archive worker", () => {
     expect((deltas as { count: number }).count).toBe(0);
   }, 120_000);
 
+  test("the stored transcript reads exactly like a second read of the kept events", async () => {
+    const scope = await idleSession();
+    const types = [
+      "agent.message.delta",
+      "agent.message.completed",
+      "agent.model.request",
+      "user.message",
+      "system.update.pending",
+      "turn.completed",
+    ];
+    const encoded = toPostgresLosslessJson({
+      text: "nul \u0000, lone \ud800, \u2028 and \u2029 separators, \r return",
+      big: 2 ** 60,
+    });
+    await shared.admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      // More events than one bundle page (200) or one old transcript page (500).
+      await sql`insert into session_events (account_id, workspace_id, session_id, sequence, type,
+          payload, payload_codec_version, occurred_at, client_event_id)
+        select ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId}, m.last + n,
+          (${types}::text[])[1 + n % ${types.length}],
+          case when n % 5 = 0 then ${sql.json(encoded as never)}::jsonb
+            -- One kept event far larger than a file read chunk.
+            when n = 9 then jsonb_build_object('text', repeat('long line ', 400000))
+            else jsonb_build_object('text', 'event ' || n, 'n', n) end,
+          case when n % 5 = 0 then 1 end,
+          now() - interval '40 days' + n * interval '1.0004567 seconds',
+          case when n % 3 = 0 then 'client-' || n end
+        from (select max(sequence) as last from session_events
+          where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}) m,
+          generate_series(1, 2100) n`;
+    });
+    const expected = await archiveMatchesReread(scope);
+    expect(expected.events).toBeGreaterThan(1000);
+    expect(Math.max(...expected.text.split("\n").map((line) => line.length))).toBeGreaterThan(
+      1 << 20,
+    );
+  }, 120_000);
+
+  test("a transcript of exactly one or two full pages of kept events reads the same", async () => {
+    for (const kept of [500, 1000]) {
+      const scope = await idleSession();
+      const already = (await rereadTranscript(scope)).events;
+      await shared.admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        // Every other event is one the transcript drops.
+        await sql`insert into session_events (account_id, workspace_id, session_id, sequence, type,
+            payload, occurred_at)
+          select ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId}, m.last + n,
+            case when n % 2 = 1 then 'agent.message.delta'
+              when n % 4 = 0 then 'user.message' else 'agent.message.completed' end,
+            jsonb_build_object('text', 'event ' || n),
+            now() - interval '40 days' + n * interval '1 second'
+          from (select max(sequence) as last from session_events
+            where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}) m,
+            generate_series(1, ${2 * (kept - already)}) n`;
+      });
+      expect((await archiveMatchesReread(scope)).events).toBe(kept);
+    }
+  }, 120_000);
+
+  test("kept events appended after the bundle read its events are still in the transcript", async () => {
+    const scope = await idleSession();
+    const objects = new Map<string, Uint8Array>();
+    const before = await rereadTranscript(scope);
+    // Hold the export at session_history_items, the table after session_events,
+    // and append events there, as a session can while it is being archived.
+    const holder = postgres(shared.adminUrl, { max: 1, onnotice: () => undefined });
+    let archiving: Promise<{ result?: ArchiveIdleSessionsResult; error?: unknown }> | undefined;
+    try {
+      await holder.begin(async (sql) => {
+        await sql`lock table session_history_items in access exclusive mode`;
+        archiving = inMemoryArchive(objects)
+          .archiveIdleSessions()
+          .then(
+            (result) => ({ result }),
+            (error: unknown) => ({ error }),
+          );
+        for (let waited = 0; ; waited += 1) {
+          const [blocked] = await shared.admin<{ count: number }[]>`
+            select count(*)::int as count from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'
+              and query like '%session_history_items%'`;
+          if (blocked!.count > 0) break;
+          if (waited > 2_000) throw new Error("the archive never reached session_history_items");
+          await Bun.sleep(10);
+        }
+        // More than one page (500) of kept events, with purged ones between them.
+        await shared.admin.begin(async (inject) => {
+          await inject`set local session_replication_role = replica`;
+          await inject`insert into session_events (account_id, workspace_id, session_id, sequence,
+              type, payload, occurred_at)
+            select ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId}, m.last + n,
+              case when n % 3 = 0 then 'agent.message.delta' else 'user.message' end,
+              jsonb_build_object('text', 'appended ' || n), now() + n * interval '1 millisecond'
+            from (select max(sequence) as last from session_events
+              where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}) m,
+              generate_series(1, 900) n`;
+        });
+      });
+    } finally {
+      await holder.end();
+    }
+    const { result, error } = await archiving!;
+    if (error) throw error;
+    expect(result!.failed).toBe(0);
+    const [row] =
+      await shared.admin`select content_archive from sessions where id = ${scope.sessionId}`;
+    const manifest = row!.content_archive as {
+      bundle: { key: string };
+      transcript: { key: string; events: number };
+      rowCounts: Record<string, number>;
+    };
+    // The bundle read its events before the append: none of them are in it.
+    const bundleEvents = lines(objects.get(manifest.bundle.key)!).filter(
+      (line) => line.table === "session_events",
+    );
+    expect(bundleEvents.length).toBe(manifest.rowCounts.session_events!);
+    expect(
+      bundleEvents.filter((line) =>
+        String((line.row as { payload: { text?: unknown } }).payload.text).startsWith("appended "),
+      ),
+    ).toEqual([]);
+    // The transcript lists every kept event, appended ones included, exactly as
+    // a read of the kept events (which stay live) does.
+    const text = new TextDecoder().decode(
+      zstdDecompressSync(objects.get(manifest.transcript.key)!),
+    );
+    const after = await rereadTranscript(scope);
+    expect(after.events).toBe(before.events + 600);
+    expect(text).toBe(after.text);
+    expect(manifest.transcript.events).toBe(after.events);
+  }, 120_000);
+
   test("one pass keeps taking batches until no idle session is left", async () => {
     const scopes = [await idleSession(), await idleSession(), await idleSession()];
     const activities = createSessionArchiveActivities(
@@ -311,6 +527,96 @@ describe("idle-session archive worker", () => {
       const session = await getSession(client.db, scope.workspaceId, scope.sessionId);
       expect(session?.retention?.archive?.state).toBe("archived");
     }
+  }, 120_000);
+
+  test("a pass keeps heartbeating through a slow upload, with its counts as details", async () => {
+    const scope = await idleSession();
+    const beats: Record<string, unknown>[] = [];
+    const heartbeat = mock((details: Record<string, unknown>) => {
+      beats.push(details);
+    });
+    let uploading = false;
+    let beatsDuringUpload = 0;
+    const activities = createSessionArchiveActivities(
+      async () =>
+        ({
+          db: client.db,
+          objectStorage: { deleteObject: async () => undefined } as never,
+          observability: { info: () => undefined, warn: () => undefined } as never,
+          settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: 30 }),
+        }) as unknown as ActivityServices,
+      {
+        upload: async () => {
+          uploading = true;
+          const before = heartbeat.mock.calls.length;
+          await Bun.sleep(60);
+          beatsDuringUpload += heartbeat.mock.calls.length - before;
+          uploading = false;
+        },
+        liveness: { context: { heartbeat } as never, intervalMs: 10 },
+      },
+    );
+    const result = await activities.archiveIdleSessions();
+    expect(uploading).toBe(false);
+    expect(result.failed).toBe(0);
+    expect(beatsDuringUpload).toBeGreaterThanOrEqual(4);
+    const session = await getSession(client.db, scope.workspaceId, scope.sessionId);
+    expect(session?.retention?.archive?.state).toBe("archived");
+    expect(beats.at(-1)).toMatchObject({ failed: 0, purgedRows: expect.any(Number) });
+    expect(result.archived).toBeGreaterThanOrEqual(1);
+  }, 120_000);
+
+  test("the purge resumes at the table still in progress instead of starting over each batch", async () => {
+    const scope = await idleSession();
+    // Two full purge batches and a partial one of deltas in the last table.
+    const deltas = 2 * SESSION_ARCHIVE_PURGE_BATCH_ROWS + 500;
+    await shared.admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`insert into session_events
+          (account_id, workspace_id, session_id, sequence, type, payload, occurred_at)
+        select ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId}, m.last + n,
+          'agent.message.delta', jsonb_build_object('delta', n), now() - interval '40 days'
+        from (select max(sequence) as last from session_events
+          where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}) m,
+          generate_series(1, ${deltas}) n`;
+    });
+    // Count this session's purge calls on the wire.
+    const counted = createDb(shared.appUrl);
+    let calls = 0;
+    (counted.db as unknown as { $client: { options: { debug: unknown } } }).$client.options.debug =
+      (_id: number, query: string, parameters: unknown[]) => {
+        if (
+          query.includes("purge_archived_session_content") &&
+          parameters.includes(scope.sessionId)
+        )
+          calls += 1;
+      };
+    try {
+      const activities = createSessionArchiveActivities(
+        async () =>
+          ({
+            db: counted.db,
+            objectStorage: { deleteObject: async () => undefined } as never,
+            observability: { info: () => undefined, warn: () => undefined } as never,
+            settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: 30 }),
+          }) as unknown as ActivityServices,
+        { upload: async () => undefined },
+      );
+      expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    } finally {
+      await counted.close();
+    }
+
+    const [row] = await shared.admin`select content_archive_purged_at from sessions
+      where id = ${scope.sessionId}`;
+    expect(row!.content_archive_purged_at).not.toBeNull();
+    const [left] = await shared.admin`select count(*)::int as count from session_events
+      where session_id = ${scope.sessionId} and type = 'agent.message.delta'`;
+    expect((left as { count: number }).count).toBe(0);
+    // Starting at the first table on every step would visit every table for
+    // each of the three delta batches and again for the confirming pass.
+    expect(calls).toBeGreaterThan(0);
+    expect(calls).toBeLessThan(4 * SESSION_ARCHIVE_PURGE_TABLES.length);
   }, 120_000);
 
   test("an archived chat whose goal is still active is stopped, then stored", async () => {
@@ -415,38 +721,42 @@ describe("idle-session archive worker", () => {
     expect(session?.retention?.archive?.state).toBe("archived");
   }, 120_000);
 
-  test("an archived chat held back only by an undelivered update is stopped, then stored", async () => {
-    const scope = await idleSession();
-    // A failed chat with a notice it never got to read: it will never run
-    // again, so the notice is cancelled with its work.
-    await shared.admin`insert into session_system_updates (
+  test.each(["agent_message", "background_command_result"])(
+    "a manually archived chat with a pending %s is stopped, then stored",
+    async (kind) => {
+      const scope = await idleSession();
+      // A failed chat with a notice it never got to read: it will never run
+      // again, so the notice is cancelled with its work.
+      await shared.admin`insert into session_system_updates (
         account_id, workspace_id, session_id, kind, source_id, dedupe_key, summary, payload
       ) values (${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId},
-        'agent_message', ${crypto.randomUUID()}, ${`archive-${crypto.randomUUID()}`},
-        'late notice', ${shared.admin.json({ type: "agent_message", text: "late" })})`;
-    await shared.admin`update sessions set status = 'failed',
+        ${kind}, ${crypto.randomUUID()}, ${`archive-${crypto.randomUUID()}`},
+        'late notice', ${shared.admin.json({ type: kind })})`;
+      await shared.admin`update sessions set status = 'failed',
         archived_at = now() - interval '1 minute', archive_requested_by = 'subject-archiver'
       where workspace_id = ${scope.workspaceId} and id = ${scope.sessionId}`;
-    const activities = createSessionArchiveActivities(
-      async () =>
-        ({
-          db: client.db,
-          bus: { publish: async () => undefined },
-          objectStorage: { deleteObject: async () => undefined } as never,
-          observability: { info: () => undefined, warn: () => undefined } as never,
-          settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: 30 }),
-        }) as unknown as ActivityServices,
-      { upload: async () => undefined },
-    );
-    expect((await activities.archiveIdleSessions()).failed).toBe(0);
-    const [update] = await shared.admin`select state from session_system_updates
+      const activities = createSessionArchiveActivities(
+        async () =>
+          ({
+            db: client.db,
+            bus: { publish: async () => undefined },
+            objectStorage: { deleteObject: async () => undefined } as never,
+            observability: { info: () => undefined, warn: () => undefined } as never,
+            settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: 30 }),
+          }) as unknown as ActivityServices,
+        { upload: async () => undefined },
+      );
+      expect((await activities.archiveIdleSessions()).failed).toBe(0);
+      const [update] = await shared.admin`select state from session_system_updates
       where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}`;
-    expect(update!.state).toBe("cancelled");
-    await deliverWakes(scope);
-    expect((await activities.archiveIdleSessions()).failed).toBe(0);
-    const session = await getSession(client.db, scope.workspaceId, scope.sessionId);
-    expect(session?.retention?.archive?.state).toBe("archived");
-  }, 120_000);
+      expect(update!.state).toBe("cancelled");
+      await deliverWakes(scope);
+      expect((await activities.archiveIdleSessions()).failed).toBe(0);
+      const session = await getSession(client.db, scope.workspaceId, scope.sessionId);
+      expect(session?.retention?.archive?.state).toBe("archived");
+    },
+    120_000,
+  );
 
   test("an archived sub-chat still at work under a stored chat is stopped, then stored", async () => {
     const activities = createSessionArchiveActivities(
@@ -506,6 +816,123 @@ describe("idle-session archive worker", () => {
 });
 
 describe("restoring an archived chat from long-term storage", () => {
+  test("idle archive preserves a pending command result but leaves runnable input live", async () => {
+    const activities = inMemoryArchive(new Map(), 14);
+    const commandOnly = await idleSession();
+    const messagePending = await idleSession();
+    const updateId = crypto.randomUUID();
+    const commandId = crypto.randomUUID();
+    const operationId = crypto.randomUUID();
+    const commandPayload = {
+      type: "background_command_result",
+      commandId,
+      state: "exited",
+      exitCode: 0,
+      reason: "exited",
+      outputLocator: { eventType: "sandbox.command.output.delta", commandId },
+    };
+    // Seed inbox rows without changing the idle status or arming a wake. This
+    // isolates the pending-update guard from the queued-turn/wake guards.
+    for (const [id, scope, sourceId, payload] of [
+      [updateId, commandOnly, commandId, commandPayload],
+      [
+        crypto.randomUUID(),
+        messagePending,
+        commandOnly.sessionId,
+        { type: "agent_message", operationId, text: "Check in" },
+      ],
+    ] as const) {
+      await shared.admin`insert into session_system_updates
+        (id, account_id, workspace_id, session_id, kind, classification, source_id, dedupe_key,
+          summary, payload, state)
+        values (${id}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId}, ${payload.type},
+          'info', ${sourceId}, ${crypto.randomUUID()}, 'pending input',
+          ${shared.admin.json(payload)}, 'pending')`;
+    }
+
+    const candidates = await listSessionArchiveCandidates(client.db, {
+      idleSeconds: 14 * 24 * 60 * 60,
+      limit: 100,
+    });
+    expect(candidates.map(({ sessionId }) => sessionId)).toContain(commandOnly.sessionId);
+    expect(candidates.map(({ sessionId }) => sessionId)).not.toContain(messagePending.sessionId);
+
+    expect(
+      await peekSessionWork(client.db, messagePending.workspaceId, messagePending.sessionId),
+    ).toMatchObject({ kind: "runnable" });
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect((await contentState(commandOnly.sessionId)).content_archive_state).toBe("archived");
+    expect((await contentState(messagePending.sessionId)).content_archive_state).toBeNull();
+    expect((await restorableRows(commandOnly)).session_system_updates).toEqual([]);
+
+    expect((await unarchiveSession(client.db, commandOnly))?.outcome).toBe("restoring");
+    expect(await activities.restoreArchivedSessions(commandOnly)).toEqual({ restored: 1 });
+    expect((await restorableRows(commandOnly)).session_system_updates).toMatchObject([
+      { id: updateId, state: "pending", payload: commandPayload },
+    ]);
+    expect(
+      await peekSessionWork(client.db, commandOnly.workspaceId, commandOnly.sessionId),
+    ).toEqual({
+      kind: "idle",
+    });
+  }, 180_000);
+
+  test("a restored update that carries a turn's subscription authority gets its record back", async () => {
+    const activities = inMemoryArchive(new Map(), 14);
+    const scope = await idleSession();
+    const [turn] = await shared.admin<{ id: string }[]>`select id::text as id from session_turns
+      where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}`;
+    const updateId = crypto.randomUUID();
+    const commandId = crypto.randomUUID();
+    const payload = {
+      type: "background_command_result",
+      commandId,
+      state: "exited",
+      exitCode: 0,
+      reason: "exited",
+      outputLocator: { eventType: "sandbox.command.output.delta", commandId },
+    };
+    // The turn was accepted before the drained Claude cutover, so it holds a
+    // legacy record, and an update caused by that turn copies the record.
+    const legacy = { personal: [], shared_pool: "none", legacy_scope: "missing" };
+    await shared.admin.begin(async (sql) => {
+      await sql`insert into opengeni_private.subscription_authority_compat (
+          account_id, workspace_id, provider, carrier_kind, turn_id, personal, shared_pool,
+          legacy_scope)
+        values (${scope.accountId}, ${scope.workspaceId}, 'claude', 'session_turn', ${turn!.id},
+          ${sql.json(legacy.personal)}, ${legacy.shared_pool}, ${legacy.legacy_scope})`;
+      await sql`insert into session_system_updates
+        (id, account_id, workspace_id, session_id, kind, classification, source_id, dedupe_key,
+          summary, payload, state, lineage)
+        values (${updateId}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId},
+          ${payload.type}, 'info', ${commandId}, ${crypto.randomUUID()}, 'pending input',
+          ${sql.json(payload)}, 'pending', ${sql.json({ causalTurnId: turn!.id })})`;
+      await sql`insert into opengeni_private.subscription_authority_compat (
+          account_id, workspace_id, provider, carrier_kind, system_update_id, personal,
+          shared_pool, legacy_scope)
+        values (${scope.accountId}, ${scope.workspaceId}, 'claude', 'session_system_update',
+          ${updateId}, ${sql.json(legacy.personal)}, ${legacy.shared_pool}, ${legacy.legacy_scope})`;
+    });
+    const updateRecord = async () =>
+      await shared.admin<{ personal: unknown; shared_pool: string; legacy_scope: string }[]>`
+        select personal, shared_pool, legacy_scope from opengeni_private.subscription_authority_compat
+        where workspace_id = ${scope.workspaceId} and system_update_id = ${updateId}`;
+    expect(await updateRecord()).toHaveLength(1);
+
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect((await contentState(scope.sessionId)).content_archive_state).toBe("archived");
+    // The purge took the update and, with it, its record.
+    expect(await updateRecord()).toEqual([]);
+
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    expect(await activities.restoreArchivedSessions(scope)).toEqual({ restored: 1 });
+    expect((await contentState(scope.sessionId)).content_archive_state).toBeNull();
+    expect((await restorableRows(scope)).session_system_updates).toMatchObject([
+      { id: updateId, state: "pending" },
+    ]);
+    expect(await updateRecord()).toEqual([legacy]);
+  }, 180_000);
+
   test("a stored chat and its sub-chat come back with every row they had, and stay live", async () => {
     const objects = new Map<string, Uint8Array>();
     const activities = inMemoryArchive(objects);

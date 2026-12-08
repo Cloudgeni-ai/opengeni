@@ -12,6 +12,7 @@ import {
 
 mock.module("../../lib/navigation", () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="#fixture">{children}</a>,
+  usePage: () => ({ readQuery: () => new URLSearchParams(), replaceQuery: () => {} }),
 }));
 const { FailedSessionBanner } = await import("./failed-session-banner");
 beforeAll(() => {
@@ -842,14 +843,20 @@ test("unsupported model directs to existing picker; a changed model permits reco
   const container = await render(
     <FailedSessionBanner failure={unavailable} actions={actions} canChooseModel />,
   );
-  expect(container.textContent).toBe("This model isn’t available. Choose another below.");
+  // The headline replaced the recorded text, which stays behind Details.
+  expect(container.querySelector('[data-testid="failed-session-banner"] span')!.textContent).toBe(
+    "This model isn’t available. Choose another below.",
+  );
+  expect(container.querySelector("details")!.textContent).toBe(`Details${unavailable.reason}`);
   expect(container.querySelector("button")).toBeNull();
   await act(async () =>
     root!.render(
       <FailedSessionBanner failure={unavailable} actions={actions} canChooseModel={false} />,
     ),
   );
-  expect(container.textContent).toBe("This model isn’t available.");
+  expect(container.querySelector('[data-testid="failed-session-banner"] span')!.textContent).toBe(
+    "This model isn’t available.",
+  );
   expect(container.querySelector("button")).toBeNull();
   await act(async () =>
     root!.render(<FailedSessionBanner failure={unavailable} actions={actions} modelChanged />),
@@ -1015,6 +1022,18 @@ test("a compaction failure the timeline already shows keeps only its recovery ac
 });
 
 test("the timeline flag never hides a failure the timeline cannot own", async () => {
+  // A usage-limit row in the timeline owns its failure: the banner keeps only Retry.
+  const limited = await render(
+    <FailedSessionBanner
+      failure={{ ...failure, failureCode: "allowance_exhausted" }}
+      actions={actions}
+      shownInTimeline
+    />,
+  );
+  expect(limited.querySelector('[data-testid="failed-session-banner"]')).toBeNull();
+  expect(limited.querySelector("button")!.textContent).toBe("Retry");
+  await act(async () => root?.unmount());
+  document.body.replaceChildren();
   // Another failure kind keeps its banner even if the caller claims ownership.
   const container = await render(
     <FailedSessionBanner failure={failure} actions={actions} shownInTimeline />,
@@ -1058,6 +1077,8 @@ test("a Codex usage limit shows when it resets and a Continue at reset switch in
   );
   const banner = container.querySelector('[data-testid="failed-session-banner"]');
   expect(banner?.textContent).toContain("Codex usage limit reached. Resets Sat 14:05.");
+  // The headline replaced the recorded sentence, which stays behind Details.
+  expect(banner?.querySelector("details")?.textContent).toBe(`Details${limited.reason}`);
   expect(banner?.textContent).not.toContain("Retry");
   expect(banner?.textContent).not.toContain("Continue with");
   const toggle = container.querySelector<HTMLButtonElement>(
@@ -1115,4 +1136,125 @@ test("the Codex usage notice is one line with when it resets and the Continue at
   );
   expect(changes).toEqual([false]);
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("Try again.");
+});
+
+test("a chat its owner's machine isn't allowed for offers Allow in place of Retry", async () => {
+  const machineFailure = {
+    ...failure,
+    failureCode: "machine_access_required",
+    reason: "Machine access needed: this chat isn’t allowed to use “Studio Mac” right now.",
+  };
+  // Someone who can't allow it reads the reason and keeps Retry for once it is.
+  const viewer = await render(<FailedSessionBanner failure={machineFailure} actions={actions} />);
+  expect(viewer.querySelector('[data-testid="failed-session-banner"] span')!.textContent).toBe(
+    machineFailure.reason,
+  );
+  expect(viewer.textContent).not.toContain("database");
+  expect(viewer.querySelector("button")!.textContent).toBe("Retry");
+  await act(async () => root?.unmount());
+  document.body.replaceChildren();
+
+  let resolveAllow: (error: string | null) => void = () => {};
+  const onAllow = mock(() => new Promise<string | null>((resolve) => (resolveAllow = resolve)));
+  const owner = await render(
+    <FailedSessionBanner
+      failure={machineFailure}
+      actions={actions}
+      allowMachine={{ machineName: "Studio Mac", onAllow }}
+    />,
+  );
+  expect(owner.querySelector('[data-testid="failed-session-banner"] span')!.textContent).toBe(
+    "Machine access needed: this chat isn’t allowed to use “Studio Mac” right now.",
+  );
+  const buttons = () => [...owner.querySelectorAll("button")];
+  expect(buttons().map((button) => button.textContent)).toEqual(["Allow for this chat"]);
+  await act(async () => {
+    buttons()[0]!.click();
+    buttons()[0]!.click();
+  });
+  expect(onAllow).toHaveBeenCalledTimes(1);
+  expect(buttons()[0]!.textContent).toBe("Allowing…");
+  expect(buttons()[0]!.disabled).toBe(true);
+  await act(async () => resolveAllow("This chat has ended. Start a new chat to use a repository."));
+  expect(owner.querySelector('[role="alert"]')!.textContent).toBe(
+    "This chat has ended. Start a new chat to use a repository.",
+  );
+  expect(buttons()[0]!.textContent).toBe("Allow for this chat");
+});
+
+const cardVerificationStatus = { canVerify: true };
+const createBillingCardVerificationSession = mock(async () => ({
+  url: "https://checkout.stripe.test/c/pay/cs_test_1",
+}));
+const cardAppContext = {
+  client: {
+    createBillingCardVerificationSession,
+    getBillingCardVerification: async () => ({
+      accountId: "acct-1",
+      required: true,
+      verified: false,
+      card: null,
+      ...cardVerificationStatus,
+    }),
+  },
+  workspaces: [{ id: "ws-1", accountId: "acct-1" }],
+} as unknown as import("../../app-context").AppContextValue;
+
+test("a missing card offers Add a card and continues the chat once the card is added", async () => {
+  const { AppContext } = await import("../../app-context");
+  const { noteCardVerified } = await import("../../lib/card-verification");
+  const cardFailure = {
+    ...failure,
+    failureCode: "sandbox_card_required",
+    reason:
+      "Sandboxes on the Free plan need a verified card. Add a card to continue; you won't be charged.",
+  };
+  // Without billing access the one fix is asking the owner.
+  const member = await render(<FailedSessionBanner failure={cardFailure} actions={actions} />);
+  expect(member.textContent).toContain(cardFailure.reason);
+  expect(member.textContent).toContain("Ask the organization owner to add a card.");
+  expect(member.querySelector("button")).toBeNull();
+  await act(async () => root?.unmount());
+  document.body.replaceChildren();
+
+  // An admin who isn't the owner can't add the card either.
+  cardVerificationStatus.canVerify = false;
+  const admin = await render(
+    <AppContext.Provider value={cardAppContext}>
+      <FailedSessionBanner
+        failure={cardFailure}
+        actions={actions}
+        workspaceId="ws-1"
+        canBuyCredits
+      />
+    </AppContext.Provider>,
+  );
+  await act(async () => {});
+  expect(admin.textContent).toContain("Ask the organization owner to add a card.");
+  expect(admin.querySelector("button")).toBeNull();
+  await act(async () => root?.unmount());
+  document.body.replaceChildren();
+  cardVerificationStatus.canVerify = true;
+
+  const onRetry = mock(async () => true);
+  const owner = await render(
+    <AppContext.Provider value={cardAppContext}>
+      <FailedSessionBanner
+        failure={cardFailure}
+        actions={{ onRetry, retryBlocker: null }}
+        workspaceId="ws-1"
+        canBuyCredits
+      />
+    </AppContext.Provider>,
+  );
+  await act(async () => {});
+  const buttons = [...owner.querySelectorAll("button")].map((button) => button.textContent);
+  expect(buttons).toEqual(["Add a card"]);
+  expect(owner.querySelector("button")!.disabled).toBe(false);
+  expect(onRetry).not.toHaveBeenCalled();
+  // Back from checkout with the card verified: the refused chat continues once.
+  await act(async () => noteCardVerified());
+  expect(onRetry).toHaveBeenCalledTimes(1);
+  await act(async () => noteCardVerified());
+  expect(onRetry).toHaveBeenCalledTimes(2);
 });

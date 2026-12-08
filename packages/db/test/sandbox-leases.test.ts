@@ -1,4 +1,3 @@
-import { createLegacyVariableSet } from "./helpers/legacy-variable-sets";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -20,6 +19,7 @@ import {
   beginModalProviderCreate,
   listPendingModalProviderCreates,
   claimModalProviderCreateRecovery,
+  settleExpiredModalProviderCreate,
   recordRecoveredModalProviderCreate,
   claimTemporalScheduleCleanups,
   claimWorkspaceArchiveCapture,
@@ -57,6 +57,7 @@ import {
   requestDueSandboxRotationsGlobal,
   touchLeaseHolder,
   withWorkspaceSessionActivityRls,
+  withRlsContext,
   workspaceArchiveCaptureDeadlineElapsed,
   SandboxCheckpointArtifactRegistrationConflictError,
   SandboxImageConflictError,
@@ -267,6 +268,7 @@ async function assertExpiredDrainFence(
   // The successor races after the reaper has converted the attributed warming
   // row to immediately-expired draining. It must not re-arm the old provider.
   const successor = await acquireLease(db, {
+    computePolicy: "unbounded_test_fixture",
     accountId: ids.accountId,
     workspaceId: ids.workspaceId,
     sandboxGroupId: ids.groupId,
@@ -335,6 +337,7 @@ async function assertExpiredDrainFence(
   });
 
   const next = await acquireLease(db, {
+    computePolicy: "unbounded_test_fixture",
     accountId: ids.accountId,
     workspaceId: ids.workspaceId,
     sandboxGroupId: ids.groupId,
@@ -469,6 +472,7 @@ describe("archive object publication binding and disposition", () => {
       sandboxGroupId: ids.groupId,
     };
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       ...scope,
       kind: "turn",
       holderId: attempt.holderId,
@@ -623,6 +627,7 @@ describe("archive object publication binding and disposition", () => {
       where id = ${f.source.id}`;
     expect(await releaseWorkspaceArchiveCapture(db, f.input)).toBe(true);
     const resumed = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       ...f.scope,
       kind: "turn",
       holderId: f.input.holderId,
@@ -683,6 +688,7 @@ describe("archive object publication binding and disposition", () => {
         if (operation === "acquire") {
           expect(
             await acquireLease(db, {
+              computePolicy: "unbounded_test_fixture",
               ...f.scope,
               kind: "turn",
               holderId: "bounded-successor",
@@ -895,6 +901,223 @@ describe("archive object publication binding and disposition", () => {
   }, 60_000);
 });
 
+describe("an interrupted cold restore keeps the selected durable archive", () => {
+  // A worker that dies while a successor box is being created and restored
+  // leaves a WARMING lease with no instance id. Both reapers must hand the next
+  // turn the same saved workspace, whatever form its archive is stored in, and
+  // must never turn a lease that had an archive into an ordinary empty one.
+  type Shape = "inline" | "object" | "object_with_previous";
+  const sweeps = ["global", "workspace"] as const;
+
+  async function seedExpiredWarming(input: {
+    shape: Shape | "missing";
+    archiveGeneration: number | null;
+    withoutDescriptor?: boolean;
+    extra?: Record<string, unknown>;
+  }) {
+    const ids = await freshWorkspace();
+    const scope = {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      sandboxGroupId: ids.groupId,
+    };
+    const archive = Buffer.from("saved workspace").toString("base64");
+    const descriptor = archiveDescriptor(archive, 1_900_000_000_333);
+    const previousArchive = Buffer.from("older workspace").toString("base64");
+    const previous = archiveDescriptor(previousArchive, 1_900_000_000_111);
+    const ref = archiveObjectRef(ids, descriptor, crypto.randomUUID());
+    const previousRef = archiveObjectRef(ids, previous, crypto.randomUUID());
+    const sessionState: Record<string, unknown> =
+      input.shape === "inline"
+        ? { workspaceArchive: archive, workspaceArchiveMeta: descriptor }
+        : input.shape === "object"
+          ? { workspaceArchiveRef: ref, workspaceArchiveMeta: descriptor }
+          : input.shape === "object_with_previous"
+            ? {
+                workspaceArchiveRef: ref,
+                workspaceArchiveMeta: descriptor,
+                workspaceArchivePrevRef: previousRef,
+                workspaceArchivePrevMeta: previous,
+              }
+            : {};
+    if (input.shape !== "missing") sessionState.workspaceArchiveAt = descriptor.capturedAt;
+    if (input.withoutDescriptor) delete sessionState.workspaceArchiveMeta;
+    // The dead attempt's in-progress restore state, as the cold acquire and
+    // rematerialization left it.
+    const resumeState = {
+      backendId: "modal",
+      sessionState: { ...sessionState, providerState: { sandboxId: "never-created" } },
+      ...input.extra,
+      opengeniRecovery: {
+        provider: { status: "creating", instanceId: null, observedAt: null },
+        restore: {
+          status: "restoring",
+          rematerializationId: crypto.randomUUID(),
+          selectedRevision: input.shape === "missing" ? null : descriptor.revision,
+          startedAt: new Date().toISOString(),
+          completedAt: null,
+        },
+        workspace: { status: "not_ready", verifiedRevision: null, verifiedAt: null },
+      },
+    };
+    await admin`insert into sandbox_leases
+      (id, account_id, workspace_id, sandbox_group_id, backend, liveness, lease_epoch,
+       workspace_generation, archive_generation, resume_backend_id, resume_state, expires_at)
+      values (${crypto.randomUUID()}, ${ids.accountId}, ${ids.workspaceId}, ${ids.groupId},
+        'modal', 'warming', 3, 7, ${input.archiveGeneration}, 'modal',
+        ${admin.json(resumeState)}, now() - interval '1 second')`;
+    return { ids, scope, descriptor, previous, sessionState };
+  }
+
+  async function reap(sweep: (typeof sweeps)[number], workspaceId: string) {
+    const input = { viewerHolderTtlMs: 90_000, turnHolderTtlMs: 0, idleGraceMs: 45_000 };
+    if (sweep === "global") await reapStaleLeaseHoldersGlobal(db, input);
+    else expect((await reapStaleLeaseHolders(db, { ...input, workspaceId })).warmingReset).toBe(1);
+  }
+
+  test("the global and workspace-scoped resets write the same resume state", async () => {
+    if (!available) return;
+    const markers = {
+      opengeniHistoricalArchiveRecoveryId: crypto.randomUUID(),
+      opengeniAutomaticCheckpointRecovery: { version: 1, revision: "kept" },
+      opengeniWorkspaceRecoveryRequest: { operationId: crypto.randomUUID() },
+    };
+    const cases = [
+      { shape: "object", archiveGeneration: 7, extra: markers },
+      { shape: "object_with_previous", archiveGeneration: 6 },
+      { shape: "object", archiveGeneration: 7, withoutDescriptor: true },
+      { shape: "inline", archiveGeneration: 7 },
+      { shape: "missing", archiveGeneration: 7 },
+      { shape: "missing", archiveGeneration: null },
+    ] as const;
+    const normalize = (value: unknown) =>
+      JSON.parse(
+        JSON.stringify(value ?? null)
+          .replaceAll(/"(observedAt|completedAt)":"[^"]+"/g, '"$1":"<reset>"')
+          .replaceAll(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<uuid>")
+          .replaceAll(/[0-9a-f]{64}/g, "<sha256>"),
+      ) as unknown;
+    for (const c of cases) {
+      const states = [];
+      for (const sweep of sweeps) {
+        const f = await seedExpiredWarming(c);
+        await reap(sweep, f.ids.workspaceId);
+        const [row] = await admin<{ resume_state: unknown; liveness: string }[]>`
+          select resume_state, liveness from sandbox_leases
+          where workspace_id = ${f.ids.workspaceId} and sandbox_group_id = ${f.ids.groupId}`;
+        expect(row?.liveness).toBe("cold");
+        states.push(normalize(row?.resume_state));
+      }
+      expect({ case: c, state: states[0] }).toEqual({ case: c, state: states[1] });
+    }
+    // The generation gap and the missing descriptor still keep the archive,
+    // degraded rather than erased.
+    const gap = await seedExpiredWarming({ shape: "object", archiveGeneration: 6 });
+    await reap("global", gap.ids.workspaceId);
+    expect(await readLease(db, gap.ids.workspaceId, gap.ids.groupId)).toMatchObject({
+      recovery: {
+        archive: { status: "available" },
+        restore: { status: "degraded", failureCode: "archive_generation_mismatch" },
+      },
+      resumeState: { sessionState: { workspaceArchiveRef: gap.sessionState.workspaceArchiveRef } },
+    });
+  }, 60_000);
+
+  for (const sweep of sweeps) {
+    for (const shape of ["inline", "object", "object_with_previous"] as const) {
+      test(`${sweep} reset of a dead ${shape} restore restores the same archive next turn`, async () => {
+        if (!available) return;
+        const f = await seedExpiredWarming({ shape, archiveGeneration: 7 });
+        await reap(sweep, f.ids.workspaceId);
+
+        const reset = await readLease(db, f.ids.workspaceId, f.ids.groupId);
+        expect(reset).toMatchObject({
+          liveness: "cold",
+          leaseEpoch: 4,
+          instanceId: null,
+          recovery: {
+            provider: { status: "not_created", instanceId: null },
+            archive: { status: "available", current: { revision: f.descriptor.revision } },
+            restore: {
+              status: "pending",
+              rematerializationId: null,
+              selectedRevision: f.descriptor.revision,
+            },
+            workspace: { status: "not_ready" },
+          },
+        });
+        // Exactly the durable archive slots survive; the dead box's provider
+        // state does not.
+        expect(reset?.resumeState?.backendId).toBe("modal");
+        expect(reset?.resumeState?.sessionState).toEqual(f.sessionState);
+
+        const next = await acquireLease(db, {
+          computePolicy: "unbounded_test_fixture",
+          ...f.scope,
+          kind: "turn",
+          holderId: "turn-attempt:after-worker-death",
+          backend: "modal",
+          leaseTtlMs: 45_000,
+        });
+        expect(next.role).toBe("spawner");
+        const begun = await beginSandboxRematerialization(db, {
+          ...f.scope,
+          expectedEpoch: 4,
+          rematerializationId: crypto.randomUUID(),
+        });
+        expect(begun.status).toBe("started");
+        expect(begun.lease?.archiveComplete).toBe(true);
+        expect(begun.lease?.recovery.restore.selectedRevision).toBe(f.descriptor.revision);
+        expect(begun.lease?.resumeState?.sessionState).toMatchObject(f.sessionState);
+      }, 60_000);
+    }
+
+    test(`${sweep} reset never turns a lease that had an archive into an empty one`, async () => {
+      if (!available) return;
+      // archive_generation records that a workspace archive was published for
+      // this lease. If its pointer is nevertheless gone, the next turn must be
+      // told the workspace could not be restored, not get a silent empty box.
+      const f = await seedExpiredWarming({ shape: "missing", archiveGeneration: 7 });
+      await reap(sweep, f.ids.workspaceId);
+      expect(await readLease(db, f.ids.workspaceId, f.ids.groupId)).toMatchObject({
+        liveness: "cold",
+        leaseEpoch: 4,
+        recovery: {
+          archive: { status: "none" },
+          restore: { status: "unrecoverable", failureCode: "archive_unavailable" },
+          workspace: { status: "unrecoverable" },
+        },
+      });
+      const next = await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
+        ...f.scope,
+        kind: "turn",
+        holderId: "turn-attempt:after-lost-pointer",
+        backend: "modal",
+        leaseTtlMs: 45_000,
+      });
+      expect(next).toMatchObject({ role: "blocked", code: "restore_unrecoverable" });
+    }, 60_000);
+
+    test(`${sweep} reset of a lease that never had an archive stays an ordinary new lease`, async () => {
+      if (!available) return;
+      const f = await seedExpiredWarming({ shape: "missing", archiveGeneration: null });
+      await reap(sweep, f.ids.workspaceId);
+      const reset = await readLease(db, f.ids.workspaceId, f.ids.groupId);
+      expect(reset).toMatchObject({ liveness: "cold", leaseEpoch: 4, resumeState: null });
+      const next = await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
+        ...f.scope,
+        kind: "turn",
+        holderId: "turn-attempt:first-box",
+        backend: "modal",
+        leaseTtlMs: 45_000,
+      });
+      expect(next.role).toBe("spawner");
+    }, 60_000);
+  }
+});
+
 describe("Modal create outcome fencing", () => {
   test("owner-death discovery binds one exact receipt without renewing or publishing the workspace", async () => {
     if (!available) return;
@@ -905,6 +1128,7 @@ describe("Modal create outcome fencing", () => {
       sandboxGroupId: ids.groupId,
     };
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       ...identity,
       kind: "turn",
       holderId: "dead-create-owner",
@@ -1003,6 +1227,7 @@ describe("Modal create outcome fencing", () => {
       sandboxGroupId: ids.groupId,
     };
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       ...identity,
       kind: "turn",
       holderId: "unknown-create-owner",
@@ -1100,6 +1325,117 @@ describe("Modal create outcome fencing", () => {
     await failWarmingToCold(db, { ...identity, expectedEpoch });
     expect((await readLease(db, ids.workspaceId, ids.groupId))!.liveness).toBe("cold");
   }, 60_000);
+
+  test("an unknown create settles only after the provider's maximum sandbox lifetime, then the lease restarts cold", async () => {
+    if (!available) return;
+    const ids = await freshWorkspace();
+    const identity = {
+      accountId: ids.accountId,
+      workspaceId: ids.workspaceId,
+      sandboxGroupId: ids.groupId,
+    };
+    const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
+      ...identity,
+      kind: "turn",
+      holderId: "lost-reply-owner",
+      backend: "modal",
+      leaseTtlMs: 45_000,
+    });
+    const expectedEpoch = acquired.lease.leaseEpoch;
+    const create = (operationId: string, epoch: number) => ({
+      ...identity,
+      expectedEpoch: epoch,
+      operationId,
+      providerBindingKey: "fixture-provider",
+      rematerializationId: null,
+      selectedRevision: null,
+      imageId: "im-fixture",
+      imageRef: null,
+      appId: "ap-fixture",
+      providerName: `opengeni-create-${operationId}`,
+      requestSha256: "c".repeat(64),
+    });
+    await beginModalProviderCreate(db, create(crypto.randomUUID(), expectedEpoch));
+    await admin`update sandbox_leases set expires_at=now()-interval '1 second'
+      where workspace_id=${ids.workspaceId} and sandbox_group_id=${ids.groupId}`;
+    await admin`update sandbox_lease_holders set last_heartbeat_at=now()-interval '1 hour' where workspace_id=${ids.workspaceId}`;
+    const young = (await claimModalProviderCreateRecovery(db, identity))!;
+    expect(young.instanceId).toBeNull();
+    // Within the provider's lifetime nothing may clear it, directly or not.
+    expect(await settleExpiredModalProviderCreate(db, { ...identity, attempt: young })).toBe(false);
+    const backdate = async (age: string) =>
+      await admin.begin(async (tx) => {
+        // Fixture only: move the recorded start back without the guard.
+        await tx`set local session_replication_role = replica`;
+        await tx`update sandbox_leases set provider_create_attempt = jsonb_set(provider_create_attempt,
+          '{startedAt}', to_jsonb(to_char((now() - ${age}::interval) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))),
+          provider_create_recovery_after = null
+          where workspace_id=${ids.workspaceId} and sandbox_group_id=${ids.groupId}`;
+      });
+    await backdate("24 hours");
+    await expect(
+      Promise.resolve(admin`update sandbox_leases set provider_create_attempt = null
+      where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${ids.groupId}`),
+    ).rejects.toThrow("provider_create_outcome_unknown");
+    await backdate("26 hours");
+    // Even an expired attempt cannot be cleared together with other changes.
+    await expect(
+      Promise.resolve(admin`update sandbox_leases set provider_create_attempt = null,
+        liveness = 'cold', lease_epoch = lease_epoch + 1
+      where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${ids.groupId}`),
+    ).rejects.toThrow("provider_create_outcome_unknown");
+    await expect(
+      Promise.resolve(admin`delete from sandbox_leases
+      where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${ids.groupId}`),
+    ).rejects.toThrow("provider_create_outcome_unknown");
+    const old = (await claimModalProviderCreateRecovery(db, identity))!;
+    expect(
+      await settleExpiredModalProviderCreate(db, {
+        ...identity,
+        attempt: { ...old, operationId: crypto.randomUUID() },
+      }),
+    ).toBe(false);
+    const before = (await readLease(db, ids.workspaceId, ids.groupId))!;
+    const settled = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        settleExpiredModalProviderCreate(db, { ...identity, attempt: old }),
+      ),
+    );
+    expect(settled.filter(Boolean)).toHaveLength(1);
+    const cleared = (await readLease(db, ids.workspaceId, ids.groupId))!;
+    expect(cleared.providerCreateAttempt).toBeNull();
+    expect(cleared.liveness).toBe("warming");
+    expect(cleared.leaseEpoch).toBe(expectedEpoch);
+    expect(cleared.currentCheckpointArtifactId).toBe(before.currentCheckpointArtifactId);
+    expect(await listPendingModalProviderCreates(db)).not.toContainEqual({
+      workspaceId: ids.workspaceId,
+      sandboxGroupId: ids.groupId,
+    });
+    // The ordinary expired-warming reset now moves it to cold on a new epoch.
+    await reapStaleLeaseHoldersGlobal(db, {
+      viewerHolderTtlMs: 0,
+      turnHolderTtlMs: 0,
+      idleGraceMs: 0,
+    });
+    const reset = (await readLease(db, ids.workspaceId, ids.groupId))!;
+    expect(reset.liveness).toBe("cold");
+    expect(reset.leaseEpoch).toBe(expectedEpoch + 1);
+    // And the next turn may create a fresh box.
+    const next = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
+      ...identity,
+      kind: "turn",
+      holderId: "next-turn",
+      backend: "modal",
+      leaseTtlMs: 45_000,
+    });
+    expect(next.lease.liveness).toBe("warming");
+    await beginModalProviderCreate(db, create(crypto.randomUUID(), next.lease.leaseEpoch));
+    expect(
+      (await readLease(db, ids.workspaceId, ids.groupId))!.providerCreateAttempt?.leaseEpoch,
+    ).toBe(next.lease.leaseEpoch);
+  }, 60_000);
 });
 
 describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
@@ -1125,6 +1461,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       )`;
 
     const warming = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1277,28 +1614,21 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       await blocker;
     }
 
-    // A workspace owns both the selected variable set and the selecting
-    // session. Deletion must detach that relationship through the session
-    // activity gate before the parent cascade reaches workspace_variable_sets.
-    const selectedVariableSet = await createLegacyVariableSet(db, {
-      accountId,
-      workspaceId,
-      name: "workspace deletion fixture",
-    });
+    // Historical selections remain in session rows after their retired tables
+    // disappear; they cannot make ordinary workspace deletion query old tables.
+    const selectedVariableSetId = crypto.randomUUID();
     await withWorkspaceSessionActivityRls(db, workspaceId, async (tx) => {
       await tx.execute(sql`
         update sessions
-        set variable_set_ids = ${JSON.stringify([selectedVariableSet.id])}::jsonb,
-            variable_set_id = ${selectedVariableSet.id}::uuid,
+        set variable_set_ids = ${JSON.stringify([selectedVariableSetId])}::jsonb,
+            variable_set_id = ${selectedVariableSetId}::uuid,
             updated_at = now()
         where workspace_id = ${workspaceId} and id = ${recoveringSessionId}
       `);
     });
-    const [attachmentBeforeDelete] = await admin<{ count: number }[]>`
-      select count(*)::int as count
-      from session_variable_set_attachments
-      where workspace_id = ${workspaceId}`;
-    expect(attachmentBeforeDelete?.count).toBe(1);
+    const [attachmentBeforeDelete] = await admin<{ selected: string }[]>`
+      select variable_set_id as selected from sessions where id = ${recoveringSessionId}`;
+    expect(attachmentBeforeDelete?.selected).toBe(selectedVariableSetId);
 
     const deleteObservations: WorkspaceDeleteObservation[] = [];
     const deleted = await deleteWorkspaceIfQuiescent(db, {
@@ -1410,6 +1740,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1427,6 +1758,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1560,6 +1892,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     }
 
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1578,6 +1911,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const results = await Promise.all(
       Array.from({ length: N }, (_, i) =>
         acquireLease(db, {
+          computePolicy: "unbounded_test_fixture",
           accountId,
           workspaceId,
           sandboxGroupId: groupId,
@@ -1601,6 +1935,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1704,6 +2039,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const ownerHolderId = `turn-attempt:${ownerAttemptId}`;
     const siblingHolderId = `turn-attempt:${siblingAttemptId}`;
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1728,6 +2064,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     expect(committed.committed).toBe(true);
     const warmLeaseEpoch = committed.lease!.leaseEpoch;
     const siblingLease = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1857,6 +2194,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
 
     // First attach carries the claims -> recorded on the holder row.
     const first = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1889,6 +2227,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     // A claimless re-acquire (a pre-0281 caller in the rolling window)
     // preserves the recorded claims instead of nulling them.
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1904,6 +2243,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
 
     // A newer mint after a revocation bump raises the recorded epoch...
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1918,6 +2258,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
 
     // ...and a stale lower claim can never lower it back (monotone evidence).
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1934,6 +2275,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     // epoch) pair: the previous subject's higher epoch must not be carried.
     const otherSubject = `user:${crypto.randomUUID()}`;
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1966,6 +2308,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2020,6 +2363,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       },
     };
     const first = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2073,6 +2417,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     ).toBe(archive);
 
     const successor = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2149,6 +2494,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       },
     };
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2231,6 +2577,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       },
     };
     const first = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2277,6 +2624,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
 
     const successor = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2312,6 +2660,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const { accountId, workspaceId, groupId } = await freshWorkspace();
 
     const old = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2337,6 +2686,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     expect(afterRollback?.lease_epoch).toBe(1);
 
     const successor = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2407,6 +2757,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const old = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2433,6 +2784,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     expect(reset?.lease_epoch).toBe(old.lease.leaseEpoch + 1);
 
     const successor = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2458,6 +2810,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const ids = await freshWorkspace();
     const old = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
       sandboxGroupId: ids.groupId,
@@ -2511,6 +2864,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const ids = await freshWorkspace();
     const old = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
       sandboxGroupId: ids.groupId,
@@ -2603,6 +2957,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const fresh = await freshWorkspace();
     const [r1, r2] = await Promise.all([
       acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         accountId: fresh.accountId,
         workspaceId: fresh.workspaceId,
         sandboxGroupId: fresh.groupId,
@@ -2612,6 +2967,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
         leaseTtlMs: 45_000,
       }),
       acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         accountId: fresh.accountId,
         workspaceId: fresh.workspaceId,
         sandboxGroupId: fresh.groupId,
@@ -2627,11 +2983,58 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     expect(row?.refcount).toBe(2);
   }, 60_000);
 
+  test("only first materialization waits for the sandbox group admission advisory fence", async () => {
+    if (!available) return;
+    const { accountId, workspaceId, groupId: sandboxGroupId } = await freshWorkspace();
+    const absentGroupId = crypto.randomUUID();
+    const input = {
+      accountId,
+      workspaceId,
+      sandboxGroupId,
+      kind: "turn",
+      holderId: "first",
+      backend: "modal",
+      leaseTtlMs: 45_000,
+      computePolicy: "unbounded_test_fixture",
+    } as const;
+    const first = await acquireLease(db, input);
+    expect(first.role).toBe("spawner");
+
+    await admin.begin(async (blocker) => {
+      for (const id of [sandboxGroupId, absentGroupId]) {
+        await blocker`select pg_advisory_xact_lock(hashtextextended(${`sandbox-lease-admission:${workspaceId}:${id}`}, 0))`;
+      }
+      const acquireWithLockTimeout = (groupId: string) =>
+        withRlsContext(db, { accountId, workspaceId }, async (scopedDb) => {
+          await scopedDb.execute(sql`set local lock_timeout = '1s'`);
+          return acquireLease(scopedDb, { ...input, sandboxGroupId: groupId, holderId: "second" });
+        });
+
+      // The absent row really is fenced; nobody may elect a spawner here.
+      await expect(acquireWithLockTimeout(absentGroupId)).rejects.toHaveProperty(
+        "cause.code",
+        "55P03",
+      );
+      // The existing row is its own fence; this attach still checks and
+      // mutates it under the tuple lock, but doesn't join the advisory queue.
+      const attached = await acquireWithLockTimeout(sandboxGroupId);
+      expect(attached.role).toBe("attached");
+      expect(attached.lease.leaseEpoch).toBe(first.lease.leaseEpoch);
+      expect(attached.lease.refcount).toBe(2);
+    });
+
+    expect((await readRow(workspaceId, absentGroupId)) ?? null).toBeNull();
+    expect((await acquireLease(db, { ...input, sandboxGroupId: absentGroupId })).role).toBe(
+      "spawner",
+    );
+  }, 60_000);
+
   test("(2) epoch fence on the HEARTBEAT path: a stale-epoch owner self-evicts and does NOT refresh expires_at", async () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     // S1 acquires (spawner) then commits warming->warm at expectedEpoch 0 -> epoch 1.
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2715,6 +3118,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2795,6 +3199,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
 
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2874,6 +3279,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -2961,6 +3367,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3009,6 +3416,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3043,6 +3451,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       where workspace_id = ${workspaceId} and sandbox_group_id = ${groupId}`;
 
     const resumed = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3062,6 +3471,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3108,6 +3518,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3144,6 +3555,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
 
     const admission = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3173,6 +3585,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       })}
       where workspace_id = ${workspaceId} and sandbox_group_id = ${groupId}`;
     const reverseMismatch = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3199,6 +3612,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3231,6 +3645,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
 
     const admission = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3270,6 +3685,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       )`;
 
     const admission = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3304,6 +3720,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       )`;
 
     const admission = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3319,6 +3736,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3367,6 +3785,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
 
     let settled = false;
     const waiting = acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3411,6 +3830,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3594,6 +4014,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
 
     // A holder arrival wins availability without waiting for hold expiry.
     const rearmed = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3705,6 +4126,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3810,6 +4232,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
         and archive_capture_id = ${captureId}::uuid`;
 
     const fenced = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3887,6 +4310,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       expect(lease).toMatchObject({ leaseEpoch: 6, instanceId: "sb-no-shell", liveness });
 
       const arrival = await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         accountId,
         workspaceId,
         sandboxGroupId: groupId,
@@ -3908,6 +4332,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     // reaper to save and end, and arrivals stay fenced while it drains.
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -3964,6 +4389,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     expect(draining?.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
     expect(
       await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         accountId,
         workspaceId,
         sandboxGroupId: groupId,
@@ -4010,6 +4436,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     expect(claim.lease.rotationReason).toBe("teardown_claim");
     const controller = new AbortController();
     const waiting = acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -4043,6 +4470,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -4154,6 +4582,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -4234,6 +4663,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -4471,6 +4901,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       initialMessage: "direct release fixture",
     });
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -4548,6 +4979,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -4565,6 +4997,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       leaseTtlMs: 45_000,
     });
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -4611,6 +5044,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const wsB = await freshWorkspace();
     for (const ws of [wsA, wsB]) {
       await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         accountId: ws.accountId,
         workspaceId: ws.workspaceId,
         sandboxGroupId: ws.groupId,
@@ -4653,6 +5087,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const ids = await freshWorkspace();
     const initial = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
       sandboxGroupId: ids.groupId,
@@ -4761,6 +5196,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const ids = await freshWorkspace();
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
       sandboxGroupId: ids.groupId,
@@ -4822,6 +5258,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const wsA = await freshWorkspace();
     const wsB = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId: wsA.accountId,
       workspaceId: wsA.workspaceId,
       sandboxGroupId: wsA.groupId,
@@ -4831,6 +5268,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       leaseTtlMs: 45_000,
     });
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId: wsB.accountId,
       workspaceId: wsB.workspaceId,
       sandboxGroupId: wsB.groupId,
@@ -4869,6 +5307,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     // Warm a box with a realistic resume envelope (providerState + sandboxId).
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -4978,6 +5417,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -5029,6 +5469,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -5089,6 +5530,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     expect(lease?.recovery.workspace.status).toBe("unrecoverable");
 
     const retry = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -5121,6 +5563,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
     const drainMissing = async (group: string, containerId: string, owned: boolean) => {
       await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         accountId,
         workspaceId,
         sandboxGroupId: group,
@@ -5184,6 +5627,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     expect(lease.resumeState).toMatchObject(envelope("docker-drain-old"));
 
     const owner = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -5246,6 +5690,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       if (archived) {
         // A prior published box drained with a complete durable archive.
         await acquireLease(db, {
+          computePolicy: "unbounded_test_fixture",
           ...scope,
           kind: "turn",
           holderId: "archived-owner",
@@ -5307,6 +5752,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
 
       // The dying attempt wins the cold->warming election and records its box.
       const dying = await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         ...scope,
         kind: "turn",
         holderId: "turn-attempt:dying",
@@ -5365,6 +5811,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
 
       // The replacement attempt arrives while the reaper owns the box.
       const waiting = await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         ...scope,
         kind: "turn",
         holderId: "turn-attempt:replacement",
@@ -5412,6 +5859,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       expect(generationAfter).toBe(generationBefore);
 
       const retry = await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         ...scope,
         kind: "turn",
         holderId: "turn-attempt:replacement",
@@ -5448,6 +5896,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       const attempts = await Promise.all(
         ["first", "second"].map((holderId) =>
           acquireLease(db, {
+            computePolicy: "unbounded_test_fixture",
             ...scope,
             kind: "turn",
             holderId,
@@ -5508,6 +5957,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       sandboxGroupId: ids.groupId,
     };
     const input = {
+      computePolicy: "unbounded_test_fixture" as const,
       ...scope,
       kind: "turn" as const,
       holderId: "original",
@@ -5547,6 +5997,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -5621,6 +6072,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       sourceWorkspaceGeneration: 0,
     });
     const blocked = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -5678,6 +6130,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       }),
     ).toEqual({ wrote: false, archiveRevision: null });
     const successor = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -5695,6 +6148,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       const { accountId, workspaceId, groupId } = await freshWorkspace();
       const holderId = `late-capture-${fence}`;
       const acquired = await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         accountId,
         workspaceId,
         sandboxGroupId: groupId,
@@ -5796,6 +6250,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -5968,6 +6423,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const res = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -5988,6 +6444,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6009,6 +6466,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
     // A SECOND holder arrives on the warm box with the SAME image -> attach, box intact.
     const res = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6041,6 +6499,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       leaseTtlMs: 45_000,
     };
     const first = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       ...base,
       kind: "turn",
       holderId: "turn-1",
@@ -6060,6 +6519,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     expect(committed.committed).toBe(true);
     const epoch = committed.lease!.leaseEpoch;
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       ...base,
       kind: "viewer",
       holderId: "keeper",
@@ -6074,6 +6534,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
 
     // The deployment pin changes while no turn runs, but a viewer holds the box.
     const second = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       ...base,
       kind: "turn",
       holderId: "turn-2",
@@ -6091,6 +6552,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       },
     });
     const direct = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       ...base,
       kind: "direct",
       holderId: "direct-after-repin",
@@ -6100,6 +6562,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     for (const holderId of ["browser-session:after-repin", "computer-session:after-repin"]) {
       expect(
         await acquireLease(db, {
+          computePolicy: "unbounded_test_fixture",
           ...base,
           kind: "interaction",
           holderId,
@@ -6119,6 +6582,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     }
     expect(
       await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         ...base,
         kind: "turn",
         holderId: "stale-epoch",
@@ -6130,6 +6594,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     // New groups use the new pin immediately, independently of the warm group.
     expect(
       await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         ...base,
         sandboxGroupId: crypto.randomUUID(),
         kind: "turn",
@@ -6150,6 +6615,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     // An idle-grace arrival re-arms the same provider, not the newly selected pin.
     expect(
       await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         ...base,
         kind: "turn",
         holderId: "turn-3",
@@ -6179,6 +6645,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     ).toMatchObject({ status: "claimed" });
     expect(
       await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         ...base,
         kind: "turn",
         holderId: "capture-fenced",
@@ -6196,6 +6663,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       where workspace_id = ${workspaceId} and sandbox_group_id = ${groupId}`;
     expect(
       await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         ...base,
         kind: "turn",
         holderId: "rotation-fenced",
@@ -6210,6 +6678,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
     expect(
       await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         ...base,
         kind: "turn",
         holderId: "successor",
@@ -6227,6 +6696,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const arrivals = await Promise.all(
       Array.from({ length: 12 }, (_, index) =>
         acquireLease(db, {
+          computePolicy: "unbounded_test_fixture",
           accountId,
           workspaceId,
           sandboxGroupId: groupId,
@@ -6258,6 +6728,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     // Warm on img-A, held by exactly ONE holder ("solo").
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6284,6 +6755,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     // erase the only provider pointer or resume envelope; the reaper owns
     // snapshot + termination before a successor can stamp img-B.
     const res = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6343,6 +6815,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     // Warm on img-A with a holder that STAYS on the box.
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6365,6 +6838,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     // A DIFFERENT holder resolves a DIFFERENT image while "keeper" still holds -> refuse.
     await expect(
       acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         accountId,
         workspaceId,
         sandboxGroupId: groupId,
@@ -6389,6 +6863,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const base = {
+      computePolicy: "unbounded_test_fixture" as const,
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6449,6 +6924,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const base = {
+      computePolicy: "unbounded_test_fixture" as const,
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6485,6 +6961,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6506,6 +6983,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
     // No image on this acquire -> attach, no conflict, image column unchanged.
     const res = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6527,6 +7005,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const res = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6547,6 +7026,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6573,6 +7053,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     // SAME solo holder, SAME image, DIFFERENT rig -> capture-and-drain rotation.
     // The new rig is stamped only by a later cold successor.
     const res = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6615,6 +7096,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6636,6 +7118,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
     await expect(
       acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         accountId,
         workspaceId,
         sandboxGroupId: groupId,
@@ -6649,6 +7132,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     // Ambient image-pin continuity cannot weaken a required rig-version fence.
     await expect(
       acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         accountId,
         workspaceId,
         sandboxGroupId: groupId,
@@ -6674,6 +7158,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6694,6 +7179,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       leaseTtlMs: 45_000,
     });
     const res = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6723,6 +7209,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6744,6 +7231,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
     // A rig-less acquire (no rigVersionId) attaches and leaves the rig column intact.
     const res = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6780,6 +7268,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     };
 
     const initial = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -6838,6 +7327,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const acquires = await Promise.all(
       Array.from({ length: 24 }, (_, index) =>
         acquireLease(db, {
+          computePolicy: "unbounded_test_fixture",
           accountId,
           workspaceId,
           sandboxGroupId: groupId,
@@ -6986,6 +7476,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       },
     };
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -7082,6 +7573,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       workspacePersistence: "snapshot_filesystem",
     };
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -7194,6 +7686,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       'MODAL_SANDBOX_FS_SNAPSHOT_V1\n{"snapshot_id":"im-stale","workspace_persistence":"snapshot_filesystem"}',
     ).toString("base64");
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -7248,6 +7741,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const archiveSha256 = new Bun.CryptoHasher("sha256").update(nativeBytes).digest("hex");
     const capturedAt = "2030-03-17T17:46:49.000Z";
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -7309,6 +7803,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -7348,6 +7843,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -7521,6 +8017,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const acquired = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -7811,6 +8308,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
 
       currentHolderId = `checkpoint-owner-${index + 1}`;
       const successor = await acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
         accountId,
         workspaceId,
         sandboxGroupId: groupId,
@@ -7895,6 +8393,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       [currentArtifactId]: "current",
     });
     const successor = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -7965,6 +8464,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
 
     const initial = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -8007,6 +8507,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     expect(lost.lease.resumeState).toMatchObject(envelope("docker-old"));
 
     const elected = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -8077,6 +8578,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     expect(secondLoss.status).toBe("marked");
     if (secondLoss.status !== "marked") throw new Error("second Docker loss fixture was stale");
     const retryOwner = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -8135,6 +8637,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       },
     });
     const initial = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -8166,6 +8669,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     });
     expect(lost.status).toBe("marked");
     const elected = await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -8224,6 +8728,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     if (!available) return;
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -8260,10 +8765,17 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       )[0]!;
 
     // Ordinary warm lease: holder alive AND lease extended.
+    // The renewal reports the lease it extended, so callers need no reread.
     expect(await heartbeatLeaseHolderStatus(db, { ...base, expectedEpoch: epoch })).toEqual({
       holderAlive: true,
       leaseExtended: true,
       fence: null,
+      renewed: expect.objectContaining({
+        liveness: "warm",
+        leaseEpoch: epoch,
+        instanceId: "box-status",
+        backend: "modal",
+      }),
     });
     // Stale epoch: the holder row is still touched, but the lease is not ours.
     expect(await heartbeatLeaseHolderStatus(db, { ...base, expectedEpoch: epoch + 7 })).toEqual({
@@ -8333,6 +8845,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
       sessionId: crypto.randomUUID(),
     });
     const holderInput = (holder: { holderId: string }, sessionId: string) => ({
+      computePolicy: "unbounded_test_fixture" as const,
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -8434,6 +8947,7 @@ describe("0017 sandbox lease state machine (real packages/db + RLS)", () => {
     const sessionId = crypto.randomUUID();
     const live = await seedLiveCanonicalAttempt({ accountId, workspaceId, groupId, sessionId });
     await acquireLease(db, {
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,

@@ -734,6 +734,11 @@ describe("cache-aware stickiness: why a binding keeps or leaves its account", ()
         }),
         reason: "extra_credits",
       },
+      {
+        name: "reduced service past a limit while another account has plain capacity",
+        world: sticky({ bound: { quota: quota({ constrainedUntil: NOW + 3_600_000 }) } }),
+        reason: "constrained_capacity",
+      },
     ];
     for (const entry of cases) {
       const verdict = bindingStickiness(entry.world);
@@ -1143,6 +1148,111 @@ describe("whose account pays: own, then pinned, then the workspace's, then the o
   });
 });
 
+describe("reduced service past a limit (slow tier, grace zone)", () => {
+  const constrained = quota({ constrainedUntil: NOW + 3_600_000 });
+
+  test("is neither exhaustion nor plain capacity: it serves, after accounts with plain capacity", () => {
+    const pool = [
+      connection("codex-1", "codex", { quota: constrained }),
+      connection("codex-2", "codex"),
+    ];
+    const world = input({
+      settings: { rotation: { codex: { mode: "primary_first", primaryConnectionId: "codex-1" } } },
+      connections: pool,
+    });
+    expect(quotaCapacity(constrained, NOW)).toEqual({ kind: "available" });
+    // Even the pinned primary comes after plain capacity.
+    expect(rankConnections(world, pool).map((candidate) => candidate.id)).toEqual([
+      "codex-2",
+      "codex-1",
+    ]);
+    expect(decidePlacement(world)).toMatchObject({ kind: "run", connectionId: "codex-2" });
+    // Alone it still serves: no wait.
+    const alone = input({ connections: [connection("codex-1", "codex", { quota: constrained })] });
+    expect(decidePlacement(alone)).toMatchObject({ kind: "run", connectionId: "codex-1" });
+  });
+
+  test("comes before paid extra credits, and ends at its deadline", () => {
+    const credits = connection("codex-2", "codex", {
+      extraCreditsEnabled: true,
+      quota: quota({
+        windows: [
+          { id: "weekly", usedPercent: 100, resetsAt: NOW + 3_600_000, status: "exhausted" },
+        ],
+      }),
+    });
+    const pool = [credits, connection("codex-1", "codex", { quota: constrained })];
+    const world = input({ connections: pool });
+    expect(rankConnections(world, pool).map((candidate) => candidate.id)).toEqual([
+      "codex-1",
+      "codex-2",
+    ]);
+    const later = input({
+      now: NOW + 3_600_000,
+      settings: { rotation: { codex: { mode: "primary_first", primaryConnectionId: "codex-1" } } },
+      connections: [
+        connection("codex-1", "codex", { quota: constrained }),
+        connection("codex-3", "codex"),
+      ],
+    });
+    expect(decidePlacement(later)).toMatchObject({ kind: "run", connectionId: "codex-1" });
+  });
+
+  test("a constrained binding stays when no other account has plain capacity", () => {
+    const world = input({
+      connections: [
+        connection("codex-1", "codex", { quota: constrained }),
+        connection("codex-2", "codex", { quota: constrained }),
+      ],
+      session: {
+        binding: {
+          connectionId: "codex-2",
+          provider: "codex",
+          modelId: "codex/a",
+          choice: "automatic",
+          lastModelCallAt: NOW - 60_000,
+        },
+      },
+    });
+    expect(bindingStickiness(world)).toMatchObject({ kind: "keep", connectionId: "codex-2" });
+  });
+});
+
+describe("provider details", () => {
+  const detail = (observedAt: number, value: string) => ({ observedAt, value });
+
+  test("merge part by part: the newer part wins, and a part one side lacks is kept", () => {
+    const current = quota({
+      observedAt: NOW - 1_000,
+      providerDetails: {
+        grants: detail(NOW - 5_000, "usage read"),
+        service: detail(NOW - 1_000, "old"),
+      },
+    });
+    const headers = quota({
+      observedAt: NOW,
+      source: "response_headers",
+      providerDetails: { service: detail(NOW, "new") },
+    });
+    const merged = applyQuotaObservation({ refreshGeneration: 1, quota: current }, headers)!;
+    expect(merged.providerDetails).toEqual({
+      grants: detail(NOW - 5_000, "usage read"),
+      service: detail(NOW, "new"),
+    });
+    expect(storedQuotaDocument(merged).providerDetails).toEqual(merged.providerDetails);
+    // Constrained is the newest observation's alone.
+    const reduced = applyQuotaObservation(
+      {
+        refreshGeneration: 1,
+        quota: quota({ observedAt: NOW - 1_000, constrainedUntil: NOW + 60_000 }),
+      },
+      quota({ observedAt: NOW }),
+    )!;
+    expect(reduced.constrainedUntil).toBeUndefined();
+    expect(storedQuotaDocument(reduced)).not.toHaveProperty("constrainedUntil");
+  });
+});
+
 describe("package boundary", () => {
   test("the policy package imports nothing but its own modules and uses no clock or randomness", () => {
     const source = join(import.meta.dir, "..", "src");
@@ -1391,6 +1501,36 @@ describe("quota freshness and observations", () => {
     expect(later.modelCooldowns).toEqual({});
     expect(later.exhaustedUntil).toBeNull();
     expect(quotaCapacity(later, NOW)).toEqual({ kind: "unknown" });
+  });
+
+  test("a cooldown cause only follows a deadline it still explains", () => {
+    const model = "example/a";
+    const until = NOW + 60_000;
+    const current = quota({
+      observedAt: NOW - 1_000,
+      modelCooldowns: { [model]: until },
+      modelCooldownCauses: { [model]: { until, cause: "rate_limit" } },
+    });
+    const merge = (observation: SubscriptionQuota) =>
+      applyQuotaObservation({ refreshGeneration: 1, quota: current }, observation)!;
+    expect(merge(quota({ observedAt: NOW })).modelCooldownCauses).toEqual(
+      current.modelCooldownCauses,
+    );
+    expect(
+      merge(quota({ observedAt: NOW, modelCooldowns: { [model]: until + 1 } })).modelCooldownCauses,
+    ).toBeUndefined();
+    expect(
+      merge(
+        quota({
+          observedAt: NOW,
+          modelCooldowns: { [model]: until },
+          modelCooldownCauses: { [model]: { until, cause: "entitlement" } },
+        }),
+      ).modelCooldownCauses,
+    ).toBeUndefined();
+    expect(
+      storedQuotaDocument({ ...current, modelCooldowns: {} }).modelCooldownCauses,
+    ).toBeUndefined();
   });
 
   test("SUB-ELIG-06: a header reading, refusal or partial usage reading that omits a running exhausted window keeps it until its reset; a complete usage reading or one that reports it again replaces it", () => {
@@ -1681,6 +1821,129 @@ describe("Codex credit consent", () => {
         ),
       ).toMatchObject({ kind: "wait" });
     }
+  });
+
+  // A provider quota refusal without a reset gets the adapter's five-hour
+  // fallback. While the weekly window is spent, that fallback is not when the
+  // account serves again, not even on extra credits: the provider applies
+  // credits itself, so its refusal says they did not serve either.
+  const HOUR = 3_600_000;
+  const FALLBACK = 5 * HOUR;
+  const weekly = (resetsAt: number) => ({
+    id: "secondary",
+    usedPercent: 100,
+    resetsAt,
+    status: "exhausted" as const,
+  });
+  const refusal = (observedAt: number) =>
+    quota({
+      windows: [],
+      exhaustedUntil: observedAt + FALLBACK,
+      exhaustedKind: "quota",
+      observedAt,
+      source: "refusal",
+    });
+
+  test("a refusal on a credit account whose weekly window is spent holds until the weekly reset, not the five-hour fallback", () => {
+    const weeklyReset = NOW + 6 * 24 * HOUR;
+    const stored = quota({ windows: [weekly(weeklyReset)], observedAt: NOW - 1_000 });
+    const held = applyQuotaObservation({ refreshGeneration: 1, quota: stored }, refusal(NOW))!;
+    expect(held.exhaustedUntil).toBe(weeklyReset);
+    expect(held.exhaustedKind).toBe("quota");
+    // An unexplained refusal stays unexplained: no claim to end it early.
+    expect(held.exhaustedClaim).toBeUndefined();
+
+    // Another account's weekly window resets sooner, but after the fallback
+    // passes. The wait names that reset, and the credit account is not
+    // retried when its fallback ends.
+    const sooner = NOW + 14 * HOUR;
+    const world = (now: number) =>
+      input({
+        now,
+        session: { onlyThisModel: true },
+        connections: [
+          connection("credits", "codex", { extraCreditsEnabled: true, quota: held }),
+          connection("weekly", "codex", {
+            quota: quota({ windows: [weekly(sooner)], observedAt: NOW - 1_000 }),
+          }),
+        ],
+      });
+    expect(decidePlacement(world(NOW))).toEqual({
+      kind: "wait",
+      reason: "no_eligible_capacity",
+      earliestResetAt: sooner,
+    });
+    // The reported time passes without capacity coming back: still a wait, on
+    // the real reset, never a resumption onto the refused credits.
+    expect(decidePlacement(world(NOW + FALLBACK + 1))).toEqual({
+      kind: "wait",
+      reason: "no_eligible_capacity",
+      earliestResetAt: sooner,
+    });
+    expect(decidePlacement(world(sooner))).toMatchObject({ kind: "run", connectionId: "weekly" });
+  });
+
+  test("a weekly window a usage reading reports after the refusal holds the refusal too", () => {
+    const weeklyReset = NOW + 6 * 24 * HOUR;
+    // The refusal came first, while no window was known to be spent.
+    const refused = applyQuotaObservation(
+      { refreshGeneration: 1, quota: quota({ observedAt: NOW - 60_000 }) },
+      refusal(NOW - 30_000),
+    )!;
+    expect(refused.exhaustedUntil).toBe(NOW - 30_000 + FALLBACK);
+    // A complete usage reading then shows the weekly allowance spent.
+    const reading = quota({ windows: [weekly(weeklyReset)], observedAt: NOW });
+    const held = applyQuotaObservation({ refreshGeneration: 1, quota: refused }, reading, {
+      usageReadingsComplete: true,
+    })!;
+    expect(held.exhaustedUntil).toBe(weeklyReset);
+    const only = (now: number) =>
+      input({
+        now,
+        session: { onlyThisModel: true },
+        connections: [connection("credits", "codex", { extraCreditsEnabled: true, quota: held })],
+      });
+    expect(decidePlacement(only(NOW + FALLBACK))).toEqual({
+      kind: "wait",
+      reason: "no_eligible_capacity",
+      earliestResetAt: weeklyReset,
+    });
+    // A window that is not spent never extends the deadline (ending it early
+    // is the store's authoritative usage read, not this merge).
+    const open = applyQuotaObservation(
+      { refreshGeneration: 1, quota: refused },
+      quota({
+        observedAt: NOW,
+        windows: [{ ...weekly(weeklyReset), usedPercent: 40, status: "ok" }],
+      }),
+      { usageReadingsComplete: true },
+    )!;
+    expect(open.exhaustedUntil).toBe(NOW - 30_000 + FALLBACK);
+  });
+
+  test("a claimed quota block held by a spent window names that window too; rate limits and ended deadlines are not held", () => {
+    const weeklyReset = NOW + 6 * 24 * HOUR;
+    const stored = quota({ windows: [weekly(weeklyReset)], observedAt: NOW - 1_000 });
+    const claimed = applyQuotaObservation(
+      { refreshGeneration: 1, quota: stored },
+      quota({
+        ...refusal(NOW),
+        exhaustedClaim: { until: NOW + FALLBACK, observedAt: NOW, windowIds: ["five_hour"] },
+      }),
+    )!;
+    expect(claimed.exhaustedUntil).toBe(weeklyReset);
+    expect(claimed.exhaustedClaim).toEqual({
+      until: weeklyReset,
+      observedAt: NOW,
+      windowIds: ["five_hour", "secondary"],
+    });
+    expect(quotaBlockClaim(claimed, null)).toEqual(claimed.exhaustedClaim!);
+
+    const limited = applyQuotaObservation(
+      { refreshGeneration: 1, quota: stored },
+      quota({ ...refusal(NOW), exhaustedKind: "rate_limit", exhaustedUntil: NOW + 60_000 }),
+    )!;
+    expect(limited.exhaustedUntil).toBe(NOW + 60_000);
   });
 });
 

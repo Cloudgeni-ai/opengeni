@@ -21,15 +21,36 @@ describe("message runtime", () => {
     const t = createOpenGeniText();
     expect(t("connectPanel.connections")).toBe("Connections");
     expect(t("sessionChrome.moveQueuedPromptIndexUp", { index: 3 })).toBe(
-      "Move queued prompt 3 up",
+      "Move queued prompt 3\u00a0up",
     );
     expect(t.locale).toBeUndefined();
   });
 
+  test("a number never wraps away from the unit or word after it", () => {
+    const t = createOpenGeniText({
+      messages: {
+        "time.minutesAgo_other": "{count} s",
+        "approvalSurface.serverAsks": "{server} asks",
+        "artifacts.documentEditor.lengthComments": "{length}comments",
+      },
+    });
+    // A host's spaced unit ("40 s") and English counts both bind with a no-break space.
+    expect(t("time.minutesAgo", { count: 40 })).toBe("40\u00a0s");
+    expect(t("time.daysAgo", { count: 3 })).toBe("3\u00a0days ago");
+    // A number already formatted as text binds the same way.
+    expect(t("approvalSurface.lengthActionsAreWaitingFor", { length: "1,250" })).toBe(
+      "1,250\u00a0actions are waiting for you",
+    );
+    // Words keep their ordinary space, and a template without a space gains none.
+    expect(t("approvalSurface.serverAsks", { server: "GitHub" })).toBe("GitHub asks");
+    expect(t("approvalSurface.serverAsks", { server: "Server 2" })).toBe("Server 2 asks");
+    expect(t("artifacts.documentEditor.lengthComments", { length: 4 })).toBe("4comments");
+  });
+
   test("plural forms follow the locale's plural rules", () => {
     const en = createOpenGeniText();
-    expect(en("counts.agents", { count: 1 })).toBe("1 agent");
-    expect(en("counts.agents", { count: 4 })).toBe("4 agents");
+    expect(en("counts.agents", { count: 1 })).toBe("1\u00a0agent");
+    expect(en("counts.agents", { count: 4 })).toBe("4\u00a0agents");
 
     // Polish has a "few" category; a host supplies only the forms it needs.
     const pl = createOpenGeniText({
@@ -40,9 +61,9 @@ describe("message runtime", () => {
         "counts.agents_other": "{count} agentów",
       },
     });
-    expect(pl("counts.agents", { count: 1 })).toBe("1 agent");
-    expect(pl("counts.agents", { count: 3 })).toBe("3 agentów (few)");
-    expect(pl("counts.agents", { count: 5 })).toBe("5 agentów");
+    expect(pl("counts.agents", { count: 1 })).toBe("1\u00a0agent");
+    expect(pl("counts.agents", { count: 3 })).toBe("3\u00a0agentów (few)");
+    expect(pl("counts.agents", { count: 5 })).toBe("5\u00a0agentów");
     expect(pl.locale).toBe("pl");
   });
 
@@ -55,9 +76,9 @@ describe("message runtime", () => {
       const freshRuntime: string = "../src/messages/runtime.tsx?without-plural-rules";
       const runtime = (await import(freshRuntime)) as typeof import("../src/messages/runtime");
       const en = runtime.createOpenGeniText();
-      expect(en("counts.agents", { count: 1 })).toBe("1 agent");
-      expect(en("counts.agents", { count: 0 })).toBe("0 agents");
-      expect(en("counts.agents", { count: 4 })).toBe("4 agents");
+      expect(en("counts.agents", { count: 1 })).toBe("1\u00a0agent");
+      expect(en("counts.agents", { count: 0 })).toBe("0\u00a0agents");
+      expect(en("counts.agents", { count: 4 })).toBe("4\u00a0agents");
       const nb = runtime.createOpenGeniText({
         locale: "nb",
         messages: {
@@ -65,8 +86,8 @@ describe("message runtime", () => {
           "counts.agents_other": "{count} agenter",
         },
       });
-      expect(nb("counts.agents", { count: 1 })).toBe("1 agent");
-      expect(nb("counts.agents", { count: 2 })).toBe("2 agenter");
+      expect(nb("counts.agents", { count: 1 })).toBe("1\u00a0agent");
+      expect(nb("counts.agents", { count: 2 })).toBe("2\u00a0agenter");
     } finally {
       Object.defineProperty(Intl, "PluralRules", {
         value: original,
@@ -82,7 +103,7 @@ describe("message runtime", () => {
       messages: { "connectPanel.connections": "Tilkoblinger" },
     });
     expect(t("connectPanel.connections")).toBe("Tilkoblinger");
-    expect(t("counts.slides", { count: 2 })).toBe("2 slides");
+    expect(t("counts.slides", { count: 2 })).toBe("2\u00a0slides");
   });
 
   test("nested providers layer: inner keys, then outer keys, then English", () => {
@@ -108,8 +129,8 @@ describe("message runtime", () => {
     );
     const t = seen.text!;
     expect(t("connectPanel.connections")).toBe("Kontoer");
-    expect(t("counts.slides", { count: 2 })).toBe("2 lysbilder");
-    expect(t("counts.sheets", { count: 1 })).toBe("1 sheet");
+    expect(t("counts.slides", { count: 2 })).toBe("2\u00a0lysbilder");
+    expect(t("counts.sheets", { count: 1 })).toBe("1\u00a0sheet");
     expect(seen.locale).toBe("nb");
     expect(t.locale).toBe("nb");
   });
@@ -123,7 +144,7 @@ describe("message runtime", () => {
           count: 2,
         },
       ),
-    ).toBe("Acme retried 2 times without success.");
+    ).toBe("Acme retried 2\u00a0times without success.");
 
     const seen: { text?: OpenGeniText } = {};
     function Probe() {

@@ -7,6 +7,7 @@ import {
   EventSourceSigningSecretInput,
   EventSourceVisibility,
   isReadyEventSourceKey,
+  stableJson,
   WEBHOOK_FORMAT_PRESET_NAMES,
   WebhookFormat,
   webhookFormatOfPreset,
@@ -31,9 +32,13 @@ import {
   resolveTurnBillingOrigin,
   scheduledTaskViewerForGrant,
   updateEventSourceForViewer,
+  withSlackSourceSharing,
+  changedSourceWithTriggerHealth,
+  withTriggerHealth,
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
+  eventSummariesForReader,
   getEventRunOccurrence,
   getInboundEvents,
   listEventDeliveries,
@@ -43,6 +48,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import * as z4 from "zod/v4";
 import { githubAppWebhookPort } from "../github-access";
+import { ToolArgumentError } from "./tool-argument-error";
 
 type JsonResult = (value: unknown) => { content: Array<{ type: "text"; text: string }> };
 
@@ -66,7 +72,7 @@ const FormatInput = z4
 function parseFormat(format: Record<string, unknown>): WebhookFormat {
   const parsed = WebhookFormat.safeParse(format);
   if (parsed.success) return parsed.data;
-  throw new Error(`The format is not valid:\n${z4.prettifyError(parsed.error)}`);
+  throw new ToolArgumentError(`The format is not valid:\n${z4.prettifyError(parsed.error)}`);
 }
 
 /**
@@ -76,17 +82,15 @@ function parseFormat(format: Record<string, unknown>): WebhookFormat {
  */
 function assertResolvedSecret(signingSecret: string | undefined): void {
   if (signingSecret !== undefined && containsSecretReference(signingSecret)) {
-    throw new Error(
+    throw new ToolArgumentError(
       "signingSecret is still a secret reference because this agent can't use secrets. Ask a person to paste the secret in Automations.",
     );
   }
 }
 
-/** What a trigger can name on a source, without empty fields. */
-function eventTypeForModel(type: EventTypeDescriptor) {
+/** The fields conditions can match on a type and its MCP arguments, without empty ones. */
+function eventTypeDetails(type: EventTypeDescriptor) {
   return {
-    type: type.type,
-    description: type.description,
     ...(type.fields.length > 0
       ? {
           fields: type.fields.map(({ field, description }) =>
@@ -95,7 +99,81 @@ function eventTypeForModel(type: EventTypeDescriptor) {
         }
       : {}),
     ...(type.argumentsSchema ? { argumentsSchema: type.argumentsSchema } : {}),
+  };
+}
+
+/** What a trigger can name on a source, with its details unless they are given once for every type. */
+function eventTypeForModel(
+  type: EventTypeDescriptor,
+  withDetails: boolean,
+  fieldDescriptions?: ReadonlyMap<string, string>,
+) {
+  const details = eventTypeDetails(type);
+  return {
+    type: type.type,
+    description: type.description,
+    ...(withDetails && fieldDescriptions && details.fields
+      ? {
+          ...details,
+          // A field described in fieldDescriptions is named; one this type
+          // describes differently keeps its own description.
+          fields: details.fields.map((field) =>
+            fieldDescriptions.get(field.field) === field.description ||
+            (field.description === undefined && !fieldDescriptions.has(field.field))
+              ? field.field
+              : field,
+          ),
+        }
+      : withDetails
+        ? details
+        : {}),
     ...(type.available ? {} : { unavailable: type.unavailableReason ?? "Not available" }),
+  };
+}
+
+/** Each field's description shared by more than one type: the one most of them use. */
+function sharedFieldDescriptions(types: EventTypeDescriptor[]): Map<string, string> {
+  const counts = new Map<string, Map<string, number>>();
+  for (const type of types) {
+    for (const { field, description } of type.fields) {
+      if (!description) continue;
+      const seen = counts.get(field) ?? new Map<string, number>();
+      seen.set(description, (seen.get(description) ?? 0) + 1);
+      counts.set(field, seen);
+    }
+  }
+  const shared = new Map<string, string>();
+  for (const [field, seen] of counts) {
+    const [description, uses] = [...seen].sort((a, b) => b[1] - a[1])[0]!;
+    if (uses > 1) shared.set(field, description);
+  }
+  return shared;
+}
+
+/**
+ * A source's event types. When every type has the same fields and arguments
+ * schema, as on a server whose events share one shape, they are given once
+ * in `everyEventType` instead of repeated for each of possibly hundreds of
+ * types. Otherwise a field description several types share is given once in
+ * `fieldDescriptions` and the types name the field.
+ */
+export function eventTypesForModel(types: EventTypeDescriptor[]) {
+  const [first, ...rest] = types.map(eventTypeDetails);
+  const shared =
+    first && rest.length > 0 && Object.keys(first).length > 0 ? stableJson(first) : null;
+  const same = shared !== null && rest.every((details) => stableJson(details) === shared);
+  if (same) {
+    return {
+      everyEventType: first,
+      eventTypes: types.map((type) => eventTypeForModel(type, false)),
+    };
+  }
+  const fieldDescriptions = sharedFieldDescriptions(types);
+  return {
+    ...(fieldDescriptions.size > 0
+      ? { fieldDescriptions: Object.fromEntries(fieldDescriptions) }
+      : {}),
+    eventTypes: types.map((type) => eventTypeForModel(type, true, fieldDescriptions)),
   };
 }
 
@@ -104,7 +182,7 @@ function sourceForModel(
     EventSourceRecord,
     "id" | "name" | "kind" | "adapter" | "format" | "status" | "statusReason" | "lastDeliveryAt"
   > &
-    Partial<Pick<EventSourceRecord, "routeId">>,
+    Partial<Pick<EventSourceRecord, "routeId">> & { triggersBlocked?: boolean },
   webhookBaseUrl?: string | null,
 ) {
   return {
@@ -118,6 +196,7 @@ function sourceForModel(
       : {}),
     status: source.status,
     ...(source.statusReason ? { statusReason: source.statusReason } : {}),
+    ...(source.triggersBlocked ? { triggersBlocked: true } : {}),
     lastEventAt: source.lastDeliveryAt?.toISOString() ?? null,
   };
 }
@@ -185,7 +264,7 @@ export function registerEventTools(
     "event_sources_list",
     {
       description:
-        "List the event sources automations can trigger on: connected apps such as GitHub, Slack and Gmail, webhook endpoints, and MCP connections that offer events. readyToAdd lists sources that need no setup (MCP servers the user is signed in to that offer events, their Gmail, This workspace for meetings): a readyToAdd id works anywhere a source id does, and the user's source is added the first time it is used. Pass sourceId to get the event types that source offers, the fields conditions can match, and an MCP event type's subscription arguments. Use them in the events field of scheduled_tasks_create and scheduled_tasks_update.",
+        "List the event sources automations can trigger on: connected apps such as GitHub, Slack and Gmail, webhook endpoints, and MCP connections that offer events. readyToAdd lists sources that need no setup (MCP servers the user is signed in to that offer events, their Gmail, This workspace for meetings and app data changes): a readyToAdd id works anywhere a source id does, and the user's source is added the first time it is used. Pass sourceId to get the event types that source offers, the fields conditions can match, and an MCP event type's subscription arguments. Use them in the events field of scheduled_tasks_create and scheduled_tasks_update. A source with triggersBlocked still works: fix what statusReason says rather than adding another.",
       inputSchema: { sourceId: EventSourceRef.optional() },
     },
     async ({ sourceId }) => {
@@ -217,6 +296,13 @@ export function registerEventTools(
             throw error;
           });
         }
+        source = (
+          await withSlackSourceSharing(
+            deps.db,
+            { accountId: grant.accountId, workspaceId: grant.workspaceId },
+            [source],
+          )
+        )[0]!;
         const eventTypes = await listEventSourceTypes({
           db: deps.db,
           settings: deps.settings,
@@ -233,12 +319,13 @@ export function registerEventTools(
                 })
               ).deliveries
             : [];
+        const [shown] = await withTriggerHealth(deps.db, grant.workspaceId, [source]);
         return json({
           source: {
-            ...sourceForModel(source, webhookBaseUrl),
+            ...sourceForModel(shown!, webhookBaseUrl),
             ...(manages && source.format ? { format: source.format } : {}),
           },
-          eventTypes: eventTypes.map(eventTypeForModel),
+          ...eventTypesForModel(eventTypes),
           ...(source.kind === "webhook"
             ? {
                 recentDeliveries: deliveries.map((delivery) => ({
@@ -252,11 +339,20 @@ export function registerEventTools(
         });
       }
       const [sources, ready] = await Promise.all([
-        listEventSources(deps.db, grant.workspaceId, reader.subjectId).then((all) =>
-          all
-            .filter((source) => eventSourceAccess(reader, source) !== "none")
-            .map((source) => sourceForModel(source)),
-        ),
+        listEventSources(deps.db, grant.workspaceId, reader.subjectId)
+          .then((all) =>
+            withSlackSourceSharing(
+              deps.db,
+              { accountId: grant.accountId, workspaceId: grant.workspaceId },
+              all,
+            ),
+          )
+          .then((all) => withTriggerHealth(deps.db, grant.workspaceId, all))
+          .then((all) =>
+            all
+              .filter((source) => eventSourceAccess(reader, source) !== "none")
+              .map((source) => sourceForModel(source)),
+          ),
         canAddSources
           ? listReadyEventSources(network, {
               accountId: grant.accountId,
@@ -293,7 +389,7 @@ export function registerEventTools(
     },
     async ({ eventId, scheduledTaskRunId, offset }) => {
       if ((eventId === undefined) === (scheduledTaskRunId === undefined))
-        throw new Error("Pass either eventId or scheduledTaskRunId");
+        throw new ToolArgumentError("Pass either eventId or scheduledTaskRunId");
       if (eventId) {
         const [event] = await getInboundEvents(deps.db, grant.workspaceId, [eventId]);
         const visible =
@@ -309,14 +405,17 @@ export function registerEventTools(
             () => false,
           ));
         if (!event || !visible)
-          throw new Error(`Event not found: ${eventId}. Events are kept for 30 days.`);
+          throw new ToolArgumentError(`Event not found: ${eventId}. Events are kept for 30 days.`);
         return json({ event });
       }
       const run = await getEventRunOccurrence(deps.db, grant.workspaceId, scheduledTaskRunId!);
-      if (!run) throw new Error(`Run ${scheduledTaskRunId} is not an event run`);
-      await requireVisibleTask(run.taskId);
+      if (!run) throw new ToolArgumentError(`Run ${scheduledTaskRunId} is not an event run`);
+      const task = await requireVisibleTask(run.taskId);
       const start = offset ?? 0;
-      const events = run.occurrence.events.slice(start, start + RUN_EVENTS_PAGE_SIZE);
+      const events = eventSummariesForReader(
+        run.occurrence.events.slice(start, start + RUN_EVENTS_PAGE_SIZE),
+        { ownerSubjectId: task.ownerSubjectId, readerSubjectId: (await viewer()).subjectId },
+      );
       const next = start + events.length;
       return json({
         scheduledTaskRunId,
@@ -343,6 +442,7 @@ export function registerEventTools(
       ...(source.format?.preset ? { preset: source.format.preset } : {}),
       status: source.status,
       ...(source.statusReason ? { statusReason: source.statusReason } : {}),
+      ...(source.triggersBlocked ? { triggersBlocked: true } : {}),
     },
     ...(source.kind === "webhook" ? webhookRegistration(source) : {}),
   });
@@ -364,7 +464,7 @@ export function registerEventTools(
     },
     async ({ name, preset, format, signingSecret, visibility }) => {
       if ((preset === undefined) === (format === undefined))
-        throw new Error("Pass either preset or format");
+        throw new ToolArgumentError("Pass either preset or format");
       assertResolvedSecret(signingSecret);
       const request = CreateEventSourceRequest.parse({
         kind: "webhook",
@@ -411,18 +511,25 @@ export function registerEventTools(
         Object.entries(changes).filter(([, value]) => value !== undefined),
       );
       if (format) patch.format = parseFormat(format);
-      if (Object.keys(patch).length === 0) throw new Error("Pass at least one change");
+      if (Object.keys(patch).length === 0) throw new ToolArgumentError("Pass at least one change");
+      const source = await manageable(sourceId);
       const updated = await updateEventSourceForViewer({
         db: deps.db,
         settings: deps.settings,
-        source: await manageable(sourceId),
+        source,
         request: UpdateEventSourceRequest.parse(patch),
         baseUrl: webhookBaseUrl ?? "",
         ...(patch.signingSecret !== undefined || patch.format !== undefined
           ? { billingOrigin: await resolveTurnBillingOrigin(deps.db, { grant }) }
           : {}),
       }).catch(plainError);
-      return json(changedSource(withoutUnroutableUrl(updated)));
+      const shown = await changedSourceWithTriggerHealth(
+        deps.db,
+        grant.workspaceId,
+        source,
+        updated,
+      );
+      return json(changedSource(withoutUnroutableUrl(shown)));
     },
   );
 

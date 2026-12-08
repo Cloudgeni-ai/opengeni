@@ -99,7 +99,8 @@ mock.module("react-native-reanimated", () => ({
   FadeOutUp: layoutAnimation,
   LinearTransition: layoutAnimation,
   interpolateColor: () => "#000",
-  useAnimatedKeyboard: () => ({ height: { value: 0 } }),
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  useAnimatedKeyboard: () => ({ state: { value: 2 }, height: { value: 0 } }),
   useAnimatedStyle: () => ({}),
   useReducedMotion: () => true,
   useSharedValue: (value: unknown) => ({ value }),
@@ -128,7 +129,7 @@ mock.module(annotationsPath, () => ({
 }));
 
 const composerPath = new URL("../src/timeline/composer.tsx", import.meta.url).pathname;
-mock.module(composerPath, () => ({ SessionComposer: () => null }));
+mock.module(composerPath, () => ({ SessionComposer: () => null, composerRestingBottom: () => 0 }));
 const attachmentsPath = new URL("../src/timeline/message-attachments.tsx", import.meta.url)
   .pathname;
 mock.module(attachmentsPath, () => ({ NativeMessageAttachments: () => null }));
@@ -144,8 +145,10 @@ const grantBlockedSession = {
   status: "requires_action",
   activeSandboxId: null,
   effectiveControl: { state: "active", controlVersion: 4, controlEtag: "etag-4" },
+  // A failure nothing signals a fix for: the only kind that offers Try again.
   admissionBlock: {
-    reason: "personal_resource_grant_required",
+    reason: "database_claim_rejected",
+    sqlState: "23505",
     retryPolicy: "explicit_recheck",
     blockedAt: "2026-10-21T12:40:43Z",
   },
@@ -266,7 +269,7 @@ async function renderScreen(options: { provider?: boolean } = {}) {
     const button = view.container.querySelector<HTMLButtonElement>(
       'button[aria-label="Try again"]',
     );
-    if (!button) throw new Error("Try again is not shown");
+    if (!button) throw new Error(`Try again is not shown: ${view.container.textContent}`);
     return button;
   };
   return { view, retry };
@@ -359,14 +362,149 @@ const ownerOnlySession = {
 };
 
 // Machine reads are cached per client, so this runs before machine access is known.
-test("without machine access the same refusal reads as a permission check, with the web's words", async () => {
+test("without machine access the same refusal reads as a permission check that starts by itself", async () => {
   session = ownerOnlySession;
   const view = await renderComponent(createElement(Screen));
   await flush();
   expect(view.container.textContent).toContain("Permission needed");
-  expect(view.container.textContent).toContain("The next step was blocked by a permission check.");
+  expect(view.container.textContent).toContain("A permission check stopped your next message.");
+  expect(view.container.textContent).toContain(
+    "or a workspace admin, can fix this. The message starts by itself once they do.",
+  );
+  expect(view.container.querySelector("button")).toBeNull();
   await view.unmount();
 });
+
+test("the machine's owner gets Machine access needed and Allow for this chat, which never resends", async () => {
+  session = {
+    ...ownerOnlySession,
+    id: "session-c",
+    tenancy: { visibility: "private", authorityEpoch: 2 },
+  } as never;
+  const grants: unknown[][] = [];
+  (client as Record<string, unknown>).listUserResourceAuthorities = async () => ({
+    authorities: [
+      {
+        authorityId: "laptop-authority",
+        resourceKind: "connected_machine",
+        resourceId: "laptop-enrollment",
+        status: "active",
+      },
+    ],
+    nextCursor: null,
+  });
+  (client as Record<string, unknown>).issueUserResourceGrant = async (...args: unknown[]) => {
+    grants.push(args);
+    return {};
+  };
+  machinesResponse = {
+    activeSandboxId: "owner-laptop",
+    activeEpoch: 1,
+    machines: [
+      {
+        sandboxId: "owner-laptop",
+        enrollmentId: "laptop-enrollment",
+        name: "Kari's laptop",
+        scope: "user",
+        state: "online",
+        active: true,
+      },
+    ],
+    sessionMachineAccess: {
+      sandboxId: "owner-laptop",
+      machineName: "Kari's laptop",
+      ownerName: "Kari",
+      isOwner: true,
+      queuedTurnBlocked: false,
+    },
+  };
+  try {
+    const view = await renderComponent(createElement(Screen));
+    await flush();
+    expect(view.container.textContent).toContain("Machine access needed");
+    expect(view.container.textContent).not.toContain("Permission needed");
+    const allow = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Allow for this chat"]',
+    );
+    expect(allow).not.toBeNull();
+    await actRun(async () => {
+      allow!.click();
+      allow!.click();
+    });
+    await flush();
+    expect(grants).toHaveLength(1);
+    expect(grants[0]![1]).toBe("laptop-authority");
+    expect(grants[0]![2]).toMatchObject({ mode: "session", sessionId: "session-c" });
+    expect(resumes).toHaveLength(0);
+    await view.unmount();
+  } finally {
+    delete (client as Record<string, unknown>).listUserResourceAuthorities;
+    delete (client as Record<string, unknown>).issueUserResourceGrant;
+  }
+});
+
+for (const [kind, sharedLine] of [
+  ["shared", true],
+  // A Personal workspace has nobody else in it, whatever the chat's visibility.
+  ["personal", false],
+] as const) {
+  test(`in a ${kind} workspace's shared chat the owner ${sharedLine ? "learns" : "is not told"} that Allow lets the workspace see what runs on the machine`, async () => {
+    // Machine reads are cached per session, so this chat is a fresh one. A paused
+    // chat shows the pause banner here instead of this card.
+    session = {
+      ...ownerOnlySession,
+      id: `session-shared-${kind}`,
+      tenancy: { visibility: "workspace", authorityEpoch: 2 },
+    } as never;
+    (client as Record<string, unknown>).getWorkspace = async () => ({ id: "workspace-1", kind });
+    (client as Record<string, unknown>).listUserResourceAuthorities = async () => ({
+      authorities: [
+        {
+          authorityId: "laptop-authority",
+          resourceKind: "connected_machine",
+          resourceId: "laptop-enrollment",
+          status: "active",
+        },
+      ],
+      nextCursor: null,
+    });
+    machinesResponse = {
+      activeSandboxId: "owner-laptop",
+      activeEpoch: 1,
+      machines: [
+        {
+          sandboxId: "owner-laptop",
+          enrollmentId: "laptop-enrollment",
+          name: "Kari's laptop",
+          scope: "user",
+          state: "online",
+          active: true,
+        },
+      ],
+      sessionMachineAccess: {
+        sandboxId: "owner-laptop",
+        machineName: "Kari's laptop",
+        ownerName: "Kari",
+        isOwner: true,
+        queuedTurnBlocked: false,
+      },
+    };
+    try {
+      const view = await renderComponent(createElement(Screen));
+      await flush();
+      await flush();
+      const text = view.container.textContent ?? "";
+      expect(text).toContain("Machine access needed");
+      const line = "People in this workspace will see what the agent does on the machine.";
+      if (sharedLine) expect(text).toContain(line);
+      else expect(text).not.toContain("People in this workspace will see");
+      await view.unmount();
+    } finally {
+      delete (client as Record<string, unknown>).listUserResourceAuthorities;
+      delete (client as Record<string, unknown>).getWorkspace;
+    }
+  });
+}
 
 test("a message refused on someone else's personal machine says only its owner can start work there", async () => {
   session = ownerOnlySession;
@@ -391,7 +529,16 @@ test("a message refused on someone else's personal machine says only its owner c
 
 test("a message sent for the owner's other machine names it and runs it there, with no futile Try again", async () => {
   // Machine reads are cached per session, so this chat is a fresh one.
-  session = { ...grantBlockedSession, id: "session-b", activeSandboxId: "laptop" };
+  session = {
+    ...grantBlockedSession,
+    id: "session-b",
+    activeSandboxId: "laptop",
+    admissionBlock: {
+      reason: "personal_resource_grant_required",
+      retryPolicy: "explicit_recheck",
+      blockedAt: "2026-10-21T12:40:43Z",
+    },
+  };
   machinesResponse = {
     activeSandboxId: "laptop",
     activeEpoch: 1,
@@ -419,12 +566,7 @@ test("a message sent for the owner's other machine names it and runs it there, w
   expect(run).not.toBeNull();
   await actRun(async () => run!.click());
   await flush();
-  // Moved, then one fenced recheck.
-  expect(resumes).toHaveLength(1);
-  expect((resumes[0]!.args[2] as { expectedControlEtag: string }).expectedControlEtag).toBe(
-    "etag-4",
-  );
-  resumes[0]!.done.resolve({});
-  await flush();
+  // Moved; the server starts it there by itself, so nothing is resent.
+  expect(resumes).toHaveLength(0);
   await view.unmount();
 });

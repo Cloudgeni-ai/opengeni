@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import * as titleDb from "@opengeni/db";
 import * as titlePolicy from "../src/activities/agent-turn/tool-policy";
-import { resolveTurnModel } from "@opengeni/runtime";
+import { currentBedrockCaller, resolveTurnModel } from "@opengeni/runtime";
 import { recordModelTransportStarted } from "../../../packages/runtime/src/model-preparation-diagnostics";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
@@ -127,6 +127,66 @@ describe.skipIf(!enabled)("independent title native request custody", () => {
       }
     });
   }
+  test("a title whose chat was deleted mid-generation ends quietly", async () => {
+    const org = await fixture.organization();
+    const connectionId = await fixture.connection(org, providers[0]!);
+    const work = await fixture.turn(org, { model: models[0]! });
+    expect(
+      await subscriptionCoreTurns(providers[0]!).placeSubscriptionCoreTurn(fixture.client.db, work),
+    ).toMatchObject({ kind: "run", connectionId });
+    const [turn] = await shared.admin<{ metadata: Record<string, unknown> }[]>`
+      select metadata from session_turns where id = ${work.identity.turnId}::uuid`;
+    const policy = TurnExecutionPolicyV1.parse(turn!.metadata.turnExecutionPolicyV1);
+    const request = SessionTitleRequest.parse({
+      version: 1,
+      prompt: "Name this conversation",
+      policy,
+      providerId: policy.providerId,
+      modelId: policy.productModelId,
+      upstreamModelId: policy.upstreamModelId,
+      definitionVersion: "fixture-definition",
+      apiConnectionId: null,
+      expectedTitle: { title: null, source: null },
+      externallyBilled: true,
+      chargesOpenGeniCredits: false,
+      countsTowardTokenCap: false,
+      pricingJson: "{}",
+    });
+    const job = await admitSessionTitleOperation(fixture.client.db, {
+      ...work,
+      provider: "codex",
+      connectionId,
+      requestEncrypted: encryptEnvironmentValue(key, JSON.stringify(request)),
+    });
+    await fixture.finish(work);
+    // The chat is deleted while its title is being generated; its operation
+    // row goes with it and the in-flight step fails.
+    const readOrigin = spyOn(titleDb, "readTurnBillingOrigin").mockImplementation(async () => {
+      await shared.admin`delete from session_title_operations where id = ${job!.id}::uuid`;
+      throw new Error("source rows are gone");
+    });
+    const observability = createObservability(settings, { component: "worker" });
+    const warn = spyOn(observability, "warn");
+    const service = {
+      db: fixture.client.db,
+      settings,
+      observability,
+      runtime: {
+        generateSessionTitle: () => {
+          throw new Error("must not dispatch");
+        },
+      },
+    } as unknown as TurnActivityServices;
+    const input = { accountId: org.accountId, workspaceId: org.workspaceId, operationId: job!.id };
+    try {
+      expect(await reconcileSessionTitleOperation(service, input)).toEqual({ action: "terminal" });
+      expect(await getSessionTitleOperation(fixture.client.db, input)).toBeNull();
+      expect(readOrigin).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      readOrigin.mockRestore();
+    }
+  });
   for (const scenario of [
     "permanent",
     "busy",
@@ -186,6 +246,21 @@ describe.skipIf(!enabled)("independent title native request custody", () => {
           source: "user",
         });
       let generated = 0;
+      // The title is signed for the person who started its turn (Bedrock).
+      const [source] = await shared.admin<{ subject: string | null }[]>`
+        select initiating_human_subject_id as subject from session_turns
+        where id = ${work.identity.turnId}::uuid`;
+      expect(
+        await titleDb.readTurnInitiatingHuman(fixture.client.db, {
+          accountId: org.accountId,
+          workspaceId: org.workspaceId,
+          turnId: work.identity.turnId,
+        }),
+      ).toBe(source!.subject);
+      const initiatingHuman = spyOn(titleDb, "readTurnInitiatingHuman").mockResolvedValue(
+        "user:title-person",
+      );
+      const callers: (string | null)[] = [];
       const service = {
         db: fixture.client.db,
         settings,
@@ -195,6 +270,7 @@ describe.skipIf(!enabled)("independent title native request custody", () => {
           resolveTurnModel: () => resolved,
           generateSessionTitle: async () => {
             generated++;
+            callers.push(currentBedrockCaller());
             if (scenario === "permanent") throw new Error("Invalid configuration");
             if (scenario === "busy" && generated === 1) throw new SessionTitleLeaseBusyError();
             if (scenario === "serialization" && generated === 1)
@@ -209,7 +285,14 @@ describe.skipIf(!enabled)("independent title native request custody", () => {
               title: "Coastal Lighthouse History",
               usage: {
                 responseId: "fixture-response",
-                usage: { inputTokens: 50, outputTokens: 12, totalTokens: 62 },
+                usage: {
+                  inputTokens: 50,
+                  outputTokens: 12,
+                  totalTokens: 62,
+                  // Chat-compatible routes report unset counters as null.
+                  inputTokensDetails: { cached_tokens: 0, audio_tokens: null },
+                  outputTokensDetails: { reasoning_tokens: 2, audio_tokens: null },
+                },
               },
             };
           },
@@ -300,8 +383,11 @@ describe.skipIf(!enabled)("independent title native request custody", () => {
             ? 0
             : 1,
         );
+        expect(callers).toHaveLength(generated);
+        for (const caller of callers) expect(caller).toBe("user:title-person");
       } finally {
         route.mockRestore();
+        initiatingHuman.mockRestore();
         titleFailure?.mockRestore();
         terminalFailure?.mockRestore();
       }

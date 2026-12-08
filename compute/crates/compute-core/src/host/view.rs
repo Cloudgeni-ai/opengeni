@@ -59,7 +59,7 @@ pub struct SandboxView {
 
 impl SandboxView {
     /// Whether its VM runs with nothing stopping it: no step in flight, or
-    /// a checkpoint, which pauses it only while its state is captured.
+    /// a checkpoint, which never pauses it.
     #[must_use]
     pub fn runs(&self) -> bool {
         self.state.level == Level::Running && self.step.is_none_or(|step| step == Step::Checkpoint)
@@ -97,5 +97,14 @@ impl Host {
             },
             failures: sandbox.retry.map_or(0, |retry| retry.failures),
         })
+    }
+
+    /// Whether a restart of `id` is under way (see [`Input::Restart`]): its
+    /// VM has yet to end, or its memory image to be forgotten.
+    #[must_use]
+    pub fn restarting(&self, id: SandboxId) -> bool {
+        self.sandboxes
+            .get(&id)
+            .is_some_and(|sandbox| sandbox.restart.is_some())
     }
 }

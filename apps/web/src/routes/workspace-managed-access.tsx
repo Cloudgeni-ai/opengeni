@@ -31,7 +31,7 @@ import {
 type ManagedRole = "viewer" | "member" | "admin";
 
 const ADMIN_ESCALATION =
-  "They'll be able to change this workspace's settings, integrations and who has access.";
+  "They'll be able to change this workspace's settings, connected tools and who has access.";
 
 function managedWorkspaceMemberLabel(member: OrganizationWorkspaceAccessMember): string {
   return member.name ?? member.email ?? member.subjectLabel ?? "Workspace member";
@@ -255,14 +255,14 @@ export function OrganizationManagedWorkspaceAccess({
         title="People"
         description={
           <>
-            People come from {organizationName}. To invite someone new, go to{" "}
+            To invite someone new to {organizationName}, go to{" "}
             <Link
               to="/workspaces/$workspaceId/organization"
               params={{ workspaceId: workspace.id }}
               search={{ section: "people" }}
               className="rounded-sm font-medium og-link"
             >
-              Organization {">"} People
+              Organization {">"} Members
             </Link>
             .
           </>

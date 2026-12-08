@@ -12,6 +12,7 @@ import {
   createSandboxEnrollment,
   createSession,
   recordAbandonedDirectConnectedMachineCommand,
+  releaseLeaseHolder,
   sandboxMaintenanceDue,
   settleConnectedMachineSessionBackgroundCommand,
 } from "@opengeni/db";
@@ -30,6 +31,7 @@ import {
   claimConnectedCommandOutputReleases,
   requestSessionBackgroundCommandCancellation,
   settleConnectedCommandOutputReleaseClaim,
+  settleConnectedCommandOutputRetry,
 } from "@opengeni/db/session-background-commands";
 import type { OpStreamConnection } from "@opengeni/events";
 import {
@@ -45,8 +47,12 @@ import {
   type NatsRequestConnection,
 } from "@opengeni/runtime/sandbox";
 import {
+  CONNECTED_OUTPUT_CAPTURE_EXPIRY,
+  CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS,
+  connectedOutputRetryMs,
   reconcileConnectedMachineBackgroundCommands as reconcile,
   reconcileConnectedCommandOutputReleases as releaseOutput,
+  releaseClaimedConnectedCommandOutput,
 } from "../src/activities/sandbox-lease";
 let shared: RestrictedRuntimeTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -90,6 +96,7 @@ async function seed(count = 25, kind: "machine" | "sandbox" = "machine") {
   if (kind === "sandbox") {
     const group = { accountId, workspaceId: workspaceId!, sandboxGroupId: session.sandboxGroupId };
     await acquireLease(client.db, {
+      computePolicy: "unbounded_test_fixture",
       ...group,
       kind: "turn",
       holderId: `turn-${id}`,
@@ -783,20 +790,33 @@ test("offline output is neither due nor claimed until reconnect, without changin
         connection_lease_expires_at=${connection === "null" ? null : connection === "expired" ? new Date(0) : new Date(Date.now() + 3600000)},
         went_offline_at=${connection === "goodbye" ? new Date() : null},
         went_offline_reason=null where id=${fixture.identity.enrollmentId}`;
+      await fixture.due();
       expect(await due()).toBe(false);
       const rpc = noRunnerRpc();
+      const sweptAt = Date.now();
       await releaseOutput(client.db, settings, observability, fixture.outputBus, rpc);
       expect(rpc.requests()).toBe(0);
       const after = await fixture.stored();
       expect(after.reconcile_attempts).toBe(before.reconcile_attempts);
+      expect(after.last_reconcile_outcome).toBe(before.last_reconcile_outcome);
+      expect(after.reconcile_claim_id).toBeNull();
       expect(after.output_consumed_at).toEqual(before.output_consumed_at);
       expect(after.output_exit_seq).toBe(before.output_exit_seq);
       expect(after.output_release_observed_at).toBeNull();
       expect(after.output_unavailable_at).toBeNull();
+      // Not reread by every claim: due again after its age since exit, at
+      // least 30 seconds (it exited moments ago).
+      const deferredMs = after.reconcile_after.getTime() - sweptAt;
+      expect(deferredMs).toBeGreaterThan(25_000);
+      expect(deferredMs).toBeLessThan(40_000);
     }
     await shared.admin`update enrollments set connection_instance_id='launch',
       connection_lease_expires_at=now()+interval '1 hour',went_offline_at=null, went_offline_reason=null
       where id=${fixture.identity.enrollmentId}`;
+    // The runner is back; the row is found once its deferral ends.
+    expect(await due()).toBe(false);
+    await shared.admin`update session_background_commands set reconcile_after=now()
+      where id=${fixture.identity.commandId}`;
     expect(await due()).toBe(true);
     await releaseOutput(client.db, settings, observability, fixture.outputBus, fixture.rpc);
     expect((await fixture.stored()).output_consumed_at).toBeInstanceOf(Date);
@@ -1075,6 +1095,225 @@ test("a command abandoned while its runner was unreachable is stopped when that 
   await parkSession(fixture.session.id);
 });
 
+/** The compute host a sandbox's agent link runs through, as the reconciler's
+ * transport meets it (compute/docs/agent-link.md, section 5). A request that
+ * may wake wakes the sandbox; its agent answers only while `answering`, and a
+ * dead agent's request is held until the requester times out. A no-wake
+ * request reaches the agent only while the sandbox runs; otherwise the host
+ * answers it unanswered at once. */
+function computeHost(runner?: FakeOpRunner) {
+  const state = { running: false, answering: false };
+  const wakes: string[] = [];
+  const noWakes: string[] = [];
+  const opIdOf = (payload: Uint8Array) => {
+    const op = ControlRequest.decode(payload).op;
+    return op?.$case === "opCancel"
+      ? op.opCancel.opId
+      : op?.$case === "opQuery"
+        ? op.opQuery.opId
+        : (op?.$case ?? "none");
+  };
+  const answer = async (subject: string, payload: Uint8Array) => {
+    if (!runner || !state.answering) throw Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" });
+    const response = await runner.request(subject, ControlRequest.decode(payload), {
+      timeoutMs: 1000,
+    });
+    return { data: ControlResponse.encode(response).finish() };
+  };
+  const connection: NatsRequestConnection = {
+    supportsHeaders: true,
+    async request(subject, payload, options) {
+      if (options.headers?.[NO_WAKE_HEADER]) {
+        noWakes.push(opIdOf(payload));
+        if (!state.running)
+          return {
+            data: new Uint8Array(0),
+            headers: {
+              get: (name: string) => (name === AGENT_UNANSWERED_HEADER ? "asleep" : ""),
+            },
+          };
+        return await answer(subject, payload);
+      }
+      wakes.push(opIdOf(payload));
+      return await answer(subject, payload);
+    },
+  };
+  const rpc = new NatsControlRpc(async () => connection, { recoveryMs: 1_000 });
+  return { state, wakes, noWakes, rpc };
+}
+
+const stopRequested = (commandId: string, agoMs: number) =>
+  shared.admin`update session_background_commands set cancel_requested_at=now()-make_interval(secs => ${agoMs / 1000}) where id=${commandId}`;
+
+test("a stop its compute agent never answers wakes the sandbox only while it is fresh", async () => {
+  // Staging, Nov-Dec 2026: a test killed a sandbox's agent with two commands
+  // stopping on it, and no agent ever started there again. The host keeps a
+  // sleeping sandbox's link session, so the dead connection stayed current
+  // and its commands never retired: every pass re-sent their stops as waking
+  // requests, waking the sandbox every five minutes for thirty days.
+  const fixture = await abandonedCommandFixture("sandbox");
+  const host = computeHost();
+  warnings.length = 0;
+  try {
+    // Fresh: the stop may wake the sandbox, as before (its first probe of the
+    // connection is the waking request the dead agent never answers).
+    await fixture.due();
+    await reconcile(client.db, settings, observability, bus, host.rpc);
+    expect(host.wakes.length).toBeGreaterThan(0);
+    expect(host.noWakes).toEqual([]);
+    expect((await fixture.stored()).state).toBe("stopping");
+
+    // Past the window: every later pass sends it without waking, and the
+    // sandbox is never woken for it again.
+    await stopRequested(fixture.commandId, CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS + 60_000);
+    const woken = host.wakes.length;
+    for (let pass = 0; pass < 3; pass++) {
+      await fixture.due();
+      await reconcile(client.db, settings, observability, bus, host.rpc);
+    }
+    expect(host.wakes.length).toBe(woken);
+    expect(host.noWakes).toEqual([fixture.opId, fixture.opId, fixture.opId]);
+    const stored = await fixture.stored();
+    // Still owed: stopping, backed off as offline, nothing settled or warned.
+    expect(stored.state).toBe("stopping");
+    expect(stored.last_reconcile_outcome).toBe("provider_offline");
+    expect(stored.reconcile_after.getTime()).toBeGreaterThan(Date.now());
+    expect(warnings).toEqual([]);
+  } finally {
+    await parkSession(fixture.session.id);
+  }
+});
+
+test("a stale stop reaches its compute agent once the sandbox runs again, and settles", async () => {
+  const fixture = await abandonedCommandFixture("sandbox");
+  const transport = new InMemoryOpStreamTransport();
+  const runner = new FakeOpRunner({
+    workspaceId: fixture.workspaceId,
+    agentId: fixture.enrollment.id,
+    connectionInstanceId: "launch",
+    transport,
+  });
+  runner.script(fixture.opId, { frames: [], live: true, holdUntilCancel: true });
+  const subject = subjectFor(fixture.workspaceId, fixture.enrollment.id, "launch");
+  await runner.request(
+    subject,
+    {
+      requestId: fixture.opId,
+      epoch: 0,
+      op: {
+        $case: "opStart",
+        opStart: {
+          op: { $case: "exec", exec: ExecRequest.fromPartial({ command: ["sleep", "900"] }) },
+          windowBytes: "65536",
+          deadlineMs: "0",
+          originId: fixture.session.id,
+        },
+      },
+    },
+    { timeoutMs: 1000 },
+  );
+  const host = computeHost(runner);
+  host.state.answering = true;
+  const stopBus = {
+    ...bus,
+    getOpStreamConnection: () => opStreamConnectionFor(transport),
+  } as Parameters<typeof reconcile>[3];
+  try {
+    await stopRequested(fixture.commandId, CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS + 60_000);
+    // Asleep: the stale stop is answered by the host and wakes nothing.
+    await fixture.due();
+    await reconcile(client.db, settings, observability, stopBus, host.rpc);
+    expect(host.wakes).toEqual([]);
+    expect((await fixture.stored()).state).toBe("stopping");
+    // Something else woke the sandbox: the next pass's stop reaches the agent.
+    host.state.running = true;
+    await fixture.due();
+    await reconcile(client.db, settings, observability, stopBus, host.rpc);
+    expect(host.wakes).toEqual([]);
+    // The asleep pass's stop, then this pass's, which the agent answers.
+    expect(host.noWakes.slice(0, 2)).toEqual([fixture.opId, fixture.opId]);
+    const settled = await fixture.stored();
+    expect(settled.state).not.toBe("running");
+    expect(settled.state).not.toBe("stopping");
+  } finally {
+    await parkSession(fixture.session.id);
+  }
+});
+
+test("a stale stop to a dead agent does not wake its sandbox even while the sandbox has a holder", async () => {
+  // A held compute sandbox may still nap (a parked turn, an idle viewer), so
+  // a holder is no licence to wake it: the stale stop goes without waking.
+  const fixture = await abandonedCommandFixture("sandbox");
+  const host = computeHost();
+  const group = {
+    accountId: fixture.accountId,
+    workspaceId: fixture.workspaceId,
+    sandboxGroupId: fixture.session.sandboxGroupId,
+  };
+  try {
+    await stopRequested(fixture.commandId, CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS + 60_000);
+    const acquired = await acquireLease(client.db, {
+      computePolicy: "unbounded_test_fixture",
+      ...group,
+      kind: "turn",
+      holderId: `turn-${fixture.commandId}`,
+      backend: "compute",
+      leaseTtlMs: 45_000,
+    });
+    expect(acquired.role).toBe("spawner");
+    for (let pass = 0; pass < 2; pass++) {
+      await fixture.due();
+      await reconcile(client.db, settings, observability, bus, host.rpc);
+    }
+    expect(host.wakes).toEqual([]);
+    expect(host.noWakes).toEqual([fixture.opId, fixture.opId]);
+    const stored = await fixture.stored();
+    expect(stored.state).toBe("stopping");
+    expect(stored.last_reconcile_outcome).toBe("provider_offline");
+  } finally {
+    await releaseLeaseHolder(client.db, {
+      ...group,
+      kind: "turn",
+      holderId: `turn-${fixture.commandId}`,
+      idleGraceMs: 0,
+    }).catch(() => undefined);
+    await parkSession(fixture.session.id);
+  }
+});
+
+test("a stale stop answered asleep does not hold back a fresh stop on the same connection", async () => {
+  const fixture = await abandonedCommandFixture("sandbox");
+  const freshId = crypto.randomUUID();
+  const freshOp = `op-${freshId}`;
+  await recordAbandonedDirectConnectedMachineCommand(client.db, {
+    accountId: fixture.accountId,
+    workspaceId: fixture.workspaceId,
+    sessionId: fixture.session.id,
+    commandId: freshId,
+    controlWorkspaceId: fixture.workspaceId,
+    enrollmentId: fixture.enrollment.id,
+    connectionInstanceId: "launch",
+    opId: freshOp,
+    command: "sleep 900",
+  });
+  const host = computeHost();
+  try {
+    await stopRequested(fixture.commandId, CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS + 60_000);
+    await shared.admin`update session_background_commands set reconcile_after='2000-01-01T00:00:00Z'::timestamptz,reconcile_claim_id=null,reconcile_claimed_at=null where session_id=${fixture.session.id}`;
+    await reconcile(client.db, settings, observability, bus, host.rpc);
+    // The stale stop went without waking; the fresh one still woke the
+    // sandbox, in the same pass (only the fresh stop's requests wake).
+    expect(host.noWakes).toEqual([fixture.opId]);
+    expect(host.wakes.length).toBeGreaterThan(0);
+    const stored = await shared.admin<
+      { id: string; state: string }[]
+    >`select id, state from session_background_commands where session_id=${fixture.session.id}`;
+    expect(stored.every((row) => row.state === "stopping")).toBe(true);
+  } finally {
+    await parkSession(fixture.session.id);
+  }
+});
+
 test("a request to a replaced connection ends without a wake when another process records the new one", async () => {
   // Two processes share only the database: this one holds a request for the
   // sandbox's old agent connection, and another (the gateway pod where the
@@ -1259,6 +1498,194 @@ test("the reaper sends nothing to a runner that reports its own inventory, in an
   }
 });
 
+test("uncaptured output stops being retried once its runner can no longer hold it", async () => {
+  // An inventory runner (compute sandbox) is never contacted; a legacy
+  // Connected Machine is tried and does not answer. Uncaptured output is
+  // recorded unavailable a day after its command exited when its runner was
+  // seen alive well after the exit (its report would have collected it), or
+  // after a week regardless. Captured output and younger output keep retrying.
+  const hour = 60 * 60_000;
+  const day = 24 * hour;
+  // Last seen relative to the exit: well after it, within the hour after it
+  // (it may have slept with the output), or not since.
+  const seenAfter = 2 * hour;
+  const seenWithinHour = 30 * 60_000;
+  const notSeen = -60_000;
+  for (const [kind, settledAgoMs, seenAtExitPlusMs, captured, expired] of [
+    ["sandbox", day + hour, seenAfter, false, true],
+    ["sandbox", day + hour, notSeen, false, false],
+    ["sandbox", day + hour, seenWithinHour, false, false],
+    ["sandbox", day - hour, seenAfter, false, false],
+    ["sandbox", 8 * day, notSeen, false, true],
+    ["sandbox", 8 * day, seenAfter, true, false],
+    ["machine", day + hour, seenAfter, false, true],
+    ["machine", day + hour, seenWithinHour, false, false],
+    ["machine", day - hour, seenAfter, false, false],
+    ["machine", 8 * day, notSeen, false, true],
+    ["machine", 8 * day, seenAfter, true, false],
+  ] as const) {
+    const fixture = await terminalOutputFixture({ kind });
+    try {
+      if (captured)
+        await recordConnectedCommandOutputConsumption(client.db, {
+          ...fixture.identity,
+          receipt: { exitSeq: "2", attachGeneration: "1" },
+          exitCode: 0,
+        });
+      const settledAt = new Date(Date.now() - settledAgoMs);
+      const lastSeenAt = new Date(settledAt.getTime() + seenAtExitPlusMs);
+      await shared.admin`update session_background_commands set settled_at=${settledAt} where id=${fixture.identity.commandId}`;
+      await shared.admin`update enrollments set last_seen_at=${lastSeenAt} where id=${fixture.identity.enrollmentId}`;
+      await fixture.due();
+      const rpc = kind === "machine" ? noRunnerRpc() : fixture.rpc;
+      await releaseOutput(client.db, settings, observability, fixture.outputBus, rpc);
+      const row = await fixture.stored();
+      const label = `${kind} ${settledAgoMs / hour}h seen=${seenAtExitPlusMs / 60_000}m captured=${captured}`;
+      expect({ label, claim: row.reconcile_claim_id }).toEqual({ label, claim: null });
+      expect(row.output_release_observed_at).toBeNull();
+      if (expired) {
+        expect({ label, unavailable: row.output_unavailable_at instanceof Date }).toEqual({
+          label,
+          unavailable: true,
+        });
+        expect(row.output_consumed_at).toBeNull();
+        expect(row.last_reconcile_outcome).toBe("output_unavailable");
+        // No longer an obligation: a later pass does not claim it again.
+        await fixture.due();
+        await releaseOutput(client.db, settings, observability, fixture.outputBus, rpc);
+        expect((await fixture.stored()).reconcile_attempts).toBe(row.reconcile_attempts);
+      } else {
+        expect({ label, unavailable: row.output_unavailable_at }).toEqual({
+          label,
+          unavailable: null,
+        });
+        expect(row.last_reconcile_outcome).toBe("output_retry");
+        expect(row.reconcile_after.getTime()).toBeGreaterThan(Date.now());
+        expect(row.output_consumed_at === null).toBe(!captured);
+      }
+      if (kind === "sandbox") expect(fixture.operations).toEqual([]);
+    } finally {
+      await parkSession(fixture.identity.sessionId);
+    }
+  }
+});
+
+test("an expired retry is fenced by its exact claim", async () => {
+  const fixture = await terminalOutputFixture({ kind: "sandbox" });
+  try {
+    await shared.admin`update session_background_commands set settled_at=now()-interval '8 days' where id=${fixture.identity.commandId}`;
+    const [claim] = await claimConnectedCommandOutputReleases(client.db, {
+      claimId: crypto.randomUUID(),
+      limit: 1,
+      claimTtlMs: 60_000,
+    });
+    expect(claim?.commandId).toBe(fixture.identity.commandId);
+    const before = await fixture.stored();
+    expect(
+      await settleConnectedCommandOutputRetry(client.db, {
+        claim: { ...claim!, claimId: crypto.randomUUID() },
+        retryAfterMs: 60_000,
+        uncapturedOutputExpiry: CONNECTED_OUTPUT_CAPTURE_EXPIRY,
+      }),
+    ).toBeNull();
+    const untouched = await fixture.stored();
+    expect(untouched.output_unavailable_at).toBeNull();
+    expect(untouched.reconcile_claim_id).toBe(before.reconcile_claim_id);
+    expect(untouched.last_reconcile_outcome).toBe(before.last_reconcile_outcome);
+    expect(
+      await settleConnectedCommandOutputRetry(client.db, {
+        claim: claim!,
+        retryAfterMs: 60_000,
+        uncapturedOutputExpiry: CONNECTED_OUTPUT_CAPTURE_EXPIRY,
+      }),
+    ).toBe("unavailable");
+  } finally {
+    await parkSession(fixture.identity.sessionId);
+  }
+});
+
+test("an inventory runner's output recheck backs off to six hours; a legacy runner keeps its schedule", async () => {
+  for (const kind of ["sandbox", "machine"] as const) {
+    const fixture = await terminalOutputFixture({ kind });
+    try {
+      await shared.admin`update session_background_commands set reconcile_attempts=20 where id=${fixture.identity.commandId}`;
+      await fixture.due();
+      const before = Date.now();
+      const rpc = kind === "machine" ? noRunnerRpc() : fixture.rpc;
+      await releaseOutput(client.db, settings, observability, fixture.outputBus, rpc);
+      const row = await fixture.stored();
+      expect(row.last_reconcile_outcome).toBe("output_retry");
+      const delay = row.reconcile_after.getTime() - before;
+      const expected = kind === "sandbox" ? 6 * 60 * 60_000 : 5 * 60_000;
+      expect(delay).toBeGreaterThan(expected - 60_000);
+      expect(delay).toBeLessThan(expected + 60_000);
+    } finally {
+      await parkSession(fixture.identity.sessionId);
+    }
+  }
+  // The legacy schedule is unchanged: 30 s doubling to five minutes.
+  const reaper = { sandboxLeaseReaperPeriodMs: 30_000 };
+  expect(
+    [1, 2, 3, 4, 5, 6, 50].map((attempts) =>
+      connectedOutputRetryMs(reaper, { reconcileAttempts: attempts }),
+    ),
+  ).toEqual([30_000, 60_000, 120_000, 240_000, 300_000, 300_000, 300_000]);
+  expect(
+    [1, 4, 8, 9, 10, 11, 1244].map((attempts) =>
+      connectedOutputRetryMs(reaper, { reconcileAttempts: attempts }, 6 * 60 * 60_000),
+    ),
+  ).toEqual([30_000, 240_000, 3_840_000, 7_680_000, 15_360_000, 21_600_000, 21_600_000]);
+});
+
+test("output whose runner mode cannot be looked up keeps the ordinary retry schedule", async () => {
+  const fixture = await terminalOutputFixture({ kind: "sandbox" });
+  try {
+    await shared.admin`update session_background_commands set reconcile_attempts=20 where id=${fixture.identity.commandId}`;
+    await fixture.due();
+    const [claim] = (
+      await claimConnectedCommandOutputReleases(client.db, {
+        claimId: crypto.randomUUID(),
+        dueBefore: new Date(),
+        limit: 100,
+        claimTtlMs: 60_000,
+      })
+    ).filter((candidate) => candidate.commandId === fixture.identity.commandId);
+    expect(claim?.commandId).toBe(fixture.identity.commandId);
+    // A failed mode lookup resolves to null.
+    const modes = new Map([
+      [
+        JSON.stringify([
+          claim!.controlWorkspaceId,
+          claim!.enrollmentId,
+          claim!.connectionInstanceId,
+        ]),
+        Promise.resolve(null),
+      ],
+    ]);
+    const before = Date.now();
+    await releaseClaimedConnectedCommandOutput(
+      {
+        db: client.db,
+        settings,
+        observability,
+        bus: fixture.outputBus,
+        controlRpc: fixture.rpc,
+        lookups: { runners: new Map(), modes },
+      },
+      claim!,
+    );
+    const row = await fixture.stored();
+    expect(row.last_reconcile_outcome).toBe("output_retry");
+    expect(row.output_unavailable_at).toBeNull();
+    const delay = row.reconcile_after.getTime() - before;
+    expect(delay).toBeGreaterThan(5 * 60_000 - 60_000);
+    expect(delay).toBeLessThan(5 * 60_000 + 60_000);
+    expect(fixture.operations).toEqual([]);
+  } finally {
+    await parkSession(fixture.identity.sessionId);
+  }
+});
+
 test("a retired compute sandbox's output obligation settles once, with no request", async () => {
   for (const [change, captured] of [
     ["revoked", false],
@@ -1347,4 +1774,153 @@ test("a release recorded where the output was stored ends the obligation, only f
   await fixture.due();
   await releaseOutput(client.db, settings, observability, fixture.outputBus, fixture.rpc);
   expect(fixture.operations).toEqual([]);
+});
+
+/** `count` exited, uncaptured connected commands on one fresh runner, due at
+ * `dueAt` and exited `exitedAgo` ago. */
+async function exitedBacklog(count: number, dueAt: string, exitedAgo: string) {
+  const sessionId = await seed(count);
+  await shared.admin`update session_background_commands set state='exited',exit_code=0,
+    settlement_reason='op_exit',settled_at=now()-${exitedAgo}::interval,
+    reconcile_after=${dueAt}::timestamptz where session_id=${sessionId}`;
+  const [row] = await shared.admin`select enrollment_id from session_background_commands
+    where session_id=${sessionId} limit 1`;
+  return { sessionId, enrollmentId: row!.enrollment_id as string };
+}
+
+test("rows whose runner is offline are pushed back once, not reread by every claim, and released once it returns", async () => {
+  // Ahead of the claimable rows in claim order: a recent and an old offline backlog.
+  const recent = await exitedBacklog(30, "1999-01-01T00:00:00Z", "5 seconds");
+  const old = await exitedBacklog(30, "1999-01-02T00:00:00Z", "2 hours");
+  const live = await exitedBacklog(30, "2000-01-01T00:00:00Z", "1 hour");
+  const offline = [recent, old];
+  for (const backlog of offline)
+    await shared.admin`update enrollments set connection_lease_expires_at=now()-interval '1 minute'
+      where id=${backlog.enrollmentId}`;
+  const rows = async (sessionId: string) =>
+    await shared.admin`select id,reconcile_after,reconcile_claim_id,reconcile_attempts,
+      last_reconcile_outcome from session_background_commands where session_id=${sessionId}
+      order by id`;
+  const claim = async () =>
+    await claimConnectedCommandOutputReleases(client.db, {
+      claimId: crypto.randomUUID(),
+      limit: 20,
+      claimTtlMs: 300_000,
+    });
+  try {
+    const before = Date.now();
+    const first = await claim();
+    expect(first).toHaveLength(20);
+    expect(first.every((row) => row.sessionId === live.sessionId)).toBe(true);
+    const deferred = await Promise.all(offline.map((backlog) => rows(backlog.sessionId)));
+    for (const [index, backlogRows] of deferred.entries()) {
+      // Due again after its age since exit: at least 30 seconds, at most 5 minutes.
+      const expectedMs = index === 0 ? 30_000 : 300_000;
+      for (const row of backlogRows) {
+        const delay = row.reconcile_after.getTime() - before;
+        expect(delay).toBeGreaterThan(expectedMs - 10_000);
+        expect(delay).toBeLessThan(expectedMs + 10_000);
+        expect(row.reconcile_claim_id).toBeNull();
+        expect(row.reconcile_attempts).toBe(0);
+        expect(row.last_reconcile_outcome).toBeNull();
+      }
+    }
+    // The next claim takes the rest without touching the deferred rows again.
+    const second = await claim();
+    expect(second).toHaveLength(10);
+    expect(second.every((row) => row.sessionId === live.sessionId)).toBe(true);
+    expect(await Promise.all(offline.map((backlog) => rows(backlog.sessionId)))).toEqual(deferred);
+    expect(await claim()).toEqual([]);
+
+    // Still offline when due again: pushed back again, never claimed or expired.
+    await shared.admin`update session_background_commands set reconcile_after=now()
+      where session_id=${old.sessionId}`;
+    expect(await claim()).toEqual([]);
+    const [stillOffline] =
+      await shared.admin`select count(*)::int n from session_background_commands
+      where session_id=${old.sessionId} and reconcile_after > now() + interval '4 minutes'
+        and output_unavailable_at is null and reconcile_claim_id is null`;
+    expect(stillOffline!.n).toBe(30);
+
+    // Its runner returns: every row is claimed once its deferral ends.
+    await shared.admin`update enrollments set connection_lease_expires_at=now()+interval '1 hour'
+      where id=${old.enrollmentId}`;
+    expect(await claim()).toEqual([]);
+    await shared.admin`update session_background_commands set reconcile_after=now()
+      where session_id=${old.sessionId}`;
+    const returned = [...(await claim()), ...(await claim())];
+    expect(returned).toHaveLength(30);
+    expect(new Set(returned.map((row) => row.commandId)).size).toBe(30);
+    expect(returned.every((row) => row.sessionId === old.sessionId)).toBe(true);
+  } finally {
+    for (const backlog of [recent, old, live]) await parkSession(backlog.sessionId);
+  }
+});
+
+test("output behind more offline rows than one claim defers is still claimed in that sweep", async () => {
+  // 250 offline rows ahead of 30 claimable ones: more than one claim defers.
+  const offline = await exitedBacklog(250, "1999-01-01T00:00:00Z", "2 hours");
+  const live = await exitedBacklog(30, "2000-01-01T00:00:00Z", "1 hour");
+  await shared.admin`update enrollments set connection_lease_expires_at=now()-interval '1 minute'
+    where id=${offline.enrollmentId}`;
+  const claim = async () =>
+    await claimConnectedCommandOutputReleases(client.db, {
+      claimId: crypto.randomUUID(),
+      limit: 20,
+      claimTtlMs: 300_000,
+    });
+  const offlineDue = async () =>
+    (
+      await shared.admin`select count(*)::int n from session_background_commands
+        where session_id=${offline.sessionId} and reconcile_after <= now()
+          and reconcile_claim_id is null`
+    )[0]!.n as number;
+  try {
+    // A sweep claims until a claim comes back short of its limit, so these
+    // two claims are one sweep: every claimable row is claimed in it.
+    const first = await claim();
+    expect(first).toHaveLength(20);
+    expect(first.every((row) => row.sessionId === live.sessionId)).toBe(true);
+    // Only the deferral cap moved; the rest stay due, untouched.
+    expect(await offlineDue()).toBe(50);
+    const second = await claim();
+    expect(second).toHaveLength(10);
+    expect(second.every((row) => row.sessionId === live.sessionId)).toBe(true);
+    expect(new Set([...first, ...second].map((row) => row.commandId)).size).toBe(30);
+    expect(await offlineDue()).toBe(0);
+    expect(await claim()).toEqual([]);
+  } finally {
+    for (const backlog of [offline, live]) await parkSession(backlog.sessionId);
+  }
+});
+
+test("a final ACK the runner keeps answering as retained backs off, and is still retried", async () => {
+  const fixture = await terminalOutputFixture();
+  try {
+    await shared.admin`update session_background_commands set reconcile_attempts=2
+      where id=${fixture.identity.commandId}`;
+    await fixture.due();
+    const delays: number[] = [];
+    for (let pass = 0; pass < 3; pass++) {
+      const before = Date.now();
+      await releaseOutput(client.db, settings, observability, fixture.outputBus, fixture.rpc);
+      const row = await fixture.stored();
+      expect(row.last_reconcile_outcome).toBe("output_ack_published");
+      expect(row.output_release_observed_at).toBeNull();
+      delays.push(row.reconcile_after.getTime() - before);
+      await fixture.due();
+    }
+    // 30 s doubling per attempt to five minutes, not every reaper period.
+    for (const [index, expected] of [120_000, 240_000, 300_000].entries()) {
+      expect(delays[index]!).toBeGreaterThan(expected - 10_000);
+      expect(delays[index]!).toBeLessThan(expected + 10_000);
+    }
+    fixture.runner.lostOps.add(fixture.identity.opId);
+    await releaseOutput(client.db, settings, observability, fixture.outputBus, fixture.rpc);
+    const released = await fixture.stored();
+    expect(released.output_release_observed_at).toBeInstanceOf(Date);
+    expect(released.last_reconcile_outcome).toBe("output_released");
+  } finally {
+    await parkSession(fixture.identity.sessionId);
+  }
 });

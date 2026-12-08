@@ -7,9 +7,9 @@
 #   curl -fsSL https://app.opengeni.ai/uninstall.sh | sh
 #
 # Stops the ordinary background service, removes the installed binary, and (only with
-# --purge / OPENGENI_PURGE=1) deletes the persisted enrollment credentials and
-# asks the control plane to deactivate the enrollment so the machine does not
-# linger as a ghost in the Machines dashboard. By default the credentials are
+# --purge / OPENGENI_PURGE=1) asks every deployment the machine is connected to
+# to remove it, so it does not linger in the Machines dashboard, then deletes the
+# persisted credentials. By default the credentials are
 # LEFT in place so a re-install reconnects without re-enrolling.
 #
 # Environment overrides:
@@ -60,9 +60,12 @@ if [ -x "$bin" ]; then
   "$bin" service uninstall >/dev/null 2>&1 || true
 
   if [ "$PURGE" = "1" ]; then
-    log "purge: deactivating the enrollment with the control plane"
-    "$bin" uninstall --purge >/dev/null 2>&1 || \
-      log "could not deactivate the enrollment (it may already be gone)"
+    # Prints one line per deployment: removed, or remove it in the app. Errors
+    # stay visible; routine log lines are quieted.
+    log "purge: removing this machine from Opengeni"
+    # This script deletes the binary next, so the agent need not say to.
+    OPENGENI_AGENT_UNINSTALL_SCRIPT=1 RUST_LOG="${RUST_LOG:-warn}" "$bin" uninstall --purge || \
+      log "could not finish the purge; remove this machine on the Machines page in Opengeni"
   fi
 fi
 

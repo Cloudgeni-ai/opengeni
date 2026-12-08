@@ -20,10 +20,38 @@ import type {
 
 import { type ConnectionUseAttribution } from "@opengeni/contracts/connection-authority";
 import {
+  containsSecretReference,
+  credentialHeadersHaveSecretReferences,
+  isVaultCredentialConnection,
+  MCP_DESTINATION_CONNECTION_ERRORS,
+  isMcpSetupConnectionError,
+  mcpSetupConnectionError,
+} from "@opengeni/contracts";
+import {
+  isNangoConnectionCredential,
+  isNangoProviderDomain,
+  nangoAuthHeaders,
+  nangoDestinationAllowed,
+  nangoIntegrationKeyFromProviderDomain,
+  nangoToolsMcpUrl,
+  nativeNangoIntegrationByKey,
+  type NangoProxyTransport,
+} from "@opengeni/contracts/nango";
+import {
+  BUSINESS_CENTRAL_API_ROOT,
+  businessCentralApiBase,
+  dataverseWebApiBase,
+  FINANCE_OPERATIONS_DATA_PATH,
+  FINANCE_OPERATIONS_METADATA_PATH,
+  financeOperationsOrigin,
+} from "@opengeni/contracts/microsoft-dynamics";
+import {
   PERSONAL_GITHUB_REQUESTED_SCOPES,
   PERSONAL_GITHUB_PROVIDER_DOMAIN,
   PERSONAL_GITHUB_TOKEN_URL,
   PersonalGitHubConnectionMetadata,
+  normalizePersonalGitHubScopes,
+  personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import { createHash } from "node:crypto";
 import {
@@ -41,11 +69,29 @@ import { Buffer } from "node:buffer";
 import { encryptEnvironmentValue } from "./environment-crypto";
 import type { Database } from "./database";
 import { withConnectionRefreshLock } from "./connection-refresh-lock";
+import {
+  effectiveConnectionOAuthClient,
+  isOperatorOAuthClientMaterial,
+  operatorOAuthClient,
+  storedOAuthClientValues,
+  type ConnectionOAuthClient,
+  type StoredOAuthClientValues,
+} from "./connection-oauth-client";
+import {
+  IdJagExchangeError,
+  isIdJagCredential,
+  refreshIdJagConnectionCredential,
+} from "./id-jag-issuer";
 import type {
   AcceptedConnectionUseContext,
   AcceptedConnectionUseResolution,
 } from "./connection-authority";
 import { connectionScopeKey } from "./connection-scopes";
+import {
+  oauthGrantFamilyForTokenEndpoint,
+  type OAuthGrantLookup,
+  type OAuthGrantSibling,
+} from "./oauth-grant-siblings";
 
 const MAX_CREDENTIAL_PLACEMENTS = 32;
 const MAX_CREDENTIAL_NAME_BYTES = 256;
@@ -81,6 +127,13 @@ export type ConnectionCredentialForBroker = {
   /** Immutable execution authority generation; distinct from token refresh version. */
   authorityGeneration?: number;
   metadata: Record<string, unknown>;
+  /** The connection's saved diagnostic, such as an MCP destination refusal. */
+  lastError?: string | null;
+  /**
+   * The OAuth client its refresh authenticates with (connection-oauth-client.ts).
+   * Null or absent on rows saved before it existed.
+   */
+  oauthClient?: ConnectionOAuthClient | null;
 };
 
 export type ConnectionCredentialLookupInput = {
@@ -122,6 +175,34 @@ export type ResolveConnectionCredentialResult =
       connectionId: string;
       /** Exact durable version when the credential came from the local connection store. */
       connectionVersion?: number;
+      /**
+       * Record that MCP setup could not use the connector's address, on the
+       * exact native credential version that was used. The connection stays
+       * active: an address failure says nothing about the credential, and the
+       * next setup tries again. Resolves false, writing nothing, when the same
+       * diagnostic is already saved or the connection changed since.
+       */
+      reportMcpDestinationRefusal?: (
+        reason: keyof typeof MCP_DESTINATION_CONNECTION_ERRORS,
+      ) => Promise<boolean>;
+      /**
+       * Clear a saved destination diagnostic once setup reached the address.
+       * Present only while one is saved, so a healthy connection writes nothing.
+       */
+      clearMcpDestinationRefusal?: () => Promise<boolean>;
+      /**
+       * Record that the connector's server answered MCP setup with this HTTP
+       * error status, on the exact native credential version that was used.
+       * A diagnostic only: the connection stays active and keeps its version.
+       * Resolves false, writing nothing, when the same diagnostic is already
+       * saved or the connection changed since.
+       */
+      reportMcpSetupFailure?: (status: number) => Promise<boolean>;
+      /**
+       * Clear a saved setup diagnostic once setup listed the server's tools.
+       * Present only while one is saved, so a healthy connection writes nothing.
+       */
+      clearMcpSetupFailure?: () => Promise<boolean>;
       /** Actual provider grants; never inferred from requested connection scopes. */
       grantedScopes?: string[];
       /** Metadata-only owner attribution from the immediate pre-use fence. */
@@ -135,6 +216,12 @@ export type ResolveConnectionCredentialResult =
        */
       authorizeProviderRequest?: () => Promise<boolean>;
       expiresAt?: Date | null;
+      /**
+       * Present for a Nango-backed connection: `headers` authenticate to the
+       * Nango API, and the caller must send its already-validated provider
+       * request through this proxy (see credentialRequestTarget).
+       */
+      proxy?: NangoProxyTransport;
     }
   | {
       status: "auth_needed";
@@ -181,6 +268,12 @@ export type ResolveConnectionCredentialInput = {
   hostConnectionUseAttribution?: ConnectionUseAttribution;
   /** Exact accepted attempt plus one stable physical-provider request id. */
   connectionUseContext?: AcceptedConnectionUseContext;
+  /**
+   * Transports the caller can apply besides sending `headers` to
+   * `destinationUrl` directly. A Nango-backed connection resolves only for a
+   * caller that declares `nango_proxy`; any other caller gets auth_needed.
+   */
+  acceptedTransports?: readonly "nango_proxy"[];
 };
 
 const OFFICIAL_GMAIL_MCP_RESOURCE = "https://gmailmcp.googleapis.com/mcp/v1";
@@ -472,9 +565,30 @@ export type ConnectionBrokerDeps = {
     connectionId: string,
     subjectId?: string | null,
   ) => Promise<void>;
+  /**
+   * Save or clear a diagnostic on the exact active connection version, without
+   * changing its version. Absent: MCP setup diagnostics aren't recorded.
+   */
+  recordDiagnostic?: (
+    db: Database,
+    workspaceId: string,
+    lastError: string | null,
+    guard: ConnectionStatusGuard,
+    replacing?: string | null,
+  ) => Promise<boolean>;
   refresh: typeof refreshOAuthConnectionCredential;
   /** Test/adapter seam; standalone defaults to the database-backed refresh lock. */
   withRefreshLock?: typeof withConnectionRefreshLock;
+  /**
+   * Deployment-wide lookup of the other active connections that may share a
+   * grant the provider just refused (migration 1611), each then confirmed with
+   * its own refresh. Null while it is not granted; absent means siblings are
+   * never checked.
+   */
+  findGrantReauthSiblings?: (
+    db: Database,
+    input: OAuthGrantLookup,
+  ) => Promise<OAuthGrantSibling[] | null>;
   encrypt: typeof encryptEnvironmentValue;
   keyBytes: typeof environmentsEncryptionKeyBytes;
   now: () => Date;
@@ -512,6 +626,74 @@ export type ConnectionTokenResolverOptions = {
   transitionPermanentRefreshFailure?: (
     failure: PermanentConnectionRefreshFailure,
   ) => Promise<boolean>;
+  /**
+   * Called when a refresh was attempted and failed for a reason that may pass
+   * (the token endpoint was unreachable, answered 5xx, 408 or 429, or the
+   * refresh raced another change). The connection stays active and the result
+   * is still `refresh_failed`. Not called for a rejected grant or for a
+   * connection that cannot be refreshed at all (see
+   * ConnectionNotRefreshableError): only reconnecting fixes those.
+   */
+  onTransientRefreshFailure?: (failure: { connectionId: string }) => void;
+  /**
+   * Called once, when this resolve is the one that moved an active connection
+   * to `needs_reauth` because its provider rejected the stored grant. A later
+   * resolve of the already-broken connection, a transient failure or a lost
+   * status race never calls it, so the owner can be told exactly once.
+   */
+  onConnectionNeedsReauth?: (broken: ConnectionNeedsReauth) => void | Promise<void>;
+  /**
+   * Receives the started check of the other connections that may share a
+   * grant the provider just refused (it never rejects). Defaults to leaving
+   * it running detached; tests await it.
+   */
+  scheduleGrantSiblingCheck?: (check: Promise<void>) => void;
+  /**
+   * Swaps the vault values into a shared service connection's stored headers
+   * (its credential holds `{{secret:…}}` references, see docs/secrets.md)
+   * for one request. Runs with the connection's own vault reach, records the
+   * use, and throws when a reference can't be resolved. Without it such a
+   * connection never resolves: the result is auth_needed, and no reference
+   * text is ever sent to the tool.
+   */
+  resolveCredentialReferences?: (
+    input: CredentialReferenceResolution,
+  ) => Promise<Record<string, string>>;
+};
+
+/** One request's shared-key resolution (see `resolveCredentialReferences`). */
+export type CredentialReferenceResolution = {
+  connection: {
+    id: string;
+    accountId: string;
+    workspaceId: string;
+    providerDomain: string;
+  };
+  /** The stored headers, references and all. */
+  headers: Record<string, string>;
+  serverId: string;
+  toolName?: string;
+  destinationUrl: string;
+  /** Who and what caused this request, for the vault audit entry only. */
+  onBehalfOf?: { subjectId?: string; sessionId?: string; turnId?: string };
+};
+
+/** A connection this resolve just found broken: only reconnecting fixes it. */
+export type ConnectionNeedsReauth = {
+  /** The workspace that holds the connection (a personal account may live elsewhere). */
+  workspaceId: string;
+  connectionId: string;
+  subjectId: string | null;
+  providerDomain: string;
+  httpStatus: number;
+  /** The accepted chat turn whose use found it, when there was one. */
+  use?: {
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    attemptId: string;
+    executionGeneration: number;
+  };
 };
 
 export type RefreshTransportOptions = {
@@ -522,6 +704,13 @@ export type RefreshTransportOptions = {
 const inflight = new Map<string, Promise<ConnectionCredentialForBroker>>();
 const REFRESH_WINDOW_MS = 60_000;
 const CONNECTION_REFRESH_TIMEOUT_MS = 10_000;
+/** last_error of a connection refused along with another one of the same grant. */
+export const SHARED_GRANT_REFUSED_ERROR =
+  "The provider ended the sign-in this connection shares with another connection of the same account (invalid_grant). Reconnect to restore access.";
+
+function detachGrantSiblingCheck(check: Promise<void>): void {
+  void check;
+}
 
 export function buildConnectionTokenResolver(
   db: Database,
@@ -577,6 +766,12 @@ export function buildConnectionTokenResolver(
     inputCredentialTarget: "mcp" | "http_api",
     connectionUseAttribution?: ConnectionUseAttribution,
     recordUsage = true,
+    acceptedTransports: readonly string[] = [],
+    use: {
+      serverId: string;
+      toolName?: string;
+      onBehalfOf?: CredentialReferenceResolution["onBehalfOf"];
+    } = { serverId: "" },
   ): Promise<ResolveConnectionCredentialResult> => {
     if (cred.status !== "active") {
       return authNeededForStatus(cred, ref);
@@ -603,7 +798,9 @@ export function buildConnectionTokenResolver(
           : {}),
       };
     }
-    const material = credentialMaterialForConnection(cred, inputCredentialTarget);
+    const material = isNangoProviderDomain(cred.providerDomain)
+      ? nangoCredentialMaterial(cred, settings, acceptedTransports)
+      : credentialMaterialForConnection(cred, inputCredentialTarget);
     if (material.status !== "ok") {
       return {
         status: "auth_needed",
@@ -618,23 +815,141 @@ export function buildConnectionTokenResolver(
           : {}),
       };
     }
+    let headers = material.headers;
+    if (!isVaultCredentialConnection(cred.metadata)) {
+      // A reference stored without the shared-key marker (for example a key
+      // saved by an older replica during a rolling deploy) is never sent as
+      // text and never resolved: only a connection set up as a shared key may
+      // read a vault. Fail closed and send nothing.
+      if (
+        credentialHeadersHaveSecretReferences(material.headers) ||
+        material.placements?.some((placement) => containsSecretReference(placement.value))
+      )
+        return authNeeded(ref, "designated_credential_unavailable", cred.id);
+    } else {
+      // A shared service connection: its headers hold vault references. Only
+      // a workspace-owned header key qualifies, and the values are read only
+      // for a real request; the credential-free preflight sends nothing.
+      if (cred.subjectId !== null || cred.kind !== "api_key" || material.placements)
+        return authNeeded(ref, "unsupported_auth", cred.id);
+      if (!recordUsage) headers = {};
+      else {
+        if (!options.resolveCredentialReferences)
+          return authNeeded(ref, "designated_credential_unavailable", cred.id);
+        try {
+          headers = normalizedCredentialHeaders(
+            await options.resolveCredentialReferences({
+              connection: {
+                id: cred.id,
+                accountId: cred.accountId,
+                workspaceId: cred.workspaceId,
+                providerDomain: cred.providerDomain,
+              },
+              headers: material.headers,
+              serverId: use.serverId,
+              ...(use.toolName ? { toolName: use.toolName } : {}),
+              ...(use.onBehalfOf ? { onBehalfOf: use.onBehalfOf } : {}),
+              destinationUrl,
+            }),
+          );
+        } catch {
+          // Missing item, no access, provider down: fail closed. The reason
+          // tells the person an admin must fix the shared key; nothing about
+          // the item or its value leaves here.
+          return authNeeded(ref, "designated_credential_unavailable", cred.id);
+        }
+      }
+    }
     if (recordUsage) {
       await deps.recordUsed(db, cred.workspaceId, cred.id, cred.subjectId);
     }
+    // An address the deployment refused or could not find is a fact about the
+    // destination, not the credential, and can pass on its own (DNS answers
+    // NXDOMAIN while a record is being changed, an allowlist is updated). Keep
+    // the connection active and only record what happened; the guard is the
+    // exact active version this resolve read, so a reconnect or a newer
+    // diagnostic always wins.
+    const savedDestinationError = Object.values<string>(MCP_DESTINATION_CONNECTION_ERRORS).find(
+      (message) => message === cred.lastError,
+    );
+    // The row as this resolve last wrote it. Destination writes stay guarded
+    // by the version read (one write per resolve), but clearing one bumps the
+    // version, so a setup diagnostic the same request saves after it (the
+    // address answered, but with an error) targets the new version.
+    let current = { version: cred.version, lastError: cred.lastError ?? null };
+    const recordDestinationDiagnostic = async (lastError: string | null) => {
+      const written = await deps.setStatus(db, cred.workspaceId, "active", lastError, {
+        id: cred.id,
+        version: cred.version,
+        subjectId: cred.subjectId,
+      });
+      if (written) current = { version: cred.version + 1, lastError };
+      return written;
+    };
+    const destinationDiagnostics =
+      recordUsage && inputCredentialTarget === "mcp" && connectionUseAttribution
+        ? {
+            reportMcpDestinationRefusal: async (
+              reason: keyof typeof MCP_DESTINATION_CONNECTION_ERRORS,
+            ) =>
+              MCP_DESTINATION_CONNECTION_ERRORS[reason] === savedDestinationError
+                ? false
+                : await recordDestinationDiagnostic(MCP_DESTINATION_CONNECTION_ERRORS[reason]),
+            ...(savedDestinationError
+              ? { clearMcpDestinationRefusal: () => recordDestinationDiagnostic(null) }
+              : {}),
+          }
+        : {};
+    // The server answered setup with an error: a fact about the server, so
+    // the connection stays as it is, with its version, and is tried again.
+    const recordDiagnostic = deps.recordDiagnostic;
+    const savedSetupError = isMcpSetupConnectionError(cred.lastError);
+    const recordSetupDiagnostic = async (lastError: string | null) => {
+      const written = await recordDiagnostic!(
+        db,
+        cred.workspaceId,
+        lastError,
+        { id: cred.id, version: current.version, subjectId: cred.subjectId },
+        // Only over what was read, so a concurrent answer isn't lost.
+        current.lastError,
+      );
+      if (written) current = { ...current, lastError };
+      return written;
+    };
+    const setupDiagnostics =
+      recordDiagnostic &&
+      recordUsage &&
+      inputCredentialTarget === "mcp" &&
+      connectionUseAttribution &&
+      cred.status === "active"
+        ? {
+            reportMcpSetupFailure: async (status: number) =>
+              mcpSetupConnectionError(status) === current.lastError
+                ? false
+                : await recordSetupDiagnostic(mcpSetupConnectionError(status)),
+            ...(savedSetupError ? { clearMcpSetupFailure: () => recordSetupDiagnostic(null) } : {}),
+          }
+        : {};
     return {
       status: "ok",
-      headers: material.headers,
+      headers,
       ...(material.placements ? { placements: material.placements } : {}),
       connectionId: cred.id,
       connectionVersion: cred.version,
+      ...destinationDiagnostics,
+      ...setupDiagnostics,
       // Reviewed bridges gate each tool on the provider's actual OAuth grants.
       ...(cred.providerDomain.toLowerCase() === "slack.com"
         ? { grantedScopes: normalizeSlackScopes(cred.grantedScopes) }
-        : cred.kind === "oauth2"
+        : cred.kind === "oauth2" &&
+            // A Nango-managed app's fixed scopes are known only when the
+            // integration definition lists them; otherwise the provider decides.
+            !(isNangoProviderDomain(cred.providerDomain) && cred.grantedScopes.length === 0)
           ? { grantedScopes: [...cred.grantedScopes] }
           : {}),
       ...(connectionUseAttribution ? { connectionUseAttribution } : {}),
       expiresAt: cred.expiresAt,
+      ...(material.proxy ? { proxy: material.proxy } : {}),
     };
   };
 
@@ -648,7 +963,9 @@ export function buildConnectionTokenResolver(
       throw new Error("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured");
     }
     const refreshed = await measureMcpPhase("oauth_refresh", () =>
-      deps.refresh(cred, ref, settings, options.refreshTransport),
+      isIdJagCredential(cred.credential)
+        ? refreshAutoConnectedCredential(lockedDb, settings, cred, ref, options.refreshTransport)
+        : deps.refresh(cred, ref, settings, options.refreshTransport),
     );
     const refreshRecord: ConnectionTokenRefreshInput = {
       id: cred.id,
@@ -732,6 +1049,127 @@ export function buildConnectionTokenResolver(
     });
     inflight.set(key, promise);
     return promise;
+  };
+
+  /**
+   * Moves a connection whose provider refused its grant to needs_reauth (or
+   * lets the provider adapter own that) and tells the owner once. True when
+   * this call made the transition (or the adapter owned it).
+   */
+  const recordPermanentRefreshFailure = async (
+    cred: ConnectionCredentialForBroker,
+    error: ConnectionRefreshHttpError,
+    use?: AcceptedConnectionUseContext,
+    lastError: string = error.message,
+  ): Promise<boolean> => {
+    if (options.transitionPermanentRefreshFailure) {
+      try {
+        const handled = await options.transitionPermanentRefreshFailure({
+          workspaceId: cred.workspaceId,
+          connectionId: cred.id,
+          connectionVersion: cred.version,
+          subjectId: cred.subjectId,
+          providerDomain: cred.providerDomain,
+          httpStatus: error.httpStatus,
+          oauthErrorCode: error.oauthErrorCode,
+        });
+        if (handled) return true;
+      } catch {
+        // Falls back to the generic transition.
+      }
+    }
+    const transitioned = await deps
+      // A personal credential may originate outside the workspace
+      // consuming it. Apply the CAS to the same row we refreshed.
+      .setStatus(db, cred.workspaceId, "needs_reauth", lastError, {
+        id: cred.id,
+        version: cred.version,
+        subjectId: cred.subjectId,
+      })
+      .catch(() => false);
+    if (!transitioned) return false;
+    if (!options.onConnectionNeedsReauth) return true;
+    try {
+      await options.onConnectionNeedsReauth({
+        workspaceId: cred.workspaceId,
+        connectionId: cred.id,
+        subjectId: cred.subjectId,
+        providerDomain: cred.providerDomain,
+        httpStatus: error.httpStatus,
+        ...(use
+          ? {
+              use: {
+                workspaceId: use.workspaceId,
+                sessionId: use.sessionId,
+                turnId: use.turnId,
+                attemptId: use.attemptId,
+                executionGeneration: use.executionGeneration,
+              },
+            }
+          : {}),
+      });
+    } catch {
+      // Telling the owner never changes the credential result.
+    }
+    return true;
+  };
+
+  /**
+   * A provider that ends a whole grant (see OAuthGrantFamily) refused this
+   * connection's grant with invalid_grant. Every other active connection that
+   * may hold the same grant, wherever it is, is refreshed with its own token
+   * under its own lock: only one the provider refuses too moves to
+   * needs_reauth, through the normal path. One token's invalid_grant doesn't
+   * prove the grant ended (a password change, the per-client token cap or an
+   * unused token's expiry ends only that token), so a sibling that still
+   * works stays connected. Runs detached from the failing resolve; best
+   * effort, never changes its result.
+   */
+  const checkGrantSiblings = async (cred: ConnectionCredentialForBroker): Promise<void> => {
+    if (!deps.findGrantReauthSiblings) return;
+    // The endpoint and client the refresh itself used.
+    const family = oauthGrantFamilyForTokenEndpoint(
+      stringValue(cred.credential.token_endpoint) ?? stringValue(cred.metadata.tokenEndpoint),
+    );
+    const clientId = stringValue(cred.credential.client_id) ?? stringValue(cred.metadata.clientId);
+    if (!family || !clientId) return;
+    const siblings = await deps.findGrantReauthSiblings(db, {
+      connectionId: cred.id,
+      clientId,
+      family,
+    });
+    for (const sibling of siblings ?? []) {
+      const ref: McpServerConnectionRef = {
+        providerDomain: sibling.providerDomain,
+        connectionId: sibling.connectionId,
+        kind: "oauth2",
+        subjectScope: sibling.subjectId ? "subject" : "workspace",
+      };
+      try {
+        const current = await load({
+          workspaceId: sibling.workspaceId,
+          connectionRef: ref,
+          ...(sibling.subjectId ? { subjectId: sibling.subjectId } : {}),
+        });
+        if (!current || current.status !== "active" || current.version !== sibling.version) {
+          continue;
+        }
+        try {
+          await refreshSingleFlight(current, ref);
+        } catch (error) {
+          if (isPermanentRefreshError(error)) {
+            await recordPermanentRefreshFailure(
+              current,
+              error,
+              undefined,
+              error.oauthErrorCode === "invalid_grant" ? SHARED_GRANT_REFUSED_ERROR : error.message,
+            );
+          }
+        }
+      } catch {
+        // One sibling never stops the others.
+      }
+    }
   };
 
   return async (input) => {
@@ -842,7 +1280,8 @@ export function buildConnectionTokenResolver(
           cred.expiresAt.getTime() <= now.getTime() &&
           !(
             input.preflightAcceptsRefreshableExpiry === true &&
-            stringValue((cred.credential as { refresh_token?: unknown }).refresh_token)
+            (stringValue((cred.credential as { refresh_token?: unknown }).refresh_token) ||
+              isIdJagCredential(cred.credential))
           )))
     ) {
       return authNeeded(ref, "refresh_failed", cred.id);
@@ -857,33 +1296,20 @@ export function buildConnectionTokenResolver(
         // Only a rejected grant may poison the connection; transient failures
         // (network errors, AS 5xx) leave it active so the next resolve retries.
         if (isPermanentRefreshError(error)) {
-          let handled = false;
-          if (options.transitionPermanentRefreshFailure) {
-            try {
-              handled = await options.transitionPermanentRefreshFailure({
-                workspaceId: cred.workspaceId,
-                connectionId: cred.id,
-                connectionVersion: cred.version,
-                subjectId: cred.subjectId,
-                providerDomain: cred.providerDomain,
-                httpStatus: error.httpStatus,
-                oauthErrorCode: error.oauthErrorCode,
-              });
-            } catch {
-              handled = false;
-            }
+          const moved = await recordPermanentRefreshFailure(
+            cred,
+            error,
+            input.connectionUseContext,
+          );
+          // Only the request that moved it checks the siblings, not every
+          // request that waited on the same refused refresh.
+          if (moved && error.oauthErrorCode === "invalid_grant" && deps.findGrantReauthSiblings) {
+            (options.scheduleGrantSiblingCheck ?? detachGrantSiblingCheck)(
+              checkGrantSiblings(cred).catch(() => undefined),
+            );
           }
-          if (!handled) {
-            await deps
-              // A personal credential may originate outside the workspace
-              // consuming it. Apply the CAS to the same row we refreshed.
-              .setStatus(db, cred.workspaceId, "needs_reauth", error.message, {
-                id: cred.id,
-                version: cred.version,
-                subjectId: cred.subjectId,
-              })
-              .catch(() => undefined);
-          }
+        } else if (!(error instanceof ConnectionNotRefreshableError)) {
+          options.onTransientRefreshFailure?.({ connectionId: cred.id });
         }
         return authNeeded(ref, "refresh_failed", cred.id);
       }
@@ -901,6 +1327,20 @@ export function buildConnectionTokenResolver(
       input.credentialTarget ?? "mcp",
       connectionUseAttribution,
       credentialResolutionMode === "execution",
+      input.acceptedTransports ?? [],
+      {
+        serverId: input.serverId,
+        ...((input.toolName ?? input.toolId) ? { toolName: input.toolName ?? input.toolId } : {}),
+        onBehalfOf: {
+          ...((subjectId ?? input.subjectId) ? { subjectId: (subjectId ?? input.subjectId)! } : {}),
+          ...(input.connectionUseContext
+            ? {
+                sessionId: input.connectionUseContext.sessionId,
+                turnId: input.connectionUseContext.turnId,
+              }
+            : {}),
+        },
+      },
     );
   };
 }
@@ -916,6 +1356,8 @@ function connectionBindingMatches(
 ): boolean {
   if (cred.providerDomain.toLowerCase() !== ref.providerDomain.toLowerCase()) return false;
   if (ref.kind && cred.kind !== ref.kind) return false;
+  if (isNangoProviderDomain(cred.providerDomain))
+    return nangoConnectionBindingMatches(cred, ref, destinationUrl);
 
   const credential = cred.credential as Record<string, unknown>;
   const metadata = cred.metadata as Record<string, unknown>;
@@ -942,7 +1384,10 @@ function connectionBindingMatches(
         !(
           binding === canonicalHttpUrl(OFFICIAL_SLACK_MCP_URL) &&
           isOfficialSlackRestDestination(destination, ref)
-        ))
+        ) &&
+        !isDataverseWebApiDestination(destination, binding, ref) &&
+        !isBusinessCentralApiDestination(destination, binding, ref) &&
+        !isFinanceOperationsDataDestination(destination, binding, ref))
     ) {
       return false;
     }
@@ -972,6 +1417,90 @@ export function connectionMetadataMatchesBinding(
     connectionBindingMatches({ ...connection, credential: {} }, ref, destinationUrl) &&
     missingRequestedScopes(ref.scopes, connection.grantedScopes, connection.providerDomain)
       .length === 0
+  );
+}
+
+/**
+ * The Business Central bridge runs a Business Central connection's tools
+ * against the Business Central API. Every environment is the same Entra
+ * resource on one host, so a person's grant reaches each environment they
+ * connect, whichever of their Business Central connections is current.
+ */
+function isBusinessCentralApiDestination(
+  destinationUrl: string,
+  binding: string,
+  ref: McpServerConnectionRef,
+): boolean {
+  if (!businessCentralApiBase(binding) || ref.kind !== "oauth2") return false;
+  const url = new URL(destinationUrl);
+  const root = new URL(BUSINESS_CENTRAL_API_ROOT);
+  return (
+    url.origin === root.origin &&
+    ref.providerDomain.toLowerCase() === root.hostname &&
+    !url.username &&
+    !url.password &&
+    !url.hash &&
+    url.pathname.startsWith(root.pathname) &&
+    // The URL parser resolves literal dot segments; refuse encoded separators and
+    // dots that a server could decode into a path outside the API root.
+    !/%(?:2f|5c|2e)/iu.test(url.pathname)
+  );
+}
+
+/**
+ * The Dataverse bridge runs a Dataverse MCP connection's tools against the same
+ * environment's Web API: same origin as the bound MCP endpoint, under the Web
+ * API root only.
+ */
+function isDataverseWebApiDestination(
+  destinationUrl: string,
+  binding: string,
+  ref: McpServerConnectionRef,
+): boolean {
+  const base = dataverseWebApiBase(binding);
+  if (!base || ref.kind !== "oauth2") return false;
+  const url = new URL(destinationUrl);
+  const root = new URL(base);
+  return (
+    url.origin === root.origin &&
+    ref.providerDomain.toLowerCase() === root.hostname &&
+    !url.username &&
+    !url.password &&
+    !url.hash &&
+    url.pathname.startsWith(root.pathname) &&
+    // The URL parser resolves literal dot segments; refuse encoded separators and
+    // dots that a server could decode into a path outside the Web API root.
+    !/%(?:2f|5c|2e)/iu.test(url.pathname)
+  );
+}
+
+/**
+ * The Finance and Operations bridge runs a Finance and Operations MCP
+ * connection's tools against the same environment's OData data entities and
+ * metadata service: same origin as the bound MCP endpoint, under those roots
+ * only.
+ */
+function isFinanceOperationsDataDestination(
+  destinationUrl: string,
+  binding: string,
+  ref: McpServerConnectionRef,
+): boolean {
+  const origin = financeOperationsOrigin(binding);
+  if (!origin || ref.kind !== "oauth2") return false;
+  const url = new URL(destinationUrl);
+  // Destinations arrive canonicalized without a trailing slash, so a root
+  // itself (`/data/`) reads as `/data`.
+  const under = (root: string) =>
+    url.pathname === root.replace(/\/$/u, "") || url.pathname.startsWith(root);
+  return (
+    url.origin === origin &&
+    ref.providerDomain.toLowerCase() === url.hostname &&
+    !url.username &&
+    !url.password &&
+    !url.hash &&
+    // Encoded separators or dots could climb out of the root on the server.
+    !/%(?:2f|5c|2e)/iu.test(url.pathname) &&
+    (under(FINANCE_OPERATIONS_DATA_PATH) || under(FINANCE_OPERATIONS_METADATA_PATH))
   );
 }
 
@@ -1057,6 +1586,19 @@ export class ConnectionRefreshHttpError extends Error {
   }
 }
 
+/**
+ * The connection holds nothing to refresh with (no refresh token or token
+ * endpoint, or an unusable endpoint). Retrying cannot help; a rejected access
+ * token stays rejected until the person reconnects. The connection itself is
+ * left as it is, since its access token may still work for other requests.
+ */
+export class ConnectionNotRefreshableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConnectionNotRefreshableError";
+  }
+}
+
 // The token endpoint rejecting the grant itself means re-auth is the only way
 // forward. 429 (throttling) and 408 are transient despite being 4xx; network
 // failures and AS 5xx are likewise retryable.
@@ -1070,8 +1612,39 @@ function isPermanentRefreshError(error: unknown): error is ConnectionRefreshHttp
   );
 }
 
+/**
+ * An auto-connected login has no refresh token: a new ID-JAG is signed for
+ * its owner and redeemed. The app refusing it is permanent, like a refused
+ * refresh token; not reaching the app is not.
+ */
+async function refreshAutoConnectedCredential(
+  db: Database,
+  settings: Settings,
+  cred: ConnectionCredentialForBroker,
+  ref: McpServerConnectionRef,
+  transport: RefreshTransportOptions | undefined,
+): Promise<{
+  credential: Record<string, unknown>;
+  expiresAt: Date | null;
+  grantedScopes?: string[];
+  metadata?: Record<string, unknown>;
+}> {
+  try {
+    return await refreshIdJagConnectionCredential(db, settings, cred, ref, transport ?? {});
+  } catch (error) {
+    if (error instanceof IdJagExchangeError)
+      throw new ConnectionRefreshHttpError(
+        error.httpStatus === 0 ? 503 : error.httpStatus,
+        error.oauthErrorCode,
+        error.message,
+      );
+    throw error;
+  }
+}
+
 function shouldRefresh(cred: ConnectionCredentialForBroker, force: boolean, now: Date): boolean {
-  if (cred.kind !== "oauth2") {
+  // Nango refreshes provider tokens itself; there is nothing to refresh here.
+  if (cred.kind !== "oauth2" || isNangoProviderDomain(cred.providerDomain)) {
     return false;
   }
   if (force) {
@@ -1145,8 +1718,91 @@ type ConnectionCredentialMaterial =
       status: "ok";
       headers: Record<string, string>;
       placements?: ConnectionCredentialPlacement[];
+      proxy?: NangoProxyTransport;
     }
   | { status: "invalid" | "unsupported" };
+
+/**
+ * A Nango connection binds to its integration's exact provider destinations
+ * (Google bridges) or to its own synthetic tool-bridge identity (config-only
+ * integrations). A native and a Nango connection never satisfy each other's
+ * reference because their provider domains differ.
+ */
+function nangoConnectionBindingMatches(
+  cred: Pick<ConnectionCredentialForBroker, "providerDomain" | "kind" | "metadata">,
+  ref: McpServerConnectionRef,
+  destinationUrl: string,
+): boolean {
+  const key = nangoIntegrationKeyFromProviderDomain(cred.providerDomain);
+  if (!key || cred.kind !== "oauth2" || ref.subjectScope !== "subject") return false;
+  const destination = canonicalHttpUrl(destinationUrl);
+  if (!destination) return false;
+  const native = nativeNangoIntegrationByKey(key);
+  if (native) {
+    if (destination === canonicalHttpUrl(native.mcpUrl)) return true;
+    if (!nangoDestinationAllowed(native.destinations, destination)) return false;
+    // The same exact routes the native grant may reach, nothing broader.
+    const nativeRef = { ...ref, providerDomain: native.nativeProviderDomain };
+    if (native.integrationKey === "gmail")
+      return isOfficialGmailRestDestination(destination, nativeRef);
+    if (native.integrationKey === "google-calendar")
+      return isOfficialGoogleCalendarRestDestination(destination, nativeRef);
+    return (
+      isOfficialDriveRestDestination(destination, nativeRef) ||
+      isNangoDriveReadDestination(destination)
+    );
+  }
+  return destination === canonicalHttpUrl(nangoToolsMcpUrl(key));
+}
+
+/**
+ * Under Nango, Drive reads cannot use Google's hosted Drive MCP server, so the
+ * bridge serves them from these Drive REST routes (docs/nango.md).
+ */
+function isNangoDriveReadDestination(destinationUrl: string): boolean {
+  const url = new URL(destinationUrl);
+  return (
+    url.origin === "https://www.googleapis.com" &&
+    !url.username &&
+    !url.password &&
+    !url.hash &&
+    /^\/drive\/v3\/(?:files(?:\/[a-zA-Z0-9_-]+(?:\/export|\/permissions)?)?|about)$/u.test(
+      url.pathname,
+    )
+  );
+}
+
+function nangoCredentialMaterial(
+  cred: ConnectionCredentialForBroker,
+  settings: Settings,
+  acceptedTransports: readonly string[],
+): ConnectionCredentialMaterial {
+  // Fail closed: a caller that cannot route through the proxy, or a
+  // deployment without the Nango key, gets no headers at all.
+  if (!acceptedTransports.includes("nango_proxy") || !settings.nangoSecretKey)
+    return { status: "unsupported" };
+  const credential = cred.credential;
+  if (
+    !isNangoConnectionCredential(credential) ||
+    nangoIntegrationKeyFromProviderDomain(cred.providerDomain) !== credential.integrationKey
+  )
+    return { status: "invalid" };
+  return {
+    status: "ok",
+    headers: nangoAuthHeaders({
+      secretKey: settings.nangoSecretKey,
+      nangoConnectionId: credential.nangoConnectionId,
+      providerConfigKey: credential.providerConfigKey,
+    }),
+    proxy: {
+      kind: "nango_proxy",
+      baseUrl: settings.nangoApiBaseUrl,
+      integrationKey: credential.integrationKey,
+      providerConfigKey: credential.providerConfigKey,
+      nangoConnectionId: credential.nangoConnectionId,
+    },
+  };
+}
 
 function credentialMaterialForConnection(
   cred: ConnectionCredentialForBroker,
@@ -1214,13 +1870,15 @@ export async function refreshOAuthConnectionCredential(
   const personalGitHub =
     cred.providerDomain.toLowerCase() === PERSONAL_GITHUB_PROVIDER_DOMAIN &&
     personalGitHubMetadata.success;
-  const storedTokenEndpoint =
-    stringValue((cred.credential as { token_endpoint?: unknown }).token_endpoint) ??
-    stringValue((cred.metadata as { tokenEndpoint?: unknown }).tokenEndpoint) ??
-    stringValue((cred.metadata as { token_endpoint?: unknown }).token_endpoint);
-  const tokenEndpoint = personalGitHub ? PERSONAL_GITHUB_TOKEN_URL : storedTokenEndpoint;
+  const stored = storedOAuthClientValues(cred.credential, cred.metadata);
+  const storedTokenEndpoint = stored.tokenEndpoint;
+  // The client this refresh authenticates as decides the secret, the auth
+  // method and where they may be sent. A stored client ID alone never selects
+  // a deployment client: an authorization server can hand out any client ID.
+  const client = personalGitHub ? null : refreshClient(settings, cred, stored);
+  const tokenEndpoint = personalGitHub ? PERSONAL_GITHUB_TOKEN_URL : client?.tokenEndpoint;
   if (!refreshToken || !tokenEndpoint) {
-    throw new Error("connection has no refresh token endpoint");
+    throw new ConnectionNotRefreshableError("connection has no refresh token endpoint");
   }
   if (personalGitHub && storedTokenEndpoint !== PERSONAL_GITHUB_TOKEN_URL) {
     throw new ConnectionRefreshHttpError(401, "client_unavailable");
@@ -1232,7 +1890,7 @@ export async function refreshOAuthConnectionCredential(
       allowLoopbackHttp: settings.environment === "local" || settings.environment === "test",
     });
   } catch {
-    throw new Error("connection has an invalid refresh token endpoint");
+    throw new ConnectionNotRefreshableError("connection has an invalid refresh token endpoint");
   }
   const body = new URLSearchParams();
   body.set("grant_type", "refresh_token");
@@ -1240,17 +1898,12 @@ export async function refreshOAuthConnectionCredential(
   // Public clients (token_endpoint_auth_method "none") must identify themselves
   // in the token request body (RFC 6749 §3.2.1); grant flows persist the
   // client_id they authorized with into the bundle/metadata.
-  const clientId =
-    stringValue((cred.credential as { client_id?: unknown }).client_id) ??
-    stringValue((cred.metadata as { clientId?: unknown }).clientId) ??
-    stringValue((cred.metadata as { client_id?: unknown }).client_id);
+  const clientId = personalGitHub ? stored.clientId : client?.clientId;
   const clientSecret = personalGitHub
     ? settings.githubPersonalOauthClientSecret
-    : stringValue((cred.credential as { client_secret?: unknown }).client_secret);
+    : client?.clientSecret;
   const authMethod =
-    stringValue(
-      (cred.credential as { token_endpoint_auth_method?: unknown }).token_endpoint_auth_method,
-    ) ?? "none";
+    (personalGitHub ? stored.tokenEndpointAuthMethod : client?.authMethod) ?? "none";
   if (
     personalGitHub &&
     (!settings.githubPersonalOauthEnabled ||
@@ -1295,8 +1948,13 @@ export async function refreshOAuthConnectionCredential(
   const scopeParameterSupported =
     (cred.credential as { scope_parameter_supported?: unknown }).scope_parameter_supported !==
     false;
+  // A grant whose provider needs the scope again on refresh (Microsoft Entra
+  // ID refresh tokens span resources) recorded it when it was authorized.
+  const refreshScope = stringValue((cred.credential as { refresh_scope?: unknown }).refresh_scope);
   if (ref.scopes?.length && scopeParameterSupported) {
     body.set("scope", ref.scopes.join(" "));
+  } else if (refreshScope && scopeParameterSupported) {
+    body.set("scope", refreshScope);
   }
   const requestBody: BodyInit =
     tokenRequestEncoding === "json" ? JSON.stringify(Object.fromEntries(body.entries())) : body;
@@ -1353,12 +2011,7 @@ export async function refreshOAuthConnectionCredential(
     personalGitHub && refreshTokenExpiresIn && refreshTokenExpiresIn > 0
       ? new Date(Date.now() + refreshTokenExpiresIn * 1000).toISOString()
       : null;
-  if (
-    personalGitHub &&
-    scopeText &&
-    (returnedScopes.length !== PERSONAL_GITHUB_REQUESTED_SCOPES.length ||
-      returnedScopes.some((scope) => !PERSONAL_GITHUB_REQUESTED_SCOPES.includes(scope as "repo")))
-  ) {
+  if (personalGitHub && scopeText && !personalGitHubTokenScopesAccepted(returnedScopes)) {
     throw new ConnectionRefreshHttpError(401, "scope_changed");
   }
   const nextCredential = {
@@ -1380,9 +2033,6 @@ export async function refreshOAuthConnectionCredential(
         }
       : {}),
     ...(refreshTokenExpiresAt ? { refresh_token_expires_at: refreshTokenExpiresAt } : {}),
-    ...(clientSecret && !personalGitHub
-      ? { client_secret: clientSecret, token_endpoint_auth_method: authMethod }
-      : {}),
   };
   return {
     credential: nextCredential,
@@ -1392,11 +2042,14 @@ export async function refreshOAuthConnectionCredential(
       : scopeText
         ? { grantedScopes: returnedScopes }
         : {}),
-    ...(refreshTokenExpiresAt
+    // Your GitHub records what the refreshed token may do, so the identity
+    // status and the console never drift from the real grant.
+    ...(personalGitHub && (refreshTokenExpiresAt || scopeText)
       ? {
           metadata: PersonalGitHubConnectionMetadata.parse({
             ...personalGitHubMetadata.data,
-            refreshTokenExpiresAt,
+            ...(refreshTokenExpiresAt ? { refreshTokenExpiresAt } : {}),
+            ...(scopeText ? { oauthScopes: normalizePersonalGitHubScopes(returnedScopes) } : {}),
           }),
         }
       : {}),
@@ -1503,6 +2156,83 @@ function stringRecord(value: unknown): Record<string, string> | null {
     out[key] = raw;
   }
   return out;
+}
+
+type RefreshClient = {
+  clientId?: string;
+  clientSecret?: string;
+  authMethod?: string;
+  tokenEndpoint?: string;
+};
+
+/**
+ * The client values one refresh sends, from the client the connection is bound
+ * to (connection-oauth-client.ts).
+ *
+ * A deployment client's current secret comes from settings, so a rotated
+ * secret takes effect for every connection without a reconnect, and it is
+ * sent only to the token endpoint recorded when the connection was authorized
+ * (and, where the provider fixes it, only to that provider's origin).
+ *
+ * A connection's own client sends what is stored with it, except a value
+ * that is a deployment client's ID or secret: an authorization server that
+ * named a deployment client as its own gets no secret.
+ */
+function refreshClient(
+  settings: Settings,
+  cred: ConnectionCredentialForBroker,
+  stored: StoredOAuthClientValues,
+): RefreshClient {
+  const binding = effectiveConnectionOAuthClient(settings, cred);
+  if (binding.source === "connection") {
+    const deploymentMaterial = isOperatorOAuthClientMaterial(settings, stored);
+    return {
+      ...(stored.clientId ? { clientId: stored.clientId } : {}),
+      ...(stored.clientSecret && !deploymentMaterial ? { clientSecret: stored.clientSecret } : {}),
+      ...(stored.tokenEndpointAuthMethod ? { authMethod: stored.tokenEndpointAuthMethod } : {}),
+      ...(stored.tokenEndpoint ? { tokenEndpoint: stored.tokenEndpoint } : {}),
+    };
+  }
+  const client = operatorOAuthClient(settings, binding.key);
+  if (!client) {
+    // Not configured right now; nothing the person can fix by reconnecting.
+    throw new ConnectionRefreshHttpError(
+      503,
+      "client_unavailable",
+      "the OAuth client this connection was authorized with is not configured",
+    );
+  }
+  if (client.clientId !== binding.clientId) {
+    // The deployment replaced the client; its refresh tokens belong to the old one.
+    throw new ConnectionRefreshHttpError(401, "client_unavailable");
+  }
+  const endpointOrigin = (() => {
+    try {
+      return new URL(binding.tokenEndpoint).origin;
+    } catch {
+      return null;
+    }
+  })();
+  // Local and test environments run providers on loopback fixtures, as the
+  // connect flows' own origin pins allow there.
+  const localTest = settings.environment === "local" || settings.environment === "test";
+  if (
+    (stored.tokenEndpoint !== undefined && stored.tokenEndpoint !== binding.tokenEndpoint) ||
+    !endpointOrigin ||
+    (!localTest &&
+      client.tokenEndpointOrigins !== undefined &&
+      !client.tokenEndpointOrigins.includes(endpointOrigin))
+  ) {
+    throw new ConnectionNotRefreshableError(
+      "connection token endpoint does not match its OAuth client",
+    );
+  }
+  return {
+    clientId: client.clientId,
+    ...(client.clientSecret ? { clientSecret: client.clientSecret } : {}),
+    authMethod: client.tokenEndpointAuthMethod,
+    tokenEndpoint: binding.tokenEndpoint,
+  };
 }
 
 function stringValue(value: unknown): string | undefined {

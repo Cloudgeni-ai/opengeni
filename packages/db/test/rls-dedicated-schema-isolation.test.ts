@@ -11,6 +11,7 @@ import {
   createDb,
   createOrganizationInvitation,
   createSession,
+  deleteSessionTreeIfQuiescent,
   ensureManagedAccessForUser,
   FORCE_RLS_TABLES,
   getOrganizationPrivateSessionSettings,
@@ -45,6 +46,7 @@ import {
 } from "../src/index";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
+import { RETIRING_FEATURE_TABLES } from "../src/runtime-posture";
 
 // The decisive migration-replay and RLS-isolation proof that the existing
 // suites do NOT cover: a NON-OWNER role (`opengeni_app`) under FORCE RLS, in a
@@ -84,7 +86,8 @@ appUrl.username = "opengeni_app";
 appUrl.password = APP_PASSWORD;
 const APP_URL = appUrl.toString();
 const SEARCH_PATH = `${SCHEMA},opengeni_private,public`;
-const IMAGE = "pgvector/pgvector:pg17";
+const IMAGE =
+  "pgvector/pgvector:0.8.6-pg17@sha256:cf134a767f474095eeba57e0117be8e568e011a63f33fbf252f14c9b760f8e6f";
 
 function quoteIdentifier(value: string): string {
   return `"${value.replaceAll('"', '""')}"`;
@@ -304,6 +307,35 @@ afterAll(async () => {
 });
 
 describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNER role", () => {
+  test("tree deletion retires a sandbox group in the configured schema", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const input = {
+      ...workspace,
+      initialMessage: "",
+      resources: [],
+      metadata: {},
+      model: "dedicated-schema-test",
+      reasoningEffort: "medium" as const,
+      latencyMode: "standard" as const,
+      sandboxBackend: "none" as const,
+    };
+    const session = await createSession(db, input);
+    expect(
+      await deleteSessionTreeIfQuiescent(db, {
+        workspaceId: workspace.workspaceId,
+        subjectId: "dedicated-schema-test",
+        sessionId: session.id,
+      }),
+    ).toEqual({ status: "deleted", deletedSessionCount: 1 });
+    await expect(
+      createSession(db, { ...input, sandboxGroupId: session.sandboxGroupId }),
+    ).rejects.toThrow();
+    const [receipt] = await admin<{ sandbox_group_id: string }[]>`
+      select sandbox_group_id from ${admin(SCHEMA)}.retired_session_sandbox_groups
+      where workspace_id = ${workspace.workspaceId}`;
+    expect(receipt?.sandbox_group_id).toBe(session.sandboxGroupId);
+  }, 60_000);
   test("0339 pins Document migration routines and rejects TEMP relation shadows", async () => {
     if (!available) return;
     const routines = await admin<
@@ -598,7 +630,12 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
         publicExecute: true,
         securityDefiner: true,
       },
-      ...RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES.map((name) => ({
+      ...RUNTIME_TARGET_SCHEMA_CAPABILITY_ROUTINES.filter(
+        (name) =>
+          !name.includes("variable_set") &&
+          name !== "resolve_workspace_codex_subscription_source(uuid, uuid)" &&
+          name !== "capture_legacy_codex_turn_sources(uuid, uuid)",
+      ).map((name) => ({
         name,
         owner: "postgres",
         execute: true,
@@ -641,15 +678,30 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
           routine.name === "site_session_cancellation_capability_active(uuid, uuid, uuid, uuid)",
       )?.configuration,
     ).toContain("search_path=pg_catalog");
-    expect(posture.tables.filter((table) => table.rlsEnabled)).toHaveLength(
-      FORCE_RLS_TABLES.length,
-    );
-    expect(posture.tables.filter((table) => table.rlsActive)).toHaveLength(FORCE_RLS_TABLES.length);
+    const retired = new Set<string>(Object.values(RETIRING_FEATURE_TABLES).flat());
+    const present = new Set(posture.tables.map((table) => table.name));
+    // Only explicitly retiring objects may be absent. Compare exact names,
+    // not counts: one missing mandatory table cannot hide behind an extra one.
+    const expectedPresent = (names: readonly string[]) =>
+      names.filter((name) => !retired.has(name) || present.has(name)).sort();
     expect(
-      posture.tables.filter(
-        (table) => table.select && table.insert && table.update && table.delete,
-      ),
-    ).toHaveLength(RUNTIME_FULL_DML_TABLES.length);
+      posture.tables
+        .filter((table) => table.rlsEnabled)
+        .map((table) => table.name)
+        .sort(),
+    ).toEqual(expectedPresent(FORCE_RLS_TABLES));
+    expect(
+      posture.tables
+        .filter((table) => table.rlsActive)
+        .map((table) => table.name)
+        .sort(),
+    ).toEqual(expectedPresent(FORCE_RLS_TABLES));
+    expect(
+      posture.tables
+        .filter((table) => table.select && table.insert && table.update && table.delete)
+        .map((table) => table.name)
+        .sort(),
+    ).toEqual(expectedPresent(RUNTIME_FULL_DML_TABLES));
     expect(
       posture.tables.find((table) => table.name === "nested_agent_depth_configuration"),
     ).toMatchObject({
@@ -734,7 +786,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
         delete: false,
       });
     }
-    for (const tableName of PROTECTED_NO_DIRECT_DML_TABLES) {
+    for (const tableName of expectedPresent(PROTECTED_NO_DIRECT_DML_TABLES)) {
       expect(posture.tables.find((table) => table.name === tableName)).toMatchObject({
         rlsEnabled: true,
         rlsForced: true,
@@ -835,7 +887,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
     for (const routine of knowledgeFunctions) {
       expect(routine.security_definer).toBe(true);
       expect(routine.public_execute).toBe(false);
-      expect(routine.settings).toContain(`search_path=${SCHEMA}, pg_catalog`);
+      expect(routine.settings).toContain(`search_path=${SCHEMA}, pg_catalog, pg_temp`);
       expect(routine.app_execute).toBe(!routine.name.includes("_guard_"));
     }
 
@@ -1169,7 +1221,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
       securityDefiner: true,
       appExecute: true,
       publicExecute: false,
-      settings: [`search_path=${SCHEMA}, pg_catalog`],
+      settings: [`search_path=${SCHEMA}, pg_catalog, pg_temp`],
     });
 
     const workspace = await freshWorkspace();
@@ -1569,7 +1621,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
       WHERE namespace.nspname = 'opengeni_private'
         AND procedure.proname = 'claim_retained_screenshot_maintenance'`;
     expect(routine?.securityDefiner).toBe(true);
-    expect(routine?.settings).toEqual(["search_path=pg_catalog"]);
+    expect(routine?.settings).toEqual(["search_path=pg_catalog, pg_temp"]);
     expect(routine?.definition).toContain(`${SCHEMA}.retained_screenshot_artifacts`);
     expect(routine?.definition).toContain(`${SCHEMA}.files`);
   });

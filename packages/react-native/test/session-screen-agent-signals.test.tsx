@@ -50,6 +50,9 @@ mock.module("react-native", () => {
     Pressable,
     Modal: host("div"),
     KeyboardAvoidingView: host("div"),
+    Keyboard: { metrics: () => undefined, addListener: () => ({ remove: () => {} }) },
+    StatusBar: {},
+    TurboModuleRegistry: { get: () => null },
     Animated: {
       View: host("div"),
       Value: function AnimatedValue() {},
@@ -100,7 +103,8 @@ mock.module("react-native-reanimated", () => ({
   FadeOutUp: layoutAnimation,
   LinearTransition: layoutAnimation,
   interpolateColor: () => "#000",
-  useAnimatedKeyboard: () => ({ height: { value: 0 } }),
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  useAnimatedKeyboard: () => ({ state: { value: 2 }, height: { value: 0 } }),
   useAnimatedStyle: () => ({}),
   useReducedMotion: () => true,
   useSharedValue: (value: unknown) => ({ value }),
@@ -111,9 +115,13 @@ mock.module("react-native-reanimated", () => ({
 registerDom();
 
 const timelinePath = new URL("../src/timeline/message-timeline.tsx", import.meta.url).pathname;
+// What the screen hands the timeline, for the turn-detail switch.
+const timelineSignals: unknown[] = [];
 mock.module(timelinePath, () => ({
-  MessageTimeline: (props: { trailing?: ReactNode }) =>
-    createElement("div", { "data-testid": "timeline" }, props.trailing),
+  MessageTimeline: (props: { trailing?: ReactNode; agentSignals?: unknown }) => {
+    timelineSignals.push(props.agentSignals);
+    return createElement("div", { "data-testid": "timeline" }, props.trailing);
+  },
 }));
 const annotationsPath = new URL("../src/timeline/annotations.tsx", import.meta.url).pathname;
 mock.module(annotationsPath, () => ({
@@ -177,7 +185,12 @@ const client = new Proxy({} as Record<string, unknown>, {
 });
 
 const noop = async () => {};
-function Screen(props: { agentSignals?: boolean }) {
+function Screen(props: {
+  agentSignals?: unknown;
+  loadReview?: unknown;
+  approvals?: unknown[];
+  fullClient?: unknown;
+}) {
   const control = useSessionControl("session-a", {
     client: client as never,
     workspaceId: "workspace-a",
@@ -219,7 +232,9 @@ function Screen(props: { agentSignals?: boolean }) {
       optimisticMessages: [],
     },
     attachments: { pickImages: noop, addFiles: noop, attachments: [] },
-    approvals: [{ id: "call-1", name: "deploy", arguments: { environment: "test" } }],
+    approvals: props.approvals ?? [
+      { id: "call-1", name: "deploy", arguments: { environment: "test" } },
+    ],
     control,
     humanInput: { requests: [question], respondingRequestId: null, respond: noop },
     goal: { goal: fakeGoal({ status: "paused", pausedReason: "agent" }) },
@@ -237,6 +252,8 @@ function Screen(props: { agentSignals?: boolean }) {
     renderComposer: (composer: { above?: ReactNode }) =>
       createElement("div", { "data-testid": "above-composer" }, composer.above),
     ...(props.agentSignals === undefined ? {} : { agentSignals: props.agentSignals }),
+    ...(props.loadReview === undefined ? {} : { loadReview: props.loadReview }),
+    ...(props.fullClient === undefined ? {} : { client: props.fullClient }),
   } as never);
 }
 
@@ -249,8 +266,8 @@ test("by default the screen shows the goal, agents and commands chips", async ()
   const view = await renderComponent(createElement(Screen));
   await flush();
   expect(chip(view.container, "Goal")).not.toBeNull();
-  expect(chip(view.container, "1 agent")).not.toBeNull();
-  expect(chip(view.container, "1 command")).not.toBeNull();
+  expect(chip(view.container, "1\u00a0agent")).not.toBeNull();
+  expect(chip(view.container, "1\u00a0command")).not.toBeNull();
   await view.unmount();
 });
 
@@ -258,11 +275,133 @@ test("agentSignals={false} hides the chips but keeps the queue, approvals and th
   const view = await renderComponent(createElement(Screen, { agentSignals: false }));
   await flush();
   expect(chip(view.container, "Goal")).toBeNull();
-  expect(chip(view.container, "1 agent")).toBeNull();
-  expect(chip(view.container, "1 command")).toBeNull();
+  expect(chip(view.container, "1\u00a0agent")).toBeNull();
+  expect(chip(view.container, "1\u00a0command")).toBeNull();
   const text = view.container.textContent ?? "";
-  expect(text).toContain("1 queued");
+  expect(text).toContain("1\u00a0queued");
   expect(text).toContain("Approval needed");
   expect(text).toContain("Which colour should the kitchen wall be?");
+  await view.unmount();
+});
+
+test("{ goal: false } hides only the goal chip: queue, agents and commands stay", async () => {
+  const view = await renderComponent(createElement(Screen, { agentSignals: { goal: false } }));
+  await flush();
+  expect(chip(view.container, "Goal")).toBeNull();
+  expect(chip(view.container, "1\u00a0agent")).not.toBeNull();
+  expect(chip(view.container, "1\u00a0command")).not.toBeNull();
+  expect(view.container.textContent).toContain("1\u00a0queued");
+  await view.unmount();
+});
+
+test("{ agents: false } and { commands: false } each hide only their chip", async () => {
+  const noAgents = await renderComponent(
+    createElement(Screen, { agentSignals: { agents: false } }),
+  );
+  await flush();
+  expect(chip(noAgents.container, "Goal")).not.toBeNull();
+  expect(chip(noAgents.container, "1\u00a0agent")).toBeNull();
+  expect(chip(noAgents.container, "1\u00a0command")).not.toBeNull();
+  await noAgents.unmount();
+  const noCommands = await renderComponent(
+    createElement(Screen, { agentSignals: { commands: false } }),
+  );
+  await flush();
+  expect(chip(noCommands.container, "Goal")).not.toBeNull();
+  expect(chip(noCommands.container, "1\u00a0agent")).not.toBeNull();
+  expect(chip(noCommands.container, "1\u00a0command")).toBeNull();
+  await noCommands.unmount();
+});
+
+test("the turn-detail switch reaches the timeline unchanged", async () => {
+  for (const agentSignals of [{ goal: false }, { turnDetail: false }, false]) {
+    timelineSignals.length = 0;
+    const view = await renderComponent(createElement(Screen, { agentSignals }));
+    await flush();
+    expect(timelineSignals.at(-1)).toEqual(agentSignals);
+    await view.unmount();
+  }
+});
+
+test("the chips share the composer's own block with the queue", async () => {
+  const view = await renderComponent(createElement(Screen, { agentSignals: { goal: false } }));
+  await flush();
+  const above = view.container.querySelector('[data-testid="above-composer"]');
+  expect(above?.contains(chip(view.container, "1\u00a0agent"))).toBe(true);
+  expect(above?.textContent).toContain("1\u00a0queued");
+  await view.unmount();
+});
+
+test("the host's loadReview reaches the approval card", async () => {
+  const read: string[] = [];
+  const loadReview = async (approval: { id: string }) => {
+    read.push(approval.id);
+    return {
+      version: 1,
+      id: approval.id,
+      actionDigest: "",
+      revision: "host",
+      status: "pending",
+      title: "Deploy the test site?",
+      consequence: "People using the test site see the new version.",
+      effects: [],
+      fields: [],
+      moreFields: 0,
+      reason: "",
+      createdAt: "",
+      updatedAt: "",
+      approveLabel: "Deploy",
+      availableActions: ["approve", "reject"],
+      detailsAvailable: true,
+    };
+  };
+  const view = await renderComponent(createElement(Screen, { loadReview }));
+  await flush();
+  const text = view.container.textContent ?? "";
+  expect(read).toEqual(["call-1"]);
+  expect(text).toContain("Deploy the test site?");
+  expect(text).toContain("People using the test site see the new version.");
+  expect(text).not.toContain("Environment");
+  await view.unmount();
+});
+
+test("with the full client, a Code Mode approval the host leaves alone shows its saved review", async () => {
+  // A programmatic call pauses with no arguments; they stay in the saved review.
+  const approvals = [{ id: "operation-1", name: "calendar_delete_event" }];
+  const hostReads: string[] = [];
+  const savedReads: string[] = [];
+  const fullClient = {
+    getToolActionReview: async (workspaceId: string, sessionId: string, approvalId: string) => {
+      savedReads.push(`${workspaceId}/${sessionId}/${approvalId}`);
+      return {
+        version: 1,
+        id: approvalId,
+        actionDigest: "a".repeat(64),
+        revision: "revision-1",
+        status: "pending",
+        title: "Delete a calendar event",
+        effects: [],
+        fields: [],
+        moreFields: 0,
+        reason: "",
+        createdAt: "",
+        updatedAt: "",
+        approveLabel: "Approve action",
+        availableActions: ["approve", "reject"],
+        detailsAvailable: true,
+      };
+    },
+  };
+  const loadReview = async (approval: { id: string }) => {
+    hostReads.push(approval.id);
+    return null;
+  };
+  const view = await renderComponent(createElement(Screen, { approvals, loadReview, fullClient }));
+  await flush();
+  expect(hostReads).toEqual(["operation-1"]);
+  expect(savedReads).toEqual(["workspace-a/session-a/operation-1"]);
+  const text = view.container.textContent ?? "";
+  expect(text).toContain("Delete a calendar event");
+  expect(text).not.toContain("couldn't be recovered");
   await view.unmount();
 });

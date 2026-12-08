@@ -525,8 +525,10 @@ async function openWorkspaceAccess(page: Page): Promise<void> {
   await page.goto(`${publicOrigin}/workspaces/${workspaceId}/settings?section=members`, {
     waitUntil: "domcontentloaded",
   });
-  await page.getByText(/^People come from Recovery Acceptance Organization\./u).waitFor();
-  await page.getByRole("link", { name: "Organization > People" }).waitFor();
+  await page
+    .getByText(/^To invite someone new to Recovery Acceptance Organization, go to/u)
+    .waitFor();
+  await page.getByRole("link", { name: "Organization > Members" }).waitFor();
 }
 
 async function axe(page: Page): Promise<void> {
@@ -848,7 +850,7 @@ describe("organization recovery same-origin Chromium acceptance", () => {
     const save = ownerPage.getByRole("button", { name: "Save recovery contacts" });
     await save.focus();
     await ownerPage.keyboard.press("Enter");
-    await ownerPage.getByText(/^Waiting for contacts to accept · 0 of 3 accepted\./u).waitFor();
+    await ownerPage.getByText(/^Waiting for contacts to accept · 0\sof 3\saccepted\./u).waitFor();
 
     for (const [actor, acceptedCount] of [
       ["custodian-1", 1],
@@ -860,11 +862,13 @@ describe("organization recovery same-origin Chromium acceptance", () => {
       const accept = actorPage.getByRole("button", { name: "Accept", exact: true });
       await accept.focus();
       await actorPage.keyboard.press("Enter");
-      await actorPage.getByText(new RegExp(`· ${acceptedCount} of 3 accepted\\.`, "u")).waitFor();
+      await actorPage
+        .getByText(new RegExp(`· ${acceptedCount}\\sof 3\\saccepted\\.`, "u"))
+        .waitFor();
     }
 
     const custodianOnePage = await openRecovery("custodian-1");
-    await custodianOnePage.getByText(/^Ready · 3 of 3 accepted\./u).waitFor();
+    await custodianOnePage.getByText(/^Ready · 3\sof 3\saccepted\./u).waitFor();
     // The consequence is stated before anyone starts a recovery.
     await custodianOnePage
       .getByText(
@@ -877,7 +881,7 @@ describe("organization recovery same-origin Chromium acceptance", () => {
     await custodianOnePage
       .getByRole("heading", { name: `Making ${members[3].name} an owner` })
       .waitFor();
-    await custodianOnePage.getByText(/^Waiting for approvals · 0 of 2 approvals/u).waitFor();
+    await custodianOnePage.getByText(/^Waiting for approvals · 0\sof 2\sapprovals/u).waitFor();
 
     await refresh(ownerPage);
     const cancel = ownerPage.getByRole("button", { name: "Cancel recovery" });
@@ -896,18 +900,18 @@ describe("organization recovery same-origin Chromium acceptance", () => {
     });
     await confirmCancel.focus();
     await ownerPage.keyboard.press("Enter");
-    await ownerPage.getByText(/^Cancelled · 0 of 2 approvals/u).waitFor();
+    await ownerPage.getByText(/^Cancelled · 0\sof 2\sapprovals/u).waitFor();
 
     await refresh(custodianOnePage);
     await chooseTarget(custodianOnePage, members[3].name);
     await custodianOnePage.getByRole("button", { name: "Start seven-day recovery" }).click();
-    await custodianOnePage.getByText(/^Waiting for approvals · 0 of 2 approvals/u).waitFor();
+    await custodianOnePage.getByText(/^Waiting for approvals · 0\sof 2\sapprovals/u).waitFor();
     await custodianOnePage.getByRole("button", { name: "Approve", exact: true }).click();
-    await custodianOnePage.getByText(/^Waiting for approvals · 1 of 2 approvals/u).waitFor();
+    await custodianOnePage.getByText(/^Waiting for approvals · 1\sof 2\sapprovals/u).waitFor();
     await custodianOnePage.getByText(`Approved by ${members[0].name},`, { exact: false }).waitFor();
     const custodianTwoPage = await openRecovery("custodian-2");
     await custodianTwoPage.getByRole("button", { name: "Approve", exact: true }).click();
-    await custodianTwoPage.getByText(/^Waiting seven days · 2 of 2 approvals/u).waitFor();
+    await custodianTwoPage.getByText(/^Waiting seven days · 2\sof 2\sapprovals/u).waitFor();
 
     const [coolingOperation] = await owned.admin<
       Array<{ id: string; state: string; revision: number }>
@@ -954,7 +958,7 @@ describe("organization recovery same-origin Chromium acceptance", () => {
     await execute.focus();
     await custodianOnePage.keyboard.press("Enter");
     await promotedToast.waitFor();
-    await custodianOnePage.getByText(/^Done · 2 of 2 approvals/u).waitFor();
+    await custodianOnePage.getByText(/^Done · 2\sof 2\sapprovals/u).waitFor();
 
     const [targetAfter] = await owned.admin<
       Array<{

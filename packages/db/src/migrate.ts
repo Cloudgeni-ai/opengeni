@@ -48,6 +48,13 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "1242_billing_credit_recipients_backfill.sql": {
     "opengeni.organization_tenancy_lifecycle": "organization_membership_lifecycle",
   },
+  // credit_ledger_entries' credit_spend_source_backfill_* owner policy arms (1881).
+  "1883_credit_spend_source_backfill.sql": {
+    "opengeni.credit_spend_source_backfill": "1883_credit_spend_source_backfill.sql",
+  },
+  "1891_session_opening_search_backfill.sql": {
+    "opengeni.session_opening_search_backfill": "1",
+  },
 };
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
 const concurrentIndexStatement =
@@ -213,13 +220,13 @@ export function parseBatchedBackfillMigration(
     batchSize < 1 ||
     batchSize > 10_000 ||
     !/^WITH\b/is.test(withoutTrailingSemicolon) ||
-    !/\bUPDATE\b/is.test(withoutTrailingSemicolon) ||
+    !/\b(?:UPDATE|INSERT\s+INTO)\b/is.test(withoutTrailingSemicolon) ||
     !/\bRETURNING\b/is.test(withoutTrailingSemicolon) ||
     !new RegExp(`\\bLIMIT\\s+${batchSize}\\b`, "i").test(withoutTrailingSemicolon) ||
     withoutTrailingSemicolon.includes(";")
   ) {
     throw new Error(
-      `${file}: opengeni:batched-backfill requires one bounded WITH ... UPDATE ... RETURNING statement whose LIMIT matches batch-size`,
+      `${file}: opengeni:batched-backfill requires one bounded WITH ... UPDATE/INSERT ... RETURNING statement whose LIMIT matches batch-size`,
     );
   }
   return {
@@ -398,21 +405,22 @@ async function baselineSqlForSession(
   return text.replace(baselineVectorStatement, "\n");
 }
 
-function preinstalledVectorPolicy(options: MigrationRuntimeOptions | undefined): boolean {
-  if (options !== undefined) return options.preinstalledVector === true;
+/** An explicit option wins; an option the caller left out falls back to the
+ * deployment environment, as the command-line runner passes only its phase. */
+export function preinstalledVectorPolicy(options: MigrationRuntimeOptions | undefined): boolean {
+  if (options?.preinstalledVector !== undefined) return options.preinstalledVector;
   const configured = process.env.OPENGENI_MIGRATIONS_PREINSTALLED_VECTOR;
   if (configured === undefined || configured === "false") return false;
   if (configured === "true") return true;
   throw new Error("OPENGENI_MIGRATIONS_PREINSTALLED_VECTOR must be true or false");
 }
 
-function deploymentDepthPolicy(
+export function deploymentDepthPolicy(
   options: MigrationRuntimeOptions | undefined,
 ): DeploymentDepthPolicy {
   const raw =
-    options === undefined
-      ? process.env.OPENGENI_MAX_NESTED_AGENT_DEPTH?.trim() || undefined
-      : options.maxNestedAgentDepth;
+    options?.maxNestedAgentDepth ??
+    (process.env.OPENGENI_MAX_NESTED_AGENT_DEPTH?.trim() || undefined);
   if (raw === undefined) {
     return { maxNestedAgentDepth: DEFAULT_MAX_NESTED_AGENT_DEPTH, source: "default" };
   }

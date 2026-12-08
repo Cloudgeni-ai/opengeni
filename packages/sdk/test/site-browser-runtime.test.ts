@@ -98,9 +98,9 @@ function fixture(transport: "console" | "preview", response?: () => Response) {
   };
 }
 
-describe.each(["console", "preview"] as const)("shipped Site runtime via %s", (transport) => {
+describe.each(["console", "preview"] as const)("shipped app runtime via %s", (transport) => {
   for (const filter of ["siteAccessId", "originSiteId"] as const) {
-    test(`${filter}=current reaches only the host-bound Site`, async () => {
+    test(`${filter}=current reaches only the host-bound app`, async () => {
       const f = fixture(transport);
       try {
         const page = await f.site.client.listSessionPage(f.site.workspaceId, {
@@ -116,6 +116,9 @@ describe.each(["console", "preview"] as const)("shipped Site runtime via %s", (t
           [filter]: boundSite,
         });
         expect(f.requests).toHaveLength(1);
+        // The checked-in host bridge is not an installed npm client. Keep it
+        // independent of Version PR bumps rather than reporting a stale version.
+        expect(f.requests[0]!.headers.has("x-opengeni-sdk-version")).toBe(false);
         const url = new URL(f.requests[0]!.path, "https://host.invalid");
         expect(url.pathname).toBe("/v1/workspaces/workspace/sessions");
         expect([...url.searchParams]).toEqual([
@@ -188,7 +191,7 @@ describe.each(["console", "preview"] as const)("shipped Site runtime via %s", (t
     try {
       await expect(
         f.site.client.listSessionPage(f.site.workspaceId, { siteAccessId: "current" }),
-      ).rejects.toThrow("Site access-filtered session lists");
+      ).rejects.toThrow("app access-filtered session lists");
       expect(f.requests).toHaveLength(1);
     } finally {
       f.close();

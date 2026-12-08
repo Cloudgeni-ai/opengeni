@@ -91,6 +91,7 @@ fn capacity(free_memory_mib: u64, sandboxes: u32, rng: &mut Rng) -> Capacity {
         reclaimable_memory_mib: 0,
         cpu_millis: 1_000_000,
         free_cpu_millis: 1_000_000,
+        vcpus_awake: 0,
         free_disk_mib: 2_000_000,
         ready,
         sandboxes,
@@ -103,6 +104,7 @@ fn demand(rng: &mut Rng) -> Demand {
         memory_mib,
         memory_max_mib: memory_mib * 2,
         cpu_millis: 0,
+        vcpus: 0,
         disk_mib: 1_024,
         reach: compute_fleet::Offers::NONE,
         // Creates and adopts in equal parts.
@@ -226,7 +228,7 @@ fn decisions_stay_well_under_a_millisecond_at_5000_hosts_and_500000_sandboxes() 
     pass.check("recovery: one pass over all hosts");
 
     // A host coming back lists what it has: one decision per sandbox, and
-    // losing one clears every sandbox it owned.
+    // declaring one gone clears every sandbox it owned.
     let mut back = Timings::default();
     let mut lose = Timings::default();
     for id in 0..200_u64 {
@@ -242,7 +244,11 @@ fn decisions_stay_well_under_a_millisecond_at_5000_hosts_and_500000_sandboxes() 
         let verdicts: Vec<Verdict> = back.time(|| {
             owned
                 .iter()
-                .map(|sandbox| reconcile(host, OwnerEpoch::FIRST, rows.get(sandbox).copied()))
+                .map(|sandbox| {
+                    let row = rows.get(sandbox).copied();
+                    // The host left each, as it was lost.
+                    reconcile(host, OwnerEpoch::FIRST, row, None, row.map(|row| row.epoch))
+                })
                 .collect()
         });
         // Nobody took them since: the host gets each back.

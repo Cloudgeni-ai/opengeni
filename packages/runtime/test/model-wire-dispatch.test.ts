@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { withModelTransportStartedObserver } from "../src/model-preparation-diagnostics";
-import { instrumentedModelFetch } from "../src/model-provider-client";
+import {
+  configureRuntimeMetricsHooks,
+  instrumentedModelFetch,
+  isModelEndpointTransportFailure,
+  modelEndpointTransportFailureOf,
+} from "../src/model-provider-client";
 import { withModelCallLifecycle } from "../src/model-request-capture";
 import { withClaudeUsageObserver } from "../src/claude-subscription-usage";
 import {
@@ -256,4 +261,236 @@ describe("model transport handoff diagnostic", () => {
     );
     expect(observations).toBe(0);
   });
+});
+
+test("model call metrics carry provider HTTP status without consuming the error body", async () => {
+  const observed: Array<{ outcome: string; httpStatus?: number }> = [];
+  configureRuntimeMetricsHooks({ onModelCall: (value) => observed.push(value) });
+  try {
+    for (const status of [200, 400, 429, 503]) {
+      const fetcher = instrumentedModelFetch(
+        "organization-openrouter",
+        (async () => new Response("provider body", { status })) as typeof fetch,
+      );
+      const response = await fetcher("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        body: "{}",
+      });
+      expect(await response.text()).toBe("provider body");
+    }
+    expect(observed.map(({ outcome, httpStatus }) => ({ outcome, httpStatus }))).toEqual([
+      { outcome: "completed", httpStatus: 200 },
+      { outcome: "failed", httpStatus: 400 },
+      { outcome: "failed", httpStatus: 429 },
+      { outcome: "failed", httpStatus: 503 },
+    ]);
+  } finally {
+    configureRuntimeMetricsHooks(null);
+  }
+});
+
+test("a model request that never reaches its endpoint is reported as a transport failure", async () => {
+  const observed: Array<{ outcome: string; transportFailure?: true }> = [];
+  configureRuntimeMetricsHooks({
+    onModelCall: ({ outcome, transportFailure }) =>
+      observed.push({ outcome, ...(transportFailure ? { transportFailure } : {}) }),
+  });
+  const refused = Object.assign(new Error("connect ECONNREFUSED 203.0.113.7:443"), {
+    code: "ECONNREFUSED",
+  });
+  try {
+    for (const failure of [
+      new TypeError("fetch failed", { cause: refused }),
+      new Error("an internal request bug"),
+    ]) {
+      const fetcher = instrumentedModelFetch("organization-compatible-x", (async () => {
+        throw failure;
+      }) as unknown as typeof fetch);
+      await expect(
+        fetcher("https://models.example.com/v1/chat/completions", { method: "POST", body: "{}" }),
+      ).rejects.toBe(failure);
+    }
+    expect(observed).toEqual([
+      { outcome: "failed", transportFailure: true },
+      { outcome: "failed" },
+    ]);
+    // The dispatch checkpoint is our own database: its connection failure
+    // happens before the request leaves and is never the endpoint's.
+    observed.length = 0;
+    const checkpointDown = Object.assign(new Error("connect ECONNREFUSED 10.0.0.5:5432"), {
+      code: "ECONNREFUSED",
+    });
+    let fetched = false;
+    const fetcher = instrumentedModelFetch("organization-compatible-x", (async () => {
+      fetched = true;
+      return new Response("{}");
+    }) as unknown as typeof fetch);
+    await expect(
+      withModelTransportStartedObserver(
+        () => {
+          throw checkpointDown;
+        },
+        () =>
+          fetcher("https://models.example.com/v1/chat/completions", {
+            method: "POST",
+            body: "{}",
+          }),
+      ),
+    ).rejects.toBe(checkpointDown);
+    expect(fetched).toBe(false);
+    expect(observed.filter((value) => value.transportFailure)).toEqual([]);
+    // A socket transport runs the continuation checkpoint inside the fetch:
+    // that checkpoint's failure is excluded even though the fetch threw it.
+    const wrapped = new TypeError("fetch failed", { cause: checkpointDown });
+    expect(
+      modelEndpointTransportFailureOf(wrapped, new Set([wrapped]), new Set([checkpointDown])),
+    ).toBeUndefined();
+    expect(modelEndpointTransportFailureOf(wrapped, new Set([wrapped]), new Set())).toBe(true);
+    expect(modelEndpointTransportFailureOf(checkpointDown, new Set(), new Set())).toBeUndefined();
+  } finally {
+    configureRuntimeMetricsHooks(null);
+  }
+  const dns = Object.assign(new Error("Model endpoint hostname was not found"), {
+    name: "DestinationPolicyError",
+    reason: "dns_not_found",
+  });
+  const badUrl = Object.assign(new Error("Model endpoint URL is invalid"), {
+    name: "DestinationPolicyError",
+    reason: "invalid_url",
+  });
+  expect(isModelEndpointTransportFailure(dns)).toBe(true);
+  expect(isModelEndpointTransportFailure(new DOMException("timed out", "TimeoutError"))).toBe(true);
+  expect(
+    isModelEndpointTransportFailure(Object.assign(new Error("tls"), { code: "CERT_HAS_EXPIRED" })),
+  ).toBe(true);
+  for (const notTransport of [
+    badUrl,
+    // Our own resolver failing, and undici errors that are not the endpoint.
+    Object.assign(new Error("Model endpoint hostname could not be resolved"), {
+      name: "DestinationPolicyError",
+      reason: "dns_failed",
+    }),
+    Object.assign(new Error("getaddrinfo EAI_AGAIN"), { code: "EAI_AGAIN" }),
+    Object.assign(new Error("aborted"), { code: "UND_ERR_ABORTED" }),
+    Object.assign(new Error("bad arg"), { code: "UND_ERR_INVALID_ARG" }),
+    new DOMException("cancelled", "AbortError"),
+    new Error("plain"),
+    "ECONNREFUSED",
+    null,
+  ]) {
+    expect(isModelEndpointTransportFailure(notTransport)).toBeUndefined();
+  }
+});
+
+const BYOK_RESTRICTED_404_BODY = JSON.stringify({
+  error: {
+    message:
+      "No endpoints found that can be served by your own provider keys. This workspace is restricted to BYOK capacity and has no provider key eligible for this request. Add provider keys at https://openrouter.ai/workspaces/default/byok",
+    code: 404,
+  },
+});
+
+test("a 404 is attributed to the provider account only from the provider's own restriction body", async () => {
+  const observed: Array<{ httpStatus?: number; providerAccountRefusal?: string }> = [];
+  let resolveAll!: () => void;
+  const done = new Promise<void>((resolve) => (resolveAll = resolve));
+  configureRuntimeMetricsHooks({
+    onModelCall: ({ httpStatus, providerAccountRefusal }) => {
+      observed.push({
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
+        ...(providerAccountRefusal ? { providerAccountRefusal } : {}),
+      });
+      if (observed.length === 3) resolveAll();
+    },
+  });
+  try {
+    for (const body of [
+      BYOK_RESTRICTED_404_BODY,
+      JSON.stringify({ error: { message: "No endpoints found for some/model.", code: 404 } }),
+      "not found",
+    ]) {
+      const fetcher = instrumentedModelFetch(
+        "organization-openrouter",
+        (async () => new Response(body, { status: 404 })) as typeof fetch,
+      );
+      const response = await fetcher("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        body: "{}",
+      });
+      // The caller still reads the untouched provider body.
+      expect(await response.text()).toBe(body);
+    }
+    await done;
+    // Classification runs off-path, so emission order is not part of the contract.
+    expect(observed).toHaveLength(3);
+    expect(observed.filter((value) => value.providerAccountRefusal)).toEqual([
+      { httpStatus: 404, providerAccountRefusal: "byok_capacity_restricted" },
+    ]);
+    expect(observed.filter((value) => !value.providerAccountRefusal)).toEqual([
+      { httpStatus: 404 },
+      { httpStatus: 404 },
+    ]);
+  } finally {
+    configureRuntimeMetricsHooks(null);
+  }
+});
+
+test("a customer's Claude account out of credits is attributed to that account, not counted as an invalid request", async () => {
+  const calls: Array<{ httpStatus?: number; providerAccountRefusal?: string }> = [];
+  const invalid: Array<{ path: string; code: string }> = [];
+  let resolveAll!: () => void;
+  const done = new Promise<void>((resolve) => (resolveAll = resolve));
+  const settle = () => {
+    if (calls.length === 2 && invalid.length === 1) resolveAll();
+  };
+  configureRuntimeMetricsHooks({
+    onModelCall: ({ httpStatus, providerAccountRefusal }) => {
+      calls.push({
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
+        ...(providerAccountRefusal ? { providerAccountRefusal } : {}),
+      });
+      settle();
+    },
+    onModelInvalidRequest: ({ path, code }) => {
+      invalid.push({ path, code });
+      settle();
+    },
+  });
+  const creditBody = JSON.stringify({
+    type: "error",
+    error: {
+      type: "invalid_request_error",
+      message:
+        "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.",
+    },
+  });
+  const malformedBody = JSON.stringify({
+    type: "error",
+    error: { type: "invalid_request_error", message: "max_tokens: Field required" },
+  });
+  try {
+    for (const body of [creditBody, malformedBody]) {
+      const fetcher = instrumentedModelFetch(
+        "organization-anthropic",
+        (async () => new Response(body, { status: 400 })) as typeof fetch,
+      );
+      const response = await fetcher("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        body: "{}",
+      });
+      expect(await response.text()).toBe(body);
+    }
+    await done;
+    // Let any stray late emission land before asserting none happened.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toHaveLength(2);
+    expect(calls.filter((value) => value.providerAccountRefusal)).toEqual([
+      { httpStatus: 400, providerAccountRefusal: "credits_exhausted" },
+    ]);
+    expect(calls.filter((value) => !value.providerAccountRefusal)).toEqual([{ httpStatus: 400 }]);
+    // Only the malformed request is an invalid request.
+    expect(invalid.map((value) => value.code)).toEqual(["invalid_request_error"]);
+  } finally {
+    configureRuntimeMetricsHooks(null);
+  }
 });

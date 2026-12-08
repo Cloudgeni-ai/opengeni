@@ -4,6 +4,7 @@
  * deployment doesn't serve the route at all.
  */
 import type { OpenGeniBrowserClient as OpenGeniClient } from "@opengeni/sdk/browser";
+import type { ChatClient } from "@opengeni/sdk";
 import type { InsightsUsageResponse } from "@opengeni/contracts/insights-usage";
 
 import {
@@ -42,6 +43,7 @@ const ALL_CAPABILITIES: UsageResponse["capabilities"] = {
     "rootSession",
     "person",
     "schedule",
+    "agent",
     "source",
   ],
   filters: [
@@ -53,6 +55,7 @@ const ALL_CAPABILITIES: UsageResponse["capabilities"] = {
     "person",
     "rootSessionId",
     "scheduleId",
+    "agentId",
     "source",
   ],
   ranges: ["1h", "3h", "24h", "today", "week", "month", "30d", "90d", "ytd", "custom"],
@@ -110,13 +113,21 @@ export function routeUnsupported(error: unknown): boolean {
 const LEGACY_TTL_MS = 5 * 60_000;
 const legacyUntil = new Map<string, number>();
 
-function legacyKey(client: OpenGeniClient, scope: UsageScope): string {
+function legacyKey(client: ChatClient<OpenGeniClient>, scope: UsageScope): string {
   return `${(client as unknown as { baseUrl?: string }).baseUrl ?? ""}|${scope.kind}`;
 }
 
 /** Tests: forget which deployments lacked the usage query API. */
 export function resetUsageSourceMemo(): void {
   legacyUntil.clear();
+}
+
+/** The server can't answer this exact window and filters (it predates the usage query API). */
+export class UsageWindowUnsupported extends Error {
+  constructor() {
+    super("This server can't break usage down for a custom window.");
+    this.name = "UsageWindowUnsupported";
+  }
 }
 
 function ignored(query: UsageQuery, supported: readonly UsageFilterField[]): UsageFilterField[] {
@@ -126,10 +137,13 @@ function ignored(query: UsageQuery, supported: readonly UsageFilterField[]): Usa
 }
 
 export async function loadUsage(
-  client: OpenGeniClient,
+  client: ChatClient<OpenGeniClient>,
   scope: UsageScope,
   query: UsageQuery,
   signal: AbortSignal,
+  /** False when only the exact window will do: an older server's year-to-date
+   * fallback throws UsageWindowUnsupported instead of loading. */
+  options: { legacy?: boolean } = {},
 ): Promise<UsageLoad> {
   // Dev only: `localStorage["opengeni.insights.fixture"] = "1"` previews the
   // full usage API shape before a local stack serves it.
@@ -157,14 +171,20 @@ export async function loadUsage(
       // list the ranges they answer; older ones answer the six presets, plus
       // custom when they also answer sources.
       const extended = Array.isArray(usage.facets?.sources);
+      // Servers that answer the agent dimension list the agents they saw.
+      const agents = Array.isArray(usage.facets?.agents);
       const ranges =
         usage.availableRanges?.filter((range): range is UsageRange =>
           (ALL_CAPABILITIES.ranges as readonly string[]).includes(range),
         ) ?? (extended ? [...CALENDAR_PRESETS, "custom" as const] : CALENDAR_PRESETS);
       const capabilities = usage.capabilities ?? {
         ...ALL_CAPABILITIES,
-        groupBy: ALL_CAPABILITIES.groupBy.filter((group) => extended || group !== "source"),
-        filters: ALL_CAPABILITIES.filters.filter((field) => extended || field !== "source"),
+        groupBy: ALL_CAPABILITIES.groupBy.filter(
+          (group) => (extended || group !== "source") && (agents || group !== "agent"),
+        ),
+        filters: ALL_CAPABILITIES.filters.filter(
+          (field) => (extended || field !== "source") && (agents || field !== "agentId"),
+        ),
         ranges,
       };
       return {
@@ -178,6 +198,7 @@ export async function loadUsage(
       legacyUntil.set(memo, Date.now() + LEGACY_TTL_MS);
     }
   }
+  if (options.legacy === false) throw new UsageWindowUnsupported();
   if (scope.kind === "workspace") {
     const response = await client.getWorkspaceInsights(scope.workspaceId, {
       range: legacyRange(query.range),
@@ -206,7 +227,7 @@ export async function loadUsage(
 }
 
 export async function loadUsageCalls(
-  client: OpenGeniClient,
+  client: ChatClient<OpenGeniClient>,
   scope: UsageScope,
   query: UsageQuery,
   signal: AbortSignal,
@@ -221,4 +242,22 @@ export async function loadUsageCalls(
     { ...params, limit: "50" },
     { signal },
   );
+}
+
+export async function loadAutomationInventoryPage(
+  client: ChatClient<OpenGeniClient>,
+  scope: Extract<UsageScope, { kind: "organization" }>,
+  query: UsageQuery,
+  cursor: string,
+  signal: AbortSignal,
+): Promise<{ automations: NonNullable<UsageResponse["automations"]>; next: string | null }> {
+  const response = await client.requestJson<InsightsUsageResponse>(
+    "GET",
+    `${basePath(scope)}/usage`,
+    undefined,
+    { ...queryParams(query), automationCursor: cursor },
+    { signal },
+  );
+  if (!response.automations) throw new Error("Automation inventory unavailable");
+  return { automations: response.automations, next: response.automationNextCursor ?? null };
 }

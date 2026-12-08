@@ -1,12 +1,15 @@
 import type { ConnectAccount, ConnectController, ConnectProvider } from "@opengeni/connect";
+import type { ChatClient } from "@opengeni/sdk";
+import { deploymentCannotConnect } from "@opengeni/contracts/personal-integration-setup";
 import { ConnectChooser } from "./connect-chooser";
 import {
   capabilityConnectProviderId,
   connectionServicePresentation,
+  connectionServiceWording,
   isServiceConnectProvider,
 } from "./connection-service-presentation";
 import type { CapabilityCatalogItem, ConnectionMetadata, OpenGeniClient } from "@opengeni/sdk";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CapabilityCatalogRow } from "./capability-catalog-row";
 import { ConnectionLogo } from "./connection-logo";
 import { ConnectionSkeleton } from "./connection-skeleton";
@@ -17,10 +20,12 @@ import { useOpenGeniText } from "./messages/runtime";
 import { useNobodyToShareWith } from "./workspace-sharing";
 
 export type ConnectionDiscoveryProps = {
-  client: OpenGeniClient;
+  client: ChatClient<OpenGeniClient>;
   controller?: ConnectController | undefined;
   workspaceId: string;
   returnUrl: string;
+  /** Sign-in runs in a popup: it ends on a page that closes the popup. */
+  finishInPopup?: boolean;
   onConfigured?: (() => void | Promise<void>) | undefined;
 };
 
@@ -41,14 +46,39 @@ function ScopedDiscovery({
   controller,
   workspaceId,
   returnUrl,
+  finishInPopup = false,
   onConfigured,
 }: ConnectionDiscoveryProps) {
   const t = useOpenGeniText();
-  const [providers, setProviders] = useState<ConnectProvider[] | null>(null);
+  const [loadedProviders, setProviders] = useState<ConnectProvider[] | null>(null);
+  // The host's name and description for each service, as everywhere else it is shown.
+  const providers = useMemo(
+    () =>
+      loadedProviders?.map((provider) => {
+        const own = connectionServiceWording(t, provider.id);
+        return { ...provider, label: own.name ?? provider.label, description: own.description };
+      }) ?? null,
+    [loadedProviders, t],
+  );
   const [accounts, setAccounts] = useState<ConnectAccount[]>([]);
   const [selectedProvider, setSelectedProvider] = useState<ConnectProvider | null>(null);
   const [providerFailed, setProviderFailed] = useState(false);
-  const [items, setItems] = useState<CapabilityCatalogItem[] | null>(null);
+  const [loadedItems, setItems] = useState<CapabilityCatalogItem[] | null>(null);
+  // A reviewed connector for a known service (Gmail) takes the same host wording.
+  const items = useMemo(
+    () =>
+      loadedItems?.map((item) => {
+        const providerId = capabilityConnectProviderId(item);
+        if (!providerId) return item;
+        const own = connectionServiceWording(t, providerId);
+        return {
+          ...item,
+          name: own.name ?? item.name,
+          description: own.description ?? item.description,
+        };
+      }) ?? null,
+    [loadedItems, t],
+  );
   const [failed, setFailed] = useState(false);
   const [connections, setConnections] = useState<ConnectionMetadata[]>([]);
   const [reload, setReload] = useState(0);
@@ -97,9 +127,9 @@ function ScopedDiscovery({
                 item.kind === "mcp" &&
                 item.authKind === "oauth2" &&
                 Boolean(item.mcpUrl ?? item.endpointUrl) &&
-                // The provider refuses self-registration and this deployment
-                // has no operator client for it: Connect cannot succeed.
-                (item.enabled || item.runtime?.operatorOAuthClient?.configured !== false),
+                // This deployment cannot start the connection (no operator
+                // OAuth client, or setup switched off): Connect cannot succeed.
+                !deploymentCannotConnect(item),
             ),
           );
         }
@@ -120,7 +150,9 @@ function ScopedDiscovery({
   const providerMatches = (providers ?? []).filter(
     (provider) =>
       !items?.some((item) => capabilityConnectProviderId(item) === provider.id) &&
-      provider.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+      `${provider.label} ${provider.description ?? ""}`
+        .toLocaleLowerCase()
+        .includes(query.trim().toLocaleLowerCase()),
   );
   const loading = (!items && !failed) || Boolean(controller && !providers && !providerFailed);
   if (selectedProvider && controller)
@@ -142,6 +174,7 @@ function ScopedDiscovery({
           providerOnly
           initialProviderId={selectedProvider.id}
           personalOnly={alone}
+          finishInPopup={finishInPopup}
         />
       </section>
     );
@@ -182,6 +215,7 @@ function ScopedDiscovery({
             <CapabilityCatalogRow
               key={provider.id}
               name={provider.label}
+              description={provider.description}
               icon={
                 <ConnectionLogo
                   name={provider.label}

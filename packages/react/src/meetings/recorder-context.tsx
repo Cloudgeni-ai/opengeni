@@ -152,6 +152,7 @@ async function hasLocalRecordings(): Promise<boolean> {
 export function MeetingRecorderProvider({
   workspaceId,
   scope,
+  ownerId,
   client,
   onOpenMeetings,
   onOpenMeeting,
@@ -166,6 +167,12 @@ export function MeetingRecorderProvider({
    * Omit it when the host remounts the provider when the person changes.
    */
   scope?: string | null | undefined;
+  /**
+   * The recording person's key for their recordings on this device, such as
+   * their sign-in email (see `recordingOwnerKey`), so signing them out finds
+   * and removes what is still here. Absent: recordings carry no owner.
+   */
+  ownerId?: string | null | undefined;
   /**
    * The SDK client the recorder uploads with, for a host that mounts this
    * above its routes without an <OpenGeniProvider> there. The provider's
@@ -242,6 +249,7 @@ export function MeetingRecorderProvider({
             key={`${scope ?? ""}:${hostWorkspaceId}`}
             store={store}
             workspaceId={hostWorkspaceId}
+            ownerId={ownerId ?? null}
             client={client}
           />
         </Suspense>
@@ -387,6 +395,42 @@ export function useMeetingRecorderState(): MeetingRecorder["state"] | null {
     () => store?.get()?.state ?? null,
     () => null,
   );
+}
+
+/** A track whose source went away while recording: which, and whether it comes back by itself. */
+export type MeetingRecorderLostTrack = {
+  source: MeetingRecorder["tracks"][number]["source"];
+  lost: NonNullable<MeetingRecorder["tracks"][number]["lost"]>;
+  systemAudioKind: MeetingRecorder["systemAudioKind"];
+};
+
+/**
+ * The first track that records nothing because its source went away, while
+ * recording or paused; null otherwise, or before the capture code loads. For
+ * a sign outside the recorder, such as the tab's title. Doesn't load the
+ * capture code, and re-renders only when it changes.
+ */
+export function useMeetingRecorderLostTrack(): MeetingRecorderLostTrack | null {
+  const store = useContext(MeetingRecorderContext);
+  const key = useSyncExternalStore(
+    store?.subscribe ?? noopSubscribe,
+    () => {
+      const recorder = store?.get();
+      if (recorder?.state !== "recording" && recorder?.state !== "paused") return null;
+      const track = recorder.tracks.find((item) => item.lost);
+      return track?.lost ? `${track.source}|${track.lost}|${recorder.systemAudioKind ?? ""}` : null;
+    },
+    () => null,
+  );
+  return useMemo(() => {
+    if (!key) return null;
+    const [source, lost, kind] = key.split("|");
+    return {
+      source: source as MeetingRecorderLostTrack["source"],
+      lost: lost as MeetingRecorderLostTrack["lost"],
+      systemAudioKind: (kind || null) as MeetingRecorderLostTrack["systemAudioKind"],
+    };
+  }, [key]);
 }
 
 /**

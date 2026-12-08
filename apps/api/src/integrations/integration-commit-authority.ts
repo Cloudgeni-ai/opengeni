@@ -1,5 +1,5 @@
 import { verifyDelegatedAccessToken, type AccessGrant, type Permission } from "@opengeni/contracts";
-import { resolveFirstPartyDelegationSecret, type Settings } from "@opengeni/config";
+import { resolveFirstPartyDelegationVerificationSecrets, type Settings } from "@opengeni/config";
 import { HTTPException } from "hono/http-exception";
 import {
   externalActorContinuationForAuthorization,
@@ -33,8 +33,9 @@ export async function integrationCommitGrant(
   const token = request.authorizationHeader?.startsWith("Bearer ")
     ? request.authorizationHeader.slice(7)
     : null;
-  const secret = resolveFirstPartyDelegationSecret(request.settings);
-  const signed = token && secret ? await verifyDelegatedAccessToken(secret, token) : null;
+  const secrets = resolveFirstPartyDelegationVerificationSecrets(request.settings);
+  const signed =
+    token && secrets.length > 0 ? await verifyDelegatedAccessToken(secrets, token) : null;
   if (signed) {
     const matches = (value: NonNullable<typeof signed>) =>
       value.accountId === state.accountId &&
@@ -46,9 +47,11 @@ export async function integrationCommitGrant(
     return {
       ...grant,
       authorizeCommit: async (tx) => {
-        const currentSecret = resolveFirstPartyDelegationSecret(request.settings);
+        const currentSecrets = resolveFirstPartyDelegationVerificationSecrets(request.settings);
         const current =
-          currentSecret && token ? await verifyDelegatedAccessToken(currentSecret, token) : null;
+          currentSecrets.length > 0 && token
+            ? await verifyDelegatedAccessToken(currentSecrets, token)
+            : null;
         if (!current || !matches(current))
           throw new HTTPException(403, {
             message: "Integration bearer authority expired or changed",

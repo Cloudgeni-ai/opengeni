@@ -26,6 +26,9 @@ spec:
           labels:
             {{- include "opengeni.selectorLabels" . | nindent 12 }}
             app.kubernetes.io/component: compute-sweep
+            {{- with $cc.podLabels }}
+            {{- include "opengeni.podLabels" . | nindent 12 }}
+            {{- end }}
         spec:
           restartPolicy: OnFailure
           serviceAccountName: {{ include "opengeni.computeControl.serviceAccountName" . }}
@@ -75,18 +78,26 @@ spec:
                 - name: COMPUTE_CONTROL_DATABASE
                   value: {{ include "opengeni.computeControl.databaseSettings" . | quote }}
                 {{- end }}
+                {{- include "opengeni.computeControl.gcpFederation.env" . | nindent 16 }}
                 {{- with $cc.extraEnv }}
                 {{- toYaml . | nindent 16 }}
                 {{- end }}
-              {{- with $cc.extraVolumeMounts }}
+              {{- $federated := ($cc.gcpFederation | default dict).enabled }}
+              {{- if or $federated $cc.extraVolumeMounts }}
               volumeMounts:
+                {{- include "opengeni.computeControl.gcpFederation.mount" . | nindent 16 }}
+                {{- with $cc.extraVolumeMounts }}
                 {{- toYaml . | nindent 16 }}
+                {{- end }}
               {{- end }}
               resources:
                 {{- toYaml $cc.resources | nindent 16 }}
-          {{- with $cc.extraVolumes }}
+          {{- if or $federated $cc.extraVolumes }}
           volumes:
+            {{- include "opengeni.computeControl.gcpFederation.volume" . | nindent 12 }}
+            {{- with $cc.extraVolumes }}
             {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
           {{- with $cc.nodeSelector }}
           nodeSelector:

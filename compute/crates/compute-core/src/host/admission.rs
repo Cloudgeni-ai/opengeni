@@ -31,6 +31,12 @@ pub struct Size {
     /// counted against [`crate::HostPolicy::cpu_budget`]. A sleeping
     /// sandbox reserves none.
     pub cpu: u64,
+    /// Processors its VM has. Not reserved and never refused on: an awake
+    /// VM can keep all of them busy, however little of their time it is
+    /// guaranteed, so the host tells placement how many processors its
+    /// awake VMs have ([`CpuCapacity::vcpus`]) to steer new ones to hosts
+    /// whose processors fewer of them share.
+    pub vcpus: u64,
     /// Bytes of local disk one save of its VM may write at most, booked
     /// while its VM holds state not saved yet and the host may save it
     /// unasked, or a save of it is asked for; see [`crate::DiskPolicy`].
@@ -58,6 +64,7 @@ impl Size {
             request: bytes,
             limit: bytes,
             cpu: 0,
+            vcpus: 0,
             save: bytes,
             disk: 0,
             fetch: 0,
@@ -112,6 +119,10 @@ pub struct CpuCapacity {
     /// Millicores reserved by sandboxes awake or waking, and by VMs not
     /// managed here that may run.
     pub reserved: u64,
+    /// Processors the VMs of sandboxes awake or waking, and of new ones
+    /// whose first wake is booked, have in all: more than the budget's
+    /// processors when they share them. Only told, never refused on.
+    pub vcpus: u64,
 }
 
 impl CpuCapacity {
@@ -369,19 +380,19 @@ impl Host {
     #[must_use]
     pub fn cpu_capacity(&self) -> Option<CpuCapacity> {
         let budget = self.policy.cpu_budget?;
-        let awake: u64 = self
+        let reserving = self
             .sandboxes
             .values()
             .filter(|slot| slot.reserves())
-            .map(|slot| slot.size.cpu)
-            .sum();
-        let creating: u64 = self.creating.values().map(|booked| booked.size.cpu).sum();
+            .map(|slot| slot.size)
+            .chain(self.creating.values().map(|booked| booked.size));
+        let (cpu, vcpus) = reserving.fold((0, 0), |(cpu, vcpus), size| {
+            (cpu + size.cpu, vcpus + size.vcpus)
+        });
         Some(CpuCapacity {
             budget,
-            reserved: awake
-                + creating
-                + self.unmanaged_cpu.values().sum::<u64>()
-                + self.spares.filling_cpu(),
+            reserved: cpu + self.unmanaged_cpu.values().sum::<u64>() + self.spares.filling_cpu(),
+            vcpus,
         })
     }
 
@@ -844,8 +855,9 @@ impl Host {
     }
 
     /// Bytes of the budget that VM processes other than `waiter`'s already
-    /// ending will free, and that ending every other idle one already saved
-    /// would free besides, ready spare VMs included. Both take milliseconds
+    /// ending will free, and that ending every other idle one already
+    /// saved, or never to be saved, would free besides, ready spare VMs
+    /// included. Both take milliseconds
     /// and no I/O; a sandbox backing off after a failed step takes no step
     /// until its backoff ends, so it counts for neither.
     fn instant_room(&self, now: At, waiter: Option<SandboxId>) -> (u64, u64) {
@@ -858,7 +870,7 @@ impl Host {
             }
             let ending = slot
                 .in_flight
-                .is_some_and(|flight| flight.step == Step::Drop)
+                .is_some_and(|flight| matches!(flight.step, Step::Drop | Step::End))
                 || (slot.floor >= Level::Saved
                     && slot.in_flight.is_none()
                     && slot.reclaimable()
@@ -878,7 +890,9 @@ impl Host {
     /// spare VMs, oldest first. A held wake that waits for processor time
     /// counts no memory until that is free: freeing memory would not let
     /// it through. Counts what floors already set and spare VMs already
-    /// ending will free. Returns whether any floor changed.
+    /// ending will free, and an overdrawn budget as memory to free too, so
+    /// a host booked beyond its budget frees what it is over as well as
+    /// its buffer. Returns whether any floor changed.
     pub(super) fn keep_buffer(&mut self, now: At) -> bool {
         let (Some(admission), Some(capacity)) = (self.policy.admission, self.capacity()) else {
             return false;
@@ -901,8 +915,9 @@ impl Host {
             .filter(|slot| cpu.is_none_or(|headroom| i128::from(slot.cpu_need()) <= headroom))
             .map(|slot| slot.wake_need(percent))
             .sum();
-        let needed = (admission.buffer + held)
-            .saturating_sub(capacity.free() + planned + self.spares.ending());
+        let freeing = i128::from(planned) + i128::from(self.spares.ending());
+        let short = i128::from(admission.buffer) + i128::from(held) - capacity.headroom() - freeing;
+        let needed = u64::try_from(short.max(0)).unwrap_or(u64::MAX);
         let needed = self.end_spares(needed);
         needed > 0 && self.push_idle(now, needed, Measure::Occupancy).0
     }

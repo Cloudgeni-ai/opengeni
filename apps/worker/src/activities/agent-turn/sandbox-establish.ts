@@ -1,8 +1,10 @@
 import {
   authorizeAutomaticSandboxCheckpointRecovery,
+  computeHostHandingOff,
   getEnrollment,
   getSandboxForAttempt,
   readActiveSandbox,
+  readLease,
   getLiveEnrollmentConnection,
   countSessionTurnSandboxProcessStartRestarts,
   SANDBOX_PROCESS_START_RESTART_OPERATION,
@@ -32,6 +34,10 @@ import {
 import { type Settings } from "@opengeni/config";
 import { managedCodemodeClientDownload } from "./codemode-client-download";
 import {
+  isPersonalMachineAccessRefusal,
+  PersonalMachineAccessRequiredError,
+} from "./machine-access";
+import {
   backgroundCommandWakeSender,
   managedSessionGroupBackend,
   managedSessionGroupOs,
@@ -40,6 +46,7 @@ import { mergeResourceRefs } from "../common";
 import {
   mintSandboxCodemodeToken,
   type MintedRunGitCredentials,
+  type MintedSandboxCodemodeToken,
   type SandboxCodemodeAuthority,
 } from "../environment";
 import { rigProviderImageSourceImage } from "@opengeni/core";
@@ -68,7 +75,6 @@ import {
   measureTurnStartupPhase,
   runtimeMetricsHooksForObservability,
 } from "../../observability-metrics";
-import { ToolResultSpill } from "./tool-result-spill";
 import type { createTurnMediaArtifacts } from "./media-artifacts";
 
 import {
@@ -98,6 +104,7 @@ import {
   createSandboxSetupReplayGuard,
   modalSandboxBoxReplacer,
   recoverSandboxSetupFailure,
+  recoverUnresponsiveComputeAgent,
 } from "./sandbox-setup-agent-failure";
 import { sandboxStartupPhaseObserver } from "./sandbox-startup-phase";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -180,7 +187,7 @@ export type BindLazySandboxProvisionerDeps = EstablishTurnSandboxDeps & {
   ) => Promise<void>;
   attachCodemodeTokenRenewal: (
     tokenSession?: CodemodeTokenWriterSession,
-    initialExpiresAt?: Date,
+    seeded?: MintedSandboxCodemodeToken,
     initialSandbox?: ResumedTurnSandbox,
   ) => Promise<void>;
   throwIfWorkerShuttingDown: () => void;
@@ -188,7 +195,6 @@ export type BindLazySandboxProvisionerDeps = EstablishTurnSandboxDeps & {
   initialRunCredentialMaterial: NormalizedRunCredentialMaterial | null;
   sandboxCodemodeToken: string | undefined;
   media: ReturnType<typeof createTurnMediaArtifacts>;
-  toolResultSpill: ToolResultSpill;
   connectionScope: { accountId: string; workspaceId: string };
   codemodeAuthority: SandboxCodemodeAuthority;
 };
@@ -357,11 +363,23 @@ export async function resolveMachineEnrollmentForTurn(
   authority: Omit<Parameters<typeof resolvePersonalMachineRouteForAttempt>[1], "enrollmentId">,
 ) {
   if (sandbox.scope === "user") {
-    const route = await resolvePersonalMachineRouteForAttempt(db, {
-      ...authority,
-      enrollmentId: sandbox.enrollmentId!,
-    });
-    if (!route) throw new Error("personal Connected Machine use was not admitted for this turn");
+    let route: Awaited<ReturnType<typeof resolvePersonalMachineRouteForAttempt>>;
+    try {
+      route = await resolvePersonalMachineRouteForAttempt(db, {
+        ...authority,
+        enrollmentId: sandbox.enrollmentId!,
+      });
+    } catch (error) {
+      // A missing, used, revoked or expired approval is the person's to give
+      // again, not a database fault.
+      if (isPersonalMachineAccessRefusal(error))
+        throw new PersonalMachineAccessRequiredError(sandbox.name, { cause: error });
+      throw error;
+    }
+    // No admitted route: the attempt holds no approval for this machine (or
+    // the machine was removed, where the web app offers no Allow because the
+    // chat no longer lists it as its machine).
+    if (!route) throw new PersonalMachineAccessRequiredError(sandbox.name);
     return route;
   }
   const liveConnection = await getLiveEnrollmentConnection(
@@ -473,6 +491,29 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                 attemptId: input.attemptId,
               },
             }),
+            // A command whose agent stopped answering restarts the box, at
+            // most once per turn, before the command fails.
+            recoverUnresponsiveAgent: async (machine) =>
+              await recoverUnresponsiveComputeAgent(machine, {
+                restartsThisTurn: async () =>
+                  await countSessionTurnSandboxProcessStartRestarts(db, input.workspaceId, {
+                    sessionId: input.sessionId,
+                    turnId: turn.id,
+                  }),
+                publish: async (events) => {
+                  // The restart guard counts these events: an unrecorded
+                  // restart could repeat, so no publisher means no restart.
+                  if (!eventing.publish) throw new Error("no event publisher for this turn");
+                  await eventing.publish(events, true);
+                },
+                operationName: SANDBOX_PROCESS_START_RESTART_OPERATION,
+                hostBusy: async () =>
+                  computeHostHandingOff(
+                    session.sandboxGroupId
+                      ? await readLease(db, input.workspaceId, session.sandboxGroupId)
+                      : null,
+                  ),
+              }),
           }
         : undefined;
     // A committed system recovery decision is rematerialized in this turn even
@@ -574,8 +615,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
           machineEnrollment.workspaceRoot,
           activeSandboxPointer!.workingDir,
         );
-        const machineOpStream =
-          settings.agentOpStreamEnabled === true && liveMachineEnrollment?.opStream === true;
+        const machineOpStream = liveMachineEnrollment?.opStream === true;
         const established = await establishSelfhostedTurnSession(
           {
             db,
@@ -707,9 +747,10 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
         // proxy's first default-pointer op. A chat-only turn never calls it, so
         // no lease row, no provider box, no warm-meter interval.
         //
-        // A repository still forces that first default-pointer op before HTTP
-        // (workspace-skill catalog in Agent.instructions). Start create now and
-        // join it at get(); do not await here or we serialize Modal before tools.
+        // A repository turn's box is likely to be used by a tool. Start create
+        // now and join it at get(); do not await here or we serialize the
+        // provider create before tools. The repository skill index no longer
+        // reaches the box before the model (shouldDeferRepositorySkillIndex).
         if (sandboxState.sandboxHolderId && sandboxState.sandboxGroupId) {
           const lazyHolderId = sandboxState.sandboxHolderId;
           const lazyGroupId = sandboxState.sandboxGroupId;
@@ -734,6 +775,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                 {
                   accountId: input.accountId,
                   workspaceId: input.workspaceId,
+                  actingSubjectId: fileAuthoritySubjectId,
                   sandboxGroupId: lazyGroupId,
                   sessionId: input.sessionId,
                   backend: groupBoxBackend,
@@ -819,6 +861,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                 {
                   accountId: input.accountId,
                   workspaceId: input.workspaceId,
+                  actingSubjectId: fileAuthoritySubjectId,
                   sandboxGroupId: session.sandboxGroupId,
                   sessionId: input.sessionId,
                   // groupBoxBackend, not turn.sandboxBackend: a machine-home turn that
@@ -1016,7 +1059,6 @@ export async function bindLazySandboxProvisioner(
     initialRunCredentialMaterial,
     sandboxCodemodeToken,
     media,
-    toolResultSpill,
     connectionScope,
     codemodeAuthority,
     objectStorage,
@@ -1244,6 +1286,7 @@ export async function bindLazySandboxProvisioner(
                             : {}),
                         }
                       : {}),
+                    runRigSetupScript: setupReplayGuard.runRigSetupScript,
                     ...(setupCommandFence
                       ? {
                           commandRunner:
@@ -1252,22 +1295,20 @@ export async function bindLazySandboxProvisioner(
                       : {}),
                     ...(sandboxState.sandboxGroupId && sandboxState.sandboxHolderId
                       ? {
-                          coordinateSharedRigSetup: setupReplayGuard.trackRigSetup(
-                            createSharedRigSetupCoordinator({
-                              db,
-                              accountId: input.accountId,
-                              workspaceId: input.workspaceId,
-                              sandboxGroupId: sandboxState.sandboxGroupId,
-                              attemptId: input.attemptId,
-                              holderId: sandboxState.sandboxHolderId,
-                              sandbox: provisioned,
-                              ...(runtimeCancellationSignal
-                                ? { signal: runtimeCancellationSignal }
-                                : {}),
-                              observe: (measurement) =>
-                                recordSandboxSharedPreparation(observability, measurement),
-                            }),
-                          ),
+                          coordinateSharedRigSetup: createSharedRigSetupCoordinator({
+                            db,
+                            accountId: input.accountId,
+                            workspaceId: input.workspaceId,
+                            sandboxGroupId: sandboxState.sandboxGroupId,
+                            attemptId: input.attemptId,
+                            holderId: sandboxState.sandboxHolderId,
+                            sandbox: provisioned,
+                            ...(runtimeCancellationSignal
+                              ? { signal: runtimeCancellationSignal }
+                              : {}),
+                            observe: (measurement) =>
+                              recordSandboxSharedPreparation(observability, measurement),
+                          }),
                         }
                       : {}),
                   },
@@ -1282,7 +1323,7 @@ export async function bindLazySandboxProvisioner(
             );
             await attachCodemodeTokenRenewal(
               provisioned.established.session as CodemodeTokenWriterSession,
-              lazyCodemodeToken?.expiresAt,
+              lazyCodemodeToken,
               provisioned,
             );
             await attachGitCredentialRenewal(
@@ -1301,7 +1342,6 @@ export async function bindLazySandboxProvisioner(
                 provisioned.established.session,
               );
             }
-            await toolResultSpill.materializeDeferred();
             throwIfTurnOperationCancelled(sandboxResumeSignal);
           } catch (error) {
             // Nothing the model asked for has reached the box yet, and every

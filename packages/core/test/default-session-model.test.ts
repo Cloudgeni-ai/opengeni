@@ -31,6 +31,7 @@ import {
 import {
   clampReasoningEffortForConfiguredModel,
   creditsDefaultSessionModel,
+  fitInheritedReasoningEffort,
   loadWorkspaceClaudeSubscriptionReadiness,
   resolveDefaultSessionModel,
   resolveDefaultSessionModelForSelections,
@@ -178,9 +179,10 @@ function decide(
 describe("default model precedence", () => {
   test("neither a subscription nor credits keeps the free deployment default", () => {
     const settings = hostedSettings();
+    // The deployment effort (high) fitted to what the free model offers.
     expect(decide(settings)).toEqual({
       model: DEFAULT_OPENROUTER_MODEL_ID,
-      reasoningEffort: settings.openaiReasoningEffort,
+      reasoningEffort: "medium",
       source: "deployment",
     });
   });
@@ -233,10 +235,45 @@ describe("default model precedence", () => {
 
   test("a connected ChatGPT/Codex subscription makes its default model the default", () => {
     expect(decide(hostedSettings(), { codex: true })).toEqual({
-      model: "codex/gpt-6-astra",
+      model: "codex/gpt-6.2-astra",
       reasoningEffort: "high",
       source: "subscription",
     });
+  });
+
+  test("the deployment effort is fitted to a deployment default model that cannot run it", () => {
+    // Sonnet 4.6 offers low to max; the deployment-wide default is xhigh.
+    const settings = testSettings({
+      bedrockRegion: "eu-north-1",
+      openaiModel: "bedrock/eu.anthropic.claude-sonnet-4-6",
+      openaiAllowedModels: "bedrock/eu.anthropic.claude-sonnet-4-6",
+      openaiReasoningEffort: "xhigh",
+    });
+    expect(decide(settings)).toEqual({
+      model: "bedrock/eu.anthropic.claude-sonnet-4-6",
+      reasoningEffort: "high",
+      source: "deployment",
+    });
+    // Sessions and schedules that name the model but no effort fit it the same way.
+    expect(
+      fitInheritedReasoningEffort(settings, "bedrock/eu.anthropic.claude-sonnet-4-6", "xhigh"),
+    ).toBe("high");
+    expect(
+      fitInheritedReasoningEffort(settings, "bedrock/eu.anthropic.claude-sonnet-4-6", "max"),
+    ).toBe("max");
+    // A model the catalog cannot resolve keeps the effort; admission refuses it.
+    expect(fitInheritedReasoningEffort(settings, "not-configured", "xhigh")).toBe("xhigh");
+    // Efforts below what the model offers are kept: raising them would switch thinking on.
+    for (const low of ["none", "minimal"] as const) {
+      expect(
+        fitInheritedReasoningEffort(settings, "bedrock/eu.anthropic.claude-sonnet-4-6", low),
+      ).toBe(low);
+      expect(decide({ ...settings, openaiReasoningEffort: low })).toEqual({
+        model: "bedrock/eu.anthropic.claude-sonnet-4-6",
+        reasoningEffort: low,
+        source: "deployment",
+      });
+    }
   });
 
   test("a connected SuperGrok subscription is used when it is the only one", () => {
@@ -432,7 +469,7 @@ beforeAll(async () => {
   const modelsProbe = spyOn(codex, "fetchCodexModels").mockResolvedValue({
     ok: true,
     status: 200,
-    slugs: ["gpt-6-astra", "gpt-6-sol", "gpt-6-luna"],
+    slugs: ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna"],
   });
   restoreModelsProbe = () => modelsProbe.mockRestore();
   shared = await acquireSharedTestDatabase("core-default-session-model");
@@ -683,7 +720,7 @@ describe("server-side default model resolution", () => {
     });
     await connectCodex(settings, grant);
     expect(await resolveDefaultSessionModel(db, settings, context)).toEqual({
-      model: "codex/gpt-6-astra",
+      model: "codex/gpt-6.2-astra",
       reasoningEffort: "high",
       source: "subscription",
     });
@@ -730,7 +767,7 @@ describe("server-side default model resolution", () => {
     await connectCodex(settings, grant);
     const withSubscription = await create();
     expect(withSubscription.model).toBe("gpt-6-luna");
-    await expect(create("codex/gpt-6-astra")).rejects.toMatchObject({
+    await expect(create("codex/gpt-6.2-astra")).rejects.toMatchObject({
       status: 403,
       cause: {
         allowed: false,
@@ -742,7 +779,7 @@ describe("server-side default model resolution", () => {
     await shared!.admin`
       update workspaces
       set settings = settings || ${shared!.admin.json({
-        sessionDefaults: { model: "codex/gpt-6-astra", reasoningEffort: "high" },
+        sessionDefaults: { model: "codex/gpt-6.2-astra", reasoningEffort: "high" },
       })}
       where id = ${grant.workspaceId}`;
     expect((await create()).model).toBe("gpt-6-luna");
@@ -888,7 +925,7 @@ describe("server-side default model resolution", () => {
     // A connected subscription still wins over the trial.
     await connectCodex(settings, grant);
     expect(await resolveDefaultSessionModel(db, settings, context)).toMatchObject({
-      model: "codex/gpt-6-astra",
+      model: "codex/gpt-6.2-astra",
       source: "subscription",
     });
   }, 180_000);
@@ -936,7 +973,7 @@ describe("server-side default model resolution", () => {
     await spendCredits(grant, 10_000_000);
     expect(await resolveDefaultSessionModel(db, settings, context)).toEqual({
       model: DEFAULT_OPENROUTER_MODEL_ID,
-      reasoningEffort: settings.openaiReasoningEffort,
+      reasoningEffort: "medium",
       source: "deployment",
     });
     // Usage that settles after the balance ran out leaves it negative.
@@ -1054,7 +1091,8 @@ describe("server-side default model resolution", () => {
     await addCredits(grant);
     const retried = await createSessionForRequest(deps, grant, grant.workspaceId, request);
     expect(retried.model).toBe(DEFAULT_OPENROUTER_MODEL_ID);
-    expect(retried.reasoningEffort).toBe(settings.openaiReasoningEffort);
+    // The deployment effort fitted to the free model.
+    expect(retried.reasoningEffort).toBe("medium");
     // A fresh create without a key resolves again.
     const fresh = await createSessionForRequest(deps, grant, grant.workspaceId, {
       ...request,
@@ -1086,7 +1124,7 @@ describe("server-side default model resolution", () => {
     await connectCodex(settings, grant);
     expect(await getActorNewSessionDraft(draftDeps, grant, grant.workspaceId)).toMatchObject({
       revision: saved.revision,
-      model: "codex/gpt-6-astra",
+      model: "codex/gpt-6.2-astra",
       reasoningEffort: "high",
       modelProvided: false,
     });

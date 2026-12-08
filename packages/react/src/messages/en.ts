@@ -10,17 +10,39 @@ export const englishMessages = {
    */
   "approvalSurface.allow": "Allow",
   "approvalSurface.approvalNeeded": "Approval needed",
+  /** Under an action whose account lacks access; {access} as "organize your Gmail". */
+  "approvalSurface.consentAsksFirst":
+    "{consent} will ask you to allow {product} to {access} (one time).",
+  "approvalSurface.consentAsksFirstMoreAccess":
+    "{consent} will ask you to allow {product} more access to {provider} (one time).",
+  "approvalSurface.accessStillMissing":
+    "{provider} hasn't given {product} access for this yet; you'll be asked to allow it.",
   "approvalSurface.approveAction": "Approve action",
+  /** Approves every waiting action the person may approve, one decision each. */
+  "approvalSurface.approveAll": "Approve all {length}",
   "approvalSurface.approving": "Approving…",
+  /** Shown in place of the bulk buttons while their decisions are sent. */
+  "approvalSurface.approvingIndexOfLength": "Approving {index} of {length}…",
   "approvalSurface.backToReview": "Back to review",
   /** Declines an app action's question without running it. */
   "approvalSurface.cancel": "Cancel",
   /** The empty choice of an MCP server's drop-down question. */
   "approvalSurface.choose": "Choose…",
+  /** One action Approve all could not approve; it stays waiting. Selecting it shows its card. */
+  "approvalSurface.couldnTApproveTitle": "Couldn't approve {title}: {error}",
+  "approvalSurface.couldnTDeclineTitle": "Couldn't decline {title}: {error}",
+  /** The card's own decision did not reach the server; Try again sends the same decision. */
+  "approvalSurface.couldntSendApproval": "Couldn't approve: {error}",
+  "approvalSurface.couldntSendDecline": "Couldn't decline: {error}",
   "approvalSurface.couldnTLoadThisAction":
     "Couldn't load this action, so it can't be approved yet. You can still decline it.",
+  /** The status line of a stack of waiting actions. */
+  "approvalSurface.countWaiting": "{count} waiting",
   "approvalSurface.decline": "Decline",
+  /** Declines every waiting action, one decision each. */
+  "approvalSurface.declineAll": "Decline all",
   "approvalSurface.declining": "Declining…",
+  "approvalSurface.decliningIndexOfLength": "Declining {index} of {length}…",
   "approvalSurface.lengthActionsAreWaitingFor": "{length} actions are waiting for you",
   "approvalSurface.loadingActionDetails": "Loading action details…",
   "approvalSurface.nextAction": "Next action",
@@ -43,20 +65,21 @@ export const englishMessages = {
   "artifacts.artifactChrome.artifact": "Artifact",
   "artifacts.artifactChrome.artifactViewingIsnTEnabled": "Artifact viewing isn't enabled",
   "artifacts.artifactChrome.aTemporaryProblemPreventedThis":
-    "A temporary problem prevented this Site from loading. Try again.",
+    "A temporary problem prevented this app from loading. Try again.",
   "artifacts.artifactChrome.aTemporaryProblemPreventedThis2":
     "A temporary problem prevented this artifact from opening. Try again.",
   "artifacts.artifactChrome.back": "Back",
   "artifacts.artifactChrome.checkTheAddressAndOpen":
-    "Check the address and open a Site from your workspace library.",
+    "Check the address and open an app from your workspace library.",
   "artifacts.artifactChrome.checkTheAddressAndOpen2":
     "Check the address and open the artifact from your workspace library.",
   "artifacts.artifactChrome.close": "Close",
   "artifacts.artifactChrome.couldNotOpenThisArtifact": "Could not open this artifact",
-  "artifacts.artifactChrome.couldnTLoadThisSite": "Couldn’t load this Site.",
-  "artifacts.artifactChrome.couldnTLoadThisSite2": "Couldn't load this Site",
+  "artifacts.artifactChrome.couldnTLoadThisSite": "Couldn’t load this app.",
+  "artifacts.artifactChrome.couldnTLoadThisSite2": "Couldn't load this app",
+  "artifacts.artifactChrome.couldnTLoadThisPreview": "Couldn’t load this preview.",
   "artifacts.artifactChrome.countvalueWorkspaceToolsAvailableTo":
-    "{countValue} workspace tools available to this Site",
+    "{countValue} workspace tools available to this app",
   "artifacts.artifactChrome.edit": "Edit",
   "artifacts.artifactChrome.editWithOpengeni": "Edit with {product}",
   "artifacts.artifactChrome.fileRetainedFile": "File · retained file",
@@ -66,19 +89,21 @@ export const englishMessages = {
   "artifacts.artifactChrome.live": "Live",
   "artifacts.artifactChrome.liveReconnecting": "Reconnecting",
   "artifacts.artifactChrome.liveUpdating": "Updating",
-  "artifacts.artifactChrome.loadingSite": "Loading Site…",
+  "artifacts.artifactChrome.loadingSite": "Loading app…",
   "artifacts.artifactChrome.loadPreview": "Load preview",
-  "artifacts.artifactChrome.loadSitePreview": "Load Site preview",
+  "artifacts.artifactChrome.loadSitePreview": "Load app preview",
   "artifacts.artifactChrome.openingArtifact": "Opening artifact…",
-  "artifacts.artifactChrome.openSite": "Open Site",
-  "artifacts.artifactChrome.openSiteFullScreen": "Open Site full screen",
+  "artifacts.artifactChrome.openSite": "Open app",
+  "artifacts.artifactChrome.openPageFullScreen": "Open page full screen",
+  "artifacts.artifactChrome.openSiteFullScreen": "Open app full screen",
   "artifacts.artifactChrome.preview": "Preview",
   "artifacts.artifactChrome.referenceId": "Reference: {id}",
-  "artifacts.artifactChrome.reloadSite": "Reload Site",
+  "artifacts.artifactChrome.reloadPage": "Reload page",
+  "artifacts.artifactChrome.reloadSite": "Reload app",
   "artifacts.artifactChrome.retry": "Retry",
   "artifacts.artifactChrome.savedVersion": "Saved version",
-  "artifacts.artifactChrome.sitePublishedPreview": "Site · published preview",
-  "artifacts.artifactChrome.siteVersion": "Site version",
+  "artifacts.artifactChrome.sitePublishedPreview": "App · published preview",
+  "artifacts.artifactChrome.siteVersion": "App version",
   "artifacts.artifactChrome.startingTheSecureEditingSession":
     "Starting the secure editing session…",
   "artifacts.artifactChrome.thisAppDoesnTServe": "This app doesn't serve editable artifacts yet.",
@@ -87,19 +112,26 @@ export const englishMessages = {
   "artifacts.artifactChrome.thisArtifactCanTOpen": "This artifact can't open here",
   "artifacts.artifactChrome.thisArtifactIsnTAvailable": "This artifact isn't available",
   "artifacts.artifactChrome.thisArtifactLinkIsnT": "This artifact link isn't valid",
-  "artifacts.artifactChrome.thisSiteIsArchived": "This Site is archived.",
-  "artifacts.artifactChrome.thisSiteIsArchivedOr": "This Site is archived or unpublished.",
-  "artifacts.artifactChrome.thisSiteIsnTAvailable": "This Site isn't available",
-  "artifacts.artifactChrome.thisSiteLinkIsnT": "This Site link isn't valid",
-  "artifacts.artifactChrome.thisSiteReferenceIsInvalid": "This Site reference is invalid.",
+  "artifacts.artifactChrome.thisSiteIsArchived": "This app is archived.",
+  "artifacts.artifactChrome.thisSiteIsArchivedOr": "This app is archived or unpublished.",
+  "artifacts.artifactChrome.thisSiteIsnTAvailable": "This app isn't available",
+  "artifacts.artifactChrome.thisSiteLinkIsnT": "This app link isn't valid",
+  "artifacts.artifactChrome.thisSiteReferenceIsInvalid": "This app reference is invalid.",
   "artifacts.artifactChrome.tryAgain": "Try again",
   "artifacts.artifactChrome.uppercaseSliceSharedEditor": "{upperCase}{slice} · shared editor",
   "artifacts.artifactChrome.versionRevision": "Version {revision}",
   "artifacts.artifactDownload.document": "Document",
   "artifacts.artifactDownload.download": "Download",
   "artifacts.artifactDownload.downloadDocumentAsDocx": "Download document as DOCX",
+  "artifacts.artifactDownload.downloadDocumentAsDocxOrPdf": "Download document as DOCX or PDF",
   "artifacts.artifactDownload.downloadFailedTryAgain": "Download failed. Try again.",
   "artifacts.artifactDownload.downloadPresentationAsPptx": "Download presentation as PPTX",
+  "artifacts.artifactDownload.downloadPresentationAsPptxOrPdf":
+    "Download presentation as PPTX or PDF",
+  "artifacts.artifactDownload.formatPdf": "PDF",
+  "artifacts.artifactDownload.formatPresentation": "PPTX",
+  "artifacts.artifactDownload.formatSpreadsheet": "XLSX",
+  "artifacts.artifactDownload.formatWordDocument": "DOCX",
   "artifacts.artifactDownload.preparing": "Preparing…",
   "artifacts.artifactDownload.presentation": "Presentation",
   "artifacts.artifactDownload.waitForDocumentChangesTo": "Wait for document changes to sync",
@@ -228,8 +260,15 @@ export const englishMessages = {
   "artifacts.presentationEditor.changeNotSaved": "Change not saved",
   "artifacts.presentationEditor.chart": "Chart",
   "artifacts.presentationEditor.chooseSlide": "Choose slide",
-  "artifacts.presentationEditor.deleteSelectedObject": "Delete selected object",
+  "artifacts.presentationEditor.deleteObject": "Delete object",
+  "artifacts.presentationEditor.deleteObjectDescription": "It is removed from this slide.",
+  "artifacts.presentationEditor.deleteObjectHint": "Remove the selected object from this slide",
+  "artifacts.presentationEditor.deleteObjectTitle": "Delete {name}?",
   "artifacts.presentationEditor.deleteSlide": "Delete slide",
+  "artifacts.presentationEditor.deleteSlideDescription":
+    "The slide and everything on it are removed.",
+  "artifacts.presentationEditor.deleteSlideHint": "Remove this slide and everything on it",
+  "artifacts.presentationEditor.deleteSlideTitle": "Delete slide {index}?",
   "artifacts.presentationEditor.editName": "Edit {name}",
   "artifacts.presentationEditor.fitSlide": "Fit slide",
   "artifacts.presentationEditor.group": "Group",
@@ -255,6 +294,9 @@ export const englishMessages = {
   "artifacts.presentationEditor.viewOnly": "View only",
   "artifacts.presentationEditor.zoomIn": "Zoom in",
   "artifacts.presentationEditor.zoomOut": "Zoom out",
+  "artifacts.presentationSlideViewer.carousel": "carousel",
+  "artifacts.presentationSlideViewer.slide": "slide",
+  "artifacts.presentationSlideViewer.slideOfCount": "Slide {index} of {count}",
   "artifacts.readOnlySubtitle": "{subtitle} · Read only",
   "artifacts.siteView.vRevision": "v{revision}",
   "artifacts.spreadsheetCommandQueue.messageLengthChangesNotSaved":
@@ -365,6 +407,7 @@ export const englishMessages = {
   "automations.editor.triggersMax": "An automation can listen for up to {max} events.",
   "automations.eventType.every": "Every event",
   "automations.eventType.everyPrefix": "Every {prefix} event",
+  "automations.eventType.quoted": "“{label}”",
   "automations.eventTypes.either": "{first} or {second}",
   "automations.eventTypes.firstAndMore_other": "{first} and {count} more",
   "automations.eventTypes.none": "No events picked",
@@ -402,6 +445,8 @@ export const englishMessages = {
   "automations.issue.eventTypesTooMany": "Pick at most {max} events.",
   "automations.issue.instructions": "Describe what the agent should do on each run.",
   "automations.issue.maxRunsPerHour": "Enter a whole number from 1 to {max}.",
+  "automations.issue.quietSeconds":
+    "Enter a whole number of seconds from 0 to {max}, or leave it empty.",
   "automations.issue.mcpOneEvent":
     "An MCP server trigger listens to one event. Add another trigger for more.",
   "automations.issue.nameTooLong": "Keep the name under {max} characters.",
@@ -493,6 +538,7 @@ export const englishMessages = {
   "automations.picker.choose": "Choose an event",
   "automations.picker.empty": "No matching events. Type the exact event type to use it.",
   "automations.picker.everyEventDescription": "Anything this source sends.",
+  "automations.picker.groupApps": "Apps",
   "automations.picker.groupChats": "Chats",
   "automations.picker.groupMeetings": "Meetings",
   "automations.picker.groupUsage": "Usage",
@@ -526,8 +572,11 @@ export const englishMessages = {
   "automations.rows.type": "Type",
   "automations.run.error.accessUnavailable":
     "The access it was saved with has changed. Its owner can save it again to approve it with their current access. If they've left, it can't run as them again.",
+  "automations.run.error.accountDenied":
+    "Skipped because this organization can't run agents after a review.",
   "automations.run.error.accountUnavailable":
     "A connected account it needs can no longer be used. Reconnect that account.",
+  "automations.run.error.agentUnavailable": "Its agent was deleted or is no longer shared.",
   "automations.run.error.allowanceUsed": "The usage allowance is used up.",
   "automations.run.error.automationInactive":
     "The automation was paused or deleted before the run started.",
@@ -540,6 +589,10 @@ export const englishMessages = {
     "The chat's tools or settings changed after the automation was set up.",
   "automations.run.error.chatEnded": "Its chat has ended, so the run couldn't start there.",
   "automations.run.error.chatGone": "The chat it runs in no longer exists.",
+  "automations.run.error.duplicateAgentRun":
+    "Skipped because another automation of the same agent took this event.",
+  "automations.run.error.ownerOnlyEvent":
+    "Skipped the owner's private events because this automation's chat is shared. Make its chat Only me, or run it in a new chat each time, to include later ones.",
   "automations.run.error.chatPaused":
     "Skipped because the chat was paused. Resume the chat to let later runs start; skipped runs aren't replayed.",
   "automations.run.error.machineUnavailable":
@@ -582,11 +635,14 @@ export const englishMessages = {
   "automations.source.addWorkspace": "Add this workspace",
   "automations.source.github.description":
     "Pull requests, issues, pushes, reviews and checks in the repositories you connected.",
+  "automations.source.githubPersonal.description":
+    "Merges and releases a chat waits for, read with your own GitHub connection. Only you can see them.",
+  "automations.source.githubPersonal.name": "GitHub (your connection)",
   "automations.source.gmail.description":
     "New messages in your connected mailbox. Only you can see them.",
   "automations.source.kind.appWebhook": "{app} webhook",
   "automations.source.kind.webhook": "Webhook",
-  "automations.source.kind.workspace": "Workspace events",
+  "automations.source.kind.workspace": "Chats, meetings, apps and usage",
   "automations.source.linear.description":
     "Issues, comments and projects. You paste a webhook URL into Linear once.",
   "automations.source.mcp.description":
@@ -604,7 +660,7 @@ export const englishMessages = {
     "Anything that can send a signed webhook, using the Standard Webhooks format.",
   "automations.source.webhook.name": "Your own app",
   "automations.source.workspace.description":
-    "Meetings recorded in {product}: when one ends and when its transcript is ready. You only see meetings you may open.",
+    "Chats, meetings and apps in {product}, such as when a meeting's transcript is ready or a chat finishes. You only see what you may open.",
   "automations.source.workspace.name": "This workspace",
   "automations.statusReason.accountChanged":
     "The connection for {source} now signs in as {account}. Reconnect the original account.",
@@ -737,6 +793,32 @@ export const englishMessages = {
   "browserSelectControl.selectionDidNotComplete": "Selection did not complete.",
   "browserSelectControl.selectionFailedReadTheOptions": "Selection failed. Read the options again.",
   "browserSelectControl.thisControlIsDisabled": "This control is disabled.",
+  "browserViewer.tabs": "Tabs",
+  "browserViewer.closeTab": "Close tab",
+  /** Retries at once instead of waiting for the next automatic attempt. */
+  "browserViewer.tryNow": "Try now",
+  "browserViewer.cantReachTheBrowser": "Can't reach the browser",
+  /** Follows the reason the live view can't connect, while it keeps retrying by itself. */
+  "browserViewer.retryingAutomatically": "Trying again automatically.",
+  /** Small support reference under a live-view failure; {reference} is an opaque ID. */
+  "browserViewer.referenceValue": "Reference {reference}",
+  "browserViewer.failureOffline": "The computer running the browser is offline.",
+  "browserViewer.failureBusy": "The computer running the browser is busy.",
+  "browserViewer.failureTimeout": "The computer running the browser didn't answer in time.",
+  "browserViewer.failureMachine": "The computer running the browser couldn't open the live view.",
+  "browserViewer.failureConsent":
+    "Screen access isn't turned on for the computer running the browser.",
+  "browserViewer.failureUnsupported": "The computer running the browser can't show a live view.",
+  "browserViewer.failureNotFound": "This browser is no longer available.",
+  "browserViewer.failureChanged": "The browser changed while its live view was opening.",
+  "browserViewer.failureStalled": "The browser stopped sending its picture.",
+  "browserViewer.failureEnded": "The browser closed its live view.",
+  "browserViewer.failureForbidden": "You don't have access to this browser's live view.",
+  "browserViewer.failureRefused": "The live view of this browser was refused.",
+  "browserViewer.failureUnreachable": "The connection to the browser dropped.",
+  "browserViewer.couldNotLoadBrowsers": "Couldn't load browsers.",
+  "browserViewer.browserCouldNotReopenDetail":
+    "Try opening it again. Sign-ins and cookies are kept.",
   "browserViewer.aBrowserAppearsHereWhen":
     "A browser appears here when this agent—or another agent in the workspace—opens one.",
   "browserViewer.acting": "Acting",
@@ -800,10 +882,8 @@ export const englishMessages = {
   "browserViewer.currentAgent": "Current agent",
   "browserViewer.currentTab": "Current tab",
   "browserViewer.customRoute": "Custom route",
-  "browserViewer.debug": "Debug",
   "browserViewer.default": "Default",
   "browserViewer.defaultVersion": "Default version",
-  "browserViewer.desktop": "Desktop",
   "browserViewer.disconnected": "Disconnected",
   "browserViewer.download": "Download",
   "browserViewer.downloadFailed": "Download failed",
@@ -823,17 +903,15 @@ export const englishMessages = {
   "browserViewer.hiddenProfilesLength": "Hidden profiles · {length}",
   "browserViewer.hideFromNewBrowsers": "Hide from new browsers",
   "browserViewer.includesEarlierPagesInThis": "Includes earlier pages in this tab.",
-  "browserViewer.inputFailed": "Input failed",
   "browserViewer.inputResultUnknown": "Input result unknown",
   "browserViewer.inspectThePageBeforeContinuing": "Inspect the page before continuing.",
   "browserViewer.installTheOpengeniBrowserExtension":
     "Install the {extensionName} extension in the profile you want to use.",
   "browserViewer.interactiveBrowserPage": "Interactive browser page",
   "browserViewer.itsPrivateStateIsSaved":
-    "Its private state is saved. Opening it creates a fresh, isolated browser process.",
+    "Sign-ins and cookies are kept. The open page reloads, and unsaved form entries are lost.",
   "browserViewer.itStoppedAfterItWent": "It stopped after it went unused.",
   "browserViewer.itStoppedUnexpectedly": "It stopped unexpectedly.",
-  "browserViewer.live": "Live",
   "browserViewer.liveViewDisconnected": "Live view disconnected",
   "browserViewer.loadingDiagnostics": "Loading diagnostics…",
   "browserViewer.loadingDownloads": "Loading downloads…",
@@ -845,6 +923,7 @@ export const englishMessages = {
   "browserViewer.nameHiddenFromNewBrowsers":
     "{name} hidden from new browsers. Existing browsers are unchanged.",
   "browserViewer.nameOpensByDefault": "{name} will open by default in future browsers.",
+  "browserViewer.nameReason": "{name}. {reason}",
   "browserViewer.nameReasonOpenANew": "{name}. {reason} Open a new browser to continue.",
   "browserViewer.nameVersionOpensByDefault":
     "{name} version {ordinal} will open by default in future browsers.",
@@ -935,6 +1014,8 @@ export const englishMessages = {
   "browserViewer.thisBrowserProfileIsNo":
     "This browser profile is no longer available. Refresh and choose another.",
   "browserViewer.thisChatMovedToAnother": "This chat moved to another computer.",
+  "browserViewer.chatIsOnAnotherComputer":
+    "This chat is working on another computer right now. The browser keeps running on its own computer and is available again when the chat moves back.",
   "browserViewer.thisChromeProfileIsLive":
     "This Chrome profile is live again, but the previous browser cannot move to the new connection. Use Browser → New browser → Connected Chrome.",
   "browserViewer.thisMachineOnly": "This machine only",
@@ -1174,6 +1255,8 @@ export const englishMessages = {
   "composerMessages.messageTheAgent2": "Message the agent",
   "composerMessages.messageTheAgentItWill": "Message the agent — it will wait in the queue…",
   "composerMessages.model": "Model",
+  "composerMessages.openFailed": "Couldn't open it. Select to try again.",
+  "composerMessages.openName": "Open {name}",
   "composerMessages.pausedBy": "Paused by",
   "composerMessages.pausedByDisplayname": "Paused by {displayName}",
   "composerMessages.pausedHere": "Paused here",
@@ -1235,6 +1318,7 @@ export const englishMessages = {
   "composerMessages.thisSessionWillBeAble": "This session will be able to run",
   "composerMessages.thisWorkstreamWasPausedWhile":
     "This workstream was paused while you were sending. Nothing was sent, and your draft is still here.",
+  "composerMessages.unavailable": "Unavailable",
   "composerMessages.uploadFailed": "Upload failed",
   "composerMessages.uploading": "Uploading",
   "composerMessages.useOtherDraft": "Use other draft",
@@ -1245,6 +1329,10 @@ export const englishMessages = {
   "composerTranscriptionControl.insertSavedTranscript": "Insert saved transcript",
   "composerTranscriptionControl.microphoneAccessIsBlockedAllow":
     "Microphone access is blocked. Allow it in site settings, then try again.",
+  "composerTranscriptionControl.microphoneSendsNoSound": "No sound from the microphone.",
+  "composerTranscriptionControl.noSoundFromMicrophone":
+    "No sound came from the microphone. Try again.",
+  "composerTranscriptionControl.noSpeechHeard": "No speech was heard. Try again.",
   "composerTranscriptionControl.pauseAutomaticRetry": "Pause automatic retry",
   "composerTranscriptionControl.recordingIsTooLargeTry":
     "Recording is too large. Try a shorter message.",
@@ -1256,6 +1344,8 @@ export const englishMessages = {
   "composerTranscriptionControl.savedTranscriptionFailedRetryWhen":
     "Saved. Transcription failed, retry when ready.",
   "composerTranscriptionControl.savingAudioLocally": "Saving audio…",
+  "composerTranscriptionControl.speechServiceOutOfCredit":
+    "The speech-to-text service is out of credit. Recording saved; retry once it's topped up.",
   "composerTranscriptionControl.startVoiceInput": "Start voice input",
   "composerTranscriptionControl.stopAndTranscribe": "Stop and transcribe",
   "composerTranscriptionControl.stopsAndTranscribesInSeconds":
@@ -1282,6 +1372,9 @@ export const englishMessages = {
     "Voice input is unavailable while the composer is disabled.",
   "composerTranscriptionControl.voiceInputNeedsCreditsRecording":
     "Voice input needs credits. Recording saved; retry after adding credits.",
+  "composerTranscriptionControl.voiceInputNoCredits": "No credits are available for voice input.",
+  "composerTranscriptionControl.voiceInputNoCreditsRecordingSaved":
+    "No credits are available for voice input. Your recording is saved.",
   "composerTranscriptionControl.voiceInputStoppedBecauseAudio":
     "Voice input stopped because audio could not be saved safely.",
   "computerViewer.acting": "Acting",
@@ -1418,6 +1511,7 @@ export const englishMessages = {
   "connectAccounts.reconnectLabel": "Reconnect {label}",
   "connectAccounts.reconnectNeeded": "Reconnect needed",
   "connectAccounts.reloadAccounts": "Reload accounts",
+  "connectAccounts.signInFromConnector": "Sign in again from its connector",
   "connectAccounts.thisRemovesLocalOpengeniAccess":
     "This removes local {product} access. It does not revoke consent at the provider.",
   "connectAccounts.yourConnections": "Your connections",
@@ -1468,6 +1562,7 @@ export const englishMessages = {
   "connectionTypePicker.connectionType": "Connection type",
   "connectionTypePicker.mcpServer": "MCP server",
   "connectPanel.authorizeConnection": "Authorize connection",
+  "connectPanel.backToConnections": "Back to connections",
   "connectPanel.connections": "Connections",
   "connectPanel.continueToServicename": "Continue to {serviceName}",
   "connectPanel.customConnection": "Custom connection",
@@ -1502,8 +1597,11 @@ export const englishMessages = {
   "connectSetup.connectionSetup": "Connection setup",
   "connectSetup.connectionSetupCouldNotContinue":
     "Connection setup could not continue. Refresh its status before trying again.",
+  "connectSetup.signInAsTheConnectedAccount": "Sign in as {account} to reconnect.",
+  "connectSetup.signInToTheSameAccount": "Sign in with the previously connected account.",
   "connectSetup.continue": "Continue",
   "connectSetup.copyAdminApprovalLink": "Copy approval link",
+  "connectSetup.copyMessageForIt": "Copy message for IT",
   "connectSetup.couldNotVerifyThisConnection":
     "Could not verify this connection. Check the key and server, then submit again. Nothing was connected.",
   "connectSetup.donTSeeYourOrganization":
@@ -1511,17 +1609,28 @@ export const englishMessages = {
   "connectSetup.enterConnectionDetails": "Enter connection details",
   "connectSetup.enterTheRequestedKey": "Enter the requested key",
   "connectSetup.microsoftAdminApprovalMaybe":
-    "Microsoft didn't grant access. If it asked for admin approval, send this link to your Microsoft 365 admin.",
+    "If Microsoft said an admin has to approve {product}, send your IT the message with the approval link. Otherwise, sign in again.",
   "connectSetup.microsoftAdminApprovalRequired":
-    "Send this link to your Microsoft 365 admin to approve access, then sign in again.",
+    "Your organization lets only an admin approve apps like this. Send your IT the message with the approval link. They approve it once for everyone, then you sign in again.",
+  "connectSetup.itMessageWithAppId":
+    "Hi! I'd like to connect {service} to {product}, but our organization only allows apps an admin has approved. Could you allow it? Its app (client) ID is {appId}.",
+  "connectSetup.itMessageWithLink":
+    "Hi! I'd like to connect {service} to {product}, but our organization requires an admin to approve the app first. Could you approve it with this link? You sign in with an admin account and can review what it asks for. It only has to be done once for everyone here.\n\n{link}",
+  "connectSetup.myWorkAccount": "my work account",
   "connectSetup.moreResourcesAreAvailableReview":
     "More resources are available. Review all pages before submitting a selection.",
   "connectSetup.noAccountPublicService": "No account (public service)",
   "connectSetup.nothingIsConnectedUntilThen":
     "Nothing is connected until then. You can close this and keep working.",
   "connectSetup.onlyYourWorkCanUse": "Only your work can use this connection.",
+  "connectSetup.openApprovalLinkAsAdmin": "Open approval link",
   "connectSetup.openProviderVerificationPageNew": "Open the sign-in page",
   "connectSetup.opensInNewTab": "(opens in a new tab)",
+  "connectSetup.organizationApprovalPossibleTitle": "Microsoft didn't give access",
+  "connectSetup.organizationApprovalRequiredTitle": "Your IT needs to approve {product} first",
+  "connectSetup.organizationApprovalUnfinished":
+    "If the sign-in page said an admin has to approve {product}, send your IT the message with the approval details. If you sent a request from that page instead, wait for IT to approve it. Then sign in again.",
+  "connectSetup.organizationApprovalUnfinishedTitle": "Didn't get to finish signing in?",
   "connectSetup.personalConnection": "Personal connection",
   "connectSetup.readyToConnect": "Ready to connect",
   "connectSetup.sendTheApprovalLinkTo": "Send the admin approval link to your Microsoft 365 admin.",
@@ -1530,9 +1639,10 @@ export const englishMessages = {
   "connectSetup.setupCouldNotContinueTryAgain": "Setup couldn't continue. You can try again.",
   "connectSetup.setupExpired": "Setup expired",
   "connectSetup.setupOutcomeNeedsChecking": "Setup outcome needs checking",
+  "connectSetup.showMessageForIt": "Show the message",
   "connectSetup.signInWindowClosed": "Sign-in window closed. You can try connecting again.",
   "connectSetup.theIntegrationSourceChangedReview":
-    "The integration source changed. Review the updated tools before adding them.",
+    "The connected tool source changed. Review the updated tools before adding them.",
   "connectSetup.trySigningInAgain": "Try signing in again",
   "connectSetup.verificationCode": "Verification code:",
   "connectSetup.verifyingConnection": "Verifying connection…",
@@ -1582,15 +1692,36 @@ export const englishMessages = {
   "desktopDictation.host.cantRecord": "This computer can't record audio.",
   "desktopDictation.host.couldNotStart": "Dictation couldn't start. Try again.",
   "desktopDictation.host.microphoneBlocked": "{product} isn't allowed to use the microphone.",
+  "desktopDictation.host.modelUnavailable":
+    "This shortcut's model isn't available. Choose another in Settings.",
+  "desktopDictation.host.modelUnavailableBrief": "This shortcut's model isn't available.",
+  "desktopDictation.host.modelUnavailableIn":
+    "{workspace} doesn't offer this shortcut's model. Choose another in Settings.",
+  "desktopDictation.host.modelUnavailableInBrief":
+    "{workspace} doesn't offer this shortcut's model.",
   "desktopDictation.host.needsCredits": "Voice input needs credits. Your speech is saved.",
+  "desktopDictation.host.noSound": "No sound came from the microphone. Try again.",
+  "desktopDictation.host.noSoundFrom": "No sound came from {microphone}. Try again.",
+  "desktopDictation.host.noSoundYet": "No sound from the microphone",
+  "desktopDictation.host.noSoundYetFrom": "No sound from {microphone}",
   "desktopDictation.host.notAllowed": "Voice input isn't allowed in this workspace.",
+  "desktopDictation.host.notInRegion":
+    "This model isn't available in your workspace's region. Your speech is saved.",
   "desktopDictation.host.notSaved": "The audio couldn't be saved. Try again.",
+  "desktopDictation.host.serviceOutOfCredit":
+    "The speech service is out of credit. Your speech is saved.",
   "desktopDictation.host.stopped": "Dictation stopped. Try again.",
   "desktopDictation.host.tooLong": "Too long to transcribe. Try a shorter one.",
   "desktopDictation.host.transcriptionFailed": "Transcription failed. Your speech is saved.",
   "desktopDictation.host.unreadable": "The audio couldn't be read. Try again.",
   "desktopDictation.host.usageLimit": "Usage limit reached. Your speech is saved.",
   "desktopDictation.host.voiceInputOff": "Voice input is off for this workspace.",
+  "desktopDictation.host.voiceInputOffIn":
+    "Voice input is off in {workspace}. Choose another workspace in Settings.",
+  "desktopDictation.host.voiceInputOffInBrief": "Voice input is off in {workspace}.",
+  "desktopDictation.host.workspaceGone":
+    "You're no longer in {workspace}. Choose a workspace in Settings.",
+  "desktopDictation.host.workspaceGoneBrief": "You're no longer in {workspace}.",
   "desktopDictation.settings.accessibilityDescription":
     "Lets {product} type the text into other apps. Without it, the text is only copied.",
   "desktopDictation.settings.accessibilityLabel": "Accessibility",
@@ -1623,11 +1754,17 @@ export const englishMessages = {
   "desktopDictation.settings.keyCombinationDescription": "Press the keys you want to use.",
   "desktopDictation.settings.languageDescription": "The language you speak with this shortcut.",
   "desktopDictation.settings.languageLabel": "Language",
-  "desktopDictation.settings.modelDescription":
-    "The speech-to-text model that hears this shortcut.",
+  "desktopDictation.settings.modelDescription": "Which model listens for this shortcut.",
   "desktopDictation.settings.modelLabel": "Model",
+  "desktopDictation.settings.modelNotOffered":
+    "This workspace doesn't offer this model. Choose another.",
+  "desktopDictation.settings.modelNotOfferedIn":
+    "{workspace} doesn't offer this model. Choose another.",
   "desktopDictation.settings.modelUnavailable": "Not available in this workspace now.",
+  "desktopDictation.settings.modelUnavailableIn": "Not offered in {workspace}.",
   "desktopDictation.settings.workspaceModel": "Workspace default",
+  "desktopDictation.settings.workspaceModelIn": "Default for {workspace}",
+  "desktopDictation.settings.workspaceModelPersonal": "Default for your Personal workspace",
   "desktopDictation.settings.modeHold": "Hold while speaking",
   "desktopDictation.settings.modeHoldDescription": "Dictates while you hold the keys down.",
   "desktopDictation.settings.modeLabel": "How the keys work",
@@ -1686,7 +1823,19 @@ export const englishMessages = {
   "desktopDictation.settings.vocabularyTermTooLong":
     "“{term}” is too long. Keep each to {max} characters.",
   "desktopDictation.settings.vocabularyTooMany": "Keep the list to {max} names and words.",
+  "desktopDictation.settings.workspaceDescription":
+    "Shortcut dictations go to this workspace and are billed to it, even when another one is open.",
+  "desktopDictation.settings.workspaceGone":
+    "You're no longer in {workspace}. Choose a workspace to keep dictating.",
+  "desktopDictation.settings.workspaceLabel": "Workspace",
+  "desktopDictation.settings.workspacePrivate": "Private",
+  "desktopDictation.settings.workspacePlaceholder": "Choose a workspace",
+  "desktopDictation.settings.workspaceSearch": "Search workspaces",
+  "desktopDictation.settings.workspaceVoiceOff":
+    "Voice input is off in {workspace}. Choose another workspace.",
+  "desktopDictation.settings.workspaceVoiceOffOption": "Voice input is turned off.",
   "desktopViewer.clickReturnControlOrCtrl": "· click Return control (or Ctrl+Alt+Shift)",
+  "desktopViewer.computerLimitReached": "Computer limit reached",
   "desktopViewer.connectingToTheDesktop": "Connecting to the desktop…",
   "desktopViewer.couldnTConnect": "Couldn’t connect",
   "desktopViewer.couldnTOpenDesktop": "Couldn’t open desktop",
@@ -1816,6 +1965,7 @@ export const englishMessages = {
   "fileBrowser.refreshTheFileListTo": "refresh the file list to try again",
   "fileBrowser.rename": "Rename",
   "fileBrowser.retry": "Retry",
+  "fileBrowser.showHiddenFiles": "Show hidden files",
   "fileBrowser.thisDirectoryIsEmpty": "This directory is empty",
   "fileBrowser.workspaceFiles": "Workspace files",
   "formDialog.cancel": "Cancel",
@@ -1828,7 +1978,6 @@ export const englishMessages = {
   "hooks.latestQuestion.theLatestQuestionIsChanging":
     "The latest question is changing queue state. Try again.",
   "hooks.latestQuestion.theLatestQuestionIsIn": "The latest question is in the prompt queue.",
-  "hooks.useBrowserFrameStream.browserViewLostConnection": "Browser view lost connection.",
   "hooks.useBrowserSession.noBrowserTabIsSelected": "No browser tab is selected.",
   "hooks.useBrowserSession.theBrowserPageChangedOpen":
     "The browser page changed. Open the options again.",
@@ -1847,8 +1996,6 @@ export const englishMessages = {
   "hooks.useComposer.seeAttachedContext": "(see attached context)",
   "hooks.useComposer.theDurableComposerDraftIs":
     "The durable composer draft is not ready for delivery.",
-  "hooks.useComposer.theMessageDraftCouldNot":
-    "The message draft could not be saved before delivery.",
   "hooks.useComposer.theRequestCouldNotBe":
     "The request could not be confirmed. Check its status before retrying.",
   "hooks.useComputerFrameStream.desktopViewLostConnection": "Desktop view lost connection.",
@@ -1861,7 +2008,6 @@ export const englishMessages = {
     "The displayed desktop frame is no longer selected.",
   "hooks.useComputerSession.theSelectedDesktopTargetIs":
     "The selected desktop target is no longer available.",
-  "hooks.useMachineChip.justNow": "just now",
   "hooks.useMachineChip.live": "Live",
   "hooks.useMachineChip.offline": "Offline",
   "hooks.useMachineChip.sleeping": "Sleeping",
@@ -1907,10 +2053,12 @@ export const englishMessages = {
   "humanInputDelegation.message": "Let the agent decide: {question}",
   "humanInputDelegation.messageWithMore": "Let the agent decide: {question} (+{more} more)",
   "humanInputForm.back": "Back",
+  "humanInputForm.less": "less",
   "humanInputForm.loadingTheExactSkillFiles": "Loading the exact Skill files…",
   "humanInputForm.loadTheExactSkillFiles": "Load the exact Skill files before saving.",
   "humanInputForm.loadTheExactSkillProposal":
     "Load the exact Skill proposal before approving permanent deletion.",
+  "humanInputForm.more": "more",
   "humanInputForm.next": "Next",
   "humanInputForm.otherAnswerForVisiblelabel": "{other} answer for {visibleLabel}",
   "humanInputForm.permanentlyDeletesThisSkillAnd":
@@ -1929,6 +2077,9 @@ export const englishMessages = {
     "This client cannot preview Skill files. Ask your administrator for a review-capable client.",
   "humanInputForm.thisQuestionCanTBe": "This question can't be answered here.",
   "humanInputForm.typeYourAnswer": "Type your answer…",
+  "humanInputModel.accessToken": "Access token",
+  "humanInputModel.agentSuggestedSaveTo":
+    "The agent suggested {requested}. This will be saved to {actual} instead.",
   "humanInputModel.apiKey": "API key",
   "humanInputModel.aStrongPasswordWillBe": "A strong password will be generated",
   "humanInputModel.chooseAtLeastMin": "Choose at least {min}.",
@@ -1938,11 +2089,14 @@ export const englishMessages = {
   "humanInputModel.chooseNoMoreThanOptions_one": "Choose no more than {count} option.",
   "humanInputModel.chooseNoMoreThanOptions_other": "Choose no more than {count} options.",
   "humanInputModel.chooseUpToMax": "Choose up to {max}.",
+  "humanInputModel.clientId": "Client ID",
+  "humanInputModel.clientSecret": "Client secret",
   "humanInputModel.collapse": "Collapse",
   "humanInputModel.deadlinePassed": "deadline passed",
   "humanInputModel.enterAValueForOther": "Enter a value for Other.",
   "humanInputModel.expand": "Expand",
   "humanInputModel.expires": "Expires",
+  "humanInputModel.forSite": "For {site}",
   "humanInputModel.generate": "Generate",
   "humanInputModel.hide": "Hide",
   "humanInputModel.inputRequired": "Input required",
@@ -1953,16 +2107,23 @@ export const englishMessages = {
   "humanInputModel.note": "Note",
   "humanInputModel.oneTimeCode": "One-time code",
   "humanInputModel.onlyMe": "Only me",
+  "humanInputModel.onlyMeDescription":
+    "Your private vault. Your agents can reuse it in other chats.",
   "humanInputModel.optional": "Optional",
   "humanInputModel.other": "Other",
+  "humanInputModel.password": "Password",
+  "humanInputModel.pin": "PIN",
+  "humanInputModel.privateVaultName": "Private",
   "humanInputModel.savedToVaultnameItemname": "Saved to {vaultName} › {itemName}",
   "humanInputModel.savesToTheVaultVault": "Saves to the {vault} vault",
   "humanInputModel.savesToTheWorkspaceVault": "Saves to the workspace vault",
-  "humanInputModel.savesToThisTask": "Saves to this task",
+  "humanInputModel.savesToThisTask": "Saves to this chat",
   "humanInputModel.savesToYourPrivateVault": "Saves to your private vault",
   "humanInputModel.saveTo": "Save to",
+  "humanInputModel.saveToRequested": "Suggested",
   "humanInputModel.sendAnswer": "Send answer",
   "humanInputModel.sendAnswers": "Send answers",
+  "humanInputModel.sharedVaultName": "Shared",
   "humanInputModel.show": "Show",
   "humanInputModel.skip": "Skip",
   "humanInputModel.submitting": "Submitting…",
@@ -1971,14 +2132,21 @@ export const englishMessages = {
   "humanInputModel.thisDoesnTMatchThe":
     "This doesn't match the expected format. You can still send it.",
   "humanInputModel.thisQuestionIsRequired": "This question is required.",
-  "humanInputModel.thisTask": "this task",
-  "humanInputModel.thisTask2": "This task",
+  "humanInputModel.thisTask": "this chat",
+  "humanInputModel.taskVaultName": "Task",
+  "humanInputModel.thisTask2": "This chat",
+  "humanInputModel.thisTaskDescription": "Only this chat and the agents it starts can use it.",
   "humanInputModel.thisWorkspace": "this workspace",
-  "humanInputModel.thisWorkspace2": "This workspace",
+  "humanInputModel.thisWorkspace2": "Workspace",
+  "humanInputModel.thisWorkspaceDescription":
+    "Everyone in this workspace and their agents can use it.",
+  "humanInputModel.token": "Token",
   "humanInputModel.undo": "Undo",
+  "humanInputModel.username": "Username",
   "humanInputModel.youCanTSaveTo":
     "You can't save to {requested}, so it will be saved to {actual}.",
   "humanInputModel.yourAgentIsDeciding": "Your agent is deciding",
+  "humanInputModel.yourLoginForSite": "Your login for {site}",
   "identityLinkAccounts.couldNotUpdateAccountLinks":
     "Could not update account links. Reload to see current access.",
   "identityLinkAccounts.expiresLocalestring": "Expires {localeString}.",
@@ -2071,6 +2239,13 @@ export const englishMessages = {
     "API usage uses credits, not your plan credit. Ask an organization owner to add credits.",
   "lib.format.apiCreditsRequiredHeadline":
     "API usage uses credits, not your plan credit. Add credits to continue.",
+  "lib.format.apiCreditsUnavailable": "No credits are available for API use.",
+  "lib.format.modelCreditsUnavailable": "There aren't enough credits for this model.",
+  "lib.format.ownKeyCreditsUnavailable": "No credits are available for using your own key.",
+  "lib.format.ownKeyUnavailableOnPlan":
+    "Your organization's plan doesn't include using your own key.",
+  "lib.format.subscriptionUnavailableOnPlan":
+    "Your organization's plan doesn't include using your own subscription.",
   "lib.format.byokPaidCreditRequired":
     "Add credits to use your own key. The conversation is preserved.",
   "lib.format.byokPaidCreditRequiredAskOwner":
@@ -2084,47 +2259,49 @@ export const englishMessages = {
   "lib.format.capacityRecoveryExhausted":
     "The connected subscription kept running out of capacity, so automatic retries stopped. Retry, or send a message to continue, once it has capacity again.",
   "lib.format.composerApiCreditsRequired":
-    "API usage uses credits, not your plan credit. Add credits to continue. Your message and attachments are saved.",
+    "API usage uses credits, not your plan credit. Add credits to continue.",
   "lib.format.composerApiCreditsRequiredAskOwner":
-    "API usage uses credits, not your plan credit. Ask an organization owner to add credits. Your message and attachments are saved.",
-  "lib.format.composerByokPaidCreditRequired":
-    "Add credits to use your own key. Your message and attachments are saved.",
+    "API usage uses credits, not your plan credit. Ask an organization owner to add credits.",
+  "lib.format.composerByokPaidCreditRequired": "Add credits to use your own key.",
   "lib.format.composerByokPaidCreditRequiredAskOwner":
-    "Ask an organization owner to add credits to use your own key. Your message and attachments are saved.",
-  "lib.format.composerByokUpgradeRequired":
-    "Upgrade to Pro to use your own key. Your message and attachments are saved.",
+    "Ask an organization owner to add credits to use your own key.",
+  "lib.format.composerByokUpgradeRequired": "Upgrade to Pro to use your own key.",
   "lib.format.composerByokUpgradeRequiredAskOwner":
-    "Ask an organization owner to upgrade to Pro to use your own key. Your message and attachments are saved.",
-  "lib.format.composerSubscriptionUpgradeRequired":
-    "Upgrade to Pro to use your own subscription. Your message and attachments are saved.",
+    "Ask an organization owner to upgrade to Pro to use your own key.",
+  "lib.format.composerSubscriptionUpgradeRequired": "Upgrade to Pro to use your own subscription.",
   "lib.format.composerSubscriptionUpgradeRequiredAskOwner":
-    "Ask an organization owner to upgrade to Pro to use your own subscription. Your message and attachments are saved.",
+    "Ask an organization owner to upgrade to Pro to use your own subscription.",
   "lib.format.days": "{count}d",
   "lib.format.hours": "{count}h",
   "lib.format.messageReferenceCorrelationid": "{message} Reference: {correlationId}.",
   "lib.format.minutes": "{count}m",
   "lib.format.accountUnavailable":
-    "A selected connector account is unavailable. Review accounts in + → Connectors, then edit and send your saved message.",
+    "A selected connector account is unavailable. Review accounts in + → Connectors, then edit and send your message.",
+  "lib.format.sandboxUnavailableInApp": "The sandbox is unavailable for this organization.",
+  "lib.format.providerPaymentUnavailable": "The model provider couldn’t bill this request.",
   "lib.format.modelUnavailable":
-    "This chat's model is no longer available. Choose another model to continue. Your message is saved.",
-  "lib.format.newChatModelUnavailable":
-    "This model isn't available to you. Choose another model. Your message is saved.",
+    "This chat's model is no longer available. Choose another model to continue.",
+  "lib.format.newChatModelUnavailable": "This model isn't available to you. Choose another model.",
   "lib.format.modelPolicyCredits":
-    "This model uses credits, which are off in this workspace. Choose a model paid by a subscription or API key. Your message is saved.",
+    "This model uses credits, which are off in this workspace. Choose a model paid by a subscription or API key.",
   "lib.format.modelPolicyRefused":
-    "This workspace's model policy doesn't allow this model. Choose another model. Your message is saved.",
+    "This workspace's model policy doesn't allow this model. Choose another model.",
+  "lib.format.repositoryUnavailable":
+    "{repository} is no longer available to this workspace. Remove the repository from this chat, or restore its GitHub access, then retry.",
+  "lib.format.repositoriesUnavailable":
+    "These repositories are no longer available to this workspace: {repositories}. Remove them from this chat, or restore their GitHub access, then retry.",
+  "lib.format.someRepositoryUnavailable":
+    "A repository in this chat is no longer available to this workspace. Remove it from this chat, or restore its GitHub access, then retry.",
   "lib.format.now": "now",
   "lib.format.speedUnavailable":
-    "This model can't run at the selected speed. Choose another speed. Your message is saved.",
+    "This model can't run at the selected speed. Choose another speed.",
   "lib.format.outOfCreditsThisWorkspace":
     "There aren't enough credits for this model. Add credits, or choose another model. The conversation is preserved.",
   "lib.format.providerBlockedRequest": "The model provider blocked this request.",
   "lib.format.providerBlockedRequestDetail": "The model provider blocked this request. {detail}",
   "lib.format.reconcileBeforeRetry":
     "This client cannot safely retry this uncertain request after remount; reconcile the session before sending again.",
-  "lib.format.seconds": "{count}s",
-  "lib.format.sessionUsageLimitReached":
-    "This task's usage limit is reached. Your message is saved.",
+  "lib.format.sessionUsageLimitReached": "This task's usage limit is reached.",
   "lib.format.subscriptionUpgradeRequired":
     "Upgrade to Pro to use your own subscription. The conversation is preserved.",
   "lib.format.subscriptionUpgradeRequiredAskOwner":
@@ -2137,20 +2314,16 @@ export const englishMessages = {
   "lib.format.theServiceEncounteredADatabase": "The service encountered a database error.",
   "lib.format.thisClientCannotResumeThe":
     "This client cannot resume the workspace. Ask your administrator for a control-capable client.",
-  "lib.format.thisSiteSAssistantCan":
-    "This Site's assistant can't do that for you. Your message is saved.",
-  "lib.format.thisSiteSAssistantHas":
-    "This Site's assistant has reached its usage limit for now. Your message is saved.",
-  "lib.format.thisSiteSAssistantIs":
-    "This Site's assistant is busy. Try again in a moment. Your message is saved.",
-  "lib.format.thisSiteSAssistantIs2":
-    "This Site's assistant is paused for visitors right now. Your message is saved.",
+  "lib.format.thisSiteSAssistantCan": "This app's assistant can't do that for you.",
+  "lib.format.thisSiteSAssistantHas": "This app's assistant has reached its usage limit for now.",
+  "lib.format.thisSiteSAssistantIs": "This app's assistant is busy. Try again in a moment.",
+  "lib.format.thisSiteSAssistantIs2": "This app's assistant is paused for visitors right now.",
   "lib.format.usageLimitReachedAWorkspace":
     "Usage limit reached. A workspace admin can raise this limit. Your draft is preserved.",
   "lib.format.workspaceUsageLimitReachedAn":
     "Workspace usage limit reached. An organization admin can raise the workspace budget. Your draft is preserved.",
   "lib.format.yourOrganizationDoesnTHave":
-    "There aren't enough credits for this model. Add credits, or choose another model. Your message and attachments are saved.",
+    "There aren't enough credits for this model. Add credits, or choose another model.",
   "lib.providerRecovery.anImageFromEarlierIn":
     "An image from earlier in this conversation can't be read from storage",
   "lib.providerRecovery.opengeniToolServiceUnavailable":
@@ -2178,6 +2351,8 @@ export const englishMessages = {
   "lib.providerRecovery.opengeniIsPreparingTheSandbox": "{product} is preparing the sandbox",
   "lib.providerRecovery.opengeniIsRecoveringTheSandbox": "{product} is recovering the sandbox",
   "lib.providerRecovery.opengeniIsSavingTheSandbox": "{product} is saving the sandbox workspace",
+  "lib.providerRecovery.yourPlanSRunningComputerLimit":
+    "Your organization is running as many computers as its plan allows; this task continues when one frees up",
   "lib.providerRecovery.opengeniRetriedTimesWithoutSuccess_one":
     "{product} retried {count} time without success.",
   "lib.providerRecovery.opengeniRetriedTimesWithoutSuccess_other":
@@ -2195,6 +2370,62 @@ export const englishMessages = {
     "The workspace machine couldn't start programs, so it was restarted",
   "lib.providerRecovery.tryAgainInAFew": "Try again in a few minutes, or switch to another model.",
   "lib.providerRecovery.tryAgainInAFew2": "Try again in a few minutes.",
+  "lib.subscriptionFailure.acceptedAuthorityUnavailable":
+    "This work was accepted before the account move and its account access couldn’t be carried. Send it again.",
+  "lib.subscriptionFailure.accountAccessLost":
+    "This session lost access to the account it was running on. Send a new message to continue on an account it can use.",
+  "lib.subscriptionFailure.accountNeedsSignIn":
+    "The account serving this session needs a new sign-in. Reconnect it or choose another account, then send a new message.",
+  "lib.subscriptionFailure.accountPlanExcludesModel":
+    "The account serving this session can’t use this model on its current plan. Choose another model or account, then send a new message.",
+  "lib.subscriptionFailure.accountRefusedRequest":
+    "The account serving this session refused this request. Check the account’s access or choose another account, then send a new message.",
+  "lib.subscriptionFailure.codexPlanNoCapacity":
+    "The ChatGPT plans available to this chat don’t provide Codex capacity for this model. Connect an account with access or switch to another model.",
+  "lib.subscriptionFailure.codexReloginRequired":
+    "The Codex account needs a new sign-in. It must be reconnected.",
+  "lib.subscriptionFailure.codexRateLimited":
+    "Codex is rate-limited. This turn continues automatically when an account has capacity again.",
+  "lib.subscriptionFailure.coreUnsupported":
+    "This isn’t available for subscriptions on this server yet.",
+  "lib.subscriptionFailure.failoverExhausted":
+    "Accounts refused this turn too many times in a row. Send a new message after checking the accounts’ health or capacity.",
+  "lib.subscriptionFailure.includedUsageExhausted":
+    "This account’s included Codex usage is used up. Extra credits are protected.",
+  "lib.subscriptionFailure.leaseBusyExhausted":
+    "A previous attempt of this turn kept holding its account, so the turn stopped. Send a new message to try again.",
+  "lib.subscriptionFailure.modelAccountFailoverExhausted":
+    "Model accounts reached this turn’s failover limit. Send a new message after checking the accounts’ health or capacity.",
+  "lib.subscriptionFailure.modelNotAllowed":
+    "This model isn’t allowed for the subscriptions available here.",
+  "lib.subscriptionFailure.noEligibleCapacity":
+    "No subscription has capacity for this turn right now. Send a new message once an account is available again.",
+  "lib.subscriptionFailure.noSubscriptionPlanIncludesModel":
+    "None of the subscriptions available to this turn can run {model}. Choose another model or connect a subscription whose plan includes it.",
+  "lib.subscriptionFailure.pinnedAccountDisabled":
+    "The account pinned to this chat is turned off. Turn it back on, choose another account, or switch the chat to automatic. Waiting alone won’t fix this.",
+  "lib.subscriptionFailure.pinnedAccountIneligible":
+    "The account chosen for this session can no longer serve this work. Choose another account or switch the session back to automatic.",
+  "lib.subscriptionFailure.pinnedAccountUnavailable":
+    "This chat is pinned to an account that has no capacity right now. Switch the chat back to automatic account choice to continue on another account, or send a new message once that account has room again.",
+  "lib.subscriptionFailure.providerLocked":
+    "This session is tied to a provider that has no capacity right now. Send a new message once an account is available again.",
+  "lib.subscriptionFailure.usageLimitReached":
+    "The ChatGPT/Codex subscription usage limit has been reached. You can switch this session to a different model in the meantime, or wait for the limit to reset.",
+  "lib.subscriptionFailure.usageLimitReachedResetsAt":
+    "The ChatGPT/Codex subscription usage limit has been reached. Access resets at {time}. You can switch this session to a different model in the meantime, or wait for the limit to reset.",
+  "lib.subscriptionFailure.waitAcceptedAuthorityUnavailable":
+    "This work was accepted before the account move and its account access couldn’t be carried. Send it again to continue.",
+  "lib.subscriptionFailure.waitModelNotAllowed":
+    "This model isn’t allowed for the subscriptions available here. This turn continues if that changes.",
+  "lib.subscriptionFailure.waitNoEligibleCapacity":
+    "No subscription has capacity for this turn right now. It continues automatically when an account is available.",
+  "lib.subscriptionFailure.waitPinnedAccountIneligible":
+    "The account chosen for this session can no longer serve this work. This turn continues once another account is chosen or the session is switched back to automatic.",
+  "lib.subscriptionFailure.waitPinnedAccountUnavailable":
+    "This chat is pinned to an account that has no capacity right now. It continues by itself when that account has room again, or sooner on another account once the chat is switched back to automatic account choice.",
+  "lib.subscriptionFailure.waitProviderLocked":
+    "This session is tied to a provider that has no capacity right now. It continues automatically when an account is available.",
   "lib.transientRetry.actionMayNotHaveGoneThrough":
     "{product} is updating, so that may not have gone through. Try again in a moment.",
   "lib.transientRetry.opengeniIsUpdatingWeLl":
@@ -2218,7 +2449,7 @@ export const englishMessages = {
   "machineCard.switching": "Switching…",
   "machineCard.telemetry": "Telemetry",
   "machineCard.unavailable": "Unavailable",
-  "machineCard.updatedSampledagoAgo": "Updated {sampledAgo} ago",
+  "machineCard.updatedWhen": "Updated {when}",
   "machineDockBar.anotherSessionIs": "another session is",
   "machineDockBar.onThisMachineTheySee":
     "on this machine. They see the same terminal, files, and desktop.",
@@ -2243,6 +2474,15 @@ export const englishMessages = {
   "machineInputDisplay.agentWaitingForCapacity": "Agent waiting for capacity",
   "machineInputDisplay.automationRun": "Automation run",
   "machineInputDisplay.automationRunsCount_other": "{count} automation runs",
+  /**
+   * The one line a chat shows when an automation acted in it: the automation's
+   * name, then what the event that started it says, e.g. "New task assigned:
+   * Replace the gutter".
+   */
+  "machineInputDisplay.automationRunWhat": "{name}: {what}",
+  /** As above when several events started the run; count is the others. */
+  "machineInputDisplay.automationRunWhatAndMore_one": "{name}: {what} and {count} more",
+  "machineInputDisplay.automationRunWhatAndMore_other": "{name}: {what} and {count} more",
   "machineInputDisplay.commandResultReceived": "Command result received",
   "machineInputDisplay.commandResultsReceivedCount_other": "{count} command results received",
   "machineInputDisplay.countTimesLabel": "{count}× {label}",
@@ -2278,6 +2518,11 @@ export const englishMessages = {
   "machineInputDisplay.videoUpdatesCount_other": "{count} video updates",
   "machineInputDisplay.waitEnded": "Wait ended",
   "machineInputDisplay.waitsEndedCount_other": "{count} waits ended",
+  "machineRequest.state.connecting": "Connecting",
+  "machineRequest.state.offline": "Offline",
+  "machineRequest.state.online": "Online",
+  "machineRequest.state.onlineNoDisplay": "Online · no display",
+  "machineRequest.state.reconnecting": "Reconnecting",
   "machineMetrics.cpu": "CPU",
   "machineMetrics.disk": "Disk",
   "machineMetrics.gpu": "GPU",
@@ -2313,7 +2558,6 @@ export const englishMessages = {
     "Members can use it in the workspaces it's available in.",
   "machines.machineDetail.organizationOwnersChooseWhere":
     "Organization owners and admins choose the workspaces it works in.",
-  "machines.machineDetail.justNow": "just now",
   "machines.machineDetail.keptOutExtraCopiesOf_one": "Kept out {count} extra copy of the agent",
   "machines.machineDetail.keptOutExtraCopiesOf_other": "Kept out {count} extra copies of the agent",
   "machines.machineDetail.lastSeen": "Last seen",
@@ -2324,7 +2568,6 @@ export const englishMessages = {
   "machines.machineDetail.removeMachine": "Remove machine",
   "machines.machineDetail.removeMachineName": "Remove machine {name}",
   "machines.machineDetail.sampled": "Sampled",
-  "machines.machineDetail.sampledagoAgo": "{sampledAgo} ago",
   "machines.machineDetail.starting": "Starting…",
   "machines.machineDetail.thisWorkspace": "This workspace",
   "machines.machineDetail.whoCanUseIt": "Who can use it?",
@@ -2488,9 +2731,10 @@ export const englishMessages = {
   "markdown.openArtifact": "Open artifact",
   "markdown.openChat": "Open chat",
   "markdown.openFile": "Open file",
+  "markdown.openMeeting": "Open meeting",
   "markdown.openPath": "Open {path}",
   "markdown.openPathAtLineLine": "Open {path} at line {line}",
-  "markdown.openSite": "Open Site",
+  "markdown.openSite": "Open app",
   "markdown.previewIncomplete": "Preview incomplete",
   "markdown.previewUnavailable": "(preview unavailable)",
   "markdown.showFormattedMessage": "Show formatted message",
@@ -2499,9 +2743,10 @@ export const englishMessages = {
   "markdown.thisFileNeedsAWorkspace": "This file needs a workspace-aware host to open",
   "markdown.thisLinkIsUnavailable": "This link is unavailable",
   "markdown.thisMatchIsNoLonger": "This match is no longer in the message source.",
+  "markdown.thisMeetingNeedsAWorkspace": "This meeting link needs a workspace-aware host to open",
   "markdown.thisSandboxFileReferenceIs": "This sandbox file reference is invalid",
   "markdown.thisSandboxFileRequiresA": "This sandbox file requires a session-aware handler",
-  "markdown.thisSiteNeedsAWorkspace": "This Site needs a workspace-aware host to open",
+  "markdown.thisSiteNeedsAWorkspace": "This app needs a workspace-aware host to open",
   "mcpConnectionStatus.connect": "Connect",
   "mcpConnectionStatus.connected": "Connected",
   "mcpConnectionStatus.reviewConnection": "Review connection",
@@ -2552,8 +2797,8 @@ export const englishMessages = {
   "meetings.detailPage.displaynameSVoiceWillBe": "{displayName}'s voice will be remembered",
   "meetings.detailPage.enterAWholeNumberFrom": "Enter a whole number from 1 to 32.",
   "meetings.detailPage.error": "Error",
-  "meetings.detailPage.everyoneInThisWorkspaceCan": "Everyone in the workspace can open it.",
   "meetings.detailPage.failed": "Failed",
+  "meetings.detailPage.importedTranscript": "Imported transcript",
   "meetings.detailPage.itMayHaveBeenDeleted":
     "It may have been deleted, or only the person who recorded it can open it.",
   "meetings.detailPage.itSStillBeingRecorded":
@@ -2566,6 +2811,8 @@ export const englishMessages = {
   "meetings.detailPage.loadingMeeting": "Loading meeting",
   "meetings.detailPage.makesANewTranscriptNotesToo":
     "Makes a new transcript from the audio. Speaker names carry over, and notes written automatically that no one has changed are written again. Corrected words don't carry over.",
+  "meetings.detailPage.replacesTheTranscriptBeingMade":
+    "Stops the transcript being made now and makes a new one from the audio.",
   "meetings.detailPage.numberOfSpeakers": "Number of speakers",
   "meetings.detailPage.me": "Me",
   "meetings.detailPage.meetings": "Meetings",
@@ -2588,7 +2835,6 @@ export const englishMessages = {
   "meetings.detailPage.onlyDoThisIfValue":
     "Only do this if {value} agreed. Later meetings will suggest their name when they speak. Only a voice profile is kept, never audio, and it can be forgotten in Settings.",
   "meetings.detailPage.onlyMe": "Only me",
-  "meetings.detailPage.onlyYouCanOpenIt": "Only you can open it.",
   "meetings.detailPage.onlyYouCanSeeThis": "Only you can see this now",
   "meetings.detailPage.preview": "Preview",
   "meetings.detailPage.rememberMyVoice": "Remember my voice",
@@ -2608,6 +2854,9 @@ export const englishMessages = {
   "meetings.detailPage.couldnTTryAgainReload":
     "Couldn't try again from here. Reload the page and the upload carries on.",
   "meetings.detailPage.sharedWithTheWorkspace": "Shared with the workspace",
+  /** The heading over the workspaces a meeting can be shared with. */
+  "meetings.detailPage.shareWith": "Share with",
+  "meetings.detailPage.sharedWithWorkspace": "Shared with {workspace}",
   /** A person's own Only me meeting opened from another workspace of the same organization. */
   "meetings.detailPage.onlyMeRecordedIn": "Only me · recorded in {workspace}",
   /** The meeting menu item that opens where the owner's Only me meeting works. */
@@ -2743,6 +2992,7 @@ export const englishMessages = {
   "meetings.liveTranscript.reconnectingTheLiveTextThe":
     "Reconnecting live text. Recording continues.",
   "meetings.liveTranscript.you": "You",
+  "meetings.notes.afterTranscript": "Notes are written from the transcript once it's ready.",
   "meetings.notes.cancel": "Cancel",
   "meetings.notes.changedMeanwhile":
     "Someone else changed these notes while you were editing. Saving replaces their changes.",
@@ -2751,6 +3001,9 @@ export const englishMessages = {
   "meetings.notes.copy": "Copy",
   "meetings.notes.couldNotCopy": "Couldn't copy the notes",
   "meetings.notes.couldNotSave": "Couldn't save the notes",
+  "meetings.notes.couldNotWrite": "Couldn't write the notes",
+  "meetings.notes.couldNotWriteDetail":
+    "The chat writing them stopped with an error. Open it to see why, or write them yourself.",
   "meetings.notes.edit": "Edit",
   "meetings.notes.edited": "Edited · {time}",
   "meetings.notes.editorLabel": "Meeting notes",
@@ -2759,17 +3012,23 @@ export const englishMessages = {
   "meetings.notes.empty": "No notes yet.",
   "meetings.notes.markdownHint": "Markdown works here.",
   "meetings.notes.notepad": "Notepad",
+  /** A meeting shared with you whose notepad nobody wrote in. */
+  "meetings.notes.notepadEmpty": "Nothing in the notepad.",
   "meetings.notes.notepadFailed": "Couldn't save",
   "meetings.notes.notepadPlaceholder": "Jot down notes as you go",
   "meetings.notes.notepadRetry": "Try saving again",
   "meetings.notes.notepadSaved": "Saved",
   "meetings.notes.notepadSaving": "Saving…",
+  "meetings.notes.nothingWritten": "No notes were written",
+  "meetings.notes.nothingWrittenDetail": "The chat finished without saving notes for this meeting.",
   "meetings.notes.openChat": "Open the chat",
   "meetings.notes.save": "Save",
   "meetings.notes.saveAnyway": "Save anyway",
   "meetings.notes.saved": "Notes saved",
   "meetings.notes.title": "Notes",
   "meetings.notes.write": "Write notes",
+  "meetings.notes.writing": "Writing notes from the transcript…",
+  "meetings.notes.writingSlow": "Still writing notes. This is taking longer than usual.",
   "meetings.notes.writtenByAgent": "Written by an agent · {time}",
   "meetings.player.backCountSeconds_one": "Back {count} second",
   "meetings.player.backCountSeconds_other": "Back {count} seconds",
@@ -2782,6 +3041,7 @@ export const englishMessages = {
   "meetings.player.playbackSpeedRate": "Playback speed {rate}×",
   "meetings.player.position": "Position",
   "meetings.player.rate": "{rate}×",
+  "meetings.recorderPanel.allowMicrophone": "Allow microphone",
   "meetings.recorderPanel.allowMicrophoneAccessForThis":
     "Allow microphone access for this site in your browser's address bar or settings, then start again.",
   "meetings.recorderPanel.allowThisAppToUse":
@@ -2795,6 +3055,8 @@ export const englishMessages = {
   "meetings.recorderPanel.canTRecordComputerAudio": "Can't record computer audio",
   "meetings.recorderPanel.capturingwhatValue": "{capturingWhat} {value}",
   "meetings.recorderPanel.computerAudio": "Computer audio",
+  "meetings.recorderPanel.computerAudioInSentence": "computer audio",
+  "meetings.recorderPanel.couldNotReconnect": "Couldn't start that audio again",
   "meetings.recorderPanel.computerAudioDidnTStart":
     "Computer audio didn't start. Start again, or record without computer audio.",
   "meetings.recorderPanel.computerAudioIsnTAllowed": "Computer audio isn't allowed",
@@ -2810,6 +3072,20 @@ export const englishMessages = {
   "meetings.recorderPanel.liveTextIsnTAvailable":
     "No live text this time.{value} You still get the transcript after you stop.",
   "meetings.recorderPanel.liveTranscript": "Live transcript",
+  "meetings.recorderPanel.lostComputerAudio":
+    "Computer audio stopped, so the call isn't being recorded.",
+  "meetings.recorderPanel.lostMicrophoneOff":
+    "Your voice isn't being recorded: microphone access was turned off.",
+  "meetings.recorderPanel.lostMicrophoneWaiting":
+    "Your voice isn't being recorded: no microphone is connected. Recording picks up again as soon as one is.",
+  "meetings.recorderPanel.lostReasonComputerAudio": "computer audio stopped",
+  "meetings.recorderPanel.lostReasonJoin": ", and ",
+  "meetings.recorderPanel.lostReasonMicrophoneOff": "microphone access is off",
+  "meetings.recorderPanel.lostReasonMicrophoneWaiting":
+    "no microphone is connected (it comes back by itself when one is)",
+  "meetings.recorderPanel.lostReasonTabAudio": "tab sharing ended",
+  "meetings.recorderPanel.lostTabAudio": "Tab sharing ended, so the call isn't being recorded.",
+  "meetings.recorderPanel.lostTrackStillRecording": "{lost} {track} is still recording.",
   "meetings.recorderPanel.meetingLanguage": "Meeting language",
   "meetings.recorderPanel.meetingTitle": "Meeting title",
   "meetings.recorderPanel.microphone": "Microphone",
@@ -2817,15 +3093,18 @@ export const englishMessages = {
   "meetings.recorderPanel.microphoneOnlySoPeopleOn":
     "Microphone only: other people on a call won't be heard.",
   "meetings.recorderPanel.nameIt": "Name it",
+  "meetings.recorderPanel.nothingRecordingReasons": "Nothing is being recorded. {reasons}.",
+  "meetings.recorderPanel.noSoundReachesTheMicrophone":
+    "No sound is reaching the microphone. It may be muted, or the wrong one is selected. Check its mute switch, and the microphone chosen in your browser's site settings and your computer's sound settings.",
+  "meetings.recorderPanel.noSoundReachesTheMicrophoneApp":
+    "No sound is reaching the microphone. It may be muted, or the wrong one is selected. Check its mute switch, and the input chosen in your computer's sound settings.",
+  "meetings.recorderPanel.notRecording": "Not recording",
   "meetings.recorderPanel.nameThisMeeting": "Name this meeting",
   "meetings.recorderPanel.nameThisMeetingOptional": "Name this meeting, or it's named for you",
   "meetings.recorderPanel.namedForYou": "Named for you",
   "meetings.recorderPanel.newRecording": "New recording",
   "meetings.recorderPanel.noLiveTranscriptionProviderIs":
     "Live transcription isn't set up. Ask an admin to connect it.",
-  "meetings.recorderPanel.microphoneDisconnected": "Microphone disconnected",
-  "meetings.recorderPanel.microphoneDisconnectedNothingIsRecorded":
-    "Nothing is being recorded. Recording continues by itself when a microphone is back.",
   "meetings.recorderPanel.noMicrophoneFound": "No microphone found",
   "meetings.recorderPanel.noSoundServerIsRunning":
     "No sound server (PipeWire or PulseAudio) is running. Start one, or record without computer audio.",
@@ -2835,9 +3114,24 @@ export const englishMessages = {
     "Offline. Recording continues and uploads when you're back online.",
   "meetings.recorderPanel.notUploadingNoConnectionThe":
     "Offline. The audio uploads when you're back online.",
+  "meetings.recorderPanel.cantUploadRightNowRecording":
+    "Can't upload right now. Recording continues, and the audio is kept on this device and keeps retrying.",
+  "meetings.recorderPanel.cantUploadRightNowThe":
+    "Can't upload right now. The audio is kept on this device and keeps retrying.",
   "meetings.recorderPanel.pause": "Pause",
   "meetings.recorderPanel.paused": "Paused",
+  "meetings.recorderPanel.pausedComputerAudio":
+    "Paused. Computer audio stopped, so after you resume only {track} will be recorded.",
+  "meetings.recorderPanel.pausedLostReasons":
+    "Paused. {reasons}. Until one is back, nothing will be recorded when you resume.",
+  "meetings.recorderPanel.pausedMicrophoneOff":
+    "Paused. Microphone access is off, so after you resume only {track} will be recorded.",
+  "meetings.recorderPanel.pausedMicrophoneWaiting":
+    "Paused. No microphone is connected. Connect one before you resume, or only {track} will be recorded.",
+  "meetings.recorderPanel.pausedTabAudio":
+    "Paused. Tab sharing ended, so after you resume only {track} will be recorded.",
   "meetings.recorderPanel.pausedNothingIsHeardUntil": "Paused.",
+  "meetings.recorderPanel.recordComputerAudioAgain": "Record computer audio",
   "meetings.recorderPanel.recording": "Recording.",
   "meetings.recorderPanel.recording2": "Recording",
   "meetings.recorderPanel.recordingNotUploading": "Recording · not uploading",
@@ -2873,7 +3167,9 @@ export const englishMessages = {
     "Starting… Allow the microphone if asked.",
   "meetings.recorderPanel.startRecording": "Start recording",
   "meetings.recorderPanel.stop": "Stop",
+  "meetings.recorderPanel.shareTabAgain": "Share tab again",
   "meetings.recorderPanel.tabAudio": "Tab audio",
+  "meetings.recorderPanel.tabAudioInSentence": "tab audio",
   "meetings.recorderPanel.takeNotes": "Take notes",
   "meetings.recorderPanel.theLiveTranscriptAddsAbout": "About ${value} per hour.",
   "meetings.recorderPanel.theLiveTranscriptionAccountHas":
@@ -2892,6 +3188,11 @@ export const englishMessages = {
     "This browser can't share a tab's audio. Record with the microphone only, or use Chrome or Edge on a computer.",
   "meetings.recorderPanel.thisComputerCanTRecordItsOwnAudio":
     "This computer can't record its own audio. Record without computer audio instead.",
+  "meetings.recorderPanel.trackAccessOff": "Access off",
+  "meetings.recorderPanel.trackDisconnected": "Disconnected",
+  "meetings.recorderPanel.trackRecordingAgain": "{track} is recording again.",
+  "meetings.recorderPanel.trackSharingEnded": "Sharing ended",
+  "meetings.recorderPanel.trackStopped": "Stopped",
   "meetings.recorderPanel.uploaded": "Uploaded",
   "meetings.recorderPanel.uploadFailedMessage": "Upload failed: {message}",
   "meetings.recorderPanel.uploadfailurereasonTheRecordingIsSaved":
@@ -2903,6 +3204,7 @@ export const englishMessages = {
     "Use a current version of Chrome, Edge, Safari or Firefox to record meetings.",
   "meetings.recorderPanel.whenYourBrowserAsksWhat":
     "When your browser asks what to share, pick the meeting tab and turn on Share tab audio. Or record without it.",
+  "meetings.recorderPanel.yourMicrophone": "your microphone",
   "meetings.recorderPanel.youCanUseOtherPages": "Closing this tab stops the recording.",
   "meetings.recorderPanel.youNoLongerHavePermission":
     "You no longer have permission to add recordings to this workspace.",
@@ -2956,6 +3258,9 @@ export const englishMessages = {
     "This organization's policy doesn't allow this model. Try another model.",
   "meetings.recordings.errorTimedOut":
     "Transcribing took too long and was stopped. Try again, or try another model.",
+  "meetings.recordings.errorWorkerStopped":
+    "The server kept stopping while it transcribed this meeting, most likely for lack of memory. Try again later, or ask whoever runs this server.",
+  "meetings.recordings.errorSuperseded": "Replaced by a newer transcript before it finished.",
   "meetings.recordings.errorUnknown":
     "Something went wrong while transcribing. Try again, or pick another model.",
   /** A speaker nobody has named yet. */
@@ -3128,9 +3433,23 @@ export const englishMessages = {
   "meetings.transcript.name": "Name",
   "meetings.transcript.nameChangeWhoThisIs": "{name}, change who this is",
   "meetings.transcript.nameNameThisSpeaker": "{name}, name this speaker",
+  /**
+   * Quiet lines in a meeting transcript where audio is missing: a microphone
+   * was unplugged or turned off, or tab sharing ended. {from} and {to} are
+   * times in the recording, like 17:39; {name} is the one person heard on
+   * that microphone.
+   */
+  "meetings.transcript.nameSMicrophoneWasnTRecordingFromTo":
+    "{name}'s microphone wasn't recording from {from} to {to}.",
+  /** As above, when every other track kept recording. */
+  "meetings.transcript.nameSMicrophoneWasnTRecordingFromToEveryoneElse":
+    "{name}'s microphone wasn't recording from {from} to {to}. Everyone else was still recorded.",
   "meetings.transcript.nameSuggestedFromTheirVoice":
     "{name}, suggested from their voice. Confirm or correct",
+  "meetings.transcript.nothingWasRecordedFromTo": "Nothing was recorded from {from} to {to}.",
   "meetings.transcript.noLeaveUnnamed": "No, leave unnamed",
+  "meetings.transcript.otherPeopleWerenTRecordedFromTo":
+    "Other people weren't recorded from {from} to {to}.",
   "meetings.transcript.orPickWhoItIs": "Or pick who it is",
   "meetings.transcript.playFromFormatclock": "Play from {formatClock}",
   "meetings.transcript.rememberDisplaynameSVoice": "Remember {displayName}'s voice…",
@@ -3145,15 +3464,34 @@ export const englishMessages = {
   "meetings.transcript.suggested": "Suggested",
   "meetings.transcript.suggestedBecauseTheVoiceSounds": "Sounds like them ({suggestionMatch})",
   "meetings.transcript.suggestedBecauseTheVoiceSounds2": "Sounds like them",
+  "meetings.transcript.theMicrophoneWasnTRecordingFromTo":
+    "The microphone wasn't recording from {from} to {to}.",
+  /** As above, when every other track kept recording. */
+  "meetings.transcript.theMicrophoneWasnTRecordingFromToOtherPeople":
+    "The microphone wasn't recording from {from} to {to}. Other people were still recorded.",
   "meetings.transcript.theNameIsAddedTo": "Anyone in the workspace can pick this name later.",
   "meetings.transcript.transcript": "Transcript",
   "meetings.transcript.usedToSuggestNamesIn": "Remembered voice",
   "meetings.transcript.valueMatch": "{value}% match",
   "meetings.transcript.whoIsDisplayname": "Who is {displayName}?",
   "meetings.transcript.yesItSDisplayname": "Yes, it's {displayName}",
-  "messageTimeline.accessDraftAndSendEmail": "draft and send email",
+  /** A step-up card: the provider's permission doesn't change what runs without asking. */
+  "messageTimeline.accessApprovalSettingsStillDecide":
+    "Your approval settings still decide what runs without asking.",
   "messageTimeline.accessJoin": " and ",
-  "messageTimeline.accessOrganizeMailbox": "organize your mailbox",
+  /** A step-up card for access the app has no plain words for. */
+  "messageTimeline.accessOneMoreKindOfAction":
+    "{consent} will ask you for one more kind of access.",
+  /** What organizing a mailbox includes, under the step-up card's title. */
+  "messageTimeline.accessOrganizeMailboxIncludes":
+    "This includes marking mail as read, labeling and archiving it.",
+  /** Completes "Allow {product} to …" on a step-up card. */
+  "messageTimeline.accessOrganizeProvider": "organize your {provider}",
+  /** Completes "Allow {product} to …" on a step-up card. */
+  "messageTimeline.accessWriteAndSendFromProvider": "write and send email from your {provider}",
+  /** What writing and sending email includes, under the step-up card's title. */
+  "messageTimeline.accessWriteAndSendIncludes":
+    "This includes writing drafts and sending mail as you.",
   "messageTimeline.agentAnswered": "Agent answered",
   "messageTimeline.agentAsked": "Agent asked",
   "messageTimeline.agentCarriesOnAfterAllowing":
@@ -3161,7 +3499,13 @@ export const englishMessages = {
   "messageTimeline.agentDecided": "Agent decided",
   "messageTimeline.agentDecidedSummary": "Agent decided: {summary}",
   "messageTimeline.agentSkipped": "Agent skipped",
-  "messageTimeline.allowAccess": "Allow",
+  /** A step-up card's button: it opens the consent page of {consent} ("Google"). */
+  "messageTimeline.allowInConsent": "Allow in {consent}",
+  "messageTimeline.allowProductMoreProviderAccess": "Allow {product} more access to {provider}",
+  /** A step-up card's title; {access} names the action ("organize your Gmail"). */
+  "messageTimeline.allowProductTo": "Allow {product} to {access}",
+  /** A step-up card once the person allowed it. */
+  "messageTimeline.allowed": "Allowed",
   "messageTimeline.answered": "Answered",
   "messageTimeline.answeredSummary": "Answered: {summary}",
   "messageTimeline.asked": "Asked",
@@ -3172,6 +3516,7 @@ export const englishMessages = {
   "messageTimeline.codexApps": "Codex Apps",
   "messageTimeline.compactingConversationHistory": "Compacting conversation history…",
   "messageTimeline.connect": "Connect",
+  "messageTimeline.connected": "Connected",
   "messageTimeline.connecting": "connecting",
   "messageTimeline.connectProvider": "Connect {provider}",
   "messageTimeline.continuingTowardTheGoal": "Continuing toward the goal",
@@ -3191,7 +3536,6 @@ export const englishMessages = {
   "messageTimeline.expired": "Expired",
   "messageTimeline.fromSource": "from {source}",
   "messageTimeline.generatedVideo": "Generated video",
-  "messageTimeline.giveProviderMoreAccess": "Give {provider} more access",
   "messageTimeline.goalCleared": "Goal cleared",
   "messageTimeline.goalCompleted": "Goal completed",
   "messageTimeline.goalHeld": "Goal held",
@@ -3202,10 +3546,10 @@ export const englishMessages = {
   "messageTimeline.installProvider": "Install {provider}",
   "messageTimeline.itIsnTConnectedYet": "It isn't connected yet.",
   "messageTimeline.itNeedsAdditionalAccessTo": "It needs additional access to continue.",
-  "messageTimeline.itNeedsPermissionTo":
-    "It needs your permission to {access}. Everything it can already do stays the same.",
   "messageTimeline.itsAccessExpired": "Its access expired.",
   "messageTimeline.itsConnectionNeedsAttention": "Its connection needs attention.",
+  "messageTimeline.connectedAccountLacksThisAccess":
+    "The connected account doesn't include this access, and it can't be added here.",
   "messageTimeline.jumpingToStart": "Jumping to start…",
   "messageTimeline.jumpToLatest": "Jump to latest",
   "messageTimeline.jumpToStart": "Jump to start",
@@ -3226,6 +3570,8 @@ export const englishMessages = {
   "messageTimeline.pausedBecause": "Paused because",
   "messageTimeline.providerProviderdomain": "Provider: {providerDomain}",
   "messageTimeline.providerToolsUnavailable": "{provider} tools unavailable",
+  "messageTimeline.providerCantDoThisWithAccount":
+    "{provider} can't do this with the connected account",
   "messageTimeline.pluginSetupUnavailableHere":
     "Installing {provider} needs permission to manage this workspace's plugins. Ask a workspace admin to install it.",
   "messageTimeline.providerTryAgain": "{provider}. Try again.",
@@ -3234,6 +3580,7 @@ export const englishMessages = {
   "messageTimeline.received": "Received",
   "messageTimeline.receivedClocktime": "Received {clockTime}",
   "messageTimeline.reconnect": "Reconnect",
+  "messageTimeline.reconnected": "Reconnected",
   "messageTimeline.reconnecting": "reconnecting",
   "messageTimeline.remove": "Remove",
   "messageTimeline.report": "Report",
@@ -3265,15 +3612,30 @@ export const englishMessages = {
   "messageTimeline.toolCallNotReplayedAfterReconnecting":
     "This tool call wasn't replayed. After reconnecting, send a new message to try again.",
   "messageTimeline.videoGenerationFailed": "Video generation failed",
+  "messageTimeline.voiceContextSent": "Context sent to agent",
   "messageTimeline.voiceHandoff": "Voice handoff",
   "messageTimeline.voiceRequest": "Voice request",
+  /** A step-up card's button while the consent page of {consent} ("Google") is open. */
+  "messageTimeline.waitingForConsent": "Waiting for {consent}…",
   "messageTimeline.workerCompleted": "Worker completed",
   "messageTimeline.workerFailed": "Worker failed",
   "messageTimeline.workerPaused": "Worker paused",
   "messageTimeline.workerReportedBack": "Worker reported back",
   "messageTimeline.workResumed": "work resumed",
+  "messageTimeline.attemptFailedRetried": "Attempt failed · retried",
   "messageTimeline.youAnswered": "You answered",
   "messageTimeline.youLetTheAgentDecide": "You let the agent decide",
+  /** How to turn on Ultrafast on a level that offers it: press and hold (on the last level, pushing past the end also works). */
+  "modelLevelPicker.holdForUltrafast": "Hold for Ultrafast",
+  /** The composer's level control (host-defined levels such as Standard and Thorough). */
+  "modelLevelPicker.label": "Thinking level",
+  /** Screen-reader value while the chat runs Ultrafast on that level. */
+  "modelLevelPicker.levelWithUltrafast": "{label}, Ultrafast",
+  "modelLevelPicker.loading": "Loading levels",
+  /** Screen-reader action that turns Ultrafast off and keeps the level. */
+  "modelLevelPicker.turnOffUltrafast": "Turn off Ultrafast",
+  /** Screen-reader action standing in for the hold and push gestures. */
+  "modelLevelPicker.turnOnUltrafast": "Turn on Ultrafast",
   "modelPicker.codexOnlySession": "Codex-only session",
   "modelPicker.model": "Model",
   "modelPickerModel.billedToTheConnectedProvider": "Billed to the connected provider account",
@@ -3330,10 +3692,17 @@ export const englishMessages = {
   "modelPolicy.credentialsRequired": "Credentials required",
   "modelPolicy.deploymentApiKey": "Deployment API key",
   "modelPolicy.deploymentAzureIdentity": "Deployment Azure identity",
+  "modelPolicy.deploymentAwsIdentity": "Deployment AWS identity",
   "modelPolicy.deploymentProvidedConnection": "Deployment-provided connection",
   "modelPolicy.external": "External",
   "modelPolicy.externalProviderNoOpengeniCredits": "External provider · no {product} credits",
   "modelPolicy.extraHigh": "Extra high",
+  "modelPolicy.effortNone": "None",
+  "modelPolicy.effortMinimal": "Minimal",
+  "modelPolicy.effortLow": "Low",
+  "modelPolicy.effortMedium": "Medium",
+  "modelPolicy.effortHigh": "High",
+  "modelPolicy.effortMax": "Max",
   "modelPolicy.fast": "Fast",
   "modelPolicy.freeCredits": "Free credits",
   "modelPolicy.freeInThisDeployment": "Free in this deployment",
@@ -3342,6 +3711,8 @@ export const englishMessages = {
   "modelPolicy.geographyUs": "US",
   "modelPolicy.models": "Models",
   "modelPolicy.needsCredits": "Not covered by your credits",
+  "modelPolicy.needsPlan": "Needs {plan}",
+  "modelPolicy.notOnCurrentPlan": "Not available on your current plan",
   "modelPolicy.notEntitled": "Not entitled",
   "modelPolicy.opengeniCredits": "{product} credits",
   "modelPolicy.opengeniCreditsAutomaticManagedRoute": "{product} credits · automatic managed route",
@@ -3512,8 +3883,8 @@ export const englishMessages = {
   /** While imported recordings upload, before they show in the list. */
   "native.meetings.audioImport.uploading_one": "Uploading the imported recording…",
   "native.meetings.audioImport.uploading_other": "Uploading {count} imported recordings…",
-  "native.meetings.meetingView.aNewTranscriptAndNotesToo":
-    "Makes a new transcript from the audio. Speaker names carry over, and notes written automatically that no one has changed are written again.",
+  "native.meetings.meetingView.aNewTranscriptFromTheAudio":
+    "Makes a new transcript from the audio. Speaker names carry over.",
   "native.meetings.meetingView.delete": "Delete",
   "native.meetings.meetingView.makePrivate": "Make private",
   "native.meetings.meetingView.nameSpeaker": "Name speaker",
@@ -3568,6 +3939,10 @@ export const englishMessages = {
     "Offline. Recording continues and uploads when you're back online.",
   "native.meetings.phoneText.noConnectionTheAudioStays":
     "Offline. The audio uploads when you're back online.",
+  "native.meetings.phoneText.cantUploadRightNowRecording":
+    "Can't upload right now. Recording continues, and the audio is kept on this phone and keeps retrying.",
+  "native.meetings.phoneText.cantUploadRightNowThe":
+    "Can't upload right now. The audio is kept on this phone and keeps retrying.",
   "native.meetings.phoneText.pausedWhileAnotherAppUses":
     "Paused while a call or another app uses the microphone. It resumes by itself.",
   "native.meetings.phoneText.reconnecting": "Reconnecting…",
@@ -3579,6 +3954,7 @@ export const englishMessages = {
     "Turn on the microphone for this app in Settings, then start again.",
   "native.meetings.phoneText.updateTheAppToRecord":
     "Update the app to record meetings on this phone.",
+  "native.realtime.agentCall.callFailed": "Call failed",
   "native.realtime.agentCall.canTCallThisSession": "Can't call this session",
   "native.realtime.agentCall.connecting": "Connecting…",
   "native.realtime.agentCall.couldnTStartTheCall": "Couldn't start the call",
@@ -3587,16 +3963,29 @@ export const englishMessages = {
   "native.realtime.agentCall.onCall": "On call",
   "native.realtime.agentCall.statusTitleReturnToCall": "{status}: {title}. Return to call",
   "native.realtime.callView.backToChat": "Back to chat",
+  "native.realtime.callView.close": "Close",
   "native.realtime.callView.connecting": "Connecting…",
   "native.realtime.callView.end": "End",
   "native.realtime.callView.ending": "Ending…",
+  "native.realtime.callView.failed": "Call failed",
   "native.realtime.callView.listening": "Listening",
   "native.realtime.callView.mute": "Mute",
   "native.realtime.callView.muted": "Muted",
+  "native.realtime.callView.openSettings": "Open settings",
   "native.realtime.callView.reconnecting": "Reconnecting…",
   "native.realtime.callView.speaker": "Speaker",
   "native.realtime.callView.unmute": "Unmute",
+  /** Android 14+: asking the person to let agents' calls ring over the lock screen. */
+  "native.realtime.fullScreenRings.message":
+    "Android shows agents' calls only as a notification until you allow full-screen notifications for this app. Allow them so a call rings over the lock screen like a phone call.",
+  "native.realtime.fullScreenRings.notNow": "Not now",
+  "native.realtime.fullScreenRings.openSettings": "Open settings",
+  "native.realtime.fullScreenRings.title": "Let calls ring full screen",
   "native.realtime.nativeCall.couldNotStartTheCall": "Could not start the call.",
+  "native.realtime.nativeCall.noInputAudio":
+    "Your microphone isn't picking up any sound. Check that no other app is using it.",
+  "native.realtime.nativeCall.replyNotPlayed":
+    "A reply arrived but couldn't be played. Check your volume.",
   "native.realtime.nativeCall.voiceDisconnected": "Voice disconnected.",
   "native.realtime.nativeCall.voiceIsNotReadyYet": "Voice is not ready yet.",
   "native.realtime.wakePhrase.copied": "Copied",
@@ -3634,10 +4023,16 @@ export const englishMessages = {
   "native.timeline.composer.stopAndTranscribe": "Stop and transcribe",
   "native.timeline.decisions.approve": "Approve",
   "native.timeline.decisions.approved": "Approved",
+  "native.timeline.decisions.hideRequest": "Hide request",
   "native.timeline.decisions.otherAnswerForLabel": "Other answer for {label}",
   "native.timeline.decisions.positionOfCurrent": "{position} of {current}",
-  "native.timeline.decisions.reject": "Reject",
+  "native.timeline.decisions.reject": "Decline",
   "native.timeline.decisions.rejected": "Rejected",
+  "native.timeline.decisions.showRequest": "Shows the whole request",
+  /** A summary of a waiting action failed to load; the standard card and a Try again button follow. */
+  "native.timeline.decisions.summaryUnavailable": "Couldn't load the summary of this action.",
+  /** The folded approval bar when several requests wait. */
+  "native.timeline.decisions.waitingCount": "{count} waiting",
   "native.timeline.feedback.commentOptional": "Comment (optional)",
   "native.timeline.feedback.couldnTSendFeedbackDetail": "Couldn't send feedback.{detail}",
   "native.timeline.feedback.tryAgain": "Try again.",
@@ -3645,8 +4040,44 @@ export const englishMessages = {
   "native.timeline.imageViewer.couldnTShareThisImage": "Couldn't share this image.",
   "native.timeline.imageViewer.doubleTapToZoom": "Double-tap to zoom",
   "native.timeline.imageViewer.share": "Share",
+  "native.timeline.inChatConnect.askedAgain":
+    "The agent asked to connect {name}. It asked again below.",
   "native.timeline.inChatConnect.close": "Close",
   "native.timeline.inChatConnect.couldNotLoad": "Couldn't load this connection. Try again.",
+  "native.timeline.landmarks.earlier": "+{count} earlier",
+  "native.timeline.machineRequest.allow": "Allow",
+  "native.timeline.machineRequest.allowing": "Allowing…",
+  "native.timeline.machineRequest.askedAgain":
+    "The agent asked to use a machine. It asked again below.",
+  "native.timeline.machineRequest.askedAgainChrome":
+    "The agent asked to connect Chrome. It asked again below.",
+  "native.timeline.machineRequest.askedForName": "The agent asked to use {name}.",
+  "native.timeline.machineRequest.askedOwnMachine":
+    "The agent asked to use this machine. Allowing it lets your agents use it in this workspace from now on, and moves this chat here.",
+  "native.timeline.machineRequest.askedSharedMachine":
+    "The agent asked to use this machine. Allowing it moves this chat here, and the agent continues on it.",
+  "native.timeline.machineRequest.blockedArchived":
+    "This chat is archived. Continue in a new chat to use a machine.",
+  "native.timeline.machineRequest.blockedEnded":
+    "This chat has ended. Start a new chat to use a machine.",
+  "native.timeline.machineRequest.change": "Change",
+  "native.timeline.machineRequest.chooseWhere": "Choose where this chat runs.",
+  "native.timeline.machineRequest.connectAnother":
+    "To connect another computer, open this chat on that computer.",
+  "native.timeline.machineRequest.couldNotLoad": "Couldn't load your machines.",
+  "native.timeline.machineRequest.couldNotMove": "Couldn't move this chat to {name}. {reason}",
+  "native.timeline.machineRequest.inUse": "In use",
+  "native.timeline.machineRequest.moving": "Moving…",
+  "native.timeline.machineRequest.ownMachineNote": "Only your own messages run on it.",
+  "native.timeline.machineRequest.ownMachineSharedNote":
+    "Only your own messages run on it. This chat is shared, so people in this workspace see what the agent does there.",
+  "native.timeline.machineRequest.subtitle": "Your computer or server",
+  "native.timeline.machineRequest.tryAgain": "Try again.",
+  "native.timeline.machineRequest.turnOnName": "Turn on {name} to allow it here.",
+  "native.timeline.machineRequest.turnOnOne": "Turn on one of the machines below to use it here.",
+  "native.timeline.machineRequest.use": "Use",
+  "native.timeline.machineRequest.useDifferent": "Use a different machine",
+  "native.timeline.machineRequest.usingName": "Using {name}",
   /** Answers an MCP server's yes/no question from the inbox. */
   "native.timeline.inbox.allow": "Allow",
   "native.timeline.inbox.allowed": "Allowed",
@@ -3664,7 +4095,6 @@ export const englishMessages = {
     "Check your connection, or this server may not have the inbox yet.",
   "native.timeline.inbox.closeActions": "Close actions",
   "native.timeline.inbox.couldnTLoadYourInbox": "Couldn't load your inbox",
-  "native.timeline.inbox.daysDaysAgo": "{days} days ago",
   "native.timeline.inbox.denied": "Denied",
   "native.timeline.inbox.deny": "Deny",
   "native.timeline.inbox.denying": "Denying…",
@@ -3673,9 +4103,7 @@ export const englishMessages = {
   "native.timeline.inbox.fromLabel": "From {label}",
   "native.timeline.inbox.fromYourAgents": "From your agents",
   "native.timeline.inbox.goalPaused": "Goal paused",
-  "native.timeline.inbox.justNow": "Just now",
   "native.timeline.inbox.loadingYourInbox": "Loading your inbox",
-  "native.timeline.inbox.minutesMinAgo": "{minutes} min ago",
   "native.timeline.inbox.moreActionsForTitle": "More actions for {title}",
   "native.timeline.inbox.needsYou": "Needs you",
   "native.timeline.inbox.nothingIsWaitingOnYou": "Nothing is waiting on you",
@@ -3706,7 +4134,6 @@ export const englishMessages = {
   "native.timeline.inbox.untitledSession": "Untitled session",
   "native.timeline.inbox.whenAnAgentAsksYou":
     "When an agent asks you something, needs an approval or wants you to know something, it shows up here.",
-  "native.timeline.inbox.yesterday": "Yesterday",
   "native.timeline.messageAttachments.attachment": "Attachment",
   "native.timeline.messageAttachments.openName": "Open {name}",
   "native.timeline.messages.agentAnswered": "Agent answered",
@@ -3771,6 +4198,9 @@ export const englishMessages = {
   "native.timeline.messages.sending": "Sending…",
   "native.timeline.messages.showLess": "Show less",
   "native.timeline.messages.showMore": "Show more",
+  "native.timeline.messages.plainTextPage": "Plain text · {page}/{count}",
+  "native.timeline.messages.previousPage": "Previous",
+  "native.timeline.messages.nextPage": "Next",
   "native.timeline.messages.skipped": "Skipped",
   "native.timeline.messages.startACall": "Start a call",
   "native.timeline.messages.steer": "Steer",
@@ -3804,7 +4234,6 @@ export const englishMessages = {
   "native.timeline.messageTimeline.agentAsked": "Agent asked",
   "native.timeline.messageTimeline.loadEarlierMessages": "Load earlier messages",
   "native.timeline.messageTimeline.retry": "Retry",
-  "native.timeline.messageTimeline.workerReportedBack": "Worker reported back",
   "native.timeline.modelPicker.done": "Done",
   "native.timeline.previews.close": "Close",
   "native.timeline.previews.fullScreen": "Full screen",
@@ -3812,41 +4241,53 @@ export const englishMessages = {
     "Generation stopped before the preview was ready.",
   "native.timeline.previews.image": "Image",
   "native.timeline.previews.imageUnavailable": "Image unavailable",
-  "native.timeline.previews.loadingSite": "Loading Site…",
+  "native.timeline.previews.loadingSite": "Loading app…",
   "native.timeline.previews.open": "Open",
   "native.timeline.previews.preparingPreview": "Preparing preview…",
   "native.timeline.previews.previewIncomplete": "Preview incomplete",
   "native.timeline.previews.retry": "Retry",
   "native.timeline.previews.thePreviewCouldnTLoad": "The preview couldn't load.",
-  "native.timeline.previews.theSiteCouldnTLoad": "The Site couldn't load.",
-  "native.timeline.previews.thisSiteHasNoPublished": "This Site has no published version.",
-  "native.timeline.previews.thisSiteReferenceIsInvalid": "This Site reference is invalid.",
+  "native.timeline.previews.theSiteCouldnTLoad": "The app couldn't load.",
+  "native.timeline.previews.thisSiteHasNoPublished": "This app has no published version.",
+  "native.timeline.previews.thisSiteReferenceIsInvalid": "This app reference is invalid.",
   "native.timeline.primitives.noOutput": "(no output)",
   "native.timeline.primitives.showFullOutputLengthLines": "show full output ({length} lines)",
   "native.timeline.secretFieldModel.aStrongPasswordWillBe": "A strong password will be generated",
   "native.timeline.secretFieldModel.code": "Code",
+  "native.timeline.secretFieldModel.forSite": "For {site}",
   "native.timeline.secretFieldModel.generate": "Generate",
   "native.timeline.secretFieldModel.hideSecret": "Hide secret",
   "native.timeline.secretFieldModel.looksLikeExample": "Looks like {example}",
   "native.timeline.secretFieldModel.newPassword": "New password",
   "native.timeline.secretFieldModel.onlyMe": "Only me",
+  "native.timeline.secretFieldModel.onlyMeDescription":
+    "Your private vault. Your agents can reuse it in other chats.",
   "native.timeline.secretFieldModel.password": "Password",
   "native.timeline.secretFieldModel.savedToVaultnameItemname": "Saved to {vaultName} › {itemName}",
   "native.timeline.secretFieldModel.savesToTheVaultVault": "Saves to the {vault} vault",
   "native.timeline.secretFieldModel.saveTo": "Save to",
   "native.timeline.secretFieldModel.setupKeyOrOtpauthLink": "Setup key or otpauth:// link",
   "native.timeline.secretFieldModel.showSecret": "Show secret",
+  "native.timeline.secretFieldModel.suggested": "Suggested",
   "native.timeline.secretFieldModel.thisDoesnTMatchThe":
     "This doesn't match the expected format. You can still send it.",
-  "native.timeline.secretFieldModel.thisTask": "This task",
+  "native.timeline.secretFieldModel.thisTask": "This chat",
+  "native.timeline.secretFieldModel.thisTaskDescription":
+    "Only this chat and the agents it starts can use it.",
   "native.timeline.secretFieldModel.undo": "Undo",
   "native.timeline.secretFieldModel.value": "Value",
   "native.timeline.secretFieldModel.workspace": "Workspace",
+  "native.timeline.secretFieldModel.workspaceDescription":
+    "Everyone in this workspace and their agents can use it.",
+  "native.timeline.secretFieldModel.yourLoginForSite": "Your login for {site}",
   "native.timeline.sessionActions.renameChat": "Rename chat",
+  "native.timeline.sessionList.archived": "Archived",
   "native.timeline.sessionList.cancel": "Cancel",
+  "native.timeline.sessionList.inParent": "in {parent}",
   "native.timeline.sessionScreen.removeName": "Remove {name}",
   "native.timeline.sessionScreen.retryName": "Retry {name}",
   "native.timeline.sessionScreen.tapToRetrySuffix": " · tap to retry",
+  "native.timeline.sessionScreen.uploadingNamePercent": "{name}, uploading, {percent}%",
   "native.timeline.sessionSignals.doneWhen": "DONE WHEN",
   "native.timeline.sessionSignals.evidence": "EVIDENCE",
   "native.timeline.sessionSignals.noCommandsAreRunning": "No commands are running.",
@@ -3992,7 +4433,7 @@ export const englishMessages = {
   "preparedMcpSetup.loadFailed":
     "Could not load this connection setup. Your key has not been submitted.",
   "preparedMcpSetup.needsManager":
-    "Someone with connection and integration management access needs to connect this server.",
+    "Someone with connection and connected tool management access needs to connect this server.",
   "preparedMcpSetup.note":
     "Keys stay in the protected form, never in chat. The server and headers are already configured.",
   "preparedMcpSetup.preparing": "Preparing the key form…",
@@ -4009,11 +4450,44 @@ export const englishMessages = {
   "providerRecoveryNotice.theTurnContinuesAutomaticallyOnceItsBack":
     "The turn continues automatically as soon as it's back.",
   "providerRecoveryNotice.yourMessageIsSavedOpengeni":
-    "Your message is saved. {product} keeps retrying automatically for a few minutes.",
+    "{product} keeps retrying automatically for a few minutes.",
   "queueItemContent.contentUnavailable": "Content unavailable",
   "queuePresentationModel.contentOmittedAtSafeBoundary":
     "Content omitted at safe boundary · ref {reference}",
   "queuePresentationModel.end": "End",
+  "recordingsModel.language.ar": "Arabic",
+  "recordingsModel.language.cs": "Czech",
+  "recordingsModel.language.da": "Danish",
+  "recordingsModel.language.de": "German",
+  "recordingsModel.language.el": "Greek",
+  "recordingsModel.language.en": "English",
+  "recordingsModel.language.es": "Spanish",
+  "recordingsModel.language.fi": "Finnish",
+  "recordingsModel.language.fr": "French",
+  "recordingsModel.language.he": "Hebrew",
+  "recordingsModel.language.hi": "Hindi",
+  "recordingsModel.language.hu": "Hungarian",
+  "recordingsModel.language.id": "Indonesian",
+  "recordingsModel.language.is": "Icelandic",
+  "recordingsModel.language.it": "Italian",
+  "recordingsModel.language.ja": "Japanese",
+  "recordingsModel.language.ko": "Korean",
+  "recordingsModel.language.nb": "Norwegian Bokmål",
+  "recordingsModel.language.nl": "Dutch",
+  "recordingsModel.language.nn": "Norwegian Nynorsk",
+  "recordingsModel.language.no": "Norwegian",
+  "recordingsModel.language.pl": "Polish",
+  "recordingsModel.language.pt": "Portuguese",
+  "recordingsModel.language.ro": "Romanian",
+  "recordingsModel.language.ru": "Russian",
+  "recordingsModel.language.sv": "Swedish",
+  "recordingsModel.language.th": "Thai",
+  "recordingsModel.language.tr": "Turkish",
+  "recordingsModel.language.uk": "Ukrainian",
+  "recordingsModel.language.vi": "Vietnamese",
+  "recordingsModel.language.zh": "Chinese",
+  "queuePresentationModel.attachments_one": "{count} attachment",
+  "queuePresentationModel.attachments_other": "{count} attachments",
   "queuePresentationModel.keepCurrentDraft": "Keep current draft",
   "queuePresentationModel.omittedReference": "Omitted · {reference}",
   "queuePresentationModel.remainingVoiceContext": "Remaining voice context",
@@ -4122,6 +4596,16 @@ export const englishMessages = {
   "queueSurfaceState.retryLoadingTheQueue": "Retry loading the queue",
   "queueSurfaceState.stoppingCurrentAttempt": "Stopping current attempt…",
   "queueSurfaceState.stoppingPreviousAttempt": "Stopping previous attempt…",
+  "realtime.microphoneFailure.acquisitionFailed": "The microphone could not start. Try again.",
+  "realtime.microphoneFailure.deviceNotFound":
+    "No microphone was found. Connect one, then try again.",
+  "realtime.microphoneFailure.deviceUnavailable":
+    "Your microphone is busy or unavailable. Close other apps using it, then try again.",
+  "realtime.microphoneFailure.permissionDeniedApp":
+    "Microphone access is off for this app. Allow it in Settings, then try again.",
+  "realtime.microphoneFailure.permissionDeniedBrowser":
+    "Microphone access is blocked. Allow it in site settings, then try again.",
+  "realtime.microphoneFailure.trackEnded": "The microphone was disconnected.",
   "realtime.realtimeControl.audioMuted": "audio muted",
   "realtime.realtimeControl.audioOutputBlocked": "Audio output blocked",
   "realtime.realtimeControl.billedToYourAiGateway": "Billed to your AI Gateway",
@@ -4157,6 +4641,9 @@ export const englishMessages = {
   "realtime.realtimeControl.modeVersion": "mode version",
   "realtime.realtimeControl.muteMicrophone": "Mute microphone",
   "realtime.realtimeControl.muteVoiceAudio": "Mute voice audio",
+  "realtime.realtimeControl.noMicrophoneSound": "No sound from your microphone",
+  "realtime.realtimeControl.noMicrophoneSoundDetail":
+    "The voice can't hear you. Check that no other app is using your microphone.",
   "realtime.realtimeControl.opengeni": "{product}",
   "realtime.realtimeControl.pendingBytes": "pending bytes",
   "realtime.realtimeControl.pendingDurableEvents": "pending durable events",
@@ -4169,9 +4656,12 @@ export const englishMessages = {
   "realtime.realtimeControl.recommendedDescription": "Recommended · {description}",
   "realtime.realtimeControl.reconnectAttempt": "reconnect attempt",
   "realtime.realtimeControl.reconnecting": "Reconnecting…",
+  "realtime.realtimeControl.replyNotPlayed": "Reply not played",
+  "realtime.realtimeControl.replyNotPlayedDetail":
+    "A reply arrived but couldn't be played. Check your volume and audio output.",
   "realtime.realtimeControl.resumeAudio": "Resume audio",
   "realtime.realtimeControl.resumeAudioToHearThe":
-    "Resume audio to hear the existing voice connection.",
+    "Your browser didn't let the replies play. Tap to hear them.",
   "realtime.realtimeControl.resumeVoiceAudio": "Resume voice audio",
   "realtime.realtimeControl.retryConnection": "Retry connection",
   "realtime.realtimeControl.retryVoiceConnection": "Retry voice connection",
@@ -4183,6 +4673,7 @@ export const englishMessages = {
   "realtime.realtimeControl.startVoice": "Start voice",
   "realtime.realtimeControl.supergrokXaiPlan": "SuperGrok / xAI plan",
   "realtime.realtimeControl.talkLiveWithTheAgent": "Talk live with the agent.",
+  "realtime.realtimeControl.tapToHearReplies": "Tap to hear replies",
   "realtime.realtimeControl.theConnectionCouldNotBe": "The connection could not be started.",
   "realtime.realtimeControl.theVoiceSessionCouldNot": "The voice session could not be created.",
   "realtime.realtimeControl.tryVoiceAgain": "Try voice again",
@@ -4222,6 +4713,27 @@ export const englishMessages = {
   "realtime.sessionRealtime.voiceIsAlreadyActiveFor": "Voice is already active for this session.",
   "realtime.sessionRealtime.waitForTheCurrentSession":
     "Wait for the current session transition to finish.",
+  "realtime.startFailure.accountUnavailable":
+    "This voice model's account isn't available. Check the connection in settings, or choose another voice model.",
+  "realtime.startFailure.alreadyActive":
+    "Voice is already on for this chat somewhere else. End it there, or try again in a minute.",
+  "realtime.startFailure.busy": "Voice calls are busy right now. Try again in a minute.",
+  "realtime.startFailure.chatCancelled": "This chat was cancelled, so voice can't start.",
+  "realtime.startFailure.chatPaused": "Resume this chat to start voice.",
+  "realtime.startFailure.chosenVoiceUnavailable":
+    "The chosen voice can't be used. Choose another voice in voice settings.",
+  "realtime.startFailure.generic": "The call couldn't start. Try again.",
+  "realtime.startFailure.insufficientCredits": "Voice calls need credits. Add credits to continue.",
+  "realtime.startFailure.reconnectSubscription": "Reconnect your subscription to use voice calls.",
+  "realtime.startFailure.regionRestricted":
+    "Voice calls aren't available in this workspace's region.",
+  "realtime.startFailure.serviceUnreachable": "The voice service couldn't be reached.",
+  "realtime.startFailure.subscriptionNotSupported":
+    "Your connected subscription doesn't include voice calls.",
+  "realtime.startFailure.subscriptionVoiceOff":
+    "Voice calls are turned off for your connected subscription.",
+  "realtime.startFailure.usageLimitReached": "You've reached the usage limit for voice calls.",
+  "realtime.startFailure.voiceUnavailable": "Voice calls aren't available right now.",
   "sandboxFiles.bytes": "bytes).",
   "sandboxFiles.bytesLoadedEditingIsDisabled":
     "bytes loaded). Editing is disabled to avoid corrupting the file.",
@@ -4245,6 +4757,7 @@ export const englishMessages = {
   "sandboxFiles.noFileSelected": "No file selected",
   "sandboxFiles.noRepo": "no repo",
   "sandboxFiles.noUncommittedChanges": "No uncommitted changes",
+  "sandboxFiles.onlyHiddenFilesHere": "Only hidden and tool folders here.",
   "sandboxFiles.onMachine": "On machine",
   "sandboxFiles.openingRequestedpathWhenTheLive":
     "Opening {requestedPath} when the live workspace is ready…",
@@ -4343,6 +4856,8 @@ export const englishMessages = {
   "sandboxWorkspace.thisBranchMatchesTheRemote": "This branch matches the remote default branch.",
   "sandboxWorkspace.thisMachineDoesNotCurrently":
     "This machine does not currently expose a live file system.",
+  "sandboxWorkspace.tooManyComputersRunningWithoutTask":
+    "Your plan's computer limit is reached. Close another computer or start a task in this chat.",
   "sandboxWorkspace.uncommitted": "Uncommitted",
   "sandboxWorkspace.wakeTheSandboxToCompare":
     "Wake the sandbox to compare this branch with the remote default branch.",
@@ -4352,9 +4867,12 @@ export const englishMessages = {
   "secretRefChip.secret": "Secret:",
   "secretRefChip.secretFile": "Secret file:",
   "secretReferenceLabel.secret": "Secret",
+  "sessionAdmission.allowFailed": "That couldn’t be confirmed. Refresh the chat and try again.",
+  "sessionAdmission.allowForThisChat": "Allow for this chat",
+  "sessionAdmission.allowing": "Allowing…",
   "sessionAdmission.aMember": "another member",
   "sessionAdmission.approvedElsewhereBody":
-    "You sent it for “{approved}”, but this chat now runs on “{machine}”. A saved message only runs on the machine it was sent for.",
+    "You sent it for “{approved}”, but this chat now runs on “{machine}”. It only runs on the machine it was sent for.",
   "sessionAdmission.approvedElsewhereNext":
     "Run it on “{approved}”, or remove it from the queue and send it again to use “{machine}”.",
   "sessionAdmission.approvedElsewhereOfflineNext":
@@ -4362,8 +4880,7 @@ export const englishMessages = {
   "sessionAdmission.approvedElsewhereTitle": "Your message is waiting for “{approved}”",
   "sessionAdmission.approvedElsewhereUnavailableNext":
     "“{approved}” isn’t available to this chat right now. Remove the message from the queue and send it again to use “{machine}”.",
-  "sessionAdmission.cantRecheckNote":
-    "Someone with permission to control this session can recheck after the issue is resolved.",
+  "sessionAdmission.cantRetryNote": "Someone who can control this chat can try again.",
   "sessionAdmission.chooseAMachineForThisChat": "Choose a machine for this chat",
   "sessionAdmission.chooseMachine": "Choose machine",
   "sessionAdmission.continueWaitingWork_one": "Continue with it",
@@ -4374,26 +4891,39 @@ export const englishMessages = {
     "Send a message in this chat first. The agent can then continue with them under your access.",
   "sessionAdmission.continuingWaitingWork": "Continuing…",
   "sessionAdmission.copyRequestTo": "Copy request to {owner}",
-  "sessionAdmission.genericBody":
-    "{product} couldn't start the next step. Your queued work is saved.",
+  "sessionAdmission.genericBody": "{product} couldn’t start your next message.",
   "sessionAdmission.genericNext":
-    "Ask a workspace admin to investigate. Once the problem is fixed, try again. It will not retry automatically.",
+    "Try again. If it still doesn’t start, ask a workspace admin to look into it.",
   "sessionAdmission.genericTitle": "Couldn't start",
   "sessionAdmission.grantBody":
-    "The next message needs a machine or other personal resource that isn’t approved for this chat. Your queued work is saved.",
+    "Your next message needs a machine or other personal resource that isn’t allowed for this chat.",
   "sessionAdmission.grantNext":
-    "Choose one this chat may use, or ask the person it belongs to to allow it here. Then recheck to continue. It will not retry automatically.",
-  "sessionAdmission.grantTitle": "Not approved for this chat",
+    "The resource’s owner can allow it for this chat. The message starts by itself once they do.",
+  "sessionAdmission.grantTitle": "Not allowed for this chat",
+  "sessionAdmission.machineAccessBody": "This chat isn’t allowed to use “{machine}”.",
+  "sessionAdmission.machineAccessOthersBody":
+    "This chat isn’t allowed to use {owner}’s machine “{machine}”.",
+  "sessionAdmission.machineAccessOthersNext":
+    "Only {owner} can allow it. The message starts by itself once they do.",
+  "sessionAdmission.machineAccessOwnerNext":
+    "Allow it for this chat and your message starts right away.",
+  "sessionAdmission.machineAccessOwnerPausedNext":
+    "Allow it for this chat. Your message starts when the chat is resumed.",
+  "sessionAdmission.machineAccessOwnerSettingsNext":
+    "Allow it in the machine’s settings. Your message starts by itself once you do.",
+  "sessionAdmission.machineAccessOwnerSettingsPausedNext":
+    "Allow it in the machine’s settings. Your message starts when the chat is resumed.",
+  "sessionAdmission.machineAccessSharedNote":
+    "People in this workspace will see what the agent does on the machine.",
+  "sessionAdmission.machineAccessTitle": "Machine access needed",
   "sessionAdmission.machineChangeFailed":
     "The machine change could not be confirmed. Refresh and try again.",
-  "sessionAdmission.machineChangedBody": "The saved message has not started yet.",
-  "sessionAdmission.machineChangedNext":
-    "Recheck access to try it on the selected machine. It will not retry automatically.",
-  "sessionAdmission.machineChangedTitle": "Machine changed",
+  "sessionAdmission.machineChangedNext": "The message starts by itself.",
+  "sessionAdmission.machineChangedTitle": "Starting on the new machine",
   "sessionAdmission.membershipBody":
-    "The person who started this work needs workspace access. Your queued work is saved.",
+    "The person who sent this message no longer has access to this workspace.",
   "sessionAdmission.membershipNext":
-    "Ask a workspace admin to restore their access, then recheck to continue. It will not retry automatically.",
+    "A workspace admin can restore their access. The message starts by itself once they do.",
   "sessionAdmission.membershipTitle": "Workspace access needed",
   "sessionAdmission.messagesWaitingExplanation":
     "This chat runs on {owner}’s personal machine “{machine}”. Only {owner} can start work there, so messages from other people wait for {owner}.",
@@ -4420,7 +4950,7 @@ export const englishMessages = {
   "sessionAdmission.otherMachineExplanation":
     "This chat runs on {owner}’s personal machine “{machine}”. Only {owner} can start new work there.",
   "sessionAdmission.otherMachineQueuedNext":
-    "The queued message is saved. Choose a workspace or cloud machine, or ask {owner} about sharing this machine with the workspace. After changing machines or access, recheck to run the saved message.",
+    "Choose a workspace or cloud machine, or ask {owner} about sharing this machine with the workspace. The message starts by itself once the chat is on a machine its sender can use.",
   "sessionAdmission.otherMachineWorkNote":
     "Updates from agents you start here also wait for {owner}.",
   "sessionAdmission.othersApprovedElsewhereBody":
@@ -4446,34 +4976,28 @@ export const englishMessages = {
   "sessionAdmission.ownMachineExplanation":
     "This chat runs on your personal machine “{machine}”. Messages from other people cannot start work on it.",
   "sessionAdmission.ownMachineQueuedNext":
-    "The queued message is saved. Choose a workspace or cloud machine, or ask a workspace admin to share this machine. After changing machines or access, recheck to run the saved message.",
+    "Choose a workspace or cloud machine, or ask a workspace admin to share this machine. The message starts by itself once the chat is on a machine its sender can use.",
   "sessionAdmission.ownMachineSharedHeadsUp":
     "This chat runs on your personal machine “{machine}”. People in this workspace see what the agent does on it.",
   "sessionAdmission.ownerRequest":
     "This chat runs on your personal machine “{machine}”, so my message can't start there. Could you make the machine available to the workspace, or help me choose a shared machine?",
-  "sessionAdmission.pausedNote":
-    "This workstream is also paused. Use the existing Resume controls when you are ready; rechecking does not clear that pause.",
-  "sessionAdmission.permissionBody":
-    "The next step was blocked by a permission check. Your queued work is saved.",
+  "sessionAdmission.pausedNote": "This chat is also paused. The message starts when it’s resumed.",
+  "sessionAdmission.permissionBody": "A permission check stopped your next message.",
   "sessionAdmission.permissionNext":
-    "Check access to this chat's machine and resources with their owner or a workspace admin. After access changes, recheck to continue. It will not retry automatically.",
+    "The owner of this chat’s machine or resources, or a workspace admin, can fix this. The message starts by itself once they do.",
   "sessionAdmission.permissionTitle": "Permission needed",
   "sessionAdmission.preSendTitle": "Choose a machine before sending",
-  "sessionAdmission.recheckAccess": "Recheck access",
-  "sessionAdmission.recheckFailed":
-    "The recheck could not be confirmed. Check the session status before trying again.",
-  "sessionAdmission.rechecking": "Rechecking…",
   "sessionAdmission.refreshFailed": "Session status could not be refreshed. Try refreshing again.",
-  "sessionAdmission.refreshRequiredNote":
-    "Session controls changed. Refresh the status before rechecking.",
   "sessionAdmission.refreshSessionStatus": "Refresh session status",
   "sessionAdmission.refreshing": "Refreshing…",
   "sessionAdmission.requestCopied": "Request copied",
   "sessionAdmission.requestCopiedNote":
     "Paste it into a message to the owner. Nothing has been sent.",
+  "sessionAdmission.retryFailed":
+    "That couldn’t be confirmed. Check the chat’s status before trying again.",
   "sessionAdmission.runOnApprovedMachine": "Run it on {approved}",
-  "sessionAdmission.savedMessageMachineNote":
-    "Use a workspace or cloud machine for the saved message. A new personal-machine permission only applies to new messages.",
+  "sessionAdmission.savedMessageMachineNote": "Use a workspace or cloud machine for this message.",
+  "sessionAdmission.starting": "Starting…",
   "sessionAdmission.theMachineOwner": "the machine owner",
   "sessionAdmission.tryAgain": "Try again",
   "sessionAdmission.updatesWaitingExplanation":
@@ -4513,14 +5037,14 @@ export const englishMessages = {
   "sessionAgentsModel.stuck": "Stuck",
   "sessionAgentsModel.waitingForYourInputSince": "Waiting for your input since {time}",
   "sessionAuthRecommendation.reconnectThisIntegrationToUse":
-    "Reconnect this integration to use its tools in this conversation.",
+    "Reconnect this connected tool to use its tools in this conversation.",
   "sessionAuthRecommendation.reviewPermissionToUseYour":
     "Review permission to use your personal account in this conversation.",
+  "sessionCapabilityFrame.checking": "Checking…",
   "sessionCapabilityFrame.closeConnectionSetup": "Close connection setup",
-  "sessionCapabilityFrame.connectedAvailableInThisConversation":
-    "Connected · Available in this conversation",
+  "sessionCapabilityFrame.connected": "Connected",
   "sessionCapabilityFrame.guidanceOnlyNoAccountAccess": "Guidance only · no account access",
-  "sessionCapabilityFrame.installedWorkspace": "Installed · Workspace",
+  "sessionCapabilityFrame.installed": "Installed",
   "sessionCapabilityFrame.nameSetup": "{name} setup",
   "sessionCapabilityFrame.youChooseWhatToAuthorize": "You choose what to authorize",
   "sessionCapabilityPolicy.chatAccessChangedClickAdd":
@@ -4529,7 +5053,7 @@ export const englishMessages = {
     "Connected, but the full session tool selection could not be read. Review the Tools picker before continuing.",
   "sessionCapabilityPolicy.connectionSetupWasInterrupted": "Connection setup was interrupted.",
   "sessionCapabilityPolicy.theAuthorizedIntegrationCouldNot":
-    "The authorized integration could not be identified. Review its connection card to finish setup.",
+    "The authorized connected tool could not be identified. Review its connection card to finish setup.",
   "sessionCapabilityPolicy.theConnectionWasAuthorizedBut":
     "The connection was authorized, but enabling its tools could not be verified.",
   "sessionCapabilityPolicy.theParentChatChainCould": "The parent chat chain could not be verified.",
@@ -4557,6 +5081,8 @@ export const englishMessages = {
   "sessionChrome.commands_one": "{count} command",
   "sessionChrome.commands_other": "{count} commands",
   "sessionChrome.commands2": "Commands",
+  "sessionChrome.compactionFailedGoalHeld":
+    "Stopped because the conversation history could not be compacted. Send a message or run Compact to continue.",
   "sessionChrome.continuesAtClocktime": "Continues at {clockTime}.",
   "sessionChrome.createdElapsedAgo": "· Created {elapsed} ago",
   "sessionChrome.currentWorkStopping": "Current work stopping",
@@ -4597,6 +5123,8 @@ export const englishMessages = {
   "sessionChrome.moveUp": "Move up",
   "sessionChrome.needsAttention": "Needs attention",
   "sessionChrome.noAgentDetails": "No agent details.",
+  "sessionChrome.noConnectedPlanIncludesThisGoalModel":
+    "No connected account's plan includes this goal's model. Choose another model or account, then resume.",
   "sessionChrome.noprogressstreakStalled": "{noProgressStreak} stalled",
   "sessionChrome.notConfirmed": "Not confirmed",
   "sessionChrome.notConfirmedCheckTheQueue": "Not confirmed. Check the queue before retrying.",
@@ -4611,6 +5139,10 @@ export const englishMessages = {
     "Paused at the task's usage limit. Raise or remove the limit, then resume.",
   "sessionChrome.pausedByAnAdmissionLimit":
     "Paused by an admission limit. Resume when the blocker is resolved.",
+  "sessionChrome.pausedAfterAFailedTurn":
+    "The goal's last automatic turn failed. Send a message or resume the goal to continue.",
+  "sessionChrome.pausedAfterRepeatedFailures":
+    "The goal's last automatic turns kept failing. Send a message or resume the goal to continue.",
   "sessionChrome.pausedByTheAgentIt":
     "Paused by the agent: it is waiting on a human decision before continuing.",
   "sessionChrome.pausedManuallyByAPerson":
@@ -4627,12 +5159,18 @@ export const englishMessages = {
   "sessionChrome.pausedReasonCap": "cap",
   /** The workspace ran out of credits. */
   "sessionChrome.pausedReasonCredits": "credits",
+  /** The goal's automatic turn failed in a way a person must fix; a message resumes it. */
+  "sessionChrome.pausedReasonFailed": "failed",
+  /** Several automatic turns in a row failed; a message resumes the goal. */
+  "sessionChrome.pausedReasonFailures": "repeated failures",
   /** An admission limit or the application's usage policy paused the goal. */
   "sessionChrome.pausedReasonLimits": "limits",
   /** A person (or an API call) paused the goal. */
   "sessionChrome.pausedReasonManually": "manually",
   /** The selected model is unavailable. */
   "sessionChrome.pausedReasonModel": "model",
+  /** No usable model account's plan includes the goal's model. */
+  "sessionChrome.pausedReasonPlan": "plan",
   /** A model policy blocks the selected model. */
   "sessionChrome.pausedReasonPolicy": "policy",
   "sessionChrome.pausedSuffix": "Paused · {suffix}",
@@ -4653,7 +5191,7 @@ export const englishMessages = {
   "sessionChrome.queueUnavailable2": "Queue unavailable",
   "sessionChrome.removeQueuedPromptIndex": "Remove queued prompt {index}",
   "sessionChrome.resolveTheSessionFailureThen":
-    "Resolve the session failure, then use Continue or send a message to continue this active goal.",
+    "Send a message or use Retry to continue this goal.",
   "sessionChrome.resume": "Resume",
   "sessionChrome.resumeGoal": "Resume goal",
   "sessionChrome.retry": "Retry",
@@ -4685,6 +5223,12 @@ export const englishMessages = {
   "sessionChrome.singleSendWaitingUnavailable": "Waiting messages unavailable",
   "sessionChrome.singleSendWaitingUnavailableSentence": "Waiting messages unavailable.",
   "sessionChrome.steer": "Steer",
+  "sessionChrome.steerAllQueuedMessages_one": "Steer {count} queued message",
+  "sessionChrome.steerAllQueuedMessages_other": "Steer {count} queued messages",
+  "sessionChrome.steerAllTip":
+    "The agent reads these messages together, in order, as soon as it can. Running tools aren't cut off.",
+  "sessionChrome.steerCount_one": "Steer {count}",
+  "sessionChrome.steerCount_other": "Steer {count}",
   "sessionChrome.steerLatestQueuedMessage": "Steer latest queued message",
   "sessionChrome.steerQueuedPromptIndex": "Steer queued prompt {index}",
   "sessionChrome.steerTip":
@@ -4732,15 +5276,15 @@ export const englishMessages = {
   "sessionCommandsPanel.stopping": "Stopping…",
   "sessionCommandsPanel.stopRequestedStatusUnavailable": "Stop requested · status unavailable",
   "sessionConnectionRequest.couldnTLoadConnectionDetails":
-    "Couldn't load connection details. Retry to check the current integration.",
+    "Couldn't load connection details. Retry to check the current connected tool.",
   "sessionConnectionRequest.loadingConnectionDetails": "Loading connection details…",
   "sessionConnectionRequest.retry": "Retry",
   "sessionConnectionRequest.thisRequestCouldNotBe":
-    "This request could not be matched to one available OAuth integration. Review its connection settings before continuing.",
+    "This request could not be matched to one available connected tool. Review its connection settings before continuing.",
   "sessionConversation.archivedConversationReadOnly": "Archived conversation · Read only",
   "sessionConversation.loadingPreview": "Loading preview…",
   "sessionConversation.retry": "Retry",
-  "sessionConversation.sitePreviewUnavailable": "Site preview unavailable",
+  "sessionConversation.sitePreviewUnavailable": "App preview unavailable",
   "sessionConversation.tryAgain": "Try again",
   "sessionConversation.yourAnswerWasnTSent": "Your answer wasn't sent. Try again.",
   "sessionFeedbackModel.rateThisReply": "Rate this reply",
@@ -4754,12 +5298,13 @@ export const englishMessages = {
     "Connected, but it couldn't be added to this chat's tools. Choose it in this chat's tools.",
   "sessionIntegrationCapabilityCard.closeSignInWindow": "You can close the sign-in window.",
   "sessionIntegrationCapabilityCard.connected": "Your account is connected",
+  "sessionIntegrationCapabilityCard.connect": "Connect",
   "sessionIntegrationCapabilityCard.connectName": "Connect {name}",
   "sessionIntegrationCapabilityCard.couldNotLoad": "Couldn't check this connection.",
   "sessionIntegrationCapabilityCard.couldNotStart": "Couldn't start connecting. Try again.",
   "sessionIntegrationCapabilityCard.finishSigningIn":
     "Finish signing in to {name} in the window that opened.",
-  "sessionIntegrationCapabilityCard.integration": "Integration",
+  "sessionIntegrationCapabilityCard.integration": "Connected tool",
   "sessionIntegrationCapabilityCard.noPermission":
     "You can't connect {name} here. Ask a workspace admin for access.",
   "sessionIntegrationCapabilityCard.note":
@@ -4788,6 +5333,7 @@ export const englishMessages = {
   "sessionList.newChat": "New chat",
   "sessionList.noChatsYet": "No chats yet",
   "sessionList.rename": "Rename",
+  "sessionList.retry": "Retry",
   "sessionList.save": "Save",
   "sessionList.showMore": "Show more",
   "sessionList.undo": "Undo",
@@ -4795,18 +5341,45 @@ export const englishMessages = {
   "sessionListModel.previous7Days": "Previous 7 days",
   "sessionListModel.today": "Today",
   "sessionListModel.yesterday": "Yesterday",
+  "sessionMcpCapabilityCard.checkingConnection": "Checking connection…",
   "sessionMcpCapabilityCard.connectADifferentAccount": "Connect a different account",
+  "sessionMcpCapabilityCard.connectAnAccountForEveryone": "Connect an account for everyone instead",
   "sessionMcpCapabilityCard.connected": "Connected",
   "sessionMcpCapabilityCard.connectionDetailsAreUnavailable": "Connection details are unavailable.",
   "sessionMcpCapabilityCard.connectionSetupCouldNotFinish":
     "Connection setup could not finish. Try again.",
+  /** The service refused setup because it accepts sign-ins only from apps it has approved. */
+  "sessionMcpCapabilityCard.serviceAllowsApprovedAppsOnly":
+    "This service only accepts sign-ins from apps it has approved. Ask the provider to allow {product}.",
+  /** The service doesn't let apps register themselves; this app must be registered with it first. */
+  "sessionMcpCapabilityCard.serviceNeedsAppRegistered":
+    "This service doesn't let apps register themselves. {product} must be registered with it first.",
+  /** The service refused the access the sign-in asked for. */
+  "sessionMcpCapabilityCard.serviceRefusedTheAccess":
+    "This service didn't accept the access {product} asked for.",
+  /** The service failed or was down while setting up the connection. */
+  "sessionMcpCapabilityCard.serviceCouldNotFinishSignIn":
+    "This service couldn't finish the sign-in. Try again later.",
+  /** Setup failed with the service's own reason, which has no plainer wording here. */
+  "sessionMcpCapabilityCard.serviceSaid":
+    "Connection setup could not finish. The service said: {reason}",
   "sessionMcpCapabilityCard.connectName": "Connect {name}",
+  "sessionMcpCapabilityCard.connect": "Connect",
+  "sessionMcpCapabilityCard.reconnect": "Reconnect",
   "sessionMcpCapabilityCard.connectsYourOwnAccountOnly":
     "Connects your own account. Only work you start can use it.",
   "sessionMcpCapabilityCard.continueToName": "Continue to {name}",
+  "sessionMcpCapabilityCard.reconnectName": "Reconnect {name}",
+  "sessionMcpCapabilityCard.reconnectsTheSameAccount":
+    "Signs in again to the same account. Its settings stay as they were.",
   "sessionMcpCapabilityCard.couldNotDetermineHowTo":
     "Could not determine how to sign in. Try again.",
   "sessionMcpCapabilityCard.couldnTLoadConnectionDetails": "Couldn't load connection details.",
+  "sessionMcpCapabilityCard.details": "Details",
+  "sessionMcpCapabilityCard.detailsAbout": "About",
+  "sessionMcpCapabilityCard.detailsAccess": "Access",
+  "sessionMcpCapabilityCard.detailsAddress": "Address",
+  "sessionMcpCapabilityCard.detailsType": "Type",
   "sessionMcpCapabilityCard.done": "Done",
   "sessionMcpCapabilityCard.everyoneInThisWorkspace": "Everyone in this workspace",
   "sessionMcpCapabilityCard.finishingYourConnection": "Finishing your connection…",
@@ -4816,26 +5389,37 @@ export const englishMessages = {
   "sessionMcpCapabilityCard.mcpServer": "MCP server",
   "sessionMcpCapabilityCard.moreThanOnePersonalAccount":
     "More than one personal account matches. Choose the account in connection settings before reconnecting.",
+  "sessionMcpCapabilityCard.onceConnectedTheAgentCan": "Once connected, the agent can:",
+  "sessionMcpCapabilityCard.addAPasskeyToTurnOn":
+    "Add a passkey to your account to turn on {name}, then connect again.",
+  "sessionMcpCapabilityCard.confirmWithPasskeyToTurnOn":
+    "Confirm it's you with your passkey to turn on {name}, then connect again.",
+  "sessionMcpCapabilityCard.addAPasskeyToTurnOnHere":
+    "Add a passkey to your account to turn on {name}.",
+  "sessionMcpCapabilityCard.confirmWithPasskeyToTurnOnHere":
+    "Confirm it's you with your passkey to turn on {name}.",
+  "sessionMcpCapabilityCard.addAPasskey": "Add a passkey",
+  "sessionMcpCapabilityCard.confirmItSYou": "Confirm it's you",
+  "sessionMcpCapabilityCard.tryAgain": "Try again",
   "sessionMcpCapabilityCard.onlyAnAdminCanTurnOn":
     "Only an admin can turn on {name}. Ask an admin to turn it on, then connect your account.",
   "sessionMcpCapabilityCard.onlyMe": "Only me",
   "sessionMcpCapabilityCard.preparingYourConnection": "Preparing your connection…",
   "sessionMcpCapabilityCard.retry": "Retry",
-  "sessionMcpCapabilityCard.reviewAccessBeforeSigningIn":
-    "Review access before signing in. You'll return to this conversation after authorization.",
-  "sessionMcpCapabilityCard.reviewAccessBeforeSigningIn2":
-    "Review access before signing in. You'll return here after authorization.",
+  "sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn":
+    "You'll return to this conversation after signing in.",
+  "sessionMcpCapabilityCard.returnHereAfterSigningIn": "You'll return here after signing in.",
   "sessionMcpCapabilityCard.signInDidNotFinish":
     "Sign-in did not finish. You can try connecting again.",
   "sessionMcpCapabilityCard.signInWasCancelledYou":
     "Sign-in was cancelled. You can try connecting again.",
   "sessionMcpCapabilityCard.stopWaiting": "Stop waiting",
   "sessionMcpCapabilityCard.theAuthorizedAccountDoesNot":
-    "The authorized account does not match this integration. Review its connection settings.",
+    "The authorized account does not match this connected tool. Review its connection settings.",
   "sessionMcpCapabilityCard.theConnectionOwnershipChangedReview":
     "The connection ownership changed. Review the current account before continuing.",
   "sessionMcpCapabilityCard.theCurrentCatalogHasNo":
-    "The current catalog has no authorization endpoint for this integration.",
+    "The current catalog has no authorization endpoint for this connected tool.",
   "sessionMcpCapabilityCard.thisAccountNeedsReconnectionBefore":
     "This account needs reconnection before it can be used here.",
   "sessionMcpCapabilityCard.thisConnectionBelongsToYou":
@@ -4845,12 +5429,14 @@ export const englishMessages = {
   "sessionMcpCapabilityCard.thisConnectionWillBeAvailable2":
     "This connection will be available to your workspace.",
   "sessionMcpCapabilityCard.thisIntegrationSSelectedAccount":
-    "This integration's selected account changed during setup. Review it before continuing.",
+    "This connected tool's selected account changed during setup. Review it before continuing.",
   "sessionMcpCapabilityCard.thisRecommendationIsNotAn":
-    "This recommendation is not an available OAuth MCP integration. Review the current connection catalog.",
+    "This recommendation is not an available connected tool. Review the current connection catalog.",
   "sessionMcpCapabilityCard.trySigningInAgain": "Try signing in again",
   "sessionMcpCapabilityCard.useInThisConversation": "Use in this conversation",
-  "sessionMcpCapabilityCard.useItHere": "Use it here",
+  "sessionMcpCapabilityCard.useMyNameHere": "Use my {name} here",
+  "sessionMcpCapabilityCard.useYourLoginHere":
+    "You already connected {account}. Use it for your messages here?",
   "sessionMcpCapabilityCard.useYourLoginHereScope":
     "Only you can use it. In shared chats here, people see what the agent does with it.",
   "sessionMcpCapabilityCard.useYourLoginHereToo":
@@ -4871,40 +5457,49 @@ export const englishMessages = {
   "sessionStatusModel.archived": "Archived",
   "sessionStatusModel.cancelled": "Cancelled",
   "sessionStatusModel.failed": "Failed",
-  "sessionStatusModel.idle": "Idle",
+  "sessionStatusModel.idle": "Done",
   "sessionStatusModel.limitReached": "Limit reached",
   "sessionStatusModel.queued": "Queued",
   "sessionStatusModel.recovering": "Recovering",
-  "sessionStatusModel.running": "Running",
+  "sessionStatusModel.running": "Working",
   "sessionStatusModel.stuck": "Stuck",
   "sessionStatusModel.waitingOnYou": "Waiting on you",
-  "sitesUi.archiveSite": "Archive Site",
-  "sitesUi.archiveThisSiteForWorkspace": "Archive this Site for workspace users?",
+  "siteToolPersonalGitHub.description":
+    "This app runs on your own GitHub account with All my repositories. Connect or reconnect it and turn on All my repositories in GitHub settings, then try again.",
+  "siteToolPersonalGitHub.open": "Open GitHub settings",
+  "siteToolPersonalGitHub.title": "Use your own GitHub",
+  "siteToolRecover.askSiteOwner": "Ask the app owner to publish it again.",
+  "siteToolRecover.askWhoeverManages": "Ask whoever manages your {system} access.",
+  "siteToolRecover.close": "Close",
+  "siteToolRecover.details": "Details",
+  "siteToolRecover.tryAgain": "Try again",
+  "sitesUi.archiveSite": "Archive app",
+  "sitesUi.archiveThisSiteForWorkspace": "Archive this app for workspace users?",
   "sitesUi.chooseAVersion": "Choose a version",
   "sitesUi.confirmChange": "Confirm change",
-  "sitesUi.confirmSiteChange": "Confirm Site change",
+  "sitesUi.confirmSiteChange": "Confirm app change",
   "sitesUi.firstPage": "First page",
   "sitesUi.keepCurrentState": "Keep current state",
-  "sitesUi.loadingSite": "Loading Site…",
-  "sitesUi.loadingSites": "Loading Sites…",
+  "sitesUi.loadingSite": "Loading app…",
+  "sitesUi.loadingSites": "Loading apps…",
   "sitesUi.makeTheSelectedVersionCurrent": "Make the selected version current?",
-  "sitesUi.manageSite": "Manage Site",
+  "sitesUi.manageSite": "Manage app",
   "sitesUi.nextPage": "Next page",
-  "sitesUi.noStatusSites": "No {status} Sites.",
+  "sitesUi.noStatusSites": "No {status} apps.",
   "sitesUi.olderVersionsAreNotIncluded": "Older versions are not included in this response.",
-  "sitesUi.refreshSite": "Refresh Site",
-  "sitesUi.refreshSites": "Refresh Sites",
-  "sitesUi.restoreSite": "Restore Site",
-  "sitesUi.restoreThisSiteForWorkspace": "Restore this Site for workspace users?",
+  "sitesUi.refreshSite": "Refresh app",
+  "sitesUi.refreshSites": "Refresh apps",
+  "sitesUi.restoreSite": "Restore app",
+  "sitesUi.restoreThisSiteForWorkspace": "Restore this app for workspace users?",
   "sitesUi.reviewRollback": "Review rollback",
   "sitesUi.revisionRevision": "Revision {revision}",
   "sitesUi.revisionRevisionCreatedat": "Revision {revision} · {createdAt}",
-  "sitesUi.siteDetails": "Site details",
-  "sitesUi.sites": "Sites",
+  "sitesUi.siteDetails": "App details",
+  "sitesUi.sites": "Apps",
   "sitesUi.sitesAreUnavailableOrAccess":
-    "Sites are unavailable or access has changed. Refresh to check access.",
+    "Apps are unavailable or access has changed. Refresh to check access.",
   "sitesUi.siteStateCouldNotBe":
-    "Site state could not be confirmed or access has changed. Refresh before continuing.",
+    "App state could not be confirmed or access has changed. Refresh before continuing.",
   "sitesUi.statusRevision": "{status} · revision",
   "sitesUi.unpublished": "unpublished",
   "sitesUi.versions": "Versions",
@@ -5041,6 +5636,7 @@ export const englishMessages = {
   "thisComputer.card.subtitle": "Use your own computer in chats",
   "thisComputer.card.typeLabel": "Computer",
   "thisComputer.card.canUse": "Agents can use {machineName}",
+  "thisComputer.card.otherComputer": "{machineName} is another computer, not this one.",
   "thisComputer.card.offline":
     "{machineName} isn't available right now. Open {productName} on it and make sure it isn't paused.",
   "thisComputer.card.getApp":
@@ -5048,10 +5644,10 @@ export const englishMessages = {
   "thisComputer.card.getAppAction": "Get {productName} for desktop",
   "thisComputer.card.note":
     "Only you can use this computer. Your agents can work with files and use the screen after you allow system permissions. Turn it off anytime in the app.",
-  "thisComputer.card.openApp": "Open app and connect",
+  "thisComputer.card.openApp": "Open this chat in the app",
   "thisComputer.card.connectAnother": "Connect another computer",
   "thisComputer.card.anotherSteps":
-    "Do this on the computer you want to connect: open this chat there, install the app, then choose Open app and connect.",
+    "Do this on the computer you want to use: open this chat there, install the app, then choose “Open this chat in the app”.",
   "thisComputer.card.anotherGetApp":
     "Do this on the computer you want to connect: open this chat there, install the {productName} app, then turn on “Use this computer”.",
   "thisComputer.card.anotherIsThisOne": "If it's this computer:",
@@ -5060,6 +5656,32 @@ export const englishMessages = {
   "thisComputer.card.shareConversation": "Share link to this chat",
   "thisComputer.card.installThenOpen":
     "Install the app, then return here to open it and connect. The app will confirm your account and ask for any system permissions it needs.",
+  "thisComputer.card.steps.why.computer":
+    "From {productName} in the browser, agents can't reach the files and programs on this computer. That takes the {productName} app for this computer, which you install once.",
+  "thisComputer.card.steps.why.mac":
+    "From {productName} in the browser, agents can't reach the files and programs on this Mac. That takes the {productName} app for Mac, which you install once.",
+  "thisComputer.card.steps.download":
+    "Download the {productName} app. It's a large file, so this can take a few minutes.",
+  "thisComputer.card.steps.install.windows":
+    "Open the file you downloaded. It's in your browser's downloads (top right) or in the Downloads folder. If Windows shows “Windows protected your PC”, choose “More info” and then “Run anyway”. {productName} installs and opens by itself, then asks you to sign in.",
+  "thisComputer.card.steps.install.macos":
+    "Open the file you downloaded, from your browser's downloads or the Downloads folder, and drag {productName} into Applications. Then open {productName} from Applications and sign in.",
+  "thisComputer.card.steps.install.linux":
+    "Open the file you downloaded from the Downloads folder and choose Install. Then open {productName} from your apps and sign in.",
+  "thisComputer.card.steps.install.other":
+    "Open the file you downloaded and install it. Then open {productName} and sign in.",
+  "thisComputer.card.steps.installed": "It's installed",
+  "thisComputer.card.steps.open.computer":
+    "Choose the button below and say yes when the browser asks to open {productName}. This chat opens in the app: choose “{turnOn}” in the box there. This box moves on by itself once the computer is ready.",
+  "thisComputer.card.steps.open.mac":
+    "Choose the button below and say yes when the browser asks to open {productName}. This chat opens in the app: choose “{turnOn}” in the box there, and say yes when your Mac asks whether {productName} may see the screen and use the mouse and keyboard. This box moves on by itself once the Mac is ready.",
+  "thisComputer.card.steps.back": "Back",
+  "thisComputer.card.steps.share": "Copy a note for a colleague",
+  "thisComputer.card.steps.shareText":
+    "Could you install the {productName} app on my computer? Download it here: {url} I'll turn it on myself afterwards.",
+  "thisComputer.card.steps.shared":
+    "Copied. Paste it into a message to whoever helps you. Once the app is installed, come back here and choose “{installed}”.",
+  "thisComputer.card.steps.shareFailed": "Couldn't copy. Send them this link instead: {url}",
   "thisComputer.card.connectFailed": "Couldn't open the connection flow. Try again.",
   "thisComputer.card.hostSetupUnavailable":
     "This app hasn't enabled computer setup here. Ask its administrator how to connect your computer.",
@@ -5076,18 +5698,6 @@ export const englishMessages = {
   "time.daysAgo_other": "{count} days ago",
   "time.inDays_one": "In {count} day",
   "time.inDays_other": "In {count} days",
-  "time.weeksAgo_one": "{count} week ago",
-  "time.weeksAgo_other": "{count} weeks ago",
-  "time.inWeeks_one": "In {count} week",
-  "time.inWeeks_other": "In {count} weeks",
-  "time.monthsAgo_one": "{count} month ago",
-  "time.monthsAgo_other": "{count} months ago",
-  "time.inMonths_one": "In {count} month",
-  "time.inMonths_other": "In {count} months",
-  "time.yearsAgo_one": "{count} year ago",
-  "time.yearsAgo_other": "{count} years ago",
-  "time.inYears_one": "In {count} year",
-  "time.inYears_other": "In {count} years",
   "time.todayAt": "Today, {time}",
   "time.tomorrowAt": "Tomorrow, {time}",
   "time.yesterdayAt": "Yesterday, {time}",
@@ -5131,7 +5741,7 @@ export const englishMessages = {
   "timeline.activityRail.preference": "Preference",
   "timeline.activityRail.procedure": "Procedure",
   "timeline.activityRail.savedToMemory": "Saved to memory",
-  "timeline.activityRail.unableToStartYetYour": "Unable to start yet. Your messages are saved.",
+  "timeline.activityRail.unableToStartYetYour": "Unable to start yet.",
   "timeline.activityRail.updatedInPlace": "Updated in place.",
   "timeline.activityRail.updatedMemory": "Updated memory",
   "timeline.activityRail.viewInMemory": "View in memory",
@@ -5142,6 +5752,7 @@ export const englishMessages = {
   "timeline.chip.blocked": "blocked",
   "timeline.chip.declined": "declined",
   "timeline.chip.error": "error",
+  "timeline.chip.exitCode": "exit {code}",
   "timeline.chip.expired": "expired",
   "timeline.chip.failed": "failed",
   "timeline.chip.interrupted": "interrupted",
@@ -5237,6 +5848,7 @@ export const englishMessages = {
   "timeline.commandStep.write.running": "Writing {name}",
   "timeline.commandStep.writeFile.done": "Wrote a file",
   "timeline.commandStep.writeFile.running": "Writing a file",
+  "timeline.compactionCopy.chatHistoryIsUnchanged": "Chat history is unchanged.",
   "timeline.compactionCopy.chatHistoryIsUnchangedIf":
     "Chat history is unchanged. If your next message fails too, start a new session.",
   "timeline.compactionCopy.checkpointExceedsThisModelS":
@@ -5256,11 +5868,15 @@ export const englishMessages = {
   "timeline.compactionCopy.noActiveHistoryToCompact": "No active history to compact",
   "timeline.compactionCopy.noSubscriptionCapacityRightNow":
     "No subscription capacity right now. It runs with your next message if still needed.",
+  "timeline.compactionCopy.olderMessagesTrimmed": "Older messages trimmed",
   "timeline.compactionCopy.parameter": "Parameter",
+  "timeline.compactionCopy.providerMessage": "Provider message",
   "timeline.compactionCopy.requestId": "Request ID",
   "timeline.compactionCopy.requestItAgainToRetry":
     "Request it again to retry. Chat history is unchanged.",
   "timeline.compactionCopy.response": "Response",
+  "timeline.compactionCopy.theModelCouldnTSummarizeThem":
+    "The model couldn’t summarize them. Chat history above is unchanged.",
   "timeline.compactionCopy.theProviderRejectsThisRequest":
     "The provider rejects this request the same way until the conversation changes.",
   "timeline.fleetDecisionRow.admission": "Admission",
@@ -5419,7 +6035,7 @@ export const englishMessages = {
   "timeline.learningRefusal.openSkills": "Open Skills",
   "timeline.learningRefusal.openWorkspaceInstructions": "Open workspace instructions",
   "timeline.learningRefusal.siteAgent":
-    "This save was refused under the Site policy in effect at the time.",
+    "This save was refused under the app policy in effect at the time.",
   "timeline.learningRefusal.skillLearningOff":
     "Agent learning for Skills is off where this would be saved. Turn it on in Agent learning settings, then ask again.",
   "timeline.learningRefusal.skillNotPermitted": "This chat isn't allowed to change this Skill.",
@@ -5454,6 +6070,7 @@ export const englishMessages = {
   "timeline.noticePresentation.youRejectedTitle": "You declined “{title}”.",
   "timeline.noticePresentation.youRejectedTitleWithDetail": "You declined “{title}” ({detail}).",
   "timeline.noticePresentation.youRespondedToThisApproval": "You responded to this approval.",
+  "timeline.noticePresentation.notAnswered": "Not answered.",
   "timeline.patchApplyCommand.commandToApplyTheseChanges": "Command to apply these changes",
   "timeline.patchApplyCommand.copied": "Copied",
   "timeline.patchApplyCommand.copiedPasteItInA":
@@ -5542,6 +6159,7 @@ export const englishMessages = {
   "timeline.platformActivityPresentation.sandboxReattached": "Sandbox reattached",
   "timeline.platformActivityPresentation.sandboxRestored": "Sandbox restored",
   "timeline.platformActivityPresentation.sandboxStartupInterrupted": "Sandbox startup interrupted",
+  "timeline.platformActivityPresentation.settingUpNamedSandboxEnvironment": "Setting up {name}",
   "timeline.platformActivityPresentation.settingUpSandboxEnvironment":
     "Setting up sandbox environment",
   "timeline.platformActivityPresentation.spawnedName": "Spawned {name}",
@@ -5585,10 +6203,14 @@ export const englishMessages = {
   "timeline.projection.filesCouldNotBeSaved":
     "This chat's files couldn't be saved before its workspace machine shut down.",
   "timeline.projection.interrupted": "Interrupted.",
+  "timeline.projection.messageAnsweredWhenThereIsRoom":
+    "Your message will be answered as soon as there is room. To continue sooner, switch to another model.",
   "timeline.projection.needsYou": "Needs you",
   "timeline.projection.restoredFromOlderSave":
     "This chat's workspace machine was lost, so its files were restored from a save made at {time}. Changes made after that may be missing.",
   "timeline.projection.returnedToYourPreferredModel": "Returned to your preferred model.",
+  "timeline.projection.sandboxDeletedWhileArchived":
+    "This chat's workspace machine was deleted while the chat was archived. The chat continues on a new one, without the old one's files.",
   "timeline.projection.savedWithoutRebuildableFolders":
     "This chat's files were saved without folders that can be rebuilt: {folders}.",
   "timeline.projection.switchedToAFallbackModel": "Switched to a fallback model.",
@@ -5599,13 +6221,12 @@ export const englishMessages = {
   "timeline.projection.theTurnStoppedUnexpectedly": "The turn stopped unexpectedly",
   "timeline.projection.thisTaskSUsageLimit":
     "This task's usage limit is reached. A person can raise or remove the limit to continue.",
-  "timeline.projection.tryAgainAfterYourQuota":
-    "Try again after your quota resets, or switch to another model or provider.",
   "timeline.projection.usageLimitReached": "Usage limit reached",
   "timeline.projection.voiceSessionEnded":
     "Voice session ended. Remaining conversation context was sent to the agent.",
   "timeline.projection.waiting": "Waiting",
   "timeline.projection.waitingForAnAccount": "Waiting for an account.",
+  "timeline.projection.waitingForCapacity": "Waiting for capacity",
   "timeline.projection.waitingForYou": "Waiting for you",
   "timeline.projection.waitingReason": "Waiting: {reason}",
   "timeline.projection.yourPreviouslyApprovedWorkspaceInstruction":
@@ -5654,8 +6275,7 @@ export const englishMessages = {
     "Start confirmation is unavailable.",
   "timeline.startupDispatchDetails.theStartRequestWasAccepted":
     "The start request was accepted; a worker has not started the turn yet.",
-  "timeline.startupDispatchDetails.yourMessagesAreSavedNo":
-    "Your messages are saved. No agent turn is running yet.",
+  "timeline.startupDispatchDetails.yourMessagesAreSavedNo": "No agent turn is running yet.",
   "timeline.startupTimings.conversationHistory": "Conversation history",
   "timeline.startupTimings.duration": "Duration",
   "timeline.startupTimings.eachTurnHasItsOwn":
@@ -5745,6 +6365,10 @@ export const englishMessages = {
   "timeline.toolPresentation.renameFailed": "Rename failed",
   "timeline.toolPresentation.result": "Result",
   "timeline.toolPresentation.running": "Running…",
+  "timeline.toolPresentation.outputLines_one": "{count} line",
+  "timeline.toolPresentation.outputLines_other": "{count} lines",
+  "timeline.toolPresentation.sendingInput": "Sending…",
+  "timeline.toolPresentation.inputSent": "Sent",
   "timeline.toolPresentation.runOn": "Run on",
   "timeline.toolPresentation.runOnTargetname": "Run on {targetName}",
   "timeline.toolPresentation.lookedForMachines": "Looked for machines",
@@ -5784,7 +6408,7 @@ export const englishMessages = {
   "timeline.toolPresentation.truncatedPeek": "⋯ truncated · {peek}",
   "timeline.toolPresentation.waiting": "Waiting…",
   "timeline.toolPresentation.yourPermissionSettingsBlockThis":
-    "Your permission settings block this action, so it did not run. You can change this in the integration's tool permissions.",
+    "Your permission settings block this action, so it did not run. You can change this in the connected tool's permissions.",
   "timeline.toolRenderers.acted": "Acted",
   "timeline.toolRenderers.approvalRejectedThisActionDid":
     "approval rejected — this action did not run.",
@@ -5865,8 +6489,8 @@ export const englishMessages = {
   "timeline.toolRenderers.publishedFilename": "Published {filename}",
   "timeline.toolRenderers.publishedTitle": "Published {title}",
   "timeline.toolRenderers.publishingFile": "Publishing file",
-  "timeline.toolRenderers.publishingSite": "Publishing Site",
-  "timeline.toolRenderers.publishingSiteUpdate": "Publishing Site update",
+  "timeline.toolRenderers.publishingSite": "Publishing app",
+  "timeline.toolRenderers.publishingSiteUpdate": "Publishing app update",
   "timeline.toolRenderers.reading": "reading…",
   "timeline.toolRenderers.readingImage": "reading image…",
   "timeline.toolRenderers.renameFailed": "Rename failed",
@@ -5929,6 +6553,8 @@ export const englishMessages = {
   "timeline.toolStep.askForHelp.running": "Asking you for help",
   "timeline.toolStep.askYou.done": "Asked you",
   "timeline.toolStep.askYou.running": "Asking you",
+  "timeline.toolStep.attachRepository.done": "Attached a code repository",
+  "timeline.toolStep.attachRepository.running": "Attaching a code repository",
   "timeline.toolStep.changeEventSource.done": "Changed an event source",
   "timeline.toolStep.changeEventSource.running": "Changing an event source",
   "timeline.toolStep.changeModel.done": "Changed the model",
@@ -5957,8 +6583,10 @@ export const englishMessages = {
   "timeline.toolStep.checkScreens.running": "Checking available screens",
   "timeline.toolStep.checkSettings.done": "Checked settings",
   "timeline.toolStep.checkSettings.running": "Checking settings",
-  "timeline.toolStep.checkSite.done": "Checked the site",
-  "timeline.toolStep.checkSite.running": "Checking the site",
+  "timeline.toolStep.checkSidebar.done": "Checked the sidebar",
+  "timeline.toolStep.checkSidebar.running": "Checking the sidebar",
+  "timeline.toolStep.checkSite.done": "Checked the app",
+  "timeline.toolStep.checkSite.running": "Checking the app",
   "timeline.toolStep.chooseChat.done": "Chose a chat",
   "timeline.toolStep.chooseChat.running": "Choosing a chat",
   "timeline.toolStep.completeGoal.done": "Completed the goal",
@@ -6043,6 +6671,8 @@ export const englishMessages = {
   "timeline.toolStep.readGuide.running": "Reading skill",
   "timeline.toolStep.readPage.done": "Read the page",
   "timeline.toolStep.readPage.running": "Reading the page",
+  "timeline.toolStep.readToolOutput.done": "Read more output",
+  "timeline.toolStep.readToolOutput.running": "Reading more output",
   "timeline.toolStep.readPosts.done": "Read posts",
   "timeline.toolStep.readPosts.running": "Reading posts",
   "timeline.toolStep.readSlack.done": "Read Slack",
@@ -6067,8 +6697,8 @@ export const englishMessages = {
   "timeline.toolStep.runCommand.running": "Running a command",
   "timeline.toolStep.runSchedule.done": "Ran an automation",
   "timeline.toolStep.runSchedule.running": "Running an automation",
-  "timeline.toolStep.saveBotTemplate.done": "Saved a bot template",
-  "timeline.toolStep.saveBotTemplate.running": "Saving a bot template",
+  "timeline.toolStep.saveBotTemplate.done": "Made an agent",
+  "timeline.toolStep.saveBotTemplate.running": "Making an agent",
   "timeline.toolStep.saveGuide.done": "Saved a skill",
   "timeline.toolStep.saveGuide.running": "Saving a skill",
   "timeline.toolStep.saveMeetingNotes.done": "Saved meeting notes",
@@ -6089,6 +6719,8 @@ export const englishMessages = {
   "timeline.toolStep.setGoal.running": "Setting a goal",
   "timeline.toolStep.setUpComputer.done": "Set up a computer",
   "timeline.toolStep.setUpComputer.running": "Setting up a computer",
+  "timeline.toolStep.setWaitingOn.done": "Noted who it's waiting on",
+  "timeline.toolStep.setWaitingOn.running": "Noting who it's waiting on",
   "timeline.toolStep.shareBrowser.done": "Shared the browser",
   "timeline.toolStep.shareBrowser.running": "Sharing the browser",
   "timeline.toolStep.shareFile.done": "Shared a file",
@@ -6107,12 +6739,18 @@ export const englishMessages = {
   "timeline.toolStep.updateAccounting.running": "Updating accounting",
   "timeline.toolStep.updateInstructions.done": "Updated instructions",
   "timeline.toolStep.updateInstructions.running": "Updating instructions",
+  "timeline.toolStep.updateLinks.done": "Updated linked items",
+  "timeline.toolStep.updateLinks.running": "Updating linked items",
+  "timeline.toolStep.updateMeeting.done": "Updated a meeting",
+  "timeline.toolStep.updateMeeting.running": "Updating a meeting",
   "timeline.toolStep.updateSchedule.done": "Updated an automation",
   "timeline.toolStep.updateSchedule.running": "Updating an automation",
   "timeline.toolStep.updateSettings.done": "Updated settings",
   "timeline.toolStep.updateSettings.running": "Updating settings",
-  "timeline.toolStep.updateSite.done": "Updated the site",
-  "timeline.toolStep.updateSite.running": "Updating the site",
+  "timeline.toolStep.updateSidebar.done": "Updated the sidebar",
+  "timeline.toolStep.updateSidebar.running": "Updating the sidebar",
+  "timeline.toolStep.updateSite.done": "Updated the app",
+  "timeline.toolStep.updateSite.running": "Updating the app",
   "timeline.toolStep.useBrowser.done": "Used the browser",
   "timeline.toolStep.useBrowser.running": "Using the browser",
   "timeline.toolStep.useClipboard.done": "Used the clipboard",
@@ -6139,6 +6777,8 @@ export const englishMessages = {
   "timeline.turnSummary.contextCompactedExpandForDetails": "Context compacted; expand for details",
   "timeline.turnSummary.copyTurn": "Copy turn",
   "timeline.turnSummary.interrupted": "· interrupted",
+  "timeline.turnSummary.interruptedAlone": "Interrupted",
+  "timeline.turnSummary.failed": "Failed",
   "timeline.turnSummary.paused": "Paused",
   "timeline.turnSummary.preparation": "Preparation",
   "timeline.turnSummary.steps": "Steps",
@@ -6196,6 +6836,13 @@ export const englishMessages = {
   "toolActionReview.approving": "Approving…",
   "toolActionReview.backTo": "Back to",
   "toolActionReview.backToReview": "Back to review",
+  "toolActionReview.alsoSets": "Also sets {fields}, shown below as sent.",
+  "toolActionReview.changedSinceRequested": "Changed since this was requested",
+  "toolActionReview.changedSinceRequestedDetail":
+    "It was edited after the agent read it, so allowing this won't apply. Ask the agent to try again.",
+  "toolActionReview.changeKind.create": "New",
+  "toolActionReview.changeKind.delete": "Removes",
+  "toolActionReview.changesTo": "changes to",
   "toolActionReview.blocked": "Blocked",
   "toolActionReview.cancelled": "Cancelled",
   "toolActionReview.couldnTLoadTheseDetails": "Couldn't load these details.",
@@ -6216,13 +6863,25 @@ export const englishMessages = {
   "toolActionReview.more": "more",
   "toolActionReview.n1MoreValue": "1 more value",
   "toolActionReview.next": "Next",
+  "toolActionReview.no": "No",
+  "toolActionReview.none": "None",
   "toolActionReview.noItems": "No items",
   "toolActionReview.noLongerValid": "No longer valid",
   "toolActionReview.openLabel": "Open {label}",
   "toolActionReview.outcomeUnknown": "Outcome unknown",
   "toolActionReview.partlyDone": "Partly done",
+  "toolActionReview.reason.asksByDefault": "This action asks first by default.",
+  "toolActionReview.reason.asksBySetting": "This action is set to Ask first.",
+  "toolActionReview.reason.blockedByConflict":
+    "Two permission settings conflict, so this action is blocked.",
+  "toolActionReview.reason.blockedByDefault": "This action is blocked by default.",
   "toolActionReview.previous": "Previous",
   "toolActionReview.reasonItDidNotRun": "{reason} It did not run.",
+  "toolActionReview.showSentValues": "Show the values sent",
+  "toolActionReview.hideSentValues": "Hide the values sent",
+  /** Opens long text a card cut to a few lines (a value, the consequence). */
+  "toolActionReview.showAll": "Show all",
+  "toolActionReview.showLess": "Show less",
   "toolActionReview.someOfItRanCheck": "Some of it ran. Check the result before continuing.",
   "toolActionReview.theActionRanButReturned": "The action ran but returned an error.",
   "toolActionReview.onlyTheAccountOwnerCanApprove":
@@ -6246,6 +6905,7 @@ export const englishMessages = {
   "toolActionReview.viewAllLocalestringNoun": "View all {localeString} {noun}",
   "toolActionReview.viewLabelPreview": "View {label}: {preview}",
   "toolActionReview.viewTheNoun": "View the {noun}",
+  "toolActionReview.yes": "Yes",
   "toolActionReview.yourPermissionSettingsBlockThis": "Your permission settings block this action.",
   "usage.allowanceCopy.anOrganizationAdminCanRaise":
     "An organization admin can raise the workspace budget.",
@@ -6334,21 +6994,37 @@ export const englishMessages = {
   "usageMeter.yourUsage": "Your usage",
   "userMessageBody.showLess": "Show less",
   "userMessageBody.showMore": "Show more",
+  "workbenchChanges.showSplitDiff": "Split view",
+  "workbenchChanges.statusAdded": "Added",
+  "workbenchChanges.statusDeleted": "Deleted",
+  "workbenchChanges.statusModified": "Modified",
+  "workbenchChanges.statusRenamed": "Renamed",
+  "workbenchChanges.showUnifiedDiff": "Unified view",
   "workbenchChanges.asOfTurnRevisionTime": "as of turn {revision} · {time}",
   "workbenchChanges.binaryFile": "Binary file",
   "workbenchChanges.changedFile": "Changed file",
+  "workbenchChanges.changedFiles": "Changed files",
   "workbenchChanges.changedFileDiff": "Changed file diff",
   "workbenchChanges.changedFilesDiff": "Changed files diff",
   "workbenchChanges.diffTooLargeToShow": "Diff too large to show here",
+  "workbenchChanges.fileChange": "{status}, {additions} added, {deletions} removed",
   "workbenchChanges.filesChanged_one": "{count} file changed",
   "workbenchChanges.filesChanged_other": "{count} files changed",
+  "workbenchChanges.noContentChanges": "No content changes",
   "workbenchChanges.liveDiff": "Live diff",
   "workbenchChanges.openInFiles": "Open in Files",
+  "workbenchChanges.openPullRequest": "Open PR",
+  "workbenchChanges.view": "View",
+  "workbenchChanges.viewOnGitHub": "View on GitHub",
   "workbenchChanges.root": "(root)",
   "workbenchChanges.workspace": "(workspace)",
+  "workspaceDock.closeTab": "Close {name}",
+  "workspaceDock.emptyTitle": "Nothing here yet",
+  "workspaceDock.emptyBody": "Changes, pull requests and files the agent makes show up here.",
   "workspaceDock.hideWorkspace": "Hide workspace",
   "workspaceDock.maximize": "Maximize",
   "workspaceDock.maximizeDock": "Maximize dock",
+  "workspaceDock.more": "More",
   "workspaceDock.openWorkspace": "Open workspace",
   "workspaceDock.restoreDock": "Restore dock",
   "workspaceDock.restoreEsc": "Restore (Esc)",

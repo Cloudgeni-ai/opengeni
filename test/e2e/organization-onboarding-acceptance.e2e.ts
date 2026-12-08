@@ -38,7 +38,7 @@ import {
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const RUN_ID = crypto.randomUUID();
 // Signup first asks how to use Opengeni; these flows take the cloud path.
-const USE_CASE_HEADING = "How do you want to use Opengeni?";
+const USE_CASE_HEADING = "What do you do?";
 // The model-access step leads with credits the organization already holds, or
 // the included default model when the deployment provides one, otherwise it
 // asks how to power chats.
@@ -356,7 +356,7 @@ async function signUpAndVerify(page: Page, input: { name: string; email: string 
   expect(verificationUrl.startsWith(`${publicOrigin}/v1/auth/verify-email?`)).toBe(true);
   await page.goto(verificationUrl, { waitUntil: "domcontentloaded" });
   const authOrOnboarding = page
-    .getByRole("heading", { name: /^(Sign in|How do you want to use Opengeni\?)$/ })
+    .getByRole("heading", { name: /^(Sign in|What do you do\?)$/ })
     .first();
   await authOrOnboarding.waitFor();
   if ((await authOrOnboarding.textContent())?.trim() === "Sign in") {
@@ -510,7 +510,7 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
         response.request().method() === "POST" &&
         new URL(response.url()).pathname === "/v1/auth/organization-onboarding",
     );
-    await page.getByRole("button", { name: /^Run agents in the cloud/ }).click();
+    await page.getByRole("button", { name: /^Software engineer/ }).click();
     const setupResponse = await setupSettled;
     expect(setupResponse.ok()).toBe(true);
     expect(setupResponse.request().postDataJSON()).toMatchObject({
@@ -685,7 +685,7 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
       `${publicOrigin}/workspaces/${personalWorkspaceId}/organization?section=people`,
       { waitUntil: "domcontentloaded" },
     );
-    await ownerPage.getByRole("heading", { name: "People", exact: true }).first().waitFor();
+    await ownerPage.getByRole("heading", { name: "Members", exact: true }).first().waitFor();
     await ownerPage.getByRole("button", { name: "Invite people", exact: true }).first().click();
     await ownerPage.getByRole("heading", { name: "Invite people", exact: true }).waitFor();
     const inviteEmail = ownerPage.getByRole("textbox", { name: "Email addresses" });
@@ -887,7 +887,7 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
       if (response.status() === 403) deniedReads.push(new URL(response.url()).pathname);
     });
     await setupPage.goto(`${publicOrigin}/workspaces/${sharedWorkspaceId}/sessions`);
-    await setupPage.getByRole("heading", { name: "What should the agent do?" }).waitFor();
+    await setupPage.getByRole("heading", { name: "What can I help with?" }).waitFor();
 
     expect(await setupPage.locator("body").textContent()).not.toContain(
       "GitHub account is unavailable",
@@ -1480,7 +1480,7 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
     const email = `onboarding-embed-${RUN_ID}@example.test`;
     await signUpAndVerify(page, { name: "Onboarding Builder", email });
     await page.getByRole("heading", { name: USE_CASE_HEADING }).waitFor();
-    await page.getByRole("button", { name: /^Add AI agents to my product/ }).click();
+    await page.getByRole("button", { name: "Adding agents to your own product?" }).click();
     await page.getByLabel("Organization name").fill("Onboarding Product Org");
     await page.getByRole("button", { name: "Create organization" }).click();
     await page.getByRole("heading", { name: MODEL_ACCESS_HEADING }).waitFor();
@@ -1505,7 +1505,7 @@ describe("organization onboarding with real Better Auth / Hono / SDK / PostgreSQ
     // The setup chat opens ready in its workspace's composer, and starts on Send.
     await page.getByRole("button", { name: "Let Opengeni implement it" }).click();
     await page.waitForURL(/\/workspaces\/[0-9a-f-]{36}\/sessions$/u, { timeout: 30_000 });
-    const composer = page.getByRole("textbox", { name: "Message the agent" });
+    const composer = page.getByRole("textbox", { name: "Ask anything" });
     await composer.waitFor({ timeout: 30_000 });
     const composerDeadline = Date.now() + 30_000;
     while (

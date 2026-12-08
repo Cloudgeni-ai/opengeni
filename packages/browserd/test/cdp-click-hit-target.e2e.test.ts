@@ -16,7 +16,7 @@ async function openFixture(html: string) {
   const controllerGeneration = `controller-${randomUUID()}`;
   const runner = await ManagedBrowserRunner.create({
     profileDirectory: join(directory, "profile"),
-    headed: false,
+    headed: process.env.OPENGENI_BROWSERD_HEADED_E2E === "1",
     ...(process.env.OPENGENI_BROWSER_EXECUTABLE
       ? { browserExecutablePath: process.env.OPENGENI_BROWSER_EXECUTABLE }
       : {}),
@@ -116,6 +116,44 @@ e2e(
 );
 
 e2e(
+  "a click reaches a target under its own container's drawn overlay, not under a window mask",
+  async () => {
+    // A shop's variant swatch: the image sits in the swatch, which draws a
+    // transparent ::after over the whole image (a selection ring). Every
+    // point of the image hits the swatch first, as a person's click does,
+    // and the swatch handles the click.
+    const fixture = await openFixture(
+      '<!doctype html><title>Swatch</title><style>body{margin:0;padding:40px}.swatch{position:relative;display:inline-block;width:64px;height:64px;padding:3px;box-sizing:border-box;cursor:pointer}.swatch::after{content:"";position:absolute;top:50%;left:50%;width:58px;height:58px;transform:translate(-50%,-50%);border:1px solid transparent}.swatch img{display:block;width:58px;height:58px;overflow:clip}#mask.on::after{content:"";position:fixed;inset:0}</style><div id="mask"><div class="swatch" id="swatch"><img alt="Blue 50 pcs" src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2258%22 height=%2258%22%3E%3Crect width=%2258%22 height=%2258%22 fill=%22%2336c%22/%3E%3C/svg%3E"></div></div><script>globalThis.picked=0;swatch.addEventListener("click",()=>picked++);</script>',
+    );
+    try {
+      // Precondition: the swatch, not the image, is on top at the image's
+      // centre, with the image drawn under it.
+      expect(
+        await fixture.evaluate(
+          "(() => { const img = document.querySelector('img'); const r = img.getBoundingClientRect(); return document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).slice(0, 2).map((node) => node.tagName); })()",
+        ),
+      ).toEqual(["DIV", "IMG"]);
+      const view = await fixture.driver.observe(fixture.initial.target.id);
+      const accepted = await fixture.click(view, "", "click", "img[alt='Blue 50 pcs']");
+      expect(accepted.error ?? null).toBeNull();
+      expect(accepted.state).toBe("completed");
+      expect(await fixture.evaluate("picked")).toBe(1);
+
+      // A container whose drawn overlay is fixed over the whole window (a
+      // loading mask) is not the target's own: the click is refused.
+      await fixture.evaluate('mask.className = "on"; "ok"');
+      const masked = await fixture.driver.observe(fixture.initial.target.id);
+      const refused = await fixture.click(masked, "", "click", "img[alt='Blue 50 pcs']");
+      expect(refused.state).not.toBe("completed");
+      expect(await fixture.evaluate("picked")).toBe(1);
+    } finally {
+      await fixture.close();
+    }
+  },
+  60_000,
+);
+
+e2e(
   "a layer that appears over the target as the pointer arrives receives no click",
   async () => {
     // Nothing covers "Confirm" when it is hit-tested, but moving the pointer
@@ -134,6 +172,35 @@ e2e(
   },
   60_000,
 );
+
+// Moving the pointer onto "Confirm" keeps the page busy for longer than the
+// guard's five-second clock and then opens a card over it, so Chrome
+// acknowledges the move only after that. The press that follows would land
+// on the card.
+for (const [event, busyMs] of [
+  ["pointermove", 6_500],
+  ["pointermove", 12_000],
+  ["mouseenter", 6_500],
+  ["mouseenter", 12_000],
+] as const) {
+  e2e(
+    `a layer that appears after a ${busyMs} ms busy ${event} receives no click`,
+    async () => {
+      const fixture = await openFixture(
+        `<!doctype html><title>Busy hover card</title><style>body{margin:0}#card{display:none;position:absolute;top:0;left:0;width:300px;height:100px;background:#fff}</style><div style="padding:30px"><button id="target">Confirm</button></div><div id="card" role="dialog" aria-label="Profile card"><button id="follow">Follow</button></div><script>globalThis.clicks={confirm:0,card:0};target.addEventListener("click",()=>clicks.confirm++);card.addEventListener("click",()=>clicks.card++);target.addEventListener("${event}",()=>{const until=performance.now()+${busyMs};while(performance.now()<until){}card.style.display="block"});</script>`,
+      );
+      try {
+        const refused = await fixture.click(fixture.initial, "Confirm");
+        expect(refused.state).not.toBe("completed");
+        expect(refused.error?.message).toContain('covered by dialog "Profile card"');
+        expect(await fixture.evaluate("[clicks.confirm, clicks.card]")).toEqual([0, 0]);
+      } finally {
+        await fixture.close();
+      }
+    },
+    90_000,
+  );
+}
 
 e2e(
   "a target the page re-renders as the pointer arrives still takes the click",
@@ -478,6 +545,35 @@ e2e(
   },
   60_000,
 );
+
+// A background tab whose page stays busy as the pointer arrives, longer than
+// the guard's five-second clock, and then opens a card over the target.
+for (const [event, busyMs] of [
+  ["pointermove", 6_500],
+  ["pointermove", 12_000],
+  ["mouseenter", 6_500],
+  ["mouseenter", 12_000],
+] as const) {
+  e2e(
+    `a layer that appears after a ${busyMs} ms busy ${event} in a background tab receives no click`,
+    async () => {
+      await withBackgroundTab(
+        {
+          "/start": START,
+          "/page": `<!doctype html><title>Busy hover card</title><style>body{margin:0}#card{display:none;position:absolute;top:0;left:0;width:300px;height:100px;background:#fff}</style><div style="padding:30px"><button id="target">Confirm</button></div><div id="card" role="dialog" aria-label="Profile card"><button id="follow">Follow</button></div><script>globalThis.clicks={confirm:0,card:0};target.addEventListener("click",()=>clicks.confirm++);card.addEventListener("click",()=>clicks.card++);target.addEventListener("${event}",()=>{const until=performance.now()+${busyMs};while(performance.now()<until){}card.style.display="block"});</script>`,
+        },
+        async ({ page, click, evaluate }) => {
+          expect(await evaluate("document.visibilityState")).toBe("hidden");
+          const refused = await click(page, "#target");
+          expect(refused.state).not.toBe("completed");
+          expect(refused.error?.message).toContain('covered by dialog "Profile card"');
+          expect(await evaluate("[clicks.confirm, clicks.card]")).toEqual([0, 0]);
+        },
+      );
+    },
+    90_000,
+  );
+}
 
 e2e(
   "a submit click in a background tab completes when its page is gone before the readback",

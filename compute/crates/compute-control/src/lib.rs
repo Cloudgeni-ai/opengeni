@@ -28,6 +28,7 @@
 pub mod api;
 pub mod authority;
 pub mod e2b;
+pub mod gcp_auth;
 pub mod group;
 pub mod hostapi;
 pub mod hosts;
@@ -40,6 +41,7 @@ pub mod link;
 pub mod metrics;
 pub mod pointers;
 pub mod service;
+pub mod shrink;
 pub mod store;
 pub mod tls;
 pub mod view;
@@ -143,7 +145,6 @@ pub async fn start<S: Store>(store: Arc<S>, config: Config) -> anyhow::Result<Ru
     terms
         .validate()
         .map_err(|error| anyhow::anyhow!("lease terms: {error}"))?;
-    let give_up_after = config.settings.give_up_after;
     let view = Arc::new(View::new(config.seed, terms.silent_after()));
     // The fleet's pointers are kept in the store once they are moved in
     // from the archive, whose own pointers the import reads.
@@ -195,13 +196,16 @@ pub async fn start<S: Store>(store: Arc<S>, config: Config) -> anyhow::Result<Ru
         pointers.clone(),
     );
     let api_router = api::router(Arc::clone(&service), config.operator, Arc::clone(&metrics));
+    // From the first create on, a name this release builds an image for
+    // waits for its build if no image stands for it yet.
+    service
+        .settings()
+        .images
+        .await_builds(config.image_sources.keys().map(String::as_str));
     let mut tasks = vec![
         tokio::spawn(view::follow(Arc::clone(&view), Arc::clone(&store))),
         tokio::spawn(leader::lead(
-            Arc::clone(&store),
-            Arc::clone(&view),
-            terms,
-            give_up_after,
+            Arc::clone(&service),
             config.scaling,
             Arc::clone(&metrics),
         )),
@@ -215,7 +219,7 @@ pub async fn start<S: Store>(store: Arc<S>, config: Config) -> anyhow::Result<Ru
         )),
         tokio::spawn(prune(Arc::clone(&service))),
         tokio::spawn(collect_images(Arc::clone(&service))),
-        tokio::spawn(images::follow(Arc::clone(&service), config.image_sources)),
+        tokio::spawn(images::run(Arc::clone(&service), config.image_sources)),
     ];
     if let (Some(pointers), Some((from, url))) = (pointers, import) {
         tasks.push(tokio::spawn(pointers::import(
@@ -307,7 +311,8 @@ async fn prune<S: Store>(service: Arc<Service<S>>) {
     }
 }
 
-/// Forgets the captured images nothing uses any more (ADR 22), every
+/// Forgets the captured and built images nothing uses any more (ADR 22,
+/// ADR 35), every
 /// [`service::COLLECT_EVERY`]. Every replica looks: marking an image as
 /// being collected is one write, and one a replica left half collected is
 /// finished by the next look.
@@ -318,8 +323,8 @@ async fn collect_images<S: Store>(service: Arc<Service<S>>) {
         every.tick().await;
         match service.collect_images().await {
             Ok(0) => {}
-            Ok(forgotten) => tracing::info!(forgotten, "forgot captured images nothing uses"),
-            Err(error) => tracing::warn!(%error, "forgetting captured images failed"),
+            Ok(forgotten) => tracing::info!(forgotten, "forgot stored images nothing uses"),
+            Err(error) => tracing::warn!(%error, "forgetting stored images failed"),
         }
     }
 }

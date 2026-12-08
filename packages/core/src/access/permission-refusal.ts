@@ -1,4 +1,4 @@
-import type { Permission } from "@opengeni/contracts";
+import type { AuthenticationRequiredReason, Permission } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
 
 /** The typed `details.code` of every refusal for a missing permission. */
@@ -61,6 +61,9 @@ const PERMISSION_ACTIONS: Readonly<Record<Permission, string>> = {
   "rigs:manage": "manage rigs",
   "artifacts:read": "open artifacts",
   "artifacts:publish": "publish artifacts",
+  "agents:read": "view Console agents",
+  "agents:manage": "manage Console agents",
+  "tool_credentials:write": "store end users' tool logins",
 };
 
 /** The plain sentence for a missing permission. */
@@ -96,4 +99,46 @@ export class MissingPermissionRefusal extends HTTPException {
 /** The permission a refusal names, or null for any other error. */
 export function missingPermissionOf(error: unknown): Permission | null {
   return error instanceof MissingPermissionRefusal ? error.permission : null;
+}
+
+/**
+ * A refusal that answers exactly like a plain `HTTPException` (the same
+ * status and message, no `details`), while refusal telemetry names the rule
+ * that refused it from `rejectionReason`, a short snake_case identifier such
+ * as `workspace_grant_missing`. Use it where the public wording must stay as
+ * it is but an operator reading the API logs needs to know which check said
+ * no. The reason never reaches the client.
+ */
+export class ClassifiedRefusal extends HTTPException {
+  readonly rejectionReason: string;
+
+  constructor(
+    status: ConstructorParameters<typeof HTTPException>[0],
+    message: string,
+    rejectionReason: string,
+  ) {
+    super(status, { message });
+    this.rejectionReason = rejectionReason;
+  }
+}
+
+/**
+ * A 401 for a request that signs no one in. The message stays the plain
+ * "authentication required"; `reason` says whether a sign-in was missing or
+ * no longer valid, so the error envelope carries it as `details.code`, a
+ * signed-in client can tell its sign-in is gone, and refusal telemetry can
+ * tell a lapsed sign-in from a missing permission.
+ */
+export class AuthenticationRequiredRefusal extends HTTPException {
+  readonly reason: AuthenticationRequiredReason;
+
+  constructor(reason: AuthenticationRequiredReason) {
+    super(401, { message: "authentication required" });
+    this.name = "AuthenticationRequiredRefusal";
+    this.reason = reason;
+  }
+
+  get details(): { code: AuthenticationRequiredReason } {
+    return { code: this.reason };
+  }
 }

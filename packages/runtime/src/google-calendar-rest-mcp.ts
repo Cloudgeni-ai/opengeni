@@ -1,3 +1,10 @@
+import {
+  toolReviewCurrentValues,
+  toolReviewReadPlan,
+  type ToolReviewCurrentValueRead,
+  type ToolReviewDerived,
+} from "@opengeni/contracts/tool-review-current-values";
+import { listNames, stringList, withAddedAndRemoved } from "./tool-review-known-reads";
 import type { McpServerConnectionRef, ToolAuthNeededPayload } from "@opengeni/contracts";
 import {
   defineLocalMcpBridgeDescriptor,
@@ -9,6 +16,12 @@ import { readResponseJsonBounded, type FetchLike } from "@opengeni/network";
 import type { MCPServer } from "@openai/agents";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session";
+import { nangoProviderDomain, type NangoProxyTransport } from "@opengeni/contracts/nango";
+import {
+  NANGO_PROXY_TRANSPORTS,
+  sendWithCredential,
+  type NangoUsageRecorder,
+} from "./nango-transport";
 
 /**
  * Connection identity of Google's hosted Calendar MCP. As with Gmail, this URL
@@ -48,6 +61,8 @@ type ResolveCredentialResult =
       authoritySource?: "host";
       authorizeProviderRequest?: () => Promise<boolean>;
       expiresAt?: Date | null;
+      /** Present for a Nango-backed connection: send through the Nango proxy. */
+      proxy?: NangoProxyTransport;
     }
   | {
       status: "auth_needed";
@@ -75,10 +90,13 @@ export type GoogleCalendarRestMcpServerOptions = {
     connectionRef: McpServerConnectionRef;
     destinationUrl: string;
     forceRefresh?: boolean;
+    acceptedTransports?: readonly "nango_proxy"[];
   }) => Promise<ResolveCredentialResult>;
   onAuthNeeded?: (payload: ToolAuthNeededPayload) => void | Promise<void>;
   onResolvedConnectionId?: (connectionId: string) => void;
   fetchImpl?: FetchLike;
+  /** Best-effort accounting for requests sent through the Nango proxy. */
+  recordNangoUsage?: NangoUsageRecorder;
   /** Test seam for the current time; defaults to Date.now. */
   now?: () => number;
 };
@@ -355,10 +373,14 @@ export function isOfficialGoogleCalendarMcpConfig(
   url: string,
   connectionRef: McpServerConnectionRef | undefined,
 ): boolean {
+  const domain = connectionRef?.providerDomain.toLowerCase();
   return (
     canonicalUrl(url) === canonicalUrl(OFFICIAL_GOOGLE_CALENDAR_MCP_URL) &&
-    connectionRef?.providerDomain.toLowerCase() === "calendarmcp.googleapis.com" &&
-    connectionRef.kind === "oauth2"
+    // The same reviewed bridge serves the native grant and, when the operator
+    // routes Calendar through Nango, the Nango connection (docs/nango.md).
+    (domain === "calendarmcp.googleapis.com" ||
+      domain === nangoProviderDomain("google-calendar")) &&
+    connectionRef?.kind === "oauth2"
   );
 }
 
@@ -388,6 +410,7 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
       connectionRef: this.options.connectionRef,
       destinationUrl: `${GOOGLE_CALENDAR_REST_API_BASE}/users/me/calendarList/primary`,
       forceRefresh: false,
+      acceptedTransports: NANGO_PROXY_TRANSPORTS,
       ...(this.options.subjectId ? { subjectId: this.options.subjectId } : {}),
     });
     if (result.status === "auth_needed") {
@@ -440,6 +463,8 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
           provenance: "provider_metadata" as const,
         },
       ],
+      // What an update changes, from the event just read: no second read.
+      ...(toolName === "update_event" ? eventCurrentValues(event, zone, args) : {}),
     };
   }
 
@@ -916,6 +941,7 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
         destinationUrl: url.toString(),
         toolName,
         forceRefresh,
+        acceptedTransports: NANGO_PROXY_TRANSPORTS,
         ...(this.options.subjectId ? { subjectId: this.options.subjectId } : {}),
       });
       if (result.status === "auth_needed") {
@@ -934,9 +960,9 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
         throw new CalendarAuthError("Authentication required for Google Calendar");
       }
       const context = this.requestContext.getStore();
-      const request: RequestInit = {
+      const request: RequestInit & { headers: Record<string, string> } = {
         ...init,
-        headers: { ...credential.headers, ...headersRecord(init.headers) },
+        headers: headersRecord(init.headers),
         redirect: "error",
         signal: AbortSignal.any([
           ...(init.signal || context?.signal ? [init.signal || context!.signal!] : []),
@@ -945,7 +971,10 @@ export class GoogleCalendarRestMcpServer implements LocalMcpBridgeServer {
       };
       if (!replaySafe && context) context.mutationSubmitted = true;
       try {
-        return await this.fetchImpl(url, request);
+        return await sendWithCredential(this.fetchImpl, url, request, credential, {
+          ...(this.options.recordNangoUsage ? { recorder: this.options.recordNangoUsage } : {}),
+          toolName,
+        });
       } catch (error) {
         if (!replaySafe)
           throw new CalendarOutcomeUnknownError(
@@ -1350,6 +1379,96 @@ function projectWrittenEvent(event: CalendarEvent, zone: string) {
     ...projectEvent({ ...event, id: event.id ?? "" }, zone),
     ...(event.htmlLink ? { link: event.htmlLink } : {}),
   };
+}
+
+/**
+ * An update's current values, from the event the review just read (no
+ * second read): its fields as get_event reads them, and the times and
+ * guests as update_event will leave them. A cut description isn't compared.
+ */
+function eventCurrentValues(
+  event: CalendarEvent,
+  zone: string,
+  args: Record<string, unknown>,
+): Pick<import("@opengeni/contracts").ToolReviewContext, "before" | "after"> {
+  try {
+    const declared: ToolReviewCurrentValueRead = {
+      tool: "get_event",
+      arguments: {
+        eventId: { from: "eventId" },
+        calendarId: { from: "calendarId", optional: true },
+      },
+      at: "event",
+      derive: (record, sent) => eventDerived(event, zone, record, sent),
+    };
+    const plan = toolReviewReadPlan(declared, args);
+    if (!plan) return {};
+    const { description, descriptionTruncated, ...detail } = projectEventDetail(event, zone);
+    const read = toolReviewCurrentValues(plan, {
+      event: descriptionTruncated ? detail : { ...detail, ...(description ? { description } : {}) },
+    });
+    return read ? { before: read.before, ...(read.after ? { after: read.after } : {}) } : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * What update_event does to the times and guests, as it does it: moving
+ * only the start keeps the event's length; each time reads as get_event
+ * shows it. Guests aren't compared when the event has more than are read.
+ */
+function eventDerived(
+  event: CalendarEvent,
+  zone: string,
+  record: Record<string, unknown>,
+  sent: Record<string, unknown>,
+): ToolReviewDerived | undefined {
+  const before: Record<string, unknown> = {};
+  const after: Record<string, unknown> = {};
+  const replaces: string[] = [];
+  const omit: string[] = [];
+  const given = (value: unknown) => value !== undefined && value !== "";
+  // An empty time leaves it as it is.
+  for (const key of ["start", "end"]) if (sent[key] === "") omit.push(key);
+  if (given(sent.start) || given(sent.end)) {
+    try {
+      const oldStart = eventTimeInput(event.start, "start");
+      const oldEnd = eventTimeInput(event.end, "end");
+      const start = given(sent.start) ? parseTime(sent.start, "start", zone) : oldStart;
+      const end = given(sent.end)
+        ? parseTime(sent.end, "end", zone)
+        : defaultEnd(start, { start: oldStart, end: oldEnd });
+      const startZone = validZone(event.start?.timeZone) ?? zone;
+      const times = eventTimes(start, end, startZone, validZone(event.end?.timeZone) ?? startZone);
+      before.start = record.start ?? null;
+      before.end = record.end ?? null;
+      after.start = projectTime(times.start, zone) ?? null;
+      after.end = projectTime(times.end, zone) ?? null;
+      replaces.push("start", "end", "timeZone");
+    } catch {
+      // update_event will refuse it and say why; nothing to compare.
+      omit.push("start", "end");
+    }
+  }
+  if (sent.addAttendees !== undefined || sent.removeAttendees !== undefined) {
+    const add = stringList(sent.addAttendees);
+    const remove = stringList(sent.removeAttendees);
+    const capped = (event.attendees?.length ?? 0) > MAX_ATTENDEES;
+    if (
+      !capped &&
+      (sent.addAttendees === undefined || add) &&
+      (sent.removeAttendees === undefined || remove)
+    ) {
+      const current = listNames(record.guests, "email");
+      before.guests = current;
+      after.guests = withAddedAndRemoved(current, add, remove);
+      replaces.push("addAttendees", "removeAttendees");
+    }
+  }
+  return Object.keys(before).length > 0 || omit.length > 0
+    ? { before, after, replaces, omit }
+    : undefined;
 }
 
 function projectEventDetail(event: CalendarEvent, zone: string) {

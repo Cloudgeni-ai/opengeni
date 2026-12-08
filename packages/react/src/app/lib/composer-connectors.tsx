@@ -1,8 +1,62 @@
-import type { Session, UpdateSessionToolPolicyRequest } from "@opengeni/sdk";
+import type { ChatSession as Session, UpdateSessionToolPolicyRequest } from "@opengeni/sdk";
 import type { CapabilityCatalogItem, ConnectionMetadata } from "../types";
 import type { McpServerOption } from "./session-tools";
-import { connectionHealth } from "./capabilities";
-import { capabilityLogoSource } from "../components/capabilities/capability-logo-source";
+import { connectionHealth, connectionRepair } from "./capabilities";
+import { capabilityOwnLogoSource } from "../components/capabilities/capability-logo-source";
+import { capabilitySiteIcon } from "../../capability-logo-fallback";
+import { connectorLogo, connectorLogoIndex } from "../../timeline/connector-logo-index";
+
+/**
+ * A connection's logo, the one the Connectors picker shows: its catalog
+ * entry's own logo, else any entry filed under its provider's domain, else
+ * its site icon. Null when there is none, so callers fall back to a monogram.
+ */
+export function connectionLogoResolver(
+  items: readonly CapabilityCatalogItem[],
+  assetUrl: (path: string | null) => string | null,
+): (item: CapabilityCatalogItem | undefined, domain?: string | null) => string | null {
+  let domains: ReadonlyMap<string, string> | null = null;
+  return (item, domain) => {
+    const own = item ? capabilityOwnLogoSource(item, assetUrl) : null;
+    if (own) return own;
+    if (domain) {
+      domains ??= connectorLogoIndex(items, (path) => assetUrl(path ?? null));
+      const filed = connectorLogo(domains, domain);
+      if (filed) return filed;
+    }
+    // Last, the service's own site icon.
+    return item ? capabilitySiteIcon(item) : null;
+  };
+}
+
+/**
+ * Each server's real logo from the workspace catalog: its own logo, else the
+ * catalog entry it comes from (by capability id, then by MCP server id), else
+ * any entry filed under its provider's domain. Servers with none are left out,
+ * so callers fall back to a monogram or glyph.
+ */
+export function connectorLogoSources(
+  servers: readonly McpServerOption[],
+  items: readonly CapabilityCatalogItem[],
+  assetUrl: (path: string | null) => string | null,
+): Map<string, string> {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const byServerId = new Map<string, CapabilityCatalogItem>();
+  for (const item of items) {
+    const id = item.runtime?.mcpServerId;
+    if (id && !byServerId.has(id)) byServerId.set(id, item);
+  }
+  const resolve = connectionLogoResolver(items, assetUrl);
+  const logos = new Map<string, string>();
+  for (const server of servers) {
+    const item =
+      (server.capabilityId ? byId.get(server.capabilityId) : undefined) ??
+      byServerId.get(server.id);
+    const logo = server.logoSrc || resolve(item, server.providerDomain);
+    if (logo) logos.set(server.id, logo);
+  }
+  return logos;
+}
 
 /** Catalog identity, never a display-name match, joins selection to connection health. */
 export function composerConnectorOptions(
@@ -12,16 +66,20 @@ export function composerConnectorOptions(
   assetUrl: (path: string | null) => string | null,
 ): McpServerOption[] {
   const byId = new Map(servers.map((server) => [server.id, server]));
+  const logo = connectionLogoResolver(items, assetUrl);
   for (const item of items) {
     const id = item.runtime.mcpServerId;
     if (item.kind !== "mcp" || !item.enabled || !id) continue;
     const health = connectionHealth(item, connections ?? [], connections !== null);
+    const repair = connectionRepair(health);
     const state =
       health.state === "attention"
-        ? !health.connection && item.connectionRef?.subjectScope === "subject"
-          ? "connect"
-          : health.connection?.status === "needs_reauth"
-            ? "reconnect"
+        ? repair === "reconnect" && health.reason === "signed_out"
+          ? "reconnect"
+          : repair === "connect" || repair === "turn_on_here"
+            ? item.connectionRef?.subjectScope === "subject"
+              ? "connect"
+              : "unavailable"
             : "unavailable"
         : health.state === "unverified"
           ? "unknown"
@@ -33,7 +91,7 @@ export function composerConnectorOptions(
     byId.set(id, {
       id,
       name: item.name,
-      logoSrc: capabilityLogoSource(item, assetUrl),
+      logoSrc: logo(item, item.providerDomain),
       connectionStatus: state,
       ...(connection
         ? { detail: connection.subjectId ? "Personal account" : "Workspace connection" }

@@ -25,9 +25,10 @@ import {
   checkWorkspaceAllowance,
   deleteSessionQueueItemInTransaction,
   editQueuedTurnInTransaction,
+  effectiveSessionPolicyQuery,
   getComposerDraftInTransaction,
   getSession,
-  requireSessionArchiveMemberAuthority,
+  requireSessionArchivePersonalWorkspaceOwner,
   retireArchivedChatWaits,
   requestSessionArchive,
   unarchiveSession,
@@ -58,7 +59,6 @@ import {
   steerQueuedTurnInTransaction,
   workspaceControlRequestLockTimeoutMs,
   withEffectiveComposerDraftPolicy,
-  withWorkspaceRls,
   withWorkspaceSessionActivityRls,
   withWorkspaceSubjectRls,
   withWorkspaceSubjectSessionActivityRls,
@@ -416,6 +416,19 @@ async function publishWorkspaceControlEvent(
     throw new Error(`Committed workspace control event disappeared: ${eventId}`);
   }
   await publishDurableWorkspaceControlEvent(deps.bus, workspaceId, event);
+}
+
+/** Live fanout of the session events a control mutation appended. */
+function sessionEventFanout(
+  deps: { db: Database; bus: EventBus },
+  workspaceId: string,
+  affectedSessionEvents: Array<{ sessionId: string; eventIds: string[] }>,
+) {
+  return affectedSessionEvents.map((affected) => ({
+    kind: "session_event_fanout" as const,
+    run: async () =>
+      await publishSessionEventIds(deps, workspaceId, affected.sessionId, affected.eventIds),
+  }));
 }
 
 export async function sendAgentSessionMessage(
@@ -882,6 +895,7 @@ export async function steerHumanQueuePrompt(
           expectedTurnVersion: input.expectedTurnVersion,
           controlEtag: input.controlEtag ?? null,
           ...(input.interrupt === true ? { interrupt: true } : {}),
+          ...(input.together?.length ? { together: input.together } : {}),
           actor: { type: "human", subjectId: context.subjectId },
           operationKey: input.clientEventId,
           controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
@@ -993,11 +1007,7 @@ function scheduleHumanControlPostCommit(
   action: "pause" | "resume" | "cancel",
 ): void {
   scheduleSessionCommandPostCommit(deps, "human_control", [
-    ...result.affectedSessionEvents.map((affected) => ({
-      kind: "session_event_fanout" as const,
-      run: async () =>
-        await publishSessionEventIds(deps, workspaceId, affected.sessionId, affected.eventIds),
-    })),
+    ...sessionEventFanout(deps, workspaceId, result.affectedSessionEvents),
     ...(result.workspaceControlEventId
       ? [
           {
@@ -1046,6 +1056,14 @@ function scheduleHumanControlPostCommit(
  * (`confirmActiveSubChats`). Unarchiving within the window returns the chat
  * exactly as it was; after it, the chat is live again and anything already in
  * long-term storage is restored in the background. Both need session control.
+ *
+ * Session control is all they need in a shared workspace: Archive is a
+ * session-control action for the whole workspace, not per-member personal
+ * state, so a workspace or organization API key with session control archives
+ * and restores any chat there, just as it can message, pause or cancel it. A
+ * Personal workspace still takes its owner's verified proof, as every session
+ * surface there does. Pins and read state, which are personal, keep their
+ * workspace-membership check.
  */
 export async function archiveHumanSessionWorkstream(
   deps: Parameters<typeof controlHumanSessionWorkstreamWithOutcome>[0] & {
@@ -1059,7 +1077,7 @@ export async function archiveHumanSessionWorkstream(
     archived: boolean;
     /** Sub-chats in use the caller saw and chose to archive too. */
     confirmActiveSubChats?: readonly string[];
-    /** Verified owning-user proof, for a Personal workspace (see requireSessionArchiveMemberAuthority). */
+    /** Verified owning-user proof, for a Personal workspace (see requireSessionArchivePersonalWorkspaceOwner). */
     personalWorkspaceOwnerException?: boolean;
   },
 ): Promise<{
@@ -1069,7 +1087,7 @@ export async function archiveHumanSessionWorkstream(
   restoringSessionIds?: string[];
 } | null> {
   await authorizeHumanSessionCommand(deps, context, "session.control");
-  await requireSessionArchiveMemberAuthority(deps.db, {
+  await requireSessionArchivePersonalWorkspaceOwner(deps.db, {
     workspaceId: context.workspaceId,
     subjectId: context.subjectId,
     personalWorkspaceOwnerException: input.personalWorkspaceOwnerException === true,
@@ -1291,9 +1309,9 @@ export async function controlHumanWorkspace(
   context: Omit<HumanSessionCommandContext, "sessionId">,
   input: WorkspaceInferenceControlRequest,
 ): Promise<WorkspaceInferenceControlResponse> {
-  const result = await withWorkspaceRls(deps.db, context.workspaceId, (scoped) =>
+  const result = await withWorkspaceSessionActivityRls(deps.db, context.workspaceId, (scoped) =>
     scoped.transaction((tx) =>
-      mutateWorkspaceControlInTransaction(tx as unknown as Database, {
+      mutateWorkspaceControlInTransaction(tx as unknown as typeof scoped, {
         accountId: context.accountId,
         workspaceId: context.workspaceId,
         actor: { type: "human", subjectId: context.subjectId },
@@ -1313,6 +1331,7 @@ export async function controlHumanWorkspace(
     wakeCount: result.wakeCount,
   };
   scheduleSessionCommandPostCommit(deps, "human_workspace_control", [
+    ...sessionEventFanout(deps, context.workspaceId, result.affectedSessionEvents),
     ...(result.workspaceControlEventId
       ? [
           {
@@ -1343,37 +1362,42 @@ export async function getHumanComposerDraft(
   context: HumanSessionCommandContext,
 ): Promise<ComposerDraft> {
   await authorizeHumanSessionCommand(deps, context, "session.composer.read");
-  const row = await withWorkspaceSubjectRls(
+  return await withWorkspaceSubjectRls(
     deps.db,
     context.workspaceId,
     context.subjectId,
-    async (scoped) =>
-      withEffectiveComposerDraftPolicy(
+    async (scoped) => {
+      const row = await withEffectiveComposerDraftPolicy(
         scoped,
         await getComposerDraftInTransaction(scoped, {
           workspaceId: context.workspaceId,
           sessionId: context.sessionId,
           subjectId: context.subjectId,
         }),
-      ),
+      );
+      const mapped = composerDraft(row);
+      if (mapped) return mapped;
+      // No stored draft: only the effective composer policy is needed, not
+      // the full session, MCP metadata, cursor and control-tree projection.
+      const [policy] = await effectiveSessionPolicyQuery(scoped, context.workspaceId, [
+        context.sessionId,
+      ]);
+      if (!policy) throw new Error(`Session not found: ${context.sessionId}`);
+      return {
+        revision: 0,
+        text: "",
+        annotations: [],
+        resources: [],
+        model: policy.model,
+        reasoningEffort: policy.reasoningEffort as ComposerDraft["reasoningEffort"],
+        latencyMode: policy.latencyMode as ComposerDraft["latencyMode"],
+        policyFollowsSession: true,
+        sourceTurnId: null,
+        sourceTurnVersion: null,
+        updatedAt: null,
+      };
+    },
   );
-  const mapped = composerDraft(row);
-  if (mapped) return mapped;
-  const session = await getSession(deps.db, context.workspaceId, context.sessionId);
-  if (!session) throw new Error(`Session not found: ${context.sessionId}`);
-  return {
-    revision: 0,
-    text: "",
-    annotations: [],
-    resources: [],
-    model: session.model,
-    reasoningEffort: session.reasoningEffort,
-    latencyMode: session.latencyMode,
-    policyFollowsSession: true,
-    sourceTurnId: null,
-    sourceTurnVersion: null,
-    updatedAt: null,
-  };
 }
 
 export async function saveHumanComposerDraft(
@@ -1414,15 +1438,16 @@ export async function controlHumanWorkspaceTimer(
   context: Parameters<typeof controlHumanWorkspace>[1],
   input: import("@opengeni/contracts").WorkspacePauseTimerRequest,
 ): Promise<void> {
-  const result = await withWorkspaceRls(deps.db, context.workspaceId, (scoped) =>
+  const result = await withWorkspaceSessionActivityRls(deps.db, context.workspaceId, (scoped) =>
     scoped.transaction((tx) =>
-      setWorkspacePauseTimerInTransaction(tx as unknown as Database, {
+      setWorkspacePauseTimerInTransaction(tx as unknown as typeof scoped, {
         ...input,
         ...context,
       }),
     ),
   );
   scheduleSessionCommandPostCommit(deps, "human_workspace_timer", [
+    ...sessionEventFanout(deps, context.workspaceId, result.affectedSessionEvents),
     ...(result.workspaceControlEventId
       ? [
           {

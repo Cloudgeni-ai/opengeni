@@ -39,7 +39,15 @@ export class SkillLifecycleRefusedError extends Error {
   }
 }
 
-const SKILL_LIFECYCLE_REFUSAL_CODES = new Set(["42501", "40001", "23505", "23514", "22023"]);
+const SKILL_LIFECYCLE_REFUSAL_CODES = new Set([
+  "42501",
+  "40001",
+  "23505",
+  "23514",
+  "22023",
+  "P0002",
+  "PT422",
+]);
 
 /** The lifecycle routine's RAISE, if that is what failed; driver errors wrap it. */
 function skillLifecycleRefusal(error: unknown): SkillLifecycleRefusedError | null {
@@ -357,6 +365,8 @@ export async function listSkillRecords(
      * that from anywhere. Agents' reads leave this off and never see them.
      */
     includeOrganizationElsewhere?: boolean;
+    /** Only Skills of this scope (`user` is the person's own). */
+    scope?: "workspace" | "organization" | "user";
   } = {},
 ): Promise<SkillRecord[]> {
   const run = async (tx: Database) => {
@@ -409,6 +419,7 @@ export async function listSkillRecords(
         AND (h.scope='organization' OR (h.scope='workspace' AND h.scope_workspace_id=${context.workspaceId}::uuid)
           OR (h.scope='user' AND h.scope_subject_id=${context.subjectId ?? null}))
         AND (${options.includeOrganizationElsewhere === true} OR ${organizationSkillWorksHere(context)})
+        AND (${options.scope ?? null}::text IS NULL OR h.scope::text=${options.scope ?? null}::text)
         AND (${options.skillId ?? null}::uuid IS NULL OR h.id=${options.skillId ?? null}::uuid)
         AND (${options.revisionId ?? null}::uuid IS NULL OR r.id IS NOT NULL)
         AND (${options.sessionId ?? null}::uuid IS NULL OR EXISTS (
@@ -456,15 +467,12 @@ export async function updateOrganizationSkillReach(
     allowPersonalWorkspaces: boolean;
   },
 ): Promise<OrganizationSkillReachUpdate> {
-  let allowedWorkspaceIds: string[] | null = null;
-  if (input.allowedWorkspaceIds !== null) {
-    const listed = [...new Set(input.allowedWorkspaceIds)].sort();
-    if (listed.length > 0) {
-      const sharedIds = new Set(await listSharedWorkspaceIdsForAccount(db, input.accountId));
-      const unknown = listed.filter((workspaceId) => !sharedIds.has(workspaceId));
-      if (unknown.length > 0) return { status: "unknown_workspaces", workspaceIds: unknown };
-    }
-    allowedWorkspaceIds = listed;
+  const allowedWorkspaceIds =
+    input.allowedWorkspaceIds === null ? null : [...new Set(input.allowedWorkspaceIds)].sort();
+  if (allowedWorkspaceIds?.length) {
+    const sharedIds = new Set(await listSharedWorkspaceIdsForAccount(db, input.accountId));
+    const unknown = allowedWorkspaceIds.filter((workspaceId) => !sharedIds.has(workspaceId));
+    if (unknown.length > 0) return { status: "unknown_workspaces", workspaceIds: unknown };
   }
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
     const scope = async () =>

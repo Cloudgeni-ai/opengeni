@@ -1212,7 +1212,8 @@ export interface EnrollmentCredentials {
    * the agent passes this as the auth-token; nats-server issues an authorization
    * request to the control-plane's callout responder, which validates the bearer
    * and returns a SIGNED user JWT scoping the connection to pub/sub ONLY
-   * `agent.<ws>.>` (+ `_INBOX.>`). That per-subject scope IS the per-workspace
+   * its own `agent.<ws>.<agent>.connection.<instance>.>` subtree, answering
+   * requests through a one-reply response permission. That per-subject scope IS the per-workspace
    * tenancy boundary — there is NO per-machine creds file to ship. (Field name kept
    * for proto stability; it now carries the bearer, not an operator creds-file body.)
    */
@@ -1243,6 +1244,14 @@ export interface EnrollmentCredentials {
    * presents an empty token the relay rejects, surfacing the gap loudly).
    */
   relayToken: string;
+  /**
+   * Ed25519 public keys (base64url of the raw 32 bytes) the control plane signs
+   * control requests with. When non-empty, the agent refuses a control request
+   * whose `Opengeni-Control-Signature` header is missing or does not verify
+   * against one of them. Learned over HTTPS (enrollment and credential renewal),
+   * never over NATS. Empty for a deployment that does not enforce signatures.
+   */
+  controlVerificationKeys: string[];
 }
 
 /**
@@ -2260,6 +2269,18 @@ export interface OpAck {
    * live consumer's window (stall) or grant unintended credit (B2).
    */
   attachGeneration: string;
+  /**
+   * The consumer stops following the op's frames (the turn that launched it
+   * yielded, or a read ended) while the op stays retained for a later attach.
+   * The runner stops sending, keeps draining the child into retention without
+   * a credit window (a noisy unread command still ends typed at its retention
+   * quota, never parks), and resumes sending only on a later OpAttach. Applies
+   * only from the exact current generation, like every ack side effect;
+   * credit_bytes is then ignored. A consumer sets credit_bytes to the full
+   * uint64 range alongside it, so a runner without this field keeps draining
+   * too (it streams the output nobody reads).
+   */
+  detach: boolean;
 }
 
 /**
@@ -5022,6 +5043,7 @@ function createBaseEnrollmentCredentials(): EnrollmentCredentials {
     consentedWholeMachine: false,
     consentedScreenControl: false,
     relayToken: "",
+    controlVerificationKeys: [],
   };
 }
 
@@ -5053,6 +5075,9 @@ export const EnrollmentCredentials: MessageFns<EnrollmentCredentials> = {
     }
     if (message.relayToken !== "") {
       writer.uint32(74).string(message.relayToken);
+    }
+    for (const v of message.controlVerificationKeys) {
+      writer.uint32(82).string(v!);
     }
     return writer;
   },
@@ -5136,6 +5161,14 @@ export const EnrollmentCredentials: MessageFns<EnrollmentCredentials> = {
           message.relayToken = reader.string();
           continue;
         }
+        case 10: {
+          if (tag !== 82) {
+            break;
+          }
+
+          message.controlVerificationKeys.push(reader.string());
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -5192,6 +5225,11 @@ export const EnrollmentCredentials: MessageFns<EnrollmentCredentials> = {
         : isSet(object.relay_token)
         ? globalThis.String(object.relay_token)
         : "",
+      controlVerificationKeys: globalThis.Array.isArray(object?.controlVerificationKeys)
+        ? object.controlVerificationKeys.map((e: any) => globalThis.String(e))
+        : globalThis.Array.isArray(object?.control_verification_keys)
+        ? object.control_verification_keys.map((e: any) => globalThis.String(e))
+        : [],
     };
   },
 
@@ -5224,6 +5262,9 @@ export const EnrollmentCredentials: MessageFns<EnrollmentCredentials> = {
     if (message.relayToken !== "") {
       obj.relayToken = message.relayToken;
     }
+    if (message.controlVerificationKeys?.length) {
+      obj.controlVerificationKeys = message.controlVerificationKeys;
+    }
     return obj;
   },
 
@@ -5241,6 +5282,7 @@ export const EnrollmentCredentials: MessageFns<EnrollmentCredentials> = {
     message.consentedWholeMachine = object.consentedWholeMachine ?? false;
     message.consentedScreenControl = object.consentedScreenControl ?? false;
     message.relayToken = object.relayToken ?? "";
+    message.controlVerificationKeys = object.controlVerificationKeys?.map((e) => e) || [];
     return message;
   },
 };
@@ -14879,7 +14921,7 @@ export const OpProgress: MessageFns<OpProgress> = {
 };
 
 function createBaseOpAck(): OpAck {
-  return { opId: "", ackedSeq: "0", creditBytes: "0", final: false, attachGeneration: "0" };
+  return { opId: "", ackedSeq: "0", creditBytes: "0", final: false, attachGeneration: "0", detach: false };
 }
 
 export const OpAck: MessageFns<OpAck> = {
@@ -14898,6 +14940,9 @@ export const OpAck: MessageFns<OpAck> = {
     }
     if (message.attachGeneration !== "0") {
       writer.uint32(40).uint64(message.attachGeneration);
+    }
+    if (message.detach !== false) {
+      writer.uint32(48).bool(message.detach);
     }
     return writer;
   },
@@ -14949,6 +14994,14 @@ export const OpAck: MessageFns<OpAck> = {
           message.attachGeneration = reader.uint64().toString();
           continue;
         }
+        case 6: {
+          if (tag !== 48) {
+            break;
+          }
+
+          message.detach = reader.bool();
+          continue;
+        }
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -14981,6 +15034,7 @@ export const OpAck: MessageFns<OpAck> = {
         : isSet(object.attach_generation)
         ? globalThis.String(object.attach_generation)
         : "0",
+      detach: isSet(object.detach) ? globalThis.Boolean(object.detach) : false,
     };
   },
 
@@ -15001,6 +15055,9 @@ export const OpAck: MessageFns<OpAck> = {
     if (message.attachGeneration !== "0") {
       obj.attachGeneration = message.attachGeneration;
     }
+    if (message.detach !== false) {
+      obj.detach = message.detach;
+    }
     return obj;
   },
 
@@ -15014,6 +15071,7 @@ export const OpAck: MessageFns<OpAck> = {
     message.creditBytes = object.creditBytes ?? "0";
     message.final = object.final ?? false;
     message.attachGeneration = object.attachGeneration ?? "0";
+    message.detach = object.detach ?? false;
     return message;
   },
 };

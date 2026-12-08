@@ -9,6 +9,13 @@ import { integrationDefinitionIdFromCapabilityId } from "./integration-capabilit
 export const PERSONAL_INTEGRATION_SETUP_PERMISSION = "connections:personal" as const;
 
 /**
+ * `details.code` of the refusal to turn your own login on in a workspace
+ * that hasn't turned its connector on, where only an admin may turn it on.
+ * Its message says so in a person's words; nothing was changed.
+ */
+export const OWN_LOGIN_CONNECTOR_NEEDS_ADMIN_CODE = "own_login_connector_needs_admin" as const;
+
+/**
  * Adding integrations to a workspace: installing and removing plugins and API
  * integrations, adding custom MCP servers, turning on a catalog integration
  * that is not on yet, and configuring an installed integration's sources.
@@ -73,6 +80,36 @@ export function permissionSetCovers(permissions: readonly string[], permission: 
 
 /** Catalog sources reviewed by Opengeni or the deployment operator, never a workspace's own entries. */
 const REVIEWED_SOURCES = new Set(["built_in", "configured", "registry"]);
+
+/**
+ * Whether a catalog row comes from a reviewed source (built in, configured by
+ * the operator, or an imported registry row). The server turns any of these
+ * sources sent by a workspace member into `manual`.
+ */
+export function isReviewedCatalogSource(source: string | null | undefined): boolean {
+  return typeof source === "string" && REVIEWED_SOURCES.has(source);
+}
+
+/**
+ * Whether this deployment cannot start a new connection to a catalog
+ * integration: the provider needs an operator-registered OAuth client that is
+ * missing here, or the operator has switched the integration's setup off. The
+ * catalog projects both as `runtime.operatorOAuthClient.configured === false`.
+ * An integration that is already on stays usable and manageable, so it never
+ * counts. The Capabilities page, the chat's Connect card and the agent's setup
+ * tools all use this one rule, so nothing offers a Connect that cannot finish.
+ */
+export function deploymentCannotConnect(item: {
+  enabled?: boolean | undefined;
+  runtime?:
+    | {
+        available?: boolean | undefined;
+        operatorOAuthClient?: { configured: boolean } | undefined;
+      }
+    | undefined;
+}): boolean {
+  return item.enabled !== true && item.runtime?.operatorOAuthClient?.configured === false;
+}
 
 /**
  * Whether a catalog integration may be turned on for personal accounts by
@@ -142,6 +179,21 @@ export function personalIntegrationSetupAccess(
 }
 
 /**
+ * Whether this person may connect a catalog item from a Connect page, the
+ * rule `catalogConnectAccess` (apps/web) shows and the readiness check on
+ * Enable reads: an item that is already on, or isn't an MCP integration,
+ * never blocks; anything else follows {@link personalIntegrationSetupAccess}.
+ */
+export function catalogItemConnectable(
+  grant: Parameters<typeof personalIntegrationSetupAccess>[0],
+  item: Parameters<typeof personalIntegrationSetupAccess>[1],
+  memberIntegrationSetup?: MemberIntegrationSetup,
+): boolean {
+  if (item.kind !== "mcp" || item.enabled) return true;
+  return personalIntegrationSetupAccess(grant, item, memberIntegrationSetup) !== null;
+}
+
+/**
  * What an agent's setup card for one capability can offer this person in
  * their chat, read from their workspace grant and the capability's catalog
  * entry (`undefined` when the catalog has none):
@@ -169,6 +221,7 @@ export function inChatCapabilitySetup(
   item:
     | (Parameters<typeof personalIntegrationSetupAccess>[1] & {
         authKind?: string | null | undefined;
+        runtime?: { operatorOAuthClient?: { configured: boolean } | undefined } | undefined;
       })
     | undefined,
   memberIntegrationSetup?: MemberIntegrationSetup,
@@ -197,6 +250,8 @@ export function inChatCapabilitySetup(
     // the connect route requires connections:write for that exact person.
     return can("connections:write") ? { kind: "default" } : { kind: "unavailable" };
   }
+  // Nobody can finish a connection this deployment cannot start.
+  if (item && deploymentCannotConnect(item)) return { kind: "unavailable" };
   if (!item || item.kind !== "mcp" || item.authKind !== "oauth2") return { kind: "default" };
   if (!can("sessions:control")) return { kind: "unavailable" };
   const usesSharedAccount =

@@ -96,6 +96,9 @@ export function parseDictationReport(value: unknown): DesktopDictationReport | n
           typeof report.level === "number" && Number.isFinite(report.level)
             ? Math.min(1, Math.max(0, report.level))
             : null,
+        ...(typeof report.warning === "string" && report.warning.trim()
+          ? { warning: report.warning.slice(0, 300) }
+          : {}),
       };
     case "transcribing":
       return { dictationId, phase: report.phase };
@@ -122,6 +125,7 @@ export function parseDictationReport(value: unknown): DesktopDictationReport | n
             ? report.message.slice(0, 300)
             : "Dictation failed.",
         retryable: report.retryable === true,
+        ...(report.fix === "settings" ? { fix: "settings" as const } : {}),
       };
     default:
       return null;

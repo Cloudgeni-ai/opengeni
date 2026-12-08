@@ -142,6 +142,12 @@ export const recordingTracks = pgTable(
     // Migration 1240. When the track's uploaded pieces were deleted because
     // its kept file holds everything they did; null while they are kept.
     chunkObjectsDeletedAt: timestamp("chunk_objects_deleted_at", { withTimezone: true }),
+    // Migration 1353. The stretches of the recording this track has no audio
+    // for, from its chunks' places on the timeline; null until worked out.
+    unrecorded:
+      jsonb("unrecorded").$type<
+        Array<{ startMilliseconds: number; endMilliseconds: number | null }>
+      >(),
     videoWidth: integer("video_width"),
     videoHeight: integer("video_height"),
     videoFrameCount: integer("video_frame_count"),
@@ -252,6 +258,8 @@ export const recordingTranscriptVersions = pgTable(
     attemptCount: integer("attempt_count").notNull().default(0),
     processingOwner: uuid("processing_owner"),
     processingStartedAt: timestamp("processing_started_at", { withTimezone: true }),
+    // Migration 1705. Set by the worker right before it charges and saves; such a version is never replaced.
+    finishingAt: timestamp("finishing_at", { withTimezone: true }),
     errorCode: text("error_code"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
@@ -474,6 +482,44 @@ export const recordingEvents = pgTable(
     type: text("type", { enum: recordingEventTypeValues }).notNull(),
     data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
+    // Migration 1911: the writing transaction, the feed's commit-safe position.
+    writerXactId: bigint("writer_xact_id", { mode: "bigint" }).default(
+      sql`(pg_current_xact_id()::text)::bigint`,
+    ),
   },
-  (table) => [index("recording_events_workspace_idx").on(table.workspaceId, table.occurredAt)],
+  (table) => [
+    index("recording_events_workspace_idx").on(table.workspaceId, table.occurredAt),
+    // The feed's page order (writer first, facts without one first).
+    index("recording_events_writer_xact_idx").on(
+      table.workspaceId,
+      table.writerXactId.asc().nullsFirst(),
+      table.occurredAt,
+      table.id,
+    ),
+  ],
+);
+
+// Migration 1570. The team workspace a meeting stored in its owner's Personal
+// workspace is shared with: its members open it there, read only.
+export const recordingShares = pgTable(
+  "recording_shares",
+  {
+    accountId: uuid("account_id").notNull(),
+    recordingWorkspaceId: uuid("recording_workspace_id").notNull(),
+    recordingId: uuid("recording_id").primaryKey(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sharedBySubjectId: text("shared_by_subject_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("recording_shares_workspace_idx").on(
+      table.workspaceId,
+      table.recordingWorkspaceId,
+      table.sharedBySubjectId,
+    ),
+    index("recording_shares_recording_workspace_idx").on(
+      table.recordingWorkspaceId,
+      table.recordingId,
+    ),
+  ],
 );

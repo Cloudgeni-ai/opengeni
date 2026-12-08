@@ -1,4 +1,4 @@
-import type { ClientModel, Session } from "@opengeni/sdk";
+import type { ClientModel, ChatSession as Session } from "@opengeni/sdk";
 import {
   SESSION_STATUS_BADGE,
   SESSION_STATUS_PRESENTATION,
@@ -35,10 +35,12 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import Svg, { Path } from "react-native-svg";
-import { Icon } from "./icon";
+import { Icon, useTextScale } from "./icon";
 import { useNativeTimelineMessages } from "./messages";
 import { withAlpha } from "./primitives";
+import { SessionAvatar, type SessionAvatarClient, type SessionAvatarProps } from "./session-avatar";
 import { BAR_MAX_FONT_SCALE, fontStyle, useNativeTimelineTheme, type WebColorToken } from "./theme";
+import { LabelText } from "./label-text";
 
 /* ----------------------------------------------------------------------------
    The web app's session list rows at phone width (Recent sessions on the
@@ -106,15 +108,21 @@ export function ModelMark({
   model,
   size = 12,
   color,
+  scaleWithText,
 }: {
   model: string;
   size?: number;
   color: string;
+  /** Grow with the system text size beside a label, as {@link Icon} does. */
+  scaleWithText?: boolean | number | undefined;
 }) {
+  const scaled = useTextScale(typeof scaleWithText === "number" ? scaleWithText : undefined);
   const vendor = modelMarkVendor(model);
-  if (!vendor) return <Icon name="sparkles" size={size} color={color} />;
+  if (!vendor)
+    return <Icon name="sparkles" size={size} color={color} scaleWithText={scaleWithText} />;
+  const shown = scaleWithText ? scaled(size) : size;
   return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" accessibilityElementsHidden>
+    <Svg width={shown} height={shown} viewBox="0 0 24 24" accessibilityElementsHidden>
       <Path d={MODEL_MARK_PATHS[vendor]} fill={color} />
     </Svg>
   );
@@ -133,10 +141,20 @@ export interface SessionRowProps {
   /** The workspace the chat lives in, when it is not the one on screen (search results). */
   workspaceName?: string | undefined;
   /**
+   * The chat a sub-agent chat belongs to, said quietly as "in …" (search
+   * results), so two workers with similar names can be told apart.
+   */
+  parentTitle?: string | undefined;
+  /**
    * A word the person must act on (a sub-agent that failed, is stuck, needs
    * them or is paused). It replaces the last-update time and sets the dot's tone.
    */
   attention?: { word: string; tone: "failed" | "waiting" } | null | undefined;
+  /**
+   * Loads image avatars with the person's own access. Without it a chat's
+   * image avatar shows its initials; emoji, icon and letter avatars need none.
+   */
+  avatarClient?: SessionAvatarClient | null | undefined;
   now?: Date | undefined;
 }
 
@@ -147,7 +165,9 @@ export function SessionRow({
   onPress,
   onTogglePin,
   workspaceName,
+  parentTitle,
   attention,
+  avatarClient,
   now,
 }: SessionRowProps) {
   const theme = useNativeTimelineTheme();
@@ -168,6 +188,11 @@ export function SessionRow({
     color: c["fg-subtle"],
   };
   const pinned = Boolean(session.pinned);
+  // Search finds archived chats too; they say so instead of when they last changed.
+  const archived = Boolean(session.archived);
+  const parentLabel = parentTitle
+    ? t("native.timeline.sessionList.inParent", { parent: parentTitle })
+    : null;
   const pinLabel = pinned ? m.unpin : m.pin;
   const offerPin = () => {
     if (!onTogglePin) return;
@@ -192,7 +217,13 @@ export function SessionRow({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[title, pinned ? m.pinned : null, workspaceName ?? null]
+      accessibilityLabel={[
+        title,
+        parentLabel,
+        pinned ? m.pinned : null,
+        archived ? t("native.timeline.sessionList.archived") : null,
+        workspaceName ?? null,
+      ]
         .concat(attention ? [attention.word] : [])
         .filter(Boolean)
         .join(", ")}
@@ -214,39 +245,61 @@ export function SessionRow({
     >
       <StatusDot tone={status.tone} pulse={status.pulse} />
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text
-          numberOfLines={1}
-          style={{ ...fontStyle(theme, 400), fontSize: 14, lineHeight: 20, color: c.fg }}
-        >
-          {title}
-        </Text>
-        {meta || workspaceName ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          {/* A chat's avatar travels with its title, as in the web sidebar. */}
+          {session.avatar ? (
+            <SessionAvatar
+              avatar={session.avatar}
+              name={title}
+              workspaceId={session.workspaceId}
+              seed={session.id}
+              size="sm"
+              client={avatarClient}
+            />
+          ) : null}
+          <LabelText
+            style={{
+              ...fontStyle(theme, 400),
+              flexShrink: 1,
+              fontSize: 14,
+              lineHeight: 20,
+              color: c.fg,
+            }}
+          >
+            {title}
+          </LabelText>
+        </View>
+        {meta || workspaceName || parentLabel ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 }}>
+            {parentLabel ? (
+              <>
+                <Icon scaleWithText name="corner-down-right" size={11} color={c["fg-muted"]} />
+                <LabelText style={{ ...metaStyle, color: c["fg-muted"], flexShrink: 3 }}>
+                  {parentLabel}
+                </LabelText>
+                {workspaceName || meta ? <Text style={metaStyle}>·</Text> : null}
+              </>
+            ) : null}
             {workspaceName ? (
               <>
-                <Icon name="folder" size={11} color={c["fg-muted"]} />
-                <Text
-                  numberOfLines={1}
-                  style={{ ...metaStyle, color: c["fg-muted"], flexShrink: 2 }}
-                >
+                <Icon scaleWithText name="folder" size={11} color={c["fg-muted"]} />
+                <LabelText style={{ ...metaStyle, color: c["fg-muted"], flexShrink: 2 }}>
                   {workspaceName}
-                </Text>
+                </LabelText>
                 {meta ? <Text style={metaStyle}>·</Text> : null}
               </>
             ) : null}
             {meta ? (
               <>
-                <ModelMark model={session.model} size={12} color={c["fg-muted"]} />
-                <Text numberOfLines={1} style={{ ...metaStyle, flexShrink: 1 }}>
-                  {meta}
-                </Text>
+                <ModelMark model={session.model} size={12} color={c["fg-muted"]} scaleWithText />
+                <LabelText style={{ ...metaStyle, flexShrink: 1 }}>{meta}</LabelText>
               </>
             ) : null}
           </View>
         ) : null}
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-        {pinned ? <Icon name="pin" size={11} color={c["fg-subtle"]} /> : null}
+        {pinned ? <Icon scaleWithText name="pin" size={11} color={c["fg-subtle"]} /> : null}
         <Text
           style={{
             ...fontStyle(theme, attention ? 500 : 400),
@@ -260,7 +313,11 @@ export function SessionRow({
             fontVariant: ["tabular-nums"],
           }}
         >
-          {attention ? attention.word : relativeTimeLabel(t, session.updatedAt, now)}
+          {attention
+            ? attention.word
+            : archived
+              ? t("native.timeline.sessionList.archived")
+              : relativeTimeLabel(t, session.updatedAt, now)}
         </Text>
       </View>
     </Pressable>
@@ -298,6 +355,10 @@ export function SessionRowList(props: {
   onTogglePin?: ((session: Session) => void) | undefined;
   /** Labels rows from another workspace with that workspace's name. */
   workspaceNameOf?: ((session: Session) => string | undefined) | undefined;
+  /** Names the chat each sub-agent chat belongs to ("in …"). */
+  parentTitleOf?: ((session: Session) => string | undefined) | undefined;
+  /** Loads image avatars with the person's own access (see {@link SessionRowProps.avatarClient}). */
+  avatarClient?: SessionAvatarClient | null | undefined;
 }) {
   const theme = useNativeTimelineTheme();
   return (
@@ -321,6 +382,8 @@ export function SessionRowList(props: {
             onPress={() => props.onOpen(session.id)}
             onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(session) : undefined}
             workspaceName={props.workspaceNameOf?.(session)}
+            parentTitle={props.parentTitleOf?.(session)}
+            avatarClient={props.avatarClient}
           />
         </View>
       ))}
@@ -380,6 +443,8 @@ export function SessionHeaderTitle({
   align = Platform.OS === "ios" ? "center" : "left",
   sideInset = 116,
   fullAccess = false,
+  avatar,
+  agentName,
 }: {
   title: string;
   /** The display status: pass `blocked` for an admission-blocked session. */
@@ -399,6 +464,13 @@ export function SessionHeaderTitle({
    * a small shield and "Full access" on the status line, as on the web header.
    */
   fullAccess?: boolean | undefined;
+  /**
+   * The avatar beside the title: the agent's for a chat with one, otherwise
+   * the chat's own. `useNativeSessionIdentity` gives both this and `agentName`.
+   */
+  avatar?: Omit<SessionAvatarProps, "size"> | null | undefined;
+  /** The agent the chat belongs to, named first on the line under the title. */
+  agentName?: string | null | undefined;
 }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -413,7 +485,7 @@ export function SessionHeaderTitle({
     presentation?.tone === "running" ||
     presentation?.tone === "waiting" ||
     presentation?.tone === "failed";
-  const spoken = [title, label, fullAccess ? "Full access is on" : undefined]
+  const spoken = [title, agentName, label, fullAccess ? "Full access is on" : undefined]
     .filter(Boolean)
     .join(", ");
   return (
@@ -433,15 +505,41 @@ export function SessionHeaderTitle({
           : { alignItems: "flex-start", maxWidth: 240 }
       }
     >
-      <Text
-        numberOfLines={1}
-        maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
-        style={{ ...fontStyle(theme, 600), fontSize: 16, lineHeight: 20, color: c.fg }}
-      >
-        {title}
-      </Text>
-      {(presentation && label) || fullAccess ? (
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, maxWidth: "100%" }}>
+        {avatar ? <SessionAvatar {...avatar} size="sm" /> : null}
+        <Text
+          numberOfLines={1}
+          maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+          style={{
+            ...fontStyle(theme, 600),
+            flexShrink: 1,
+            fontSize: 16,
+            lineHeight: 20,
+            color: c.fg,
+          }}
+        >
+          {title}
+        </Text>
+      </View>
+      {(presentation && label) || fullAccess || agentName ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 5, marginTop: 1 }}>
+          {agentName ? (
+            <Text
+              testID="session-header-agent"
+              numberOfLines={1}
+              maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+              style={{
+                ...fontStyle(theme, 500),
+                fontSize: 12,
+                lineHeight: 15,
+                flexShrink: 1,
+                color: c["fg-muted"],
+                marginRight: presentation && label ? 3 : 0,
+              }}
+            >
+              {agentName}
+            </Text>
+          ) : null}
           {presentation && label ? (
             <>
               <StatusDot tone={presentation.tone} pulse={presentation.pulse} size={6} />
@@ -470,7 +568,12 @@ export function SessionHeaderTitle({
                 marginLeft: presentation && label ? 3 : 0,
               }}
             >
-              <Icon name="shield-check" size={11} color={c["status-waiting"]} />
+              <Icon
+                name="shield-check"
+                size={11}
+                color={c["status-waiting"]}
+                scaleWithText={BAR_MAX_FONT_SCALE}
+              />
               <Text
                 numberOfLines={1}
                 maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}

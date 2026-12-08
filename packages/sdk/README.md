@@ -34,6 +34,32 @@ a connected subscription returns `403` with `subscription_api_unavailable`.
 See [billing origin](../../docs/billing-origin.md) for the internal legacy-account
 exception.
 
+### What each turn and call cost
+
+A turn's terminal event (`turn.completed`, `turn.failed`, `turn.cancelled`,
+`turn.superseded`), its webhook `data`, and each turn from `listTurns` carry
+`usage` (`TurnUsage`): `creditsMicros` is the Opengeni credits the turn
+charged, in USD micros, with `tokens` and a `breakdown` by kind. It is `null`
+when part of the turn has no known price, never a false 0. Chat completions
+return the per-call amount as OpenRouter's `usage.cost`, in dollars.
+
+```ts
+import type { OpenGeniClient, TurnUsage } from "@opengeni/sdk";
+
+async function turnCostsInDollars(client: OpenGeniClient, workspaceId: string, sessionId: string) {
+  for await (const event of client.streamEvents(workspaceId, sessionId)) {
+    if (event.type !== "turn.completed") continue;
+    const usage = (event.payload as { usage?: TurnUsage }).usage;
+    if (usage && usage.creditsMicros !== null) console.log(usage.creditsMicros / 1_000_000);
+  }
+}
+```
+
+Sub-agents are separate sessions and report on their own turns. Opengeni
+leaves both fields out of what the session proxy relays, and
+`sessionEventsToSseStream` drops turn `usage` unless you pass
+`includeCreditUsage: true`. See [what a turn cost](../../docs/workspace-integrations.md#what-a-turn-cost).
+
 ## Task usage limits
 
 `createSession(workspaceId, { initialMessage, usageLimitMicros })` sets an
@@ -254,7 +280,13 @@ For navigation lists, `listSessionSummaryPage` uses the same filters, ordering,
 pin rules and cursors, returning `SessionListEntry` records. Entries include
 display/rename titles, creator, lifecycle, personal state, hierarchy counts and
 the model and reasoning effort shown with a row; prompts and the rest of the
-execution configuration remain on `getSession`. Older APIs return
+execution configuration remain available on the default `getSession` response.
+Chat clients explicitly select `client.withSessionResponse("chat")`; those clients
+return `ChatSession` and read
+configuration with `getSessionConfiguration` (requires `sessions:control` and session access).
+The console, mobile and packaged React chat opt in. Compact clients send
+`Accept: application/json; opengeni-session=chat` on JSON requests, without adding
+a CORS request header. Default SDK clients retain the full response and required types. Older APIs return
 full pages that the SDK projects locally. Unknown filters/cursors still fail
 explicitly rather than returning an unfiltered result.
 
@@ -1138,6 +1170,13 @@ Use the flat `OpenGeniClient` interaction methods when implementing a proxy or
 custom transport. Use `client.interaction` for application logic. Both are the
 same API and authority boundary.
 
+If `BrowserViewer` or `ComputerViewer` runs on your product's origin, set
+`interactionViewerOrigin` on the same-origin session proxy and include that
+exact origin in `OPENGENI_INTERACTION_VIEWER_ORIGINS` on the Opengeni API.
+This does not change credentialed console CORS. The user's `stream:view` and
+`sessions:control` grants still decide whether they can view frames and send
+input. The browser connects to the attachment's frame endpoint directly.
+
 ## Workspace artifacts
 
 Workspace artifacts are generic, immutable HTML publications. The SDK does not
@@ -1166,7 +1205,9 @@ The app defines the prompt, context and output presentation. This helper uses
 native sessions and events with the same permissions, approvals, model access
 and billing; it is not a second executor. New Site work is private per viewer
 and excluded from ordinary workspace discovery. `pending` and `cancelled` are
-not successful results; model failure rejects. Retain the `onSession` handle
+not successful results; model failure rejects. With `waitForApproval: true`, a
+turn waiting for an approval or an answer resolves once the person gives it in
+Opengeni and the turn finishes; `onWait` reports the wait. Retain the `onSession` handle
 to observe again using `site.ai.result(id, { turnId })`, without creating work.
 An `after` cursor returns only subsequent output; omit it for full replay.
 Aborting observation does not cancel native execution. See
@@ -1506,6 +1547,10 @@ and the Steer runs next with the full history. The session screens show it
 only as the person's message, and the queue snapshot does not list it.
 `steerQueueItem` with `interrupt: true` on the turn that `steerMessage`
 returned stops the running attempt now instead, including tool calls in flight.
+To steer several queued messages at once, call `steerQueueItem` on the oldest
+and list the others in `together` (`{ turnId, expectedTurnVersion }`). They keep
+their queue order and the agent reads them together, with no extra
+interruption; any that already left the queue are skipped.
 
 ```ts
 // Queue (default): stacks behind the running turn.
@@ -1760,7 +1805,7 @@ Every public endpoint group has typed methods:
 | --- | --- |
 | Access + workspaces | `getAccessContext`, `listWorkspaces`, `createWorkspace`, `ensureWorkspace`, `getWorkspace`, `updateWorkspace` |
 | Managed organizations | `createOrganization` for first-time compatibility; `createAdditionalOrganization` for an already-onboarded human; `listOrganizationMemberships`, `listOrganizationInvitations`, `acceptOrganizationInvitation` |
-| Sessions + events | `createSession`, `listSessions`, `listSessionPage`, `listAgentTopology`, `getSession`, `getSessionLineage`, `updateSession`, `listEvents`, `sendEvent`, `sendMessage`, `steerMessage`, `pauseSession`, `resumeSession`, `cancelSession`, `sendApprovalDecision`, `streamEvents`, `openEventStream` |
+| Sessions + events | `createSession`, `listSessions`, `listSessionPage`, `listAgentTopology`, `getSession`, `getSessionLineage`, `updateSession`, `setSessionModelSettings`, `listEvents`, `sendEvent`, `sendMessage`, `steerMessage`, `pauseSession`, `resumeSession`, `cancelSession`, `sendApprovalDecision`, `streamEvents`, `openEventStream` |
 | Machines (bring-your-own-compute) | `listMachines`, `machineMetricsSeries`, `swapActiveSandbox`, `mintEnrollToken`, `lookupDeviceEnrollment`, `approveDeviceEnrollment`, `denyDeviceEnrollment` |
 | Turn queue | `getQueue`, `moveQueueItem`, `editQueueItem`, `steerQueueItem`, `deleteQueueItem` |
 | Goal | `getGoal`, `findGoal`, `updateGoal`, `pauseGoal`, `resumeGoal`, `listGoalRevisions`, `listGoalRevisionPage`, `applyGoalRevision`, `rejectGoalRevision`, `rollbackGoalRevision` |
@@ -1817,14 +1862,22 @@ response fields, enum values and event types. Official server builds expose
 `docs/design/api-compatibility-policy.md`.
 Rare exceptions (an emergency security fix or an explicit product-owner decision) are announced with migration notes.
 
+The committed `test/integration/sdk-compatibility/versions.json` matrix tests
+pinned stable releases and known customer pins against the current API; it is
+not a limit on the compatibility promise. Requests include
+`x-opengeni-sdk-version` (`OPENGENI_SDK_VERSION_HEADER`) for server
+diagnostics; missing or unknown versions never change authorization or
+compatibility admission.
+
 ## Proxy through your own API
 
 For the React conversation, use the packaged
 [`createSessionProxyHandler`](#embed-the-conversation-default). For a custom
 backend route, keep your organization API key on your server and re-emit the
 stream to your own browser clients. The re-emitted wire format is identical to Opengeni's SSE
-stream, so the browser side can consume it with this same SDK (or a plain
-`EventSource`), including resume via `?after=` / `Last-Event-ID`:
+stream, except that each turn's credit `usage` is left out, so the browser side
+can consume it with this same SDK (or a plain `EventSource`), including resume
+via `?after=` / `Last-Event-ID`:
 
 ```ts
 // Your server (Hono, Next.js route handler, Bun.serve, workers, ...):
@@ -1847,6 +1900,30 @@ export function GET(request: Request): Response {
 For custom layers, the pieces are exported individually:
 `sessionEventsToSseStream`, `sessionEventsToSseResponse`, `formatSseEvent`,
 `resumeSequenceFromRequest`, and `parseSseStream`.
+
+### Cross-origin proxies and CORS
+
+When your web app and the route that proxies Opengeni (the session proxy or
+your own) live on different origins, every browser request with an Opengeni
+header is preflighted. Allow every header the SDK's browser clients may send,
+or every preflight fails and the chat sits on "reconnecting".
+`OPENGENI_BROWSER_REQUEST_HEADERS` lists them, lower-cased, and grows when the
+SDK starts sending a new header, so build your allow-list from it rather than
+copying names:
+
+```ts
+import { OPENGENI_BROWSER_REQUEST_HEADERS } from "@opengeni/sdk";
+
+const allowHeaders = [...OPENGENI_BROWSER_REQUEST_HEADERS, "x-my-app-header"].join(", ");
+// Answer the OPTIONS preflight on your proxy route with:
+// Access-Control-Allow-Headers: <allowHeaders>
+```
+
+It covers `accept`, `authorization`, `content-type`, `range` and Opengeni's own
+`x-opengeni-*` request headers, including `x-opengeni-sdk-version`
+(`OPENGENI_SDK_VERSION_HEADER`), which every request carries. Add any header
+your app sets through the client's `headers` option. The `asUser` and
+`asService` attribution headers are server-only and not in the list.
 
 ## Types
 
@@ -1879,3 +1956,14 @@ hidden. A missing legacy snapshot may return 404; other authorization or transpo
 failures must not be interpreted as permission to execute. Responses are private
 and non-cacheable. Review states distinguish waiting, execution, cancellation,
 failure and uncertain outcome. Exact stored arguments are never client-editable.
+
+## Stateless decisions
+
+`client.decide(workspaceId, { input, questions, tenantLabel? }, { signal? })`
+returns typed predicate, choice or score answers (or typed refusals) from the
+deployment's configured decision model. It uses the same API key and
+`sessions:create` authority as chat completions. The deployment pays; customer
+agent allowances are not consulted or debited. The optional tenant label appears
+on usage receipts for reporting only.
+See [stateless decisions](../../docs/model-inference.md) for examples,
+configuration, receipt durability and residency requirements.

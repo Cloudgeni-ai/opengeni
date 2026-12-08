@@ -1,4 +1,4 @@
-import type { Settings } from "@opengeni/config";
+import type { SandboxCreateAdmission, Settings } from "@opengeni/config";
 import { parseWorkspaceArchiveObjectRef } from "@opengeni/contracts";
 import {
   adoptLegacyModalCheckpointArtifact,
@@ -16,6 +16,7 @@ import {
 } from "@opengeni/db";
 import {
   inlineWorkspaceArchiveForRestore,
+  workspaceArchiveObjectRestoresFromSpool,
   describeLegacyNativeSnapshotArchive,
   establishSandboxSessionFromEnvelope,
   isProviderSandboxNotFoundError,
@@ -80,14 +81,9 @@ async function materializeArchiveObjectRef(
       { retryable: true },
     );
   }
-  const descriptor = parseWorkspaceArchiveDescriptor(sessionState.workspaceArchiveMeta);
-  if (
-    process.platform === "linux" &&
-    descriptor?.version === 1 &&
-    descriptor.workspace.projection === "sdk_local_archive_v1"
-  ) {
-    return envelope;
-  }
+  // Cold restore spools portable archives from object storage itself, after
+  // verifying them, and streams them into the new box.
+  if (workspaceArchiveObjectRestoresFromSpool(sessionState)) return envelope;
   return {
     ...envelope,
     sessionState: await inlineWorkspaceArchiveForRestore(sessionState, (key) =>
@@ -135,6 +131,8 @@ export async function establishApiSandboxSpawner(input: {
   environment: Record<string, string>;
   expectedEpoch: number;
   acquiredLease: LeaseSnapshot;
+  /** The spawner's permission to create the box (AcquireLeaseResult). */
+  createAdmission: SandboxCreateAdmission;
   fallbackEnvelope: Record<string, unknown> | null;
   dataPlaneUrl: string | null;
   objectStorage?: ObjectStorage | null;
@@ -247,11 +245,7 @@ export async function establishApiSandboxSpawner(input: {
     established = await establishSandboxSessionFromEnvelope(input.settings, hydrateEnvelope, {
       sessionId: input.sessionId,
       recovery: "create-or-restore",
-      createIdentity: {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sandboxGroupId: input.sandboxGroupId,
-      },
+      admission: input.createAdmission,
       ...(input.objectStorage
         ? {
             loadHostWorkspaceArchive: async (ref) => {

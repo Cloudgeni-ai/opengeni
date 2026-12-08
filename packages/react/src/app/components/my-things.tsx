@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
+import type { ChatClient, ConnectionMetadata } from "@opengeni/sdk";
 import type { OwnResource, OwnResourceReachWorkspace } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
+import { isPersonalGitHubConnection } from "@opengeni/contracts/personal-github";
 import { Button } from "../../ui/button";
+import { DetailFooterConfirm } from "../../ui/detail-sheet";
 import { Disclosure } from "../../ui/disclosure";
 import { EmptyState } from "../../ui/empty-state";
 import { Notice } from "../../ui/notice";
@@ -12,6 +15,7 @@ import { matchingConnectionAccounts } from "./capabilities/session-connection-ac
 import {
   OWN_WHERE_IT_WORKS_DESCRIPTION,
   OwnWhereItWorks,
+  ownReachWorksHere,
   useOwnResourceReach,
   type OwnReachClient,
 } from "./own-where-it-works";
@@ -24,8 +28,12 @@ import {
  */
 export type MyThingsClient = OwnReachClient &
   Pick<
-    OpenGeniBrowserClient,
-    "listOwnResources" | "listCapabilities" | "listOwnConnectionAccounts"
+    ChatClient<OpenGeniBrowserClient>,
+    | "listOwnResources"
+    | "listCapabilities"
+    | "listOwnConnectionAccounts"
+    | "deleteConnection"
+    | "disconnectPersonalGitHub"
   >;
 
 type ListState =
@@ -60,9 +68,12 @@ function workspaceLabel(row: OwnResourceReachWorkspace): string {
   return row.personal ? "your Personal workspace" : row.name;
 }
 
-/** Where it works, in a few words: "Works in your Personal workspace and Design". */
+/**
+ * Where it works, in a few words: "Works in your Personal workspace and
+ * Design". A login doesn't work where its connector isn't turned on yet.
+ */
 export function whereItWorksSummary(workspaces: readonly OwnResourceReachWorkspace[]): string {
-  const on = workspaces.filter((row) => row.on);
+  const on = workspaces.filter(ownReachWorksHere);
   if (on.length === 0) return "Turned off everywhere";
   if (workspaces.length > 2 && on.length === workspaces.length)
     return "Works in all your workspaces";
@@ -75,31 +86,71 @@ export function whereItWorksSummary(workspaces: readonly OwnResourceReachWorkspa
 /**
  * Which app each of your logins signs in to ("Gmail"), from this workspace's
  * connectors. A login for a connector this workspace doesn't list keeps its
- * service's address.
+ * service's address, also one this workspace hasn't turned on yet. Also each
+ * login itself, which says where to remove it.
  */
-async function loginAppNames(client: MyThingsClient, workspaceId: string) {
+async function loginDetails(client: MyThingsClient, workspaceId: string) {
   const [catalog, accounts] = await Promise.all([
     client.listCapabilities(workspaceId),
     client.listOwnConnectionAccounts(workspaceId, { includeInactive: true }),
   ]);
   const names = new Map<string, string>();
   for (const item of catalog.items) {
+    if (item.kind === "mcp" && !item.enabled && item.authKind === "oauth2") {
+      // Named the way the connector's page matches its logins, before it is on here.
+      const ref =
+        item.connectionRef ??
+        (item.providerDomain ? { providerDomain: item.providerDomain, kind: "oauth2" } : null);
+      for (const account of matchingConnectionAccounts(
+        ref,
+        accounts,
+        item.mcpUrl ?? item.endpointUrl,
+      )) {
+        if (account.subjectId !== null && !names.has(account.id)) names.set(account.id, item.name);
+      }
+    }
     if (!item.connectionRef || item.connectionRef.authoritySource === "host") continue;
     for (const account of matchingConnectionAccounts(item.connectionRef, accounts)) {
       if (!names.has(account.id)) names.set(account.id, item.name);
     }
   }
-  return names;
+  // Only your own logins; a shared account in this workspace isn't yours to remove here.
+  const logins = new Map(
+    accounts
+      .filter((account) => account.subjectId !== null)
+      .map((account) => [account.id, account]),
+  );
+  return { names, logins };
+}
+
+/**
+ * Remove one of your own logins where it was added, for every workspace it
+ * works in. Your own GitHub account has its own disconnect.
+ */
+export async function removeOwnLogin(
+  client: Pick<MyThingsClient, "deleteConnection" | "disconnectPersonalGitHub">,
+  login: ConnectionMetadata,
+): Promise<void> {
+  if (isPersonalGitHubConnection(login)) {
+    await client.disconnectPersonalGitHub(login.workspaceId, login.id, {
+      expectedVersion: login.version,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    return;
+  }
+  await client.deleteConnection(login.workspaceId, login.id);
 }
 
 function useMyThings(client: MyThingsClient, workspaceId: string) {
   const [state, setState] = useState<ListState>({ status: "loading" });
   const [appNames, setAppNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const [logins, setLogins] = useState<ReadonlyMap<string, ConnectionMetadata>>(new Map());
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let current = true;
-    setState({ status: "loading" });
+    // A reload after a change keeps the list on screen.
+    setState((previous) => (previous.status === "ready" ? previous : { status: "loading" }));
     client
       .listOwnResources(workspaceId)
       .then((listed) => {
@@ -113,9 +164,12 @@ function useMyThings(client: MyThingsClient, workspaceId: string) {
           });
       });
     // Names are a nicety: without them a login shows its service's address.
-    loginAppNames(client, workspaceId)
-      .then((names) => {
-        if (current) setAppNames(names);
+    // Without its login, a row offers no Remove.
+    loginDetails(client, workspaceId)
+      .then((details) => {
+        if (!current) return;
+        setAppNames(details.names);
+        setLogins(details.logins);
       })
       .catch(() => undefined);
     return () => {
@@ -123,7 +177,12 @@ function useMyThings(client: MyThingsClient, workspaceId: string) {
     };
   }, [attempt, client, workspaceId]);
 
-  return { state, appNames, retry: useCallback(() => setAttempt((count) => count + 1), []) };
+  return {
+    state,
+    appNames,
+    logins,
+    retry: useCallback(() => setAttempt((count) => count + 1), []),
+  };
 }
 
 function titleAndAccount(
@@ -152,11 +211,16 @@ function MyThingRow({
   workspaceId,
   resource,
   appNames,
+  login,
+  onRemoved,
 }: {
   client: MyThingsClient;
   workspaceId: string;
   resource: OwnResource;
   appNames: ReadonlyMap<string, string>;
+  /** The login this row is, when it can be removed. */
+  login: ConnectionMetadata | null;
+  onRemoved: () => void;
 }) {
   const reach = useOwnResourceReach({
     client,
@@ -166,8 +230,27 @@ function MyThingRow({
     initialWorkspaces: resource.workspaces,
   });
   const { title, account } = titleAndAccount(resource, appNames);
+  const connector = resource.resourceKind === "connection" ? { name: title } : undefined;
   const where = reach.state.status === "ready" ? whereItWorksSummary(reach.state.workspaces) : null;
   const summary = [account, where].filter((part): part is string => Boolean(part)).join(" · ");
+  const [confirming, setConfirming] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const removable = login !== null && login.status !== "revoked";
+  const remove = async () => {
+    if (!login) return;
+    setRemoving(true);
+    setRemoveError(null);
+    try {
+      await removeOwnLogin(client, login);
+      setConfirming(false);
+      onRemoved();
+    } catch (error) {
+      setRemoveError(userErrorText(error, "Couldn't remove this login."));
+    } finally {
+      setRemoving(false);
+    }
+  };
   return (
     <Disclosure
       variant="sheet"
@@ -175,9 +258,50 @@ function MyThingRow({
       summary={summary}
       loading={reach.state.status === "loading"}
       sheetDescription={account ?? undefined}
+      onOpenChange={(open) => {
+        if (open) return;
+        setConfirming(false);
+        setRemoveError(null);
+      }}
+      sheetFooterStart={
+        removable ? (
+          <Button
+            type="button"
+            variant="ghost"
+            className="-ml-3 text-danger hover:bg-danger/10 hover:text-danger pointer-coarse:h-11"
+            onClick={() => setConfirming(true)}
+          >
+            Remove
+          </Button>
+        ) : undefined
+      }
+      sheetFooterConfirm={
+        removable && confirming ? (
+          <DetailFooterConfirm
+            title={`Remove ${account ? `${title} (${account})` : title}?`}
+            description="It stops working in all your workspaces. You can sign in again anytime."
+            confirmLabel={removing ? "Removing…" : "Remove"}
+            pending={removing}
+            onCancel={() => {
+              setConfirming(false);
+              setRemoveError(null);
+            }}
+            onConfirm={() => void remove()}
+          />
+        ) : undefined
+      }
     >
       <p className="m-0 text-xs leading-4.5 text-fg-muted">{OWN_WHERE_IT_WORKS_DESCRIPTION}</p>
-      <OwnWhereItWorks name={account ? `${title} (${account})` : title} reach={reach} />
+      <OwnWhereItWorks
+        name={account ? `${title} (${account})` : title}
+        reach={reach}
+        connector={connector}
+      />
+      {removeError ? (
+        <div role="alert">
+          <Notice tone="failed">{removeError}</Notice>
+        </div>
+      ) : null}
     </Disclosure>
   );
 }
@@ -202,7 +326,7 @@ const GROUPS = [
 ] as const;
 
 export function MyThings({ client, workspaceId }: { client: MyThingsClient; workspaceId: string }) {
-  const { state, appNames, retry } = useMyThings(client, workspaceId);
+  const { state, appNames, logins, retry } = useMyThings(client, workspaceId);
 
   if (state.status === "loading") {
     return (
@@ -256,6 +380,12 @@ export function MyThings({ client, workspaceId }: { client: MyThingsClient; work
                 workspaceId={workspaceId}
                 resource={resource}
                 appNames={appNames}
+                login={
+                  resource.resourceKind === "connection"
+                    ? (logins.get(resource.resourceId) ?? null)
+                    : null
+                }
+                onRemoved={retry}
               />
             ))}
           </Section>

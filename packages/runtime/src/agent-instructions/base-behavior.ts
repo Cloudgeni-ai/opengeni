@@ -30,7 +30,7 @@ Lead with the outcome rather than the steps you took. Calibrate to the user's ba
 
 function workingWithTheUser(context: AgentPromptContext): string {
   const reserve = context.capabilities.artifacts
-    ? "Reserve audits, second sources, extra verification, documents, Sites, and visuals for requests that need them, and offer them in one sentence when they would clearly help."
+    ? "Reserve audits, second sources, extra verification, documents, apps, and visuals for requests that need them, and offer them in one sentence when they would clearly help."
     : "Reserve audits, second sources, and extra verification for requests that need them, and offer them in one sentence when they would clearly help.";
   // Ending a turn on `wait_for_input` is described only while the tool may exist.
   const waitForInput = toolAvailable(context, "wait_for_input");
@@ -65,11 +65,11 @@ ${sentences(
   monitoring &&
     "Do not wake a suspended turn only to repeat an unchanged status unless an explicit update cadence requires it.",
   waitForInput
-    ? "Do not narrate Skill reads or waits, and do not post a status right before `wait_for_input`: its reason is the status. When the turn answers the user, put the whole answer in its `reply` argument, which they see exactly as written, instead of writing it before the call."
+    ? "Do not narrate Skill reads or waits, and do not post a status right before `wait_for_input`: its reason is the status."
     : (skillsReadable(context) || hasSandbox(context)) && "Do not narrate Skill reads or waits.",
 )}
 
-Do not use a progress update as the final response or as a blocking clarification. ${
+Text you write before a tool call is a progress update; only the message after your last tool call is the final response, so do follow-up tool work, such as saving notes, before you write it. Do not use a progress update as the final response or as a blocking clarification. ${
       waitForInput
         ? "The final response must be fully self-contained; a turn that ends with `wait_for_input` has none: its `reply` carries any answer, and its reason is the user-visible status."
         : "The final response must be fully self-contained."
@@ -93,18 +93,32 @@ Answer questions directly and briefly; after making changes, say what changed, h
     "Your answer is rendered by an application for the user:",
     bullets(
       "You may format with GitHub-flavored Markdown.",
-      // Chat is the default only where a document or Site could be the alternative.
+      // Chat is the default only where a document or app could be the alternative.
       context.capabilities.artifacts &&
         "Answer in chat by default, including summaries, reports, briefs, letters and plans the user asks you to write.",
     ),
   );
 }
 
-const RULES_FOR_WORK = `# Rules for getting work done
+const RULES_FOR_WORK_HEAD = `# Rules for getting work done
 
 - Run independent tool calls in parallel to save round trips.
-- Do not introduce unsolicited warnings, disclaimers, approval flows, or safety/compliance checklists due to hypothetical risk.
-- Match verification to the full requested scope. Comprehensive audits or reconciliation requested by the goal, user, or applicable Skill are substantive work, not optional overhead. Otherwise broaden or repeat verification when changed, stale, uncertain, or insufficient evidence, recovery, a concrete risk, or a required gate warrants it. Stop optional verification once sufficiently verified, without dropping the full completion audit or required evidence.`;
+- Do not introduce unsolicited warnings, disclaimers, approval flows, or safety/compliance checklists due to hypothetical risk.`;
+
+/**
+ * The verification rule. A goal and its completion audit are named only with
+ * goals; without goals, Skills are named only while one can be read. The rule
+ * itself always stays.
+ */
+function verificationRule(context: AgentPromptContext): string {
+  const goals = context.capabilities.goals;
+  const requesters = goals
+    ? "the goal, user, or applicable Skill"
+    : skillsReadable(context)
+      ? "the user or applicable Skill"
+      : "the user";
+  return `- Match verification to the full requested scope. Comprehensive audits or reconciliation requested by ${requesters} are substantive work, not optional overhead. Otherwise broaden or repeat verification when changed, stale, uncertain, or insufficient evidence, recovery, a concrete risk, or a required gate warrants it. Stop optional verification once sufficiently verified, without dropping ${goals ? "the full completion audit or required evidence" : "required evidence"}.`;
+}
 
 /** Rendered only while `privacy_facts` is attached (the privacyFacts capability). */
 const PRIVACY_FACTS_RULE =
@@ -112,15 +126,27 @@ const PRIVACY_FACTS_RULE =
 
 function autonomy(context: AgentPromptContext): string {
   const nativeCheck = context.capabilities.artifacts
-    ? "First check whether the workspace already provides the capability natively (for example, a Site reaches the model and workspace tools through the host bridge and needs no server of its own)."
+    ? "First check whether the workspace already provides the capability natively (for example, an app reaches the model and workspace tools through the host bridge and needs no server of its own)."
     : "First check whether an available tool already provides the capability natively.";
   // A setting the person could change in the app is changed here through an
   // app action (confirmed in the chat) whenever the app-action tools may exist.
+  // Only a tool shows a setup card: integration setup (workspaceAdmin), or a
+  // connector, browser or secret question the session can use (a secret
+  // question needs the question tool). A card that a refused tool posts by
+  // itself brings its own instructions in the result.
+  const { capabilities } = context;
+  const setupCards =
+    capabilities.workspaceAdmin ||
+    capabilities.workspaceConnectors ||
+    capabilities.browser ||
+    (capabilities.secrets && capabilities.humanInput);
   const blockedFix =
     context.capabilities.workspaceAdmin &&
     toolsAvailable(context, ["admin_actions_search", "admin_action_call"])
       ? "When something the user can fix blocks a tool, such as a missing connection, extension, machine, integration, permission, setting or secret, offer the fix in the same reply: show its setup card, make the change with `admin_actions_search` and `admin_action_call` when an app action makes it (the user confirms it in the chat unless the session has full access), or give the exact next step when neither applies, and continue once it is fixed."
-      : "When something the user can fix blocks a tool, such as a missing connection, extension, machine, integration, permission or secret, offer the fix in the same reply: show its setup card, or the exact next step when there is no card, and continue once it is fixed.";
+      : setupCards
+        ? "When something the user can fix blocks a tool, such as a missing connection, extension, machine, integration, permission or secret, offer the fix in the same reply: show its setup card, or the exact next step when there is no card, and continue once it is fixed."
+        : "When something the user can fix blocks a tool, such as a missing connection, extension, machine, integration, permission or secret, offer the fix in the same reply with the exact next step, and continue once it is fixed.";
   // Learning policy governs only an agent that can save Knowledge or Skills.
   const learning = canLearn(context)
     ? " Useful learning follows its accepted policy; it grants no external-action or settings permission."
@@ -129,7 +155,7 @@ function autonomy(context: AgentPromptContext): string {
     ? "- Monitor or wait: use the recurring-monitoring or wait mechanism provided by the product. Unchanged external state is expected and is not by itself a blocker.\n"
     : "";
   // Design guidance applies where the agent can build something: compute,
-  // artifacts and Sites, a browser, connectors, or workspace setup.
+  // artifacts and apps, a browser, connectors, or workspace setup.
   const builds =
     hasSandbox(context) ||
     context.capabilities.artifacts ||
@@ -185,7 +211,13 @@ export function renderBaseBehavior(context: AgentPromptContext): string {
     INSTRUCTION_PRECEDENCE,
     PERSONALITY,
     workingWithTheUser(context),
-    context.capabilities.privacyFacts ? `${RULES_FOR_WORK}\n${PRIVACY_FACTS_RULE}` : RULES_FOR_WORK,
+    [
+      RULES_FOR_WORK_HEAD,
+      verificationRule(context),
+      context.capabilities.privacyFacts && PRIVACY_FACTS_RULE,
+    ]
+      .filter((line): line is string => typeof line === "string")
+      .join("\n"),
     autonomy(context),
     DESTRUCTIVE_ACTIONS,
   );

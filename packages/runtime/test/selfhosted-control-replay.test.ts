@@ -9,6 +9,8 @@ import {
 } from "../src/sandbox/selfhosted/control-rpc";
 import {
   AGENT_LINK_LOST_HEADER,
+  AGENT_UNANSWERED_HEADER,
+  ANSWER_IF_FULL_HEADER,
   ControlReplyRecovery,
 } from "../src/sandbox/selfhosted/control-replay";
 import { decideSelfhostedRetry } from "../src/sandbox/selfhosted/retry-policy";
@@ -19,12 +21,16 @@ const mutation = ControlRequest.fromPartial({
   op: { $case: "fsRemove", fsRemove: { path: "/tmp/synthetic", recursive: false } },
 });
 const result = ControlResponse.encode({ requestId: mutation.requestId }).finish();
+/** An older machine's answer to a request: it names the request it answers. */
+const answer = (payload: Uint8Array) =>
+  ControlResponse.encode({ requestId: ControlRequest.decode(payload).requestId }).finish();
 const timeout = () => Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" });
-function leaseReply() {
+/** The machine's answer to a negotiation probe: it names the probe it answers. */
+function leaseReply(payload: Uint8Array) {
   return {
     data: ControlResponse.encode(
       ControlResponse.fromPartial({
-        requestId: "probe",
+        requestId: ControlRequest.decode(payload).requestId,
         result: {
           $case: "ping",
           ping: { controlReplayTokens: Array.from({ length: 64 }, () => crypto.randomUUID()) },
@@ -42,14 +48,14 @@ describe("control reply recovery", () => {
     const deliveries: string[] = [];
     const connection = {
       supportsHeaders: true,
-      async request(target: string) {
+      async request(target: string, payload: Uint8Array) {
         if (target.endsWith(".rpc")) {
           probes++;
           if (probes === 2)
             await new Promise<void>((resolve) => {
               releaseRefill = resolve;
             });
-          return leaseReply();
+          return leaseReply(payload);
         }
         deliveries.push(target);
         return { data: result };
@@ -90,10 +96,10 @@ describe("control reply recovery", () => {
     let probes = 0;
     const connection = {
       supportsHeaders: true,
-      async request(target: string) {
+      async request(target: string, payload: Uint8Array) {
         if (target === subject) {
           probes++;
-          return leaseReply();
+          return leaseReply(payload);
         }
         return { data: result };
       },
@@ -121,9 +127,9 @@ describe("control reply recovery", () => {
       const offsets: number[] = [];
       const connection = {
         supportsHeaders: true,
-        async request(target: string) {
+        async request(target: string, payload: Uint8Array) {
           if (target === subject) {
-            const reply = leaseReply();
+            const reply = leaseReply(payload);
             const ping = ControlResponse.decode(reply.data).result;
             if (ping?.$case === "ping")
               for (const token of ping.ping.controlReplayTokens) issued.set(token, machineNow());
@@ -178,7 +184,7 @@ describe("control reply recovery", () => {
               const ping = ControlRequest.decode(payload).op;
               expect(ping?.$case).toBe("ping");
               if (ping?.$case === "ping") expect(ping.ping.controlReplayWindowMs).toBe("240200");
-              return leaseReply();
+              return leaseReply(payload);
             }
             deliveries.push(target);
             if (deliveries.length === 1) {
@@ -214,10 +220,10 @@ describe("control reply recovery", () => {
     });
     const rpc = new NatsControlRpc(async () => ({
       supportsHeaders: true,
-      async request(target) {
+      async request(target, payload) {
         if (target === subject) {
           probes++;
-          return leaseReply();
+          return leaseReply(payload);
         }
         deliveries++;
         if (deliveries === 1) throw timeout();
@@ -250,10 +256,10 @@ describe("control reply recovery", () => {
     });
     const rpc = new NatsControlRpc(async () => ({
       supportsHeaders: true,
-      async request(target, _payload, options) {
+      async request(target, payload, options) {
         if (target === subject) {
           probes++;
-          return leaseReply();
+          return leaseReply(payload);
         }
         // The predecessor ran this delivery; the successor answered its resend.
         deliveries.push({ target, resendOn: options.resendOn });
@@ -386,8 +392,8 @@ describe("control reply recovery", () => {
     const rpc = new NatsControlRpc(
       async () => ({
         supportsHeaders: true,
-        async request() {
-          if (probes++ === 0) return { data: result, headers: { get: () => "" } };
+        async request(_target: string, payload: Uint8Array) {
+          if (probes++ === 0) return { data: answer(payload), headers: { get: () => "" } };
           throw Object.assign(new Error("no responders"), { code: "503" });
         },
       }),
@@ -434,9 +440,9 @@ describe("control reply recovery", () => {
       const calls: Array<{ target: string; resendOn?: string }> = [];
       const rpc = new NatsControlRpc(async () => ({
         supportsHeaders: true,
-        async request(target, _payload, options) {
+        async request(target, payload, options) {
           calls.push({ target, resendOn: options.resendOn });
-          return journaled ? leaseReply() : { data: result, headers: { get: () => "1" } };
+          return journaled ? leaseReply(payload) : { data: result, headers: { get: () => "1" } };
         },
       }));
       await rpc.request(subject, mutation, { timeoutMs: 60_000 });
@@ -452,8 +458,8 @@ describe("control reply recovery", () => {
       recovery.request(
         {
           supportsHeaders: true,
-          async request(target) {
-            if (target === subject) return leaseReply();
+          async request(target, payload) {
+            if (target === subject) return leaseReply(payload);
             deliveries += 1;
             throw Object.assign(timeout(), { cause: { code: "PERMISSIONS_VIOLATION" } });
           },
@@ -473,8 +479,8 @@ describe("control reply recovery", () => {
         recovery.request(
           {
             supportsHeaders: true,
-            async request(target: string) {
-              if (target === subject) return leaseReply();
+            async request(target: string, payload: Uint8Array) {
+              if (target === subject) return leaseReply(payload);
               deliveries += 1;
               if (deliveries === 1) throw timeout();
               throw Object.assign(new Error(code), { code });
@@ -494,8 +500,8 @@ describe("control reply recovery", () => {
     const recovery = new ControlReplyRecovery(15, 1);
     const connection = {
       supportsHeaders: true,
-      async request(target: string) {
-        if (target === subject) return leaseReply();
+      async request(target: string, payload: Uint8Array) {
+        if (target === subject) return leaseReply(payload);
         deliveries += 1;
         if (deliveries === 1) throw timeout();
         throw Object.assign(new Error("no responders"), { code: "503" });
@@ -514,8 +520,8 @@ describe("control reply recovery", () => {
       recovery.request(
         {
           supportsHeaders: true,
-          async request(target: string) {
-            if (target === subject) return leaseReply();
+          async request(target: string, payload: Uint8Array) {
+            if (target === subject) return leaseReply(payload);
             deliveries += 1;
             throw Object.assign(new Error("denied"), { code: "PERMISSIONS_VIOLATION" });
           },
@@ -534,11 +540,11 @@ describe("control reply recovery", () => {
     const recovery = new ControlReplyRecovery(100, 1);
     const connection = {
       supportsHeaders: true,
-      async request(target: string) {
+      async request(target: string, payload: Uint8Array) {
         if (target === subject) {
           probes += 1;
           if (probes === 1) throw Object.assign(new Error("disconnected"), { code: "503" });
-          return leaseReply();
+          return leaseReply(payload);
         }
         deliveries.push(target);
         return { data: result };
@@ -563,7 +569,7 @@ describe("control reply recovery", () => {
       async request(target: string, payload: Uint8Array) {
         const request = ControlRequest.decode(payload);
         if (request.op?.$case === "ping") {
-          return leaseReply();
+          return leaseReply(payload);
         }
         deliveries.push(target);
         const receipt = receipts.get(target);
@@ -587,7 +593,7 @@ describe("control reply recovery", () => {
     const rpc = new NatsControlRpc(async () => ({
       supportsHeaders: true,
       async request(_target: string, payload: Uint8Array) {
-        if (ControlRequest.decode(payload).op?.$case === "ping") return { data: result };
+        if (ControlRequest.decode(payload).op?.$case === "ping") return { data: answer(payload) };
         executions += 1;
         throw timeout();
       },
@@ -606,7 +612,7 @@ describe("control reply recovery", () => {
       supportsHeaders: true,
       async request(_target: string, payload: Uint8Array) {
         if (ControlRequest.decode(payload).op?.$case === "ping") {
-          return leaseReply();
+          return leaseReply(payload);
         }
         executions += 1;
         return { data: ControlResponse.encode(failure).finish() };
@@ -629,7 +635,7 @@ describe("a request whose agent link ends before the answer", () => {
       supportsHeaders: true,
       async request(target: string, payload: Uint8Array) {
         if (ControlRequest.decode(payload).op?.$case === "ping") {
-          return leaseReply();
+          return leaseReply(payload);
         }
         deliveries.push(target);
         // The gateway that held the link answers for it as the link ends.
@@ -652,7 +658,7 @@ describe("a request whose agent link ends before the answer", () => {
       supportsHeaders: true,
       async request(target: string, payload: Uint8Array) {
         if (ControlRequest.decode(payload).op?.$case === "ping") {
-          return leaseReply();
+          return leaseReply(payload);
         }
         deliveries.push(target);
         // The link ends, and the sandbox comes back as a new agent process.
@@ -693,5 +699,232 @@ describe("a request whose agent link ends before the answer", () => {
       10,
     );
     expect(reply.data).toEqual(result);
+  });
+});
+
+describe("a reply that answers a different request", () => {
+  const otherAnswer = ControlResponse.fromPartial({
+    requestId: "another-request",
+    result: { $case: "fsRemove", fsRemove: {} },
+  });
+  const malformed = {
+    code: ErrorCode.ERROR_CODE_PROTOCOL,
+    message: "The machine returned a malformed control response.",
+    retryable: false,
+  };
+
+  test("is refused, never returned as this request's result", async () => {
+    const rpc = new NatsControlRpc(async () => ({
+      async request() {
+        return { data: ControlResponse.encode(otherAnswer).finish() };
+      },
+    }));
+    const response = await rpc.request(subject, mutation, { timeoutMs: 100 });
+    expect(response.requestId).toBe(mutation.requestId);
+    expect(response.result).toBeUndefined();
+    expect(response.error).toMatchObject(malformed);
+  });
+
+  test("is refused for a request that never wakes its sandbox", async () => {
+    const rpc = new NatsControlRpc(async () => ({
+      supportsHeaders: true,
+      async request() {
+        return { data: ControlResponse.encode(otherAnswer).finish() };
+      },
+    }));
+    const response = await rpc.request(subject, mutation, { timeoutMs: 100, noWake: true });
+    expect(response.result).toBeUndefined();
+    expect(response.error).toMatchObject(malformed);
+  });
+
+  test("an answer naming no request is refused too", async () => {
+    const rpc = new NatsControlRpc(async () => ({
+      async request() {
+        return {
+          data: ControlResponse.encode({ ...otherAnswer, requestId: "" }).finish(),
+        };
+      },
+    }));
+    const response = await rpc.request(subject, mutation, { timeoutMs: 100 });
+    expect(response.result).toBeUndefined();
+    expect(response.error).toMatchObject(malformed);
+  });
+
+  test("to the negotiation probe issues no tokens, sends nothing and keeps delivery recovery", async () => {
+    const deliveries: string[] = [];
+    let probes = 0;
+    const lease = (payload: Uint8Array, requestId = ControlRequest.decode(payload).requestId) => ({
+      data: ControlResponse.encode(
+        ControlResponse.fromPartial({
+          requestId,
+          result: { $case: "ping", ping: { controlReplayTokens: [crypto.randomUUID()] } },
+        }),
+      ).finish(),
+      headers: { get: () => "" },
+    });
+    const connection = {
+      supportsHeaders: true,
+      async request(target: string, payload: Uint8Array) {
+        if (target === subject) {
+          probes++;
+          // The first answer to arrive names some other probe, and has no
+          // replay header, as an older machine's would not.
+          return probes === 1 ? lease(payload, "another-probe") : leaseReply(payload);
+        }
+        deliveries.push(target);
+        return { data: answer(payload) };
+      },
+    };
+    const rpc = new NatsControlRpc(async () => connection);
+    const refused = await rpc.request(subject, mutation, { timeoutMs: 100 });
+    expect(refused.requestId).toBe(mutation.requestId);
+    expect(refused.error).toMatchObject(malformed);
+    expect(deliveries).toEqual([]);
+    // The subject was not downgraded to one-shot delivery: the next request
+    // negotiates again and is sent under a delivery token.
+    const next = await rpc.request(subject, mutation, { timeoutMs: 100 });
+    expect(next.error).toBeUndefined();
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]!.startsWith(`${subject}.replay.`)).toBe(true);
+  });
+});
+
+describe("a request whose host has no room to wake its sandbox", () => {
+  /** The host's own answer to a request that asked to be told: it never
+   *  handed this copy to the agent. */
+  const full = (resent = false) => ({
+    data: new Uint8Array(0),
+    headers: { get: (name: string) => (name === AGENT_UNANSWERED_HEADER ? "full" : "") },
+    ...(resent ? { resent: true } : {}),
+  });
+  type Opts = { timeout: number; resendOn?: string; headers?: Record<string, string> };
+
+  test("asks to be told only when it can wake the sandbox elsewhere", async () => {
+    for (const hooked of [true, false]) {
+      const asked: boolean[] = [];
+      const rpc = new NatsControlRpc(
+        async () => ({
+          supportsHeaders: true,
+          async request(_target: string, payload: Uint8Array, opts: Opts) {
+            asked.push(opts.headers?.[ANSWER_IF_FULL_HEADER] === "1");
+            if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+            return { data: answer(payload) };
+          },
+        }),
+        hooked ? { onNoResponders: async () => true } : {},
+      );
+      expect((await rpc.request(subject, mutation, { timeoutMs: 100 })).error).toBeUndefined();
+      // The probe and the delivery both ask, or neither does.
+      expect(asked).toEqual([hooked, hooked]);
+    }
+  });
+
+  test("wakes the sandbox at once and sends the same delivery again", async () => {
+    const deliveries: string[] = [];
+    const wakes: string[] = [];
+    const rpc = new NatsControlRpc(
+      async () => ({
+        supportsHeaders: true,
+        async request(target: string, payload: Uint8Array) {
+          if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+          deliveries.push(target);
+          // Its host is full; once woken elsewhere, the agent answers.
+          return wakes.length === 0 ? full() : { data: result };
+        },
+      }),
+      {
+        onNoResponders: async (target) => {
+          wakes.push(target);
+          return true;
+        },
+      },
+    );
+    const startedAt = Date.now();
+    const response = await rpc.request(subject, mutation, { timeoutMs: 180_000 });
+    expect(response.error).toBeUndefined();
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    expect(wakes).toEqual([subject]);
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries[1]).toBe(deliveries[0]);
+  });
+
+  test("that stays full for the whole window was never sent, and is not waited for again", async () => {
+    const rpc = new NatsControlRpc(
+      async () => ({
+        supportsHeaders: true,
+        async request(_target: string, payload: Uint8Array) {
+          if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+          return full();
+        },
+      }),
+      { recoveryMs: 300, onNoResponders: async () => true },
+    );
+    const response = await rpc.request(subject, mutation, { timeoutMs: 1 });
+    expect(response.error?.detail[RESPONDER_WAIT_EXHAUSTED_DETAIL_KEY]).toBe("1");
+    expect(agentErrorToControlError(response.error!, mutation.requestId).neverSent).toBe(true);
+  });
+
+  test("answered for a resent copy keeps an earlier copy's unknown outcome", async () => {
+    let deliveries = 0;
+    const rpc = new NatsControlRpc(
+      async () => ({
+        supportsHeaders: true,
+        async request(_target: string, payload: Uint8Array) {
+          if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+          deliveries += 1;
+          // The first copy may have reached the agent before the transport
+          // sent it again; the host's answer speaks only for the last copy.
+          return full(deliveries === 1);
+        },
+      }),
+      { recoveryMs: 300, onNoResponders: async () => true },
+    );
+    const response = await rpc.request(subject, mutation, { timeoutMs: 1 });
+    expect(response.error?.code).toBe(timeoutAgentError().code);
+    expect(agentErrorToControlError(response.error!, mutation.requestId).neverSent).toBe(false);
+  });
+
+  test("whose connection was replaced while it moved was never sent", async () => {
+    let replaced = false;
+    const rpc = new NatsControlRpc(
+      async () => ({
+        supportsHeaders: true,
+        async request(_target: string, payload: Uint8Array) {
+          if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+          return full();
+        },
+      }),
+      {
+        // The wake moves the sandbox, and it comes back as a new agent process.
+        onNoResponders: async () => {
+          replaced = true;
+          return true;
+        },
+      },
+    );
+    const response = await rpc.request(subject, mutation, {
+      timeoutMs: 30_000,
+      connectionCurrent: async () => !replaced,
+    });
+    expect(response.error).toEqual(connectionReplacedAgentError(true));
+  });
+
+  test("asks a host that stays full less and less often", async () => {
+    let deliveries = 0;
+    const rpc = new NatsControlRpc(
+      async () => ({
+        supportsHeaders: true,
+        async request(_target: string, payload: Uint8Array) {
+          if (ControlRequest.decode(payload).op?.$case === "ping") return leaseReply(payload);
+          deliveries += 1;
+          return full();
+        },
+      }),
+      { recoveryMs: 3_000, onNoResponders: async () => true },
+    );
+    await rpc.request(subject, mutation, { timeoutMs: 1 });
+    // 250, 500, 1000 and 2000 ms apart, not every 250 ms.
+    expect(deliveries).toBeGreaterThanOrEqual(3);
+    expect(deliveries).toBeLessThanOrEqual(5);
   });
 });

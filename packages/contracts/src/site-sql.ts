@@ -591,7 +591,7 @@ export function compileSiteSql(sql: string, profile: SiteSqlProfile): SiteSqlCom
       if (profile === "agent" && classified.kind === "schema")
         return refuse(
           "statement_not_allowed",
-          "Change the schema with a migration (site_sql_migrate) so the database can be rebuilt",
+          "Change the schema with a migration (app_sql_migrate) so the database can be rebuilt",
         );
       return refuse(
         "statement_not_allowed",
@@ -740,7 +740,7 @@ export const SiteSqlQueryAudience = /* @__PURE__ */ defineSchema(() =>
 );
 export type SiteSqlQueryAudience = z.infer<typeof SiteSqlQueryAudience>;
 
-/** site_sql_define_query and PUT .../sql/queries/:name. */
+/** app_sql_define_query and PUT .../sql/queries/:name. */
 export const SiteSqlQueryDefinitionRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({
     sql: primitives.nonEmptyString
@@ -749,7 +749,7 @@ export const SiteSqlQueryDefinitionRequest = /* @__PURE__ */ defineSchema(() =>
         "Exactly one SELECT, INSERT, UPDATE, DELETE or REPLACE statement (WITH allowed, not recursive). Use :name parameters; :viewer, :viewer_kind, :viewer_signed_in, :viewer_access (member, invited, user or guest) and :viewer_email (verified, lowercase, or NULL) are bound by Opengeni from the signed-in viewer.",
       ),
     audience: SiteSqlQueryAudience.optional().describe(
-      "everyone (including anonymous guests of public Sites), signed_in (default: viewers signed in as a person) or managers.",
+      "everyone (including anonymous guests of public apps), signed_in (default: viewers signed in as a person) or managers.",
     ),
     description: z.string().max(2000).optional().describe("What the query is for."),
     maxRows: z
@@ -758,7 +758,7 @@ export const SiteSqlQueryDefinitionRequest = /* @__PURE__ */ defineSchema(() =>
       .min(1)
       .max(SITE_SQL_HARD_LIMITS.maxRowsPerCall)
       .optional()
-      .describe("Most rows one call returns (capped by the Site's limits)."),
+      .describe("Most rows one call returns (capped by the app's limits)."),
   }),
 );
 export type SiteSqlQueryDefinitionRequest = z.infer<typeof SiteSqlQueryDefinitionRequest>;
@@ -782,7 +782,7 @@ export const SiteSqlStatementRequest = /* @__PURE__ */ defineSchema(() =>
       .min(1)
       .max(SITE_SQL_HARD_LIMITS.maxRowsPerCall)
       .optional()
-      .describe("Most rows to return (capped by the Site's limits)."),
+      .describe("Most rows to return (capped by the app's limits)."),
   }),
 );
 export type SiteSqlStatementRequest = z.infer<typeof SiteSqlStatementRequest>;
@@ -1029,7 +1029,14 @@ export type SiteDbInsertRequest = SiteDbBase & {
   table: string;
   columns: string[];
   rows: SiteSqlValue[][];
-  onConflict: "fail" | "replace" | "ignore";
+  /**
+   * `update` upserts: a row whose `conflictColumn` value exists updates that
+   * row's other given columns (the column must be the primary key or unique).
+   * Older gateways treat it as `fail`.
+   */
+  onConflict: "fail" | "replace" | "ignore" | "update";
+  /** With `update`: the key column (one of `columns`). */
+  conflictColumn?: string;
   maxDatabaseBytes: number;
 };
 
@@ -1110,11 +1117,76 @@ export type SiteDbErrorCode =
   /** SQLite or Durable Object failures that are not the caller's (busy, I/O, corruption); 500. */
   | "internal";
 
-export type SiteDbErrorBody = { error: { code: SiteDbErrorCode; message: string } };
+/** On Site database responses from the gateway: where the request was served, `eu` or `legacy`. */
+export const SITE_DB_LOCATION_HEADER = "x-og-site-db-location";
+/** On responses served from a legacy (pre-EU) database: why it has not moved yet. */
+export const SITE_DB_RELOCATION_ERROR_HEADER = "x-og-site-db-relocation-error";
+/**
+ * On a successful reset or rebuild: `erased` when no copy of the earlier data
+ * is left, `pending` when its frozen legacy (pre-EU) copy could not be erased
+ * yet (a later request retries the erase). A caller that must know the data is
+ * gone (workspace deletion) accepts only `erased`; an earlier gateway release
+ * sends neither, so that caller retries until the gateway is updated.
+ */
+export const SITE_DB_LEGACY_ERASE_HEADER = "x-og-site-db-legacy-erase";
+
+export type SiteDbErrorBody = {
+  error: {
+    code: SiteDbErrorCode;
+    message: string;
+    /** On a 503: false when the request certainly did not run (safe to retry). */
+    outcomeUnknown?: boolean;
+    retryable?: boolean;
+  };
+};
 
 /** Encode a SQLite blob for JSON. */
 export function siteSqlBlobValue(bytes: Uint8Array): { $base64: string } {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return { $base64: btoa(binary) };
+}
+
+/** Schema objects whose DROP loses no rows: indexes, views and triggers. */
+const SITE_SQL_DROP_WITHOUT_DATA = new Set(["INDEX", "VIEW", "TRIGGER"]);
+
+/**
+ * What in a migration could delete or overwrite existing rows: `DROP TABLE`,
+ * `ALTER TABLE … DROP COLUMN` or `RENAME`, and `DELETE`, `UPDATE`, `REPLACE`
+ * or `TRUNCATE` statements. Creating or dropping indexes, views and triggers,
+ * and `ON DELETE` clauses, are not listed. Words inside strings, quoted names
+ * and comments are ignored. SQL that can't be read is reported as
+ * `unreadable SQL`. Empty when nothing destructive was found.
+ */
+export function siteSqlDestructiveChanges(sql: string): string[] {
+  let statements: Token[][];
+  try {
+    statements = splitStatements(tokenize(sql));
+  } catch {
+    return ["unreadable SQL"];
+  }
+  const found = new Set<string>();
+  for (const statement of statements) {
+    const words = significant(statement)
+      .filter((token) => token.kind === "word")
+      .map((token) => token.value);
+    const [first, second] = words;
+    if (first === "CREATE") continue;
+    if (first === "DROP") {
+      if (!SITE_SQL_DROP_WITHOUT_DATA.has(second ?? "")) found.add(`DROP ${second ?? ""}`.trim());
+      continue;
+    }
+    if (first === "ALTER") {
+      if (words.includes("DROP")) found.add("ALTER TABLE … DROP");
+      if (words.includes("RENAME")) found.add("ALTER TABLE … RENAME");
+      continue;
+    }
+    for (const [index, word] of words.entries()) {
+      // `ON DELETE` / `ON UPDATE` name what a foreign key does, not a statement.
+      if ((word === "DELETE" || word === "UPDATE") && words[index - 1] === "ON") continue;
+      if (word === "DELETE" || word === "UPDATE" || word === "REPLACE" || word === "TRUNCATE")
+        found.add(word);
+    }
+  }
+  return [...found];
 }

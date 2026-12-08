@@ -12,8 +12,10 @@ use std::time::Duration;
 use compute_core::{DiskPolicy, DiskSpace, HostPolicy, Level, Priority};
 use compute_engine::{CancellationToken, EngineError};
 use compute_host::fleet::{Admission, LeaseGate, boot_now};
+use compute_host::observe::{Alarm, Observer};
 use compute_host::protocol::{
-    DiskStatus, ErrorCode, Id, LevelName, PriorityName, Reply, Request, SandboxConfig, SleepConfig,
+    DiskStatus, DurabilityName, ErrorCode, Id, LevelName, PriorityName, Reply, Request,
+    SandboxConfig, SleepConfig,
 };
 use compute_host::{
     Archive, Claimed, Directory, DiskGauge, FetchInto, FetchedMemory, HostError, Owned, OwnerEpoch,
@@ -23,7 +25,7 @@ use compute_protocol::fleet::{Answered, Ruling, Verdict};
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, sleep};
 
-use super::{Delays, Lab, NEVER, PAUSE_SOON, id, vm_name};
+use super::{Delays, END_QUICKLY, Lab, NEVER, PAUSE_SOON, id, vm_name};
 
 fn config(sleep: SleepConfig) -> SandboxConfig {
     SandboxConfig {
@@ -69,6 +71,7 @@ async fn hand_off(lab: &Lab, id: Id, owner_epoch: u64) -> Reply {
             id,
             owner_epoch,
             awake: false,
+            keep_memory: false,
         })
         .await
         .unwrap()
@@ -80,6 +83,19 @@ async fn hand_off_awake(lab: &Lab, id: Id, owner_epoch: u64) -> Reply {
             id,
             owner_epoch,
             awake: true,
+            keep_memory: false,
+        })
+        .await
+        .unwrap()
+}
+
+async fn hand_off_keeping_memory(lab: &Lab, id: Id, owner_epoch: u64) -> Reply {
+    lab.client
+        .call(&Request::HandOff {
+            id,
+            owner_epoch,
+            awake: false,
+            keep_memory: true,
         })
         .await
         .unwrap()
@@ -217,6 +233,166 @@ async fn a_running_sandbox_is_handed_off_when_asked_to_go_awake() {
     assert_eq!(hand_off_awake(&one, sandbox, 1).await, Reply::Done);
     assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
     assert_eq!(two.run(sandbox, &["get"]).await, ["kept"]);
+    one.assert_clean();
+    two.assert_clean();
+}
+
+/// Pauses quickly; its VM process ends unsaved only when something asks
+/// it to sleep deeper, as a hand-off does.
+const ENDS_WHEN_ASKED: SleepConfig = SleepConfig {
+    drop_after_ms: None,
+    ..END_QUICKLY
+};
+
+/// An idle sandbox whose memory is not kept leaves a host with its files
+/// alone: its VM process is ended with nothing of its memory written, and
+/// it boots on the host that adopts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_sandbox_whose_memory_is_not_kept_is_handed_off_with_its_files_alone() {
+    let (one, two, shelf) = hosts().await;
+    let sandbox = id(41);
+    one.create(sandbox, ENDS_WHEN_ASKED).await;
+    one.run(sandbox, &["set gone", "write on-disk"]).await;
+    one.wait_level(sandbox, LevelName::Paused).await;
+
+    assert_eq!(hand_off(&one, sandbox, 1).await, Reply::Done);
+    assert!(shelf.join(sandbox.to_string()).exists());
+    let [full, diff] = &one.world.snapshots;
+    assert_eq!(
+        (full.load(Ordering::Relaxed), diff.load(Ordering::Relaxed)),
+        (0, 0),
+        "nothing of its memory was written"
+    );
+
+    assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
+    let adopted = two.current(sandbox).await;
+    assert_eq!(adopted.level, LevelName::Remote);
+    assert!(!adopted.memory_saved, "the archive holds its files alone");
+    assert_eq!(
+        two.run(sandbox, &["get", "disk"]).await,
+        ["", "on-disk"],
+        "its files moved with it, and it booted"
+    );
+    assert_eq!(two.world.boots.load(Ordering::Relaxed), 1);
+    assert_eq!(two.world.restores.load(Ordering::Relaxed), 0);
+    one.assert_clean();
+    two.assert_clean();
+}
+
+/// An idle sandbox whose memory is not kept, handed off asked to keep its
+/// memory, as the leader's drain asks, leaves with its programs: it is
+/// saved where it stands, as an explicit sleep saves it, and they carry
+/// on on the host that adopts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_idle_sandbox_handed_off_keeping_its_memory_wakes_elsewhere_with_its_programs() {
+    let (one, two, shelf) = hosts().await;
+    let sandbox = id(44);
+    one.create(sandbox, ENDS_WHEN_ASKED).await;
+    one.run(sandbox, &["set kept", "write on-disk"]).await;
+    one.wait_level(sandbox, LevelName::Paused).await;
+
+    assert_eq!(hand_off_keeping_memory(&one, sandbox, 1).await, Reply::Done);
+    assert!(shelf.join(sandbox.to_string()).exists());
+
+    assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
+    assert!(
+        two.current(sandbox).await.memory_saved,
+        "it was saved with its memory"
+    );
+    assert_eq!(
+        two.run(sandbox, &["get", "disk"]).await,
+        ["kept", "on-disk"],
+        "programs and files moved with it"
+    );
+    assert_eq!(two.world.boots.load(Ordering::Relaxed), 0);
+    one.assert_clean();
+    two.assert_clean();
+}
+
+/// One in use leaves with its programs whatever its rules say: they wake
+/// on the host it goes to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_in_use_whose_memory_is_not_kept_is_handed_off_with_its_programs() {
+    let (one, two, _shelf) = hosts().await;
+    let sandbox = id(42);
+    let ends = SleepConfig {
+        pause_after_ms: Some(3_600_000),
+        save_after_ms: Some(3_600_000),
+        ..ENDS_WHEN_ASKED
+    };
+    one.create(sandbox, ends).await;
+    one.run(sandbox, &["set kept", "write on-disk"]).await;
+    assert_eq!(hand_off_awake(&one, sandbox, 1).await, Reply::Done);
+
+    assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
+    assert!(
+        two.current(sandbox).await.memory_saved,
+        "it was saved with its memory"
+    );
+    assert_eq!(
+        two.run(sandbox, &["get", "disk"]).await,
+        ["kept", "on-disk"],
+        "programs and files moved with it"
+    );
+    one.assert_clean();
+    two.assert_clean();
+}
+
+/// A paused sandbox whose memory is not kept is archived as it stands:
+/// its files go to the store with nothing of its memory written, its VM
+/// stays paused in memory, and a wake resumes its programs. A restarted
+/// agent takes it back with the store's copy of its files still vouched
+/// for, and handed off it boots elsewhere with its files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paused_sandbox_whose_memory_is_not_kept_is_archived_with_its_files_alone() {
+    let (one, two, shelf) = hosts().await;
+    let sandbox = id(43);
+    let rules = SleepConfig {
+        archive_after_ms: Some(90),
+        ..ENDS_WHEN_ASKED
+    };
+    one.create(sandbox, rules).await;
+    one.run(sandbox, &["set kept", "write on-disk"]).await;
+    let archived = |status: &compute_host::protocol::HostStatus| {
+        let view = Lab::sandbox(status, sandbox);
+        view.level == LevelName::Paused
+            && view.durability == DurabilityName::Remote
+            && view.step.is_none()
+    };
+    one.wait_until("its files to be archived", archived).await;
+    assert!(shelf.join(sandbox.to_string()).exists());
+    assert!(!one.image(sandbox), "no memory image was made");
+
+    assert_eq!(
+        one.run(sandbox, &["get"]).await,
+        ["kept"],
+        "its programs ran on"
+    );
+    assert_eq!(one.world.boots.load(Ordering::Relaxed), 1);
+    assert_eq!(one.world.restores.load(Ordering::Relaxed), 0);
+    one.wait_until("its files to be archived again", archived)
+        .await;
+
+    let (root, world) = one.stop().await;
+    let one = Lab::start_stored(root, world, Directory::new(&shelf)).await;
+    let view = one.current(sandbox).await;
+    assert_eq!(
+        (view.level, view.durability),
+        (LevelName::Paused, DurabilityName::Remote),
+        "taken back paused, its files still in the store"
+    );
+
+    assert_eq!(hand_off(&one, sandbox, 1).await, Reply::Done);
+    let [full, diff] = &one.world.snapshots;
+    assert_eq!(
+        (full.load(Ordering::Relaxed), diff.load(Ordering::Relaxed)),
+        (0, 0),
+        "nothing of its memory was ever written"
+    );
+    assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
+    let adopted = two.current(sandbox).await;
+    assert!(!adopted.memory_saved, "the archive holds its files alone");
+    assert_eq!(two.run(sandbox, &["get", "disk"]).await, ["", "on-disk"]);
     one.assert_clean();
     two.assert_clean();
 }
@@ -367,6 +543,50 @@ async fn an_adopt_at_another_machine_shape_boots_from_the_files() {
         one.assert_clean();
         two.assert_clean();
     }
+}
+
+/// A sandbox whose memory image was made on another kind of host than the
+/// one that adopts it (another processor model, as when no host of its
+/// kind had room) wakes fresh from its files at once, as one whose memory
+/// is not kept always does: no restore is tried, so none is refused over
+/// and over, and nothing raises the programs-lost alarm. The image is gone
+/// from the store, so no later adopt tries it either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_adopt_on_another_kind_of_host_wakes_from_the_files_without_an_alarm() {
+    let a = Lab::root();
+    let shelf = a.join("shelf");
+    let one = Lab::start_stored(a, Arc::default(), Directory::new(&shelf)).await;
+    let observer = Observer::default();
+    let watched = observer.clone();
+    let two = Lab::start_stored_configured(
+        Lab::root(),
+        Arc::default(),
+        Directory::new(&shelf),
+        |config| config.observer = watched,
+    )
+    .await;
+    two.world.another_kind.store(true, Ordering::SeqCst);
+    let sandbox = id(22);
+    saved_and_handed_off(&one, sandbox).await;
+
+    assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
+    assert!(!two.current(sandbox).await.memory_saved);
+    assert!(!shelf.join(sandbox.to_string()).join("memory").exists());
+    assert_eq!(
+        two.run(sandbox, &["get", "disk"]).await,
+        ["", "on-disk"],
+        "its programs ended, its files stayed"
+    );
+    assert_eq!(two.world.restores.load(Ordering::Relaxed), 0);
+    assert_eq!(two.world.boots.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        two.current(sandbox).await.launches,
+        1,
+        "one VM process, the boot: no restore was tried and refused"
+    );
+    assert_eq!(observer.metrics().alarms(Alarm::ProgramsLost), 0);
+    one.assert_clean();
+    two.assert_clean();
 }
 
 /// A sandbox resized only in what it asks to be guaranteed, or given a
@@ -566,6 +786,81 @@ async fn a_sandbox_being_handed_off_takes_no_wake() {
     .expect("the hand-off and the wakes end");
 }
 
+/// A hand-off whose copy takes longer to store than a hand-off may refuse
+/// wakes, as on a store that takes it at a trickle, keeps its sandbox from
+/// running no longer than that: the next wake cancels it, its waiters hear
+/// so, and the sandbox runs again here from its local copy, programs and
+/// all. A later hand-off, with the store fast again, goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_cancels_a_hand_off_that_stores_for_too_long() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let root = Lab::root();
+        let archives = Arc::new(Semaphore::new(0));
+        let gated = Gated {
+            inner: Directory::new(root.join("shelf")),
+            claims: Arc::new(Semaphore::new(OPEN)),
+            archives: Arc::clone(&archives),
+        };
+        let unwakeable = Duration::from_millis(300);
+        let one = Lab::start_stored_configured(root, Arc::default(), gated, |config| {
+            config.hand_off_unwakeable = unwakeable;
+        })
+        .await;
+        let sandbox = id(2);
+        one.create(sandbox, NEVER).await;
+        one.run(sandbox, &["set first"]).await;
+        one.sleep_to(sandbox, LevelName::Paused).await;
+        one.wait_level(sandbox, LevelName::Paused).await;
+        let handle = one.handle.clone();
+        let began = Instant::now();
+        let handing =
+            tokio::spawn(async move { handle.hand_off(sandbox, OwnerEpoch::FIRST, true).await });
+        one.wait_until("the hand-off to begin", |status| {
+            status
+                .sandboxes
+                .iter()
+                .any(|held| held.id == sandbox && held.step.is_some())
+        })
+        .await;
+        if began.elapsed() < unwakeable {
+            assert_eq!(
+                code(&one.wake(sandbox).await),
+                Some(ErrorCode::Busy),
+                "a wake early in the hand-off is refused"
+            );
+        }
+        sleep(unwakeable.saturating_sub(began.elapsed()) + Duration::from_millis(50)).await;
+        let woken = one.wake(sandbox).await;
+        assert!(
+            matches!(woken, Reply::Woken { .. }),
+            "a later wake cancels the hand-off: {woken:?}"
+        );
+        assert!(
+            matches!(
+                handing.await.unwrap(),
+                Err(HostError::HandOffCancelled(cancelled)) if cancelled == sandbox
+            ),
+            "the hand-off's waiter hears it was cancelled"
+        );
+        assert_eq!(
+            one.run(sandbox, &["get"]).await,
+            ["first"],
+            "it runs on from its local copy"
+        );
+        let held = one.current(sandbox).await;
+        assert_eq!((held.level, held.owner_epoch), (LevelName::Running, 1));
+
+        archives.add_permits(OPEN);
+        assert_eq!(one.sleep_to(sandbox, LevelName::Paused).await, Reply::Done);
+        one.wait_level(sandbox, LevelName::Paused).await;
+        assert_eq!(hand_off(&one, sandbox, 1).await, Reply::Done);
+        assert_eq!(one.status().await.sandboxes, Vec::new());
+        one.assert_clean();
+    })
+    .await
+    .expect("the hand-off and the wake end");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn requests_reach_only_the_ownership_the_host_holds() {
     let (one, _two, _shelf) = hosts().await;
@@ -697,6 +992,49 @@ async fn a_registering_host_keeps_what_the_service_rules_and_drops_the_rest() {
         );
     }
     assert_eq!(one.run(kept, &["get"]).await, [kept.to_string()]);
+    one.assert_clean();
+    two.assert_clean();
+}
+
+/// A copy the service rules set aside, as one from before its host was
+/// declared gone, is moved aside whole, newer writes and all, instead of
+/// deleted; the store's copy stays for whoever has the sandbox now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_ruled_set_aside_is_kept_on_disk_and_the_stores_copy_left() {
+    let (one, two, _shelf) = hosts().await;
+    let sandbox = id(10);
+    one.create(sandbox, NEVER).await;
+    one.run(sandbox, &["set archived", "write archived"]).await;
+    one.sleep_to(sandbox, LevelName::Archived).await;
+    one.wait_level(sandbox, LevelName::Archived).await;
+    // It changes here after its last archive, as on a host declared gone.
+    one.run(sandbox, &["set newer", "write newer"]).await;
+    let state = one.root.join("state/vm");
+    let dir = state.join("firecracker").join(sandbox.to_string());
+    assert!(dir.exists(), "{dir:?}");
+    one.handle
+        .reconcile(vec![ruling(sandbox, Verdict::SetAside)])
+        .await
+        .unwrap();
+    let status = one.status().await;
+    assert!(status.sandboxes.is_empty(), "{status:?}");
+    assert!(!dir.exists(), "no longer the host's sandbox");
+    let aside: Vec<_> = std::fs::read_dir(state.join("aside"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert!(aside[0].starts_with(&format!("{sandbox}-e1-")), "{aside:?}");
+    assert!(
+        std::fs::read_dir(state.join("aside").join(&aside[0]))
+            .unwrap()
+            .next()
+            .is_some(),
+        "its files are kept"
+    );
+    // Whoever has it now goes on from the store's copy.
+    assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
+    assert_eq!(two.run(sandbox, &["get"]).await, ["archived"]);
     one.assert_clean();
     two.assert_clean();
 }
@@ -1219,7 +1557,11 @@ impl Store for Gated {
     ) -> impl Future<Output = Result<Archive, EngineError>> + Send {
         let archives = Arc::clone(&self.archives);
         async move {
-            archives.acquire().await.expect("never closed").forget();
+            // A cancel ends the wait, as a real store's upload ends.
+            tokio::select! {
+                permit = archives.acquire() => permit.expect("never closed").forget(),
+                () = cancel.cancelled() => return Ok(Archive::Cancelled),
+            }
             self.inner.archive(id, save, files, cancel).await
         }
     }
@@ -1546,4 +1888,46 @@ async fn a_hand_off_during_an_adopts_removal_is_told_to_try_again() {
     assert_eq!(two.run(sandbox, &["get"]).await, ["moved"]);
     one.assert_clean();
     two.assert_clean();
+}
+
+/// A wake its owner refused for want of room leaves nothing wanting the
+/// sandbox awake there, so the owner hands it off when asked, and another
+/// host with room adopts and wakes it: what the service does instead of
+/// waiting for room on the full host (ADR 38).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_whose_wake_was_refused_as_full_is_handed_off_and_wakes_elsewhere() {
+    let a = Lab::root();
+    let shelf = a.join("shelf");
+    // Room for two of the labs' 256 MiB sandboxes.
+    let full = Lab::start_stored_configured(a, Arc::default(), Directory::new(&shelf), |config| {
+        config.policy.admission = Some(compute_core::Admission {
+            budget: 512 << 20,
+            buffer: 0,
+            busy_grace: Duration::from_millis(100),
+        });
+    })
+    .await;
+    let two = Lab::start_stored(Lab::root(), Arc::default(), Directory::new(&shelf)).await;
+    let sandbox = id(3);
+    full.create(sandbox, NEVER).await;
+    full.run(sandbox, &["write on-disk"]).await;
+    assert_eq!(full.sleep_to(sandbox, LevelName::Saved).await, Reply::Done);
+    full.wait_level(sandbox, LevelName::Saved).await;
+    for n in 1..=2 {
+        full.create(id(n), NEVER).await;
+        assert!(matches!(full.wake(id(n)).await, Reply::Woken { .. }));
+    }
+    assert_eq!(code(&full.wake(sandbox).await), Some(ErrorCode::HostFull));
+
+    assert_eq!(hand_off(&full, sandbox, 1).await, Reply::Done);
+    assert!(
+        full.status()
+            .await
+            .sandboxes
+            .iter()
+            .all(|held| held.id != sandbox)
+    );
+    assert_eq!(adopt(&two, sandbox, 2).await, Reply::Done);
+    assert!(matches!(two.wake(sandbox).await, Reply::Woken { .. }));
+    two.wait_level(sandbox, LevelName::Running).await;
 }

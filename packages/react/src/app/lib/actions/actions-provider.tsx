@@ -19,6 +19,7 @@ import type { SessionListRow } from "../../../session-list-model";
 import { OpenGeniRecordingsClient } from "@opengeni/sdk/recordings";
 import { useMeetingRecorderControls } from "../../../meetings/recorder-context";
 import { useMeetingOnScreen } from "../../../meetings/meeting-on-screen";
+import { CHOOSE_MODEL_ACTION_ID, useComposerModelPicker } from "./composer-model-picker";
 import { useAppContext } from "../../app-context";
 import { useRail } from "../../components/rail/rail-context";
 import { requestConversationFind } from "../conversation-find-event";
@@ -145,12 +146,43 @@ function insideCommandMenu(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest("[data-og-command-menu]"));
 }
 
+function insideModelPicker(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest("[data-og-model-picker]"));
+}
+
 function textEntryIsEmpty(target: EventTarget | null): boolean {
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
     return target.value.length === 0;
   }
   if (target instanceof HTMLElement && target.isContentEditable) {
     return (target.textContent ?? "").length === 0;
+  }
+  return true;
+}
+
+/**
+ * @internal Whether a key that matches an action's chord is that action's,
+ * given where focus is: open overlays, the ⌘K menu and text fields keep keys
+ * that belong to them.
+ */
+export function chordAppliesAt(
+  action: AppAction,
+  chord: Chord,
+  target: EventTarget | null,
+): boolean {
+  // Inside the ⌘K menu, chat chords act on the highlighted chat; the menu handles them.
+  if (action.forChat && insideCommandMenu(target)) return false;
+  // ⌘K closes its own menu, and the model picker's key closes the picker.
+  const ownsOverlay =
+    action.id === "commandMenu.open" ||
+    (action.id === CHOOSE_MODEL_ACTION_ID && insideModelPicker(target));
+  if (!ownsOverlay && insideOtherOverlay(target)) return false;
+  // Rich-text editors keep their formatting keys.
+  if (chord.formatting && isRichTextEditor(target)) return false;
+  // Chords without ⌘/Ctrl (or Control on Mac) leave text editing alone unless
+  // the field is empty: a Control chord types nothing.
+  if (!chord.mod && !chord.control && isTextEntry(target) && !textEntryIsEmpty(target)) {
+    return false;
   }
   return true;
 }
@@ -176,6 +208,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
   const routeSiteId = /\/sites\/([^/]+)/.exec(pathname)?.[1] ?? null;
   const routeMeetingId = /\/meetings\/([^/]+)/.exec(pathname)?.[1] ?? null;
   const meetingOnScreen = useMeetingOnScreen(uiEvents);
+  const toggleModelPicker = useComposerModelPicker(uiEvents);
   const currentChat =
     app.session && app.session.id === routeChatId && app.session.workspaceId === workspaceId
       ? app.session
@@ -381,6 +414,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
       workspacePanel,
       workspaces,
       canForkCurrentChat,
+      toggleModelPicker,
       meetings,
       meetingPages,
       newChat: () => rail.startNewSession(),
@@ -388,8 +422,8 @@ export function ActionsProvider(props: { children: ReactNode }) {
       openSite: (siteId) => {
         rail.setDrawerOpen(false);
         void navigate({
-          to: "/workspaces/$workspaceId/sites/$siteId",
-          params: { workspaceId, siteId },
+          to: "/workspaces/$workspaceId/apps/$appId/$",
+          params: { workspaceId, appId: siteId, _splat: "" },
         });
       },
       siteLink: (siteId) => `${page.origin()}${sitePath(workspaceId, siteId)}`,
@@ -432,6 +466,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
       workspacePanel,
       workspaces,
       canForkCurrentChat,
+      toggleModelPicker,
       reachable,
       meetings,
       meetingPages,
@@ -527,14 +562,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
         // The menu bar delivers the key it shows; the page keeps the others.
         if (menuOwnsKeys && action.desktopMenu && chord === menuOwnedChord(action, platform))
           return;
-        const toggleMenu = action.id === "commandMenu.open";
-        // Inside the ⌘K menu, chat chords act on the highlighted chat; the menu handles them.
-        if (action.forChat && insideCommandMenu(event.target)) return;
-        if (!toggleMenu && insideOtherOverlay(event.target)) return;
-        // Rich-text editors keep their formatting keys.
-        if (chord.formatting && isRichTextEditor(event.target)) return;
-        // Chords without ⌘/Ctrl leave text editing alone unless the field is empty.
-        if (!chord.mod && isTextEntry(event.target) && !textEntryIsEmpty(event.target)) return;
+        if (!chordAppliesAt(action, chord, event.target)) return;
         if (!action.available(current, action.forChat ? current.currentChat : null)) return;
         event.preventDefault();
         event.stopPropagation();

@@ -22,7 +22,7 @@ import {
   type IpcMainInvokeEvent,
   type WebContents,
 } from "electron";
-import type { InboxItem, OpenGeniClient } from "@opengeni/sdk";
+import type { InboxEntry, OpenGeniClient } from "@opengeni/sdk";
 import {
   accountForAppLink,
   normalizeServerUrl,
@@ -63,6 +63,7 @@ import {
   accountToReturnTo,
   cameFromAfterShowing,
   readInstalledFrom,
+  welcomeServer,
   type StoredAccount,
 } from "./accounts";
 import { AppShots, AppShotSettingsStore, MacAppShots } from "./app-shots";
@@ -925,12 +926,16 @@ export class DesktopShell {
       if (this.connectingFromLink || this.pending) return;
       const account = computerLinkAccount(computerLink, this.store.snapshot().accounts);
       if (account) void this.connectFromLink(account, computerLink);
-      else void this.beginSignIn(computerLink.origin, computerLink);
+      else void this.signInFromLink(computerLink);
       return;
     }
+    // The window shows the whole web app, so a link to any of its pages opens
+    // there: a sign-in finished in the browser returns to the page it started
+    // on (plugins, settings…) with its outcome, not to whatever was showing.
     const link = parseAppLink(raw, {
       scheme: this.config.scheme,
       paths: this.paths,
+      anyPage: true,
     });
     if (!link) {
       this.reveal();
@@ -946,7 +951,7 @@ export class DesktopShell {
     this.showAccount(account.id, `${url.pathname}${url.search}`);
   }
 
-  private openInboxItem(accountId: string, item: InboxItem): void {
+  private openInboxItem(accountId: string, item: InboxEntry): void {
     this.showAccount(accountId, inboxItemPath(item, this.paths));
   }
 
@@ -962,6 +967,47 @@ export class DesktopShell {
   }
 
   // --- Sign-in ------------------------------------------------------------------------------------
+
+  /**
+   * A link never adds a server by itself: signing in to a server this app has
+   * not used needs the person's approval, naming the server, before the
+   * browser opens.
+   */
+  private async signInFromLink(link: ComputerConnectLink): Promise<void> {
+    if (!this.knowsServer(link.origin)) {
+      this.connectingFromLink = true;
+      try {
+        this.reveal();
+        const server = serverLabel(link.origin);
+        const { response } = await dialog.showMessageBox({
+          type: "warning",
+          title: "Sign in to a new server",
+          message: `Sign in to ${server}?`,
+          detail: `A link asked ${this.config.productName} to sign in to ${server}, a server you haven't used in this app. Continue only if you trust ${server} and opened this link yourself.`,
+          buttons: ["Cancel", "Sign in"],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        if (response !== 1) return;
+      } finally {
+        this.connectingFromLink = false;
+      }
+      if (this.pending) return;
+    }
+    await this.beginSignIn(link.origin, link);
+  }
+
+  /** The app's own servers and the servers of accounts already added here. */
+  private knowsServer(serverInput: string): boolean {
+    const baseUrl = normalizeServerUrl(serverInput);
+    if (!baseUrl) return false;
+    return [
+      this.defaultServerUrl(),
+      this.config.defaultServerUrl,
+      ...this.store.snapshot().accounts.map((account) => account.baseUrl),
+    ].some((server) => normalizeServerUrl(server) === baseUrl);
+  }
 
   private async beginSignIn(
     serverInput: string,
@@ -1181,11 +1227,21 @@ export class DesktopShell {
     return this.sdk;
   }
 
-  private clientOptions(baseUrl: string, token?: string) {
+  private clientOptions(baseUrl: string, token?: string, accountId?: string) {
+    // An account's own requests go with its window's cookies, so when one of
+    // them renews the device session the window's sign-in cookie is renewed
+    // too; otherwise the window would be signed out a week after its cookie
+    // was last set, although the app stays signed in.
+    const fetch = accountId
+      ? (input: string, init?: RequestInit) =>
+          session
+            .fromPartition(`persist:account-${accountId}`)
+            .fetch(input, { ...init, credentials: init?.credentials ?? "include" })
+      : (input: string, init?: RequestInit) => net.fetch(input, init);
     return {
       baseUrl,
       ...(token ? { apiKey: token } : {}),
-      fetch: ((input: string, init?: RequestInit) => net.fetch(input, init)) as never,
+      fetch: fetch as never,
       apiContract: "compatible" as const,
     };
   }
@@ -1197,7 +1253,8 @@ export class DesktopShell {
     const cached = this.clients.get(accountId);
     if (cached?.token === token) return await cached.client;
     const client = this.loadSdk().then(
-      ({ OpenGeniClient }) => new OpenGeniClient(this.clientOptions(account.baseUrl, token)),
+      ({ OpenGeniClient }) =>
+        new OpenGeniClient(this.clientOptions(account.baseUrl, token, accountId)),
     );
     this.clients.set(accountId, { token, client });
     return await client;
@@ -1268,7 +1325,13 @@ export class DesktopShell {
   private welcomeState(): WelcomeState {
     return {
       productName: this.config.productName,
-      defaultServerUrl: this.defaultServerUrl(),
+      // Signing a signed-out account in again goes to that account's own
+      // server, not the app's default one.
+      defaultServerUrl: welcomeServer(
+        this.store.active(),
+        this.addingAccount,
+        this.defaultServerUrl(),
+      ),
       otherServers: this.config.allowOtherServers !== false,
       pendingServer: this.pending ? serverLabel(this.pending.baseUrl) : null,
       error: this.welcomeError,

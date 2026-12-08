@@ -1,18 +1,28 @@
+import {
+  oauthBrowserBindingForStart,
+  oauthCallbackBrowser,
+} from "../integrations/oauth-browser-binding";
 import { createHash, createHmac } from "node:crypto";
 import {
+  assertCompatibleModelBaseUrlAllowed,
   authorizationHoldsOrganizationAdministration,
+  discoverCompatibleModelReasoning,
   verifyDirectModelAccess,
   MissingPermissionRefusal,
   WORKSPACE_SETTINGS_REFUSAL,
   workspaceSettingsAuthorized,
 } from "@opengeni/core";
+import { storedConnectionIntegrationKey } from "../integrations/stored-connection-integration-key";
 import { withDesktopAppReturnPath } from "../desktop-app-return";
+import { nangoBackendsFor, projectConnectionsForBackends } from "@opengeni/core";
+import { deleteNangoConnectionFor } from "../integrations/nango-connect";
 import {
   assertClaudeWorkspaceCredential,
   prepareClaudeWorkspaceCredential,
 } from "../claude-workspace-connection";
 import {
   createConnectionIdempotently,
+  setWorkspaceModelKeyListPriceInScope,
   upsertWorkspaceProviderApiKeyConnection,
   rotateWorkspaceProviderApiKeyConnection,
   revokeWorkspaceProviderApiKeyConnections,
@@ -20,6 +30,8 @@ import {
   type WorkspaceProviderApiKeyConnectionKind,
   getConnectionCreationResult,
   ConnectionCreateIdempotencyError,
+  ownConnectionOAuthClient,
+  storedOAuthClientValues,
 } from "@opengeni/db";
 import { sql } from "drizzle-orm";
 import { assertOrganizationIntegrationAllowed } from "@opengeni/contracts";
@@ -29,6 +41,7 @@ import {
 } from "@opengeni/db/organization-integration-policy";
 import { ExternalActorContinuation } from "@opengeni/contracts/external-identities";
 import { PERSONAL_INTEGRATION_SETUP_PERMISSION } from "@opengeni/contracts/personal-integration-setup";
+import { normalizeConnectionLabel } from "@opengeni/contracts/connection-account-label";
 import {
   startSlackBotInstall,
   requireOpenGeniSlackOAuthSettings,
@@ -43,18 +56,18 @@ import {
   opperCredentialProblem,
   VERCEL_AI_GATEWAY_CONNECTION_DOMAIN,
   VERCEL_AI_GATEWAY_CONNECTION_ROLE,
+  parseConnectResultPageTextJson,
+  connectedModelPriceBasisFromReportedModel,
+  workspaceModelKeyListPriceKnown,
 } from "@opengeni/config";
 import {
   ATLASSIAN_PROVIDER_DOMAIN,
   AtlassianConnectionMetadata,
-  AtlassianDisconnectRequest,
-  AtlassianLifecycleActionRequest,
-  AtlassianOAuthStartRequest,
-  AtlassianOAuthStartResponse,
 } from "@opengeni/contracts/atlassian";
 import {
   API_INTEGRATION_OAUTH_CREDENTIAL_ROLE,
   ApiIntegrationOAuthStartRequest,
+  COMPATIBLE_MODEL_NO_API_KEY,
   DirectModelProviderMetadata,
   directModelBaseUrl,
   ConnectionResponse,
@@ -84,10 +97,6 @@ import {
 import {
   GOOGLE_DRIVE_PROVIDER_DOMAIN,
   GoogleDriveConnectionMetadata,
-  GoogleDriveDisconnectRequest,
-  GoogleDriveLifecycleActionRequest,
-  GoogleDriveOAuthStartRequest,
-  GoogleDriveOAuthStartResponse,
 } from "@opengeni/contracts/google-drive";
 import {
   PERSONAL_GITHUB_PROVIDER_DOMAIN,
@@ -134,17 +143,11 @@ import {
   type SlackBotInstallCallbackFailureStage,
 } from "@opengeni/db";
 import type { ApiRouteDeps } from "@opengeni/core";
-import { ATLASSIAN_NATIVE_RETIRED_MESSAGE } from "@opengeni/contracts/atlassian-native-retirement";
-import { GOOGLE_DRIVE_NATIVE_RETIRED_MESSAGE } from "@opengeni/contracts/google-drive-native-retirement";
-import { pinnedFetch } from "@opengeni/network";
+import type { ConnectionMetadata as ConnectionMetadataRecord } from "@opengeni/contracts";
+import { KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE } from "@opengeni/contracts/knowledge-source-sync-retirement";
+import { modelEndpointFetch } from "@opengeni/network";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
-import {
-  completeGoogleDriveOAuthCallback,
-  disconnectGoogleDrive,
-  startGoogleDriveOAuth,
-  transitionGoogleDriveLifecycle,
-} from "../integrations/google-drive";
 import {
   completeApiIntegrationProviderOAuth,
   isApiIntegrationProviderOAuthState,
@@ -156,12 +159,6 @@ import {
 } from "../integrations/microsoft-admin-consent";
 import { offerClaudeDefaultModels } from "../claude-default-models";
 import { disconnectPersonalGitHub } from "../integrations/personal-github";
-import {
-  completeAtlassianOAuthCallback,
-  disconnectAtlassian,
-  startAtlassianOAuth,
-  transitionAtlassianLifecycle,
-} from "../integrations/atlassian";
 import {
   completeMcpOAuthCallback,
   integrationBaseUrl,
@@ -194,9 +191,14 @@ import {
 } from "@opengeni/contracts";
 import { readSignedState } from "@opengeni/github";
 import { oauthStateTtlMs, requireIntegrationsStateSecret } from "../integrations/oauth-client";
+import {
+  isOAuthStateReferenceFor,
+  resolveOAuthStateReference,
+} from "../integrations/oauth-state-reference";
 import { withAccountIdentityState } from "../integrations/oauth-account-identity";
 import { parseRequestBody, parseRequestJson, requestValidationError } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
+import { prepareOAuthGrantDisconnect } from "../integrations/oauth-grant-revocation";
 import { parsePathParam } from "../http/path-identifier";
 
 type OpenGeniSlackInstallState = {
@@ -226,13 +228,23 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId);
     const reach = connectionReadReach(grant);
-    const connections = await listConnectionsMetadata(db, workspaceId, grant.subjectId);
+    // While a backend is switched, accounts read as the switch projects them.
+    const connections = projectConnectionsForBackends(
+      await listConnectionsMetadata(db, workspaceId, grant.subjectId),
+      await nangoBackendsFor(db, settings),
+    );
     return c.json(
       ListConnectionsResponse.parse({
         // The personal setup permission sees only the caller's own accounts.
         connections: withAccountIdentityState(
           reach === "all"
-            ? connections
+            ? connections.map((connection) => {
+                // A workspace model key says whether its usage gets a cost estimate.
+                const listPriceKnown = workspaceModelKeyListPriceKnown(settings, connection);
+                return listPriceKnown === undefined
+                  ? connection
+                  : { ...connection, listPriceKnown };
+              })
             : connections.filter((connection) => connection.subjectId === grant.subjectId),
         ),
       }),
@@ -254,10 +266,11 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     return c.json(
       ListConnectionsResponse.parse({
         connections: withAccountIdentityState(
-          (
+          projectConnectionsForBackends(
             await listOwnConnectionAccountsForGrant(db, grant, {
               includeInactive: includeInactive === "true",
-            })
+            }),
+            await nangoBackendsFor(db, settings),
           ).filter((connection) => reach === "all" || connection.subjectId === grant.subjectId),
         ),
       }),
@@ -301,12 +314,31 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     const grant = access.grant;
     const beforeCommit = externalContinuationCommitAuthorizer(access);
     const payload = await parseRequestJson(c, CreateConnectionRequest);
+    // The catalogue model a new OpenAI or Azure OpenAI key's model is priced like.
+    let detectedListPrice: { basis: "model"; modelId: string } | undefined;
     if (
       payload.metadata?.directModelProvider !== undefined ||
       String(payload.metadata?.credentialRole ?? "").startsWith("direct_")
     ) {
       const config = DirectModelProviderMetadata.safeParse(payload.metadata?.directModelProvider);
       const domain = config.success ? new URL(directModelBaseUrl(config.data)).hostname : null;
+      // The no-key marker is reserved: a person can't enter it as an endpoint's key.
+      if (
+        config.success &&
+        config.data.provider === "openai_compatible" &&
+        typeof payload.credential.apiKey === "string" &&
+        payload.credential.apiKey.trim() === COMPATIBLE_MODEL_NO_API_KEY
+      )
+        throw new HTTPException(422, { message: "Enter the key your endpoint gave you" });
+      // An OpenAI-compatible endpoint can need no key (a local model server):
+      // it then stores the no-key marker and its requests carry no Authorization.
+      if (
+        config.success &&
+        config.data.provider === "openai_compatible" &&
+        (payload.credential.apiKey === undefined ||
+          (typeof payload.credential.apiKey === "string" && !payload.credential.apiKey.trim()))
+      )
+        payload.credential = { ...payload.credential, apiKey: COMPATIBLE_MODEL_NO_API_KEY };
       if (
         !config.success ||
         payload.subjectId !== null ||
@@ -320,25 +352,44 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       ) {
         throw new HTTPException(422, {
           message:
-            "Invalid model connection: provide a key, a model, and the provider’s endpoint (an official OpenAI or Azure OpenAI endpoint, or a public HTTPS base URL for an OpenAI-compatible API)",
+            "Invalid model connection: provide a model, the provider’s endpoint (an official OpenAI or Azure OpenAI endpoint, or the base URL of an OpenAI-compatible API) and its key (optional for an OpenAI-compatible API)",
         });
       }
-      payload.metadata = { ...payload.metadata, directModelProvider: config.data };
       // A direct model key is always workspace-owned: refuse before calling the provider.
       requireWorkspaceIntegrationAdministration(grant);
+      if (config.data.provider === "openai_compatible")
+        assertCompatibleModelBaseUrlAllowed(directModelBaseUrl(config.data), settings);
+      payload.metadata = { ...payload.metadata, directModelProvider: config.data };
       if (payload.verifyModelAccess) {
-        await verifyDirectModelAccess(
+        const modelFetch =
+          deps.directModelFetch ??
+          (config.data.provider === "openai_compatible" ? modelEndpointFetch(settings) : undefined);
+        const { reportedModel } = await verifyDirectModelAccess(
           config.data,
           payload.credential.apiKey as string,
-          deps.directModelFetch ??
-            (config.data.provider === "openai_compatible"
-              ? (((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-                  pinnedFetch(input as string | URL | Request, init, settings, {
-                    label: "Model endpoint",
-                    requireHttpsOutsideLocalTest: true,
-                  })) as typeof fetch)
-              : undefined),
+          modelFetch,
         );
+        // OpenAI and Azure OpenAI answer with the model they served (for
+        // Azure, the deployment's base model), which prices the key's usage.
+        // An OpenAI-compatible endpoint's own answer is not trusted for that.
+        if (config.data.provider !== "openai_compatible") {
+          const modelId = connectedModelPriceBasisFromReportedModel(settings, reportedModel);
+          if (modelId) detectedListPrice = { basis: "model", modelId };
+        }
+        // An OpenAI-compatible model's reasoning levels, when the request
+        // doesn't set them, come from the endpoint's own model listing.
+        if (config.data.provider === "openai_compatible" && config.data.reasoning === undefined) {
+          const reasoning = await discoverCompatibleModelReasoning(
+            { baseUrl: directModelBaseUrl(config.data), model: config.data.model },
+            payload.credential.apiKey as string,
+            modelFetch,
+          );
+          if (reasoning)
+            payload.metadata = {
+              ...payload.metadata,
+              directModelProvider: { ...config.data, reasoning },
+            };
+        }
       }
     } else if (payload.verifyModelAccess) {
       throw new HTTPException(422, {
@@ -346,6 +397,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       });
     }
     const directModelKey = payload.metadata?.directModelProvider !== undefined;
+    const label = normalizeConnectionLabel(payload.label);
     // All writes in this closure must use the caller-owned scoped transaction.
     // eslint-disable-next-line no-shadow
     const persist = async (db: Database) => {
@@ -388,6 +440,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       // integration credentials still require an explicit broker destination.
       if (!workspaceProviderKind && !directModelKey)
         assertBrokeredApiKeyCredential(payload.kind, payload.credential);
+      let priced: Awaited<ReturnType<typeof setWorkspaceModelKeyListPriceInScope>> = null;
       // Workspace model-provider keys decide what every session runs on: a
       // settings action, unlike a member's own or shared integration credential.
       if (subjectId === null && (workspaceProviderKind || directModelKey))
@@ -455,7 +508,30 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             grantedScopes: payload.grantedScopes,
             expiresAt: payload.expiresAt ? new Date(payload.expiresAt) : null,
             metadata: payload.metadata,
+            ...(label ? { label } : {}),
+            // A credential saved here is the connection's own client: it never
+            // refreshes with a configured client (connection-oauth-client.ts).
+            ...(payload.kind === "oauth2"
+              ? {
+                  oauthClient: ownConnectionOAuthClient(
+                    storedOAuthClientValues(payload.credential, payload.metadata ?? {}),
+                  ),
+                }
+              : {}),
             createdBySubjectId: grant.subjectId,
+            ...(directModelKey && detectedListPrice
+              ? {
+                  onCreated: async (tx: Database, created: { id: string }) => {
+                    priced = await setWorkspaceModelKeyListPriceInScope(tx, {
+                      accountId: grant.accountId,
+                      workspaceId,
+                      connectionId: created.id,
+                      actorSubjectId: grant.subjectId,
+                      price: detectedListPrice!,
+                    });
+                  },
+                }
+              : {}),
             ...(payload.operationId
               ? {
                   operation: {
@@ -471,6 +547,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
                         ? new Date(payload.expiresAt).toISOString()
                         : null,
                       metadata: payload.metadata,
+                      ...(label ? { label } : {}),
                     }),
                   },
                 }
@@ -481,7 +558,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             }
             throw error;
           });
-      return c.json(ConnectionResponse.parse({ connection }), 201);
+      return c.json(ConnectionResponse.parse({ connection: priced ?? connection }), 201);
     };
     const commit = (database: Database) =>
       beforeCommit
@@ -491,7 +568,9 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
           })
         : persist(database);
     // Only the canonical workspace model-key lane is outside integration policy.
-    // Generic credentials have no validated protocol/curated target in this contract.
+    // Other credentials count as the integration their own data names (an MCP
+    // server's OAuth credential), else as unclassified, which a restricted
+    // policy refuses.
     const modelKey = workspaceProviderApiKeyConnectionKind({
       subjectId: createConnectionSubjectId(payload, grant.subjectId),
       providerDomain: canonicalProviderDomain(payload.providerDomain),
@@ -503,7 +582,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       : withOrganizationIntegrationAcquisition(
           db,
           { accountId: grant.accountId, workspaceId },
-          [null],
+          [storedConnectionIntegrationKey({ kind: payload.kind, metadata: payload.metadata })],
           commit,
         );
   });
@@ -543,8 +622,11 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     let exactReturnUrl: string | undefined;
     let operation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
     let stage: SlackBotInstallCallbackFailureStage = "permission_check";
+    // What `state` stands for; Slack itself only ever sees the query's own.
+    let fullState = c.req.query("state");
     try {
-      state = readOpenGeniSlackInstallState(c.req.query("state"), settings);
+      fullState = await resolveOAuthStateReference(db, settings, c.req.query("state"));
+      state = readOpenGeniSlackInstallState(fullState, settings);
       if (state.connectAttemptId) {
         const stored = await getConnectAttempt(db, state, state.connectAttemptId);
         if (stored.attempt.providerId !== "slack-bot" || stored.attempt.ownership !== "workspace")
@@ -732,14 +814,17 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
           );
         }
       }
-      const reason = slackInstallErrorReason(error);
+      // A provider refusal can arrive without state; report the refusal.
+      const failure = state
+        ? null
+        : oauthStateFailureReturn(settings, fullState, {
+            providerError: c.req.query("error"),
+          });
+      const reason = failure?.reason.startsWith("provider_")
+        ? failure.reason
+        : slackInstallErrorReason(error);
       return c.redirect(
-        slackInstallReturnUrl(
-          baseUrl,
-          state?.returnPath ?? oauthStateFailureReturn(settings, c.req.query("state")).returnPath,
-          "error",
-          reason,
-        ),
+        slackInstallReturnUrl(baseUrl, state?.returnPath ?? failure!.returnPath, "error", reason),
         302,
       );
     }
@@ -816,167 +901,37 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     return c.redirect(result.redirectTo, 302);
   });
 
-  app.post("/v1/workspaces/:workspaceId/connections/google-drive/install", async (c) => {
-    assertIntegrationsEnabled();
-    const workspaceId = c.req.param("workspaceId");
-    // The Drive connector writes only a personal Connection, so only a managed
-    // human may start it.
-    const access = await requireAccessGrantAuthorization(c, deps, workspaceId, "connections:write");
-    assertPersonalConnectionOwnerPrincipal(access, "Google Drive");
-    requireLegacyOAuthActor(access);
-    const grant = access.grant;
-    const parsed = parseRequestBody(GoogleDriveOAuthStartRequest, await c.req.json(), {
-      status: 400,
-      message: "invalid Google Drive install request",
-    });
-    return c.json(
-      GoogleDriveOAuthStartResponse.parse(
-        await startGoogleDriveOAuth(deps, {
-          accountId: grant.accountId,
-          workspaceId,
-          subjectId: grant.subjectId,
-          requestUrl: c.req.url,
-          payload: parsed,
-        }),
-      ),
-    );
-  });
-
-  app.post("/v1/workspaces/:workspaceId/connections/atlassian/install", async (c) => {
-    assertIntegrationsEnabled();
-    const workspaceId = c.req.param("workspaceId");
-    // The Atlassian connector writes only a personal Connection, so only a
-    // managed human may start it.
-    const access = await requireAccessGrantAuthorization(c, deps, workspaceId, "connections:write");
-    assertPersonalConnectionOwnerPrincipal(access, "Atlassian");
-    requireLegacyOAuthActor(access);
-    const grant = access.grant;
-    const parsed = parseRequestBody(AtlassianOAuthStartRequest, await c.req.json(), {
-      status: 400,
-      message: "invalid Atlassian install request",
-    });
-    return c.json(
-      AtlassianOAuthStartResponse.parse(
-        await startAtlassianOAuth(deps, {
-          accountId: grant.accountId,
-          workspaceId,
-          subjectId: grant.subjectId,
-          requestUrl: c.req.url,
-          payload: parsed,
-        }),
-      ),
-    );
-  });
-
-  app.get("/v1/integrations/atlassian/callback", async (c) => {
-    assertIntegrationsEnabled();
-    const result = await completeAtlassianOAuthCallback(deps, {
-      ...(c.req.query("code") ? { code: c.req.query("code") } : {}),
-      ...(c.req.query("state") ? { state: c.req.query("state") } : {}),
-      ...(c.req.query("error") ? { error: c.req.query("error") } : {}),
-      requestUrl: c.req.url,
-    });
-    if (result.exactReturn)
-      return new Response(null, { status: 302, headers: { Location: result.redirectTo } });
-    return c.redirect(result.redirectTo, 302);
-  });
-
+  // Native Atlassian and Google Drive source routes stay in the public SDK
+  // until its next major; Knowledge sync was removed, so they answer 410.
   app.patch(
     "/v1/workspaces/:workspaceId/connections/atlassian/:connectionId/lifecycle",
     async (c) => {
       assertIntegrationsEnabled();
-      const workspaceId = c.req.param("workspaceId");
-      const grant = await requireAccessGrant(c, deps, workspaceId, "connections:write");
-      const parsed = parseRequestBody(AtlassianLifecycleActionRequest, await c.req.json(), {
-        status: 400,
-        message: "invalid Atlassian lifecycle request",
-      });
-      return c.json(
-        ConnectionResponse.parse({
-          connection: await transitionAtlassianLifecycle(deps, {
-            workspaceId,
-            subjectId: grant.subjectId,
-            connectionId: c.req.param("connectionId"),
-            payload: parsed,
-          }),
-        }),
-      );
+      await requireAccessGrant(c, deps, c.req.param("workspaceId"), "connections:write");
+      throw new HTTPException(410, { message: KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE });
     },
   );
-
-  app.get("/v1/workspaces/:workspaceId/connections/atlassian/:connectionId/browse", async (c) => {
-    assertIntegrationsEnabled();
-    const workspaceId = c.req.param("workspaceId");
-    await requireAccessGrant(c, deps, workspaceId, "connections:read");
-    // Knowledge sync from integrations is retired; the route stays for old clients.
-    throw new HTTPException(410, { message: ATLASSIAN_NATIVE_RETIRED_MESSAGE });
-  });
-
-  app.post("/v1/workspaces/:workspaceId/connections/atlassian/:connectionId/source", async (c) => {
-    assertIntegrationsEnabled();
-    const workspaceId = c.req.param("workspaceId");
-    await requireAccessGrantAuthorization(c, deps, workspaceId, "connections:write");
-    throw new HTTPException(410, { message: ATLASSIAN_NATIVE_RETIRED_MESSAGE });
-  });
-
-  app.get("/v1/integrations/google-drive/callback", async (c) => {
-    assertIntegrationsEnabled();
-    const input = {
-      ...(c.req.query("code") ? { code: c.req.query("code") } : {}),
-      ...(c.req.query("state") ? { state: c.req.query("state") } : {}),
-      ...(c.req.query("error") ? { error: c.req.query("error") } : {}),
-      ...(c.req.query("picked_file_ids") ? { pickedFileIds: c.req.query("picked_file_ids") } : {}),
-      requestUrl: c.req.url,
-    };
-    const result = await completeGoogleDriveOAuthCallback(deps, input);
-    if (result.exactReturn)
-      return new Response(null, { status: 302, headers: { Location: result.redirectTo } });
-    return c.redirect(result.redirectTo, 302);
-  });
 
   app.patch(
     "/v1/workspaces/:workspaceId/connections/google-drive/:connectionId/lifecycle",
     async (c) => {
       assertIntegrationsEnabled();
-      const workspaceId = c.req.param("workspaceId");
-      const grant = await requireAccessGrant(c, deps, workspaceId, "connections:write");
-      const parsed = parseRequestBody(GoogleDriveLifecycleActionRequest, await c.req.json(), {
-        status: 400,
-        message: "invalid Google Drive lifecycle request",
-      });
-      return c.json(
-        ConnectionResponse.parse({
-          connection: await transitionGoogleDriveLifecycle(deps, {
-            workspaceId,
-            subjectId: grant.subjectId,
-            connectionId: c.req.param("connectionId"),
-            payload: parsed,
-          }),
-        }),
-      );
+      await requireAccessGrant(c, deps, c.req.param("workspaceId"), "connections:write");
+      throw new HTTPException(410, { message: KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE });
     },
   );
 
-  app.get(
-    "/v1/workspaces/:workspaceId/connections/google-drive/:connectionId/browse",
-    async (c) => {
-      assertIntegrationsEnabled();
-      const workspaceId = c.req.param("workspaceId");
-      await requireAccessGrant(c, deps, workspaceId, "connections:read");
-      // Knowledge sync from integrations is retired; the route stays for old clients.
-      throw new HTTPException(410, { message: GOOGLE_DRIVE_NATIVE_RETIRED_MESSAGE });
-    },
-  );
+  app.get("/v1/workspaces/:workspaceId/connections/atlassian/:connectionId/browse", async (c) => {
+    assertIntegrationsEnabled();
+    await requireAccessGrant(c, deps, c.req.param("workspaceId"), "connections:read");
+    throw new HTTPException(410, { message: KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE });
+  });
 
-  app.post(
-    "/v1/workspaces/:workspaceId/connections/google-drive/:connectionId/source",
-    async (c) => {
-      assertIntegrationsEnabled();
-      const workspaceId = c.req.param("workspaceId");
-      await requireAccessGrantAuthorization(c, deps, workspaceId, "connections:write");
-      throw new HTTPException(410, { message: GOOGLE_DRIVE_NATIVE_RETIRED_MESSAGE });
-    },
-  );
+  app.post("/v1/workspaces/:workspaceId/connections/atlassian/:connectionId/source", async (c) => {
+    assertIntegrationsEnabled();
+    await requireAccessGrant(c, deps, c.req.param("workspaceId"), "connections:write");
+    throw new HTTPException(410, { message: KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE });
+  });
 
   app.get("/v1/workspaces/:workspaceId/connections/:connectionId", async (c) => {
     const workspaceId = c.req.param("workspaceId");
@@ -990,7 +945,22 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (!connection) {
       throw new HTTPException(404, { message: "connection not found" });
     }
-    return c.json(ConnectionResponse.parse({ connection }));
+    // Read as the lists read it while a backend is switched. Only a native
+    // connection of a Nango-backed service needs its owner's other accounts
+    // (to tell whether a Nango connection has superseded it); a personal one
+    // also counts the owner's personal accounts in other workspaces.
+    const backends = await nangoBackendsFor(db, settings);
+    const siblings = new Map<string, ConnectionMetadataRecord>();
+    if (backends.size > 0 && !connection.providerDomain.startsWith("nango:")) {
+      for (const other of await listConnectionsMetadata(db, workspaceId, grant.subjectId))
+        if (other.subjectId === connection.subjectId) siblings.set(other.id, other);
+      if (connection.subjectId !== null && connection.subjectId === grant.subjectId)
+        for (const other of await listOwnConnectionAccountsForGrant(db, grant))
+          if (other.subjectId === connection.subjectId) siblings.set(other.id, other);
+      siblings.delete(connection.id);
+    }
+    const [projected] = projectConnectionsForBackends([connection, ...siblings.values()], backends);
+    return c.json(ConnectionResponse.parse({ connection: projected ?? connection }));
   });
 
   app.patch("/v1/workspaces/:workspaceId/connections/:connectionId", async (c) => {
@@ -1003,6 +973,40 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     );
     const { grant } = authorization;
     const payload = await parseRequestJson(c, UpdateConnectionRequest);
+    if (payload.label !== undefined) {
+      // A rename is display only: it changes neither the credential, its
+      // version nor the authority generation, so work already accepted keeps
+      // its account and its frozen label. It goes on its own, so it can never
+      // ride along with a change that needs the checks below.
+      const { label: _label, expectedVersion, operationId: _operationId, ...changes } = payload;
+      if (Object.values(changes).some((value) => value !== undefined))
+        throw new HTTPException(422, {
+          message: "Rename a connection on its own, without other changes",
+        });
+      const connection = await withWorkspaceSubjectRls(
+        db,
+        workspaceId,
+        grant.subjectId,
+        async (tx) =>
+          await updateConnection(tx, {
+            workspaceId,
+            connectionId: c.req.param("connectionId"),
+            visibleToSubjectId: grant.subjectId,
+            ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+            label: normalizeConnectionLabel(payload.label),
+            updatedBySubjectId: grant.subjectId,
+          }),
+      );
+      if (!connection) {
+        throw new HTTPException(expectedVersion === undefined ? 404 : 409, {
+          message:
+            expectedVersion === undefined
+              ? "connection not found"
+              : "connection changed; reload before renaming it",
+        });
+      }
+      return c.json(ConnectionResponse.parse({ connection }));
+    }
     // Knowledge in this workspace is a workspace setting (requireWorkspaceSettingsGrant).
     const canManageWorkspaceDestination = await workspaceSettingsAuthorized(
       deps,
@@ -1132,7 +1136,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
           }
           if (existing && GoogleDriveConnectionMetadata.safeParse(existing.metadata).success) {
             throw new HTTPException(422, {
-              message: "use the dedicated Google Drive reconnect or source-selection flow",
+              message: "this retired Google Drive connection can only be disconnected",
             });
           }
           if (existing?.metadata.credentialRole === API_INTEGRATION_OAUTH_CREDENTIAL_ROLE) {
@@ -1143,12 +1147,30 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
           }
           if (existing && AtlassianConnectionMetadata.safeParse(existing.metadata).success) {
             throw new HTTPException(422, {
-              message: "use the dedicated Atlassian reconnect or source-selection flow",
+              message: "this retired Atlassian connection can only be disconnected",
             });
           }
           if (existing && isPersonalGitHubConnection(existing)) {
             throw new HTTPException(422, {
               message: "use the dedicated personal GitHub reconnect flow to update this connection",
+            });
+          }
+          // Rows written by a verified connect flow change only through that
+          // flow (renames go above), as the incoming metadata checks require
+          // for new values.
+          if (existing && hasReservedPersonalGitHubMetadata(existing.metadata)) {
+            throw new HTTPException(422, {
+              message: "use the dedicated personal GitHub reconnect flow to update this connection",
+            });
+          }
+          if (existing && hasReservedFikenMetadata(existing.metadata)) {
+            throw new HTTPException(422, {
+              message: "use the verified Fiken connect flow to update this connection",
+            });
+          }
+          if (existing?.metadata.credentialRole === ONEPASSWORD_CREDENTIAL_ROLE) {
+            throw new HTTPException(422, {
+              message: "use the verified 1Password install flow to update this connection",
             });
           }
           if (existing) {
@@ -1306,27 +1328,51 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             payload.subjectId === undefined
               ? undefined
               : writableSubjectId(payload.subjectId, grant.subjectId);
-          if (
-            existing &&
-            (payload.credential !== undefined ||
-              (payload.providerDomain !== undefined &&
-                canonicalProviderDomain(payload.providerDomain) !== existing.providerDomain) ||
+          // Generic credentials are bound to their destination only by these row
+          // fields, so changing them moves where the stored secret is sent.
+          const changesCredentialDestination =
+            existing !== null &&
+            ((payload.providerDomain !== undefined &&
+              canonicalProviderDomain(payload.providerDomain) !== existing.providerDomain) ||
               (payload.kind !== undefined && payload.kind !== existing.kind) ||
-              (subjectId !== undefined && subjectId !== existing.subjectId) ||
-              payload.grantedScopes?.some((scope) => !existing.grantedScopes.includes(scope)) ||
               (payload.metadata !== undefined &&
                 ["mcpUrl", "resource", "credentialRole"].some(
                   (field) =>
                     stableJson(payload.metadata?.[field] ?? null) !==
                     stableJson(existing.metadata[field] ?? null),
-                )) ||
+                )));
+          if (
+            existing &&
+            (payload.credential !== undefined ||
+              changesCredentialDestination ||
+              (subjectId !== undefined && subjectId !== existing.subjectId) ||
+              payload.grantedScopes?.some((scope) => !existing.grantedScopes.includes(scope)) ||
               (payload.expiresAt !== undefined &&
                 existing.expiresAt !== null &&
                 (payload.expiresAt === null ||
                   Date.parse(payload.expiresAt) > Date.parse(existing.expiresAt))) ||
               (payload.status === "active" && existing.status !== "active"))
           ) {
-            assertOrganizationIntegrationAllowed(policy, null);
+            // Judged by what the connection is after this update.
+            assertOrganizationIntegrationAllowed(
+              policy,
+              storedConnectionIntegrationKey({
+                kind: payload.kind ?? existing.kind,
+                metadata: payload.metadata ?? existing.metadata,
+              }),
+            );
+          }
+          if (changesCredentialDestination && existing.subjectId === null) {
+            // A shared credential stays bound to the destination it was issued
+            // for: only integration administrators may move a shared connection,
+            // and only together with a credential issued for the new destination.
+            requireWorkspaceIntegrationAdministration(grant);
+            if (payload.credential === undefined) {
+              throw new HTTPException(400, {
+                message:
+                  "changing where a shared connection's credential is sent requires a new credential",
+              });
+            }
           }
           if (payload.credential !== undefined) {
             assertBrokeredApiKeyCredential(payload.kind ?? existing?.kind, payload.credential);
@@ -1343,7 +1389,19 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             ...(payload.kind !== undefined ? { kind: payload.kind } : {}),
             ...(payload.status !== undefined ? { status: payload.status } : {}),
             ...(payload.credential !== undefined && key
-              ? { credentialEncrypted: encryptCredentialBundle(key, payload.credential) }
+              ? {
+                  credentialEncrypted: encryptCredentialBundle(key, payload.credential),
+                  // A replaced credential is the connection's own client.
+                  oauthClient:
+                    (payload.kind ?? existing?.kind) === "oauth2"
+                      ? ownConnectionOAuthClient(
+                          storedOAuthClientValues(
+                            payload.credential,
+                            payload.metadata ?? existing?.metadata ?? {},
+                          ),
+                        )
+                      : null,
+                }
               : {}),
             ...(payload.grantedScopes !== undefined
               ? { grantedScopes: payload.grantedScopes }
@@ -1407,36 +1465,8 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       );
       assertPersonalConnectionOwnerPrincipal(access, "My GitHub account");
     }
-    const isGoogleDrive =
-      existing.subjectId === grant.subjectId &&
-      existing.providerDomain === GOOGLE_DRIVE_PROVIDER_DOMAIN &&
-      existing.kind === "oauth2" &&
-      GoogleDriveConnectionMetadata.safeParse(existing.metadata).success;
-    const isAtlassian =
-      existing.subjectId === grant.subjectId &&
-      existing.providerDomain === ATLASSIAN_PROVIDER_DOMAIN &&
-      existing.kind === "oauth2" &&
-      AtlassianConnectionMetadata.safeParse(existing.metadata).success;
     const workspaceProviderKind = workspaceProviderApiKeyConnectionKind(existing);
     const disconnectPayload = await c.req.json().catch(() => null);
-    const googleDriveDisconnect = isGoogleDrive
-      ? GoogleDriveDisconnectRequest.safeParse(disconnectPayload)
-      : null;
-    if (googleDriveDisconnect && !googleDriveDisconnect.success) {
-      throw requestValidationError(googleDriveDisconnect.error, "body", {
-        status: 400,
-        message: "invalid Google Drive disconnect request",
-      });
-    }
-    const atlassianDisconnect = isAtlassian
-      ? AtlassianDisconnectRequest.safeParse(disconnectPayload)
-      : null;
-    if (atlassianDisconnect && !atlassianDisconnect.success) {
-      throw requestValidationError(atlassianDisconnect.error, "body", {
-        status: 400,
-        message: "invalid Atlassian disconnect request",
-      });
-    }
     const personalGitHubDisconnect = isPersonalGitHub
       ? PersonalGitHubDisconnectRequest.safeParse(disconnectPayload)
       : null;
@@ -1446,73 +1476,64 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
         message: "invalid personal GitHub disconnect request",
       });
     }
-    if (
-      existing.status === "revoked" &&
-      !isGoogleDrive &&
-      !isAtlassian &&
-      !isPersonalGitHub &&
-      !workspaceProviderKind
-    ) {
+    if (existing.status === "revoked" && !isPersonalGitHub && !workspaceProviderKind) {
       return c.json(ConnectionResponse.parse({ connection: existing }));
     }
     // Each writer records the disconnect in its own transaction.
     const audit = disconnectAuditActor(c, { subjectId: grant.subjectId, grant });
-    const connection = isGoogleDrive
-      ? await disconnectGoogleDrive(deps, {
+    // A provider that revokes on disconnect (Google): drop the stored tokens
+    // in the revoke write, then end the grant there once that write committed,
+    // unless another live connection anywhere may hold the same grant.
+    const grantDisconnect =
+      isPersonalGitHub || isOpenGeniSlackBotConnection(existing) || workspaceProviderKind
+        ? undefined
+        : await prepareOAuthGrantDisconnect(deps, existing);
+    const connection = isPersonalGitHub
+      ? await disconnectPersonalGitHub(deps, {
           workspaceId,
           subjectId: grant.subjectId,
-          connection: existing,
-          payload: googleDriveDisconnect!.data,
+          connectionId,
+          payload: personalGitHubDisconnect!.data,
           audit,
         })
-      : isAtlassian
-        ? await disconnectAtlassian(deps, {
+      : isOpenGeniSlackBotConnection(existing)
+        ? await revokeConnectionWithSlackBotSuccessAudit(db, {
+            accountId: grant.accountId,
             workspaceId,
             subjectId: grant.subjectId,
-            connection: existing,
-            payload: atlassianDisconnect!.data,
+            connectionId,
+            expectedVersion: existing.version,
+            credentialRole: OPENGENI_SLACK_BOT_CREDENTIAL_ROLE,
+            credentialLabel: OPENGENI_SLACK_BOT_CREDENTIAL_LABEL,
+            slackTeamId: openGeniSlackBotMetadata(existing.metadata)!.slackTeamId,
             audit,
           })
-        : isPersonalGitHub
-          ? await disconnectPersonalGitHub(deps, {
+        : workspaceProviderKind
+          ? await revokeWorkspaceProviderApiKeyConnections(db, workspaceProviderKind, {
+              accountId: grant.accountId,
               workspaceId,
-              subjectId: grant.subjectId,
               connectionId,
-              payload: personalGitHubDisconnect!.data,
+              expectedVersion: existing.version,
+              updatedBySubjectId: grant.subjectId,
               audit,
             })
-          : isOpenGeniSlackBotConnection(existing)
-            ? await revokeConnectionWithSlackBotSuccessAudit(db, {
-                accountId: grant.accountId,
-                workspaceId,
-                subjectId: grant.subjectId,
-                connectionId,
-                expectedVersion: existing.version,
-                credentialRole: OPENGENI_SLACK_BOT_CREDENTIAL_ROLE,
-                credentialLabel: OPENGENI_SLACK_BOT_CREDENTIAL_LABEL,
-                slackTeamId: openGeniSlackBotMetadata(existing.metadata)!.slackTeamId,
+          : await revokeConnection(
+              db,
+              workspaceId,
+              connectionId,
+              grant.subjectId,
+              existing.version,
+              {
                 audit,
-              })
-            : workspaceProviderKind
-              ? await revokeWorkspaceProviderApiKeyConnections(db, workspaceProviderKind, {
-                  accountId: grant.accountId,
-                  workspaceId,
-                  connectionId,
-                  expectedVersion: existing.version,
-                  updatedBySubjectId: grant.subjectId,
-                  audit,
-                })
-              : await revokeConnection(
-                  db,
-                  workspaceId,
-                  connectionId,
-                  grant.subjectId,
-                  existing.version,
-                  { audit },
-                );
+                replacementCredentialEncrypted: grantDisconnect?.replacementCredentialEncrypted,
+              },
+            );
     if (!connection) {
       throw new HTTPException(409, { message: "connection changed during disconnect; try again" });
     }
+    // A Nango connection is deleted in Nango too, so its billing stops.
+    await deleteNangoConnectionFor({ db, settings }, existing);
+    await grantDisconnect?.revokeAtProvider?.();
     return c.json(ConnectionResponse.parse({ connection }));
   });
 
@@ -1537,6 +1558,9 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
         workspaceId,
         subjectId: grant.subjectId,
         personalOwnershipAllowed: isPersonalConnectionOwnerPrincipal(access),
+        browserBinding: oauthBrowserBindingForStart(c, settings, access, {
+          externalContinuation: externalActorContinuationForAuthorization(access),
+        }),
         requestUrl: c.req.url,
         payload,
       },
@@ -1564,6 +1588,9 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
           workspaceId,
           subjectId: grant.subjectId,
           personalOwnershipAllowed: isPersonalConnectionOwnerPrincipal(access),
+          browserBinding: oauthBrowserBindingForStart(c, settings, access, {
+            externalContinuation: externalActorContinuationForAuthorization(access),
+          }),
           requestUrl: c.req.url,
           payload: withDesktopAppReturnPath(c, parsed),
         }),
@@ -1573,18 +1600,51 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.get("/v1/integrations/oauth/callback", async (c) => {
     assertIntegrationsEnabled();
+    // An administrator returning from an approval link derived from a
+    // Microsoft sign-in that uses this callback, not a connect attempt.
+    // A plain approval link (as in the setup guide) carries no state; Microsoft
+    // still returns admin_consent or the tenant, which no sign-in has.
+    if (
+      c.req.query("state") === MICROSOFT_ADMIN_CONSENT_STATE ||
+      (!c.req.query("state") &&
+        !c.req.query("code") &&
+        (c.req.query("admin_consent") !== undefined || c.req.query("tenant") !== undefined))
+    )
+      return microsoftAdminConsentResultPage(
+        {
+          adminConsent: c.req.query("admin_consent"),
+          error: c.req.query("error"),
+        },
+        parseConnectResultPageTextJson(settings.connectResultPageTextJson),
+      );
     const input = {
       ...(c.req.query("code") ? { code: c.req.query("code") } : {}),
       ...(c.req.query("state") ? { state: c.req.query("state") } : {}),
       ...(c.req.query("error") ? { error: c.req.query("error") } : {}),
+      ...(c.req.query("error_description")
+        ? { errorDescription: c.req.query("error_description") }
+        : {}),
+      browser: await oauthCallbackBrowser(c, deps),
       requestUrl: c.req.url,
     };
-    const result = isApiIntegrationProviderOAuthState(input.state, deps.settings)
-      ? await completeApiIntegrationProviderOAuth(deps, input)
-      : await completeMcpOAuthCallback(
-          { db, settings, observability, oauthCallbackDeadlineMs: deps.oauthCallbackDeadlineMs },
-          input,
-        );
+    // Both flows return here. A reference names its flow, so this routes
+    // without reading the state back; the chosen flow resolves it inside its
+    // own deadline and failure handling. A full state from before references
+    // is told apart by its own signature and kind.
+    const result =
+      isOAuthStateReferenceFor(input.state, settings, "provider") ||
+      isApiIntegrationProviderOAuthState(input.state, settings)
+        ? await completeApiIntegrationProviderOAuth(deps, input)
+        : await completeMcpOAuthCallback(
+            {
+              db,
+              settings,
+              observability,
+              oauthCallbackDeadlineMs: deps.oauthCallbackDeadlineMs,
+              mcpServerLogoStorage: deps.objectStorage,
+            },
+            input,
+          );
     if ("exactReturn" in result && result.exactReturn)
       return new Response(null, { status: 302, headers: { Location: result.redirectTo } });
     const redirectTo = settings.webBaseUrl
@@ -1596,11 +1656,21 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/integrations/provider-oauth/callback", async (c) => {
     assertIntegrationsEnabled();
     // An administrator returning from the Microsoft approval link, not a connect attempt.
-    if (c.req.query("state") === MICROSOFT_ADMIN_CONSENT_STATE)
-      return microsoftAdminConsentResultPage({
-        adminConsent: c.req.query("admin_consent"),
-        error: c.req.query("error"),
-      });
+    // A plain approval link (as in the setup guide) carries no state; Microsoft
+    // still returns admin_consent or the tenant, which no sign-in has.
+    if (
+      c.req.query("state") === MICROSOFT_ADMIN_CONSENT_STATE ||
+      (!c.req.query("state") &&
+        !c.req.query("code") &&
+        (c.req.query("admin_consent") !== undefined || c.req.query("tenant") !== undefined))
+    )
+      return microsoftAdminConsentResultPage(
+        {
+          adminConsent: c.req.query("admin_consent"),
+          error: c.req.query("error"),
+        },
+        parseConnectResultPageTextJson(settings.connectResultPageTextJson),
+      );
     const result = await completeApiIntegrationProviderOAuth(deps, {
       ...(c.req.query("code") ? { code: c.req.query("code") } : {}),
       ...(c.req.query("state") ? { state: c.req.query("state") } : {}),
@@ -1608,6 +1678,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       ...(c.req.query("error_description")
         ? { errorDescription: c.req.query("error_description") }
         : {}),
+      browser: await oauthCallbackBrowser(c, deps),
       requestUrl: c.req.url,
     });
     if (result.exactReturn)
@@ -1624,7 +1695,13 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
         client_name: "Opengeni",
         redirect_uris: [`${baseUrl}/v1/integrations/oauth/callback`],
         token_endpoint_auth_method: "none",
-        grant_types: ["authorization_code", "refresh_token"],
+        // The JWT bearer grant redeems the ID-JAGs an organization's Opengeni
+        // issuer signs (auto-connect organization connectors).
+        grant_types: [
+          "authorization_code",
+          "refresh_token",
+          "urn:ietf:params:oauth:grant-type:jwt-bearer",
+        ],
         response_types: ["code"],
       }),
     );
@@ -1901,7 +1978,7 @@ function assertNotDirectGoogleDriveOAuth(
     GoogleDriveConnectionMetadata.safeParse(metadata).success
   ) {
     throw new HTTPException(422, {
-      message: "Google Drive credentials must use the dedicated OAuth connection flow",
+      message: "Google Drive connects through its MCP connection",
     });
   }
 }
@@ -1916,7 +1993,7 @@ function assertNotDirectAtlassianOAuth(
     AtlassianConnectionMetadata.safeParse(metadata).success
   ) {
     throw new HTTPException(422, {
-      message: "Atlassian credentials must use the dedicated OAuth connection flow",
+      message: "Atlassian connects through its hosted MCP server",
     });
   }
 }
@@ -2059,8 +2136,9 @@ function assertNotReservedApiIntegrationOAuthMetadata(
 /**
  * Members hold `connections:write` so they can connect their own accounts and
  * add shared credentials. What the whole workspace runs on (its model-provider
- * keys and its Slack bot) stays a settings action, held by workspace admins,
- * Personal workspace owners and integration-management keys.
+ * keys and its Slack bot), and moving a shared credential to another
+ * destination, stays a settings action, held by workspace admins, Personal
+ * workspace owners and integration-management keys.
  */
 export function requireWorkspaceIntegrationAdministration(grant: {
   permissions: Parameters<typeof hasPermission>[0];

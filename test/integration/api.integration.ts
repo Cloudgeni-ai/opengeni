@@ -10,6 +10,7 @@ import {
   applySessionTurnSettlement,
   bootstrapWorkspace,
   bindAuthorizedGitHubInstallationRepositories,
+  applyGitHubInstallationRepositoryObservation,
   bindGitHubInstallationRepositories,
   buildConnectionTokenResolver,
   claimCodemodeOperation,
@@ -54,6 +55,8 @@ import {
 import * as schema from "@opengeni/db/schema";
 import { appendAndPublishEvents } from "@opengeni/events";
 import {
+  OPENGENI_API_CONTRACT_HEADER,
+  OPENGENI_API_CONTRACT_REVISION,
   signDelegatedAccessToken,
   type AccessContext,
   type McpMutationReceiptType,
@@ -88,7 +91,7 @@ import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { startTestServices, type TestServices } from "@opengeni/testing/compose";
 import { testSettings } from "@opengeni/testing/settings";
 import { waitFor } from "@opengeni/testing/process";
-import { prefixedMcpToolName, prepareAgentTools } from "@opengeni/runtime";
+import { mcpToolWireName, prepareAgentTools } from "@opengeni/runtime";
 import { createAttemptToolEnvironment } from "@opengeni/codemode";
 import { buildTimeline } from "../../packages/react/src/timeline";
 import { createOpenGeniText } from "../../packages/react/src/messages/runtime";
@@ -131,7 +134,11 @@ describe("API component integration", () => {
 
   test("configured browser principals pass the CORS preflight", async () => {
     const app = createApp({
-      settings: testSettings({ databaseUrl: services.databaseUrl }),
+      // Local access mode grants CORS only to this stack's own web origin.
+      settings: testSettings({
+        databaseUrl: services.databaseUrl,
+        webBaseUrl: "http://127.0.0.1:24000",
+      }),
       db: dbClient.db,
       bus: new MemoryEventBus(),
       workflowClient: new FakeWorkflowClient(),
@@ -159,12 +166,24 @@ describe("API component integration", () => {
     });
     let probeStatus = 200;
     const probeUrls: string[] = [];
+    const listingUrls: string[] = [];
     const app = createApp({
       settings,
       db: dbClient.db,
       bus: new MemoryEventBus(),
       workflowClient: new FakeWorkflowClient(),
-      directModelFetch: (async (url: string) => {
+      directModelFetch: (async (url: string, init?: RequestInit) => {
+        // A compatible endpoint's reasoning levels are read from its /models entry.
+        if ((init?.method ?? "GET") === "GET") {
+          listingUrls.push(url);
+          return url === "https://models.customer.test/v1/models/customer-model"
+            ? Response.json({
+                id: "customer-model",
+                supported_reasoning_efforts: ["low", "high"],
+                reasoning_effort: "high",
+              })
+            : new Response("not found", { status: 404 });
+        }
         probeUrls.push(url);
         return Response.json(
           probeStatus === 200
@@ -242,6 +261,15 @@ describe("API component integration", () => {
         expect(created.metadata.directModelProvider.baseUrl).toBe(
           "https://models.customer.test/v1",
         );
+      if (provider === "openai_compatible")
+        expect(created.metadata.directModelProvider.reasoning).toEqual({
+          efforts: ["low", "high"],
+          defaultEffort: "high",
+        });
+      else expect(created.metadata.directModelProvider.reasoning).toBeUndefined();
+      expect(listingUrls.every((url) => url.startsWith("https://models.customer.test/"))).toBe(
+        true,
+      );
       const replay = await app.request(workspacePath(workspaceId, "/connections"), {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -320,31 +348,55 @@ describe("API component integration", () => {
         loadDirectModelProviderConnection(dbClient.db, settings, workspaceId, model.id),
       ).rejects.toThrow("no longer available");
     }
-    for (const directModelProvider of [
-      // A private or loopback address is refused before any request.
-      { provider: "openai_compatible", model: "model", baseUrl: "https://10.0.0.8/v1" },
-      { provider: "openai_compatible", model: "model", baseUrl: "https://localhost/v1" },
-      { provider: "openai_compatible", model: "model", baseUrl: "http://models.customer.test/v1" },
-      // The key is bound to the base URL's own host.
-      { provider: "openai_compatible", model: "model", baseUrl: "https://elsewhere.test/v1" },
-    ]) {
-      const before = probeUrls.length;
-      const refused = await app.request(workspacePath(workspaceId, "/connections"), {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          providerDomain: "models.customer.test",
-          kind: "api_key",
-          subjectId: null,
-          credential: { apiKey: "private-key" },
-          grantedScopes: [],
-          operationId: crypto.randomUUID(),
-          verifyModelAccess: true,
-          metadata: { credentialRole: "direct_openai_compatible", directModelProvider },
-        }),
-      });
-      expect(refused.status).toBe(422);
-      expect(probeUrls.length).toBe(before);
+    // A hosted deployment (no private network targets) refuses a private,
+    // loopback or plain-http base URL before any request; local/test and
+    // self-hosted deployments that allow private targets accept them.
+    const deployment = {
+      environment: settings.environment,
+      integrationsAllowPrivateNetworkTargets: settings.integrationsAllowPrivateNetworkTargets,
+    };
+    Object.assign(settings, {
+      environment: "production",
+      integrationsAllowPrivateNetworkTargets: false,
+    });
+    try {
+      for (const [providerDomain, baseUrl, reason] of [
+        ["10.0.0.8", "https://10.0.0.8/v1", "localhost and private addresses mean our network"],
+        ["localhost", "https://localhost/v1", "localhost and private addresses mean our network"],
+        ["models.customer.test", "http://models.customer.test/v1", "public HTTPS base URL"],
+        // The key is bound to the base URL's own host.
+        ["models.customer.test", "https://elsewhere.test/v1", "Invalid model connection"],
+      ]) {
+        const before = probeUrls.length;
+        const listed = listingUrls.length;
+        const refused = await app.request(workspacePath(workspaceId, "/connections"), {
+          method: "POST",
+          // Outside the test environment a state change names the API contract.
+          headers: {
+            "content-type": "application/json",
+            [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+          },
+          body: JSON.stringify({
+            providerDomain,
+            kind: "api_key",
+            subjectId: null,
+            credential: { apiKey: "private-key" },
+            grantedScopes: [],
+            operationId: crypto.randomUUID(),
+            verifyModelAccess: true,
+            metadata: {
+              credentialRole: "direct_openai_compatible",
+              directModelProvider: { provider: "openai_compatible", model: "model", baseUrl },
+            },
+          }),
+        });
+        expect(refused.status).toBe(422);
+        expect(await refused.text()).toContain(reason);
+        expect(probeUrls.length).toBe(before);
+        expect(listingUrls.length).toBe(listed);
+      }
+    } finally {
+      Object.assign(settings, deployment);
     }
     const invalid = await app.request(workspacePath(workspaceId, "/connections"), {
       method: "POST",
@@ -3291,6 +3343,12 @@ describe("API component integration", () => {
       headers: { "content-type": "application/json" },
     });
     const session = (await created.json()) as { id: string };
+    // Create also answers before its fanout and wake; deliver them so the
+    // prompt below starts from a settled session.
+    expect(postCommitTasks).toHaveLength(1);
+    expect(workflowClient.wakeups).toHaveLength(0);
+    await Promise.all(postCommitTasks.splice(0).map(async (task) => await task()));
+    expect(workflowClient.wakeups).toHaveLength(1);
     await setSessionStatus(dbClient.db, workspaceId, session.id, "idle", null);
     const publishedBefore = bus.published.length;
     const wakeupsBefore = workflowClient.wakeups.length;
@@ -3846,7 +3904,7 @@ describe("API component integration", () => {
         const tools = await prepared.mcpServers[0]!.listTools();
         expect(tools.map((tool) => tool.name).sort()).toEqual(
           ["search_documents", "fetch_document"]
-            .map((name) => prefixedMcpToolName(mcpServerId, name))
+            .map((name) => mcpToolWireName(mcpServerId, name))
             .sort(),
         );
       } finally {
@@ -4024,11 +4082,11 @@ describe("API component integration", () => {
         const tools = await prepared.mcpServers[0]!.listTools();
         expect(tools.map((tool) => tool.name).sort()).toEqual(
           ["search_documents", "fetch_document"]
-            .map((name) => prefixedMcpToolName(mcpServerId, name))
+            .map((name) => mcpToolWireName(mcpServerId, name))
             .sort(),
         );
         const result = await prepared.mcpServers[0]!.callTool(
-          prefixedMcpToolName(mcpServerId, "search_documents"),
+          mcpToolWireName(mcpServerId, "search_documents"),
           { query: "broker" },
         );
         expect(JSON.stringify(result)).toContain("found document for broker");
@@ -5945,7 +6003,9 @@ describe("API component integration", () => {
               suspended: false,
             }
           : null,
-      listRepositories: async () => [adminRepository, readOnlyRepository],
+      // The installation shares only the admin repository; the workspace
+      // allowlists follow GitHub's list, so the read-only one is never usable.
+      listRepositories: async () => [adminRepository],
     };
     const settings = testSettings({
       databaseUrl: services.databaseUrl,
@@ -5994,8 +6054,8 @@ describe("API component integration", () => {
     const authorityCheckedAt = new Date();
     const authorityExpiresAt = new Date(authorityCheckedAt.getTime() + 10 * 60_000);
     // One GitHub installation can be deliberately delegated into two Opengeni
-    // workspaces, but each workspace owns an independent exact allowlist and
-    // an independent consumed owner-authority proof.
+    // workspaces; each workspace has its own binding, allowlist and consumed
+    // owner-authority proof.
     await Promise.all([
       bindAuthorizedGitHubInstallationRepositories(dbClient.db, {
         accountId: context.defaultAccountId!,
@@ -6178,6 +6238,210 @@ describe("API component integration", () => {
     await expect(callMcpTool(staleTokenMcp, "github_token", {})).rejects.toThrow(
       "MCP tool not registered: github_token",
     );
+  });
+
+  test("a chat whose automatically attached repository lost GitHub access still accepts follow-ups", async () => {
+    const installationId = 238826628;
+    const repository = (id: number, name: string) => ({
+      id,
+      installationId,
+      fullName: `acme/${name}`,
+      name,
+      private: true,
+      htmlUrl: `https://github.com/acme/${name}`,
+      cloneUrl: `https://github.com/acme/${name}.git`,
+      defaultBranch: "main",
+      accountLogin: "acme",
+      accountType: "Organization",
+    });
+    const optionalRepository = repository(2001, "optional-repository");
+    const explicitRepository = repository(2002, "explicit-repository");
+    let installed = true;
+    const githubAppApi = {
+      getInstallation: async ({ installationId: requested }: { installationId: number }) =>
+        installed && requested === installationId
+          ? {
+              installationId,
+              accountId: 9101,
+              accountLogin: "acme",
+              accountType: "Organization",
+              suspended: false,
+            }
+          : null,
+      listRepositories: async () => (installed ? [optionalRepository, explicitRepository] : []),
+    };
+    const settings = testSettings({
+      databaseUrl: services.databaseUrl,
+      publicBaseUrl: "https://api.opengeni.test",
+      githubAppId: "12345",
+      githubClientId: "test-client-id",
+      githubClientSecret: "test-client-secret",
+      githubAppSlug: "opengeni-test-app",
+      githubAppPrivateKey: generateKeyPairSync("rsa", { modulusLength: 2048 })
+        .privateKey.export({ type: "pkcs8", format: "pem" })
+        .toString(),
+    });
+    const app = createApp({
+      settings,
+      db: dbClient.db,
+      bus: new MemoryEventBus(),
+      workflowClient: new FakeWorkflowClient(),
+      githubAppApi,
+    });
+    const context = await defaultAccessContext(app);
+    const workspaceResponse = await app.request("/v1/workspaces", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        accountId: context.defaultAccountId,
+        name: "Revoked repository follow-up workspace",
+      }),
+    });
+    expect(workspaceResponse.status).toBe(201);
+    const revokedWorkspaceId = ((await workspaceResponse.json()) as { id: string }).id;
+    await defaultAccessContext(app);
+    const authorityCheckedAt = new Date();
+    await bindAuthorizedGitHubInstallationRepositories(dbClient.db, {
+      accountId: context.defaultAccountId!,
+      workspaceId: revokedWorkspaceId,
+      installationId,
+      githubAccountId: 9101,
+      accountLogin: "acme",
+      accountType: "Organization",
+      linkedBySubjectId: context.subjectId,
+      githubActorId: 9102,
+      githubActorLogin: "acme-owner",
+      authorityKind: "organization_owner",
+      authorityCheckedAt,
+      authorityExpiresAt: new Date(authorityCheckedAt.getTime() + 10 * 60_000),
+      authorityNonce: `revoked-${crypto.randomUUID()}`,
+      repositoryIds: [optionalRepository.id, explicitRepository.id],
+      eventRouteSecret: null,
+    });
+    const repositoryResource = (
+      repo: ReturnType<typeof repository>,
+      optional: boolean,
+    ): Record<string, unknown> => ({
+      kind: "repository",
+      uri: repo.cloneUrl,
+      ref: repo.defaultBranch,
+      provider: "github",
+      githubInstallationId: installationId,
+      githubRepositoryId: repo.id,
+      ...(optional ? { optional: true } : {}),
+    });
+    const createRepositorySession = async (resource: Record<string, unknown>) => {
+      const created = await app.request(workspacePath(revokedWorkspaceId, "/sessions"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ initialMessage: "Start with a repository", resources: [resource] }),
+      });
+      expect(created.status).toBe(202);
+      return ((await created.json()) as { id: string }).id;
+    };
+    const optionalSessionId = await createRepositorySession(
+      repositoryResource(optionalRepository, true),
+    );
+    const explicitSessionId = await createRepositorySession(
+      repositoryResource(explicitRepository, false),
+    );
+
+    // The GitHub App is uninstalled: its webhook removes every repository.
+    installed = false;
+    await applyGitHubInstallationRepositoryObservation(dbClient.db, {
+      accountId: context.defaultAccountId!,
+      workspaceId: revokedWorkspaceId,
+      installationId,
+      observation: { kind: "remove", repositoryIds: "all", observedAt: new Date() },
+    });
+
+    const followUp = async (sessionId: string) =>
+      await app.request(workspacePath(revokedWorkspaceId, `/sessions/${sessionId}/events`), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ type: "user.message", payload: { text: "And a follow-up" } }),
+      });
+
+    // The automatically attached repository no longer blocks the chat; the
+    // worker drops it for the turn and reports it as skipped.
+    const accepted = await followUp(optionalSessionId);
+    expect(accepted.status).toBe(202);
+
+    // The composer sends through its saved draft; that path accepts it too.
+    const draftPath = workspacePath(
+      revokedWorkspaceId,
+      `/sessions/${optionalSessionId}/composer-draft`,
+    );
+    const current = (await (await app.request(draftPath)).json()) as {
+      revision: number;
+      model: string;
+      reasoningEffort: string;
+      latencyMode: string;
+    };
+    const composed = {
+      text: "A follow-up from the composer",
+      annotations: [],
+      resources: [],
+      model: current.model,
+      reasoningEffort: current.reasoningEffort,
+      latencyMode: current.latencyMode,
+    };
+    const saved = await app.request(draftPath, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...composed, expectedRevision: current.revision }),
+    });
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    const savedDraft = (await saved.json()) as { revision: number };
+    const submitted = await app.request(`${draftPath}/submit`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        ...composed,
+        expectedDraftRevision: savedDraft.revision,
+        clientEventId: `submit-${crypto.randomUUID()}`,
+        delivery: "send",
+      }),
+    });
+    expect(submitted.status, await submitted.clone().text()).toBe(202);
+
+    // A repository the person attached explicitly is still refused, and the
+    // refusal says which one so it can be removed or restored.
+    const refused = await followUp(explicitSessionId);
+    expect(refused.status).toBe(422);
+    expect(await refused.json()).toMatchObject({
+      error: {
+        status: 422,
+        code: "validation_failed",
+        message:
+          "GitHub App repository resources must be authorized for a GitHub App installation linked to this workspace",
+        retryable: false,
+        details: {
+          code: "github_repository_unavailable",
+          repositories: ["acme/explicit-repository"],
+        },
+      },
+    });
+
+    // Adding a repository that lost access is still refused for any chat.
+    const addRevoked = await app.request(
+      workspacePath(revokedWorkspaceId, `/sessions/${optionalSessionId}/events`),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          type: "user.message",
+          payload: {
+            text: "Use the other repository too",
+            resources: [repositoryResource(explicitRepository, false)],
+          },
+        }),
+      },
+    );
+    expect(addRevoked.status).toBe(422);
+    expect(
+      ((await addRevoked.json()) as { error: { details?: { code?: string } } }).error.details?.code,
+    ).toBe("github_repository_unavailable");
   });
 
   test("configured-token browser handoff preserves Opengeni grant but still requires GitHub owner proof", async () => {
@@ -6595,17 +6859,18 @@ describe("API component integration", () => {
       boundedForensic.events.every((event) => event.id !== "00000000-0000-0000-0000-000000000000"),
     ).toBeTrue();
 
-    const sent = await callMcpTool<McpMutationReceiptType>(mcp, "session_send_message", {
+    const sent = await callMcpTool<McpMutationReceiptType>(mcp, "session_queue_message", {
       sessionId: created.id,
       text: "also enable the health alerts",
       idempotencyKey: crypto.randomUUID(),
     });
     expect(sent).toMatchObject({
-      operation: "session_send_message",
-      outcome: "accepted",
+      operation: "session_queue_message",
+      outcome: "queued",
       resource: { type: "session_turn", state: "queued" },
       idempotency: { status: "applied" },
     });
+    expect(sent.summary).toStartWith("Queued: the target session");
     expect(JSON.stringify(sent)).not.toContain("also enable the health alerts");
     await waitFor(() => wf.wakeups.length === 2);
     const turns = await listSessionTurns(dbClient.db, grant.workspaceId, created.id);
@@ -6634,7 +6899,7 @@ describe("API component integration", () => {
         attemptId: callerAttemptId,
         executionGeneration: callerClaim.turn.executionGeneration,
         firstPartyMcpTools: [
-          "session_send_message",
+          "session_queue_message",
           "session_create",
           "session_pause",
           "session_resume",
@@ -6649,18 +6914,22 @@ describe("API component integration", () => {
       .sort();
     const internal = await callMcpTool<McpMutationReceiptType>(
       workerMcpWithIdentity,
-      "session_send_message",
+      "session_queue_message",
       {
         sessionId: created.id,
         text: "child result one of several",
         idempotencyKey: crypto.randomUUID(),
       },
     );
+    // The caller messages its own running session: Queue, read after this turn.
     expect(internal).toMatchObject({
-      outcome: "accepted",
-      resource: { type: "session_system_update", state: "active" },
-      facts: { delivery: "coalesced_internal_update" },
+      outcome: "queued",
+      summary:
+        "Queued: the target session is mid-turn and will read this after its current turn ends. It does not change what it is doing now; use session_steer to change its direction now.",
+      resource: { type: "session_system_update", state: "pending" },
+      updateId: internal.resource.id,
     });
+    expect(internal.facts).toBeUndefined();
     expect(JSON.stringify(internal)).not.toContain("child result one of several");
     expect(
       (await listSessionTurns(dbClient.db, grant.workspaceId, created.id))
@@ -6760,12 +7029,11 @@ describe("API component integration", () => {
       },
     );
     expect(agentSteer).toMatchObject({
-      outcome: "updated",
+      outcome: "steered",
       resource: { type: "session_system_update" },
-      // An Agent Steer never interrupts the child's live attempt: it is read
-      // at that attempt's next model step.
-      facts: { interruptionCount: 0, stoppingPreviousAttempt: false },
+      updateId: agentSteer.resource.id,
     });
+    expect(agentSteer.summary).toStartWith("Steered: the target session");
     expect(JSON.stringify(agentSteer)).not.toContain(
       "Inspect the new control-plane evidence first",
     );
@@ -6802,7 +7070,7 @@ describe("API component integration", () => {
       "session_get",
       "session_events",
       "session_create",
-      "session_send_message",
+      "session_queue_message",
       "session_pause",
       "session_resume",
       "session_steer",
@@ -8100,12 +8368,12 @@ describe("API component integration", () => {
     );
     await expectMcpOrchestrationFailure(
       limitedMcp,
-      "session_send_message",
+      "session_queue_message",
       {
         sessionId: attached.id,
         text: "over the cap",
       },
-      "session_send_message_limit_exceeded",
+      "session_queue_message_limit_exceeded",
       "monthly agent run limit reached",
     );
   });
@@ -8707,7 +8975,7 @@ async function callMcpTool<T = unknown>(
 
 async function expectMcpOrchestrationFailure(
   server: unknown,
-  name: "session_create" | "session_send_message",
+  name: "session_create" | "session_queue_message",
   args: Record<string, unknown>,
   code: string,
   message: string,

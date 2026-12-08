@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { SandboxBackend } from "@opengeni/contracts";
 import { collectDefaultMetrics, Registry } from "prom-client";
 import {
+  BUN_UNMEASURED_DEFAULT_METRICS,
   createObservability,
-  dropFullHeapWalkMetrics,
+  dropBunUnsuitableDefaultMetrics,
   FULL_HEAP_WALK_DEFAULT_METRICS,
   interactionAuthMetricObserver,
   interactionInterventionMetricObserver,
@@ -66,6 +67,29 @@ describe("observability", () => {
     }
   });
 
+  test("a scrape on Bun publishes no handle, request, resource or heap-total constant", async () => {
+    // Live handles of every kind the Node gauges would count.
+    const timer = setInterval(() => {}, 60_000);
+    const server = Bun.serve({ port: 0, fetch: () => new Response("ok") });
+    try {
+      const obs = createObservability(settings, { component: "worker", now: () => 1 });
+      const metrics = (await obs.prometheusMetrics()).split("\n");
+      expect(metrics.some((line) => line.startsWith("opengeni_nodejs_heap_size_used_bytes"))).toBe(
+        true,
+      );
+      for (const name of BUN_UNMEASURED_DEFAULT_METRICS) {
+        expect(
+          metrics.filter(
+            (line) => line.startsWith(`opengeni_${name}{`) || line.startsWith(`opengeni_${name} `),
+          ),
+        ).toEqual([]);
+      }
+    } finally {
+      clearInterval(timer);
+      server.stop(true);
+    }
+  });
+
   test("fast errors cannot hide slow successful HTTP requests", async () => {
     const obs = createObservability(settings, { component: "api" });
     const request = { method: "GET", route: "/v1/workspaces/:workspaceId/sessions/:id" };
@@ -111,10 +135,13 @@ describe("observability", () => {
   test("per-space heap statistics are kept on a runtime where they are cheap", () => {
     const registry = new Registry();
     collectDefaultMetrics({ register: registry, prefix: "x_" });
-    dropFullHeapWalkMetrics(registry, "x_", {});
+    dropBunUnsuitableDefaultMetrics(registry, "x_", {});
     expect(registry.getSingleMetric("x_nodejs_heap_space_size_used_bytes")).toBeDefined();
-    dropFullHeapWalkMetrics(registry, "x_", { bun: "1.3.0" });
+    expect(registry.getSingleMetric("x_nodejs_active_handles_total")).toBeDefined();
+    dropBunUnsuitableDefaultMetrics(registry, "x_", { bun: "1.3.0" });
     expect(registry.getSingleMetric("x_nodejs_heap_space_size_used_bytes")).toBeUndefined();
+    expect(registry.getSingleMetric("x_nodejs_active_handles_total")).toBeUndefined();
+    expect(registry.getSingleMetric("x_nodejs_heap_size_total_bytes")).toBeUndefined();
   });
 
   test("records identity-free Insights timing with an exact two-second target bucket", async () => {
@@ -272,6 +299,19 @@ describe("observability", () => {
     expect(metrics).not.toContain("sb-user-controlled-provider-id");
     expect(metrics).not.toContain("/private/path");
     expect(metrics).toContain("opengeni_sandbox_operation_duration_seconds_bucket");
+  });
+
+  test("records a caller path rejection apart from provider failures", async () => {
+    const obs = createObservability(settings, { component: "worker", now: () => 1 });
+    const observe = sandboxOperationMetricObserver(obs);
+    observe({ backend: "modal", op: "viewImage", outcome: "rejected", durationMs: 1 });
+
+    const metrics = await obs.prometheusMetrics();
+    expect(metrics).toMatch(
+      /opengeni_sandbox_operations_total\{[^}]*backend="modal"[^}]*op="viewImage"[^}]*outcome="rejected"[^}]*\} 1\b/,
+    );
+    // The failure-ratio alert reads outcome="failed" over outcome=~"ok|failed".
+    expect(metrics).not.toMatch(/opengeni_sandbox_operations_total\{[^}]*outcome="(?:failed|ok)"/);
   });
 
   test("capture waits have distinct bounded metrics and never inflate provider call counts", async () => {
@@ -725,6 +765,135 @@ describe("observability", () => {
       expect(JSON.parse(observed[1]!)).not.toHaveProperty(key);
   });
 
+  test("snapshot logs keep a refused archive's closed class and drop anything else", () => {
+    const observed: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (message?: unknown) => observed.push(String(message));
+    const sentinel = "private-member-path";
+    try {
+      const obs = createObservability(
+        { ...settings, observabilityStructuredLogs: true },
+        { component: "worker" },
+      );
+      obs.warn("snapshot failed", {
+        errorClass: "SnapshotOperationError",
+        errorCode: "snapshot_operation_failed",
+        origin: "worker-lifecycle",
+        causeName: "SandboxArchiveError",
+        integrityCode: "archive_error",
+        archiveReason: "hardlink_member",
+        archiveExitCode: 2,
+      });
+      obs.warn("snapshot failed", {
+        errorClass: "SnapshotOperationError",
+        causeName: "PrivateCustomError",
+        integrityCode: sentinel,
+        archiveReason: sentinel,
+        archiveExitCode: 999,
+      });
+    } finally {
+      console.warn = originalWarn;
+    }
+    expect(JSON.parse(observed[0]!)).toMatchObject({
+      causeName: "SandboxArchiveError",
+      integrityCode: "archive_error",
+      archiveReason: "hardlink_member",
+      archiveExitCode: 2,
+    });
+    for (const key of ["causeName", "integrityCode", "archiveReason", "archiveExitCode"])
+      expect(JSON.parse(observed[1]!)).not.toHaveProperty(key);
+    expect(observed.join(" ")).not.toContain(sentinel);
+  });
+
+  test("sandbox reaper failure logs keep lease key, fence code, SQLSTATE and fingerprint only", () => {
+    const observed: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (message?: unknown) => observed.push(String(message));
+    const leaseKey = "slk_0123456789abcdef0123456789abcdef";
+    const sentinel = "private-reaper-value";
+    const processId = "0ffbda8c-11c6-49dc-b636-b15a58163753";
+    try {
+      const obs = createObservability(
+        { ...settings, observabilityStructuredLogs: true },
+        { component: "worker" },
+      );
+      obs.warn("sandbox reaper: retained-process settlement failed", {
+        errorClass: "SandboxReaperOperationError",
+        errorCode: "sandbox_reaper_settlement_failed",
+        origin: "worker",
+        sandboxLeaseKey: leaseKey,
+        leaseEpoch: 4,
+        backend: "modal",
+        causeName: "SandboxWorkspaceMutationFencedError",
+        causeFenceCode: "admission_fenced",
+        causeSqlState: "40P01",
+        causeFingerprint: "m_0123456789",
+        causeClass: "LostProviderCommandSessionsChangedError",
+        correlationId: "00000000-0000-4000-8000-000000000009",
+        processId,
+        error: sentinel,
+        causeMessage: sentinel,
+      });
+      obs.warn("sandbox reaper: per-sandbox drain failed", {
+        errorClass: "SandboxReaperOperationError",
+        errorCode: "sandbox_reaper_drain_failed",
+        sandboxLeaseKey: sentinel,
+        leaseEpoch: -1,
+        backend: sentinel,
+        causeName: sentinel,
+        causeFenceCode: sentinel,
+        causeFingerprint: sentinel,
+        causeClass: sentinel,
+      });
+      obs.warn("unrelated failure", {
+        errorClass: "SnapshotOperationError",
+        causeName: "Error",
+        causeFenceCode: "process_fenced",
+        causeFingerprint: "m_0123456789",
+      });
+      obs.warn("wrong cause class", {
+        errorClass: "SandboxReaperOperationError",
+        errorCode: "sandbox_reaper_drain_failed",
+        causeName: "Error",
+        causeFenceCode: "process_fenced",
+      });
+    } finally {
+      console.warn = originalWarn;
+    }
+    expect(JSON.parse(observed[0]!)).toMatchObject({
+      errorClass: "SandboxReaperOperationError",
+      errorCode: "sandbox_reaper_settlement_failed",
+      errorMessage: "sandbox reaper settlement failed",
+      origin: "worker",
+      sandboxLeaseKey: leaseKey,
+      leaseEpoch: 4,
+      backend: "modal",
+      causeName: "SandboxWorkspaceMutationFencedError",
+      causeFenceCode: "admission_fenced",
+      causeSqlState: "40P01",
+      causeFingerprint: "m_0123456789",
+      causeClass: "LostProviderCommandSessionsChangedError",
+      correlationId: "00000000-0000-4000-8000-000000000009",
+    });
+    const all = observed.join(" ");
+    expect(all).not.toContain(sentinel);
+    expect(all).not.toContain(processId);
+    expect(JSON.parse(observed[0]!)).not.toHaveProperty("causeMessage");
+    for (const key of [
+      "sandboxLeaseKey",
+      "leaseEpoch",
+      "backend",
+      "causeName",
+      "causeFenceCode",
+      "causeFingerprint",
+      "causeClass",
+    ])
+      expect(JSON.parse(observed[1]!)).not.toHaveProperty(key);
+    expect(JSON.parse(observed[2]!)).not.toHaveProperty("causeFenceCode");
+    expect(JSON.parse(observed[2]!)).not.toHaveProperty("causeFingerprint");
+    expect(JSON.parse(observed[3]!)).not.toHaveProperty("causeFenceCode");
+  });
+
   test("Knowledge indexing logs keep the reviewed class, code, status, and SQLSTATE only", () => {
     const observed: string[] = [];
     const originalWarn = console.warn;
@@ -768,6 +937,39 @@ describe("observability", () => {
     expect(JSON.parse(observed[1]!)).not.toHaveProperty("sqlState");
     expect(observed.join(" ")).not.toContain(sentinel);
     expect(observed.join(" ")).not.toContain("0ffbda8c-11c6-49dc-b636-b15a58163753");
+  });
+
+  test("session archive logs keep the reviewed class, code, and SQLSTATE only", () => {
+    const observed: string[] = [];
+    const originalWarn = console.warn;
+    console.warn = (message?: unknown) => observed.push(String(message));
+    const sentinel = "private-archive-value";
+    try {
+      const obs = createObservability(
+        { ...settings, observabilityStructuredLogs: true },
+        { component: "worker-control" },
+      );
+      obs.warn("session archive restore failed; it will be retried", {
+        errorClass: "SessionArchiveOperationError",
+        errorCode: "session_archive_failed",
+        sqlState: "23514",
+        detail: sentinel,
+      });
+      obs.warn("session archive restore failed; it will be retried", {
+        errorClass: "SessionArchiveOperationError",
+        errorCode: "session_archive_failed",
+        sqlState: sentinel,
+      });
+    } finally {
+      console.warn = originalWarn;
+    }
+    expect(JSON.parse(observed[0]!)).toMatchObject({
+      errorClass: "SessionArchiveOperationError",
+      errorCode: "session_archive_failed",
+      sqlState: "23514",
+    });
+    expect(JSON.parse(observed[1]!)).not.toHaveProperty("sqlState");
+    expect(observed.join(" ")).not.toContain(sentinel);
   });
 
   test("keeps safe retry context in structured startup logs", () => {
@@ -881,6 +1083,7 @@ describe("observability", () => {
         ["ParallelSessionTitlePersistenceError", "parallel_session_title_persistence_failed"],
         ["KnowledgeIndexOperationError", "knowledge_index_embedding_failed"],
         ["WorkerOperationError", "worker_operation_failed"],
+        ["IndependentSessionTitleError", "independent_session_title_provider_request_failed"],
       ]) {
         obs.warn("fixed operational failure", {
           errorClass,
@@ -890,6 +1093,8 @@ describe("observability", () => {
           error: sentinel,
           cause: sentinel,
           status: 503,
+          sessionTitleErrorName: "RateLimitError",
+          providerErrorCode: "rate_limit_exceeded",
         });
       }
       obs.warn("unknown operational failure", {
@@ -902,7 +1107,7 @@ describe("observability", () => {
       console.warn = originalWarn;
     }
 
-    expect(observed).toHaveLength(5);
+    expect(observed).toHaveLength(6);
     expect(observed.join("\n")).not.toContain(sentinel);
     const records = observed.map((record) => JSON.parse(record));
     expect(records[0]).toMatchObject({
@@ -924,9 +1129,17 @@ describe("observability", () => {
       errorCode: "worker_operation_failed",
       errorMessage: "worker operation failed",
     });
-    expect(records[4]).toMatchObject({ errorClass: "OperationError" });
-    expect(records[4]).not.toHaveProperty("errorCode");
-    expect(records[4]).not.toHaveProperty("errorMessage");
+    expect(records[4]).toMatchObject({
+      errorClass: "IndependentSessionTitleError",
+      errorCode: "independent_session_title_provider_request_failed",
+      errorMessage: "independent session title provider request failed",
+      sessionTitleErrorName: "RateLimitError",
+      providerErrorCode: "rate_limit_exceeded",
+      status: 503,
+    });
+    expect(records[5]).toMatchObject({ errorClass: "OperationError" });
+    expect(records[5]).not.toHaveProperty("errorCode");
+    expect(records[5]).not.toHaveProperty("errorMessage");
   });
 
   test("public structured logs admit only validated opaque sandbox correlation keys", () => {

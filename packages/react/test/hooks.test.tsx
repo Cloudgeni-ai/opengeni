@@ -1,3 +1,4 @@
+import type { ChatClient } from "@opengeni/sdk";
 /* ----------------------------------------------------------------------------
    Rendered-hook tests for the workspace + queue + goal hooks, on the minimal
    happy-dom harness in ./render-hook. All hook tests live in this one file so
@@ -997,6 +998,65 @@ describe("useTurnQueue", () => {
     await hook.unmount();
   });
 
+  test("steerTurns steers several waiting prompts in one command, in queue order", async () => {
+    const first = fakeTurn({ id: "11111111-aaaa-4aaa-8aaa-111111111111", version: 2 });
+    const second = fakeTurn({ id: "22222222-bbbb-4bbb-8bbb-222222222222", version: 4 });
+    const third = fakeTurn({ id: "33333333-cccc-4ccc-8ccc-333333333333", version: 1 });
+    let current = queueSnapshot([first, second, third], { version: 5 });
+    const calls: Array<{ turnId: string; request: Record<string, unknown> }> = [];
+    const client = fakeClient({
+      getQueue: async () => current,
+      steerQueueItem: async (_ws, _session, turnId, request) => {
+        calls.push({ turnId, request: request as Record<string, unknown> });
+        const steered = (turn: SessionTurn) => ({
+          ...turn,
+          version: turn.version + 1,
+          metadata: { ...turn.metadata, delivery: "steer" },
+        });
+        current = queueSnapshot([steered(first), steered(third), second], { version: 6 });
+        return {
+          receipt: {
+            id: crypto.randomUUID(),
+            action: "queue.steer",
+            operationKey: request.clientEventId,
+            targetSessionId: SESSION_ID,
+            targetTurnId: turnId,
+            appliedControlRevision: null,
+            appliedQueueVersion: 6,
+            appliedTurnVersion: null,
+            appliedDraftRevision: null,
+            createdAt: new Date().toISOString(),
+          },
+          snapshot: current,
+        };
+      },
+    });
+    const hook = await renderHook(
+      () => useTurnQueue(SESSION_ID, { client, workspaceId: WORKSPACE_ID, events: noEvents }),
+      undefined,
+    );
+    await flush();
+    // Asked out of order: the queue's order is the delivery order.
+    await flushing(async () =>
+      expect(await hook.result.current.steerTurns!([third.id, first.id])).toBe(true),
+    );
+    expect(calls).toHaveLength(1);
+    // The oldest is the target, so a server without `together` keeps the order.
+    expect(calls[0]!.turnId).toBe(first.id);
+    expect(calls[0]!.request).toMatchObject({
+      expectedTurnVersion: 2,
+      together: [{ turnId: third.id, expectedTurnVersion: 1 }],
+    });
+    expect(hook.result.current.acceptedSteers?.map((steer) => [steer.turnId, steer.state])).toEqual(
+      [
+        [first.id, "queued"],
+        [third.id, "queued"],
+      ],
+    );
+    expect(hook.result.current.mutating).toBe(false);
+    await hook.unmount();
+  });
+
   test.each(["turn.started", "turn.superseded"])(
     "queue Steer stays bridged into chat until %s",
     async (terminalType) => {
@@ -1337,8 +1397,9 @@ describe("useSessionLineage", () => {
           { headers: { "content-type": "application/json" } },
         );
       },
-    });
+    }).withSessionResponse("chat");
 
+    // Both readers use the same compact client, as the first-party app does.
     // A non-authority consumer keeps the pre-move shared lineage request alive
     // while the authority-bearing rail is collapsed.
     const collapsedRail = await renderHook(
@@ -1417,7 +1478,7 @@ describe("useSessionLineage", () => {
           { headers: { "content-type": "application/json" } },
         );
       },
-    });
+    }).withSessionResponse("chat");
 
     // A mounted route/header poll starts the shared request after B settles;
     // the authority-bearing rail joins only after that actual network start.
@@ -2015,7 +2076,7 @@ describe("useSessionMcpApprovalPolicy", () => {
             effectiveFrom: "next_attempt",
           };
         },
-      } satisfies EmbeddedSessionMcpApprovalPolicyClientLike;
+      } satisfies EmbeddedSessionMcpApprovalPolicyClientLike<ChatClient>;
       const hook = await renderHook(
         (events: SessionEvent[]) =>
           useSessionMcpApprovalPolicy(SESSION_ID, "external_tools", {
@@ -2113,7 +2174,7 @@ describe("useSessionMcpApprovalPolicy", () => {
         server: metadata(["write_record"]),
         effectiveFrom: "next_attempt" as const,
       }),
-    } satisfies EmbeddedSessionMcpApprovalPolicyClientLike;
+    } satisfies EmbeddedSessionMcpApprovalPolicyClientLike<ChatClient>;
     const hook = await renderHook(
       () =>
         useSessionMcpApprovalPolicy(SESSION_ID, "external_tools", {
@@ -2193,7 +2254,7 @@ describe("useSessionMcpApprovalPolicy", () => {
         server: metadata(),
         effectiveFrom: "next_attempt" as const,
       }),
-    } satisfies EmbeddedSessionMcpApprovalPolicyClientLike;
+    } satisfies EmbeddedSessionMcpApprovalPolicyClientLike<ChatClient>;
     const hook = await renderHook(
       () =>
         useSessionMcpApprovalPolicy(SESSION_ID, "external_tools", {
@@ -2240,7 +2301,7 @@ describe("useSessionMcpApprovalPolicy", () => {
           }) as never,
       }),
       updateSessionMcpApprovalPolicy: async () => await mutation,
-    } satisfies EmbeddedSessionMcpApprovalPolicyClientLike;
+    } satisfies EmbeddedSessionMcpApprovalPolicyClientLike<ChatClient>;
     const hook = await renderHook(
       (sessionId: string) =>
         useSessionMcpApprovalPolicy(sessionId, "external_tools", {
@@ -2301,7 +2362,7 @@ describe("useSessionMcpApprovalPolicy", () => {
           }) as never,
       }),
       updateSessionMcpApprovalPolicy: async () => await mutation,
-    } satisfies EmbeddedSessionMcpApprovalPolicyClientLike;
+    } satisfies EmbeddedSessionMcpApprovalPolicyClientLike<ChatClient>;
     const nextClient = {
       ...fakeClient({
         getSession: async () =>
@@ -2315,9 +2376,9 @@ describe("useSessionMcpApprovalPolicy", () => {
         server: metadata(true),
         effectiveFrom: "next_attempt" as const,
       }),
-    } satisfies EmbeddedSessionMcpApprovalPolicyClientLike;
+    } satisfies EmbeddedSessionMcpApprovalPolicyClientLike<ChatClient>;
     const hook = await renderHook(
-      (client: EmbeddedSessionMcpApprovalPolicyClientLike) =>
+      (client: EmbeddedSessionMcpApprovalPolicyClientLike<ChatClient>) =>
         useSessionMcpApprovalPolicy(SESSION_ID, "external_tools", {
           client,
           workspaceId: WORKSPACE_ID,
@@ -3030,7 +3091,7 @@ describe("useComposer queue-vs-steer", () => {
     await hook.unmount();
   });
 
-  test("busySend steer with offerQueue makes a busy Send a Steer and offers Queue; idle Send, paused Send and sendToQueue still queue", async () => {
+  test("busySend steer with offerQueue lets the server decide every Send and offers Queue; sendToQueue and Queue still queue", async () => {
     const calls: Array<{ delivery: string; text: string }> = [];
     const text = (input: unknown) =>
       typeof input === "string" ? input : (input as { text: string }).text;
@@ -3042,8 +3103,11 @@ describe("useComposer queue-vs-steer", () => {
           clientEventId: typeof input === "string" ? null : (input.clientEventId ?? null),
         };
       },
-      steerMessage: async (_workspaceId, _sessionId, input) => {
-        calls.push({ delivery: "steer", text: text(input) });
+      steerMessage: async (_workspaceId, _sessionId, input, options) => {
+        calls.push({
+          delivery: options?.delivery ?? "steer",
+          text: text(input),
+        });
         return steerResult();
       },
     });
@@ -3088,17 +3152,19 @@ describe("useComposer queue-vs-steer", () => {
     expect(hook.result.current.working).toBe(false);
     await flushing(async () => expect(await hook.result.current.send("paused")).toBe(true));
 
+    // Every Send asks the server to steer or send (a paused chat keeps it
+    // waiting there); the explicit Queue choices stay plain Sends.
     expect(calls).toEqual([
-      { delivery: "steer", text: "busy" },
+      { delivery: "steer_or_send", text: "busy" },
       { delivery: "send", text: "after the turn" },
       { delivery: "send", text: "alternate queues" },
-      { delivery: "send", text: "idle" },
-      { delivery: "send", text: "paused" },
+      { delivery: "steer_or_send", text: "idle" },
+      { delivery: "steer_or_send", text: "paused" },
     ]);
     await hook.unmount();
   });
 
-  test("busySend steer alone is one Send: no alternate, busy Send steers, paused Send waits", async () => {
+  test("busySend steer alone is one Send: no alternate, and the server decides every Send", async () => {
     const calls: Array<{ delivery: string; text: string }> = [];
     const text = (input: unknown) =>
       typeof input === "string" ? input : (input as { text: string }).text;
@@ -3110,8 +3176,11 @@ describe("useComposer queue-vs-steer", () => {
           clientEventId: typeof input === "string" ? null : (input.clientEventId ?? null),
         };
       },
-      steerMessage: async (_workspaceId, _sessionId, input) => {
-        calls.push({ delivery: "steer", text: text(input) });
+      steerMessage: async (_workspaceId, _sessionId, input, options) => {
+        calls.push({
+          delivery: options?.delivery ?? "steer",
+          text: text(input),
+        });
         return steerResult();
       },
     });
@@ -3138,9 +3207,182 @@ describe("useComposer queue-vs-steer", () => {
     expect(hook.result.current.alternateSend).toBeNull();
     await flushing(async () => expect(await hook.result.current.send("paused")).toBe(true));
     expect(calls).toEqual([
-      { delivery: "steer", text: "busy" },
-      { delivery: "send", text: "paused" },
+      { delivery: "steer_or_send", text: "busy" },
+      { delivery: "steer_or_send", text: "paused" },
     ]);
+    await hook.unmount();
+  });
+
+  test("one Send from a stale idle view still reaches the running turn, because the server decides", async () => {
+    // The composer's copy of the session says nothing runs, but the turn
+    // started on the server seconds ago. Choosing from that copy used to send
+    // a plain Send, which waited behind the turn and ran as its own turn.
+    const steers: Array<
+      Exclude<Parameters<OpenGeniClient["steerMessage"]>[2], string> & {
+        delivery?: string | undefined;
+      }
+    > = [];
+    const sends: unknown[] = [];
+    const client = fakeClient({
+      sendMessage: async (_workspaceId, _sessionId, input) => {
+        sends.push(input);
+        return makeEvent(1, "user.message");
+      },
+      steerMessage: async (_workspaceId, _sessionId, input, options) => {
+        if (typeof input !== "string") steers.push({ ...input, delivery: options?.delivery });
+        // The server resolves it against the turn that really runs.
+        return steerResult();
+      },
+    });
+    const hook = await renderHook(
+      () =>
+        useComposer(SESSION_ID, {
+          client,
+          workspaceId: WORKSPACE_ID,
+          draftPersistence: "disabled",
+          initialPolicy: INITIAL_COMPOSER_POLICY,
+          effectiveControl: queueSnapshot([]).effectiveControl,
+          events: noEvents,
+          sendDestination: () => "chat",
+          busySend: "steer",
+        }),
+      undefined,
+    );
+    expect(hook.result.current.working).toBe(false);
+    await flushing(async () =>
+      expect(await hook.result.current.send("short follow-up")).toBe(true),
+    );
+    expect(sends).toEqual([]);
+    expect(steers).toMatchObject([{ text: "short follow-up", delivery: "steer_or_send" }]);
+    expect(steers[0]?.clientEventId).toBeString();
+    // Shown in the chat with the turn it reached, never in a queue.
+    expect(hook.result.current.optimisticMessages).toMatchObject([
+      { text: "short follow-up", destination: "chat", state: "queued" },
+    ]);
+    await hook.unmount();
+  });
+
+  test("an uncertain one-Send retries the exact steer_or_send request", async () => {
+    const steers: Array<
+      Exclude<Parameters<OpenGeniClient["steerMessage"]>[2], string> & {
+        delivery?: string | undefined;
+      }
+    > = [];
+    const client = fakeClient({
+      steerMessage: async (_workspaceId, _sessionId, input, options) => {
+        if (typeof input !== "string") steers.push({ ...input, delivery: options?.delivery });
+        if (steers.length === 1) throw gatewayError(503);
+        return steerResult();
+      },
+      listEvents: async () => [],
+    });
+    const hook = await renderHook(
+      () =>
+        useComposer(SESSION_ID, {
+          client,
+          workspaceId: WORKSPACE_ID,
+          draftPersistence: "disabled",
+          initialPolicy: INITIAL_COMPOSER_POLICY,
+          effectiveControl: queueSnapshot([]).effectiveControl,
+          events: noEvents,
+          sendDestination: () => "chat",
+          busySend: "steer",
+        }),
+      undefined,
+    );
+    await flushing(async () => expect(await hook.result.current.send("are you there")).toBe(true));
+    await flush();
+    await flush(SERVICE_UPDATING_CALM_WINDOW_MS + 10_000);
+    // The uncertain attempt is retried with the same operation key and the
+    // same delivery, so the server replays its first decision instead of
+    // deciding again.
+    const key = steers[0]?.clientEventId;
+    expect(key).toBeString();
+    expect(steers.map((input) => [input.clientEventId, input.delivery])).toEqual([
+      [key, "steer_or_send"],
+      [key, "steer_or_send"],
+    ]);
+    expect(hook.result.current.optimisticMessages?.[0]).toMatchObject({
+      destination: "chat",
+      state: "queued",
+    });
+    await hook.unmount();
+  });
+
+  test("a busy-looking one-Send the server resolves to a Send leaves no Steer showing", async () => {
+    const client = fakeClient({
+      steerMessage: async () =>
+        steerResult(undefined, undefined, { routing: "accepted_for_execution" }),
+    });
+    const hook = await renderHook(
+      () =>
+        useComposer(SESSION_ID, {
+          client,
+          workspaceId: WORKSPACE_ID,
+          draftPersistence: "disabled",
+          initialPolicy: INITIAL_COMPOSER_POLICY,
+          effectiveControl: queueSnapshot([]).effectiveControl,
+          events: noEvents,
+          // Stale the other way: the turn already finished on the server.
+          sendDestination: () => "queue",
+          busySend: "steer",
+        }),
+      undefined,
+    );
+    await flushing(() => hook.result.current.setValue("new question"));
+    await flushing(async () => expect(await hook.result.current.send()).toBe(true));
+    expect(hook.result.current.steering).toBeNull();
+    expect(hook.result.current.value).toBe("");
+    await hook.unmount();
+  });
+
+  test("against a server without steer_or_send, one-Send falls back to the composer's own choice", async () => {
+    const calls: Array<{ delivery: string; text: string }> = [];
+    const text = (input: unknown) =>
+      typeof input === "string" ? input : (input as { text: string }).text;
+    const client = fakeClient({
+      sendMessage: async (_workspaceId, _sessionId, input) => {
+        calls.push({ delivery: "send", text: text(input) });
+        return makeEvent(calls.length, "user.message");
+      },
+      steerMessage: async (_workspaceId, _sessionId, input, options) => {
+        const delivery = options?.delivery ?? "steer";
+        calls.push({ delivery, text: text(input) });
+        if (delivery === "steer_or_send") {
+          throw new OpenGeniApiError(
+            422,
+            JSON.stringify({ message: 'invalid steer request: Unrecognized key: "delivery"' }),
+          );
+        }
+        return steerResult();
+      },
+    });
+    let destination: "chat" | "queue" = "chat";
+    const hook = await renderHook(
+      () =>
+        useComposer(SESSION_ID, {
+          client,
+          workspaceId: WORKSPACE_ID,
+          draftPersistence: "disabled",
+          initialPolicy: INITIAL_COMPOSER_POLICY,
+          effectiveControl: queueSnapshot([]).effectiveControl,
+          events: noEvents,
+          sendDestination: () => destination,
+          busySend: "steer",
+        }),
+      undefined,
+    );
+    await flushing(async () => expect(await hook.result.current.send("idle")).toBe(true));
+    destination = "queue";
+    await hook.rerender(undefined);
+    await flushing(async () => expect(await hook.result.current.send("busy")).toBe(true));
+    expect(calls).toEqual([
+      { delivery: "steer_or_send", text: "idle" },
+      { delivery: "send", text: "idle" },
+      // Remembered: the next Send does not ask again.
+      { delivery: "steer", text: "busy" },
+    ]);
+    expect(hook.result.current.error).toBeNull();
     await hook.unmount();
   });
 
@@ -4727,7 +4969,7 @@ describe("useComposer durable draft and control binding", () => {
     await hook.unmount();
   });
 
-  test("a whitespace-only file message saves and submits the same placeholder", async () => {
+  test("a whitespace-only file message submits the placeholder without saving it first", async () => {
     const savedTexts: string[] = [];
     const submittedTexts: string[] = [];
     const resource = {
@@ -4776,7 +5018,8 @@ describe("useComposer durable draft and control binding", () => {
     await flush();
     await flushing(async () => hook.result.current.setValue(" \n"));
     await flushing(async () => expect(await hook.result.current.send()).toBe(true));
-    expect(savedTexts.at(-1)).toBe(FILE_ONLY_MESSAGE_TEXT(englishText));
+    // The send carries its own content; nothing is saved before it.
+    expect(savedTexts).not.toContain(FILE_ONLY_MESSAGE_TEXT(englishText));
     expect(submittedTexts).toEqual([FILE_ONLY_MESSAGE_TEXT(englishText)]);
     await hook.unmount();
   });
@@ -5053,9 +5296,7 @@ describe("useComposer durable draft and control binding", () => {
     const failed = hook.result.current.optimisticMessages?.find(
       (message) => message.state === "failed",
     );
-    expect(failed?.error).toBe(
-      "Ask an organization owner to add credits to use your own key. Your message and attachments are saved.",
-    );
+    expect(failed?.error).toBe("Ask an organization owner to add credits to use your own key.");
     await hook.unmount();
   });
 
@@ -5109,8 +5350,13 @@ describe("useComposer durable draft and control binding", () => {
         await flush(10_000);
         expect(hook.result.current.reconnecting).toBe(false);
       } else {
-        expect(hook.result.current.value).toBe(initial.text);
-        expect(hook.result.current.restoredResources).toEqual([resource]);
+        // The message left the box when it was sent; it waits, unconfirmed,
+        // as a message to retry, and the retry repeats it exactly.
+        expect(hook.result.current.value).toBe("");
+        expect(hook.result.current.restoredResources).toEqual([]);
+        expect(hook.result.current.optimisticMessages).toMatchObject([
+          { text: initial.text, delivery: "steer", state: "failed", outcomeUnknown: true },
+        ]);
         expect(hook.result.current.error).toMatchObject({
           outcomeUnknown: true,
         });
@@ -5430,12 +5676,9 @@ describe("useComposer durable draft and control binding", () => {
         undefined,
       );
       await flush();
-      expect(second.result.current.value).toBe(
-        delivery === "send" ? "" : "original uncertain prompt",
-      );
-      expect(second.result.current.restoredResources).toEqual(
-        delivery === "send" ? [] : [originalResource],
-      );
+      // Both left the box when sent; the uncertain message is kept as such.
+      expect(second.result.current.value).toBe("");
+      expect(second.result.current.restoredResources).toEqual([]);
       if (delivery === "steer") {
         expect(second.result.current.steering).toMatchObject({
           phase: "failed",
@@ -5515,7 +5758,7 @@ describe("useComposer durable draft and control binding", () => {
     await hook.unmount();
   });
 
-  test("autosave never overwrites another tab after a stale-revision conflict", async () => {
+  test("autosave after a stale-revision conflict saves the latest typing on top", async () => {
     const initial = {
       revision: 1,
       text: "remote one",
@@ -5563,9 +5806,10 @@ describe("useComposer durable draft and control binding", () => {
     await flushing(async () => hook.result.current.setValue("mine remains"));
     await flush(600);
     expect(hook.result.current.value).toBe("mine remains");
-    expect(hook.result.current.draftConflict?.message).toContain("Composer draft changed");
-    expect(hook.result.current.draft?.revision).toBe(1);
-    expect(saves).toBe(1);
+    // The latest typing wins: the save re-reads and lands on the newer revision.
+    expect(hook.result.current.draftConflict).toBeNull();
+    expect(hook.result.current.draft).toMatchObject({ revision: 3, text: "mine remains" });
+    expect(saves).toBe(2);
     await hook.unmount();
   });
 
@@ -6071,7 +6315,7 @@ describe("useComposer file-only send", () => {
     await hook.unmount();
   });
 
-  test("persists the same file-only text that it submits", async () => {
+  test("submits a file-only message with its placeholder text and no save first", async () => {
     const initial: ComposerDraft = {
       revision: 3,
       text: "",
@@ -6116,9 +6360,8 @@ describe("useComposer file-only send", () => {
 
     await flushing(async () => expect(await hook.result.current.send()).toBe(true));
 
-    expect(saved).toHaveLength(1);
+    expect(saved).toHaveLength(0);
     expect(sent).toHaveLength(1);
-    expect((saved[0] as { text: string }).text).toBe(FILE_ONLY_MESSAGE_TEXT(englishText));
     expect((sent[0] as { text: string }).text).toBe(FILE_ONLY_MESSAGE_TEXT(englishText));
     await hook.unmount();
   });

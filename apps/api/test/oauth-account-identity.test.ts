@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { ConnectionMetadata } from "@opengeni/contracts";
-import { decideOAuthAccountConnection } from "../src/integrations/oauth-account-identity";
+import {
+  decideOAuthAccountConnection,
+  oauthAccountIdentityKey,
+} from "../src/integrations/oauth-account-identity";
 
 const metadata = {
   mcpUrl: "https://service.test/mcp",
@@ -77,6 +80,42 @@ describe("shared OAuth account policy", () => {
     expect(decide({ grantedScopes: ["read", "write"] })).toEqual({
       kind: "reject",
       reason: "account_already_connected",
+    });
+  });
+  // A deployment that replaces its registered OAuth client (staging's Google
+  // client changed twice) left people with logins made under an earlier
+  // client. The account is the same: the issuer names it, not the client.
+  describe("a login made with an earlier OAuth client of the same issuer", () => {
+    const newerClient = { ...metadata, clientId: "replacement-client" };
+    test("connecting the same account again reuses it instead of saving a duplicate", () => {
+      expect(decide({ metadata: newerClient })).toEqual({
+        kind: "reuse",
+        connection: account(),
+      });
+    });
+    test("reconnecting it is the same account, not a mismatch", () => {
+      expect(decide({ requestedConnectionId: "existing", metadata: newerClient })).toEqual({
+        kind: "write",
+      });
+    });
+    test("a removed duplicate is not revived beside the live login", () => {
+      const removed = account({ id: "removed", status: "revoked", createdAt: "2026-02-01" });
+      expect(
+        decide({
+          accounts: [removed, account()],
+          requestedConnectionId: "removed",
+          metadata: newerClient,
+        }),
+      ).toEqual({ kind: "reject", reason: "account_already_connected" });
+    });
+    test("a different account is still a different account", () => {
+      expect(
+        decide({
+          requestedConnectionId: "existing",
+          metadata: { ...newerClient, subject: "other" },
+        }),
+      ).toEqual({ kind: "reject", reason: "account_mismatch" });
+      expect(decide({ metadata: { ...newerClient, subject: "other" } }).kind).toBe("write");
     });
   });
   test("reconnect of an unknown legacy row cannot adopt another live identity", () => {
@@ -192,5 +231,47 @@ describe("one account per person when the service can't identify accounts", () =
         accounts: [account({ metadata: { mcpUrl: "https://mcp.stripe.com/" } })],
       }),
     ).toEqual(limit);
+  });
+});
+
+describe("the stored account key", () => {
+  const key = (overrides: Partial<Parameters<typeof oauthAccountIdentityKey>[0]> = {}) =>
+    oauthAccountIdentityKey({
+      providerDomain: "service.test",
+      mcpUrl: metadata.mcpUrl,
+      metadata,
+      identityKeys: ["tenant", "subject"],
+      ...overrides,
+    });
+
+  test("only a verified account has one", () => {
+    expect(key()).toMatch(/^[0-9a-f]{64}$/u);
+    expect(key({ identityKeys: undefined })).toBeNull();
+    expect(key({ metadata: { ...metadata, tenant: "" } })).toBeNull();
+  });
+
+  test("it names the provider, issuer, resource and account", () => {
+    expect(key({ providerDomain: "SERVICE.test" })).toBe(key());
+    for (const other of [
+      key({ providerDomain: "other.test" }),
+      key({ mcpUrl: "https://service.test/other" }),
+      key({ metadata: { ...metadata, authorizationServerIssuer: "https://other.test" } }),
+      key({ metadata: { ...metadata, subject: "someone-else" } }),
+    ])
+      expect(other).not.toBe(key());
+    // URLs that reach the same accounts share it.
+    expect(key({ mcpUrl: "https://mcp.stripe.com" })).toBe(
+      key({ mcpUrl: "https://mcp.stripe.com/" }),
+    );
+  });
+
+  test("a stable account ID decides it over a changed address", () => {
+    const google = (email: string) =>
+      key({
+        metadata: { ...metadata, email, googleSubject: "1001" },
+        identityKeys: ["email"],
+        subjectKey: "googleSubject",
+      });
+    expect(google("a@example.test")).toBe(google("renamed@example.test"));
   });
 });

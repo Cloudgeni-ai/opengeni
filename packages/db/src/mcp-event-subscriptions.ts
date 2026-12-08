@@ -1,6 +1,7 @@
 import type { BillingOrigin } from "@opengeni/contracts";
 import { and, eq, sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
+import { EventFeedLeaseLostError, type EventFeedClaim } from "./event-source-feeds";
 import { automationsListenTo } from "./event-trigger-listening";
 import {
   recordEventDeliveryInTransaction,
@@ -19,6 +20,12 @@ type SubscriptionRow = typeof schema.mcpEventSubscriptions.$inferSelect;
 
 export type McpEventSubscriptionMode = "poll" | "webhook";
 
+/**
+ * Why a subscription polls: the type (or this deployment) offered no webhook
+ * delivery when last checked, or a webhook subscription was tried and failed.
+ */
+export type McpEventSubscriptionPollReason = "not_offered" | "callback_failed";
+
 export type McpEventSubscriptionRecord = {
   id: string;
   accountId: string;
@@ -28,6 +35,9 @@ export type McpEventSubscriptionRecord = {
   eventName: string;
   arguments: Record<string, unknown>;
   mode: McpEventSubscriptionMode | null;
+  /** Null when it does not poll, or when an older release moved it to polling. */
+  pollReason: McpEventSubscriptionPollReason | null;
+  pollReasonAt: Date | null;
   cursor: string | null;
   gapPending: boolean;
   routeId: string | null;
@@ -39,6 +49,11 @@ export type McpEventSubscriptionRecord = {
   failingSince: Date | null;
   lastError: string | null;
   lastSuccessAt: Date | null;
+  /**
+   * Counted up by every claim (migration 1910). A pump step records,
+   * finishes or ends the subscription only while its claim is the latest.
+   */
+  claimGeneration: number;
   createdAt: Date;
   updatedAt: Date;
 };
@@ -53,6 +68,8 @@ function mapSubscription(row: SubscriptionRow): McpEventSubscriptionRecord {
     eventName: row.eventName,
     arguments: row.arguments,
     mode: (row.mode as McpEventSubscriptionMode | null) ?? null,
+    pollReason: (row.pollReason as McpEventSubscriptionPollReason | null) ?? null,
+    pollReasonAt: row.pollReasonAt,
     cursor: row.cursor,
     gapPending: row.gapPending,
     routeId: row.routeId,
@@ -64,6 +81,7 @@ function mapSubscription(row: SubscriptionRow): McpEventSubscriptionRecord {
     failingSince: row.failingSince,
     lastError: row.lastError,
     lastSuccessAt: row.lastSuccessAt,
+    claimGeneration: Number(row.claimGeneration),
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -103,6 +121,7 @@ export async function claimMcpEventSubscription(
         .update(schema.mcpEventSubscriptions)
         .set({
           leaseUntil: sql`now() + make_interval(secs => ${Math.max(1, leaseMs) / 1000}::double precision)`,
+          claimGeneration: sql`${schema.mcpEventSubscriptions.claimGeneration} + 1`,
         })
         .where(
           and(
@@ -124,8 +143,12 @@ export async function claimMcpEventSubscription(
 }
 
 export type McpEventSubscriptionStepResult = {
+  /** The claim this step ran under; a later claim makes the finish a no-op. */
+  claimGeneration: number;
   /** Undefined keeps the stored value. */
   mode?: McpEventSubscriptionMode;
+  /** Why it polls and since when; null clears both. Undefined keeps the stored value. */
+  pollReason?: { reason: McpEventSubscriptionPollReason; since: Date } | null;
   cursor?: string | null;
   gapPending?: boolean;
   serverSubscriptionId?: string | null;
@@ -134,7 +157,11 @@ export type McpEventSubscriptionStepResult = {
   outcome: { kind: "success" } | { kind: "failure"; error: string };
 };
 
-/** Store a step's result and release the lease. */
+/**
+ * Store a step's result and release the lease, while the step's claim is the
+ * latest; null when another step has claimed the subscription since (or it
+ * is gone).
+ */
 export async function finishMcpEventSubscriptionStep(
   db: Database,
   workspaceId: string,
@@ -147,6 +174,12 @@ export async function finishMcpEventSubscriptionStep(
       .update(schema.mcpEventSubscriptions)
       .set({
         ...(result.mode !== undefined ? { mode: result.mode } : {}),
+        ...(result.pollReason !== undefined
+          ? {
+              pollReason: result.pollReason?.reason ?? null,
+              pollReasonAt: result.pollReason?.since ?? null,
+            }
+          : {}),
         ...(result.cursor !== undefined ? { cursor: result.cursor } : {}),
         ...(result.gapPending !== undefined ? { gapPending: result.gapPending } : {}),
         ...(result.serverSubscriptionId !== undefined
@@ -171,6 +204,7 @@ export async function finishMcpEventSubscriptionStep(
         and(
           eq(schema.mcpEventSubscriptions.workspaceId, workspaceId),
           eq(schema.mcpEventSubscriptions.id, subscriptionId),
+          eq(schema.mcpEventSubscriptions.claimGeneration, result.claimGeneration),
         ),
       )
       .returning();
@@ -178,11 +212,15 @@ export async function finishMcpEventSubscriptionStep(
   });
 }
 
-/** End a subscription: its row and its webhook route. Later deliveries to the route get 410. */
+/**
+ * End a subscription: its row and its webhook route. Later deliveries to the
+ * route get 410. With a claim generation, only while that claim is the latest.
+ */
 export async function deleteMcpEventSubscription(
   db: Database,
   workspaceId: string,
   subscriptionId: string,
+  claimGeneration?: number,
 ): Promise<void> {
   await withWorkspaceRls(db, workspaceId, async (scoped) =>
     scoped.transaction(async (tx) => {
@@ -192,6 +230,9 @@ export async function deleteMcpEventSubscription(
           and(
             eq(schema.mcpEventSubscriptions.workspaceId, workspaceId),
             eq(schema.mcpEventSubscriptions.id, subscriptionId),
+            claimGeneration === undefined
+              ? undefined
+              : eq(schema.mcpEventSubscriptions.claimGeneration, claimGeneration),
           ),
         )
         .returning({ routeId: schema.mcpEventSubscriptions.routeId });
@@ -214,6 +255,7 @@ export async function ensureMcpEventSubscriptionWebhook(
   workspaceId: string,
   subscriptionId: string,
   secretEncrypted: string,
+  claimGeneration: number,
 ): Promise<{ routeId: string; secretEncrypted: string } | null> {
   return await withWorkspaceRls(db, workspaceId, async (scoped) =>
     scoped.transaction(async (tx) => {
@@ -229,6 +271,8 @@ export async function ensureMcpEventSubscriptionWebhook(
         .for("update")
         .limit(1);
       if (!row) return null;
+      // Only the step holding the latest claim changes how events arrive.
+      if (Number(row.claimGeneration) !== claimGeneration) throw new EventFeedLeaseLostError();
       if (row.routeId && row.secretEncrypted) {
         return { routeId: row.routeId, secretEncrypted: row.secretEncrypted };
       }
@@ -243,6 +287,10 @@ export async function ensureMcpEventSubscriptionWebhook(
         })
         .returning({ routeId: schema.eventIngressRoutes.routeId });
       if (!route) throw new Error("MCP event webhook route was not created");
+      // Webhook mode before the subscribe call, so the server id its
+      // verification POST carries can be stored. A polling subscription keeps
+      // its poll reason until the subscription succeeds, and a failed attempt
+      // returns it to polling.
       await tx
         .update(schema.mcpEventSubscriptions)
         .set({
@@ -257,16 +305,27 @@ export async function ensureMcpEventSubscriptionWebhook(
   );
 }
 
-/** Leave webhook mode: drop the route and secret so the subscription polls instead. */
+/**
+ * Leave webhook mode: drop the route and secret so the subscription polls
+ * instead, and record why. Returns the subscription as it now is, with the
+ * cursor any webhook deliveries meanwhile advanced. Only under the latest
+ * claim: a step another one took over throws EventFeedLeaseLostError and
+ * leaves the newer step's webhook alone.
+ */
 export async function dropMcpEventSubscriptionWebhook(
   db: Database,
   workspaceId: string,
   subscriptionId: string,
-): Promise<void> {
+  pollReason: { reason: McpEventSubscriptionPollReason; since: Date },
+  claimGeneration: number,
+): Promise<McpEventSubscriptionRecord | null> {
   await withWorkspaceRls(db, workspaceId, async (scoped) =>
     scoped.transaction(async (tx) => {
       const [row] = await tx
-        .select({ routeId: schema.mcpEventSubscriptions.routeId })
+        .select({
+          routeId: schema.mcpEventSubscriptions.routeId,
+          claimGeneration: schema.mcpEventSubscriptions.claimGeneration,
+        })
         .from(schema.mcpEventSubscriptions)
         .where(
           and(
@@ -277,10 +336,13 @@ export async function dropMcpEventSubscriptionWebhook(
         .for("update")
         .limit(1);
       if (!row) return;
+      if (Number(row.claimGeneration) !== claimGeneration) throw new EventFeedLeaseLostError();
       await tx
         .update(schema.mcpEventSubscriptions)
         .set({
           mode: "poll",
+          pollReason: pollReason.reason,
+          pollReasonAt: pollReason.since,
           routeId: null,
           secretEncrypted: null,
           serverSubscriptionId: null,
@@ -295,6 +357,7 @@ export async function dropMcpEventSubscriptionWebhook(
       }
     }),
   );
+  return await getMcpEventSubscription(db, workspaceId, subscriptionId);
 }
 
 /** The subscription a webhook route belongs to, including its encrypted secret. */
@@ -367,6 +430,12 @@ export type RecordMcpEventDeliveryInput = {
   /** The server skipped events before this delivery. */
   truncated?: boolean;
   /**
+   * The pump step's claim, when a step polled it: a later claim makes this
+   * throw EventFeedLeaseLostError, and each delivery renews the lease. A
+   * webhook delivery has none.
+   */
+  claim?: EventFeedClaim;
+  /**
    * What the automations this delivery fires bill as when an API caller set
    * the subscription's source up (`event_sources.secret_billing_origin` is
    * api): the caller passes `fundedBillingOrigin(accountId, "api")`, which is
@@ -402,6 +471,9 @@ export async function recordMcpEventDelivery(
         .for("update")
         .limit(1);
       if (!row) return null;
+      if (input.claim && Number(row.claimGeneration) !== input.claim.generation) {
+        throw new EventFeedLeaseLostError();
+      }
       const gap = row.gapPending || input.truncated === true;
       const events = input.delivery.events.map((event, index) => ({
         ...event,
@@ -440,6 +512,12 @@ export async function recordMcpEventDelivery(
         .set({
           ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
           gapPending: gap && !stored,
+          ...(input.claim
+            ? {
+                leaseUntil: sql`greatest(${schema.mcpEventSubscriptions.leaseUntil},
+                  now() + make_interval(secs => ${Math.max(1, input.claim.leaseMs) / 1000}::double precision))`,
+              }
+            : {}),
           updatedAt: sql`now()`,
         })
         .where(eq(schema.mcpEventSubscriptions.id, row.id))

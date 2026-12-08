@@ -772,6 +772,7 @@ export type WorkspaceInteractionSseOptions = SseDeliveryOptions & {
         source: SessionListChangeSource;
         subjectId: string;
         authorizeIds: (ids: string[]) => Promise<SessionListHintIds>;
+        authorizeBadgeApps?: (appIds: string[] | null) => Promise<boolean>;
       }
     | undefined;
 };
@@ -862,8 +863,7 @@ export async function sseWorkspaceLiveStream(
       ...options.sessionLists,
       workspaceId,
       intervalMs: options.pollIntervalMs ?? SSE_HEARTBEAT_INTERVAL_MS,
-      write: (hint) =>
-        write(`event: workspace.sessions.changed\ndata: ${JSON.stringify(hint)}\n\n`),
+      write: (hint) => write(`event: ${hint.type}\ndata: ${JSON.stringify(hint)}\n\n`),
       fail: channel.fail,
     });
   }

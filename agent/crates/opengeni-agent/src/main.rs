@@ -39,11 +39,13 @@ mod backoff;
 mod browser_bridge;
 mod browser_control_http;
 mod browser_sidecar;
+mod build_identity;
 mod capacity;
 mod cli;
 mod codemode;
 mod compute;
 mod config;
+mod control_signature;
 mod credential_renewal;
 mod dispatch;
 mod embedded_runtime;
@@ -60,8 +62,12 @@ mod log_file;
 mod metrics;
 mod ops;
 mod overrides;
+mod restart;
 mod rpc_replay;
 mod service;
+mod shell_tools;
+#[cfg(target_os = "linux")]
+mod stop_signal;
 mod stream_digest;
 mod supervisor;
 mod uninstall;
@@ -102,8 +108,9 @@ fn main() -> std::process::ExitCode {
     #[cfg(unix)]
     let caught = reconnect_signal::catch_until_handled();
     if browser_bridge::is_native_host_invocation() {
-        init_native_host_tracing();
-        return match browser_bridge::run_native_host() {
+        let config_dir = browser_bridge::native_host_config_dir();
+        init_native_host_tracing(config_dir.as_deref().ok());
+        return match browser_bridge::run_native_host(config_dir) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => {
                 error!(%error, "browser native host exited with an error");
@@ -163,6 +170,10 @@ fn main() -> std::process::ExitCode {
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
+            if e.downcast_ref::<restart::NotRunning>().is_some() {
+                println!("opengeni-agent is not running.");
+                return std::process::ExitCode::from(restart::NOT_RUNNING_EXIT_CODE);
+            }
             if let Some(error) = e.downcast_ref::<codemode::CodemodeError>() {
                 eprintln!("{}", error.receipt());
             } else {
@@ -262,15 +273,15 @@ fn install_panic_logging() {
 /// there is read as a frame length and Chrome drops the connection. Its logs go
 /// to stderr without terminal colors, and, because Chrome discards a host's
 /// stderr, also to the size-bounded `<config>/logs/browser-native-host.log`.
-fn init_native_host_tracing() {
+fn init_native_host_tracing(config_dir: Option<&Path>) {
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
 
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,opengeni_agent=info"));
-    let log = config::config_dir().ok().and_then(|dir| {
+    let log = config_dir.and_then(|dir| {
         log_file::RotatingLogFile::open(
-            &log_file::log_directory(&dir),
+            &log_file::log_directory(dir),
             log_file::NATIVE_HOST_LOG,
             log_file::MAX_NATIVE_HOST_LOG_BYTES,
         )
@@ -300,6 +311,11 @@ fn init_native_host_tracing() {
 
 /// Routes a parsed CLI to its handler.
 async fn dispatch_command(cli: Cli) -> anyhow_lite::Result {
+    // `uninstall` only narrows its deployments to a `--api-url` typed on the
+    // command line; `$OPENGENI_API_URL` never changes where it sends anything.
+    let explicit_api_url = cli::api_url_on_command_line(std::env::args_os())
+        .then(|| cli.api_url.clone())
+        .flatten();
     let api_url = cli
         .api_url
         .clone()
@@ -344,13 +360,16 @@ async fn dispatch_command(cli: Cli) -> anyhow_lite::Result {
                 .map_err(string_err)
         }
         Command::Codemode(args) => codemode::run(args).await.map_err(to_boxed),
-        Command::Uninstall(args) => uninstall::run(&args).map_err(string_err),
-        Command::BrowserNativeHost(_) => {
-            tokio::task::spawn_blocking(browser_bridge::run_native_host)
-                .await
-                .map_err(to_boxed)?
-                .map_err(to_boxed)
-        }
+        Command::Restart => restart::run().await,
+        Command::Uninstall(args) => uninstall::run(&args, explicit_api_url.as_deref())
+            .await
+            .map_err(string_err),
+        Command::BrowserNativeHost(_) => tokio::task::spawn_blocking(|| {
+            browser_bridge::run_native_host(browser_bridge::native_host_config_dir())
+        })
+        .await
+        .map_err(to_boxed)?
+        .map_err(to_boxed),
     }
 }
 
@@ -492,7 +511,8 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
     // (dropped when `run` returns), and by the OS when the process exits, so a
     // crashed holder self-heals. Covers BOTH explicit `run` and run-by-default,
     // since both land here; `enroll`/`service`/`update`/`uninstall` do NOT lock.
-    let instance_lock_guard: Option<instance_lock::InstanceLock> = match instance_lock::acquire() {
+    let mut instance_lock_guard: Option<instance_lock::InstanceLock> = match instance_lock::acquire(
+    ) {
         Ok(lock) => Some(lock),
         Err(instance_lock::LockError::Contended { holder_pid }) => {
             let pid = holder_pid.map_or_else(|| "unknown".to_owned(), |p| p.to_string());
@@ -524,11 +544,14 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
     // bridge then has to point at this copy, since no service install wrote it,
     // unless the app's people don't use the extension: then this agent leaves the
     // bridge to the other agents on the computer.
+    let config_dir = config::config_dir().ok();
     if hosted_by_desktop_app() {
         if hosted_browser_extension_value(
             std::env::var_os(DESKTOP_BROWSER_EXTENSION_ENV).as_deref(),
         ) {
-            register_hosted_native_host();
+            if let Some(directory) = &config_dir {
+                register_hosted_native_host(directory);
+            }
         } else {
             release_hosted_native_host();
         }
@@ -592,7 +615,7 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
             SCREEN_CONTROL_OFF_REASON,
         )));
     }
-    let config_dir = config::config_dir().ok();
+    install_shell_tools(config_dir.as_deref(), instance_lock_guard.is_some());
     let update_drain = Arc::new(uploads::update_drain::UpdateDrain::default());
     let (next_platform, browser_sidecars) = attach_browser_controller(
         platform,
@@ -601,16 +624,7 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
         !screen_control_turned_off(),
     );
     platform = next_platform;
-    // Only the agent holding the instance lock may remove helper generations
-    // that earlier releases left behind; the removal runs off the startup path.
-    if instance_lock_guard.is_some() {
-        std::thread::spawn(|| {
-            let removed = embedded_runtime::prune_stale_generations();
-            if removed > 0 {
-                info!(removed, "removed earlier interaction runtime generations");
-            }
-        });
-    }
+    prune_interaction_runtime(instance_lock_guard.is_some(), config_dir.clone());
     // Clone connection platforms only after browser control is attached. Existing
     // links and links added by the watcher must expose the identical controller.
     // A successor image keeps its predecessor's connection instance, so the
@@ -637,13 +651,10 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
         sidecars.observe_attached_inventory(bridge.inventory());
     }
 
-    // The engine's disk spool lives under the config dir — a real filesystem
-    // (a tmpfs temp dir would spool "to disk" in RAM and defeat the budgets).
-    let mut supervisor = match &config_dir {
-        Some(dir) => Supervisor::new_links(&links, env!("CARGO_PKG_VERSION"))
-            .with_spool_root(dir.join("spool")),
-        None => Supervisor::new_links(&links, env!("CARGO_PKG_VERSION")),
-    };
+    // The engine's disk spool and the binary's remembered digest live under
+    // the config dir.
+    let mut supervisor =
+        Supervisor::in_config_dir(&links, env!("CARGO_PKG_VERSION"), config_dir.as_deref());
     supervisor = supervisor.with_update_drain(update_drain);
     if screen_control_turned_off() {
         supervisor = supervisor.with_screen_control_turned_off();
@@ -669,6 +680,21 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
     }
     let shutdown = supervisor.shutdown_handle();
     let shutdown_status = shutdown.clone();
+
+    // `opengeni-agent restart` (run by install.sh after it replaced the binary)
+    // asks a hand-started agent to replace its process image with the
+    // installed binary, as a verified self-update does. A desktop app restarts
+    // its own helper, so its agent does not offer this.
+    // Its lock file says so instead, so `restart` and `uninstall` leave it to
+    // the app, which would start it again.
+    #[cfg(unix)]
+    if let Some(lock) = instance_lock_guard.as_mut() {
+        if hosted_by_desktop_app() {
+            lock.record_app_host();
+        } else if spawn_restart_handler(shutdown.clone()) {
+            lock.advertise_restart();
+        }
+    }
 
     // Wire SIGINT/SIGTERM to a clean shutdown so the lease flips offline
     // immediately (§23.0) rather than waiting on heartbeat dead-detect.
@@ -718,7 +744,8 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
         sidecars.shutdown().await;
     }
     supervisor_result.map_err(to_boxed)?;
-    if shutdown_status.is_update() {
+    // A restart asked for by hand that a stop has not overtaken is final here.
+    if shutdown_status.seal_update() {
         // The running path has already been atomically replaced and health-gated.
         // Release the single-process lock before replacing/spawning the successor.
         drop(instance_lock_guard);
@@ -755,6 +782,53 @@ fn operation_cgroups(
         )));
     }
     Ok(cgroups)
+}
+
+/// Puts this release's ripgrep and jq at the end of every command's `PATH`.
+/// A failure only costs the fallback tools, so it never stops the agent. The
+/// agent holding the instance lock (`prune`) then removes generations no
+/// agent has used for a while, off the startup path, and every agent renews
+/// its own generation's in-use marker while it runs.
+fn install_shell_tools(config_dir: Option<&Path>, prune: bool) {
+    match shell_tools::install(config_dir) {
+        Ok(Some(directory)) => info!(directory = %directory.display(), "shell tools ready"),
+        Ok(None) => return,
+        Err(error) => {
+            warn!(%error, "shell tools unavailable; commands use the machine's own");
+            return;
+        }
+    }
+    std::thread::spawn(|| loop {
+        std::thread::sleep(shell_tools::IN_USE_RENEWAL_INTERVAL);
+        shell_tools::mark_current_generation_in_use();
+    });
+    if prune {
+        std::thread::spawn(|| {
+            let removed = shell_tools::prune_stale_generations();
+            if removed > 0 {
+                info!(removed, "removed earlier shell tools generations");
+            }
+        });
+    }
+}
+
+/// Removes the interaction runtime generations earlier releases left behind,
+/// off the startup path. Only the agent holding the instance lock may (`prune`),
+/// so no other agent is using them. Both `run` and `run --compute` call this:
+/// a sandbox agent updates itself too, and each release otherwise leaves its
+/// helpers (some 200 MB) on the sandbox's disk for as long as it lives.
+fn prune_interaction_runtime(
+    prune: bool,
+    config_dir: Option<std::path::PathBuf>,
+) -> Option<std::thread::JoinHandle<usize>> {
+    let directory = config_dir.filter(|_| prune)?;
+    Some(std::thread::spawn(move || {
+        let removed = embedded_runtime::prune_stale_generations(&directory);
+        if removed > 0 {
+            info!(removed, "removed earlier interaction runtime generations");
+        }
+        removed
+    }))
 }
 
 /// `run --compute`: the agent in an Opengeni compute sandbox, started by the
@@ -806,9 +880,11 @@ async fn run_compute(args: &RunArgs, link_file: &Path) -> anyhow_lite::Result {
         platform = platform.with_oom_isolation(cgroups);
     }
     let config_dir = config::config_dir().ok();
+    install_shell_tools(config_dir.as_deref(), instance_lock_guard.is_some());
     let update_drain = Arc::new(uploads::update_drain::UpdateDrain::default());
     let (platform, browser_sidecars) =
         attach_browser_controller(platform, config_dir.as_deref(), update_drain.clone(), true);
+    prune_interaction_runtime(instance_lock_guard.is_some(), config_dir.clone());
 
     let credentials = link_config.credentials();
     let relay = RelayCredential::pending();
@@ -839,11 +915,8 @@ async fn run_compute(args: &RunArgs, link_file: &Path) -> anyhow_lite::Result {
     let links = vec![link];
     let (_keep_links, updates_rx) = tokio::sync::watch::channel(links.clone());
 
-    let mut supervisor = match &config_dir {
-        Some(dir) => Supervisor::new_links(&links, env!("CARGO_PKG_VERSION"))
-            .with_spool_root(dir.join("spool")),
-        None => Supervisor::new_links(&links, env!("CARGO_PKG_VERSION")),
-    };
+    let mut supervisor =
+        Supervisor::in_config_dir(&links, env!("CARGO_PKG_VERSION"), config_dir.as_deref());
     supervisor = supervisor.with_update_drain(update_drain);
     #[cfg(unix)]
     {
@@ -1061,7 +1134,7 @@ type CarriedHandover = Option<()>;
 fn restart_after_verified_update(handover: &CarriedHandover) -> anyhow_lite::Result {
     let executable = update::installed_executable().map_err(string_err)?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    info!(path = %executable.display(), "starting verified self-update successor");
+    info!(path = %executable.display(), "starting the installed binary in this process");
     #[cfg(unix)]
     {
         use std::ffi::{CString, OsStr, OsString};
@@ -1216,9 +1289,7 @@ fn screen_control_turned_off_value(value: Option<&std::ffi::OsStr>) -> bool {
 fn release_hosted_native_host() {
     let (Ok(binary), Some(home)) = (
         update::installed_executable(),
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-            .filter(|home| !home.is_empty())
-            .map(std::path::PathBuf::from),
+        browser_bridge::native_host_home(),
     ) else {
         return;
     };
@@ -1232,7 +1303,7 @@ fn release_hosted_native_host() {
     }
 }
 
-fn register_hosted_native_host() {
+fn register_hosted_native_host(config_dir: &Path) {
     let binary = match update::installed_executable() {
         Ok(binary) => binary,
         Err(error) => {
@@ -1240,10 +1311,7 @@ fn register_hosted_native_host() {
             return;
         }
     };
-    let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .filter(|home| !home.is_empty())
-        .map(std::path::PathBuf::from)
-    else {
+    let Some(home) = browser_bridge::native_host_home() else {
         warn!("no home directory; the attached-browser bridge is not registered");
         return;
     };
@@ -1251,6 +1319,7 @@ fn register_hosted_native_host() {
         binary,
         &home,
         &browser_bridge::extension_ids_from_env(),
+        Some(config_dir),
     ) {
         Ok(manifests) => {
             for manifest in manifests {
@@ -1318,21 +1387,23 @@ fn supervisor_links(
         .iter()
         .map(|connection| {
             let credentials = connection.credentials.clone();
+            let relay_credential = RelayCredential::fixed(
+                credentials.relay_url.clone(),
+                credentials.relay_token.clone(),
+            );
             let hub = RelayHub::new(RelayHubConfig {
                 workspace_id: credentials.workspace_id.clone(),
                 agent_id: credentials.agent_id.clone(),
-                credential: RelayCredential::fixed(
-                    credentials.relay_url.clone(),
-                    credentials.relay_token.clone(),
-                ),
+                credential: relay_credential.clone(),
                 allow_screen_control: credentials.consented_screen_control
                     && !screen_control_turned_off(),
             });
             let link_platform = Arc::new(platform.clone().with_stream_registry(Arc::new(hub)));
-            let link =
+            let mut link =
                 SupervisorLink::new(connection.connection_id.clone(), link_platform, credentials)
                     .with_authentication_state(connection.authentication_state)
                     .with_connection_instance_id(connection_instance_id);
+            link.relay_credential = Some(relay_credential);
             link.with_api_url(connection.api_url.clone())
         })
         .collect()
@@ -1644,12 +1715,56 @@ fn spawn_signal_handler(shutdown: supervisor::ShutdownSignal) {
         wait_for_shutdown_signal().await;
         info!("received stop signal; shutting down cleanly");
         shutdown.request();
+        if shutdown.is_update() {
+            warn!("stop ignored: restart already under way");
+        }
     });
+}
+
+/// How long a restart request waits for a stop sent together with it.
+#[cfg(unix)]
+const RESTART_STOP_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Wires [`instance_lock::RESTART_SIGNAL`] to replacing this process image
+/// with the installed binary. Without a handler the signal would end the
+/// process, so the lock advertises it only when this returns `true`.
+#[cfg(unix)]
+fn spawn_restart_handler(shutdown: supervisor::ShutdownSignal) -> bool {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut restart = match signal(SignalKind::from_raw(instance_lock::RESTART_SIGNAL as i32)) {
+        Ok(restart) => restart,
+        Err(error) => {
+            warn!(%error, "could not handle the restart signal; `opengeni-agent restart` cannot restart this agent");
+            return false;
+        }
+    };
+    tokio::spawn(async move {
+        while restart.recv().await.is_some() {
+            // A stop sent with it is delivered after it (lower signal numbers
+            // come first): give that stop a moment to win.
+            tokio::time::sleep(RESTART_STOP_GRACE).await;
+            if shutdown.request_restart() {
+                info!("asked to restart; starting the installed binary in this process");
+                return;
+            }
+            info!("asked to restart while already stopping; stopping instead");
+        }
+    });
+    true
 }
 
 /// Resolves once an OS stop signal arrives (Ctrl-C everywhere; SIGTERM on unix;
 /// on Windows also a closing console and `opengeni-agent stop`'s pipe request).
+/// On Linux a stop signal one of the agent's own commands sent (`kill -1` in a
+/// command) does not count (see `stop_signal`).
 async fn wait_for_shutdown_signal() {
+    #[cfg(target_os = "linux")]
+    match stop_signal::wait().await {
+        Ok(()) => return,
+        Err(e) => {
+            warn!(error = %e, "could not tell a command's stop signal from others; any stop signal stops the agent");
+        }
+    }
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
@@ -1709,6 +1824,42 @@ mod anyhow_lite {
     pub type Result = std::result::Result<(), BoxError>;
     /// A handler result returning a value.
     pub type ResultOf<T> = std::result::Result<T, BoxError>;
+}
+
+#[cfg(test)]
+mod interaction_runtime_prune_tests {
+    use super::{embedded_runtime, prune_interaction_runtime};
+
+    fn earlier_generation(root: &std::path::Path) -> std::path::PathBuf {
+        let earlier = root
+            .join("interaction-runtime")
+            .join("0123456789abcdef01234567");
+        std::fs::create_dir_all(&earlier).expect("earlier generation");
+        earlier
+    }
+
+    #[test]
+    fn an_agent_without_the_instance_lock_leaves_generations_alone() {
+        let root = tempfile::tempdir().expect("config root");
+        let earlier = earlier_generation(root.path());
+        assert!(prune_interaction_runtime(false, Some(root.path().to_path_buf())).is_none());
+        assert!(prune_interaction_runtime(true, None).is_none());
+        assert!(earlier.is_dir());
+    }
+
+    #[test]
+    fn the_lock_holder_removes_earlier_generations() {
+        let root = tempfile::tempdir().expect("config root");
+        let earlier = earlier_generation(root.path());
+        let removed = prune_interaction_runtime(true, Some(root.path().to_path_buf()))
+            .expect("pruning started")
+            .join()
+            .expect("pruning finished");
+        // A build without an embedded runtime has no generation of its own
+        // to keep, so it removes nothing.
+        assert_eq!(removed, usize::from(embedded_runtime::EMBEDDED));
+        assert_eq!(earlier.exists(), !embedded_runtime::EMBEDDED);
+    }
 }
 
 #[cfg(test)]
@@ -1837,5 +1988,238 @@ mod log_persistence_tests {
             !stdout.contains("persistent log child started"),
             "a service that captures stderr itself must not store each line twice"
         );
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod stop_signal_tests {
+    use std::io::{BufRead as _, BufReader, Lines};
+    use std::process::{Child, ChildStdout, Command, Stdio};
+    use std::time::Duration;
+
+    use nix::sys::signal::{kill, Signal};
+    use nix::unistd::Pid;
+
+    /// The command the re-executed agent runs.
+    const SCRIPT: &str = "OPENGENI_TEST_STOP_SIGNAL_SCRIPT";
+    /// Set when the re-executed agent should exit once it survived.
+    const EXIT_AFTER: &str = "OPENGENI_TEST_STOP_SIGNAL_EXIT";
+    const CHILD_TEST: &str = "stop_signal_tests::agent_running_one_command";
+
+    /// Only re-executed by the tests below. Waits for a stop signal as the
+    /// agent does, runs `$OPENGENI_TEST_STOP_SIGNAL_SCRIPT` as one of its
+    /// contained commands (with `$AGENT` naming this process), and prints the
+    /// verdict `survived` when the command ended without stopping it, then
+    /// `stopped` when a stop signal from elsewhere arrives.
+    #[test]
+    #[ignore = "re-executed by the stop signal tests"]
+    fn agent_running_one_command() {
+        let Some(script) = std::env::var_os(SCRIPT) else {
+            return;
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async move {
+            let mut stop = tokio::spawn(super::wait_for_shutdown_signal());
+            // Wait until it handles both stop signals, as the agent does once
+            // it started.
+            wait_until_handled(&[Signal::SIGTERM, Signal::SIGINT]).await;
+            let mut command = tokio::process::Command::new("/bin/sh");
+            command
+                .arg("-c")
+                .arg(script)
+                .env("AGENT", std::process::id().to_string());
+            let mut exec =
+                opengeni_agent_platform::spawn_contained(command, None).expect("start the command");
+            drop(exec.stdin.take());
+            tokio::time::timeout(Duration::from_secs(20), exec.wait())
+                .await
+                .expect("the command ends")
+                .expect("the command's status");
+            if tokio::time::timeout(Duration::from_millis(700), &mut stop)
+                .await
+                .is_ok()
+            {
+                println!("\nverdict: stopped by its own command");
+                std::process::exit(3);
+            }
+            println!("\nverdict: survived");
+            if std::env::var_os(EXIT_AFTER).is_some() {
+                std::process::exit(0);
+            }
+            stop.await.expect("the stop wait");
+            println!("\nverdict: stopped");
+        });
+    }
+
+    /// Waits until this process handles every one of `signals`.
+    async fn wait_until_handled(signals: &[Signal]) {
+        let wanted = signals
+            .iter()
+            .fold(0_u64, |mask, signal| mask | 1 << (*signal as i32 - 1));
+        for _ in 0..400 {
+            let caught = std::fs::read_to_string("/proc/self/status")
+                .ok()
+                .and_then(|status| {
+                    status
+                        .lines()
+                        .find_map(|line| line.strip_prefix("SigCgt:"))
+                        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+                })
+                .unwrap_or(0);
+            if caught & wanted == wanted {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("the stop signal handlers were never installed");
+    }
+
+    /// Sends the agent `TERM` and `INT` in the ways a command does, many
+    /// times over, so a sender that exits before the agent can look it up is
+    /// covered: the shell's own `kill`, `/bin/kill` where it exists, a nested
+    /// shell, and a `kill` that ends the script.
+    const SIGNAL_THE_AGENT: &str = "i=0; while [ $i -lt 10 ]; do \
+         kill -TERM \"$AGENT\"; \
+         if [ -x /bin/kill ]; then /bin/kill -INT \"$AGENT\"; fi; \
+         sh -c 'kill -TERM \"$AGENT\"'; \
+         sh -c 'kill -INT \"$AGENT\"'; \
+         i=$((i + 1)); done; \
+         kill -TERM \"$AGENT\"";
+
+    /// `kill -1` as commands send it. The first keeps its own shell alive and
+    /// ends with a nested shell's `kill -1`, a sender often gone before the
+    /// agent can look it up. In the second, `/bin/kill -1` (where it exists)
+    /// also ends the command's shell, so the sender is often an orphaned
+    /// zombie by then.
+    const KILL_MINUS_ONE: [&str; 2] = [
+        "trap '' TERM INT; kill -TERM -1; kill -INT -1; sh -c 'kill -TERM -1; kill -INT -1'",
+        "if [ -x /bin/kill ]; then /bin/kill -TERM -- -1; else kill -TERM -1; fi; sleep 1",
+    ];
+
+    fn agent_command(script: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().expect("test binary"));
+        command
+            .args([
+                "--ignored",
+                "--exact",
+                CHILD_TEST,
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(SCRIPT, script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        command
+    }
+
+    fn next_line(lines: &mut Lines<BufReader<ChildStdout>>) -> String {
+        for line in lines.by_ref() {
+            // libtest may print the test's name on the same line.
+            if let Some(verdict) = line.expect("agent output").split("verdict: ").nth(1) {
+                return verdict.to_string();
+            }
+        }
+        "(no verdict: the agent ended)".to_string()
+    }
+
+    fn start(mut command: Command) -> (Child, Lines<BufReader<ChildStdout>>) {
+        let mut child = command.spawn().expect("start the agent");
+        let lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+        (child, lines)
+    }
+
+    /// A command that signals the agent itself, as `pkill -f opengeni` or a
+    /// group signal aimed at the wrong group does, no longer stops it; a stop
+    /// signal from anywhere else still does.
+    #[test]
+    fn a_stop_signal_from_the_agents_own_command_does_not_stop_it() {
+        let (mut agent, mut lines) = start(agent_command(SIGNAL_THE_AGENT));
+        let verdict = next_line(&mut lines);
+        if verdict != "survived" {
+            let _ = agent.kill();
+            let _ = agent.wait();
+        }
+        assert_eq!(verdict, "survived");
+        let pid = Pid::from_raw(i32::try_from(agent.id()).expect("pid"));
+        kill(pid, Signal::SIGTERM).expect("stop the agent from outside");
+        assert_eq!(next_line(&mut lines), "stopped");
+        let status = agent.wait().expect("agent status");
+        assert!(status.success(), "agent exit {status:?}");
+    }
+
+    /// The `unshare` arguments for a private PID namespace (with its own
+    /// `/proc`): as real root, or in a rootless user namespace. `None` where
+    /// neither is permitted.
+    fn private_pid_namespace_args() -> Option<&'static [&'static str]> {
+        const ROOT: &[&str] = &["--pid", "--fork", "--mount-proc"];
+        const ROOTLESS: &[&str] = &[
+            "--user",
+            "--map-root-user",
+            "--pid",
+            "--fork",
+            "--mount-proc",
+        ];
+        let works = |args: &[&str]| {
+            Command::new("unshare")
+                .args(args)
+                .arg("true")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        if nix::unistd::geteuid().is_root() && works(ROOT) {
+            Some(ROOT)
+        } else if works(ROOTLESS) {
+            Some(ROOTLESS)
+        } else {
+            None
+        }
+    }
+
+    /// Regression: `kill -1` in a command signals every process of the user,
+    /// the agent among them, and the agent went offline. Runs the real
+    /// `kill -1` in a private PID namespace, so it reaches nothing outside this
+    /// test. Skips where no such namespace is permitted, unless
+    /// `OPENGENI_AGENT_REQUIRE_MOUNT_NAMESPACE` is set (Linux agent CI).
+    #[test]
+    fn kill_minus_one_in_a_command_leaves_the_agent_running() {
+        let Some(namespace) = private_pid_namespace_args() else {
+            assert!(
+                std::env::var_os("OPENGENI_AGENT_REQUIRE_MOUNT_NAMESPACE")
+                    .is_none_or(|value| value.is_empty()),
+                "OPENGENI_AGENT_REQUIRE_MOUNT_NAMESPACE is set, but this machine permits no private PID namespace"
+            );
+            eprintln!("skipping: this machine permits no private PID namespace");
+            return;
+        };
+        for script in KILL_MINUS_ONE {
+            // The namespace's first process is immune to `kill -1`, so a shell
+            // takes that place and the agent runs as its child.
+            let inner = agent_command(script);
+            let mut command = Command::new("unshare");
+            command
+                .args(namespace)
+                .arg("/bin/sh")
+                .arg("-c")
+                .arg("\"$0\" \"$@\" & wait $!")
+                .arg(inner.get_program())
+                .args(inner.get_args())
+                .env(EXIT_AFTER, "1")
+                .env(SCRIPT, script)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit());
+            let (mut agent, mut lines) = start(command);
+            let verdict = next_line(&mut lines);
+            let status = agent.wait().expect("namespace status");
+            assert_eq!(verdict, "survived", "{script}: namespace exit {status:?}");
+            assert!(status.success(), "{script}: namespace exit {status:?}");
+        }
     }
 }

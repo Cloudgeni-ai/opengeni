@@ -1,0 +1,114 @@
+---
+title: "Microsoft sign-in and Entra ID single sign-on"
+description: "Sign in with Microsoft, connect your Microsoft Entra ID tenant, choose the domains it covers, and require single sign-on."
+icon: "key"
+---
+
+Anyone can sign in to Opengeni with a Microsoft work, school or personal
+account: choose **Continue with Microsoft** on the sign-in page.
+
+An organization can also connect its **Microsoft Entra ID** tenant. Then people
+at your company's email domains sign in with their work account, join your
+Opengeni organization as members automatically, and lose access when you
+disable them in Entra. Optionally, you can require single sign-on (SSO) so
+they can't use any other sign-in method.
+
+SSO is part of the Enterprise plan. [Contact us](mailto:support@opengeni.ai) to
+turn it on for your organization; then **Single sign-on** appears in your
+organization settings.
+
+## Requirements
+
+- **An Opengeni owner or admin** of the organization. Only an owner can turn on
+  **Require SSO**.
+- **A Microsoft Entra administrator** of your tenant: a Global Administrator
+  or Privileged Role Administrator. The same person can do both parts if they
+  have both roles.
+- **Verified domains in Entra.** Opengeni reads your tenant's verified domains
+  from Microsoft, so there are no DNS records to add.
+- **No Entra ID P1 or P2 licence is needed** for SSO. You need P1 only if you
+  want Microsoft Entra Conditional Access policies (for example, requiring MFA
+  or a compliant device) to apply when people sign in to Opengeni.
+
+## Connect your tenant
+
+1. In Opengeni, open **Organization settings > Security & data**.
+2. Under **Single sign-on**, choose **Connect**.
+3. Sign in to Microsoft as an Entra administrator and accept the permissions
+   Opengeni asks for, on behalf of your organization. Opengeni asks only to
+   sign people in and read their basic profile.
+4. Microsoft asks you to sign in once more, in your tenant. Opengeni checks
+   that you are an Entra administrator and reads your verified domains.
+5. Back in Opengeni, tick the domains SSO should cover and choose **Save
+   domains**. A domain can belong to only one Opengeni organization.
+6. Turn on **Single sign-on**.
+
+Connecting signs you in with Microsoft for real, so a successful connection is
+also your test that sign-in works for your tenant.
+
+If you add a domain in Entra later, choose **Refresh from Entra** and then tick
+it. A domain you remove from Entra stops being covered.
+
+## What people see
+
+With single sign-on on, anyone whose email is at a covered domain can choose
+**Continue with Microsoft** and sign in with their work account:
+
+- If they're new to Opengeni, their account is created and they join your
+  organization as a **member**.
+- If they already have an Opengeni account with that email, Microsoft is added
+  to it and they join your organization if they aren't in it yet.
+- People are matched to their Microsoft account by its Entra tenant and object
+  ID, not by email, so renaming someone's email in Entra doesn't hand their
+  Opengeni account to someone else.
+- Guests in your tenant (people from other companies) are not covered.
+- If someone has a pending invitation to your organization, they accept it
+  instead, so they get the role you invited them with.
+
+## Removing access
+
+About once a day, Opengeni checks each person who signed in through your SSO
+with Microsoft. If Microsoft refuses them, because you disabled or deleted them
+in Entra or revoked their sessions, Opengeni:
+
+- signs them out everywhere,
+- disconnects the agents they connected to Opengeni, and
+- pauses their personal API keys.
+
+If Opengeni can't reach Microsoft to check someone for three days, it pauses
+them the same way. They get access back only by signing in with Microsoft
+again, which works only if Entra allows it. To remove someone from your Opengeni organization right
+away, remove them in **Organization settings > Members** as well.
+
+## Require SSO
+
+When **Require SSO** is on, people at your covered domains can sign in only
+with Microsoft, from your tenant. Passwords, passkeys, Google, GitHub and Apple
+no longer work for them, and their existing sessions from those methods end
+right away. Agents they connected are disconnected, and their personal API
+keys work only after they sign in with Microsoft. It applies to everyone at
+those email domains, including people in other Opengeni organizations.
+
+Only an owner can turn it on, and that owner becomes the **emergency owner**:
+they keep their password and passkey sign-in, so you can still get in if
+Microsoft is unavailable or the connection breaks, even if the daily check
+paused them. While Require SSO is on,
+only owners can change single sign-on. If the emergency owner stops being an
+owner, they lose that exception.
+
+## Disconnect
+
+**Disconnect** turns off single sign-on and Require SSO. People keep their
+Opengeni accounts and organization membership, and can sign in with Microsoft
+or any other method they have. You can also remove Opengeni from your tenant in
+the Entra admin center under **Enterprise applications**.
+
+## Troubleshooting
+
+| Message                                                            | What to do                                                                           |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| Connect as a Global Administrator or Privileged Role Administrator | The second Microsoft sign-in must be by one of those Entra administrators.           |
+| That's a personal Microsoft account                                | Connect with your work account.                                                      |
+| This Microsoft tenant is already connected to another organization | Disconnect it there first, or ask [support@opengeni.ai](mailto:support@opengeni.ai). |
+| A domain already uses single sign-on in another organization       | Each domain can belong to one organization.                                          |
+| Your organization requires single sign-on                          | Sign in with **Continue with Microsoft** using your work account.                    |

@@ -1,13 +1,18 @@
-import { attachLegacyVariableSets, createLegacyVariableSet } from "./helpers/legacy-variable-sets";
-
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { MEANINGFUL_SESSION_EVENT_TYPES } from "../src/session-meaningful-events";
-import { toPostgresLosslessJson } from "../src/lossless-json";
+import {
+  LOSSLESS_CONTENT_WRITER_APPLICATION_NAME,
+  toPostgresLosslessJson,
+} from "../src/lossless-json";
+import * as schema from "../src/schema";
 import {
   acknowledgeConsumedChildEvents,
   appendSessionEvents,
+  appendSessionHistoryItems,
   reconcileHistoricalChildReadAcknowledgments,
   removeWorkspaceMember,
   addSessionSystemUpdateWithSourceMutation,
@@ -19,10 +24,12 @@ import {
   settleConnectedMachineSessionBackgroundCommand,
   waitForSessionInputWithEvent,
   settleSessionInputWait,
+  childFailedTurnDedupeKey,
   claimPendingSessionSystemUpdateOutbox,
   claimSessionWorkForAttempt,
   configureChildLifecycleNotices,
   createDb,
+  createRig,
   createSession,
   enqueueSessionTurn,
   ensureManagedAccessForUserWithOrganizationMemberships,
@@ -37,6 +44,8 @@ import {
   mutateSessionControlInTransaction,
   recordSessionGoalProgressWithEvent,
   recoverSessionWorkFailedBeforeAttemptClaim,
+  recordConsumedChildAnswers,
+  registerDbBinding,
   sessionSystemUpdateOutboxKindPayload,
   setSessionAttention,
   settleSessionIdleWithParentOutbox,
@@ -64,9 +73,9 @@ afterAll(async () => {
 
 type Grant = { accountId: string; workspaceId: string; subjectId: string };
 
-async function managedWorkspaceWithPersonalVariableSet(): Promise<{
+async function managedWorkspaceWithPersonalRig(): Promise<{
   grant: Grant;
-  variableSetId: string;
+  rigId: string;
 }> {
   const userId = `child-read-personal-${crypto.randomUUID()}`;
   const subjectId = `user:${userId}`;
@@ -94,13 +103,13 @@ async function managedWorkspaceWithPersonalVariableSet(): Promise<{
       ${membership.organizationId}, 1, ${"e".repeat(64)}, ${"f".repeat(64)},
       'child-read-acknowledgment'
     ) on conflict (account_id) do nothing`;
-  const variableSet = await createLegacyVariableSet(client.db, {
+  const rig = await createRig(client.db, {
     accountId: membership.organizationId,
     workspaceId: membership.personalWorkspaceId,
     scope: "user",
     subjectId,
     name: `child-read-personal-${crypto.randomUUID()}`,
-    variables: [{ name: "PERSONAL_TOKEN", valueEncrypted: "ciphertext:test" }],
+    initialVersion: { setupScript: "echo personal-resource-test" },
   });
   return {
     grant: {
@@ -108,7 +117,7 @@ async function managedWorkspaceWithPersonalVariableSet(): Promise<{
       workspaceId: sharedGrant.workspaceId,
       subjectId,
     },
-    variableSetId: variableSet.id,
+    rigId: rig.id,
   };
 }
 
@@ -149,10 +158,17 @@ async function startSession(
     parent?: Started;
     goal?: boolean;
     message: string;
-    personalVariableSetId?: string;
+    personalRigId?: string;
     personalMode?: "once" | "session" | "always";
   },
 ) {
+  const [personalRigVersion] = input.personalRigId
+    ? await shared.admin<Array<{ id: string }>>`
+        select id from rig_versions where account_id = ${grant.accountId}
+          and rig_id = ${input.personalRigId} and active`
+    : [];
+  if (input.personalRigId && !personalRigVersion)
+    throw new Error("personal Rig has no active version");
   const session = await createSession(client.db, {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
@@ -177,9 +193,11 @@ async function startSession(
     reasoningEffort: "medium" as const,
     latencyMode: "standard" as const,
     sandboxBackend: "none",
-    ...(input.personalVariableSetId
+    ...(input.personalRigId
       ? {
           subjectId: grant.subjectId,
+          rigId: input.personalRigId,
+          rigVersionId: personalRigVersion!.id,
           initialPersonalResourceAttachmentIntent: {
             mode: input.personalMode ?? ("session" as const),
             workspaceSharedAcknowledged: true,
@@ -188,13 +206,6 @@ async function startSession(
         }
       : {}),
   });
-  if (input.personalVariableSetId) {
-    await attachLegacyVariableSets(client.db, {
-      workspaceId: grant.workspaceId,
-      sessionId: session.id,
-      variableSetIds: [input.personalVariableSetId],
-    });
-  }
   await initializeSessionStartAtomically(client.db, {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
@@ -280,13 +291,13 @@ const settleFailed = (grant: Grant, started: Started) => settle(grant, started, 
  * lifecycle row and turn the ones aimed at `targetSessionId` into pending
  * machine input on that parent.
  */
-async function deliverOutboxTo(targetSessionId: string): Promise<number> {
-  const rows = await claimPendingSessionSystemUpdateOutbox(client.db, 1_000);
+async function deliverOutboxTo(targetSessionId: string, db = client.db): Promise<number> {
+  const rows = await claimPendingSessionSystemUpdateOutbox(db, 1_000);
   let delivered = 0;
   for (const row of rows) {
     if (row.targetSessionId !== targetSessionId) continue;
     await addSessionSystemUpdateWithSourceMutation(
-      client.db,
+      db,
       {
         accountId: row.accountId,
         workspaceId: row.workspaceId,
@@ -439,6 +450,113 @@ async function recordHistoricalResult(
 }
 
 describe("child read acknowledgment on parent consumption", () => {
+  test("Code Mode whole-answer acknowledgment probes only the recorded child event under a generic plan", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { message: "Parent" });
+    const child = await startSession(grant, { parent, message: "Child" });
+    const output = 'A verified answer with a "quote".';
+    await settle(grant, child, "completed", output);
+    const [answer] = await shared.admin<{ sequence: number }[]>`
+      select sequence from session_events where session_id = ${child.session.id}
+        and type = 'turn.completed'`;
+    const identity = {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: parent.session.id,
+      turnId: parent.turn.id,
+    };
+    expect(
+      await recordConsumedChildAnswers(client.db, {
+        ...identity,
+        attemptId: parent.attemptId,
+        executionGeneration: parent.turn.executionGeneration,
+        via: "codemode",
+        children: [{ sessionId: child.session.id, sequences: [answer!.sequence] }],
+      }),
+    ).toEqual({ recorded: 1 });
+    expect(
+      await appendSessionHistoryItems(client.db, {
+        ...identity,
+        expectedAttemptId: parent.attemptId,
+        expectedExecutionGeneration: parent.turn.executionGeneration,
+        items: [
+          {
+            position: 1,
+            item: {
+              type: "function_call_result",
+              callId: "read-child",
+              output: JSON.stringify({ output }),
+            },
+          },
+        ],
+      }),
+    ).toBeTrue();
+    await shared.admin`
+      insert into session_events (account_id, workspace_id, session_id, sequence, type, payload, occurred_at)
+      select ${grant.accountId}, ${grant.workspaceId}, ${child.session.id}, n + cursor.last_sequence,
+        'turn.completed', jsonb_build_object('output', 'unrelated answer ' || n), now()
+      from generate_series(1, 5000) fixture(n)
+      cross join session_event_cursors cursor where cursor.session_id = ${child.session.id}`;
+    await shared.admin`analyze session_events`;
+    const connection = postgres(shared.appUrl, {
+      max: 1,
+      connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    });
+    const lookups: string[] = [];
+    const generic = drizzle(connection, {
+      schema,
+      logger: {
+        logQuery(query) {
+          if (query.startsWith("with turn as (") && query.includes("session_events answer")) {
+            lookups.push(query);
+          }
+        },
+      },
+    });
+    registerDbBinding(generic, { rlsStrategy: "force" });
+    try {
+      await generic.execute(sql`set plan_cache_mode = force_generic_plan`);
+      const [mode] = await generic.execute<{ plan_cache_mode: string }>(sql`show plan_cache_mode`);
+      expect(mode?.plan_cache_mode).toBe("force_generic_plan");
+      const settled = await applySessionTurnSettlement(generic, grant.workspaceId, {
+        ...identity,
+        attemptId: parent.attemptId,
+        triggerEventId: parent.turn.triggerEventId,
+        turnStatus: "completed",
+        sessionStatus: "idle",
+        activeTurnId: null,
+        events: [{ type: "turn.completed", payload: { output: "Parent is done" } }],
+      });
+      expect(settled.action).toBe("settled");
+      expect(await deliverOutboxTo(parent.session.id, generic)).toBe(1);
+      const [update] = await shared.admin<{ state: string }[]>`
+        select state from session_system_updates where session_id = ${parent.session.id}
+          and kind = 'child_terminal_result' and source_id = ${child.session.id}`;
+      expect(update?.state).toBe("superseded");
+      expect(lookups).toHaveLength(1);
+      type Plan = {
+        Alias?: string;
+        "Relation Name"?: string;
+        "Index Cond"?: string;
+        Plans?: Plan[];
+      };
+      const [explain] = await withWorkspaceSessionActivityRls(generic, grant.workspaceId, (tx) =>
+        tx.execute<{ "QUERY PLAN": { Plan: Plan }[] }>(
+          sql.raw(`explain (generic_plan, format json) ${lookups[0]}`),
+        ),
+      );
+      function findAnswer(plan: Plan): Plan | undefined {
+        if (plan.Alias === "answer" && plan["Relation Name"] === "session_events") return plan;
+        return plan.Plans?.map(findAnswer).find(Boolean);
+      }
+      const answerPlan = findAnswer(explain!["QUERY PLAN"][0]!.Plan);
+      expect(answerPlan?.["Index Cond"]).toMatch(/session_id\s*=/);
+      expect(answerPlan?.["Index Cond"]).toMatch(/sequence\s*=/);
+    } finally {
+      await connection.end();
+    }
+  });
+
   test.each([
     ["NUL", "Answer\u0000tail"],
     ["lone surrogate", "Answer\ud800tail"],
@@ -1006,10 +1124,10 @@ describe("child read acknowledgment on parent consumption", () => {
   });
 
   test("a child result inherits its exact parent-turn human and admits session personal resources", async () => {
-    const { grant, variableSetId } = await managedWorkspaceWithPersonalVariableSet();
+    const { grant, rigId } = await managedWorkspaceWithPersonalRig();
     const parent = await startSession(grant, {
       message: "orchestrate",
-      personalVariableSetId: variableSetId,
+      personalRigId: rigId,
     });
     const child = await startSession(grant, { parent, message: "work" });
     await settleIdle(grant, child);
@@ -1187,6 +1305,73 @@ describe("child read acknowledgment on parent consumption", () => {
     ).toEqual({ action: "stale", event: null });
   }, 240_000);
 
+  test("pre-claim recovery does not depend on event appends advancing the sessions projection", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await settleIdle(grant, child);
+    expect(await deliverOutboxTo(parent.session.id)).toBe(1);
+    await settleIdle(grant, parent);
+    const [pendingUpdate] = await shared.admin<Array<{ id: string }>>`
+      select id from session_system_updates
+      where session_id = ${parent.session.id} and state = 'pending'`;
+    if (!pendingUpdate) throw new Error("child result update was not pending");
+    const failed = await failSessionWorkBeforeAttemptClaim(client.db, grant.workspaceId, {
+      accountId: grant.accountId,
+      sessionId: parent.session.id,
+      workflowId: `session-${parent.session.id}`,
+      trigger: { kind: "next" },
+      error: "Agent turn admission failed before attempt claim.",
+    });
+    expect(failed.action).toBe("failed");
+    const [cursor] = await shared.admin<Array<{ last_sequence: number }>>`
+      select last_sequence from session_event_cursors where session_id = ${parent.session.id}`;
+    const failedSequence = cursor!.last_sequence;
+    // The event cursor is the sequence authority; sessions.last_sequence and
+    // updated_at are a compatibility projection event appends will stop
+    // writing. Emulate that: the projection write the event trigger makes (a
+    // nested trigger statement) leaves the session row unchanged.
+    await shared.admin.unsafe(`
+      create function test_skip_event_projection_write() returns trigger
+      language plpgsql as $fn$
+      begin
+        if pg_trigger_depth() > 1 then return old; end if;
+        return new;
+      end $fn$;
+      create trigger aaa_test_skip_event_projection_write before update on sessions
+      for each row execute function test_skip_event_projection_write();
+    `);
+    try {
+      const recovered = await recoverSessionWorkFailedBeforeAttemptClaim(
+        client.db,
+        grant.workspaceId,
+        {
+          accountId: grant.accountId,
+          sessionId: parent.session.id,
+          workflowId: `session-${parent.session.id}`,
+          operationId: `projection-recovery-${crypto.randomUUID()}`,
+          expectedFailureEventSequence: failedSequence,
+          expectedLastSequence: failedSequence,
+          failedUpdateIds: [pendingUpdate.id],
+        },
+      );
+      expect(recovered).toMatchObject({
+        action: "recovered",
+        restoredUpdateIds: [pendingUpdate.id],
+        event: { sequence: failedSequence + 1 },
+      });
+    } finally {
+      await shared.admin.unsafe(`
+        drop trigger aaa_test_skip_event_projection_write on sessions;
+        drop function test_skip_event_projection_write();
+      `);
+    }
+    const [row] = await shared.admin<Array<{ status: string; cursor: number }>>`
+      select s.status, c.last_sequence as cursor from sessions s
+      join session_event_cursors c on c.session_id = s.id where s.id = ${parent.session.id}`;
+    expect(row).toEqual({ status: "queued", cursor: failedSequence + 1 });
+  }, 240_000);
+
   test("child results from different causal humans are claimed in separate turns", async () => {
     const ownerGrant = await workspace();
     const otherGrant = {
@@ -1286,6 +1471,232 @@ describe("child read acknowledgment on parent consumption", () => {
       unreadFailedDescendants: 0,
       unreadDescendants: 0,
     });
+  });
+
+  /** What the rail shows `subjectId` about one parent's failed child. */
+  async function failureAttention(
+    grant: Grant,
+    subjectId: string,
+    parentId: string,
+    childId: string,
+  ) {
+    const listed = await listSessionsForSubject(client.db, grant.workspaceId, {
+      subjectId,
+      parentSessionId: null,
+      includeTotals: true,
+    });
+    const child = await getSessionForSubject(client.db, grant.workspaceId, childId, subjectId);
+    const stats = listed.sessions.find((session) => session.id === parentId)?.treeStats;
+    return {
+      unreadFailedDescendants: stats?.unreadFailedDescendants,
+      unreadDescendants: stats?.unreadDescendants,
+      projectFailed: listed.totals?.groups.reduce((sum, group) => sum + group.failed, 0),
+      childUnread: child?.unread,
+      childFailureHandled: child?.failureHandled ?? false,
+    };
+  }
+
+  test("a failure its parent agent consumed stays the agent's after later events and for every member", async () => {
+    const grant = await workspace();
+    const other = await member(grant);
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await settleFailed(grant, child);
+    expect(await deliverOutboxTo(parent.session.id)).toBe(1);
+    await settleIdle(grant, parent);
+    // Until the parent agent takes the failure, every member is asked to look.
+    for (const subjectId of [grant.subjectId, other]) {
+      expect(await failureAttention(grant, subjectId, parent.session.id, child.session.id)).toEqual(
+        {
+          unreadFailedDescendants: 1,
+          unreadDescendants: 1,
+          projectFailed: 1,
+          childUnread: true,
+          childFailureHandled: false,
+        },
+      );
+    }
+
+    await enqueueHumanTurn(grant, parent.session.id);
+    expect((await claim(grant, parent.session.id)).action).toBe("claimed");
+    // Staging incident shape: the failed child's workspace capture lands as a
+    // meaningful `workspace.revision.degraded` seconds after the parent's claim
+    // acknowledged the failure, so the child reads unread again.
+    await appendSessionEvents(client.db, grant.workspaceId, child.session.id, [
+      {
+        type: "workspace.revision.degraded",
+        payload: { reason: "repository_discovery_command_failed" },
+      },
+    ]);
+    // The child's own read state is unchanged (the new event is unread, and the
+    // other member never read anything), but neither the failure nor that late
+    // event reaches anyone through the parent.
+    for (const subjectId of [grant.subjectId, other]) {
+      expect(await failureAttention(grant, subjectId, parent.session.id, child.session.id)).toEqual(
+        {
+          unreadFailedDescendants: 0,
+          unreadDescendants: 0,
+          projectFailed: 0,
+          childUnread: true,
+          childFailureHandled: true,
+        },
+      );
+    }
+    const listed = await listSessionsForSubject(client.db, grant.workspaceId, {
+      subjectId: other,
+      parentSessionId: null,
+    });
+    expect(
+      listed.sessions.find((session) => session.id === parent.session.id)?.treeStats,
+    ).toMatchObject({ failedDescendants: 1, unreadFailedDescendants: 0 });
+  });
+
+  test("a new failure the parent has not taken yet asks again", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await settleFailed(grant, child);
+    expect(await deliverOutboxTo(parent.session.id)).toBe(1);
+    await settleIdle(grant, parent);
+    await enqueueHumanTurn(grant, parent.session.id);
+    const parentTurn = await claim(grant, parent.session.id);
+    expect(parentTurn.action).toBe("claimed");
+    expect(
+      (await failureAttention(grant, grant.subjectId, parent.session.id, child.session.id))
+        .childFailureHandled,
+    ).toBe(true);
+
+    // The child is prompted again and fails again; its new notice is pending
+    // on the parent, so this failure is nobody's yet.
+    await enqueueHumanTurn(grant, child.session.id);
+    const retried = await claim(grant, child.session.id);
+    if (retried.action !== "claimed") throw new Error("child retry was not claimed");
+    await settleFailed(grant, {
+      session: child.session,
+      turn: retried.turn,
+      attemptId: retried.attemptId,
+    });
+    expect(await deliverOutboxTo(parent.session.id)).toBe(1);
+    expect(
+      await failureAttention(grant, grant.subjectId, parent.session.id, child.session.id),
+    ).toEqual({
+      unreadFailedDescendants: 1,
+      unreadDescendants: 1,
+      projectFailed: 1,
+      childUnread: true,
+      childFailureHandled: false,
+    });
+  });
+
+  /** A parent that consumed its child's first failure; the child is retried. */
+  async function consumedFailureThenRetry(grant: Grant) {
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await settleFailed(grant, child);
+    expect(await deliverOutboxTo(parent.session.id)).toBe(1);
+    await settleIdle(grant, parent);
+    await enqueueHumanTurn(grant, parent.session.id);
+    expect((await claim(grant, parent.session.id)).action).toBe("claimed");
+    expect(
+      (await failureAttention(grant, grant.subjectId, parent.session.id, child.session.id))
+        .childFailureHandled,
+    ).toBe(true);
+    await enqueueHumanTurn(grant, child.session.id);
+    const retried = await claim(grant, child.session.id);
+    if (retried.action !== "claimed") throw new Error("child retry was not claimed");
+    return { parent, child, retried };
+  }
+
+  test("a new failure not yet delivered to the parent never inherits the old verdict", async () => {
+    const grant = await workspace();
+    const { parent, child, retried } = await consumedFailureThenRetry(grant);
+    await settleFailed(grant, {
+      session: child.session,
+      turn: retried.turn,
+      attemptId: retried.attemptId,
+    });
+    // The new failure's notice is still in the outbox (delivery not yet run or
+    // erroring); the earlier delivered failure must not decide this one.
+    expect(
+      await failureAttention(grant, grant.subjectId, parent.session.id, child.session.id),
+    ).toMatchObject({ unreadFailedDescendants: 1, projectFailed: 1, childFailureHandled: false });
+  });
+
+  test("a failure notice settled without the parent seeing it stays the person's", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await settleFailed(grant, child);
+    expect(await deliverOutboxTo(parent.session.id)).toBe(1);
+    for (const state of ["superseded", "cancelled", "failed"]) {
+      await shared.admin`
+        update session_system_updates set state = ${state}
+        where session_id = ${parent.session.id} and source_id = ${child.session.id}
+          and kind = 'child_terminal_result'`;
+      expect(
+        await failureAttention(grant, grant.subjectId, parent.session.id, child.session.id),
+      ).toMatchObject({ unreadFailedDescendants: 1, childFailureHandled: false });
+    }
+  });
+
+  test("a later turn the parent never heard about reopens the failure", async () => {
+    const grant = await workspace();
+    const { parent, child, retried } = await consumedFailureThenRetry(grant);
+    // Operator retirement shape: the retried turn ends failed without writing
+    // a new notice for the parent.
+    await shared.admin`
+      update session_turns set status = 'failed', active_attempt_id = null,
+        finished_at = clock_timestamp(), updated_at = clock_timestamp()
+      where id = ${retried.turn.id}`;
+    await shared.admin`update sessions set status = 'failed' where id = ${child.session.id}`;
+    expect(
+      (await failureAttention(grant, grant.subjectId, parent.session.id, child.session.id))
+        .childFailureHandled,
+    ).toBe(false);
+  });
+
+  test("a failure before the retry was claimed is handled once its parent takes it", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "work" });
+    await settleFailed(grant, child);
+    expect(await deliverOutboxTo(parent.session.id)).toBe(1);
+    await settleIdle(grant, parent);
+    const [episode] = await shared.admin<Array<{ dedupe_key: string }>>`
+      select dedupe_key from session_system_update_outbox
+      where source_session_id = ${child.session.id} and kind = 'child_terminal_result'`;
+    // Pins the key the handled-failure SQL rebuilds to recognize the failed turn.
+    expect(episode?.dedupe_key).toBe(childFailedTurnDedupeKey(child.session.id, child.turn.id));
+    await enqueueHumanTurn(grant, parent.session.id);
+    const parentTurn = await claim(grant, parent.session.id);
+    if (parentTurn.action !== "claimed") throw new Error("parent turn was not claimed");
+
+    // The retry fails before any attempt claims it.
+    await enqueueHumanTurn(grant, child.session.id);
+    const failed = await failSessionWorkBeforeAttemptClaim(client.db, grant.workspaceId, {
+      accountId: grant.accountId,
+      sessionId: child.session.id,
+      workflowId: `session-${child.session.id}`,
+      trigger: { kind: "next" },
+      error: "Agent turn admission failed before attempt claim.",
+      admissionFailure: { disposition: "permanent", code: "claim_invariant" },
+    });
+    expect(failed.action).toBe("failed");
+    expect(await deliverOutboxTo(parent.session.id)).toBe(1);
+    expect(
+      await failureAttention(grant, grant.subjectId, parent.session.id, child.session.id),
+    ).toMatchObject({ unreadFailedDescendants: 1, childFailureHandled: false });
+
+    await settleIdle(grant, {
+      session: parent.session,
+      turn: parentTurn.turn,
+      attemptId: parentTurn.attemptId,
+    });
+    await enqueueHumanTurn(grant, parent.session.id);
+    expect((await claim(grant, parent.session.id)).action).toBe("claimed");
+    expect(
+      await failureAttention(grant, grant.subjectId, parent.session.id, child.session.id),
+    ).toMatchObject({ unreadFailedDescendants: 0, childFailureHandled: true });
   });
 
   test("an acknowledgment already ahead of the consumed child is never regressed", async () => {
@@ -1563,10 +1974,10 @@ describe("child read acknowledgment on parent consumption", () => {
 test.each(["legacy", "current", "legacy-replay"] as const)(
   "a %s retained command result preserves exact causal human for personal resources",
   async (version) => {
-    const { grant, variableSetId } = await managedWorkspaceWithPersonalVariableSet();
+    const { grant, rigId } = await managedWorkspaceWithPersonalRig();
     const parent = await startSession(grant, {
       message: "run background work",
-      personalVariableSetId: variableSetId,
+      personalRigId: rigId,
     });
     const { accountId, workspaceId } = grant;
     const sessionId = parent.session.id,
@@ -1660,10 +2071,10 @@ test.each(["legacy", "current", "legacy-replay"] as const)(
 );
 
 test("an input wait timeout preserves exact waiting human for personal resources", async () => {
-  const { grant, variableSetId } = await managedWorkspaceWithPersonalVariableSet();
+  const { grant, rigId } = await managedWorkspaceWithPersonalRig();
   const parent = await startSession(grant, {
     message: "wait for work",
-    personalVariableSetId: variableSetId,
+    personalRigId: rigId,
   });
   await waitForSessionInputWithEvent(client.db, grant.workspaceId, parent.session.id, {
     reason: "waiting for CI",
@@ -1730,10 +2141,10 @@ async function connectedCommand(grant: Grant, parent: Started) {
 test.each(["session", "always"] as const)(
   "a Connected Machine result inherits only its %s personal grant",
   async (mode) => {
-    const { grant, variableSetId } = await managedWorkspaceWithPersonalVariableSet();
+    const { grant, rigId } = await managedWorkspaceWithPersonalRig();
     const parent = await startSession(grant, {
       message: "start command",
-      personalVariableSetId: variableSetId,
+      personalRigId: rigId,
       personalMode: mode,
     });
     const command = await connectedCommand(grant, parent);
@@ -1774,10 +2185,10 @@ test.each(["session", "always"] as const)(
 );
 
 test("a command successor cannot extend a once personal grant", async () => {
-  const { grant, variableSetId } = await managedWorkspaceWithPersonalVariableSet();
+  const { grant, rigId } = await managedWorkspaceWithPersonalRig();
   const parent = await startSession(grant, {
     message: "start command",
-    personalVariableSetId: variableSetId,
+    personalRigId: rigId,
     personalMode: "once",
   });
   const command = await connectedCommand(grant, parent);
@@ -1939,10 +2350,10 @@ async function recoverLegacyCausalUpdate(grant: Grant, parent: Started, sourceId
 }
 
 test("a command successor cannot revive a revoked personal grant", async () => {
-  const { grant, variableSetId } = await managedWorkspaceWithPersonalVariableSet();
+  const { grant, rigId } = await managedWorkspaceWithPersonalRig();
   const parent = await startSession(grant, {
     message: "start command",
-    personalVariableSetId: variableSetId,
+    personalRigId: rigId,
   });
   const command = await connectedCommand(grant, parent);
   await waitForCommands(grant, parent);

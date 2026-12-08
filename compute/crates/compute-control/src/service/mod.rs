@@ -31,13 +31,14 @@ use crate::store::{SandboxRow, Spec, Store, StoreError, Write, replace};
 use crate::view::{Refused, Target, Unplaced, View, shape_key};
 
 pub use holds::Depth;
-pub use moves::{Drained, Resize};
+pub use moves::{Drained, Leaving, Resize, leaving};
 pub use reach::Reached;
 pub use requests::request_digest;
 pub use templates::{COLLECT_EVERY, TEMPLATE_PREFIX, UNUSED_FOR};
 
 /// How a fleet sandbox sleeps when its create says nothing: the
-/// recommended ladder, with a checkpoint after every ten minutes it runs,
+/// recommended ladder, which keeps its memory in host RAM alone (ADR 36),
+/// with a checkpoint after every ten minutes it runs,
 /// counted from when the last one reached the store. That is a scheduling
 /// target, not a bound on loss: losing its host costs a sandbox what it did
 /// since the capture of its newest published copy, which its status reports
@@ -138,6 +139,10 @@ pub struct Settings {
     pub disk_mib: u64,
     /// How long a wake or connect may take in all.
     pub wake_within: Duration,
+    /// How long a create waits for the image it names while the release's
+    /// image of that name is built for the first time, as in a new fleet,
+    /// before it is answered unavailable for now (tried again).
+    pub build_within: Duration,
     /// The image a create that names none starts from.
     pub image: String,
     /// How a sandbox whose create says nothing sleeps.
@@ -214,6 +219,7 @@ impl Default for Settings {
             terms: LeaseTerms::RECOMMENDED,
             disk_mib: 1024,
             wake_within: Duration::from_secs(60),
+            build_within: Duration::from_secs(90),
             image: "base".into(),
             sleep: DEFAULT_SLEEP,
             images: crate::images::Images::default(),
@@ -327,6 +333,7 @@ impl<S: Store> Service<S> {
             memory_mib: u64::from(config.memory_request()),
             memory_max_mib: u64::from(config.memory_mib),
             cpu_millis: u64::from(config.cpu_request()),
+            vcpus: u64::from(config.vcpus),
             disk_mib: self
                 .settings
                 .disk_mib
@@ -390,6 +397,13 @@ impl<S: Store> Service<S> {
     /// sandbox's row as it is now, and writes the row if they change it.
     /// Returns what follows and the row as written, or `None` if the
     /// sandbox no longer exists.
+    ///
+    /// An adopt its host refused outright leaves the sandbox without an
+    /// owner again, under a new epoch, in the same write that records the
+    /// answer: that host holds nothing of it and never will under that
+    /// epoch, so whatever the caller does next (another host, or giving up
+    /// as a move to a full host does), the row never names an owner that
+    /// never took it.
     async fn settle(
         &self,
         id: Id,
@@ -427,6 +441,21 @@ impl<S: Store> Service<S> {
                     row.sends.send(change.set.epoch, stamp);
                 }
                 Next::Clear(change) => row.ownership = change.set,
+                Next::PlaceElsewhere if asked.op == Op::Adopt => {
+                    row.ownership = row.ownership.clear().set;
+                }
+                // It exists nowhere: its row goes, unless written meanwhile.
+                Next::Forget => {
+                    if self.store.delete(id, row.version).await? {
+                        tracing::info!(
+                            sandbox = %id,
+                            host = asked.host.0,
+                            "forgot a sandbox its host never held and nothing archived"
+                        );
+                        return Ok((next, None));
+                    }
+                    continue;
+                }
                 Next::Nothing | Next::PlaceElsewhere => {}
             }
             if (row.ownership, row.sends) == before {
@@ -434,10 +463,14 @@ impl<S: Store> Service<S> {
             }
             match replace(&*self.store, &mut row).await? {
                 Write::Done => return Ok((next, Some(row))),
-                // Written meanwhile, or about to be given to a host given
-                // up on meanwhile: the rules run again on the row as it is.
-                // (Only an insert finds its template gone.)
-                Write::Conflict | Write::OwnerLost | Write::TemplateGone => {}
+                // Its owner, which answered, was given up on since: the
+                // sandbox waits for it, and the answer changes nothing.
+                Write::OwnerLost => {
+                    return Ok((Next::Nothing, self.store.sandbox(id).await?));
+                }
+                // Written meanwhile: the rules run again on the row as it
+                // is. (Only an insert finds its template gone.)
+                Write::Conflict | Write::TemplateGone => {}
             }
         }
     }
@@ -618,6 +651,7 @@ impl<S: Store> Service<S> {
             sends: compute_fleet::Sends::default(),
             class: None,
             created_ms: now_ms(),
+            lost: None,
             version: 0,
         };
         Ok((row, demand))
@@ -687,8 +721,19 @@ impl<S: Store> Service<S> {
             if row.team != team {
                 return Err(Failure::NotFound);
             }
-            let Some(host) = row.ownership.owner else {
-                let change = row.ownership.clear();
+            // A host given up on keeps what it owned, waiting for it to
+            // come back; deleting the sandbox need not wait. Should it come
+            // back, it finds the sandbox gone and drops its copy.
+            let owner = match row.ownership.owner {
+                Some(host) if self.view.lost(host) && !self.renews(host).await? => None,
+                owner => owner,
+            };
+            let Some(host) = owner else {
+                let change = if row.ownership.owner.is_some() {
+                    row.ownership.lose()
+                } else {
+                    row.ownership.clear()
+                };
                 row.ownership = change.set;
                 if !replace(&*self.store, &mut row).await?.done() {
                     continue;
@@ -719,6 +764,33 @@ impl<S: Store> Service<S> {
         }
     }
 
+    /// Why a sandbox owned by `host`, which the view has no target for,
+    /// cannot be reached now, in words for whoever waits on it.
+    pub(super) fn unreachable(&self, host: HostId) -> String {
+        let Some(name) = self.view.name(host).filter(|_| self.view.lost(host)) else {
+            return "its host is not reachable".into();
+        };
+        format!(
+            "its host {name} stopped answering, and the sandbox waits for that host to come \
+             back rather than going back to its older stored copy and losing what was written \
+             since; if the host is gone for good, an operator can declare it gone, and the \
+             sandbox then goes on from that stored copy"
+        )
+    }
+
+    /// Whether the store counts `host` as not given up on, as it is now:
+    /// the view may lag a registration. A registration after this read
+    /// raises the version of every sandbox it keeps, so a write read
+    /// before it is refused.
+    async fn renews(&self, host: HostId) -> Result<bool, Failure> {
+        Ok(self
+            .store
+            .renewals()
+            .await?
+            .iter()
+            .any(|counted| counted.host == host))
+    }
+
     /// Has `host`, the owner, remove `row`'s sandbox, then deletes the row.
     /// False when the row should be read again.
     async fn remove_from(&self, row: &SandboxRow, host: HostId) -> Result<bool, Failure> {
@@ -736,11 +808,14 @@ impl<S: Store> Service<S> {
             .call(&target, Some(epoch), &request, REMOVE_WAIT)
             .await
             .map_err(|error| Failure::Unavailable(error.to_string()))?;
-        let gone = match answered.outcome() {
-            Outcome::Done => true,
+        let (gone, unheld) = match answered.outcome() {
+            Outcome::Done => (true, false),
             // Final only once no create or adopt sent under the epoch can
             // still land there.
-            Outcome::NotFound => row.sends.settled(self.settings.terms, epoch, answered.at()),
+            Outcome::NotFound => (
+                row.sends.settled(self.settings.terms, epoch, answered.at()),
+                true,
+            ),
             Outcome::Refused | Outcome::Other => match answered.code() {
                 Some(ErrorCode::Stale) => return Ok(false),
                 _ => return Err(host_failure(&answered)),
@@ -750,6 +825,19 @@ impl<S: Store> Service<S> {
             return Err(Failure::Unavailable(
                 "its host may still be creating it; try again in a few seconds".into(),
             ));
+        }
+        // A host that no longer holds the sandbox may have handed it off
+        // before the row heard, its copy published under this epoch: a
+        // removal it answers removes nothing stored. Leave a tombstone
+        // under the epoch, as a delete with no owner does, so no copy
+        // outlives its row with nothing to delete it.
+        if unheld && let Some(archive) = &self.archive {
+            match archive.delete_pointer(&row.id.to_string(), epoch).await {
+                Ok(()) => {}
+                // Adopted meanwhile: remove it from its new owner.
+                Err(compute_storage::Error::Fenced { .. }) => return Ok(false),
+                Err(error) => return Err(Failure::Archive(error.to_string())),
+            }
         }
         Ok(self
             .store

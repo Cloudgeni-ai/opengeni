@@ -10,11 +10,12 @@ import { isCodexProductModel } from "../../lib/session-model";
 import {
   subscriptionLimit,
   subscriptionPlanLabel,
+  subscriptionPlanWindows,
   subscriptionWindows,
   type SubscriptionLimit,
   type SubscriptionWindow,
 } from "../../lib/subscription-accounts";
-import type { BillingClass } from "../billing-class-mark";
+import { subscriptionProviderPresentation } from "../../lib/subscription-provider";
 import type {
   SubscriptionAccountMenuRow,
   SubscriptionAccountMenuUsage,
@@ -82,18 +83,7 @@ export type SubscriptionAccountState = {
   mutationError: string | null;
 };
 
-const PROVIDER: Record<string, { name: string; billingClass: BillingClass }> = {
-  codex: { name: "Codex", billingClass: "codex_subscription" },
-  claude: { name: "Claude", billingClass: "claude_subscription" },
-  xai: { name: "SuperGrok", billingClass: "supergrok_subscription" },
-};
-
-export function subscriptionProviderPresentation(provider: string): {
-  name: string;
-  billingClass: BillingClass;
-} {
-  return PROVIDER[provider] ?? { name: "Subscription", billingClass: "external" };
-}
+export { subscriptionProviderPresentation };
 
 const REFUSAL_COPY: Record<ModelAccountChoiceRefusal, string> = {
   inactive: "Unavailable",
@@ -164,14 +154,20 @@ export type SubscriptionAccountUsageView = {
   note: string | null;
 };
 
-/** The reading as the provider reported it: every window, labelled, never completed. */
+/**
+ * The reading as the provider reported it: every window, labelled, never
+ * completed. A window the plan keeps quiet (Ultra's 5h) shows only while it
+ * holds the account back; limits are read from every window.
+ */
 export function subscriptionAccountUsage(
   provider: string,
   usage: SubscriptionAccountUsage | null | undefined,
   now = Date.now(),
+  plan?: string | null,
 ): SubscriptionAccountUsageView {
-  const windows = subscriptionWindows(provider, usage?.windows ?? [], now);
-  const limit = subscriptionLimit(windows, usage?.exhaustedUntil ?? null, now);
+  const reported = subscriptionWindows(provider, usage?.windows ?? [], now);
+  const windows = subscriptionPlanWindows(provider, plan, reported);
+  const limit = subscriptionLimit(reported, usage?.exhaustedUntil ?? null, now);
   const until = time(limit.until);
   const observed = time(usage?.observedAt ?? null);
   return {
@@ -255,7 +251,9 @@ export function subscriptionAccountMenuContent(
         : current
           ? "Current account"
           : "Account selection";
-  const currentUsage = current ? subscriptionAccountUsage(provider, current.usage, now) : null;
+  const currentUsage = current
+    ? subscriptionAccountUsage(provider, current.usage, now, current.plan)
+    : null;
   const limitTone = currentUsage?.limit.reached || currentUsage?.limit.near;
   const tone: "ok" | "warn" | "bad" =
     current?.status === "needs_relogin" || current?.status === "error"
@@ -292,7 +290,7 @@ export function subscriptionAccountMenuContent(
     const rowUsage =
       account.id === current?.id || state.usageCheck === "checking"
         ? null
-        : subscriptionAccountUsage(provider, account.usage, now);
+        : subscriptionAccountUsage(provider, account.usage, now, account.plan);
     return {
       id: account.id,
       label,

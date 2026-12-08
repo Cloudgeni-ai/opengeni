@@ -59,9 +59,11 @@ describe("Knowledge surface", () => {
     ).toEqual({ entry: "8f2c1b9e-0d4a-4c1e-9b7a-1f2e3d4c5b6a" });
     const app = await source("App.tsx");
     expect(app).toContain("search={documentsRedirectSearch({ memory, authority })}");
-    // The Knowledge page applies the scope to the Library filter.
+    // The address's scope is the Library's own scope filter.
+    const library = await source("components/knowledge/knowledge-library.tsx");
+    expect(library).toMatch(/LIBRARY_SEARCH_PARAMS = \[\s*"q",\s*"scope",/u);
     const page = await source("components/knowledge/knowledge-page.tsx");
-    expect(page).toContain("setLibrary((current) => ({ ...current, scope: scopeLink }))");
+    expect(page).toContain("useListSearch(knowledgeLibraryKey(workspaceId), LIBRARY_SEARCH_PARAMS");
   });
 
   test("the page never shows the retired words", async () => {

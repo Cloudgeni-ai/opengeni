@@ -71,7 +71,10 @@ afterAll(async () => {
   await shared?.release();
 }, 180_000);
 
-function services(settings: Settings = SETTINGS): () => Promise<ActivityServices> {
+function services(
+  settings: Settings = SETTINGS,
+  observability = createObservability(settings, { component: "worker-test" }),
+): () => Promise<ActivityServices> {
   return async () => ({
     settings,
     db,
@@ -79,7 +82,7 @@ function services(settings: Settings = SETTINGS): () => Promise<ActivityServices
     runtime: null as never,
     objectStorage: null,
     documentServices: null as never,
-    observability: createObservability(settings, { component: "worker-test" }),
+    observability,
     wakeSessionWorkflow: null,
   });
 }
@@ -124,6 +127,9 @@ async function crashedAttemptFixture(
   options: {
     backgroundCommand?: boolean;
     outcome?: string;
+    /** The turn's status once the attempt closed. A final status finishes the
+     * turn; a resumable one (recovering) keeps it open. */
+    turnStatus?: string;
     keepHolder?: boolean;
     /** Modal native snapshots image the paused box; tar reads it file by file. */
     persistence?: "snapshot_directory" | "tar";
@@ -252,9 +258,16 @@ async function crashedAttemptFixture(
       expires_at = case when refcount - 1 = 0 then now() - interval '1 second' else expires_at end
       where id = ${lease!.id}`;
   }
-  // A later attempt of the same turn finished without touching the box.
-  await admin`update session_turns set status = 'completed', finished_at = now(),
-    active_attempt_id = null where id = ${attempt.turnId}`;
+  const turnStatus = options.turnStatus ?? "completed";
+  if (turnStatus === "recovering") {
+    // Paused: the turn resumes on a new attempt later.
+    await admin`update session_turns set status = 'recovering', active_attempt_id = null
+      where id = ${attempt.turnId}`;
+  } else {
+    // The turn ended (or a later attempt of it finished without touching the box).
+    await admin`update session_turns set status = ${turnStatus}, finished_at = now(),
+      active_attempt_id = null where id = ${attempt.turnId}`;
+  }
   await admin`update sessions set status = 'idle', active_turn_id = null
     where id = ${attempt.sessionId}`;
   return {
@@ -372,10 +385,13 @@ async function idleFor(fixture: Pick<Fixture, "workspaceId" | "leaseId">, minute
     where id = ${fixture.leaseId}`;
 }
 
-async function drain(fixture: Pick<Fixture, "workspaceId" | "sandboxGroupId" | "instanceId">) {
+async function drain(
+  fixture: Pick<Fixture, "workspaceId" | "sandboxGroupId" | "instanceId">,
+  observability?: ReturnType<typeof createObservability>,
+) {
   const spy = terminateSpy();
   const probes: string[] = [];
-  const activities = createSandboxLeaseActivities(services(), {
+  const activities = createSandboxLeaseActivities(services(SETTINGS, observability), {
     terminateBox: spy.fn,
     // The provider is alive: only a capture may lead to termination.
     probeDrainableProvider: async () => {
@@ -577,6 +593,37 @@ describe("requests left by a crashed worker", () => {
     expect((await orphanRow(fixture)).provider_outcome).toBe("rejected");
   }, 60_000);
 
+  test("a request a completed turn could not settle is handled the same way", async () => {
+    // A finished turn has no replacement attempt; before, its open request
+    // refused the drain until the provider deadline.
+    const fixture = await crashedAttemptFixture({ outcome: "completed" });
+    const { result, persisted, probes } = await drain(fixture);
+    expect(probes).toEqual([]);
+    expect(persisted).toEqual([true]);
+    expect(result.status).toBe("terminated");
+    expect((await orphanRow(fixture)).provider_outcome).toBe("rejected");
+  }, 60_000);
+
+  // Every way a turn ends leaves nothing that could settle its requests. The
+  // old outcome list missed these: each pinned its box until the provider
+  // deadline.
+  for (const [outcome, turnStatus, ending] of [
+    ["cancelled", "cancelled", "a turn the person stopped"],
+    ["superseded", "superseded", "a turn a steer replaced"],
+    ["interrupted_recoverable", "completed", "a turn that finished after a paused attempt"],
+    ["requires_action", "completed", "a turn that finished after waiting for a person"],
+    ["waiting_capacity", "failed", "a turn that failed after waiting for capacity"],
+  ] as const) {
+    test(`a request left by ${ending} is handled the same way`, async () => {
+      const fixture = await crashedAttemptFixture({ outcome, turnStatus });
+      const { result, persisted, probes } = await drain(fixture);
+      expect(probes).toEqual([]);
+      expect(persisted).toEqual([true]);
+      expect(result.status).toBe("terminated");
+      expect((await orphanRow(fixture)).provider_outcome).toBe("rejected");
+    }, 60_000);
+  }
+
   test("a tar-style capture keeps an orphaned request as a blocker", async () => {
     // A file-by-file read of the running box could publish torn state as the
     // complete final archive; only point-in-time captures run around it.
@@ -675,14 +722,17 @@ describe("requests left by a crashed worker", () => {
   }, 60_000);
 
   test("a request whose owner may still be draining keeps fencing the box", async () => {
-    // Pause/Steer may drop the turn holder eagerly while the live activity is
-    // still draining its request: that attempt does not close lease-lost.
-    const cancelled = await crashedAttemptFixture({ outcome: "cancelled" });
-    const cancelledDrain = await drain(cancelled);
-    expect(cancelledDrain.persisted).toEqual([]);
-    expect(cancelledDrain.probes).toEqual(["alive"]);
-    expect(cancelledDrain.result.status).toBe("skipped");
-    expect((await orphanRow(cancelled)).settled_at).toBeNull();
+    // Pause drops the turn holder eagerly while the live activity may still
+    // be draining its request, and the turn resumes later: nothing marks it.
+    const paused = await crashedAttemptFixture({
+      outcome: "interrupted_recoverable",
+      turnStatus: "recovering",
+    });
+    const pausedDrain = await drain(paused);
+    expect(pausedDrain.persisted).toEqual([]);
+    expect(pausedDrain.probes).toEqual(["alive"]);
+    expect(pausedDrain.result.status).toBe("skipped");
+    expect((await orphanRow(paused)).settled_at).toBeNull();
 
     // A lease-lost attempt whose holder still exists keeps the box (the holder
     // itself also blocks; the predicate's holder clause is defence in depth).
@@ -723,9 +773,37 @@ describe("requests left by a crashed worker", () => {
 
   test("a tar-style capture of a running box keeps a dead API request as a blocker", async () => {
     const fixture = await deadApiRequestFixture({ persistence: "tar" });
-    const { result, persisted } = await drain(fixture);
+    const observability = createObservability(SETTINGS, { component: "worker-test" });
+    const logged: { message: string; attributes: Record<string, unknown> }[] = [];
+    const counted: { name: string; labels?: Record<string, string> }[] = [];
+    const info = observability.info.bind(observability);
+    const incrementCounter = observability.incrementCounter.bind(observability);
+    observability.info = (message, attributes) => {
+      logged.push({ message, attributes: { ...attributes } });
+      info(message, attributes);
+    };
+    observability.incrementCounter = (input) => {
+      counted.push({ name: input.name, ...(input.labels ? { labels: input.labels } : {}) });
+      incrementCounter(input);
+    };
+    const { result, persisted } = await drain(fixture, observability);
     expect(persisted).toEqual([]);
-    expect(result.status).toBe("skipped");
+    // A drain that leaves the box running says why, on every pass.
+    expect(result).toEqual({ status: "skipped", reason: "mutation_in_progress" });
+    const skipLog = logged.find((entry) => entry.message === "sandbox reaper: drain skipped");
+    expect(skipLog?.attributes).toMatchObject({
+      sandboxGroupId: fixture.sandboxGroupId,
+      leaseEpoch: EPOCH,
+      backend: "modal",
+      reason: "mutation_in_progress",
+      blocker: "open_request",
+      openRequestCount: 1,
+      openRequestIds: fixture.orphanId,
+    });
+    expect(counted).toContainEqual({
+      name: "opengeni_sandbox_drain_skipped_total",
+      labels: { backend: "modal", reason: "mutation_in_progress" },
+    });
     expect((await orphanRow(fixture)).settled_at).toBeNull();
   }, 60_000);
 });

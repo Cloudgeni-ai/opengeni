@@ -9,6 +9,7 @@ import {
   assertWorkspaceModelPolicyAllows,
   canonicalConfiguredModel,
   createAndStartSessionWithOutcome,
+  fitInheritedReasoningEffort,
   recordWorkspaceUsage,
   resolveCatalogSettings,
 } from "@opengeni/core";
@@ -19,6 +20,7 @@ import {
   type SiteAuthMaintenanceClaim,
 } from "@opengeni/db";
 import { agentRunAdmissionDenial } from "@opengeni/core";
+import { withActivityLivenessHeartbeat } from "./activity-liveness";
 import type { ControlActivityServices } from "./types";
 
 export const SITE_AUTH_MAINTENANCE_CLAIM_TIMEOUT_MS = 10 * 60 * 1_000;
@@ -72,13 +74,19 @@ export function createSiteAuthMaintenanceActivities(
   const assertModelPolicy = options.assertModelPolicy ?? assertWorkspaceModelPolicyAllows;
 
   async function maintainSiteAuthConnections(): Promise<MaintainSiteAuthConnectionsResult> {
+    const result: MaintainSiteAuthConnectionsResult = { claimed: 0, started: 0, deferred: 0 };
+    return await withActivityLivenessHeartbeat(
+      () => ({ ...result }),
+      async () => await maintainSiteAuthConnectionsPass(result),
+    );
+  }
+
+  async function maintainSiteAuthConnectionsPass(
+    result: MaintainSiteAuthConnectionsResult,
+  ): Promise<MaintainSiteAuthConnectionsResult> {
     const service = await services();
     const claims = await claim(service.db, { claimTimeoutMs, limit: batchSize });
-    const result: MaintainSiteAuthConnectionsResult = {
-      claimed: claims.length,
-      started: 0,
-      deferred: 0,
-    };
+    result.claimed = claims.length;
     for (const maintenance of claims) {
       try {
         await dispatchMaintenanceSession(service, maintenance, {
@@ -142,7 +150,11 @@ async function dispatchMaintenanceSession(
     requestedAgentRuns: 1,
   });
   if (denial) throw new Error(`site auth maintenance admission denied: ${denial}`);
-  const reasoningEffort = catalogSettings.openaiReasoningEffort;
+  const reasoningEffort = fitInheritedReasoningEffort(
+    catalogSettings,
+    model,
+    catalogSettings.openaiReasoningEffort,
+  );
   const turnExecutionPolicy = resolveTurnExecutionPolicyV1(catalogSettings, {
     modelId: model,
     requestedModelId: null,

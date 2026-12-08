@@ -1,9 +1,10 @@
-import { wakePhraseSetupAvailable } from "@opengeni/react-native";
 import { useNativeTimelineTheme } from "@opengeni/react-native/timeline";
 import Constants from "expo-constants";
 import { Stack, router } from "expo-router";
-import { Alert } from "react-native";
+import { Alert, Platform } from "react-native";
 import { useAccount, usePickAccount } from "@/account";
+import { useAiConsent, useAiConsentSnapshot } from "@/ai-consent";
+import { aiProvidersRow } from "@/ai-consent-settings";
 import { setAppearance, useAppearancePreference, type AppearancePreference } from "@/appearance";
 import { serverLabel } from "@/account-store";
 import {
@@ -18,11 +19,18 @@ import {
 } from "@/notifications";
 import { SettingsList } from "@/settings-list";
 import type { SettingsSection } from "@/settings-model";
+import {
+  ACCOUNT_ROW_TITLE,
+  callsSettingsSection,
+  ORGANIZATION_SETTINGS_SUBTITLE,
+} from "@/settings-calls";
 import { dismissToHome } from "@/navigation";
 import { startFeedback } from "@/feedback/draft";
 import { setShakeToSendFeedback, useShakeToSendFeedback } from "@/feedback/preference";
+import { isPublicIosApp, openOpengeniPrivacyPolicy } from "@/store-review";
 import { AppThemeProvider } from "@/theme";
-import { callAssistantName } from "@/wake-phrase";
+import { useVoiceCommands } from "@/voice-commands";
+import { callAssistantName, offerWakePhraseSetup, voiceCommandRequest } from "@/wake-phrase";
 import { openOnWeb, webPaths } from "@/web-links";
 
 export default function SettingsScreen() {
@@ -41,13 +49,17 @@ function Settings() {
   const appearance = useAppearancePreference();
   const shakeToSendFeedback = useShakeToSendFeedback();
   const { target: outsideCallTarget, pinned: pinnedCallSession } = useOutsideCallPreferences();
-  const { accounts, account, workspace, organizations, signOut } = useAccount();
+  const { accounts, account, workspace, workspaces, organizations, signOut } = useAccount();
+  const voiceCommands = useVoiceCommands();
   const pickAccount = usePickAccount();
   const inbox = useInboxSettings();
   const { notifications, agentCalls } = useNotificationSettingsSections(inbox);
   const inboxSettings = inboxSettingsSections(inbox);
   const org = organizations.find((each) => each.accountId === workspace?.accountId);
   const multipleServers = new Set(accounts.map((each) => each.baseUrl)).size > 1;
+  const aiProviders = aiProvidersRow(useAiConsentSnapshot(useAiConsent()), () =>
+    router.push("/ai-providers"),
+  );
 
   const confirmSignOut = () => {
     if (!account) return;
@@ -60,7 +72,9 @@ function Settings() {
           text: "Sign out",
           style: "destructive",
           onPress: () => {
-            void signOut(account.id).then(() => dismissToHome());
+            void signOut(account.id).then((signedOut) => {
+              if (signedOut) dismissToHome();
+            });
           },
         },
       ],
@@ -114,7 +128,7 @@ function Settings() {
                 kind: "external" as const,
                 id: "organization-settings",
                 title: "Organization settings",
-                subtitle: "Members, billing, models and plugins",
+                subtitle: ORGANIZATION_SETTINGS_SUBTITLE,
                 symbol: "building.2" as const,
                 onPress: () =>
                   openOnWeb(account.baseUrl, webPaths.organizationSettings(workspace.id)),
@@ -158,42 +172,61 @@ function Settings() {
         : "Choose one with “Take calls here” in a session's menu",
     },
   ];
-  sections.push({
-    id: "calls",
-    title: "Calls from outside the app",
-    footer:
-      "Applies to calls from the Phone app's recents, Siri, the home-screen action and Shortcuts (opengeni://call). Calling from a session always talks to that session.",
-    rows: callTargets.map((each) => ({
-      kind: "choice" as const,
-      id: `calls-${each.id}`,
-      title: each.title,
-      subtitle: each.subtitle,
-      selected: outsideCallTarget === each.id,
-      onPress: () => {
-        if (each.id === "pinned" && !pinnedCallSession) {
+  sections.push(
+    callsSettingsSection({
+      targets: callTargets,
+      selected: outsideCallTarget,
+      onChoose: (id) => {
+        if (id === "pinned" && !pinnedCallSession) {
           Alert.alert(
             "Choose a session first",
             "Open the session you want to call, tap its ⋯ menu and choose “Take calls here”.",
           );
           return;
         }
-        setOutsideCallTarget(each.id);
+        setOutsideCallTarget(id);
       },
-    })),
-  });
-  if (wakePhraseSetupAvailable()) {
+      wakePhraseName: offerWakePhraseSetup() ? callAssistantName() : null,
+      onSetUpWakePhrase: () => router.push("/wake-phrase"),
+    }),
+  );
+  if (account) {
+    const ios = Platform.OS === "ios";
     sections.push({
-      id: "wake-phrase",
-      footer: `Say a phrase of your own, like “Hey ${callAssistantName()}”, and a call starts without touching the phone.`,
-      rows: [
-        {
-          kind: "action",
-          id: "wake-phrase",
-          title: `Set up “Hey ${callAssistantName()}”`,
-          symbol: "waveform",
-          onPress: () => router.push("/wake-phrase"),
-        },
-      ],
+      id: "voice-commands",
+      title: "Voice commands",
+      footer: voiceCommands.length
+        ? ios
+          ? `Say “${voiceCommandRequest("<name>")}” to Siri to call that chat. Works only while your phone is unlocked.`
+          : `Touch and hold the ${callAssistantName()} icon to call one of these chats. Works only while your phone is unlocked.`
+        : `Call a chat by name. To add one, open the chat, tap ⋯ and choose “Add voice command”.`,
+      rows: voiceCommands.length
+        ? voiceCommands.map((each) => {
+            const elsewhere =
+              each.workspaceId !== workspace?.id
+                ? workspaces.find((candidate) => candidate.id === each.workspaceId)?.name
+                : undefined;
+            // The chat's title only when it says more than the name does.
+            const chat =
+              each.chatTitle && each.chatTitle !== each.name ? each.chatTitle : undefined;
+            const subtitle = [chat, elsewhere].filter(Boolean).join(" · ");
+            return {
+              kind: "navigate" as const,
+              id: `voice-command-${each.id}`,
+              title: each.name,
+              ...(subtitle ? { subtitle } : {}),
+              ...(each.missing ? { detail: "Chat deleted", detailTone: "danger" as const } : {}),
+              onPress: () =>
+                router.push({ pathname: "/voice-command", params: { command: each.id } }),
+            };
+          })
+        : [
+            {
+              kind: "navigate" as const,
+              id: "voice-commands-empty",
+              title: "No voice commands yet",
+            },
+          ],
     });
   }
   if (account) {
@@ -227,16 +260,45 @@ function Settings() {
         {
           kind: "external",
           id: "security",
-          title: "Security and sign-in",
+          title: ACCOUNT_ROW_TITLE,
           symbol: "key",
           onPress: () => openOnWeb(account.baseUrl, webPaths.security()),
         },
+        ...(aiProviders ? [aiProviders] : []),
         {
           kind: "destructive",
           id: "sign-out",
           title: "Sign out",
           symbol: "rectangle.portrait.and.arrow.right",
           onPress: confirmSignOut,
+        },
+      ],
+    });
+    sections.push({
+      id: "delete-account",
+      rows: [
+        {
+          kind: "destructive",
+          id: "delete-account",
+          title: "Delete account",
+          symbol: "trash",
+          onPress: () => router.push("/delete-account"),
+        },
+      ],
+    });
+  }
+
+  if (isPublicIosApp()) {
+    sections.push({
+      id: "about",
+      title: "About Opengeni",
+      rows: [
+        {
+          kind: "external",
+          id: "privacy-policy",
+          title: "Privacy policy",
+          symbol: "hand.raised",
+          onPress: openOpengeniPrivacyPolicy,
         },
       ],
     });

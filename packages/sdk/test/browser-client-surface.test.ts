@@ -9,15 +9,6 @@ import { OpenGeniDocumentAuthorityClient } from "../src/document-authority";
 const repoRoot = path.resolve(import.meta.dir, "../../..");
 const clientPath = path.join(repoRoot, "packages/sdk/src/client.ts");
 
-// Backend-first automatic top-ups ship before their separately owned billing UI.
-// Remove each exact classification when its browser consumer lands; the equality
-// check below still rejects unclassified additions and stale unused entries.
-const pendingBillingAutoTopUpMethods = [
-  "getBillingAutoTopUp",
-  "updateBillingAutoTopUp",
-  "createBillingAutoTopUpSetupSession",
-];
-
 // These methods predate the browser-specific entry. Keep the list explicit so
 // removing legacy surface tightens the boundary, while adding a browser-unused
 // method to the eager client fails review until it moves to a focused subpath.
@@ -40,13 +31,20 @@ const legacyBrowserUnusedMethods = [
   "diffWorkspaceInstructionPolicyRevisions",
   "exportWorkspaceState",
   "getCompanyProfileRevision",
+  // The retired organization identity: the web app no longer reads or edits it.
+  "getCompanyProfileAgentPolicy",
+  "listCompanyProfile",
+  "updateCompanyProfile",
+  "updateCompanyProfileAgentPolicy",
   "getDocumentBase",
   "getDocumentOriginalFile",
   "getLatestEventResult",
   "getLatestStartedTurn",
   // Shared Insights methods are adopted by the separately owned Insights UI.
-  "getWorkspaceInsightsUsage",
   "getOrganizationInsightsUsage",
+  // The overloaded Insights call-list API predates this boundary too. Erasing
+  // type signatures must not mistake its overloads for runtime consumers.
+  "listInsightsCalls",
   // Keep the existing summary/workspace reads available to SDK callers after
   // Insights moved to getOrganizationModelUsage.
   "getOrganizationUsageSummary",
@@ -138,6 +136,23 @@ const integrationMethods = [
   "querySiteSql",
   "resetSiteSql",
   "runSiteSqlQuery",
+  // App data sync management for hosts and scripts; agents use the
+  // app_sync_* tools and Apps read status through the Site runtime.
+  "createAppSync",
+  "deleteAppSync",
+  "getAppSyncOptInReview",
+  "getAppSyncStatus",
+  "listAppSyncs",
+  "runAppSync",
+  "setAppSyncOptIn",
+  "updateAppSync",
+  // App webhook management for hosts and scripts; agents use the
+  // app_webhook_* tools. Apps notify through the Site runtime (site.notify).
+  "createAppWebhook",
+  "deleteAppWebhook",
+  "listAppWebhooks",
+  "notifyFromApp",
+  "updateAppWebhook",
   // The workspace default limit profile for published Sites, for hosts and
   // admin scripts; the web console sets limits per Site.
   "getSiteLimitProfile",
@@ -148,14 +163,20 @@ const integrationMethods = [
   "listOfficeWorkbooks",
 ];
 
-// The native app exchanges its sign-in code, signs out and manages its push
-// device through the public client. The web app only starts the authorization.
+// The native app exchanges its sign-in code, signs out and manages push and
+// AI processing consent through the public client. The web app only starts the
+// authorization (and approves a relayed one); Excel creates and polls its relay.
 const nativeAppMethods = [
   "answerAgentCall",
+  "createNativeAppRelay",
   "declineAgentCall",
   "exchangeNativeAppCode",
+  "getAiProcessingConsent",
+  "grantAiProcessingConsent",
+  "withdrawAiProcessingConsent",
   "getAgentCall",
   "getNativePushDevice",
+  "pollNativeAppRelay",
   "registerNativePushDevice",
   "signOutNativeApp",
   "unregisterNativePushDevice",
@@ -164,6 +185,10 @@ const nativeAppMethods = [
 // A product embedding Opengeni states, from its backend as the person, which
 // of their phones it rings for agent calls; no Opengeni browser surface uses it.
 const embeddingProductMethods = ["getAgentCallHostPhones", "setAgentCallHostPhones"];
+
+// App server code runs with logs are read by the app's chat agent
+// (`app_server_runs`) and SDK consumers; the console shows only the status line.
+const appServerRunMethods = ["listAppServerRuns"];
 
 // #3470 retired the preference editor and learning/onboarding hooks, not their
 // public SDK contracts. Preserve these existing browser methods for old bundles
@@ -178,6 +203,7 @@ const retiredSettingsMethods = [
   "listPreferenceRegistry",
   "listWorkspaceInstructionPolicyOnboardingProposals",
   "rejectPreferenceRegistryProposal",
+  "removeOrganizationSkill",
   "supersedePreferenceRegistry",
   // The personal-fallback opt-in is retired (a person turns their own
   // subscription on per workspace instead); the read stays for SDK callers.
@@ -199,17 +225,45 @@ const pendingModelAccountMethods = ["getOrganizationModelAccountSettings"];
 // Organization credit alerts land as a backend/SDK slice before the separately
 // owned billing settings and inbox UI. Remove each classification when that
 // browser consumer lands; the exact equality below enforces the handoff.
-const pendingBillingAlertMethods = [
-  "getBillingAlertSettings",
-  "updateBillingAlertSettings",
-  "listBillingCreditNotifications",
-  "markBillingCreditNotificationRead",
+const pendingBillingAlertMethods = ["listBillingCreditNotifications"];
+
+// The Agents page has no revision history view yet; agent revisions are read
+// by SDK callers. Remove the entry when a browser consumer lands.
+const pendingAgentsMethods = ["listAgentRevisions"];
+
+// A shared agent is in every linked Slack workspace, so the web neither places
+// it in one Slack workspace nor takes it out of one; the methods stay for
+// existing callers (put places it, delete answers why it cannot leave).
+const alwaysAvailableAgentSlackMethods = [
+  "deleteAgentSlackAvailability",
+  "putAgentSlackAvailability",
+];
+
+// The Agents page replaced the Bot templates and Slack agents screens, so the
+// web calls the /agents methods instead. The legacy methods stay on the SDK for
+// existing callers until the contract step removes them.
+const retiredLegacyAgentScreenMethods = [
+  "createBotTemplate",
+  "createOpenGeniSlackAgent",
+  "deleteBotTemplate",
+  "deleteOpenGeniSlackAgent",
+  "getBotTemplate",
+  "listBotTemplates",
+  "listOpenGeniSlackAgentChannels",
+  "postOpenGeniSlackAgentIntro",
+  "updateBotTemplate",
+  "updateOpenGeniSlackAgent",
+  "updateOrganizationSkillReach",
 ];
 
 // Chat share links: the public share page reads a link without the SDK (no
 // credentials, no SDK bundle for someone without an account), and listing a
 // person's links is offered to the agent and SDK callers, not a web screen yet.
 const chatShareLinkMethods = ["getSharedSession", "listSessionShareLinks"];
+
+// A chat's Linked items: agents add them with a tool and API callers with the
+// SDK; the web panel only lists and removes them.
+const sessionLinkApiMethods = ["addSessionLink"];
 
 // #6256 deleted the unreachable web components that called these (the Atlassian
 // source dialog, schedule Slack posting and sandbox artifact download). The
@@ -222,7 +276,12 @@ const retiredDeadWebComponentMethods = [
   // dialog; these routes now answer 410 for existing callers.
   "browseGoogleDriveFacetSource",
   "saveGoogleDriveFacetSource",
+  "saveOrganizationSkill",
 ];
+
+// SDK callers read one page of the workspace list; the web reads the whole
+// list through listWorkspaces(). Remove it when a browser consumer lands.
+const workspacePageMethods = ["listWorkspacesPage"];
 
 function countIdentifier(source: string, identifier: string): number {
   const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -230,6 +289,9 @@ function countIdentifier(source: string, identifier: string): number {
 }
 
 function browserUnusedMethods(clientSource: string, browserSource: string): string[] {
+  // A method named in a public projection type is not a runtime call. Count
+  // references after erasing types so adding typed views cannot hide unused API.
+  const runtimeSource = new Bun.Transpiler({ loader: "ts" }).transformSync(clientSource);
   const methodNames = [
     ...clientSource.matchAll(/^  (?:async )?([A-Za-z_$][A-Za-z0-9_$]*)\(/gm),
   ].map((match) => match[1]!);
@@ -237,7 +299,7 @@ function browserUnusedMethods(clientSource: string, browserSource: string): stri
     .filter(
       (methodName) =>
         countIdentifier(browserSource, methodName) === 0 &&
-        countIdentifier(clientSource, methodName) === 1,
+        countIdentifier(runtimeSource, methodName) === 1,
     )
     .sort();
 }
@@ -258,6 +320,12 @@ async function readBrowserProductionSources(): Promise<string> {
 }
 
 describe("browser client runtime surface", () => {
+  test("session model defaults are on the public integration client, not the browser client", () => {
+    const options = { baseUrl: "https://api.example.test" };
+    expect(new OpenGeniClient(options).setSessionModelSettings).toBeFunction();
+    expect(new OpenGeniBrowserClient(options)).not.toHaveProperty("setSessionModelSettings");
+  });
+
   test.each(["getOrganizationApiKey", "updateOrganizationApiKey"] as const)(
     "keeps %s on all non-browser public clients but out of the browser client",
     (methodName) => {
@@ -289,13 +357,18 @@ describe("browser client runtime surface", () => {
         ...integrationMethods,
         ...nativeAppMethods,
         ...embeddingProductMethods,
+        ...appServerRunMethods,
         ...retiredSettingsMethods,
         ...retiredGoogleDriveNativeMethods,
         ...pendingModelAccountMethods,
-        ...pendingBillingAutoTopUpMethods,
         ...pendingBillingAlertMethods,
+        ...pendingAgentsMethods,
+        ...alwaysAvailableAgentSlackMethods,
+        ...retiredLegacyAgentScreenMethods,
         ...chatShareLinkMethods,
+        ...sessionLinkApiMethods,
         ...retiredDeadWebComponentMethods,
+        ...workspacePageMethods,
       ].sort(),
     );
   });
@@ -306,10 +379,16 @@ describe("browser client runtime surface", () => {
       readBrowserProductionSources(),
     ]);
     const baseline = browserUnusedMethods(clientSource, browserSource);
-    const extendedClient = `${clientSource}\n  async unclassifiedSdkMethod() {}\n`;
+    const extendedClient = `${clientSource}\nclass ExtraClient {\n  async unclassifiedSdkMethod() {}\n}\n`;
     expect(browserUnusedMethods(extendedClient, browserSource)).toEqual(
       [...baseline, "unclassifiedSdkMethod"].sort(),
     );
+    expect(
+      browserUnusedMethods(
+        `${extendedClient}\ntype Projection = Pick<ExtraClient, "unclassifiedSdkMethod">;`,
+        browserSource,
+      ),
+    ).toEqual([...baseline, "unclassifiedSdkMethod"].sort());
     expect(
       browserUnusedMethods(extendedClient, `${browserSource}\nclient.unclassifiedSdkMethod();`),
     ).toEqual(baseline);

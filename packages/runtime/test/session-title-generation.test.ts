@@ -72,7 +72,7 @@ function chatCompletion(content: string | null, finishReason: string) {
 
 async function generateThroughResolvedChatModel(
   respond: (request: CapturedRequest) => Response,
-  options: { reasoningEffort?: "low" } = {},
+  options: { reasoningEffort?: "low"; titleInstructions?: string } = {},
 ) {
   const upstream = providerServer(respond);
   const settings = testSettings({ sandboxBackend: "none" });
@@ -146,6 +146,26 @@ describe("session title generation", () => {
     );
   });
 
+  test("the host's title instructions follow the unchanged fixed rules", async () => {
+    const titleInstructions =
+      "If the messages have no clear language, write the title in Norwegian bokmål.";
+    const { requests } = await generateThroughResolvedChatModel(
+      () => chatCompletion("Kubernetes-pod krasjer", "stop"),
+      { titleInstructions },
+    );
+
+    expect(requests[0]!.body.messages).toEqual([
+      {
+        role: "system",
+        content: `${SESSION_TITLE_GENERATION_INSTRUCTIONS}\n\n${titleInstructions}`,
+      },
+      {
+        role: "user",
+        content: "My pod keeps crashing in Kubernetes, can you help me debug it?",
+      },
+    ]);
+  });
+
   for (const answer of [
     SESSION_TITLE_NOT_YET,
     `"${SESSION_TITLE_NOT_YET}"`,
@@ -170,6 +190,20 @@ describe("session title generation", () => {
 
     expect(result.title).toBe("NO_TITLE Sentinel Handling");
   });
+
+  for (const [answer, title] of [
+    ["Filer på skrivebordet_TITLE", "Filer på skrivebordet"],
+    ["Filer på skrivebordet NO_TITLE", "Filer på skrivebordet"],
+    ["Filer på skrivebordet_NO_TITLE.", "Filer på skrivebordet"],
+  ] as const) {
+    test(`a title ending in a piece of the no-title answer drops the piece (${JSON.stringify(answer)})`, async () => {
+      const { result } = await generateThroughResolvedChatModel(() =>
+        chatCompletion(answer, "stop"),
+      );
+
+      expect(result.title).toBe(title);
+    });
+  }
 
   test("a capped response with only reasoning yields no title", async () => {
     const { result } = await generateThroughResolvedChatModel(() => chatCompletion(null, "length"));

@@ -57,3 +57,10 @@ export const ListBillingCreditNotificationsResponse = z.object({
 export type ListBillingCreditNotificationsResponse = z.infer<
   typeof ListBillingCreditNotificationsResponse
 >;
+
+// Plain helpers with no schemas, so the inbox can link to usage without loading these.
+export {
+  BILLING_CREDIT_USAGE_KINDS,
+  billingCreditUsagePath,
+  isBillingCreditUsageKind,
+} from "./billing-credit-usage-path";

@@ -1,18 +1,25 @@
 import type { z } from "zod";
 import { parseRequestBody } from "../http/request-body";
-import { attachedBrowserViewer } from "../attached-browser-viewer";
+import { attachedBrowserUnavailableError, attachedBrowserViewer } from "../attached-browser-viewer";
 import { computerCursorIdentity } from "./computer-cursor-identity";
 import {
   assertEphemeralBrowserCreateEnabled,
   ephemeralBrowserPartition,
 } from "../browser-ephemeral";
+import { logStalledBrowserFrames } from "../browser-frame-health";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  sandboxComputePolicy,
   environmentsEncryptionKeyBytes,
   resolveFirstPartyDelegationSecret,
   resolveStreamTokenSecret,
   sandboxWarmRateMicrosPerSecond,
 } from "@opengeni/config";
+import {
+  sandboxActingPerson,
+  sandboxComputeRefusal,
+  sandboxComputeStandingFallbackObserver,
+} from "../sandbox/compute-bounds";
 import {
   BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX,
   EPHEMERAL_CHROMIUM_DRIVER_ID,
@@ -31,6 +38,7 @@ import {
   BrowserDownload,
   BrowserDownloadSaveRequest,
   BrowserDownloadSaveResponse,
+  BrowserDownloadSaveProgress,
   BrowserRecordingSaveProgress,
   BrowserRecordingSaveRequest,
   BrowserRecordingSaveResponse,
@@ -73,6 +81,8 @@ import {
   type BrowserWorkingCopyAdoption as BrowserWorkingCopyAdoptionValue,
   type BrowserWorkingCopyRefusal as BrowserWorkingCopyRefusalValue,
   type FileAsset,
+  type BrowserWorkspaceFileAuthority,
+  isPortableUploadFilename,
   type CreateBrowserSessionRequest as CreateBrowserSessionRequestValue,
   type InteractionPlacement,
   type InteractionCredentialAuthorityRef,
@@ -170,12 +180,12 @@ import {
   verifyAuthRun,
   settleBrowserDownloadSaveFailure,
   readActiveSandbox,
-  terminalizeStaleConnectedInteractionPlacement,
   recordAuditEvent,
   type AgentHeldBrowserSession,
   type BrowserSessionControlRecord,
   type BrowserPrivateCheckpointAuthority,
   type BrowserRevisionArtifactAuthority,
+  type Database,
   type LeaseSnapshot,
 } from "@opengeni/db";
 import {
@@ -262,6 +272,7 @@ import {
 import { resolveBrowserActionFences, type BrowserActionFences } from "../browser-action-fences";
 import { InteractionRouteStages, reportInteractionRouteStages } from "../interaction-route-stages";
 import { validateInteractionRequestOrigin } from "../http/cors";
+import { requireInteractionAttachmentAccess } from "../http/interaction-attachment";
 import { withoutRequestIdleTimeout } from "../http/request-idle-timeout";
 import { ApiHttpError } from "../http/api-error";
 import {
@@ -280,9 +291,18 @@ import {
   observeAuthMutation,
   observeBrowserActionResult,
   observeBrowserRevisionPublication,
+  observeLifecycleControllerFailure,
   observeLifecycleResult,
 } from "../interaction-metrics";
 import { withChannelA, withChannelARead, type ChannelAOperation } from "../sandbox/channel-a";
+import {
+  agentCallerSessionId,
+  connectedInteractionRouteSession,
+} from "../connected-interaction-route";
+import {
+  connectedMachineBrowserClosingNotice,
+  withBrowserClosingNotice,
+} from "../sandbox/agent-update";
 import { publishSandboxFileArtifact } from "../sandbox-file-artifacts";
 import {
   BROWSER_RECORDING_SAVE_RETRY_AFTER_MS,
@@ -385,6 +405,7 @@ export function registerBrowserSessionRoutes(
     db: deps.db,
     settings: deps.settings,
     bus: deps.bus,
+    objectStorage: deps.objectStorage,
     observability: deps.observability,
   };
 
@@ -426,6 +447,9 @@ export function registerBrowserSessionRoutes(
   app.get("/v1/workspaces/:workspaceId/browser-sessions", async (context) => {
     const workspaceId = context.req.param("workspaceId") ?? "";
     const grant = await requireAccessGrant(context, deps, workspaceId, "sessions:read");
+    // Reading a list changes nothing. A browser on a machine its chat has
+    // moved away from keeps running there with its profile, so the chat can
+    // move back and continue in it; only its End retires it.
     const listed = await listBrowserSessions(deps.db, {
       accountId: grant.accountId,
       workspaceId,
@@ -746,6 +770,7 @@ export function registerBrowserSessionRoutes(
                     placement.controllerHostSandboxGroupId,
                   ).catch(() => undefined);
                 }
+                observeLifecycleControllerFailure(deps.observability, "browser.create", error);
                 return failed;
               }
               // Once the controller has accepted the exact binding, a persistence
@@ -896,10 +921,13 @@ export function registerBrowserSessionRoutes(
         browserSessionId,
         "session.control",
         "browser.control",
-        async ({ sessionClient }) =>
-          BrowserObservation.parse(
-            await sessionClient.selectTarget(targetId, agentObservationNotices(grant)),
-          ),
+        async ({ sessionClient, record }) => {
+          const [observation, notice] = await Promise.all([
+            sessionClient.selectTarget(targetId, agentObservationNotices(grant)),
+            agentBrowserClosingNotice(deps.db, grant, workspaceId, record),
+          ]);
+          return withBrowserClosingNotice(BrowserObservation.parse(observation), notice);
+        },
       );
       return context.json(result);
     },
@@ -1011,6 +1039,8 @@ export function registerBrowserSessionRoutes(
       const browserSessionId = requireUuidParam(context, "browserSessionId");
       const downloadId = requireUuidParam(context, "downloadId");
       const request = await parseJsonBody(context, BrowserDownloadSaveRequest);
+      // Existing raw HTTP callers keep the final-only response contract.
+      const respondAsync = context.req.query("respondAsync") === "true";
       const objectStorage = deps.objectStorage;
       const identity = {
         accountId: grant.accountId,
@@ -1199,7 +1229,7 @@ export function registerBrowserSessionRoutes(
                 }
                 const current = await sessionClient.download(downloadId);
                 assertBrowserDownloadSaveSource(current, preparedSave.download);
-                return await sessionClient.exportDownload(downloadId, {
+                const exportRequest = {
                   operationId: request.operationId,
                   downloadId,
                   upload: {
@@ -1207,9 +1237,28 @@ export function registerBrowserSessionRoutes(
                     requiredHeaders: put.requiredHeaders,
                     expiresAt: put.expiresAt.toISOString(),
                   },
-                });
+                };
+                if (respondAsync) {
+                  const status = await sessionClient.uploadDownload({
+                    ...exportRequest,
+                    waitMs: 45_000,
+                  });
+                  if (status) return status.receipt;
+                }
+                return await sessionClient.exportDownload(downloadId, exportRequest);
               },
             );
+            if (!receipt) {
+              return context.json(
+                BrowserDownloadSaveProgress.parse({
+                  state: "uploading",
+                  operationId: request.operationId,
+                  downloadId,
+                  retryAfterMs: 2_000,
+                }),
+                202,
+              );
+            }
             if (
               receipt.sizeBytes !== save.download.receivedBytes ||
               receipt.sha256 !== save.download.sha256
@@ -1601,10 +1650,14 @@ export function registerBrowserSessionRoutes(
         browserSessionId,
         "session.read",
         "browser.read",
-        async ({ sessionClient }) => {
+        async ({ sessionClient, record }) => {
           stages.mark("placement");
           try {
-            return await sessionClient.observe(targetId, agentObservationNotices(grant));
+            const [observation, notice] = await Promise.all([
+              sessionClient.observe(targetId, agentObservationNotices(grant)),
+              agentBrowserClosingNotice(deps.db, grant, workspaceId, record),
+            ]);
+            return withBrowserClosingNotice(observation, notice);
           } finally {
             stages.mark("dispatch");
           }
@@ -1726,7 +1779,7 @@ export function registerBrowserSessionRoutes(
       let resolvedFences: BrowserActionFences | null = null;
       // The response waits for the whole batch, which may outlast the
       // server's idle timeout.
-      const result = await withoutRequestIdleTimeout(
+      const controllerResult = await withoutRequestIdleTimeout(
         context,
         async () =>
           await withActiveBrowserController(
@@ -1792,7 +1845,7 @@ export function registerBrowserSessionRoutes(
                     fileIds: workspaceFileIds,
                   });
                   const ordered = requireAuthorizedBrowserUploadFiles(workspaceFileIds, files);
-                  const authorities = await Promise.all(
+                  const uploads = await Promise.all(
                     ordered.map(async (file) => {
                       const signed = await deps.objectStorage!.createGetUrl({
                         key: file.objectKey,
@@ -1800,21 +1853,28 @@ export function registerBrowserSessionRoutes(
                         audience: signedUrlAudienceForPlacement(record.session.placement),
                       });
                       return {
-                        fileId: file.id,
-                        safeFilename: browserUploadFilename(file.safeFilename),
-                        sizeBytes: file.sizeBytes,
-                        sha256: browserUploadSha256(file.sha256),
-                        download: {
-                          url: signed.url,
-                          expiresAt: signed.expiresAt.toISOString(),
+                        filename: file.filename,
+                        safeFilename: file.safeFilename,
+                        authority: {
+                          fileId: file.id,
+                          sizeBytes: file.sizeBytes,
+                          sha256: browserUploadSha256(file.sha256),
+                          download: {
+                            url: signed.url,
+                            expiresAt: signed.expiresAt.toISOString(),
+                          },
                         },
                       };
                     }),
                   );
-                  await sessionClient.stageWorkspaceFiles({
-                    operationId: request.operationId,
-                    files: authorities,
-                  });
+                  await stageBrowserUploadFiles(
+                    (authorities) =>
+                      sessionClient.stageWorkspaceFiles({
+                        operationId: request.operationId,
+                        files: authorities,
+                      }),
+                    uploads,
+                  );
                 }
               }
               await passkeyTakeover;
@@ -1844,13 +1904,22 @@ export function registerBrowserSessionRoutes(
               });
               stages.mark("secrets");
               try {
-                return await sessionClient.action(
-                  BrowserActionCommand.parse({
-                    ...commandFields,
-                    ...(secretValues === undefined ? {} : { secretValues }),
-                  }),
-                  agentObservationNotices(grant),
-                );
+                const [receipt, notice] = await Promise.all([
+                  sessionClient.action(
+                    BrowserActionCommand.parse({
+                      ...commandFields,
+                      ...(secretValues === undefined ? {} : { secretValues }),
+                    }),
+                    agentObservationNotices(grant),
+                  ),
+                  agentBrowserClosingNotice(deps.db, grant, workspaceId, record),
+                ]);
+                return notice && receipt.observation
+                  ? {
+                      ...receipt,
+                      observation: withBrowserClosingNotice(receipt.observation, notice),
+                    }
+                  : receipt;
               } finally {
                 stages.mark("dispatch");
                 // Write back what the action did (new registrations, sign counts)
@@ -1863,7 +1932,9 @@ export function registerBrowserSessionRoutes(
             stages,
           ),
       );
-      observeBrowserActionResult(deps.observability, startedAtMs, request, result);
+      // The operator-only failure reason is for metrics; callers never see it.
+      const { failureReason, ...result } = controllerResult;
+      observeBrowserActionResult(deps.observability, startedAtMs, request, result, failureReason);
       reportInteractionRouteStages(context, deps.observability, stages);
       return context.json(result);
     },
@@ -2327,11 +2398,11 @@ export function registerBrowserSessionRoutes(
   app.post(
     "/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/attachments",
     async (context) => {
-      const { workspaceId, grant, browserSessionId } = await browserRoutePreamble(
+      const { workspaceId, grant, origin } = await requireInteractionAttachmentAccess(
         context,
-        "stream:view",
+        deps,
       );
-      const origin = requestOrigin(context, deps.settings);
+      const browserSessionId = requireUuidParam(context, "browserSessionId");
       const request = await parseJsonBody(context, BrowserSessionAttachmentRequest);
       const result = await withActiveBrowserController(
         context,
@@ -2501,6 +2572,9 @@ export function registerBrowserSessionRoutes(
         "browser.read",
         async ({ sessionClient, binding }) => {
           await sessionClient.listTargets();
+          // Live views send this heartbeat while they are open, so a view
+          // whose picture stopped is recorded here with the reason.
+          await logStalledBrowserFrames(sessionClient, browserSessionId);
           return BrowserSessionHeartbeatResponse.parse({
             browserSessionId,
             controllerGeneration: binding.controllerGeneration,
@@ -2822,7 +2896,13 @@ export function registerBrowserSessionRoutes(
         };
         await prepareRestore();
 
-        const sourceSession = await requireSourceSession(deps, workspaceId, before.sourceSessionId);
+        const sourceSession = await browserRouteSession(
+          deps,
+          grant,
+          before,
+          await requireSourceSession(deps, workspaceId, before.sourceSessionId),
+          "session.control",
+        );
         // A full controller saves its least recently used idle browser once,
         // as for a create, so a saved browser can come back while the machine
         // is at its limit.
@@ -3178,7 +3258,13 @@ export function registerBrowserSessionRoutes(
     ) {
       throw new BrowserSessionStateError("BrowserSession controller authority changed");
     }
-    const sourceSession = await requireSourceSession(deps, workspaceId, record.sourceSessionId);
+    const sourceSession = await browserRouteSession(
+      deps,
+      grant,
+      record,
+      await requireSourceSession(deps, workspaceId, record.sourceSessionId),
+      "session.control",
+    );
     if (
       record.session.placement.kind === "connected_machine" &&
       sourceSession.activeSandboxId !== record.session.placement.sandboxId
@@ -3830,7 +3916,13 @@ export function registerBrowserSessionRoutes(
       }
       const sourceSession =
         checkpoint.capacityFor?.routeSourceSession ??
-        (await requireSourceSession(deps, workspaceId, record.sourceSessionId));
+        (await browserRouteSession(
+          deps,
+          grant,
+          record,
+          await requireSourceSession(deps, workspaceId, record.sourceSessionId),
+          "session.control",
+        ));
       const response = await withBrowserPlacement(
         sourceSession,
         grant,
@@ -4029,6 +4121,12 @@ export function registerBrowserSessionRoutes(
   ): Promise<T> {
     if (expectedPlacement?.kind === "attached_device") {
       waitSignal.throwIfAborted();
+      // A renewal is the control plane's own best-effort keepalive, which no
+      // agent or person waits on; a browser it cannot reach just keeps its
+      // plain idle release. Only refusals someone sees count as unavailable.
+      const unavailable = (reason: AttachedBrowserUnavailableReason) => {
+        if (!("hold" in caller)) recordAttachedBrowserUnavailable(deps.observability, reason);
+      };
       // Personal machines are controlled only for their owner, as everywhere else.
       const viewer =
         "hold" in caller
@@ -4044,16 +4142,16 @@ export function registerBrowserSessionRoutes(
         deviceWorkspaceId: expectedDeviceWorkspaceId,
       });
       if (device.state !== "connected") {
-        recordAttachedBrowserUnavailable(deps.observability, "disconnected");
-        throw new BrowserSessionStateError("Attached browser is disconnected");
+        unavailable("disconnected");
+        throw attachedBrowserUnavailableError("disconnected");
       }
       const enrollment = await getLiveEnrollmentConnection(deps.db, viewer, device.enrollmentId);
       if (!enrollment || enrollment.status !== "active" || !enrollment.connectionInstanceId) {
-        recordAttachedBrowserUnavailable(deps.observability, "machine_unavailable");
-        throw new BrowserSessionStateError("Attached browser machine is unavailable");
+        unavailable("machine_unavailable");
+        throw attachedBrowserUnavailableError("machine_unavailable");
       }
       if (!enrollment.workspaceRoot) {
-        recordAttachedBrowserUnavailable(deps.observability, "no_workspace_root");
+        unavailable("no_workspace_root");
         throw new BrowserSessionStateError(
           "Attached browser machine has not reported an absolute workspace root",
         );
@@ -4088,9 +4186,7 @@ export function registerBrowserSessionRoutes(
           enrollment.agentCapabilities.transactionalFsWriteMachine === true,
         browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
         runAsSupported: enrollment.agentCapabilities.runAs === true,
-        ...(deps.settings.agentOpStreamEnabled === true &&
-        enrollment.opStream === true &&
-        deps.bus.getOpStreamConnection
+        ...(enrollment.opStream === true && deps.bus.getOpStreamConnection
           ? {
               opStream: {
                 transport: new NatsOpStreamTransport(
@@ -4142,6 +4238,7 @@ export function registerBrowserSessionRoutes(
           operation,
           retryControllerTransport: operation === "browser.read" || operation === "browser.action",
           allowOperationReplay,
+          ...(expectedPlacement?.kind === "sandbox_group" ? { managedHome: true } : {}),
           ...(expectedPlacementInstanceId &&
           (expectedPlacement?.kind === "sandbox_group" ||
             expectedPlacement?.kind === "external_provider")
@@ -4198,9 +4295,8 @@ export function registerBrowserSessionRoutes(
               if ("hold" in caller) {
                 throw new BrowserSessionStateError("BrowserSession source placement changed");
               }
-              return await throwBrowserSourcePlacementChanged(
-                caller,
-                sourceSession.id,
+              throw sourcePlacementElsewhereApiError(
+                "browser_session",
                 expectedPlacement.sandboxId,
               );
             }
@@ -4586,10 +4682,18 @@ export function registerBrowserSessionRoutes(
       stages?.mark("authorize");
       let sourceSession: Session | null = sourceRead.value;
       if (record.session.placement?.kind === "connected_machine") {
-        if (sourceSession?.activeSandboxId !== record.session.placement.sandboxId) {
-          return await throwBrowserSourcePlacementChanged(
+        if (sourceSession) {
+          sourceSession = await browserRouteSession(
+            deps,
             grant,
-            record.sourceSessionId,
+            record,
+            sourceSession,
+            authorizationOperation,
+          );
+        }
+        if (sourceSession?.activeSandboxId !== record.session.placement.sandboxId) {
+          throw sourcePlacementElsewhereApiError(
+            "browser_session",
             record.session.placement.sandboxId,
           );
         }
@@ -4773,33 +4877,6 @@ export function registerBrowserSessionRoutes(
     }
   }
 
-  async function throwBrowserSourcePlacementChanged(
-    grant: AccessGrant,
-    sourceSessionId: string,
-    connectedSandboxId: string,
-  ): Promise<never> {
-    const reconciliation = await terminalizeStaleConnectedInteractionPlacement(deps.db, {
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId,
-      sourceSessionId,
-      connectedSandboxId,
-    });
-    if (reconciliation.sourcePlacementChanged) {
-      // End what the move left running on its former machines without making
-      // this request wait for it. Earlier failed retirements of this task's
-      // resources are retried too; a failure leaves the binding for later.
-      void retireSourceFormerPlacements(channelServices, {
-        grant,
-        sourceSessionId,
-        origin: null,
-      });
-      throw sourcePlacementChangedApiError("browser_session");
-    }
-    throw new BrowserSessionStateError(
-      "BrowserSession source placement changed during the request; retry",
-    );
-  }
-
   /** See `interactionControllerGone`: a removed machine, or a Chrome profile
    * that is disconnected, restarted, gone or no longer reachable here; a
    * managed browser on a machine that is only offline waits. */
@@ -4920,15 +4997,16 @@ export function registerBrowserSessionRoutes(
         throw new BrowserSessionStateError("BrowserSession controller authority changed");
       }
       if (record.session.placement.kind === "connected_machine") {
-        const source = await requireSourceSession(
+        const source = await browserRouteSession(
           routeDeps,
-          record.session.workspaceId,
-          record.sourceSessionId,
+          grant,
+          record,
+          await requireSourceSession(routeDeps, record.session.workspaceId, record.sourceSessionId),
+          authorizationOperation,
         );
         if (source.activeSandboxId !== record.session.placement.sandboxId) {
-          return await throwBrowserSourcePlacementChanged(
-            grant,
-            record.sourceSessionId,
+          throw sourcePlacementElsewhereApiError(
+            "browser_session",
             record.session.placement.sandboxId,
           );
         }
@@ -5040,7 +5118,13 @@ export function registerBrowserSessionRoutes(
       return { unavailable: "It kept no private profile to continue" };
     }
     const rootSecret = browserAuthorityRoot(deps);
-    const sourceSession = await requireSourceSession(deps, workspaceId, record.sourceSessionId);
+    const sourceSession = await browserRouteSession(
+      deps,
+      grant,
+      record,
+      await requireSourceSession(deps, workspaceId, record.sourceSessionId),
+      "session.control",
+    );
     if (
       record.session.placement.kind === "connected_machine" &&
       sourceSession.activeSandboxId !== record.session.placement.sandboxId
@@ -5236,7 +5320,13 @@ export function registerBrowserSessionRoutes(
     }
     if (binding) {
       browserAuthorityRoot(deps);
-      const sourceSession = await requireSourceSession(deps, workspaceId, record.sourceSessionId);
+      const sourceSession = await browserRouteSession(
+        deps,
+        grant,
+        record,
+        await requireSourceSession(deps, workspaceId, record.sourceSessionId),
+        "session.control",
+      );
       await withBrowserPlacement(
         sourceSession,
         grant,
@@ -5295,7 +5385,13 @@ export function registerBrowserSessionRoutes(
     }
     const binding = record.session.controller;
     if (binding) {
-      const sourceSession = await requireSourceSession(deps, workspaceId, record.sourceSessionId);
+      const sourceSession = await browserRouteSession(
+        deps,
+        grant,
+        record,
+        await requireSourceSession(deps, workspaceId, record.sourceSessionId),
+        "session.control",
+      );
       await withBrowserPlacement(
         sourceSession,
         grant,
@@ -5449,17 +5545,19 @@ export function registerBrowserSessionRoutes(
   return { renewBrowserHolds };
 }
 
-function sourcePlacementChangedApiError(interactionResource: "browser_session"): ApiHttpError {
+function sourcePlacementElsewhereApiError(
+  interactionResource: "browser_session",
+  connectedSandboxId: string,
+): ApiHttpError {
   return new ApiHttpError(409, {
     code: "conflict",
-    message:
-      "This browser belonged to a previous task placement and was retired. Open a new browser.",
+    message: `This browser runs on Connected Machine ${connectedSandboxId}, and this task now runs on another machine. It is kept running there: move this task back to that machine to use it, or open a browser here.`,
     retryable: false,
     outcomeUnknown: false,
     details: {
       interactionResource,
-      interactionFailureCode: "source_placement_changed",
-      interactionLifecycle: "lost",
+      interactionFailureCode: "source_placement_elsewhere",
+      connectedSandboxId,
     },
   });
 }
@@ -5978,7 +6076,14 @@ async function ensureInteractionHolder(
     rigVersionId: sourceSession.rigVersionId,
     leaseTtlMs: deps.settings.sandboxLeaseTtlMs,
     expectedEpoch: placement.lease.leaseEpoch,
+    // The plan's compute bounds apply to a browser session's box like any
+    // other holder's (a held or denied organization, a spent daily budget).
+    computePolicy: sandboxComputePolicy(deps.settings),
+    actingSubjectId: sandboxActingPerson(grant.subjectId),
+    onComputeStandingFallback: sandboxComputeStandingFallbackObserver(deps.observability),
     waitSignal,
+  }).catch((error: unknown) => {
+    throw sandboxComputeRefusal(error) ?? error;
   });
   if (acquired.role === "blocked" || acquired.role === "fenced") {
     throw new BrowserSessionStateError("BrowserSession placement is transitioning; retry");
@@ -6368,6 +6473,32 @@ async function requireSourceSession(
   return session;
 }
 
+/** The chat whose route reaches a browser. A browser on a Connected Machine
+ * is reached through the chat that opened it while that chat works there.
+ * Once that chat has moved away, an agent chat now working on that machine (a
+ * child given its parent's browser, say) reaches it by its own route, as for a
+ * Desktop. Otherwise the opener, whose route keeps refusing it. */
+async function browserRouteSession(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+  record: Pick<BrowserSessionControlRecord, "sourceSessionId" | "session">,
+  source: Session,
+  operation: SessionAuthorizationOperation,
+): Promise<Session> {
+  const placement = record.session.placement;
+  if (placement?.kind !== "connected_machine" || source.activeSandboxId === placement.sandboxId) {
+    return source;
+  }
+  const callerId = agentCallerSessionId(grant);
+  if (callerId === null || callerId === record.sourceSessionId) return source;
+  const caller = await getSession(deps.db, record.session.workspaceId, callerId);
+  if (!caller || connectedInteractionRouteSession(placement.sandboxId, source, caller) !== caller) {
+    return source;
+  }
+  await authorizeSourceSession(deps, grant, caller.id, operation);
+  return caller;
+}
+
 async function authorizeSourceSession(
   deps: ApiRouteDeps,
   grant: AccessGrant,
@@ -6538,6 +6669,20 @@ export function browserTabDiagnosisError(error: unknown): unknown {
     failure.cause = error;
     return failure;
   }
+  // A page that did not load in time is the website's or its network path's
+  // failure, not the workspace's. As a plain 504 it would reach the agent as
+  // "the workspace is temporarily unavailable", so keep the controller's own
+  // fixed sentence, which names no page or host.
+  if (code === "timeout" && error.status >= 500 && isBrowserNavigationTimeout(error)) {
+    const failure = new ApiHttpError(504, {
+      code: "upstream_unavailable",
+      message: error.error.message,
+      retryable: error.retryable,
+      outcomeUnknown: false,
+    });
+    failure.cause = error;
+    return failure;
+  }
   if (code !== "tab_not_responding" && code !== "tab_crashed") return error;
   const failure = new ApiHttpError(409, {
     code,
@@ -6547,6 +6692,19 @@ export function browserTabDiagnosisError(error: unknown): unknown {
   });
   failure.cause = error;
   return failure;
+}
+
+/** The controller's fixed sentences for a navigation that did not load in
+ * time: the server never answered, the page never committed, or the document
+ * never became ready. */
+const BROWSER_NAVIGATION_TIMEOUT_MESSAGES = [
+  /^browser could not load the requested URL: its server did not respond within \d+ seconds$/u,
+  /^browser navigation did not commit a new page in time and was stopped(?:; the tab still shows its previous page)?$/u,
+  /^browser navigation timed out$/u,
+];
+
+function isBrowserNavigationTimeout(error: BrowserControlRequestError): boolean {
+  return BROWSER_NAVIGATION_TIMEOUT_MESSAGES.some((pattern) => pattern.test(error.error.message));
 }
 
 /** Keep a definite read timeout useful without publishing driver diagnostics. */
@@ -6567,6 +6725,24 @@ export function browserScreenshotError(error: unknown): unknown {
     failure.cause = error;
     return failure;
   }
+  // The controller's own reasons a tab produced no capture (Chrome has not
+  // drawn it yet, or a tab behind another one never drew) are fixed texts with
+  // no page or host detail, and say what to do instead, so they are published.
+  if (
+    error instanceof BrowserControlRequestError &&
+    error.error.code === "timeout" &&
+    (error.error.message.startsWith("browser screenshot timed out: Chrome ") ||
+      error.error.message.startsWith("browser screenshot stalled: Chrome "))
+  ) {
+    const failure = new ApiHttpError(504, {
+      code: "upstream_unavailable",
+      message: error.error.message,
+      retryable: error.retryable,
+      outcomeUnknown: false,
+    });
+    failure.cause = error;
+    return failure;
+  }
   if (error instanceof BrowserControlRequestError && error.error.code === "timeout") {
     const failure = new ApiHttpError(504, {
       code: "upstream_unavailable",
@@ -6582,17 +6758,23 @@ export function browserScreenshotError(error: unknown): unknown {
 }
 
 export function browserScreenshotResponse(
-  frame: Pick<BrowserControlFrame, "data" | "mediaType" | "metadataHeader" | "inexactScrollbars">,
+  frame: Pick<
+    BrowserControlFrame,
+    "data" | "mediaType" | "metadataHeader" | "inexactScrollbars" | "hiddenScrolledHeight"
+  >,
 ): Response {
   // Node Buffers can be views into a larger backing allocation. Copy exactly
   // the image bytes before constructing the Response.
-  return new Response(Uint8Array.from(frame.data).buffer, {
+  return new Response(new Uint8Array(frame.data).buffer, {
     status: 200,
     headers: {
       "cache-control": "no-store",
       "content-type": frame.mediaType,
       "x-opengeni-browser-frame": frame.metadataHeader,
       ...(frame.inexactScrollbars ? { "x-opengeni-browser-frame-note": "inexact-scrollbars" } : {}),
+      ...(frame.hiddenScrolledHeight
+        ? { "x-opengeni-browser-frame-hidden-scrolled-height": String(frame.hiddenScrolledHeight) }
+        : {}),
       ...USER_CONTENT_SECURITY_HEADERS,
     },
   });
@@ -6607,6 +6789,25 @@ function isUuid(value: unknown): value is string {
 
 function requestOrigin(context: Context, settings: ApiRouteDeps["settings"]): string | null {
   return validateInteractionRequestOrigin(context.req.header("origin"), settings);
+}
+
+/** For an agent's own browser tools on a Connected Machine whose older agent
+ * will close its browsers at an announced update, the notice saying when. A
+ * person's viewer and other API clients do not get it, and a failed read
+ * never fails the browser step. */
+export async function agentBrowserClosingNotice(
+  db: Database,
+  grant: AccessGrant,
+  workspaceId: string,
+  record: Pick<BrowserSessionControlRecord, "session">,
+  lookup: typeof connectedMachineBrowserClosingNotice = connectedMachineBrowserClosingNotice,
+): Promise<string | null> {
+  const placement = record.session.placement;
+  if (grant.principalKind !== "agent_attempt" || placement?.kind !== "connected_machine") {
+    return null;
+  }
+  if (!placement.sandboxId) return null;
+  return await lookup(db, workspaceId, placement.sandboxId).catch(() => null);
 }
 
 /** An agent's own browser tools receive a tab's notice (for example that a
@@ -6966,7 +7167,65 @@ export function requireAuthorizedBrowserUploadFiles(
   });
 }
 
-function browserUploadFilename(value: string): string {
+/** Stages upload files under the names they were given, in any script, so
+ * the page sees `Rørføring – rev A (2).pdf` rather than an ASCII stand-in. A
+ * controller from before such names refuses the whole request as invalid; it
+ * gets the ASCII names it has always accepted instead. */
+export async function stageBrowserUploadFiles(
+  stage: (files: BrowserWorkspaceFileAuthority[]) => Promise<unknown>,
+  uploads: readonly {
+    filename: string;
+    safeFilename: string;
+    authority: Omit<BrowserWorkspaceFileAuthority, "safeFilename">;
+  }[],
+): Promise<void> {
+  const named = uploads.map((upload) => ({
+    ...upload.authority,
+    safeFilename: browserUploadFilename(upload.filename, upload.safeFilename),
+  }));
+  try {
+    await stage(named);
+  } catch (error) {
+    const ascii = uploads.map((upload) => ({
+      ...upload.authority,
+      safeFilename: asciiUploadFilename(upload.safeFilename),
+    }));
+    const refusedAsInvalid =
+      error instanceof BrowserControlRequestError &&
+      error.status === 400 &&
+      error.error.code === "invalid_action";
+    if (
+      !refusedAsInvalid ||
+      ascii.every((file, index) => file.safeFilename === named[index]!.safeFilename)
+    ) {
+      throw error;
+    }
+    await stage(ascii);
+  }
+}
+
+/** The file's own name as one portable path segment: path separators,
+ * control characters and characters Windows forbids become `_`, and a
+ * trailing dot or space, which Windows drops, is removed. Letters of every
+ * script stay. A name that cannot be kept falls back to its ASCII form. */
+export function browserUploadFilename(filename: string, safeFilename: string): string {
+  let name = filename
+    .normalize("NFC")
+    .replace(/[\u0000-\u001f\u007f/\\<>:"|?*]+/gu, "_")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .replace(/[. ]+$/u, "");
+  const encoder = new TextEncoder();
+  const characters = [...name].slice(0, 240);
+  while (encoder.encode(characters.join("")).byteLength > 240) characters.pop();
+  name = characters
+    .join("")
+    .trimEnd()
+    .replace(/[. ]+$/u, "");
+  return isPortableUploadFilename(name) ? name : asciiUploadFilename(safeFilename);
+}
+
+function asciiUploadFilename(value: string): string {
   const normalized = value
     .trim()
     .replace(/[/\\]/gu, "_")
@@ -7100,10 +7359,16 @@ async function recordBrowserDownloadFileUsage(
   });
 }
 
-/** A user's own attached browser could not be reached for an operation. */
+type AttachedBrowserUnavailableReason =
+  | "disconnected"
+  | "machine_unavailable"
+  | "no_workspace_root";
+
+/** A user's own attached browser could not be reached for an operation an
+ *  agent or person asked for. */
 function recordAttachedBrowserUnavailable(
   observability: ApiRouteDeps["observability"],
-  reason: "disconnected" | "machine_unavailable" | "no_workspace_root",
+  reason: AttachedBrowserUnavailableReason,
 ): void {
   try {
     observability?.incrementCounter({

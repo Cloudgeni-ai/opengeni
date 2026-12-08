@@ -1,7 +1,18 @@
 import type { GitFileDiff } from "@opengeni/sdk";
-import { ArrowUpRightIcon, FileWarningIcon, HistoryIcon } from "lucide-react";
+import {
+  ArrowUpRightIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  Columns2Icon,
+  EllipsisIcon,
+  FileWarningIcon,
+  GitPullRequestArrowIcon,
+  HistoryIcon,
+  Rows2Icon,
+} from "lucide-react";
 import {
   Component,
+  memo,
   type ReactNode,
   useCallback,
   useEffect,
@@ -19,7 +30,24 @@ import { formatAsOf } from "../hooks/use-machine-chip";
 import type { SandboxGitFileDiff } from "../hooks/use-sandbox-git";
 import { useWindowedSections } from "../hooks/use-windowed-sections";
 import { PierreDiff } from "./pierre-diff";
+import {
+  ChangeBar,
+  ChangesTree,
+  changesTreeOrder,
+  FileChangeWords,
+  FileGlyph,
+  type WorkbenchChangesNavigation,
+} from "./workbench-changes-nav";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu";
 
 /* ----------------------------------------------------------------------------
    Changes tab — a PR-review surface.
@@ -41,24 +69,13 @@ import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 /** Group the rail (and reorder the pane) once the change set is larger than this. */
 const GROUP_THRESHOLD = 20;
 /** Mount this many sections beyond the visible window on each side. */
-const OVERSCAN = 2;
+const OVERSCAN = 1;
 const HEADER_PX = 30;
 const LINE_PX = 18;
 const GUARD_BODY_PX = 52;
+const EMPTY_BODY_PX = 36;
 const COMPACT_SURFACE_PX = 560;
 const useChangesLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
-
-const STATUS_TINT: Record<GitFileDiff["status"], string> = {
-  added: "text-og-status-idle",
-  modified: "text-og-status-running",
-  deleted: "text-og-status-failed",
-  renamed: "text-og-accent",
-  copied: "text-og-accent",
-  untracked: "text-og-fg-subtle",
-  ignored: "text-og-fg-subtle",
-  conflicted: "text-og-status-failed",
-  typechange: "text-og-status-running",
-};
 
 const STATUS_LETTER: Record<GitFileDiff["status"], string> = {
   added: "A",
@@ -91,7 +108,33 @@ export type WorkbenchChangesProps = {
   themeType?: "dark" | "light" | undefined;
   /** Route a guarded binary/oversize file into the live Files surface. */
   onOpenFile?: ((path: string) => void) | undefined;
+  /** The branch's pull request, when one exists: shows "View on GitHub". */
+  pullRequest?: WorkbenchPullRequest | null | undefined;
+  /** Ask for a pull request for these changes: shows "Open PR" when there is none. */
+  onOpenPullRequest?: (() => void) | undefined;
+  /** What the diff compares (e.g. branch, uncommitted, staged): offered in the
+   *  view menu at the start of the summary row, with the diff layout. */
+  comparison?: WorkbenchChangesComparison | undefined;
+  /** Leave out the summary row (view menu and pull-request action), for a host
+   *  that draws its own header above the changes. */
+  hideSummary?: boolean | undefined;
+  /** How the person moves between files: a file rail (default) or a quiet
+   *  folder tree with change bars ("tree"). */
+  navigation?: WorkbenchChangesNavigation | undefined;
   className?: string | undefined;
+};
+
+/** The diff's comparison choices, shown in the Changes view menu. */
+export type WorkbenchChangesComparison = {
+  value: string;
+  options: readonly { value: string; label: string }[];
+  onChange: (value: string) => void;
+};
+
+/** A pull request the host knows for the changes on screen. */
+export type WorkbenchPullRequest = {
+  url: string;
+  number?: number | undefined;
 };
 
 type RailRow =
@@ -299,22 +342,35 @@ function isGuarded(file: GitFileDiff): boolean {
   return file.isBinary || file.truncated;
 }
 
+/** A rename or mode change with no hunks: Pierre would draw nothing without its
+ *  own file header, so a one-line note stands in for the diff body. */
+function hasNoHunks(file: GitFileDiff): boolean {
+  return !isGuarded(file) && file.hunks.length === 0;
+}
+
 /** Estimate a section's rendered height for the windowing math. Line-count based,
  *  so it is close enough that the first paint barely shifts as real heights land. */
-function estimateSectionHeight(file: GitFileDiff): number {
+function estimateSectionHeight(file: GitFileDiff, collapsed = false): number {
+  if (collapsed) return HEADER_PX;
   if (isGuarded(file)) return HEADER_PX + GUARD_BODY_PX;
+  if (hasNoHunks(file)) return HEADER_PX + EMPTY_BODY_PX;
   let lines = 0;
   for (const hunk of file.hunks) lines += hunk.lines.length + 1;
   return HEADER_PX + Math.max(lines, 1) * LINE_PX + 8;
 }
 
-export function WorkbenchChanges({
+export const WorkbenchChanges = memo(function WorkbenchChanges({
   diff,
   source,
   capturedAt,
   captureRevision,
   themeType,
   onOpenFile,
+  pullRequest,
+  onOpenPullRequest,
+  comparison,
+  hideSummary = false,
+  navigation = "rail",
   className,
 }: WorkbenchChangesProps) {
   const t = useOpenGeniText();
@@ -324,6 +380,15 @@ export function WorkbenchChanges({
   const resolvedTheme = useThemeType(themeType);
   const [layout, setLayout] = useState<"unified" | "split">("unified");
   const [activePath, setActivePath] = useState<string | null>(null);
+  const [collapsedPaths, setCollapsedPaths] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleCollapsed = useCallback((path: string) => {
+    setCollapsedPaths((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  }, []);
   const pickerId = useId();
 
   const unicodeFontPaths = useMemo(
@@ -332,7 +397,15 @@ export function WorkbenchChanges({
   );
   useUnicodeFallbackFonts(unicodeFontPaths);
 
-  const { orderedFiles, rows, grouped } = useMemo(() => buildRail(t, diff), [diff, t]);
+  // The tree lists files folder by folder; the diff pane follows the same order
+  // so scrolling one moves the other in step.
+  const { orderedFiles, rows, grouped } = useMemo(
+    () =>
+      navigation === "tree"
+        ? { orderedFiles: changesTreeOrder(diff), rows: [] as RailRow[], grouped: false }
+        : buildRail(t, diff),
+    [diff, navigation, t],
+  );
   const selectedIndex = orderedFiles.findIndex((file) => file.path === activePath);
   const activeIndex = selectedIndex >= 0 ? selectedIndex : 0;
 
@@ -373,9 +446,11 @@ export function WorkbenchChanges({
   const estimateHeight = useCallback(
     (index: number) => {
       const file = orderedFiles[index];
-      return file ? estimateSectionHeight(file) : HEADER_PX + LINE_PX;
+      return file
+        ? estimateSectionHeight(file, collapsedPaths.has(file.path))
+        : HEADER_PX + LINE_PX;
     },
-    [orderedFiles],
+    [orderedFiles, collapsedPaths],
   );
 
   const windowed = useWindowedSections({
@@ -384,83 +459,114 @@ export function WorkbenchChanges({
     overscan: OVERSCAN,
   });
 
-  const jumpTo = useCallback(
-    (index: number) => {
-      setActivePath(orderedFiles[index]?.path ?? null);
-      windowed.scrollToIndex(index);
-    },
-    [orderedFiles, windowed],
-  );
+  // Rail jumps read the latest layout through refs, so the callback (and every
+  // rail row holding it) stays stable while sections measure in.
+  const layoutRef = useRef({ orderedFiles, offsets: windowed.offsets });
+  layoutRef.current = { orderedFiles, offsets: windowed.offsets };
+  // The section a rail click jumped to. While set, the pane stays pinned to it
+  // as sections above it replace their estimated heights with measured ones,
+  // and the rail keeps it selected even when the pane cannot scroll that far.
+  // It is kept by path, so a list that changes under it never re-points it.
+  const anchorRef = useRef<string | null>(null);
+  const scrollToIndex = windowed.scrollToIndex;
+  const scrollToIndexRef = useRef(scrollToIndex);
+  scrollToIndexRef.current = scrollToIndex;
+  const jumpTo = useCallback((index: number) => {
+    const path = layoutRef.current.orderedFiles[index]?.path ?? null;
+    anchorRef.current = path;
+    setActivePath(path);
+    scrollToIndexRef.current(index);
+  }, []);
+
+  useChangesLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    if (anchor === null) return;
+    const index = orderedFiles.findIndex((file) => file.path === anchor);
+    if (index < 0) {
+      anchorRef.current = null;
+      return;
+    }
+    scrollToIndex(index);
+  }, [windowed.offsets, orderedFiles, scrollToIndex]);
 
   // Track which section is at the top of the pane so the rail highlights it.
   const onPaneScroll = useCallback(() => {
+    if (anchorRef.current !== null) return;
     const el = windowed.scrollRef.current;
     if (!el) {
       return;
     }
     const top = el.scrollTop;
-    const offsets = windowed.offsets;
+    const { offsets, orderedFiles: files } = layoutRef.current;
     let idx = 0;
-    for (let i = 0; i < orderedFiles.length; i++) {
+    for (let i = 0; i < files.length; i++) {
       if ((offsets[i] ?? 0) <= top + 4) idx = i;
       else break;
     }
-    const nextPath = orderedFiles[idx]?.path ?? null;
+    const nextPath = files[idx]?.path ?? null;
     setActivePath((previous) => (previous === nextPath ? previous : nextPath));
-  }, [windowed, orderedFiles]);
+  }, [windowed.scrollRef]);
 
   useEffect(() => {
     const el = windowed.scrollRef.current;
     if (!el) return;
+    // Any reader-driven scroll releases the jump anchor.
+    const release = () => {
+      anchorRef.current = null;
+    };
     el.addEventListener("scroll", onPaneScroll, { passive: true });
-    return () => el.removeEventListener("scroll", onPaneScroll);
+    el.addEventListener("wheel", release, { passive: true });
+    el.addEventListener("touchstart", release, { passive: true });
+    el.addEventListener("keydown", release);
+    el.addEventListener("pointerdown", release);
+    return () => {
+      el.removeEventListener("scroll", onPaneScroll);
+      el.removeEventListener("wheel", release);
+      el.removeEventListener("touchstart", release);
+      el.removeEventListener("keydown", release);
+      el.removeEventListener("pointerdown", release);
+    };
   }, [windowed.scrollRef, onPaneScroll]);
 
   const sourceBadge = describeSource(t, source, capturedAt, captureRevision ?? null);
   const activeFile = orderedFiles[activeIndex] ?? orderedFiles[0];
+  const onToggle = toggleCollapsed;
 
   return (
     <div
       ref={rootRef}
       className={cn("flex h-full min-h-0 min-w-0 flex-col", className)}
       data-workbench-changes-layout={compact ? "compact" : "rail"}
+      data-workbench-changes-navigation={navigation}
     >
-      {/* Summary + source badge + layout toggle. */}
-      <div
-        className={cn(
-          "flex shrink-0 items-center justify-between gap-2 border-b border-og-border px-3 py-1.5",
-          compact && source === "capture" && "flex-col items-stretch gap-1.5 py-2",
-        )}
-      >
-        <span
-          role="status"
-          aria-atomic="true"
-          aria-live="polite"
-          data-contrast-audited
-          className="min-w-0 text-og-xs text-og-fg-muted"
-        >
-          {t("workbenchChanges.filesChanged", { count: diff.length })}
-          <span data-contrast-audited className="ml-2 text-og-status-idle">
-            +{additions}
-          </span>
-          <span data-contrast-audited className="ml-1 text-og-status-failed">
-            −{deletions}
-          </span>
-        </span>
+      <span role="status" aria-atomic="true" aria-live="polite" className="sr-only">
+        {t("workbenchChanges.filesChanged", { count: diff.length })} +{additions} −{deletions}
+      </span>
+      {/* One quiet row: the view menu, then the one pull-request action. */}
+      {hideSummary ? null : (
         <div
           className={cn(
-            "flex shrink-0 items-center gap-2",
-            compact && source === "capture" && "self-start",
+            "flex min-h-9 shrink-0 items-center gap-2 px-2 py-1",
+            navigation === "rail" && "border-b border-og-border",
           )}
         >
-          {compact ? null : <LayoutToggle layout={layout} onChange={setLayout} />}
-          <SourceBadge source={source} capturedAt={capturedAt} label={sourceBadge} />
+          <WorkbenchChangesViewMenu
+            comparison={comparison}
+            layout={layout}
+            onLayoutChange={compact ? undefined : setLayout}
+          />
+          {source === "capture" && capturedAt ? (
+            <SourceBadge capturedAt={capturedAt} label={sourceBadge} />
+          ) : null}
+          <div className="ml-auto flex shrink-0 items-center">
+            <PullRequestAction pullRequest={pullRequest} onOpenPullRequest={onOpenPullRequest} />
+          </div>
         </div>
-      </div>
+      )}
 
       {compact ? (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="shrink-0 border-b border-og-border bg-og-surface-1 p-2">
+          <div className="shrink-0 border-b border-og-border p-2">
             <label className="sr-only" htmlFor={pickerId}>
               {t("workbenchChanges.changedFile")}
             </label>
@@ -502,102 +608,100 @@ export function WorkbenchChanges({
         </div>
       ) : (
         <div className="flex min-h-0 flex-1">
+          {navigation === "tree" ? (
+            <ChangesTree
+              files={orderedFiles}
+              activeIndex={activeIndex}
+              onSelect={jumpTo}
+              className="w-[clamp(12rem,32%,18rem)] shrink-0 shadow-[inset_-1px_0_0_color-mix(in_oklch,var(--og-color-border)_70%,transparent)]"
+            />
+          ) : null}
           {/* File rail — virtualized (virtua): a dense change set is fine. */}
-          <ChangesRailVList
-            rowCount={rows.length}
-            coarsePointer={coarsePointer}
-            files={orderedFiles}
-            className="w-[clamp(12rem,28%,15rem)] shrink-0 border-r border-og-border bg-og-surface-1/35"
-          >
-            {rows.map((row) =>
-              row.kind === "group" ? (
-                <div
-                  key={`g:${row.label}`}
-                  data-rail-group
-                  className="flex items-center gap-1.5 px-2 pb-0.5 pt-2 text-og-xs font-medium uppercase tracking-wide text-og-fg-subtle"
-                >
-                  <span className="min-w-0 truncate">{row.label}</span>
-                  <span className="shrink-0">{row.count}</span>
-                </div>
-              ) : (
-                <RailFileRow
-                  key={row.file.path}
-                  file={row.file}
-                  grouped={grouped}
-                  active={row.index === activeIndex}
-                  onClick={() => jumpTo(row.index)}
-                />
-              ),
-            )}
-          </ChangesRailVList>
+          {navigation !== "rail" ? null : (
+            <ChangesRailVList
+              rowCount={rows.length}
+              coarsePointer={coarsePointer}
+              files={orderedFiles}
+              className="w-[clamp(12rem,28%,15rem)] shrink-0 border-r border-og-border"
+            >
+              {rows.map((row) =>
+                row.kind === "group" ? (
+                  <div
+                    key={`g:${row.label}`}
+                    data-rail-group
+                    className="flex items-center gap-1.5 px-2 pb-0.5 pt-2 text-og-xs font-medium text-og-fg-subtle"
+                  >
+                    <span className="min-w-0 truncate">{row.label}</span>
+                  </div>
+                ) : (
+                  <RailFileRow
+                    key={row.file.path}
+                    file={row.file}
+                    index={row.index}
+                    grouped={grouped}
+                    active={row.index === activeIndex}
+                    onSelect={jumpTo}
+                  />
+                ),
+              )}
+            </ChangesRailVList>
+          )}
 
           {/* Diff pane — windowed file sections. Only the sections inside the
             visible window ± overscan are in the DOM; the container reserves the
             full scroll height so scrolling + the rail-jump stay accurate. */}
-          <div
-            ref={windowed.scrollRef}
-            aria-label={t("workbenchChanges.changedFilesDiff")}
-            className="min-h-0 min-w-0 flex-1 overflow-auto outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-og-accent"
-            data-opengeni-changes-pane
-            role="region"
-            tabIndex={0}
-          >
-            <div style={{ position: "relative", height: windowed.totalHeight }}>
-              {orderedFiles.map((file, index) => {
-                if (index < windowed.range.start || index >= windowed.range.end) return null;
-                return (
-                  <MeasuredSection
-                    key={file.path}
-                    index={index}
-                    top={windowed.offsets[index] ?? 0}
-                    onMeasure={windowed.measure}
-                  >
-                    <DiffSection
-                      file={file}
-                      layout={layout}
-                      themeType={resolvedTheme}
-                      {...(onOpenFile ? { onOpenFile } : {})}
-                    />
-                  </MeasuredSection>
-                );
-              })}
+          <div className="relative flex min-h-0 min-w-0 flex-1">
+            <div
+              ref={windowed.scrollRef}
+              aria-label={t("workbenchChanges.changedFilesDiff")}
+              className={cn(
+                "min-h-0 min-w-0 flex-1 overflow-auto outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-og-accent",
+              )}
+              data-opengeni-changes-pane
+              role="region"
+              tabIndex={0}
+            >
+              <div style={{ position: "relative", height: windowed.totalHeight }}>
+                {orderedFiles.map((file, index) => {
+                  if (index < windowed.range.start || index >= windowed.range.end) return null;
+                  return (
+                    <MeasuredSection
+                      key={file.path}
+                      index={index}
+                      top={windowed.offsets[index] ?? 0}
+                      onMeasure={windowed.measure}
+                    >
+                      <DiffSection
+                        file={file}
+                        layout={layout}
+                        themeType={resolvedTheme}
+                        collapsed={collapsedPaths.has(file.path)}
+                        onToggle={onToggle}
+                        {...(onOpenFile ? { onOpenFile } : {})}
+                      />
+                    </MeasuredSection>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>
       )}
     </div>
   );
-}
+});
 
-/**
- * The data-source badge. "live" stays understated (the header chip already
- * carries machine liveness) — but a capture-served diff is honestly labelled
- * historical: a muted clock + the "as of turn N · <time>" so the reviewer always
- * knows they are looking at a turn-end snapshot, not the live tree.
- */
-function SourceBadge({
-  source,
-  capturedAt,
-  label,
-}: {
-  source: "live" | "capture" | null;
-  capturedAt: string | null;
-  label: string;
-}) {
+/** A capture-served diff is honestly labelled historical: a muted clock and
+ *  "as of turn N · <time>". A live diff carries no badge (the machine chip in
+ *  the dock already says the workspace is live). */
+function SourceBadge({ capturedAt, label }: { capturedAt: string; label: string }) {
   const t = useOpenGeniText();
-  if (source === "capture" && capturedAt) {
-    return (
-      <span
-        className="inline-flex items-center gap-1 rounded-og-xs border border-og-border px-1.5 py-px text-og-xs text-og-fg-muted"
-        title={new Date(capturedAt).toLocaleString(t.locale)}
-      >
-        <HistoryIcon className="size-3 shrink-0 text-og-status-running" aria-hidden />
-        {label}
-      </span>
-    );
-  }
   return (
-    <span className="rounded-og-xs bg-og-surface-2 px-1.5 py-px text-og-xs text-og-fg-subtle">
+    <span
+      className="inline-flex items-center gap-1 px-1 text-og-xs text-og-fg-muted"
+      title={new Date(capturedAt).toLocaleString(t.locale)}
+    >
+      <HistoryIcon className="size-3 shrink-0 text-og-status-running" aria-hidden />
       {label}
     </span>
   );
@@ -617,16 +721,25 @@ function describeSource(
     : `as of ${time}`;
 }
 
-function RailFileRow({
+function splitPath(path: string): { name: string; dir: string } {
+  const slash = path.lastIndexOf("/");
+  return slash >= 0
+    ? { name: path.slice(slash + 1), dir: path.slice(0, slash) }
+    : { name: path, dir: "" };
+}
+
+const RailFileRow = memo(function RailFileRow({
   file,
+  index,
   grouped,
   active,
-  onClick,
+  onSelect,
 }: {
   file: SandboxGitFileDiff;
+  index: number;
   grouped: boolean;
   active: boolean;
-  onClick: () => void;
+  onSelect: (index: number) => void;
 }) {
   // A real repository group strips the exact repo root. Legacy top-directory
   // grouping strips only that first segment.
@@ -638,43 +751,34 @@ function RailFileRow({
         : file.path
       : file.path.slice(file.path.indexOf("/") + 1) || file.path
     : file.path;
+  const { name, dir } = splitPath(shown);
   return (
     <button
       type="button"
-      onClick={onClick}
+      onClick={() => onSelect(index)}
       title={file.path}
       data-rail-file
       data-rail-file-path={file.path}
+      aria-current={active ? "true" : undefined}
       className={cn(
-        "relative flex min-h-7 w-full items-center gap-1.5 truncate px-2 py-0.5 text-left text-og-sm transition-colors hover:bg-og-surface-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-og-accent pointer-coarse:min-h-11",
+        "flex min-h-7 w-full items-center gap-1.5 truncate px-2 py-0.5 text-left text-og-sm text-og-fg-muted transition-colors hover:bg-og-surface-2 hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-og-accent pointer-coarse:min-h-11",
         grouped && "pl-3",
-        active &&
-          "bg-og-accent-soft text-og-fg before:absolute before:inset-y-1 before:left-0 before:w-0.5 before:rounded-r-full before:bg-og-accent",
+        active && "bg-og-surface-2 text-og-fg",
       )}
     >
-      <span
-        data-contrast-audited
-        className={cn("w-3 shrink-0 text-center font-og-mono text-og-xs", STATUS_TINT[file.status])}
-      >
-        {STATUS_LETTER[file.status]}
-      </span>
-      <span className="min-w-0 flex-1 truncate">{shown}</span>
-      <span className="ml-auto flex shrink-0 items-center gap-1 pl-1 font-og-mono text-og-xs">
-        <span data-contrast-audited className="text-og-status-idle">
-          +{file.additions}
-        </span>
-        <span data-contrast-audited className="text-og-status-failed">
-          −{file.deletions}
-        </span>
+      <span className="min-w-0 flex-1 truncate">
+        <span className={cn(file.status === "deleted" && "line-through")}>{name}</span>
+        <FileChangeWords file={file} />
+        {dir ? <span className="ml-1.5 text-og-xs text-og-fg-subtle">{dir}</span> : null}
       </span>
     </button>
   );
-}
+});
 
 /** A windowed section wrapper. Absolutely positioned at `top`; a ResizeObserver
  *  reports its real height back so the layout refines as Pierre's async Shiki
  *  render grows (else short estimates would overlap sections). */
-function MeasuredSection({
+const MeasuredSection = memo(function MeasuredSection({
   index,
   top,
   onMeasure,
@@ -705,48 +809,165 @@ function MeasuredSection({
       {children}
     </div>
   );
-}
+});
 
-function DiffSection({
+const DiffSection = memo(function DiffSection({
   file,
   layout,
   themeType,
+  collapsed = false,
+  onToggle,
   onOpenFile,
+  hideHeader = false,
 }: {
   file: GitFileDiff;
   layout: "unified" | "split";
   themeType: "dark" | "light";
+  hideHeader?: boolean | undefined;
+  collapsed?: boolean | undefined;
+  onToggle?: ((path: string) => void) | undefined;
   onOpenFile?: ((path: string) => void) | undefined;
 }) {
-  // The guard files (binary / over-cap) get a minimal header + "open live" body
-  // since Pierre has nothing to render; real diffs use Pierre's own sticky file
-  // header (one header — no redundant chrome).
-  if (isGuarded(file)) {
-    const renamed = file.oldPath && file.oldPath !== file.path;
-    return (
-      <section className="border-b border-og-border pb-1">
-        <header className="flex items-center justify-between gap-2 bg-og-surface-1 px-3 py-1.5 text-og-sm">
-          <span className="min-w-0 truncate font-og-mono text-og-xs">
-            {renamed ? `${file.oldPath} → ${file.path}` : file.path}
-          </span>
-          <span className="flex shrink-0 items-center gap-2 font-og-mono text-og-xs">
-            <span className="text-og-status-idle">+{file.additions}</span>
-            <span className="text-og-status-failed">−{file.deletions}</span>
-          </span>
-        </header>
+  // One header per file, drawn here so every file (diffable or guarded) folds
+  // the same way; Pierre's own file header is turned off to avoid a second one.
+  const guarded = isGuarded(file);
+  const empty = hasNoHunks(file);
+  const diff = useMemo(() => [file], [file]);
+  return (
+    <section
+      data-diff-file={file.path}
+      data-diff-collapsed={collapsed ? "" : undefined}
+      {...(guarded || empty || collapsed ? {} : { "data-pierre-section": "" })}
+      className={cn(!collapsed && "pb-2")}
+    >
+      {hideHeader ? null : <DiffFileHeader file={file} collapsed={collapsed} onToggle={onToggle} />}
+      {collapsed ? null : guarded ? (
         <GuardBody file={file} {...(onOpenFile ? { onOpenFile } : {})} />
-      </section>
+      ) : empty ? (
+        <NoHunksBody />
+      ) : (
+        <PierreDiff
+          diff={diff}
+          layout={layout}
+          themeType={themeType}
+          disableFileHeader
+          className="px-1"
+        />
+      )}
+    </section>
+  );
+});
+
+function DiffFileHeader({
+  file,
+  collapsed,
+  onToggle,
+}: {
+  file: GitFileDiff;
+  collapsed: boolean;
+  onToggle?: ((path: string) => void) | undefined;
+}) {
+  const renamed = file.oldPath && file.oldPath !== file.path;
+  const label = renamed ? `${file.oldPath} → ${file.path}` : file.path;
+  const { name, dir } = splitPath(file.path);
+  const Chevron = collapsed ? ChevronRightIcon : ChevronDownIcon;
+  const body = (
+    <>
+      {onToggle ? (
+        <Chevron
+          className="size-3 shrink-0 text-og-fg-subtle opacity-60 transition-opacity group-hover/file:opacity-100"
+          aria-hidden
+        />
+      ) : null}
+      <FileGlyph path={file.path} />
+      <span className="min-w-0 flex-1 truncate text-left" title={label}>
+        <span
+          className={cn(
+            "font-og-mono text-[12px] font-semibold tracking-[-0.01em] text-og-fg",
+            file.status === "deleted" && "line-through",
+          )}
+        >
+          {name}
+        </span>
+        <FileChangeWords file={file} />
+        {dir ? <span className="ml-2 text-og-xs text-og-fg-subtle">{dir}</span> : null}
+        {renamed ? (
+          <span className="ml-2 text-og-xs text-og-fg-subtle">← {file.oldPath}</span>
+        ) : null}
+      </span>
+      <ChangeBar additions={file.additions} deletions={file.deletions} />
+    </>
+  );
+  const className =
+    "group/file sticky top-0 z-10 flex min-h-9 w-full items-center gap-2 bg-[color-mix(in_oklch,var(--og-diff-header,var(--og-color-bg))_96%,transparent)] px-3.5 py-1.5 text-og-sm text-og-fg shadow-[inset_0_-1px_0_color-mix(in_oklch,var(--og-color-border)_60%,transparent)]";
+  if (!onToggle) return <header className={className}>{body}</header>;
+  return (
+    <button
+      type="button"
+      aria-expanded={!collapsed}
+      onClick={() => onToggle(file.path)}
+      className={cn(
+        className,
+        "transition-colors duration-150 hover:bg-og-surface-1/60 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-og-accent pointer-coarse:min-h-11",
+      )}
+    >
+      {body}
+    </button>
+  );
+}
+
+/** One pull-request action for the change set: View on GitHub when a PR
+ *  exists, otherwise Open PR when the host can ask for one. */
+function PullRequestAction({
+  pullRequest,
+  onOpenPullRequest,
+}: {
+  pullRequest?: WorkbenchPullRequest | null | undefined;
+  onOpenPullRequest?: (() => void) | undefined;
+}) {
+  const t = useOpenGeniText();
+  const className =
+    "inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-full px-3 py-0.5 text-og-xs font-medium transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent pointer-coarse:min-h-11";
+  if (pullRequest?.url) {
+    return (
+      <a
+        href={pullRequest.url}
+        target="_blank"
+        rel="noreferrer noopener"
+        data-workbench-pr-action="view"
+        className={cn(className, "text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg")}
+        {...(pullRequest.number ? { title: `#${pullRequest.number}` } : {})}
+      >
+        {t("workbenchChanges.viewOnGitHub")}
+        <ArrowUpRightIcon className="size-3.5" aria-hidden />
+      </a>
     );
   }
+  if (!onOpenPullRequest) return null;
   return (
-    <section data-pierre-section className="border-b border-og-border pb-2">
-      <PierreDiff diff={[file]} layout={layout} themeType={themeType} className="px-1" />
-    </section>
+    <button
+      type="button"
+      onClick={onOpenPullRequest}
+      data-workbench-pr-action="open"
+      className={cn(className, "bg-og-primary text-og-primary-fg hover:bg-og-primary-hover")}
+    >
+      <GitPullRequestArrowIcon className="size-3.5" aria-hidden />
+      {t("workbenchChanges.openPullRequest")}
+    </button>
   );
 }
 
 /** The per-file guard: a binary file or an over-cap diff opens live rather than
  *  inlining a body we don't (fully) have. */
+function NoHunksBody() {
+  const t = useOpenGeniText();
+  return (
+    <div className="px-3 py-2 text-og-sm text-og-fg-subtle">
+      {t("workbenchChanges.noContentChanges")}
+    </div>
+  );
+}
+
 function GuardBody({
   file,
   onOpenFile,
@@ -776,30 +997,68 @@ function GuardBody({
   );
 }
 
-function LayoutToggle({
-  layout,
-  onChange,
+/** The view menu: what the diff compares (when the host offers a choice) and
+ *  unified or split. Its button names the comparison, or is a quiet "⋯". */
+export function WorkbenchChangesViewMenu({
+  comparison,
+  layout = "unified",
+  onLayoutChange,
 }: {
-  layout: "unified" | "split";
-  onChange: (next: "unified" | "split") => void;
+  comparison?: WorkbenchChangesComparison | undefined;
+  layout?: "unified" | "split" | undefined;
+  onLayoutChange?: ((next: "unified" | "split") => void) | undefined;
 }) {
+  const t = useOpenGeniText();
+  if (!comparison && !onLayoutChange) return null;
+  const current = comparison?.options.find((option) => option.value === comparison.value);
+  const next = layout === "unified" ? "split" : "unified";
+  const layoutLabel =
+    next === "split" ? t("workbenchChanges.showSplitDiff") : t("workbenchChanges.showUnifiedDiff");
+  const LayoutIcon = next === "split" ? Columns2Icon : Rows2Icon;
   return (
-    <div className="inline-flex items-center rounded-og-sm border border-og-border p-0.5">
-      {(["unified", "split"] as const).map((value) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
         <button
-          key={value}
           type="button"
-          onClick={() => onChange(value)}
-          className={cn(
-            "min-h-7 rounded-og-xs px-1.5 py-0.5 text-og-xs capitalize focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent max-[1023px]:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
-            layout === value
-              ? "bg-og-accent-soft text-og-fg"
-              : "text-og-fg-subtle hover:text-og-fg",
-          )}
+          data-changes-view-menu
+          aria-label={
+            current ? `${current.label}, ${t("workbenchChanges.view")}` : t("workbenchChanges.view")
+          }
+          title={t("workbenchChanges.view")}
+          className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-og-sm px-1.5 text-og-xs font-medium text-og-fg-muted transition-colors hover:bg-og-surface-2 hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent data-[state=open]:bg-og-surface-2 pointer-coarse:min-h-11"
         >
-          {value}
+          {current ? (
+            <>
+              {current.label}
+              <ChevronDownIcon className="size-3 text-og-fg-subtle" aria-hidden />
+            </>
+          ) : (
+            <EllipsisIcon className="size-4" aria-hidden />
+          )}
         </button>
-      ))}
-    </div>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-[11rem]">
+        {comparison ? (
+          <DropdownMenuRadioGroup value={comparison.value} onValueChange={comparison.onChange}>
+            {comparison.options.map((option) => (
+              <DropdownMenuRadioItem
+                key={option.value}
+                value={option.value}
+                data-changes-comparison-option={option.value}
+              >
+                {option.label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        ) : null}
+        {comparison && onLayoutChange ? <DropdownMenuSeparator /> : null}
+        {onLayoutChange ? (
+          <DropdownMenuItem data-diff-layout={layout} onSelect={() => onLayoutChange(next)}>
+            <LayoutIcon className="size-3.5 text-og-fg-subtle" aria-hidden />
+            {layoutLabel}
+          </DropdownMenuItem>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

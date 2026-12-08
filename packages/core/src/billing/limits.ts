@@ -17,6 +17,7 @@ import {
 import {
   byokPaidCreditRefusalMessage,
   byokPlatformFeeActive,
+  connectedSubscriptionsRefusedForOrigin,
   ownModelFunding,
   ownSubscriptionPlanAllows,
 } from "./byok-platform-fee";
@@ -41,6 +42,11 @@ import {
   recordUsageEvent,
   sumUsageQuantity,
 } from "@opengeni/db";
+import {
+  ACCOUNT_DENIED_CODE,
+  ACCOUNT_DENIED_MESSAGE,
+  isAccountDenied,
+} from "@opengeni/db/account-denial";
 import { HTTPException } from "hono/http-exception";
 import type { ApiRouteDeps } from "../dependencies";
 
@@ -182,7 +188,7 @@ export async function requireLimit(deps: LimitDependencies, input: LimitCheckInp
     return;
   }
   throw new HTTPException(
-    decision.code === SUBSCRIPTION_API_UNAVAILABLE_CODE
+    decision.code === SUBSCRIPTION_API_UNAVAILABLE_CODE || decision.code === ACCOUNT_DENIED_CODE
       ? 403
       : CREDIT_REFUSAL_CODES.has(decision.code) || decision.code === "allowance_exhausted"
         ? 402
@@ -198,11 +204,18 @@ export async function checkLimit(
   deps: LimitDependencies,
   input: LimitCheckInput,
 ): Promise<LimitDecision> {
+  // A denied organization runs no agent work, whoever pays for it.
+  if (isCostlyAction(input.action) && (await isAccountDenied(deps.db, input.accountId))) {
+    return { allowed: false, code: ACCOUNT_DENIED_CODE, message: ACCOUNT_DENIED_MESSAGE };
+  }
   // Refuse the route even when its connection is unavailable. A paid plan or
   // credits cannot make an API request eligible for a connected subscription.
   if (
     isCostlyAction(input.action) &&
-    chargeBillingOrigin(input.billingOrigin) === "api" &&
+    connectedSubscriptionsRefusedForOrigin(
+      deps.settings,
+      chargeBillingOrigin(input.billingOrigin),
+    ) &&
     ownModelFunding(
       input.model ? resolveModelProviderForTurn(deps.settings, input.model)?.model : null,
     ) === "subscription"
@@ -349,7 +362,7 @@ export async function checkOwnSubscriptionPlan(
   accountId: string,
   billingOrigin?: BillingOrigin | null,
 ): Promise<LimitDecision> {
-  if (chargeBillingOrigin(billingOrigin) === "api") {
+  if (connectedSubscriptionsRefusedForOrigin(deps.settings, chargeBillingOrigin(billingOrigin))) {
     return {
       allowed: false,
       code: SUBSCRIPTION_API_UNAVAILABLE_CODE,

@@ -6,68 +6,9 @@
  * only for an integration the query names.
  */
 
-// Common two-label public suffixes. Without a full public-suffix list this
-// keeps hosts such as api.example.co.uk on example.co.uk rather than co.uk.
-const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
-  "ac.uk",
-  "co.uk",
-  "gov.uk",
-  "org.uk",
-  "com.au",
-  "net.au",
-  "org.au",
-  "co.nz",
-  "co.jp",
-  "co.kr",
-  "co.in",
-  "co.za",
-  "com.br",
-  "com.cn",
-  "com.mx",
-  "com.sg",
-  "com.tr",
-]);
+import { registrableHostDomain, sharedHostingDomain } from "@opengeni/contracts/service-domains";
 
-/** The registrable domain of a host name (api.example.co.uk -> example.co.uk), or null. */
-export function registrableHostDomain(hostname: string): string | null {
-  const host = hostname.trim().toLowerCase().replace(/\.$/, "");
-  if (!host || host.includes(":") || /^\d+(\.\d+){3}$/.test(host)) return null;
-  const labels = host.split(".").filter(Boolean);
-  if (labels.length <= 2) return labels.join(".") || null;
-  const lastTwo = labels.slice(-2).join(".");
-  return TWO_LABEL_PUBLIC_SUFFIXES.has(lastTwo) ? labels.slice(-3).join(".") : lastTwo;
-}
-
-/**
- * Registrable domains that host many unrelated vendors' servers, so their
- * word ("vercel", "googleapis") says nothing about which vendor it is.
- */
-const SHARED_HOSTING_DOMAINS = new Set([
-  "amazonaws.com",
-  "appspot.com",
-  "awsapprunner.com",
-  "azurewebsites.net",
-  "cloudfunctions.net",
-  "deno.dev",
-  "firebaseapp.com",
-  "fly.dev",
-  "github.io",
-  "glitch.me",
-  "googleapis.com",
-  "herokuapp.com",
-  "netlify.app",
-  "ngrok.app",
-  "ngrok.io",
-  "onrender.com",
-  "pages.dev",
-  "railway.app",
-  "replit.app",
-  "run.app",
-  "supabase.co",
-  "vercel.app",
-  "web.app",
-  "workers.dev",
-]);
+export { registrableHostDomain };
 
 /** Lower-case letter-and-digit words of a text, NFKC-normalized. */
 export function integrationNameWords(text: string): string[] {
@@ -81,14 +22,28 @@ export function integrationNameWords(text: string): string[] {
 /**
  * The vendor's own word in a provider domain: the label before its public
  * suffix ("jira" for jira.com, "synthflow" for docs.synthflow.ai), when it is
- * one word of four or more letters on a domain that is not shared hosting.
+ * one word of four or more letters on a domain that is not shared hosting or
+ * the platform's own.
  */
 export function integrationVendorWord(providerDomain: string | null | undefined): string | null {
   const registrable = providerDomain ? registrableHostDomain(providerDomain) : null;
-  if (!registrable || SHARED_HOSTING_DOMAINS.has(registrable)) return null;
+  if (
+    !registrable ||
+    sharedHostingDomain(providerDomain!) ||
+    sharedHostingDomain(registrable) ||
+    PLATFORM_DOMAINS.has(registrable)
+  )
+    return null;
   const words = integrationNameWords(registrable.split(".")[0] ?? "");
   return words.length === 1 && words[0]!.length >= 4 ? words[0]! : null;
 }
+
+/**
+ * The platform's own domain, which its built-in integrations (Connected
+ * Machine) carry. Its word names the product the person is already in ("the
+ * Opengeni app"), never one of those integrations.
+ */
+const PLATFORM_DOMAINS = new Set(["opengeni.ai"]);
 
 /**
  * Short words that never join their neighbours into one name: "linked in" is
@@ -160,6 +115,27 @@ function isSubsequence(short: readonly string[], long: readonly string[]): boole
 }
 
 /**
+ * Whether written words keep the breaks of the name they near-spell: every
+ * word but one is written exactly as the name spells that piece, and the
+ * misspelled word still starts with the letter its piece starts with.
+ * "whisper flow" keeps "flow" of Whisprflow whole; "full history" adds its
+ * letters at the break ("hi" before "story" of Fullstory), so it is two
+ * ordinary words rather than a misspelled name.
+ */
+function keepsNameBreaks(window: readonly string[], name: string): boolean {
+  return window.some((word, index) => {
+    const before = window.slice(0, index).join("");
+    const after = window.slice(index + 1).join("");
+    return (
+      before.length + after.length < name.length &&
+      name.startsWith(before) &&
+      name.endsWith(after) &&
+      word.startsWith(Array.from(name.slice(before.length))[0]!)
+    );
+  });
+}
+
+/**
  * Whether a written word is a near spelling of a name (both lower case,
  * without spaces). It must start with the name's first letter. For a name of
  * eight or more letters it may add up to one letter (two from nine letters:
@@ -204,9 +180,18 @@ export function isIntegrationNearSpelling(word: string, name: string): boolean {
  * Flow); a one-word name written as its parts ("joined": "hub spot" for
  * HubSpot); a near spelling of it ("near_spelling"); or its vendor's domain
  * word ("domain": "jira" for Atlassian at jira.com), unless differently named
- * products share that domain (see sharedVendorDomains).
+ * products share that domain (see sharedVendorDomains); or, for a name of
+ * several words, the one word of it that is also its own domain's word
+ * ("product_word": "Dynamics" for Microsoft Dynamics at dynamics.com, the
+ * product's brand without its vendor).
  */
-export type IntegrationMentionKind = "name" | "unspaced" | "joined" | "near_spelling" | "domain";
+export type IntegrationMentionKind =
+  | "name"
+  | "unspaced"
+  | "joined"
+  | "near_spelling"
+  | "domain"
+  | "product_word";
 
 export type IntegrationMention = {
   kind: IntegrationMentionKind;
@@ -343,13 +328,31 @@ export function integrationMentionMatcher(
       !options.sharedDomains?.has(shape.registrableDomain ?? "")
         ? vendorWord
         : null;
+    // A later word of the name that is also its domain's word is the
+    // product's own brand ("dynamics" for Microsoft Dynamics at
+    // dynamics.com); a vendor word that opens the name ("google" for Google
+    // Calendar) is not.
+    const productWord =
+      vendorWord &&
+      nameWords.indexOf(vendorWord) > 0 &&
+      writtenWords.has(vendorWord) &&
+      !options.sharedDomains?.has(shape.registrableDomain ?? "")
+        ? vendorWord
+        : null;
     const nameFirstLetter = shape.firstLetter;
-    if (!domainWord && !firstLetters.has(nameFirstLetter)) return [];
+    if (!domainWord && !productWord && !firstLetters.has(nameFirstLetter)) return [];
     const mentions: IntegrationMention[] = [];
     const widest = Math.min(Math.max(nameWords.length, parts.split(" ").length) + 1, 4);
+    // A near spelling is a misspelled name, so it spans as many written words
+    // as the name has words or parts ("wipsr flow" for Wispr Flow), or more
+    // only where the words keep the name's breaks ("whisper flow" for
+    // Whisprflow): two ordinary words that only join into something close to
+    // a one-word name ("full history") are not Fullstory.
+    const nearSpellingWidths = new Set([1, nameWords.length, parts.split(" ").length]);
     for (let start = 0; start < words.length; start += 1) {
       const { word: first, capitalised } = words[start]!;
       if (first === domainWord) mentions.push({ kind: "domain", capitalised });
+      if (first === productWord) mentions.push({ kind: "product_word", capitalised });
       if (!first.startsWith(nameFirstLetter)) continue;
       for (let width = 1; width <= widest && start + width <= words.length; width += 1) {
         const window = words.slice(start, start + width).map((w) => w.word);
@@ -367,7 +370,10 @@ export function integrationMentionMatcher(
           if (width === 1) mentions.push({ kind: "unspaced", capitalised });
           else if (spaced === parts && !DETERMINERS.has(words[start - 1]?.word ?? ""))
             mentions.push({ kind: "joined", capitalised });
-        } else if (isIntegrationNearSpelling(joined, compact))
+        } else if (
+          (nearSpellingWidths.has(width) || keepsNameBreaks(window, compact)) &&
+          isIntegrationNearSpelling(joined, compact)
+        )
           mentions.push({ kind: "near_spelling", capitalised });
       }
     }
@@ -392,7 +398,8 @@ export function integrationMentionsIn(
  * several words, as words or as one word ("google calendar", "wisprflow"); or
  * a one-word name that is not an ordinary word in shape (inner capitals or
  * digits: "hubspot", "context7"). "close the ticket", "linear regression",
- * "the box is empty" and "hub spot" written as two words are not.
+ * "the box is empty", "hub spot" written as two words and a product word in
+ * lower case ("group dynamics") are not.
  */
 export function isDistinctiveIntegrationMention(
   mention: IntegrationMention,

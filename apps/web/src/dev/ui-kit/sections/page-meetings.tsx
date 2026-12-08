@@ -24,8 +24,13 @@ import {
 type View = "list" | "meeting" | "settings";
 /** The fixture's 31-minute meeting still being transcribed. */
 const TRANSCRIBING_RECORDING_ID = "0c1d2e3f-4a5b-4c6d-8e7f-a0b1c2d3e4f5";
-type RecorderMode = "idle" | "recording" | "paused" | "offline" | "stopped" | "denied";
+/** The viewer's team workspaces beside the fixture's, for ?share=personal|shared. */
+const SALES_WORKSPACE_ID = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
+const DESIGN_WORKSPACE_ID = "c3d4e5f6-a7b8-4c9d-8e0f-2a3b4c5d6e7f";
+type RecorderMode = "idle" | "recording" | "paused" | "offline" | "blocked" | "stopped" | "denied";
 type LivePreview = "off" | "on" | "reconnecting" | "unavailable";
+/** A track whose device went away mid-recording: the microphone waiting for one, or shared audio that ended. */
+type LostTrack = "none" | "microphone" | "system" | "microphone-stopped" | "both";
 /** An earlier meeting this device still holds audio of, while the recorder is idle. */
 type BackgroundUpload = "none" | "uploading" | "failed";
 
@@ -74,8 +79,11 @@ function fakeRecorder(
   audio: "desktop" | "display",
   preview: LivePreview = "off",
   background: BackgroundUpload = "none",
+  lost: LostTrack = "none",
 ): MeetingRecorder {
-  const live = mode === "recording" || mode === "paused" || mode === "offline";
+  // Offline: nothing answers. Blocked: online, but storage refuses the upload.
+  const waiting = mode === "offline" || mode === "blocked";
+  const live = mode === "recording" || mode === "paused" || waiting;
   // Just stopped: the last few seconds of audio are on their way, so it reads Transcribing.
   const stopped = mode === "stopped";
   const held = live || stopped;
@@ -99,11 +107,17 @@ function fakeRecorder(
             trackNumber: 0,
             source: "microphone",
             label: "MacBook Pro Microphone",
+            ...(lost === "microphone" || lost === "both"
+              ? { lost: "reconnecting" as const }
+              : lost === "microphone-stopped"
+                ? { lost: "stopped" as const }
+                : {}),
           },
           {
             trackNumber: 1,
             source: "system",
             label: audio === "desktop" ? "Computer audio" : "Meet tab",
+            ...(lost === "system" || lost === "both" ? { lost: "stopped" as const } : {}),
           },
         ]
       : [],
@@ -111,10 +125,16 @@ function fakeRecorder(
       ? {
           recordingId: LIVE_RECORDING_ID,
           created: mode !== "offline",
-          pendingChunks: mode === "offline" ? 7 : 1,
+          pendingChunks: waiting ? 7 : 1,
           pendingBytes: 120_000,
-          uploading: mode !== "offline",
-          retryingAfterError: mode === "offline" ? "Failed to fetch" : null,
+          uploading: !waiting,
+          retryingAfterError:
+            mode === "offline"
+              ? "Failed to fetch"
+              : mode === "blocked"
+                ? "Storage refused a chunk upload (HTTP 403)."
+                : null,
+          ...(waiting ? { retryingWhileOnline: mode === "blocked" } : {}),
           failed: null,
           finalized: false,
           discarded: false,
@@ -153,6 +173,7 @@ function fakeRecorder(
     stop: async () => {},
     discard: async () => {},
     rename: async () => {},
+    reconnectTrack: async () => {},
     importAudio: async () => LIVE_RECORDING_ID,
     levels: () => {
       const t = Date.now() / 180;
@@ -202,15 +223,82 @@ export default function PageMeetingsSection() {
   // ?upload=elsewhere: the meeting in progress has no live preview, so its
   // audio is only on the device that recorded it.
   const elsewhereAudio = initial.get("upload") === "elsewhere";
+  // ?gaps=on: the ready meeting's microphone was unplugged for a while, and
+  // tab sharing ended before the meeting did. ?gaps=all: both tracks went
+  // silent together. ?gaps=long: the microphone dropped an hour in.
+  const gapsParam = initial.get("gaps");
+  const gaps = gapsParam === "on" || gapsParam === "all" || gapsParam === "long";
+  // ?share=personal: the fixture workspace is the viewer's Personal one and the
+  // ready meeting is Only me, so Share lists their team workspaces.
+  // ?share=shared: the same, already shared with Sales. ?share=member: a
+  // teammate shared the ready meeting from their Personal workspace, read only.
+  const shareParam = initial.get("share");
+  const sharePersonal = shareParam === "personal" || shareParam === "shared";
+  // ?notes=writing|slow|failed|finished: the ready meeting has no notes yet,
+  // and its notes chat is writing them, has been for a while, failed, or
+  // finished without saving any.
+  const notesParam = initial.get("notes");
+  const notesChat =
+    notesParam === "writing" ||
+    notesParam === "slow" ||
+    notesParam === "failed" ||
+    notesParam === "finished"
+      ? notesParam
+      : null;
   const fixture = useMemo(() => {
-    const base = createMeetingsFixture({
+    const created = createMeetingsFixture({
       state: data,
       pinned,
       otherWorkspaces,
       creditsOnly,
       subscription,
+      sharedFromPersonal: shareParam === "member",
     });
-    if (!failure && !elsewhereAudio) return base;
+    const base = notesChat
+      ? {
+          ...created,
+          client: {
+            ...created.client,
+            listRecordingNotes: async (workspaceId: string, id: string) => {
+              const listed = await created.client.listRecordingNotes(workspaceId, id);
+              if (id !== created.readyId) return listed;
+              const recording = await created.client.getRecording(workspaceId, id);
+              const readyAt = Date.parse(recording.transcript?.completedAt ?? "") || Date.now();
+              const startedAt =
+                notesChat === "writing"
+                  ? Date.now() - 20_000
+                  : notesChat === "slow"
+                    ? Date.now() - 12 * 60_000
+                    : readyAt + 5_000;
+              return {
+                notes: listed.notes.filter((note) => note.kind !== "notes"),
+                summary: {
+                  automatic: true,
+                  chat: {
+                    sessionId: "6f1e2d3c-4b5a-4968-8776-655443322110",
+                    state:
+                      notesChat === "writing" || notesChat === "slow"
+                        ? ("writing" as const)
+                        : notesChat,
+                    startedAt: new Date(Math.max(startedAt, readyAt)).toISOString(),
+                  },
+                },
+              };
+            },
+          },
+        }
+      : created;
+    if (sharePersonal) {
+      // The fixture applies the change before its first await.
+      void base.client.updateRecording(
+        base.workspaceId,
+        base.readyId,
+        shareParam === "shared"
+          ? { visibility: "workspace", sharedWorkspaceId: SALES_WORKSPACE_ID }
+          : { visibility: "private" },
+      );
+    }
+    if (!failure && !elsewhereAudio && !gaps) return base;
     const getRecording: typeof base.client.getRecording = async (workspaceId, id) => {
       const recording = await base.client.getRecording(workspaceId, id);
       if (elsewhereAudio && id === LIVE_RECORDING_ID) {
@@ -220,12 +308,59 @@ export default function PageMeetingsSection() {
           tracks: recording.tracks.map((track) => ({ ...track, live: null })),
         };
       }
+      if (gaps && id === base.readyId) {
+        if (gapsParam === "long") {
+          return {
+            ...recording,
+            durationMilliseconds: 3_910_000,
+            tracks: recording.tracks.map((track) => ({
+              ...track,
+              unrecorded:
+                track.source === "microphone"
+                  ? [{ startMilliseconds: 3_759_000, endMilliseconds: null }]
+                  : [],
+            })),
+          };
+        }
+        return {
+          ...recording,
+          tracks: recording.tracks.map((track) => ({
+            ...track,
+            unrecorded:
+              gapsParam === "all"
+                ? [{ startMilliseconds: 46_000, endMilliseconds: 68_000 }]
+                : track.source === "microphone"
+                  ? [{ startMilliseconds: 46_000, endMilliseconds: 68_000 }]
+                  : [{ startMilliseconds: 148_000, endMilliseconds: null }],
+          })),
+        };
+      }
       return failure && recording.transcript && id === FAILED_RECORDING_ID
         ? { ...recording, transcript: { ...recording.transcript, errorCode: failure } }
         : recording;
     };
     return { ...base, client: { ...base.client, getRecording } };
-  }, [data, pinned, failure, otherWorkspaces, creditsOnly, subscription, elsewhereAudio]);
+  }, [
+    data,
+    pinned,
+    failure,
+    otherWorkspaces,
+    creditsOnly,
+    subscription,
+    elsewhereAudio,
+    gaps,
+    gapsParam,
+    shareParam,
+    sharePersonal,
+    notesChat,
+  ]);
+  const reachWorkspaces = sharePersonal
+    ? [
+        { id: fixture.workspaceId, name: "Personal", personal: true },
+        { id: SALES_WORKSPACE_ID, name: "Sales" },
+        { id: DESIGN_WORKSPACE_ID, name: "Design" },
+      ]
+    : undefined;
   const store = useMemo(() => createMeetingRecorderStore(), []);
   const [startedAt] = useState(() => Date.now() - 754_000);
   // ?audio=desktop previews the desktop app, which records other apps' audio.
@@ -235,15 +370,17 @@ export default function PageMeetingsSection() {
   const uploadParam = initial.get("upload");
   const background: BackgroundUpload =
     uploadParam === "uploading" || uploadParam === "failed" ? uploadParam : "none";
+  // ?lost=microphone|microphone-stopped|system|both: a track's device went away while recording.
+  const lost = (initial.get("lost") as LostTrack | null) ?? "none";
   useEffect(() => {
-    store.set(fakeRecorder(mode, startedAt, audio, preview, background));
+    store.set(fakeRecorder(mode, startedAt, audio, preview, background, lost));
     if (mode !== "recording") return;
     const timer = window.setInterval(
-      () => store.set(fakeRecorder(mode, startedAt, audio, preview, background)),
+      () => store.set(fakeRecorder(mode, startedAt, audio, preview, background, lost)),
       250,
     );
     return () => window.clearInterval(timer);
-  }, [mode, startedAt, store, audio, preview, background]);
+  }, [mode, startedAt, store, audio, preview, background, lost]);
   // ?open=live opens the meeting in progress: recorded here while the recorder
   // records, or elsewhere while it is idle. ?open=failed opens the one whose
   // transcript failed, ?open=transcribing the long one still transcribing,
@@ -288,6 +425,7 @@ export default function PageMeetingsSection() {
               { value: "recording", label: "Recording" },
               { value: "paused", label: "Paused" },
               { value: "offline", label: "Offline" },
+              { value: "blocked", label: "Can't upload" },
               { value: "stopped", label: "Stopped" },
               { value: "denied", label: "Mic blocked" },
             ]}
@@ -355,6 +493,7 @@ export default function PageMeetingsSection() {
                 viewerSubjectId={fixture.viewerSubjectId}
                 viewerName="Ingrid Solberg"
                 voiceRecognition={settings.voiceprints === true}
+                reachWorkspaces={reachWorkspaces}
                 onOpenSettings={() => setView("settings")}
                 onOpenBilling={() => toast("Opens the organization's billing")}
                 onConnectModels={() => toast("Opens the workspace's models")}

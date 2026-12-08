@@ -1,3 +1,4 @@
+import { preloadHeedeo, type HeedeoClientConfig } from "@/lib/heedeo";
 import { SignupChallenge, useSocialSignupChallenge } from "./signup-challenge";
 import { CheckIcon, KeyRoundIcon, Loader2Icon, RefreshCwIcon, UserIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -10,6 +11,7 @@ import { Notice } from "@opengeni/react/ui/notice";
 import {
   ManagedAuthDivider,
   ManagedSocialAuthButtons,
+  SOCIAL_PROVIDER_LABELS,
   type ManagedSocialProvider,
 } from "@/components/managed-social-auth-buttons";
 import {
@@ -29,9 +31,12 @@ import {
   MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE,
   MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE,
   MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE,
+  MANAGED_AUTH_SETUP_CODE_REQUIRED_CODE,
   SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE,
   SIGNUP_EMAIL_NOT_ALLOWED_MESSAGE,
   SIGNUPS_PAUSED_MESSAGE,
+  SSO_REQUIRED_CODE,
+  SSO_REQUIRED_MESSAGE,
 } from "@/lib/signups-paused";
 import {
   browserSupportsPasskeys,
@@ -65,6 +70,9 @@ export function passkeyFailure(
   if (error instanceof AuthApiError && error.code === MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE) {
     return { message: SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE, switchTo: null };
   }
+  if (error instanceof AuthApiError && error.code === SSO_REQUIRED_CODE) {
+    return { message: SSO_REQUIRED_MESSAGE, switchTo: null };
+  }
   if (error instanceof AuthApiError && error.code?.startsWith("PASSKEY_")) {
     return { message: error.message, switchTo: null };
   }
@@ -88,6 +96,14 @@ export function ManagedAuthPanel(props: {
    */
   newSignupsEnabled?: boolean;
   signupChallengeSiteKey?: string;
+  /** Email sign-in also needs the challenge (the deployment's `signInChallengeRequired`). */
+  signInChallengeRequired?: boolean;
+  /** Email sign-up for the first account needs the install's setup code. */
+  setupCodeRequired?: boolean;
+  /** New accounts are created only with Microsoft; Sign up then offers just that. */
+  signUpMicrosoftOnly?: boolean;
+  /** Heedeo signup scoring's script, loaded on this page while scoring is on. */
+  heedeo?: HeedeoClientConfig | undefined;
   /** An expired or invalid email-verification link returned the person here. */
   verificationLinkError?: VerificationLinkError | null;
   /**
@@ -113,7 +129,13 @@ export function ManagedAuthPanel(props: {
   ) => Promise<void>;
   onSubmit: (
     mode: "signin" | "signup",
-    input: { name: string; email: string; password: string; signupChallengeToken?: string },
+    input: {
+      name: string;
+      email: string;
+      password: string;
+      signupChallengeToken?: string;
+      setupCode?: string;
+    },
   ) => Promise<void>;
 }) {
   const allowedModes = props.allowedModes ?? (["signin", "signup"] as const);
@@ -163,6 +185,26 @@ export function ManagedAuthPanel(props: {
   const [passkeysSupported] = useState(browserSupportsPasskeys);
   const passkeysOffered = Boolean(props.onPasskeySubmit) && passkeysSupported;
   const passkeySignupView = passkeySignupMode && mode === "signup" && !signupClosedView;
+  // The first account on a new install needs its setup code. The server can
+  // also ask for it when this page's config predates the install.
+  const [setupCode, setSetupCode] = useState("");
+  const [setupCodeAskedByServer, setSetupCodeAskedByServer] = useState(false);
+  const setupCodeView =
+    mode === "signup" &&
+    !emailOnlyMode &&
+    !signupClosedView &&
+    !passkeySignupView &&
+    (props.setupCodeRequired === true || setupCodeAskedByServer);
+  // Microsoft-only sign-up offers just the Microsoft button. The first
+  // account, made with the setup code, still uses the email form.
+  const microsoftOnlySignupView =
+    mode === "signup" &&
+    !emailOnlyMode &&
+    !signupClosedView &&
+    props.signUpMicrosoftOnly === true &&
+    props.setupCodeRequired !== true &&
+    !setupCodeAskedByServer &&
+    props.socialProviders?.includes("microsoft") === true;
   const offerPasskeySignIn =
     mode === "signin" && !emailOnlyMode && passkeysOffered && props.passkeySignIn === true;
   const offerPasskeySignUp =
@@ -170,6 +212,7 @@ export function ManagedAuthPanel(props: {
     !emailOnlyMode &&
     !signupClosedView &&
     !passkeySignupView &&
+    !microsoftOnlySignupView &&
     !invitation &&
     passkeysOffered &&
     props.passkeySignUp === true;
@@ -184,10 +227,19 @@ export function ManagedAuthPanel(props: {
   useEffect(() => {
     if (ownsLocationLinkError) clearVerificationLinkErrorFromLocation(window);
   }, [ownsLocationLinkError]);
+  const heedeoScript = props.heedeo?.scriptUrl;
+  const heedeoKey = props.heedeo?.publishableKey;
+  useEffect(() => {
+    if (heedeoScript && heedeoKey)
+      preloadHeedeo({ scriptUrl: heedeoScript, publishableKey: heedeoKey });
+  }, [heedeoScript, heedeoKey]);
   const [signupChallengeToken, setSignupChallengeToken] = useState<string>();
   const [challengeReset, setChallengeReset] = useState(0);
+  // Email sign-in carries the same challenge as sign-up while it is enabled.
   const challengeRequired =
-    mode === "signup" && !emailOnlyMode && Boolean(props.signupChallengeSiteKey);
+    !emailOnlyMode &&
+    Boolean(props.signupChallengeSiteKey) &&
+    (mode === "signup" || props.signInChallengeRequired === true);
   // Google or GitHub may sign someone in or create their account, so a click
   // on either tab carries a challenge token while new accounts are open.
   const socialChallenge = useSocialSignupChallenge(
@@ -263,8 +315,18 @@ export function ManagedAuthPanel(props: {
     setSuccessMessage(null);
     setVerificationEmail(null);
     if (Object.keys(validationErrors).length > 0) return;
+    // Block an empty code only once the server asked for it: a page loaded
+    // before the first account existed may no longer need one.
+    if (setupCodeAskedByServer && !setupCode.trim()) {
+      setFormError("Enter your install's setup code.");
+      return;
+    }
     if (challengeRequired && !signupChallengeToken) {
-      setFormError("Complete the signup verification.");
+      setFormError(
+        mode === "signin"
+          ? "Complete the verification to sign in."
+          : "Complete the signup verification.",
+      );
       return;
     }
     setBusy(true);
@@ -287,6 +349,7 @@ export function ManagedAuthPanel(props: {
         ...input,
         name: input.name || input.email,
         ...(challengeRequired ? { signupChallengeToken } : {}),
+        ...(setupCodeView && setupCode.trim() ? { setupCode: setupCode.trim() } : {}),
       });
       if (mode === "signup") {
         if (emailVerificationRequired) setVerificationEmail(input.email);
@@ -319,6 +382,19 @@ export function ManagedAuthPanel(props: {
         error.code === MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE
       ) {
         setNotAllowedEmail(input.email);
+        return;
+      }
+      if (
+        mode === "signup" &&
+        error instanceof AuthApiError &&
+        error.code === MANAGED_AUTH_SETUP_CODE_REQUIRED_CODE
+      ) {
+        setSetupCodeAskedByServer(true);
+        setFormError(
+          setupCodeView && setupCode.trim()
+            ? "That setup code isn't right."
+            : "Enter your install's setup code.",
+        );
         return;
       }
       const failure = managedAuthFailure(mode, error);
@@ -373,7 +449,7 @@ export function ManagedAuthPanel(props: {
     setFormError(null);
     setFormActionMode(null);
     setSuccessMessage(null);
-    // The Sign up tab may already hold a solved token; it is used up here.
+    // The email form's visible widget may already hold a solved token; it is used up here.
     let token = challengeRequired ? signupChallengeToken : undefined;
     if (token) {
       setSignupChallengeToken(undefined);
@@ -390,9 +466,7 @@ export function ManagedAuthPanel(props: {
     try {
       await props.onSocialSubmit(provider, token);
     } catch {
-      setFormError(
-        `Couldn't continue with ${provider === "google" ? "Google" : "GitHub"}. Try again.`,
-      );
+      setFormError(`Couldn't continue with ${SOCIAL_PROVIDER_LABELS[provider]}. Try again.`);
       setFormActionMode(null);
       setSocialBusy(null);
     }
@@ -501,7 +575,7 @@ export function ManagedAuthPanel(props: {
     !signupClosedView &&
     !emailOnlyMode &&
     !passkeySignupView &&
-    !invitation &&
+    (!invitation || microsoftOnlySignupView) &&
     Boolean(props.socialProviders?.length) &&
     Boolean(props.onSocialSubmit);
   const resendVerificationControl = verificationEmail ? (
@@ -660,7 +734,7 @@ export function ManagedAuthPanel(props: {
               {passkeyButton}
               {showSocial ? (
                 <ManagedSocialAuthButtons
-                  providers={props.socialProviders!}
+                  providers={microsoftOnlySignupView ? ["microsoft"] : props.socialProviders!}
                   busyProvider={socialLocked ? socialBusy : null}
                   disabled={busy || resendBusy || passkeyBusy}
                   onSelect={(provider) => void submitSocial(provider)}
@@ -668,10 +742,10 @@ export function ManagedAuthPanel(props: {
               ) : null}
             </div>
             {showSocial ? socialChallenge.element : null}
-            <ManagedAuthDivider />
+            {microsoftOnlySignupView ? null : <ManagedAuthDivider />}
           </>
         ) : null}
-        {mode === "signup" && !signupClosedView ? (
+        {mode === "signup" && !signupClosedView && !microsoftOnlySignupView ? (
           <div className="mb-3">
             <Label htmlFor="managed-auth-name">Name</Label>
             <Input
@@ -700,7 +774,7 @@ export function ManagedAuthPanel(props: {
             ) : null}
           </div>
         ) : null}
-        {signupClosedView || passkeySignupView ? null : (
+        {signupClosedView || passkeySignupView || microsoftOnlySignupView ? null : (
           <div className="mb-3">
             <Label htmlFor="managed-auth-email">Email</Label>
             <Input
@@ -727,7 +801,7 @@ export function ManagedAuthPanel(props: {
             ) : null}
           </div>
         )}
-        {!emailOnlyMode && !signupClosedView && !passkeySignupView ? (
+        {!emailOnlyMode && !signupClosedView && !passkeySignupView && !microsoftOnlySignupView ? (
           <div>
             <Label htmlFor="managed-auth-password">Password</Label>
             <Input
@@ -752,6 +826,26 @@ export function ManagedAuthPanel(props: {
             ) : mode === "signup" ? (
               <p className="mt-1.5 text-xs text-fg-subtle">Use at least 8 characters.</p>
             ) : null}
+          </div>
+        ) : null}
+        {setupCodeView ? (
+          <div className="mt-3">
+            <Label htmlFor="managed-auth-setup-code">Setup code</Label>
+            <Input
+              id="managed-auth-setup-code"
+              value={setupCode}
+              disabled={formInteractionBusy}
+              onChange={(event) => {
+                setSetupCode(event.target.value);
+                setFormError(null);
+              }}
+              autoComplete="off"
+              spellCheck={false}
+              className="mt-2"
+            />
+            <p className="mt-1.5 text-xs text-fg-subtle">
+              Only for the first account. The install prints how to get it.
+            </p>
           </div>
         ) : null}
         {mode === "signin" ? (
@@ -814,7 +908,7 @@ export function ManagedAuthPanel(props: {
             {resendVerificationControl}
           </Notice>
         ) : null}
-        {signupClosedView ? null : (
+        {signupClosedView || microsoftOnlySignupView ? null : (
           <Button type="submit" className="mt-4 w-full" disabled={formInteractionBusy}>
             {busy || (passkeySignupView && passkeyBusy) ? (
               <Loader2Icon className="size-4 animate-spin" />
@@ -871,11 +965,15 @@ export function ManagedAuthPanel(props: {
             Your browser or password manager keeps the passkey. Add a second one later under
             Security so you can't get locked out.
           </p>
+        ) : microsoftOnlySignupView ? (
+          <p className="mt-3 text-center text-xs text-fg-subtle">
+            New accounts here are created with Microsoft.
+          </p>
         ) : mode === "signup" && !signupClosedView ? (
           <p className="mt-2 text-center text-xs text-fg-subtle">
             {emailVerificationRequired
               ? "We'll email you a link before you can sign in."
-              : "This local stack signs you in immediately; no verification email is sent."}
+              : "You're signed in right away; no verification email is sent."}
           </p>
         ) : null}
       </form>

@@ -12,7 +12,11 @@ import {
   EVENT_TRIGGER_TYPES_MAX,
   EVENT_TRIGGERS_PER_AUTOMATION_MAX,
   EVENT_TYPE_MAX_LENGTH,
+  MAX_EVENT_QUIET_SECONDS,
   MAX_EVENT_RUNS_PER_HOUR,
+  eventTypeName,
+  eventTypePrefixName,
+  type EventTypeNameSource,
 } from "@opengeni/contracts/event-triggers";
 import type {
   AutomationTemplateEventSource,
@@ -26,6 +30,7 @@ import type {
 } from "@opengeni/sdk";
 
 import type { OpenGeniText } from "../../messages/runtime";
+import { inSentence } from "../../ui/time-format";
 
 export {
   DEFAULT_EVENT_RUNS_PER_HOUR,
@@ -72,6 +77,10 @@ export interface EventTriggersDraft {
   once: boolean;
   /** The storm guard: at most this many event runs in a rolling hour. */
   maxRunsPerHour: number;
+  /** One run per subject (a pull request, an issue, a thread). */
+  runPerSubject?: boolean | undefined;
+  /** Seconds without a new event before a run starts; null or omitted is the default settle delay. */
+  quietSeconds?: number | null | undefined;
 }
 
 let draftKeySequence = 0;
@@ -148,6 +157,9 @@ export function eventTriggersDraftFrom(
     triggers: events.triggers.map(eventTriggerDraftFrom),
     once: events.once,
     maxRunsPerHour: events.maxRunsPerHour,
+    // Absent from older servers: then the draft leaves them out and keeps what is saved.
+    ...(events.runPerSubject !== undefined ? { runPerSubject: events.runPerSubject } : {}),
+    ...(events.quietSeconds !== undefined ? { quietSeconds: events.quietSeconds } : {}),
   };
 }
 
@@ -250,6 +262,9 @@ export function eventTriggersInputFrom(draft: EventTriggersDraft): ScheduledTask
     }),
     maxRunsPerHour: draft.maxRunsPerHour,
     once: draft.once,
+    // Sent only when the draft has them, so a draft that never offered them keeps what is saved.
+    ...(draft.runPerSubject !== undefined ? { runPerSubject: draft.runPerSubject } : {}),
+    ...(draft.quietSeconds !== undefined ? { quietSeconds: draft.quietSeconds } : {}),
   };
 }
 
@@ -293,6 +308,7 @@ export interface EventTriggersIssues {
   /** By trigger key. */
   triggers: Record<string, EventTriggerIssues>;
   maxRunsPerHour?: string;
+  quietSeconds?: string;
 }
 
 const EVENT_TYPE_PATTERN = /^[\x21-\x7e]+$/u;
@@ -348,32 +364,69 @@ export function validateEventTriggers(
       max: MAX_EVENT_RUNS_PER_HOUR,
     });
   }
+  if (
+    draft.quietSeconds !== undefined &&
+    draft.quietSeconds !== null &&
+    (!Number.isInteger(draft.quietSeconds) ||
+      draft.quietSeconds < 0 ||
+      draft.quietSeconds > MAX_EVENT_QUIET_SECONDS)
+  ) {
+    issues.quietSeconds = t("automations.issue.quietSeconds", { max: MAX_EVENT_QUIET_SECONDS });
+  }
   return issues;
 }
 
 export function hasEventTriggerIssues(issues: EventTriggersIssues): boolean {
-  return Object.keys(issues.triggers).length > 0 || issues.maxRunsPerHour !== undefined;
+  return (
+    Object.keys(issues.triggers).length > 0 ||
+    issues.maxRunsPerHour !== undefined ||
+    issues.quietSeconds !== undefined
+  );
 }
 
 /* ----------------------------------------------------------------------------
    Words.
    -------------------------------------------------------------------------- */
 
-/** "Every event", "Every pull_request event" or the type itself. */
-export function eventTypeLabel(t: OpenGeniText, type: string): string {
+/**
+ * An event type in words: "Every event", "Every pull request event", or its
+ * name, such as "Meeting transcript ready". The source picks the names; without
+ * it, or for a type it doesn't name, the type reads as its words.
+ */
+export function eventTypeLabel(
+  t: OpenGeniText,
+  type: string,
+  source?: EventTypeNameSource | null,
+): string {
   if (type === "*") return t("automations.eventType.every");
   if (type.endsWith(".*"))
-    return t("automations.eventType.everyPrefix", { prefix: type.slice(0, -2) });
-  return type;
+    return t("automations.eventType.everyPrefix", {
+      prefix: inSentence(eventTypePrefixName(type.slice(0, -2), source), t),
+    });
+  return eventTypeName(type, source);
 }
 
-/** "pull_request.opened", "pull_request.opened or issues.opened", "pull_request.opened and 2 more". */
-export function eventTypesLabel(t: OpenGeniText, types: readonly string[]): string {
+/**
+ * "Pull request opened", "Pull request opened or issue opened", "Pull request
+ * opened and 2 more". Quoted, a name reads inside a sentence: "“Check
+ * finished” or “Release published”"; "every event" stays a phrase.
+ */
+export function eventTypesLabel(
+  t: OpenGeniText,
+  types: readonly string[],
+  source?: EventTypeNameSource | null,
+  options: { quoted?: boolean } = {},
+): string {
   if (types.length === 0) return t("automations.eventTypes.none");
-  const first = eventTypeLabel(t, types[0]!);
+  const word = (type: string, position: number) => {
+    const label = eventTypeLabel(t, type, source);
+    if (options.quoted && !type.endsWith("*")) return t("automations.eventType.quoted", { label });
+    return position === 0 && !options.quoted ? label : inSentence(label, t);
+  };
+  const first = word(types[0]!, 0);
   if (types.length === 1) return first;
   if (types.length === 2)
-    return t("automations.eventTypes.either", { first, second: eventTypeLabel(t, types[1]!) });
+    return t("automations.eventTypes.either", { first, second: word(types[1]!, 1) });
   return t("automations.eventTypes.firstAndMore", { first, count: types.length - 1 });
 }
 
@@ -403,17 +456,26 @@ export interface EventTriggerWords {
   events: string;
   /** The conditions in words, or null without any. */
   conditions: string | null;
-  /** "deploy.finished from Deploys", for rows. */
+  /** "Deploy finished from Deploys", for rows. */
   short: string;
 }
+
+/** A source as the summaries read it: its name, and what names its event types. */
+type NamedEventSource = Pick<EventSource, "id" | "name"> &
+  Partial<Pick<EventSource, "kind" | "adapter" | "format">>;
 
 export function eventTriggerWords(
   t: OpenGeniText,
   trigger: Pick<EventTrigger, "sourceId" | "eventTypes" | "conditions">,
-  sources: readonly Pick<EventSource, "id" | "name">[],
+  sources: readonly NamedEventSource[],
 ): EventTriggerWords {
-  const source = sources.find((candidate) => candidate.id === trigger.sourceId)?.name;
-  const events = eventTypesLabel(t, trigger.eventTypes);
+  const found = sources.find((candidate) => candidate.id === trigger.sourceId);
+  const source = found?.name;
+  const events = eventTypesLabel(
+    t,
+    trigger.eventTypes,
+    found?.kind ? { kind: found.kind, adapter: found.adapter, format: found.format } : null,
+  );
   return {
     source: source ?? t("automations.trigger.hiddenSource"),
     events,
@@ -429,7 +491,7 @@ export function eventTriggerWords(
 export function eventTriggersShortLabel(
   t: OpenGeniText,
   triggers: readonly Pick<EventTrigger, "sourceId" | "eventTypes" | "conditions">[],
-  sources: readonly Pick<EventSource, "id" | "name">[],
+  sources: readonly NamedEventSource[],
 ): string | null {
   const [first] = triggers;
   if (!first) return null;

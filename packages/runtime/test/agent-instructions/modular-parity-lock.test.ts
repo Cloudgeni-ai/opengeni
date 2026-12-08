@@ -11,108 +11,130 @@ import { MODULAR_PARITY_CASES, PARITY_SETTINGS } from "./modular-parity-cases";
  * must keep these bytes; only a reviewed instruction change updates them. The
  * "none-with-features" cases gained documents when the chat-by-default rule
  * began to follow them; their bytes come from the composer just before that.
+ * They also have workspace connectors, a setup-card source, since the
+ * setup-card sentence began to follow those; that added no other text.
+ * Every case lost the wait rules that the `wait_for_input` description now
+ * states once (the prompt changelog); nothing else changed.
+ * The cases without compute (`/none`) later lost the sandbox-only text of the
+ * documents, files and session-coordination guidance (the prompt changelog).
+ * Every locked case has goals on, so every case with a sandbox or Connected
+ * Machine kept its bytes; a session with compute but without goals gets the
+ * goal-free verification rule (compose.test.ts).
+ * Cases with workspace connectors but without workspace admin later gained
+ * the short "# Integration setup" section for the Connect card tool, which
+ * now comes with workspace connectors too (the prompt changelog); nothing
+ * else changed.
+ * Every case with documents later called Sites apps (the prompt changelog);
+ * nothing else changed.
+ * Every case with a sandbox or Connected Machine later gained the
+ * install-a-missing-library bullet, and Connected Machine cases its
+ * no-sudo bullet (the prompt changelog); nothing else changed.
+ * Cases with Knowledge later pinned the retrieval guidance production
+ * already sent before its setting was retired (the prompt changelog).
+ * Cases with Knowledge later sent lasting personal preferences to personal
+ * instructions (the prompt changelog); nothing else changed.
  */
 const LOCKED: Record<string, string> = {
-  "all/none": "33399:df282f2185182985f997d4ca829b4c6ce88ce1dd91061cd6fe1e184a63cded56",
-  "all/docker": "37871:a165b835e352d4f88563d23c070ecdf635796f8ebc9f44e398d447d3e8255834",
-  "all/selfhosted": "39545:5fab0a93b6fa1cbbce919085cff441d562795326236f54d433bd0a2b22542808",
-  "all/markdown/none": "32275:702cdefdeadae2e49b128133362663472aea5b212ed12971f9a84d94d1d19e28",
-  "all/markdown/docker": "35684:3ecf98eb68df80b539f2c0f63518ebb1e34a3e5593338512a9de15eafb082c90",
+  "all/none": "31491:e4133636abc219aea8b5a37186efe225dee51a69ff11a22a1a8c1f302a751315",
+  "all/docker": "37059:664a92e2e37f95f2187336a71e56733d1b4d9b3eba555d33dfc3f6eb8f14dd2e",
+  "all/selfhosted": "38857:1b9d4fd65d261982514a9092427cd5e55a7ff80ed666b52701c27efd0bca5212",
+  "all/markdown/none": "30517:d5fea7e88594aa02875c3a431ee520e4aa098ba21935ddf7a00f6e9add4186f1",
+  "all/markdown/docker": "34872:0cd76827be9d892e843c23bb911871f40b38989ae9c5a52da9d1ec9dc2dacae7",
   "all/markdown/selfhosted":
-    "37211:8daa77891529bf2ea6bd160ea4027c03bc52d497a605dce007fcc0b30a2228d5",
-  "all/unattended/none": "33806:d7f132d59e616755bb7ba49f1dce63927f4ba09323c68a9a8b2bc93d9036ec68",
-  "all/unattended/docker": "38278:167d48142270cb4a279db7bc91925fb4fe571e488a96cb20b0fd61aae5c4ca53",
+    "36523:39b5f6e22a17d68573dad0f8b6d29419f731ae1f146fdb53e70e698c268eec0d",
+  "all/unattended/none": "31898:f0f8cd78603d0265ad3a28554ff156f09d272b6fda2dd141c409257a2175cd3a",
+  "all/unattended/docker": "37466:54ddd7b83d3b2e2343f89b9e2f50b807fdcd1d818f2c795ed9c1ab66e9612ee3",
   "all/unattended/selfhosted":
-    "39952:2059b1e303e3521f798c44ea05c704dd469b0cad25dad231f84efac8b48f7562",
+    "39264:8bfcff9a74a72cde51257b40cbf60e2760a72258637fcb062d5e8c1b4821b7fe",
   "all/secret-references/none":
-    "34951:8d947f1b66720ce494aaee0dc3db4903b240508c235806d9391a4b0965d3bdd3",
+    "33112:8f6ec6341066173cb5357b3925caf305c920ea461553ca6764b011cd241ea5a7",
   "all/secret-references/docker":
-    "39423:0a5be6fea768597b086ca7238d2f98d0ec35ca5a485080c2db24ca8f343e8ff0",
+    "38680:f0f180919133ed795ae98179241955544b142954fedfaeb953583b4421a95993",
   "all/secret-references/selfhosted":
-    "41097:bd7051c4cd8c097a16af3775b6dce7e9ceacc6715a28e4dc5343eb9863f82640",
-  "all/skills-read/none": "33399:df282f2185182985f997d4ca829b4c6ce88ce1dd91061cd6fe1e184a63cded56",
+    "40478:ddc39f024a8cdb29e4809e0f751de12c5d531670f09fd3923bb96f6858b45633",
+  "all/skills-read/none": "31491:e4133636abc219aea8b5a37186efe225dee51a69ff11a22a1a8c1f302a751315",
   "all/skills-read/docker":
-    "37871:a165b835e352d4f88563d23c070ecdf635796f8ebc9f44e398d447d3e8255834",
+    "37059:664a92e2e37f95f2187336a71e56733d1b4d9b3eba555d33dfc3f6eb8f14dd2e",
   "all/skills-read/selfhosted":
-    "39545:5fab0a93b6fa1cbbce919085cff441d562795326236f54d433bd0a2b22542808",
-  "all/identity/none": "33119:c82124fe501819d36c58958d745831617440a93fe5be9332a22119d95595ff94",
-  "all/identity/docker": "37591:9c93d4e78a5a9de03d55a85a119d7007177c6ca4680dbd03dcc92df36f707ab6",
+    "38857:1b9d4fd65d261982514a9092427cd5e55a7ff80ed666b52701c27efd0bca5212",
+  "all/identity/none": "31211:2e9659abaa23bfaaeadb99aac4923d652ff295188847bb23815f6e9cab1b31b9",
+  "all/identity/docker": "36779:ff572b6278805f5adebb824b8f1df2a60ef753850970b246a1b6b74fdf97b6c9",
   "all/identity/selfhosted":
-    "39265:a1026a89a18cd15495c3539689e9a51525c72ea5b335f4ab22d64c4e44d12bf2",
+    "38577:189f47fce4b2af62fe6539bff790749d88de49cfe12aa9a455eb09f1e00a210b",
   "all-without-humanInput/none":
-    "33245:895b43f847ebb64b9543b2f3b51891c6d98d32b822fbc6c0c99dfc66850229db",
+    "31337:7fee2be8cab6ae3e58f3d970e8f6d318b7841d343c6260a869595ff1d66b2498",
   "all-without-humanInput/docker":
-    "37717:775b2f579075c9c1b13567c0987af6082dd65b6c4a491d257ce7fa708aa1a5be",
+    "36905:e53949c5f46b7855a4ac12968163dd47206f31875467a53151971d6ca2eeb685",
   "all-without-humanInput/selfhosted":
-    "39391:c962dace0e05b2daee6034612b3c4925a8db0d4e7d37aead21f660239695a9aa",
+    "38703:9fe2f37e4bf949ed564a0563cf5cfbec3f1267016b3480fc10894db92db36149",
   "all-without-notifications/none":
-    "33399:df282f2185182985f997d4ca829b4c6ce88ce1dd91061cd6fe1e184a63cded56",
+    "31491:e4133636abc219aea8b5a37186efe225dee51a69ff11a22a1a8c1f302a751315",
   "all-without-notifications/docker":
-    "37871:a165b835e352d4f88563d23c070ecdf635796f8ebc9f44e398d447d3e8255834",
+    "37059:664a92e2e37f95f2187336a71e56733d1b4d9b3eba555d33dfc3f6eb8f14dd2e",
   "all-without-notifications/selfhosted":
-    "39545:5fab0a93b6fa1cbbce919085cff441d562795326236f54d433bd0a2b22542808",
+    "38857:1b9d4fd65d261982514a9092427cd5e55a7ff80ed666b52701c27efd0bca5212",
   "all-without-media/none":
-    "32480:cbb59d57850ab8875d4b172b3c0ef5a292b4a45fa2d98ee2e5820f4f2734f47a",
+    "30594:c5565c4c3dcdb37bc84d9dc55f779826c329b25421786d8c90561ea6218833ef",
   "all-without-media/docker":
-    "36952:bd17f2fe8a56a469877515a7b35c11d742dee6ca65c1a2d6871f6d0fbffc646d",
+    "36140:db3f50677a18bc633a40d2f876861a2a9103580def10f1bde2c5b174d548998a",
   "all-without-media/selfhosted":
-    "38626:193483bddbea98f3646b286e15028cd28bfdebd692f3af2355353ac4330bc2a3",
+    "37938:789b11826e247f2ffb77a01d361563128274cf386fedc0e6d2bcfdaf5a183e1a",
   "all-without-subagents/none":
-    "27030:96ae28374a38730e353eebe5ccbe8d32ece8ff90f51e31254c65db88d1a8d142",
+    "25171:3741c7f1ccae2b64c0fc05bec0b00a0a1cc038bb07c0c5b4b2b82120de71b440",
   "all-without-subagents/docker":
-    "31422:8285357be001766ef067317c015bf0c925c29e0fdae2959d2d7844047dca1da7",
+    "30596:d8900afca316bb2069db18a50139db92473f6862eecfaa82c495a296ac7d493f",
   "all-without-subagents/selfhosted":
-    "33096:562fbda9566da562c4f836e9c9e60827ff2f981dd525175ff8545eceece5b96a",
+    "32394:9930b436d79490122e4416433f76f5366c07638b518ad05477b2d4e19f544c44",
   "all-without-schedules/none":
-    "33399:df282f2185182985f997d4ca829b4c6ce88ce1dd91061cd6fe1e184a63cded56",
+    "31491:e4133636abc219aea8b5a37186efe225dee51a69ff11a22a1a8c1f302a751315",
   "all-without-schedules/docker":
-    "37871:a165b835e352d4f88563d23c070ecdf635796f8ebc9f44e398d447d3e8255834",
+    "37059:664a92e2e37f95f2187336a71e56733d1b4d9b3eba555d33dfc3f6eb8f14dd2e",
   "all-without-schedules/selfhosted":
-    "39545:5fab0a93b6fa1cbbce919085cff441d562795326236f54d433bd0a2b22542808",
+    "38857:1b9d4fd65d261982514a9092427cd5e55a7ff80ed666b52701c27efd0bca5212",
   "all-without-browser/none":
-    "33399:df282f2185182985f997d4ca829b4c6ce88ce1dd91061cd6fe1e184a63cded56",
+    "31491:e4133636abc219aea8b5a37186efe225dee51a69ff11a22a1a8c1f302a751315",
   "all-without-browser/docker":
-    "37871:a165b835e352d4f88563d23c070ecdf635796f8ebc9f44e398d447d3e8255834",
+    "37059:664a92e2e37f95f2187336a71e56733d1b4d9b3eba555d33dfc3f6eb8f14dd2e",
   "all-without-browser/selfhosted":
-    "39545:5fab0a93b6fa1cbbce919085cff441d562795326236f54d433bd0a2b22542808",
+    "38857:1b9d4fd65d261982514a9092427cd5e55a7ff80ed666b52701c27efd0bca5212",
   "all-without-secrets/none":
-    "33245:895b43f847ebb64b9543b2f3b51891c6d98d32b822fbc6c0c99dfc66850229db",
+    "31337:7fee2be8cab6ae3e58f3d970e8f6d318b7841d343c6260a869595ff1d66b2498",
   "all-without-secrets/docker":
-    "37717:775b2f579075c9c1b13567c0987af6082dd65b6c4a491d257ce7fa708aa1a5be",
+    "36905:e53949c5f46b7855a4ac12968163dd47206f31875467a53151971d6ca2eeb685",
   "all-without-secrets/selfhosted":
-    "39391:c962dace0e05b2daee6034612b3c4925a8db0d4e7d37aead21f660239695a9aa",
+    "38703:9fe2f37e4bf949ed564a0563cf5cfbec3f1267016b3480fc10894db92db36149",
   "all-without-knowledge/none":
-    "30986:5f859e8fd446aa4a1ec1b309259b8fd905b872c295c7dac763e96b7938a9437f",
+    "28520:56f2e58af34c369e4661b174676b79dad307510af104ebf13667bc65c1975ee7",
   "all-without-knowledge/docker":
-    "35458:4bfaf013cfe28ebb93e5c5b641963f016d010413fe996721fe070749ffa77de3",
+    "34088:6c775cac7930ec858c3977a71eda536be11b7f9ee142d215e373bbfca9cf3d7f",
   "all-without-knowledge/selfhosted":
-    "37132:66fefa46017bdec57b3bc407659e1ac2761e60365526d7df634200136438a03a",
+    "35886:4047a00d98c046143006e9dfefab669a486c6590c8958853cc945b8b192e7ffe",
   "all-without-workspaceFiles/none":
-    "33399:df282f2185182985f997d4ca829b4c6ce88ce1dd91061cd6fe1e184a63cded56",
+    "31491:e4133636abc219aea8b5a37186efe225dee51a69ff11a22a1a8c1f302a751315",
   "all-without-workspaceFiles/docker":
-    "37871:a165b835e352d4f88563d23c070ecdf635796f8ebc9f44e398d447d3e8255834",
+    "37059:664a92e2e37f95f2187336a71e56733d1b4d9b3eba555d33dfc3f6eb8f14dd2e",
   "all-without-workspaceFiles/selfhosted":
-    "39545:5fab0a93b6fa1cbbce919085cff441d562795326236f54d433bd0a2b22542808",
+    "38857:1b9d4fd65d261982514a9092427cd5e55a7ff80ed666b52701c27efd0bca5212",
   "all-without-workspaceConnectors/none":
-    "33399:df282f2185182985f997d4ca829b4c6ce88ce1dd91061cd6fe1e184a63cded56",
+    "31491:e4133636abc219aea8b5a37186efe225dee51a69ff11a22a1a8c1f302a751315",
   "all-without-workspaceConnectors/docker":
-    "37871:a165b835e352d4f88563d23c070ecdf635796f8ebc9f44e398d447d3e8255834",
+    "37059:664a92e2e37f95f2187336a71e56733d1b4d9b3eba555d33dfc3f6eb8f14dd2e",
   "all-without-workspaceConnectors/selfhosted":
-    "39545:5fab0a93b6fa1cbbce919085cff441d562795326236f54d433bd0a2b22542808",
+    "38857:1b9d4fd65d261982514a9092427cd5e55a7ff80ed666b52701c27efd0bca5212",
   "all-without-workspaceAdmin/none":
-    "32080:dbf76a5409f4b00968c8dae230074a026d42cad9bad573a3bf1a15e5e74f5e30",
+    "30649:9617874b1e09d9695a56f7b0a6ec3b4f1b36d764ac16b6175de365464ba4ed74",
   "all-without-workspaceAdmin/docker":
-    "36552:94a408ed4346aaf78f6f58f061515b5d414fb486ce2f090fb4a5099e40db0090",
+    "36217:2e46a27d23da4f3f1c766b0658108a5dac61fd05fcb81560d65a9f2bc1774780",
   "all-without-workspaceAdmin/selfhosted":
-    "38226:47f4606dceef6d89e631df73da01131b64b1fedd78b272b32eb20e5b3e5ae4f3",
+    "38015:cfe3489d098d4c075db13d46e71aec21f571528e670160ee95cf1388b33f1505",
   "none-with-features/docker":
-    "29184:c695043c9cb6009bfca4a9538ceab125e654624c7cc7be94dd336f7365fcb393",
+    "28676:a754485c8d0c907881c604f19dc5e6782062da6882015b091bfbd30bdb1be28d",
   "none-with-features/selfhosted":
-    "30858:c26f383f3709f9cb47350b3402241316ba302695a7d9da8b48306342ed861b92",
+    "30474:e5794ce2c410b9d2d4629d4f97a681c47b3893431aa1a13477342997449e5af3",
   "none-with-features-and-workspace/none":
-    "24792:928b7aeea9c26b8ae12147059d841844baaedf187fddaf4a03397d950c9bd00b",
+    "23273:6a2a8b6ee1b708dccdf76205639b309d007de28bbbbe6e1f38cef6e66419e412",
   "none-with-features-manage/none":
-    "23544:930b980ffffbd967d6ac3d3e94a9a49fe4b8908015852a09d0f76051a8681883",
+    "20990:0f45c26fe121201488c434bbb6ab07d2042ed242d5d5d5c2d36322f720b724da",
 };
 
 function digest(options: BuildAgentOptions): string {
@@ -158,7 +180,10 @@ describe("an absent feature only omits its own text", () => {
     extra: BuildAgentOptions = {},
   ): BuildAgentOptions => ({
     ...base,
-    agentConfig: { ...config, capabilities: { ...config.capabilities, ...capabilities } },
+    agentConfig: {
+      ...config,
+      capabilities: { ...config.capabilities, ...capabilities },
+    },
     ...extra,
   });
   // Each variant drops one feature; `gone` is text that must leave with it.
@@ -172,10 +197,14 @@ describe("an absent feature only omits its own text", () => {
     },
     artifacts: {
       options: without({ artifacts: false }),
-      gone: ["Answer in chat by default", "documents, Sites, and visuals"],
+      gone: ["Answer in chat by default", "documents, apps, and visuals"],
       pure: false,
     },
-    learning: { options: without({ knowledge: false }), gone: ["learning"], pure: true },
+    learning: {
+      options: without({ knowledge: false }),
+      gone: ["learning"],
+      pure: true,
+    },
     privacyFacts: {
       options: without({ privacyFacts: false }),
       gone: ["only from `privacy_facts`"],
@@ -184,14 +213,19 @@ describe("an absent feature only omits its own text", () => {
     toolSearch: {
       options: without(
         {},
-        { agentPromptToolAvailability: { unavailable: [], toolSearchAbsent: true } },
+        {
+          agentPromptToolAvailability: {
+            unavailable: [],
+            toolSearchAbsent: true,
+          },
+        },
       ),
       gone: ["## Tool discovery"],
       pure: true,
     },
     build: {
       options: without(
-        { artifacts: false, workspaceAdmin: false },
+        { artifacts: false, workspaceAdmin: false, workspaceConnectors: false },
         { activeSandboxBackend: "none" },
       ),
       gone: ["Decide the design before building it."],
@@ -207,6 +241,12 @@ describe("an absent feature only omits its own text", () => {
       gone: ["Always retain the full completion audit"],
       pure: false,
     },
+    // The base case's only setup-card source is workspace connectors.
+    setupCards: {
+      options: without({ workspaceConnectors: false }),
+      gone: ["show its setup card", "# Integration setup", "capability_authorization_request"],
+      pure: false,
+    },
     waitForInput: {
       options: without({}, { agentPromptToolAvailability: { unavailable: ["wait_for_input"] } }),
       gone: ["## Waiting", "Monitor or wait:"],
@@ -217,7 +257,10 @@ describe("an absent feature only omits its own text", () => {
         agentConfig: { ...config, capabilities: noneAgentCapabilities() },
         activeSandboxBackend: "none",
         skillCatalog: [],
-        agentPromptToolAvailability: { unavailable: ["wait_for_input"], toolSearchAbsent: true },
+        agentPromptToolAvailability: {
+          unavailable: ["wait_for_input"],
+          toolSearchAbsent: true,
+        },
       },
       gone: [
         "## Tool discovery",
@@ -229,6 +272,7 @@ describe("an absent feature only omits its own text", () => {
         "share one workspace",
         "link the source next to each study or figure you cite",
         "Answer in chat by default",
+        "show its setup card",
       ],
       pure: false,
     },
@@ -250,6 +294,29 @@ describe("an absent feature only omits its own text", () => {
       if (variant.pure) expect(isWordSubsequence(body(smaller), body(full))).toBe(true);
     });
   }
+});
+
+describe("the setup-card sentence follows capabilities that show a card", () => {
+  const base = MODULAR_PARITY_CASES["none-with-features/docker"]!;
+  const config = base.agentConfig as ResolvedAgentConfig;
+  const renderWith = (capabilities: Partial<ResolvedAgentConfig["capabilities"]>) =>
+    inspectPersistentAgentInstructions(testSettings(PARITY_SETTINGS), {
+      ...base,
+      agentConfig: {
+        ...config,
+        capabilities: {
+          ...config.capabilities,
+          workspaceConnectors: false,
+          ...capabilities,
+        },
+      },
+    }).composed;
+  test("a secret question shows one only with the question tool", () => {
+    expect(renderWith({ secrets: true, humanInput: true })).toContain("show its setup card");
+    expect(renderWith({ secrets: true, humanInput: false })).not.toContain("show its setup card");
+    expect(renderWith({ browser: true })).toContain("show its setup card");
+    expect(renderWith({})).toContain("offer the fix in the same reply with the exact next step");
+  });
 });
 
 describe("tool discovery follows the router", () => {

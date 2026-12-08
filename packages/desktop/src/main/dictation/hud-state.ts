@@ -9,6 +9,8 @@ export type DictationHudState =
       /** The microphone's level from 0 to 1, when it is metered. */
       level: number | null;
       label: string | null;
+      /** Shown in place of the label while something is wrong with the speech coming in. */
+      warning: string | null;
       /** Held down: letting go stops it, so there is no stop button. */
       hold: boolean;
     }
@@ -21,7 +23,14 @@ export type DictationHudState =
     };
 
 /** A button in the dictation window. */
-export type DictationHudAction = "stop" | "cancel" | "retry" | "dismiss" | "allow" | "open";
+export type DictationHudAction =
+  | "stop"
+  | "cancel"
+  | "retry"
+  | "dismiss"
+  | "allow"
+  | "open"
+  | "settings";
 
 export const DICTATION_HUD_ACTIONS: readonly DictationHudAction[] = [
   "stop",
@@ -30,4 +39,5 @@ export const DICTATION_HUD_ACTIONS: readonly DictationHudAction[] = [
   "dismiss",
   "allow",
   "open",
+  "settings",
 ];

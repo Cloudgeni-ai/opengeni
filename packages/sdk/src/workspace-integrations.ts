@@ -11,12 +11,15 @@ import type {
   CreateOrganizationWebhookRequest,
   CreateOrganizationWebhookResponse,
   GetOrganizationCredentialProviderResponse,
+  GetWorkspaceAwsRoleResponse,
   ListOrganizationWebhookDeliveriesResponse,
   ListOrganizationWebhooksResponse,
   OrganizationWebhook,
   OrganizationWebhookDelivery,
   PutOrganizationCredentialProviderRequest,
   PutOrganizationCredentialProviderResponse,
+  PutWorkspaceAwsRoleRequest,
+  PutWorkspaceAwsRoleResponse,
   RotateWorkspaceCredentialProviderSecretResponse,
   RotateOrganizationCredentialProviderSecretResponse,
   RotateWorkspaceWebhookSecretResponse,
@@ -39,6 +42,7 @@ export type {
   CredentialProviderMcpHeaders,
   CredentialProviderMcpMaterial,
   GetOrganizationCredentialProviderResponse,
+  GetWorkspaceAwsRoleResponse,
   GetWorkspaceCredentialProviderResponse,
   InitiatingHuman,
   IntegrationEndpointTestResult,
@@ -47,6 +51,8 @@ export type {
   ListOrganizationWebhooksResponse,
   ListWorkspaceWebhookDeliveriesResponse,
   ListWorkspaceWebhooksResponse,
+  PutWorkspaceAwsRoleRequest,
+  PutWorkspaceAwsRoleResponse,
   PutWorkspaceCredentialProviderRequest,
   PutWorkspaceCredentialProviderResponse,
   PutOrganizationCredentialProviderRequest,
@@ -62,6 +68,7 @@ export type {
   OrganizationWebhookDelivery,
   UpdateOrganizationWebhookRequest,
   UpdateWorkspaceWebhookRequest,
+  WorkspaceAwsRole,
   WorkspaceCredentialProvider,
   WorkspaceInheritedIntegrationsResponse,
   WorkspaceTestWebhookEvent,
@@ -136,7 +143,9 @@ export async function verifyWebhookEvent(input: SignedRequest): Promise<{
   deliveryId: string | null;
 }> {
   const event = await verifiedObject(input);
-  const usageEvent = typeof event.type === "string" && event.type.startsWith("usage.");
+  const usageEvent =
+    typeof event.type === "string" &&
+    (event.type.startsWith("usage.") || event.type.startsWith("app."));
   const lane = event.lane === undefined ? "workspace" : event.lane;
   if (
     typeof event.id !== "string" ||
@@ -153,7 +162,8 @@ export async function verifyWebhookEvent(input: SignedRequest): Promise<{
           "usage.period_reset",
           OPENGENI_WEBHOOK_TEST_EVENT_TYPE,
         ].includes(event.type) ||
-          event.type.startsWith("recording.")))
+          event.type.startsWith("recording.") ||
+          event.type.startsWith("app.")))
     )
   ) {
     throw new OpenGeniSignatureError();
@@ -316,6 +326,44 @@ export async function getWorkspaceWebhook(
   webhookId: string,
 ): Promise<WorkspaceWebhook> {
   return client.requestJson("GET", `/v1/workspaces/${workspaceId}/webhooks/${webhookId}`);
+}
+
+/** The workspace's AWS role and whether this deployment turned AWS roles on. */
+export async function getWorkspaceAwsRole(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+): Promise<GetWorkspaceAwsRoleResponse> {
+  return client.requestJson("GET", `/v1/workspaces/${encodeURIComponent(workspaceId)}/aws-role`);
+}
+
+/**
+ * Set the IAM role agent commands assume. Opengeni generates the external ID
+ * on first save and keeps it; put it in the role's trust policy.
+ */
+export async function putWorkspaceAwsRole(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+  request: PutWorkspaceAwsRoleRequest,
+): Promise<PutWorkspaceAwsRoleResponse> {
+  return client.requestJson(
+    "PUT",
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/aws-role`,
+    request,
+  );
+}
+
+/** Remove the role; adding one again issues a new external ID. */
+export async function deleteWorkspaceAwsRole(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+): Promise<void> {
+  await client.requestJson<void>(
+    "DELETE",
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/aws-role`,
+    undefined,
+    {},
+    { responseType: "void" },
+  );
 }
 
 /** Rotate immediately. Store the new secret; the old signing secret stops working. */

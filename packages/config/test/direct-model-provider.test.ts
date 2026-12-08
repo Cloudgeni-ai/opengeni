@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   AzureOpenAIEndpoint,
+  COMPATIBLE_MODEL_NO_API_KEY,
+  CompatibleModelApiKey,
   CompatibleModelBaseUrl,
   DirectModelProviderMetadata,
   directModelConnectionSpec,
@@ -10,6 +12,7 @@ import {
   isEuResidency,
 } from "@opengeni/contracts";
 import {
+  compatibleModelCapabilities,
   configuredModels,
   getSettings,
   policyChargesCreditsForModel,
@@ -118,7 +121,7 @@ const compatible = {
   },
 };
 
-test("an OpenAI-compatible base URL is a public HTTPS origin and path, normalized", () => {
+test("an OpenAI-compatible base URL is an http(s) origin and path, normalized; the server decides which hosts", () => {
   for (const [input, expected] of [
     ["https://api.example.com/v1", "https://api.example.com/v1"],
     ["https://API.Example.com/v1/", "https://api.example.com/v1"],
@@ -127,26 +130,32 @@ test("an OpenAI-compatible base URL is a public HTTPS origin and path, normalize
     ["https://api.example.com:8443/openai/v1", "https://api.example.com:8443/openai/v1"],
     ["https://api.example.com:443/v1", "https://api.example.com/v1"],
     ["https://api.example.com", "https://api.example.com"],
+    // Self-hosted deployments that allow private network targets accept these;
+    // compatibleModelBaseUrlRefusal refuses them everywhere else.
+    ["http://localhost:11434/v1", "http://localhost:11434/v1"],
+    ["http://192.168.1.20:1234/v1/", "http://192.168.1.20:1234/v1"],
+    ["http://[::1]:8080/v1", "http://[::1]:8080/v1"],
   ] as const) {
     expect(CompatibleModelBaseUrl.parse(input)).toBe(expected);
   }
   for (const input of [
     "",
     "not-a-url",
-    "http://api.example.com/v1",
     "https://user:pass@api.example.com/v1",
     "https://api.example.com/v1?key=value",
     "https://api.example.com/v1#fragment",
-    "https://localhost/v1",
-    "https://models.local/v1",
-    "https://llm.cluster.internal/v1",
-    "https://127.0.0.1/v1",
-    "https://10.0.0.8/v1",
-    "https://[::1]/v1",
     "ftp://api.example.com/v1",
+    "file:///etc/passwd",
   ]) {
     expect(CompatibleModelBaseUrl.safeParse(input).success).toBe(false);
   }
+});
+
+test("an OpenAI-compatible key may be empty but never the reserved no-key marker", () => {
+  expect(CompatibleModelApiKey.parse("")).toBe("");
+  expect(CompatibleModelApiKey.parse("  sk-local  ")).toBe("sk-local");
+  expect(CompatibleModelApiKey.safeParse(COMPATIBLE_MODEL_NO_API_KEY).success).toBe(false);
+  expect(CompatibleModelApiKey.safeParse(` ${COMPATIBLE_MODEL_NO_API_KEY} `).success).toBe(false);
 });
 
 test("only an OpenAI-compatible connection names its own base URL, API and label", () => {
@@ -304,4 +313,60 @@ test("an organization's compatible endpoints each become one organization-paid r
   const replaced = withOrganizationCompatibleProviders(catalog, [second]);
   expect(resolveModelProvider(replaced, fast)).toBeUndefined();
   expect(withOrganizationCompatibleProviders(base, [])).toBe(base);
+});
+
+test("a compatible model's declared reasoning levels make the picker offer exactly those", () => {
+  const base = getSettings({ OPENGENI_ENV: "test" });
+  const reasoning = {
+    efforts: ["none", "low", "high", "max"] as const,
+    defaultEffort: "high" as const,
+  };
+  const endpoint = {
+    id: "00000000-0000-4000-8000-0000000000d4",
+    baseUrl: "https://inference.example.com/v1",
+    api: "chat" as const,
+    models: [
+      {
+        upstreamModelId: "acme/thinker",
+        reasoning: { ...reasoning, efforts: [...reasoning.efforts] },
+      },
+      { upstreamModelId: "acme/plain", reasoning: null },
+    ],
+  };
+  const catalog = withOrganizationCompatibleProviders(base, [endpoint]);
+  const thinker = configuredModels(catalog).find(
+    (row) => row.id === organizationCompatibleModelId(endpoint.id, "acme/thinker"),
+  )!;
+  expect(thinker.capabilities.reasoning).toMatchObject({
+    runnable: true,
+    efforts: ["none", "low", "high", "max"],
+    defaultEffort: "high",
+  });
+  const plain = configuredModels(catalog).find(
+    (row) => row.id === organizationCompatibleModelId(endpoint.id, "acme/plain"),
+  )!;
+  expect(plain.capabilities.reasoning.runnable).toBe(false);
+  expect(plain.capabilities.reasoning.efforts).toEqual([]);
+
+  // A workspace connection carries the same levels in its metadata.
+  const workspace = withDirectModelProviders(base, [
+    {
+      ...compatible,
+      metadata: {
+        ...compatible.metadata,
+        directModelProvider: {
+          ...compatible.metadata.directModelProvider,
+          reasoning: { efforts: ["low", "high"], defaultEffort: "low" },
+        },
+      },
+    },
+  ]);
+  const spec = directModelConnectionSpec(compatible)!;
+  const direct = configuredModels(workspace).find((row) => row.id === spec.modelId)!;
+  expect(direct.capabilities.reasoning).toMatchObject({
+    runnable: true,
+    efforts: ["low", "high"],
+    defaultEffort: "low",
+  });
+  expect(compatibleModelCapabilities(base, null).reasoning.runnable).toBe(false);
 });

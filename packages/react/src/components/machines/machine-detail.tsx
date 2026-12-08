@@ -30,6 +30,7 @@ import { deriveHealth, HEALTH_TOKEN, healthPulses } from "./health";
 import {
   describeAgentConnection,
   describeAgentRuntime,
+  reportAge,
   runnerConflict,
   STATUS_TONE_TEXT,
 } from "./machine-status";
@@ -236,9 +237,7 @@ function MachineAgentPanel({
   const connection =
     authority.state === "not_applicable" ? null : describeAgentConnection(t, authority);
   const conflict = runnerConflict(authority, now);
-  const conflictAgo = conflict?.lastAt
-    ? formatRelativeTime(t, conflict.lastAt, new Date(now))
-    : null;
+  const conflictAge = conflict?.lastAt ? reportAge(t, conflict.lastAt, now) : null;
 
   return (
     <section
@@ -298,13 +297,8 @@ function MachineAgentPanel({
             ) : conflict ? (
               <span data-runner-conflict="past" className="text-og-xs text-og-fg-subtle">
                 {t("machines.machineDetail.keptOutExtraCopiesOf", { count: conflict.count })}
-                {conflictAgo
-                  ? t("machines.machineDetail.mostRecentlyValue", {
-                      value:
-                        conflictAgo === "now"
-                          ? t("machines.machineDetail.justNow")
-                          : `${conflictAgo} ago`,
-                    })
+                {conflictAge
+                  ? t("machines.machineDetail.mostRecentlyValue", { value: conflictAge.when })
                   : ""}
               </span>
             ) : null}
@@ -338,7 +332,7 @@ export function MachineDetail({
   const health = deriveHealth(t, machine.state, machine.metrics, now);
   const tone = HEALTH_TOKEN[health.level];
   const latest = machine.metrics;
-  const sampledAgo = latest ? formatRelativeTime(t, latest.sampledAt, new Date(now)) : null;
+  const sampled = latest ? reportAge(t, latest.sampledAt, now) : null;
 
   // Only render metrics that have a value (GPU is dropped on headless boxes).
   const visible = METRICS(t).filter((m) => !(m.key === "gpu" && latest?.gpuUtilPct == null));
@@ -432,7 +426,7 @@ export function MachineDetail({
             </div>
           </div>
           <div className="flex items-start gap-5 pr-1">
-            {sampledAgo && (
+            {sampled && (
               <div className="flex flex-col items-end gap-0.5">
                 <span className="text-[10px] font-medium uppercase tracking-wide text-og-fg-subtle">
                   {t("machines.machineDetail.sampled")}
@@ -442,9 +436,7 @@ export function MachineDetail({
                     className={cn("size-3", health.stale ? "text-og-fg-subtle" : tone.text)}
                     aria-hidden
                   />
-                  {sampledAgo === "now"
-                    ? t("machines.machineDetail.live")
-                    : t("machines.machineDetail.sampledagoAgo", { sampledAgo })}
+                  {sampled.live ? t("machines.machineDetail.live") : sampled.when}
                 </span>
               </div>
             )}

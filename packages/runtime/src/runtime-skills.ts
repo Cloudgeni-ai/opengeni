@@ -9,7 +9,12 @@ import {
   buildPortableSkillArtifact,
   readSkillLibraryArtifact,
 } from "./skill-library";
-import { SkillFileError, listSkillPaths, readSkillFiles } from "./skill-files";
+import {
+  SkillFileError,
+  listSkillPaths,
+  readSkillFilesReportingMissing,
+  type SkillFilesRead,
+} from "./skill-files";
 import type { SkillCatalogDescriptor } from "./skill-catalog";
 
 export type RuntimeSkillArtifactFile = Readonly<{
@@ -51,6 +56,8 @@ export type NativeToolSkillSet = Readonly<{
   editableArtifacts: boolean;
   sites?: boolean;
   schedules?: boolean;
+  /** The agent-saving tool (`bot_template_save`). */
+  agents?: boolean;
   /** Secret references and the `secret_*` tools (capability `secrets`). */
   secrets?: boolean;
   videoGeneration: boolean;
@@ -128,10 +135,25 @@ export function loadNativeToolSkillArtifacts(
   if (nativeTools.editableArtifacts) directories.push("bundled_artifact_skills");
   if (nativeTools.sites) directories.push("bundled_site_skills");
   if (nativeTools.secrets) directories.push("bundled_secret_skills");
+  if (nativeTools.agents) directories.push("bundled_agent_skills");
   if (nativeTools.videoGeneration) directories.push("bundled_video_skills");
-  return directories.flatMap((directory) => {
-    const root = packagedSkillDirectory(directory);
-    return skillDirNames(root).map((name) => {
+  return directories.flatMap((directory) => packagedSkillArtifacts(directory));
+}
+
+// Packaged Skill directories ship with the process and do not change while it
+// runs, so each one is read, validated and hashed once per process instead of
+// on every turn. The generated Sites version file depends on the environment,
+// so it is part of the key. Artifacts are frozen; callers get a fresh array.
+// A running dev worker picks up edits to a packaged SKILL.md only on restart.
+const packagedSkillArtifactCache = new Map<string, readonly RuntimeSkillArtifact[]>();
+
+function packagedSkillArtifacts(directory: string): readonly RuntimeSkillArtifact[] {
+  const root = packagedSkillDirectory(directory);
+  const key = `${root}\u0000${process.env.OPENGENI_SITE_PACKAGE_VERSIONS ?? ""}`;
+  const cached = packagedSkillArtifactCache.get(key);
+  if (cached) return [...cached];
+  const artifacts = Object.freeze(
+    skillDirNames(root).map((name) => {
       const artifact = readSkillLibraryArtifact(join(root, name));
       const files = [...artifact.files];
       if (name === "sites") {
@@ -144,8 +166,10 @@ export function loadNativeToolSkillArtifacts(
         });
       }
       return buildPortableSkillArtifact(files);
-    });
-  });
+    }),
+  );
+  packagedSkillArtifactCache.set(key, artifacts);
+  return [...artifacts];
 }
 
 /**
@@ -246,7 +270,7 @@ export function skillCatalogFromComposition(
 export function readRuntimeSkill(
   composition: RuntimeSkillComposition,
   request: RuntimeSkillReadRequest,
-): { skillId: string; files?: ReturnType<typeof readSkillFiles>["files"]; paths?: string[] } {
+): { skillId: string; paths?: string[] } & Partial<SkillFilesRead> {
   const skill = request.skill.trim();
   if (!skill)
     throw new SkillFileError("invalid_request", "skill_read requires a Skill identifier.");
@@ -275,7 +299,7 @@ export function readRuntimeSkill(
   }
   return {
     skillId: artifact.id,
-    files: readSkillFiles(artifact.files, request.paths).files,
+    ...readSkillFilesReportingMissing(artifact.files, request.paths),
   };
 }
 
@@ -406,6 +430,12 @@ function nativeToolSkillSources(nativeTools: NativeToolSkillSet): Array<{
     sources.push({
       names: skillDirNames(packagedSkillDirectory("bundled_secret_skills")),
       reason: "native secrets tool surface",
+    });
+  }
+  if (nativeTools.agents) {
+    sources.push({
+      names: skillDirNames(packagedSkillDirectory("bundled_agent_skills")),
+      reason: "native agent-saving tool surface",
     });
   }
   if (nativeTools.videoGeneration) {

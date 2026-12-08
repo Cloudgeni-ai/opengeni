@@ -11,7 +11,7 @@
  * real-PostgreSQL test database (OPENGENI_REQUIRE_REAL_DB=1).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Client, Connection } from "@temporalio/client";
+import { Client, Connection, type WorkflowHandle } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { startTestServices, type TestServices } from "@opengeni/testing/compose";
@@ -120,10 +120,6 @@ describe.skipIf(!realDb)(
         ${accountId}::uuid, ${shared!.admin.json({ codex: { mode: "spread" } })}::jsonb,
         '{}'::jsonb, false, '{}'::jsonb, false, false
       )`;
-      await shared!.admin`
-      insert into subscription_provider_cutovers (account_id, provider, enabled)
-      values (${accountId}::uuid, 'codex', true)
-      on conflict (account_id, provider) do update set enabled = true`;
       const [connectionRow] = await shared!.admin<{ id: string }[]>`
       insert into subscription_connections (
         account_id, provider, kind, credential_encrypted, ownership, scope_kind,
@@ -405,6 +401,22 @@ describe.skipIf(!realDb)(
       });
     }
 
+    /**
+     * Wait until the parked waiter sleeps on its timer in the fresh run it
+     * continued into after parking. The server may hold back the first task of
+     * a run that continued as new right after it started, so without this a
+     * wake committed "after parking" can land before the fresh run's first
+     * peek, which then (correctly) handles it as an already-due wake.
+     */
+    async function sleepingInFreshRun(handle: WorkflowHandle) {
+      await waitFor(async () => {
+        const description = await handle.describe();
+        if (description.runId === handle.firstExecutionRunId) return false;
+        const history = await handle.fetchHistory();
+        return (history.events ?? []).some((event) => event.timerStartedEventAttributes);
+      });
+    }
+
     test(
       "SUB-WAIT-02: signal before peek resumes a core wake committed while the turn is still parking",
       async () => {
@@ -469,6 +481,7 @@ describe.skipIf(!realDb)(
           await waitFor(
             async () => worker.phase() === "waiting" && (await state.currentRef()) !== null,
           );
+          await sleepingInFreshRun(handle);
           await Bun.sleep(500);
           // Parked on the authoritative reset an hour away: nothing reconciled.
           expect(worker.reconciliations).toEqual([]);
@@ -521,6 +534,7 @@ describe.skipIf(!realDb)(
           await waitFor(
             async () => worker.phase() === "waiting" && (await state.currentRef()) !== null,
           );
+          await sleepingInFreshRun(handle);
           // Still exhausted: the first check waits and the run continues as new.
           await wakeSubscriptionCoreCodexWaitersAndDeliver(
             { db: client!.db, signalCodexCapacityWorkflow: signal },
@@ -568,6 +582,7 @@ describe.skipIf(!realDb)(
           await waitFor(
             async () => worker.phase() === "waiting" && (await state.currentRef()) !== null,
           );
+          await sleepingInFreshRun(handle);
           await state.setExhausted(null);
           let failures = 0;
           const scopes = await wakeSubscriptionCoreCodexWaitersAndDeliver(
@@ -634,6 +649,7 @@ describe.skipIf(!realDb)(
             signal,
             initialPhase: "waiting",
           });
+          await sleepingInFreshRun(handle);
           expect(await state.currentRef()).toEqual(parked);
           expect(await state.turnStatus()).toBe("waiting_capacity");
           await state.setExhausted(null);
@@ -897,6 +913,7 @@ describe.skipIf(!realDb)(
           await waitFor(
             async () => worker.phase() === "waiting" && (await state.currentRef()) !== null,
           );
+          await sleepingInFreshRun(handle);
           // Capacity returns and the database wake commits, but the process
           // dies before any typed signal: the outbox row stays pending.
           await state.setExhausted(null);

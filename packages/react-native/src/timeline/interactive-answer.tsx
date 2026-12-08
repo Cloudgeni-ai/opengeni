@@ -24,6 +24,8 @@ import { DecisionActions, DecisionButton } from "./decision-card";
 import { Icon } from "./icon";
 import { withAlpha } from "./primitives";
 import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./theme";
+import { LabelText } from "./label-text";
+import { touchTargetSlop, MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP } from "./touch-target";
 
 /* ----------------------------------------------------------------------------
    An agent's `opengeni-ui` answer on the phone, from the same model as the
@@ -203,7 +205,7 @@ function Loaded({
           </Text>
           <Pressable
             accessibilityRole="button"
-            hitSlop={10}
+            hitSlop={TEXT_CONTROL_SLOP}
             onPress={() => update((current) => ({ ...current, filters: {} }))}
           >
             <Text
@@ -285,7 +287,7 @@ function FilterChip({ label, on, onPress }: { label: string; on: boolean; onPres
       accessibilityRole="button"
       accessibilityState={{ selected: on }}
       onPress={onPress}
-      hitSlop={{ top: 4, bottom: 4 }}
+      hitSlop={touchTargetSlop(MIN_TOUCH_TARGET, 34)}
       style={({ pressed }) => ({
         minHeight: 34,
         paddingHorizontal: 12,
@@ -353,7 +355,7 @@ function BestMark() {
   const color = theme.colors["status-idle"];
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-      <Icon name="check" size={11} color={color} strokeWidth={2.5} />
+      <Icon scaleWithText name="check" size={11} color={color} strokeWidth={2.5} />
       <Text style={{ ...fontStyle(theme, 500), fontSize: 11, lineHeight: 14, color }}>
         {t("interactiveAnswer.best")}
       </Text>
@@ -430,8 +432,8 @@ function OptionCard({
         ) : null}
       </View>
       {item.description ? (
-        <Text
-          numberOfLines={3}
+        <LabelText
+          lines={3}
           style={{
             ...fontStyle(theme),
             fontSize: theme.size.sm,
@@ -440,7 +442,7 @@ function OptionCard({
           }}
         >
           {item.description}
-        </Text>
+        </LabelText>
       ) : null}
       {facts.length > 0 ? (
         <View
@@ -479,7 +481,7 @@ function OptionCard({
       {item.url ? (
         <Pressable
           accessibilityRole="link"
-          hitSlop={10}
+          hitSlop={TEXT_CONTROL_SLOP}
           onPress={() => void Linking.openURL(item.url!)}
           style={{
             flexDirection: "row",
@@ -499,7 +501,7 @@ function OptionCard({
           >
             {hostLabel(item.url)}
           </Text>
-          <Icon name="arrow-up-right" size={12} color={c["fg-muted"]} />
+          <Icon scaleWithText name="arrow-up-right" size={12} color={c["fg-muted"]} />
         </Pressable>
       ) : null}
     </View>
@@ -581,12 +583,11 @@ function Chart({
         const row = (
           <View style={{ gap: 3, paddingVertical: 3 }}>
             <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-              <Text
-                numberOfLines={1}
+              <LabelText
                 style={{ ...fontStyle(theme), flex: 1, fontSize: theme.size.xs, color: c.fg }}
               >
                 {item.title}
-              </Text>
+              </LabelText>
               <Text
                 style={{
                   ...fontStyle(theme),
@@ -673,7 +674,9 @@ function PickStatus({
   return (
     <View accessibilityLiveRegion="polite" style={{ gap: 2 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        {sent && !failed ? <Icon name="check" size={14} color={c["status-idle"]} /> : null}
+        {sent && !failed ? (
+          <Icon scaleWithText name="check" size={14} color={c["status-idle"]} />
+        ) : null}
         <Text
           style={{
             ...fontStyle(theme),
@@ -699,12 +702,12 @@ function PickStatus({
         ) : null}
       </View>
       {names.length > 0 ? (
-        <Text
-          numberOfLines={2}
+        <LabelText
+          lines={2}
           style={{ ...fontStyle(theme), fontSize: theme.size.xs, color: c["fg-subtle"] }}
         >
           {names.join(", ")}
-        </Text>
+        </LabelText>
       ) : null}
     </View>
   );
@@ -747,7 +750,7 @@ function Invalid({ renderSource }: { renderSource: () => ReactNode }) {
         <Pressable
           accessibilityRole="button"
           accessibilityState={{ expanded: open }}
-          hitSlop={10}
+          hitSlop={TEXT_CONTROL_SLOP}
           onPress={() => setOpen((value) => !value)}
         >
           <Text

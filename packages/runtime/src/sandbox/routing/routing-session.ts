@@ -93,6 +93,7 @@ import {
   withoutNativeSynchronousCommandCollection,
   releaseNativeSynchronousCommandOutput,
   isNativeSynchronousCommandHandle,
+  shareNativeSynchronousCollection,
 } from "../native-synchronous-collection";
 import { observeSynchronousCommand, synchronousCommandPage } from "../synchronous-command";
 import { parseExecBannerExitCode, parseExecBannerSessionId } from "../exec-banner";
@@ -101,7 +102,7 @@ import {
   type RemoteOperationObservation,
 } from "../op-correlation";
 import { withSandboxProviderOperation } from "../provider-operation-gate";
-import { isReadOnlyPathProbeMiss } from "../operation-purpose";
+import { isCallerPathRejection, isReadOnlyPathProbeMiss } from "../operation-purpose";
 import {
   clearSecretFilesCommand,
   secretEnvFileContent,
@@ -364,6 +365,9 @@ export interface RoutingSandboxSessionDeps {
     backend: ResolvedActiveBackend;
     process: RoutingRetainedProcess;
     command?: string | undefined;
+    /** Turn shell marker path of an unsupervised command (see
+     * processGroupStopCommand); absent for supervised commands. */
+    processGroupMarker?: string | undefined;
   }) => Promise<void>;
   /** Find the durable identity of a session background command this session
    * owns, by the provider handle an earlier turn returned to the model. Only a
@@ -397,7 +401,10 @@ function eligibleForSupervision(args: unknown): boolean {
 export type RoutingSandboxOperationObservation = {
   backend: string;
   op: string;
-  outcome: "ok" | "not_found" | "failed";
+  /** `not_found` is a read-only probe's definite path miss; `rejected` is a
+   * caller-supplied path the SDK refused before any provider work. Neither is
+   * a provider failure. */
+  outcome: "ok" | "not_found" | "rejected" | "failed";
   durationMs: number;
   materializationFailureReason?: MaterializationFailureReason;
 };
@@ -978,8 +985,8 @@ export class RoutingSandboxSession implements RoutableBackendSession {
    * that exact resolved route so pointer movement can never redirect stdin,
    * polling, or process-group helpers to another box. */
   private readonly retainedProcesses = new Map<number, RetainedProcessRecord>();
-  /** Attempt scopes that received secret files on this session (cleanup). */
-  private readonly secretScopes = new Set<string>();
+  /** Private cleanup follows the exact recipient, never the current route. */
+  private readonly secretScopes = new Map<RoutableBackendSession, Set<string>>();
   /** Attempt scopes already told that this sandbox could not receive a profile. */
   private readonly profileDeliveryNoted = new Set<string>();
   private readonly processControlReads = new Map<number, SharedProcessRead>();
@@ -1893,7 +1900,9 @@ export class RoutingSandboxSession implements RoutableBackendSession {
       outcome = "completed";
       return result;
     } catch (error) {
-      if (isReadOnlyPathProbeMiss(op, error)) outcome = "completed";
+      if (isReadOnlyPathProbeMiss(op, error) || isCallerPathRejection(op, error)) {
+        outcome = "completed";
+      }
       throw error;
     } finally {
       try {
@@ -2107,7 +2116,9 @@ export class RoutingSandboxSession implements RoutableBackendSession {
           );
           providerOutcome = "completed";
         } catch (error) {
-          if (isReadOnlyPathProbeMiss(op, error)) providerOutcome = "completed";
+          if (isReadOnlyPathProbeMiss(op, error) || isCallerPathRejection(op, error)) {
+            providerOutcome = "completed";
+          }
           throw error;
         } finally {
           recordFirstOperationPhase(
@@ -2466,6 +2477,8 @@ export class RoutingSandboxSession implements RoutableBackendSession {
       materializationFailureReason = materializationVerificationDiagnostic(error)?.reason;
       if (isReadOnlyPathProbeMiss(op, error)) {
         outcome = "not_found";
+      } else if (isCallerPathRejection(op, error)) {
+        outcome = "rejected";
       }
       throw error;
     } finally {
@@ -2703,7 +2716,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     // Secret delivery happens here, below every recorder: connected
     // machines deliver natively in their own session; every other
     // backend gets a sourced-then-deleted env file.
-    if (backend.kind === "selfhosted") this.noteNativeSecretScope(args);
+    if (backend.kind === "selfhosted") this.noteNativeSecretScope(s, args);
     const providerArgs =
       backend.kind === "selfhosted" ? args : await this.withSecretEnvFile(s, backend, args);
     if (s.execCommand) {
@@ -2732,6 +2745,8 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     const cmd = (args as { cmd?: unknown }).cmd;
     const carry = secretExecCarryFor(cmd);
     if (!carry || typeof cmd !== "string") return args;
+    // Record before the first write, including a partially failed delivery.
+    this.noteSecretScope(session, carry.scope);
     const writer: SecretFileWriter = async (file) =>
       await withoutProviderCommandHandle(() =>
         writeSecretFileOnBackend(session, file, backend.kind),
@@ -2756,7 +2771,6 @@ export class RoutingSandboxSession implements RoutableBackendSession {
       // backend without private writes, or a failed write) runs the command
       // without them. A profile never fails a command. Attempt-end cleanup
       // covers the scope even if a write fails part-way.
-      this.secretScopes.add(carry.scope);
       try {
         await writer({ path: envFile, content });
       } catch {
@@ -2771,7 +2785,6 @@ export class RoutingSandboxSession implements RoutableBackendSession {
       return { ...(args as Record<string, unknown>), cmd: withSecretEnvFilePrefix(cmd, envFile) };
     }
     await writer({ path: envFile, content });
-    this.secretScopes.add(carry.scope);
     return { ...(args as Record<string, unknown>), cmd: withSecretEnvFilePrefix(command, envFile) };
   }
 
@@ -2781,24 +2794,48 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     files: ReadonlyArray<{ path: string; content: Uint8Array }>,
   ): Promise<void> {
     await this.dispatch("writeSecretFiles", false, async (session, backend) => {
+      this.noteSecretScope(session, scope);
       for (const file of files) {
         await withoutProviderCommandHandle(() =>
           writeSecretFileOnBackend(session, file, backend.kind),
         );
       }
-      this.secretScopes.add(scope);
     });
   }
 
   /**
-   * Remove this attempt's secret files on the current backend (attempt end,
-   * alongside run-credential cleanup). A no-op when nothing was written.
+   * Write one file of the secret leak guard's ledger (docs/secrets.md,
+   * "Keeping values out of commits"). Like a secret file it is private, but
+   * it belongs to no attempt scope, so attempt-end cleanup keeps it.
+   */
+  async writeSecretLedger(file: { path: string; content: Uint8Array }): Promise<void> {
+    await this.dispatch("writeSecretLedger", false, async (session, backend) => {
+      await withoutProviderCommandHandle(() =>
+        writeSecretFileOnBackend(session, file, backend.kind),
+      );
+    });
+  }
+
+  private noteSecretScope(session: RoutableBackendSession, scope: string): void {
+    let scopes = this.secretScopes.get(session);
+    if (!scopes) this.secretScopes.set(session, (scopes = new Set()));
+    scopes.add(scope);
+  }
+
+  /**
+   * Remove private files on each backend that received them. No routing,
+   * provisioning, or workspace capture admission: these paths are outside the
+   * workspace, and an ended attempt must not recover/clean a successor's route.
+   * A no-op when nothing was written; failed targets remain retryable.
    */
   async clearSecretFilesForAttempt(scope?: string): Promise<void> {
-    const scopes = scope === undefined ? [...this.secretScopes] : [scope];
-    if (scopes.length === 0) return;
-    await this.dispatch("clearSecretFiles", false, async (session) => {
-      for (const entry of scopes) {
+    const targets = [...this.secretScopes].flatMap(([session, scopes]) =>
+      [...scopes]
+        .filter((entry) => scope === undefined || entry === scope)
+        .map((entry) => ({ session, scopes, entry })),
+    );
+    await Promise.all(
+      targets.map(async ({ session, scopes, entry }) => {
         if (session.clearSecretFilesForAttempt) {
           await session.clearSecretFilesForAttempt(entry);
         } else {
@@ -2811,14 +2848,15 @@ export class RoutingSandboxSession implements RoutableBackendSession {
             if (result.exitCode !== 0) throw new Error("secret file cleanup failed");
           });
         }
-        this.secretScopes.delete(entry);
-      }
-    });
+        scopes.delete(entry);
+        if (scopes.size === 0) this.secretScopes.delete(session);
+      }),
+    );
   }
 
   /** Connected machines deliver natively (their own session writes any
    * `{{secretfile:…}}`); remember the scope so attempt-end cleanup reaches it. */
-  private noteNativeSecretScope(args: unknown): void {
+  private noteNativeSecretScope(session: RoutableBackendSession, args: unknown): void {
     const cmd = args && typeof args === "object" ? (args as { cmd?: unknown }).cmd : undefined;
     const carry = secretExecCarryFor(cmd);
     if (
@@ -2826,7 +2864,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
         (token) => token.type === "reference" && token.reference.kind === "secretfile",
       )
     ) {
-      this.secretScopes.add(carry.scope);
+      this.noteSecretScope(session, carry.scope);
     }
   }
 
@@ -3004,6 +3042,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
   async adoptRetainedProcessAsBackgroundCommand(
     providerSessionId: number,
     command?: string,
+    processGroupMarker?: string,
   ): Promise<void> {
     const record = this.retainedProcess(providerSessionId);
     if (!this.canAdoptRetainedProcessAsBackgroundCommand(providerSessionId)) {
@@ -3018,10 +3057,18 @@ export class RoutingSandboxSession implements RoutableBackendSession {
       );
     }
     await this.captureRetainedOutput(record);
+    // A supervised Modal command is stopped through its native supervisor, so
+    // its marker is not kept. Only the Modal supervised locator is recognised
+    // here; for anything else the reconciler's own supervised-cancel check
+    // decides, and runs the marker stop only when that did not happen.
+    const supervised =
+      record.process.providerCommand?.kind === "modal-router-v1" &&
+      Boolean(record.process.providerCommand.supervision);
     record.backgroundAdoption ??= this.deps.adoptProcessAsBackgroundCommand({
       backend: record.backend,
       process: record.process,
       command,
+      ...(processGroupMarker && !supervised ? { processGroupMarker } : {}),
     });
     try {
       await record.backgroundAdoption;
@@ -3276,7 +3323,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
   ): ChannelASession {
     const privateSession = withPlacementPrivateControl(session, backend.kind);
     const admittedCompositeMutation = admittedProviderCommandHandle() !== undefined;
-    return new Proxy(privateSession, {
+    const composite = new Proxy(privateSession, {
       get: (target, property) => {
         if (property === "execReadOnly")
           return (
@@ -3292,6 +3339,9 @@ export class RoutingSandboxSession implements RoutableBackendSession {
         return typeof value === "function" ? value.bind(target) : value;
       },
     });
+    // Runners receive this view, but provider output is collected on the
+    // physical backend session it forwards to.
+    return shareNativeSynchronousCollection(composite, session);
   }
 
   /** Inspect an exact-file envelope on one resolved backend without entering
@@ -3623,7 +3673,7 @@ function withPlacementPrivateControl(
   session: RoutableBackendSession,
   backendKind: string,
 ): ChannelASession {
-  return new Proxy(session, {
+  const view = new Proxy(session, {
     get(target, property) {
       if (property === "writePlacementPrivate") {
         return async (args: unknown) =>
@@ -3641,6 +3691,7 @@ function withPlacementPrivateControl(
       return typeof value === "function" ? value.bind(target) : value;
     },
   }) as ChannelASession;
+  return shareNativeSynchronousCollection(view, session);
 }
 
 async function writePlacementPrivateOnBackend(
@@ -3771,8 +3822,7 @@ async function streamPlacementPrivateFile(
   input: ReturnType<typeof placementPrivateWrite>,
   backendKind: string,
 ): Promise<void> {
-  const exec = session.exec?.bind(session) ?? session.execCommand?.bind(session);
-  if (!exec || !session.writeStdin) {
+  if ((!session.exec && !session.execCommand) || !session.writeStdin) {
     throw new RoutingUnsupportedError("writePlacementPrivate", backendKind);
   }
   const bytes = typeof input.content === "string" ? Buffer.from(input.content) : input.content;
@@ -3811,35 +3861,48 @@ async function streamPlacementPrivateFile(
     `chmod 0600 -- ${shellSingleQuote(input.path)}`,
     `printf %s ${shellSingleQuote(marker)}`,
   ].join("; ");
-  const started = await exec({
-    cmd: command,
-    ...(input.runAs ? { runAs: input.runAs } : {}),
-    yieldTimeMs: 250,
-    maxOutputTokens: 1_000,
-  });
-  const sessionId = providerSessionIdFromResult(started);
-  if (sessionId === null) {
-    throw new Error("placement-private transfer did not yield an input session");
-  }
-  const first = await session.writeStdin({
-    sessionId,
-    chars: payload,
-    yieldTimeMs: 30_000,
-    maxOutputTokens: 1_000,
-  });
-  const settled = await observeSynchronousCommand(
-    synchronousCommandPage(session as ChannelASession, first, sessionId),
-    async () =>
-      synchronousCommandPage(
-        session as ChannelASession,
-        await session.writeStdin!({
-          sessionId,
-          chars: "",
-          yieldTimeMs: 1_000,
-          maxOutputTokens: 1_000,
-        }),
+  // The transfer is one synchronous command whose completion is proved from
+  // its separate output streams. Like executeSynchronousCommand, it must opt
+  // into the provider's native collection before its one Start; otherwise a
+  // provider whose receipts are presentation banners (Modal's SDK) can never
+  // prove the exit, and every staging write reports an unknown outcome.
+  const settled = await withNativeSynchronousCommandCollection(
+    session as ChannelASession,
+    async () => {
+      // Resolve the Start method inside the scope: some providers install
+      // their collection adapter (which wraps it) on first use.
+      const exec = session.exec?.bind(session) ?? session.execCommand!.bind(session);
+      const started = await exec({
+        cmd: command,
+        ...(input.runAs ? { runAs: input.runAs } : {}),
+        yieldTimeMs: 250,
+        maxOutputTokens: 1_000,
+      });
+      const sessionId = providerSessionIdFromResult(started);
+      if (sessionId === null) {
+        throw new Error("placement-private transfer did not yield an input session");
+      }
+      const first = await session.writeStdin!({
         sessionId,
-      ),
+        chars: payload,
+        yieldTimeMs: 30_000,
+        maxOutputTokens: 1_000,
+      });
+      return await observeSynchronousCommand(
+        synchronousCommandPage(session as ChannelASession, first, sessionId),
+        async () =>
+          synchronousCommandPage(
+            session as ChannelASession,
+            await session.writeStdin!({
+              sessionId,
+              chars: "",
+              yieldTimeMs: 1_000,
+              maxOutputTokens: 1_000,
+            }),
+            sessionId,
+          ),
+      );
+    },
   );
   if (settled.exitCode !== 0 || !settled.stdout.includes(marker)) {
     throw new Error("placement-private transfer exited unsuccessfully");

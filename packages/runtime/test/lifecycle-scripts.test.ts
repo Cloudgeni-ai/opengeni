@@ -9,6 +9,7 @@ import {
   gitCredentialBindingHash,
   gitCredentialBindingTokenRefreshCommand,
   gitProviderTokenRefreshCommand,
+  gitSessionKey,
   refreshGitCredentialBindingTokenFiles,
   refreshGitProviderTokenFiles,
   repositoryCloneCommand,
@@ -27,6 +28,7 @@ describe("lifecycle scripts — real sh execution semantics", () => {
     statSync,
     readFileSync,
     readdirSync,
+    readlinkSync,
     utimesSync,
   } = require("node:fs") as typeof import("node:fs");
   const { tmpdir } = require("node:os") as typeof import("node:os");
@@ -45,6 +47,22 @@ describe("lifecycle scripts — real sh execution semantics", () => {
   });
 
   type ChildEnvironment = Record<string, string | undefined>;
+
+  /** The default chat's own Git credential directory on a box. */
+  function chatGitDirectory(home: string): string {
+    return join(home, ".opengeni", "git-credentials", "sessions", "default");
+  }
+
+  /** What a chat's commands carry: its own credential directory and broker
+   *  routes, which are no longer in the box's global Git config. */
+  function chatGitEnv(home: string): ChildEnvironment {
+    const directory = chatGitDirectory(home);
+    return {
+      HOME: home,
+      OPENGENI_GIT_SESSION_DIR: directory,
+      GIT_CONFIG_PARAMETERS: `'include.path=${join(directory, "http-broker.gitconfig")}'`,
+    };
+  }
 
   /** A sandbox-like environment: isolated HOME plus the sandbox provisioning
    *  target the runtime's lifecycle hooks set. `undefined` removes a name. */
@@ -300,6 +318,9 @@ describe("lifecycle scripts — real sh execution semantics", () => {
         join(
           tokenDirectory(home),
           "git-credentials",
+          // A command that names no chat writes the default chat directory.
+          "sessions",
+          "default",
           `${gitCredentialBindingHash("hooked")}-token`,
         );
       // A sandbox-shaped session: the virtual /workspace maps onto a temporary
@@ -920,7 +941,7 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       );
       expect(run.status).toBe(0);
 
-      const credentialDir = join(home, ".opengeni", "git-credentials");
+      const credentialDir = join(home, ".opengeni", "git-credentials", "sessions", "default");
       expect(
         readFileSync(
           join(credentialDir, `${gitCredentialBindingHash("installation/one")}-token`),
@@ -1022,7 +1043,7 @@ describe("lifecycle scripts — real sh execution semantics", () => {
 
       expect(
         execFileSync("git", ["-C", repo, "remote", "get-url", "origin"], {
-          env: { HOME: home },
+          env: chatGitEnv(home),
           encoding: "utf8",
         }).trim(),
       ).toBe("https://broker.example.test/git/session/binding/private.git");
@@ -1039,7 +1060,7 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       expect(fill()).toContain("password=broker-bearer-one");
       expect(existsSync(join(home, ".opengeni", "git-credentials", "gitlab-token"))).toBe(false);
       expect(
-        readFileSync(join(home, ".opengeni", "git-credentials", "http-broker.gitconfig"), "utf8"),
+        readFileSync(join(chatGitDirectory(home), "http-broker.gitconfig"), "utf8"),
       ).not.toContain("broker-bearer-one");
 
       expect(() =>
@@ -1074,7 +1095,7 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       expect(fill()).toContain("password=broker-bearer-two");
       expect(
         execFileSync("git", ["-C", repo, "remote", "get-url", "origin"], {
-          env: { HOME: home },
+          env: chatGitEnv(home),
           encoding: "utf8",
         }).trim(),
       ).toBe("https://broker.example.test/git/session/binding/private.git");
@@ -1095,13 +1116,11 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       ).toBe(0);
       expect(
         execFileSync("git", ["-C", repo, "remote", "get-url", "origin"], {
-          env: { HOME: home },
+          env: chatGitEnv(home),
           encoding: "utf8",
         }).trim(),
       ).toBe("https://gitlab.com/acme/private.git");
-      expect(
-        readFileSync(join(home, ".opengeni", "git-credentials", "http-broker.gitconfig"), "utf8"),
-      ).toBe("");
+      expect(readFileSync(join(chatGitDirectory(home), "http-broker.gitconfig"), "utf8")).toBe("");
       expect(fill("gitlab.com", "acme/private.git")).toContain("password=direct-contained-token");
       const staleBrokerFill = fill();
       expect(staleBrokerFill).toContain("password=\n");
@@ -1321,7 +1340,7 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       const effectiveUrl = (url: string) =>
         execFileSync("git", ["ls-remote", "--get-url", url], {
           cwd: root,
-          env: { HOME: home },
+          env: chatGitEnv(home),
           encoding: "utf8",
         }).trim();
       // The brokered repositories, and paths below them, still reach the broker.
@@ -2181,11 +2200,70 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       });
       expect(notices).toEqual([
         [
-          "[Opengeni setup notice] Opengeni moved these repository folders aside instead of deleting them, and cloned a fresh copy in their place:",
+          "[Opengeni setup notice] These repository folders were moved aside instead of deleted, and a fresh copy was cloned in their place:",
           `- ${target} was moved to ${recovered} because it was not a readable Git work tree.`,
           "Any uncommitted or unpushed work from before is in the moved copy. Tell the user, and copy back what they need; the moved copy can be deleted once it is no longer needed.",
         ].join("\n"),
       ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the clone hook of a chat writes into that chat's own Git credential directory", async () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-clone-chat-dir-"));
+    try {
+      const origin = makeOrigin(root);
+      const home = join(root, "home");
+      const workspace = join(root, "workspace");
+      mkdirSync(workspace, { recursive: true });
+      const uri = "https://gitlab.com/acme/chat-owned.git";
+      // An undecorated session, as the worker's own setup session: only the
+      // hook context names the chat.
+      const session = hostShellSession(home, {
+        cwd: workspace,
+        env: {
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: `url.file://${origin}.insteadOf`,
+          GIT_CONFIG_VALUE_0: uri,
+        },
+        rewriteCommand: (cmd) => cmd.replaceAll("'/workspace/", `'${workspace}/`),
+      });
+      const binding = {
+        credentialBindingId: "gitlab/chat-owned",
+        provider: "gitlab" as const,
+        token: "chat-owned-token",
+        providerBindingCount: 1,
+      };
+      const key = gitSessionKey("session-owned-setup");
+      await runRepositoryCloneHook(
+        session as never,
+        [
+          {
+            kind: "repository" as const,
+            uri,
+            ref: "main",
+            mountPath: "repos/acme/chat-owned",
+            provider: "gitlab" as const,
+            credentialBindingId: binding.credentialBindingId,
+          },
+        ],
+        { environment: {}, gitCredentialBindings: [binding], gitSessionKey: key },
+      );
+      const sessions = join(home, ".opengeni", "git-credentials", "sessions");
+      const tokenFile = join(
+        sessions,
+        key,
+        `${gitCredentialBindingHash(binding.credentialBindingId)}-token`,
+      );
+      expect(readFileSync(tokenFile, "utf8")).toBe("chat-owned-token");
+      expect(existsSync(join(sessions, key, "helper"))).toBe(true);
+      expect(existsSync(join(sessions, "default"))).toBe(false);
+      expect(readlinkSync(join(sessions, "latest"))).toBe(key);
+      expect(
+        readFileSync(join(workspace, "repos", "acme", "chat-owned", "README.md"), "utf8"),
+      ).toBe("hello\n");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -2572,6 +2650,127 @@ describe("lifecycle scripts — real sh execution semantics", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("concurrent repository preparations on one box never fail on the global Git config lock", async () => {
+    const root = mkdtempSync(join(tmpdir(), "opengeni-concurrent-prepare-"));
+    try {
+      const origin = makeOrigin(root);
+      // One box: every preparation shares HOME and so the global Git config,
+      // the way chats created together share their sandbox.
+      const home = join(root, "home");
+      mkdirSync(home, { recursive: true });
+      const identity = {
+        name: "opengeni[bot]",
+        email: "42+opengeni[bot]@users.noreply.github.com",
+      };
+      const remotes = ["alpha", "beta", "gamma"].map(
+        (name) => `https://github.com/acme/${name}.git`,
+      );
+      const resources = remotes.map((uri, index) => ({
+        kind: "repository" as const,
+        uri,
+        ref: "main",
+        mountPath: `repos/acme/repo-${index}`,
+        githubInstallationId: 42,
+        githubRepositoryId: 100 + index,
+      }));
+      const bindings = [
+        {
+          credentialBindingId: "github-installation:42",
+          provider: "github" as const,
+          token: "app-token",
+          identity,
+        },
+      ];
+      const preparations = 6;
+      const sessions = Array.from({ length: preparations }, (_, index) => {
+        const workspace = join(root, `workspace-${index}`);
+        mkdirSync(workspace, { recursive: true });
+        return (extraEnv: Record<string, string> = {}) =>
+          hostShellSession(home, {
+            cwd: workspace,
+            env: {
+              GIT_TERMINAL_PROMPT: "0",
+              GIT_CONFIG_COUNT: String(remotes.length),
+              ...Object.fromEntries(
+                remotes.flatMap((remote, remoteIndex) => [
+                  [`GIT_CONFIG_KEY_${remoteIndex}`, `url.file://${origin}.insteadOf`],
+                  [`GIT_CONFIG_VALUE_${remoteIndex}`, remote],
+                ]),
+              ),
+              ...extraEnv,
+            },
+            rewriteCommand: (cmd) => cmd.replaceAll("'/workspace/", `'${workspace}/`),
+          });
+      });
+
+      // Another writer (the agent's own `git config --global`, say) holds the
+      // global config lock while every preparation starts.
+      const prepareAllWhileLocked = async (extraEnv: Record<string, string> = {}) => {
+        const lockFile = join(home, ".gitconfig.lock");
+        writeFileSync(lockFile, "");
+        const release = setTimeout(() => rmSync(lockFile, { force: true }), 1_500);
+        try {
+          return await Promise.allSettled(
+            sessions.map((session) =>
+              runRepositoryCloneHook(session(extraEnv) as never, resources, {
+                environment: {},
+                gitCredentialBindings: bindings,
+              }),
+            ),
+          );
+        } finally {
+          clearTimeout(release);
+          rmSync(lockFile, { force: true });
+        }
+      };
+      const failures = (results: PromiseSettledResult<void>[]) =>
+        results.flatMap((result) =>
+          result.status === "rejected" ? [String(result.reason).slice(0, 2_000)] : [],
+        );
+
+      // Fresh box: credential helper, broker include and default identity.
+      expect(failures(await prepareAllWhileLocked())).toEqual([]);
+      // Next turn on a box whose folders another user owns: every parallel
+      // clone also trusts its folder in safe.directory.
+      expect(
+        failures(await prepareAllWhileLocked({ GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" })),
+      ).toEqual([]);
+
+      const globalConfig = (...args: string[]) =>
+        execFileSync("git", ["config", "--global", ...args], { env: { HOME: home } })
+          .split("\n")
+          .filter((line, index, lines) => index < lines.length - 1 || line !== "");
+      // Run through /bin/sh: the credential directory may be mounted noexec.
+      const helper = `!/bin/sh '${join(home, ".opengeni", "git-credentials", "helper")}'`;
+      for (let index = 0; index < preparations; index += 1) {
+        for (const resource of resources) {
+          const target = join(root, `workspace-${index}`, resource.mountPath);
+          expect(readFileSync(join(target, "README.md"), "utf8")).toBe("hello\n");
+        }
+      }
+      expect(globalConfig("--get", "user.email")).toEqual([identity.email]);
+      const helpers = globalConfig("--get-all", "credential.helper");
+      const safeDirectories = globalConfig("--get-all", "safe.directory");
+      expect(new Set(safeDirectories).size).toBe(safeDirectories.length);
+      expect(safeDirectories.length).toBeGreaterThanOrEqual(preparations * resources.length);
+      if (Bun.which("flock")) {
+        // Serialised per box: each preparation replaced the helper chain whole.
+        expect(helpers).toEqual(["", helper]);
+        // Broker routes are per chat, never in the box's global config.
+        expect(() => globalConfig("--get-all", "include.path")).toThrow();
+        expect(existsSync(join(chatGitDirectory(home), "http-broker.gitconfig"))).toBe(true);
+      } else {
+        // Unserialised (no flock): writes still all land, and the chain after
+        // the last reset is only our helper.
+        const effective = helpers.slice(helpers.lastIndexOf("") + 1);
+        expect(effective.length).toBeGreaterThan(0);
+        expect(new Set(effective)).toEqual(new Set([helper]));
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 120_000);
 
   describe("per-repository commit identity", () => {
     const appRemote = "https://github.com/acme/app-repo.git";

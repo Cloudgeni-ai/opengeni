@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { SiteToolConsentDecision, SiteToolConsentPrompt } from "@opengeni/sdk/site";
+import type {
+  SiteToolConsentDecision,
+  SiteToolConsentPrompt,
+  SiteToolFailure,
+} from "@opengeni/sdk/site";
 import { actRun, flush, registerDom, renderComponent } from "../../../test/render-hook";
 import type { SiteToolConsentHost } from "./site-tool-consent";
 
@@ -66,7 +70,7 @@ const button = (label: string) =>
     (candidate) => candidate.textContent?.trim() === label,
   )!;
 
-describe("Site tool consent dialog", () => {
+describe("App tool consent dialog", () => {
   test("says what will happen, from which account and to whom", () => {
     expect(siteToolConsentSummary(prompt())).toEqual({
       title: "Send message",
@@ -92,7 +96,7 @@ describe("Site tool consent dialog", () => {
     ).toEqual({ title: "Create issue", consequence: null, confirmLabel: "Confirm", rows: [] });
   });
 
-  test("a provider review replaces what the Site's arguments claim", () => {
+  test("a provider review replaces what the app's arguments claim", () => {
     // Site code sends a raw message (or a draft, or a reply): its top-level
     // fields say nothing, or something else. Gmail's own reading decides.
     const raw = prompt({
@@ -169,7 +173,7 @@ describe("Site tool consent dialog", () => {
       expect(document.activeElement?.textContent?.trim()).toBe("Cancel");
       expect(dialog()?.textContent).toContain("work-list@example.test");
       await waitFor(() => !button("Send").disabled, "Send never became available");
-      const from = dialog()!.querySelector<HTMLSelectElement>("select[aria-label=From]")!;
+      const from = dialog()!.querySelector<HTMLSelectElement>('select[aria-label="Runs as"]')!;
       await actRun(() => {
         from.value = from.options[1]!.value;
         from.dispatchEvent(new Event("change", { bubbles: true }));
@@ -210,9 +214,9 @@ describe("Site tool consent dialog", () => {
       expect(text).toContain("Send message");
       expect(text).toContain("bendik@cloudgeni.ai");
       expect(text).toContain("Opengeni newsletter");
-      expect(text).toContain("Always allow for this Site");
+      expect(text).toContain("Always allow on this app from this account");
       expect(text).not.toContain("never shown");
-      const from = dialog()!.querySelector<HTMLSelectElement>("select[aria-label=From]")!;
+      const from = dialog()!.querySelector<HTMLSelectElement>('select[aria-label="Runs as"]')!;
       expect([...from.options].map((option) => option.textContent)).toEqual([
         "ada@work.example",
         "ada@home.example",
@@ -237,7 +241,54 @@ describe("Site tool consent dialog", () => {
     }
   });
 
-  test("Cancel answers null; a Site that stops waiting withdraws the dialog", async () => {
+  test("Runs as names the account, whether the workspace shares it, or You", async () => {
+    const cases: Array<[Partial<SiteToolConsentPrompt>, string, string]> = [
+      [
+        { accounts: [{ identity: work, connector: "Gmail", account: "ada@work.example" }] },
+        "Runs asada@work.example",
+        "Always allow on this app from this account",
+      ],
+      [
+        {
+          accounts: [
+            { identity: work, connector: "Gmail", account: "ops@example.test", shared: true },
+          ],
+        },
+        "Runs asops@example.test · Shared with workspace",
+        "Always allow on this app from this account",
+      ],
+      [{ accounts: [], selected: null }, "Runs asYou", "Always allow on this app"],
+    ];
+    for (const [overrides, runsAs, always] of cases) {
+      const { view, host } = await mount();
+      try {
+        let decision: SiteToolConsentDecision | undefined;
+        await actRun(() => {
+          void host()
+            .confirmToolCall(prompt(overrides))
+            .then((value) => {
+              decision = value ?? undefined;
+            });
+        });
+        await opened();
+        const text = dialog()?.textContent ?? "";
+        expect(text).toContain(runsAs);
+        expect(text).toContain(always);
+        expect(dialog()!.querySelector("select")).toBeNull();
+        await waitFor(() => !button("Send").disabled, "Send never became available");
+        await actRun(async () => {
+          button("Send").click();
+          await Promise.resolve();
+        });
+        await closed();
+        expect(decision).toEqual(overrides.accounts?.length ? { identity: work } : {});
+      } finally {
+        await view.unmount();
+      }
+    }
+  });
+
+  test("Cancel answers null; an app that stops waiting withdraws the dialog", async () => {
     const { view, host } = await mount();
     try {
       let cancelled: SiteToolConsentDecision | undefined;
@@ -268,6 +319,170 @@ describe("Site tool consent dialog", () => {
       await actRun(() => controller.abort());
       await closed();
       expect(withdrawn).toBeNull();
+    } finally {
+      await view.unmount();
+    }
+  });
+});
+
+describe("App tool failures in the Opengeni frame", () => {
+  const failure = (overrides: Partial<SiteToolFailure> = {}): SiteToolFailure => ({
+    code: "site_tool_unavailable",
+    system: "Microsoft Dynamics",
+    message: "Couldn't get this from Microsoft Dynamics.",
+    reconnect: null,
+    retryable: true,
+    detail: "API 404: tool_unavailable Reference: req_1.",
+    sourceCode: "not_found",
+    ...overrides,
+  });
+  const recover = (host: SiteToolConsentHost, value: SiteToolFailure, signal?: AbortSignal) =>
+    host.recoverToolCall({
+      failure: value,
+      signal: signal ?? new AbortController().signal,
+      workspaceId: "workspace",
+    });
+
+  test("one Try again answers every call that stopped the same way", async () => {
+    const { view, host } = await mount();
+    try {
+      const answers: boolean[] = [];
+      await actRun(() => {
+        // A Site's widgets all fail at once: one message, not one per widget.
+        for (let index = 0; index < 3; index += 1)
+          void recover(host(), failure()).then((value) => answers.push(value));
+      });
+      await opened();
+      const text = dialog()?.textContent ?? "";
+      expect(text).toContain("Couldn't get this from Microsoft Dynamics.");
+      // The raw error only behind Details.
+      const details = dialog()!.querySelector("details")!;
+      expect(details.open).toBe(false);
+      expect(details.textContent).toContain("tool_unavailable");
+      await actRun(() => button("Try again").click());
+      await closed();
+      expect(answers).toEqual([true, true, true]);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a provider's refusal names the system with one Close", async () => {
+    const { view, host } = await mount();
+    try {
+      let answer: boolean | undefined;
+      await actRun(() => {
+        void recover(
+          host(),
+          failure({
+            code: "site_tool_permission_denied",
+            message: "Microsoft Dynamics didn't allow this for your account.",
+            retryable: false,
+          }),
+        ).then((value) => {
+          answer = value;
+        });
+      });
+      await opened();
+      expect(dialog()?.textContent).toContain(
+        "Microsoft Dynamics didn't allow this for your account.",
+      );
+      expect(dialog()?.textContent).toContain(
+        "Ask whoever manages your Microsoft Dynamics access.",
+      );
+      expect([...dialog()!.querySelectorAll("button")].map((item) => item.textContent)).toEqual([
+        "Close",
+      ]);
+      await actRun(() => button("Close").click());
+      await closed();
+      expect(answer).toBe(false);
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a tool the app can't offer this viewer asks for a republish, with one Close", async () => {
+    const { view, host } = await mount();
+    try {
+      await actRun(() => {
+        void recover(
+          host(),
+          failure({
+            code: "site_tool_not_available_for_viewer",
+            message: "This isn't available to you on this app.",
+            retryable: false,
+          }),
+        );
+      });
+      await opened();
+      expect(dialog()?.textContent).toContain("Ask the app owner to publish it again.");
+      expect([...dialog()!.querySelectorAll("button")].map((item) => item.textContent)).toEqual([
+        "Close",
+      ]);
+      await actRun(() => button("Close").click());
+      await closed();
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("Your GitHub opens its own settings, then Try again", async () => {
+    const { view, host } = await mount();
+    const opens: string[] = [];
+    const original = window.open;
+    window.open = ((url?: string | URL) => {
+      opens.push(String(url));
+      return null;
+    }) as typeof window.open;
+    try {
+      let answer: boolean | undefined;
+      await actRun(() => {
+        void recover(
+          host(),
+          failure({
+            code: "site_tool_reconnect_required",
+            system: "Your GitHub",
+            message: "Sign in to Your GitHub again.",
+            reconnect: {
+              connectionId: "connection",
+              capabilityId: "api:github-personal",
+              name: "Your GitHub",
+              shared: false,
+            },
+            retryable: false,
+          }),
+        ).then((value) => {
+          answer = value;
+        });
+      });
+      await opened();
+      expect(dialog()?.textContent).toContain("All my repositories");
+      await actRun(() => button("Open GitHub settings").click());
+      expect(opens).toHaveLength(1);
+      expect(opens[0]).toContain("/workspaces/workspace/plugins?open=integration%3Agithub");
+      await actRun(() => button("Try again").click());
+      await closed();
+      expect(answer).toBe(true);
+    } finally {
+      window.open = original;
+      await view.unmount();
+    }
+  });
+
+  test("an app that stops waiting withdraws the message", async () => {
+    const { view, host } = await mount();
+    try {
+      const controller = new AbortController();
+      let answer: boolean | undefined;
+      await actRun(() => {
+        void recover(host(), failure(), controller.signal).then((value) => {
+          answer = value;
+        });
+      });
+      await opened();
+      await actRun(() => controller.abort());
+      await closed();
+      expect(answer).toBe(false);
     } finally {
       await view.unmount();
     }

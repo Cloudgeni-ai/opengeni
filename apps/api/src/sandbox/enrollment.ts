@@ -30,12 +30,15 @@
 
 import { createPublicKey, randomBytes, verify } from "node:crypto";
 import {
+  resolveControlSigning,
   resolveEnrollmentSigningSecret,
   resolveRelayTokenSecret,
   type Settings,
 } from "@opengeni/config";
+import { controlVerificationKey } from "@opengeni/events";
 import {
   DeviceEnrollmentState,
+  enrollmentRemovalProof,
   enrollmentRenewalProof,
   signEnrollmentBearer,
   signEnrollToken,
@@ -43,6 +46,7 @@ import {
   verifyEnrollToken,
   verifyEnrollmentBearer,
   type RenewEnrollmentRequest,
+  type RemoveOwnEnrollmentRequest,
   type DeviceEnrollmentLookupResponse,
   type DeviceEnrollmentPollResponse,
   type DeviceEnrollmentStartResponse,
@@ -66,6 +70,7 @@ import {
   recordMachinePromotionProof,
   type Database,
   type DeviceEnrollmentRequestRecord,
+  type EnrollmentRecord,
   type EnrollmentOs,
 } from "@opengeni/db";
 import { relayDialBaseFromSettings } from "@opengeni/core";
@@ -106,46 +111,16 @@ export async function renewEnrollmentCredentials(
   input: RenewEnrollmentRequest,
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<EnrollmentCredentialsResponse | null> {
-  if (Math.abs(nowSeconds - input.signedAt) > 120) return null;
   const secret = resolveEnrollmentSigningSecret(services.settings);
   if (!secret) return null;
-  const claims = await verifyEnrollmentBearer(secret, input.bearer, 0);
-  if (
-    !claims ||
-    claims.agentId !== claims.enrollmentId ||
-    claims.subjectPrefix !== `agent.${claims.workspaceId}.${claims.agentId}`
-  )
-    return null;
-  const enrollment = await getEnrollment(services.db, claims.workspaceId, claims.enrollmentId);
-  // A sandbox enrollment has no key and no bearer, so it never renews.
-  if (
-    !enrollment ||
-    enrollment.status !== "active" ||
-    enrollment.pubkey === null ||
-    enrollment.credentialGeneration !== claims.credentialGeneration
-  )
-    return null;
-  try {
-    const rawKey = Buffer.from(enrollment.pubkey, "base64");
-    const signature = Buffer.from(input.signature, "base64");
-    if (rawKey.length !== 32 || signature.length !== 64) return null;
-    const key = createPublicKey({
-      key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), rawKey]),
-      format: "der",
-      type: "spki",
-    });
-    if (
-      !verify(
-        null,
-        Buffer.from(enrollmentRenewalProof(input.bearer, input.signedAt)),
-        key,
-        signature,
-      )
-    )
-      return null;
-  } catch {
-    return null;
-  }
+  const enrollment = await verifyMachineInstallProof(
+    services,
+    secret,
+    input,
+    enrollmentRenewalProof(input.bearer, input.signedAt),
+    nowSeconds,
+  );
+  if (!enrollment || enrollment.status !== "active") return null;
   await recordMachinePromotionProof(services.db, {
     workspaceId: enrollment.workspaceId,
     enrollmentId: enrollment.id,
@@ -160,6 +135,67 @@ export async function renewEnrollmentCredentials(
     credentialGeneration: enrollment.credentialGeneration,
     consentedScreenControl: enrollment.allowScreenControl,
   });
+}
+
+/** The machine an uninstalling agent proves it is, for removing it. The same
+ * install-key proof as renewal, under its own domain. A machine that was
+ * already removed is returned too, so a retry reports it as removed. */
+export async function verifyOwnEnrollmentRemoval(
+  services: EnrollmentServices,
+  input: RemoveOwnEnrollmentRequest,
+  nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<EnrollmentRecord | null> {
+  const secret = resolveEnrollmentSigningSecret(services.settings);
+  if (!secret) return null;
+  return verifyMachineInstallProof(
+    services,
+    secret,
+    input,
+    enrollmentRemovalProof(input.bearer, input.signedAt),
+    nowSeconds,
+  );
+}
+
+/** The enrollment whose current install key signed `proof` over its own
+ * bearer within the last two minutes. The bearer may have expired: it only
+ * locates the enrollment and its credential generation. */
+async function verifyMachineInstallProof(
+  services: EnrollmentServices,
+  secret: string,
+  input: RenewEnrollmentRequest,
+  proof: string,
+  nowSeconds: number,
+): Promise<EnrollmentRecord | null> {
+  if (Math.abs(nowSeconds - input.signedAt) > 120) return null;
+  const claims = await verifyEnrollmentBearer(secret, input.bearer, 0);
+  if (
+    !claims ||
+    claims.agentId !== claims.enrollmentId ||
+    claims.subjectPrefix !== `agent.${claims.workspaceId}.${claims.agentId}`
+  )
+    return null;
+  const enrollment = await getEnrollment(services.db, claims.workspaceId, claims.enrollmentId);
+  // A sandbox enrollment has no key and no bearer.
+  if (
+    !enrollment ||
+    enrollment.pubkey === null ||
+    enrollment.credentialGeneration !== claims.credentialGeneration
+  )
+    return null;
+  try {
+    const rawKey = Buffer.from(enrollment.pubkey, "base64");
+    const signature = Buffer.from(input.signature, "base64");
+    if (rawKey.length !== 32 || signature.length !== 64) return null;
+    const key = createPublicKey({
+      key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), rawKey]),
+      format: "der",
+      type: "spki",
+    });
+    if (!verify(null, Buffer.from(proof), key, signature)) return null;
+  } catch {
+    return null;
+  }
+  return enrollment;
 }
 // The headless enroll token (`oget_`; design 11 §A2.1) TTL. 1h: long enough to
 // script a fleet rollout, short enough to bound exposure of a workspace-scoped
@@ -641,7 +677,29 @@ async function buildEnrollmentCredentials(
     // as the connect credential still works — the value IS the bearer.
     natsAccountCreds: bearer,
     updatePublicKey: settings.agentUpdatePublicKey ?? "",
+    ...enrollmentControlVerificationKeys(settings),
     consentedWholeMachine: true,
     consentedScreenControl: input.consentedScreenControl,
   };
+}
+
+let cachedVerificationKey: { pem: string; key: string } | undefined;
+
+/** The control verification keys handed to agents, once signatures are
+ * enforced. An agent given keys refuses every unsigned control request. */
+export function enrollmentControlVerificationKeys(
+  settings: Pick<
+    EnrollmentServices["settings"],
+    "selfhostedControlSigningKey" | "selfhostedControlSignaturesEnforced"
+  >,
+): { controlVerificationKeys?: string[] } {
+  const signing = resolveControlSigning(settings);
+  if (!signing?.enforced) return {};
+  if (cachedVerificationKey?.pem !== signing.privateKeyPem) {
+    cachedVerificationKey = {
+      pem: signing.privateKeyPem,
+      key: controlVerificationKey(signing.privateKeyPem),
+    };
+  }
+  return { controlVerificationKeys: [cachedVerificationKey.key] };
 }

@@ -186,7 +186,7 @@ test("the line only counts the personal connections; the menu has one switch per
     "[data-testid=own-logins-shared-heads-up]",
   )!;
   // It never names them, and holds one action: the menu button.
-  expect(line.textContent).toBe("2 personal connections in this chat");
+  expect(line.textContent).toBe("2\u00a0personal connections in this chat");
   expect(line.querySelectorAll("button")).toHaveLength(1);
   expect(trigger(line).querySelector(".truncate")).not.toBeNull();
 
@@ -201,7 +201,7 @@ test("the line only counts the personal connections; the menu has one switch per
   await view.render(
     <OwnLoginsSharedHeadsUp logins={[used([login()], "Mail")]} onChange={onChange} />,
   );
-  expect(trigger(view.container).textContent).toBe("1 personal connection in this chat");
+  expect(trigger(view.container).textContent).toBe("1\u00a0personal connection in this chat");
   await view.unmount();
 });
 
@@ -216,7 +216,7 @@ test("an account connected twice is one switch, and turning it off stops both co
   );
   const onChange = mock(async (_login: OwnLoginInUse, _on: boolean) => {});
   await view.render(<OwnLoginsSharedHeadsUp logins={logins} onChange={onChange} />);
-  expect(trigger(view.container).textContent).toBe("1 personal connection in this chat");
+  expect(trigger(view.container).textContent).toBe("1\u00a0personal connection in this chat");
   const menu = await openMenu(view.container);
   expect(switches(menu)).toHaveLength(1);
   await act(async () => switches(menu)[0]!.click());
@@ -250,7 +250,7 @@ test("a login turned off stays in the open menu, off, and can go back on", async
   // The inventory no longer lists Mail; it stays in place, off.
   await render();
   expect(states(menu)).toEqual(["Mail false", "Tracker true"]);
-  expect(trigger(view.container).textContent).toBe("1 personal connection in this chat");
+  expect(trigger(view.container).textContent).toBe("1\u00a0personal connection in this chat");
   // Both off: the line stays, so they can go back on.
   await act(async () => switches(menu)[1]!.click());
   await render();
@@ -314,7 +314,7 @@ test("a failure after the menu closed still shows, on the line", async () => {
   expect(lineOf(view.container).querySelector("[role=alert]")?.textContent).toBe(
     "Couldn't change it. Try again.",
   );
-  expect(trigger(view.container).textContent).toBe("1 personal connection in this chat");
+  expect(trigger(view.container).textContent).toBe("1\u00a0personal connection in this chat");
   await view.unmount();
 });
 
@@ -335,11 +335,11 @@ test("the account list decides once a change is done, whoever changed it", async
   // Turned back on elsewhere (the Connect card's "Use it here"): it shows on.
   await render([mail]);
   expect(states(menu)).toEqual(["Mail true"]);
-  expect(trigger(view.container).textContent).toBe("1 personal connection in this chat");
+  expect(trigger(view.container).textContent).toBe("1\u00a0personal connection in this chat");
   // While the list can't be read, the line keeps what it last knew.
   await render(null);
   expect(states(menu)).toEqual(["Mail true"]);
-  expect(trigger(view.container).textContent).toBe("1 personal connection in this chat");
+  expect(trigger(view.container).textContent).toBe("1\u00a0personal connection in this chat");
   await view.unmount();
 });
 
@@ -501,7 +501,7 @@ test("many logins stay one line and scroll in the menu under the sentence", asyn
     ),
   );
   await view.render(<OwnLoginsSharedHeadsUp logins={logins} onChange={async () => {}} />);
-  expect(view.container.textContent).toBe("12 personal connections in this chat");
+  expect(view.container.textContent).toBe("12\u00a0personal connections in this chat");
   const menu = await openMenu(view.container);
   const list = menu.querySelector<HTMLElement>("[data-testid=own-logins-list]")!;
   expect(list.className).toContain("overflow-y-auto");

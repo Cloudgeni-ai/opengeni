@@ -13,14 +13,14 @@ permissions:
 jobs:
   verify:
     name: Verify anonymous Opengeni image access
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Verify anonymous image discovery
         run: |
           set -euo pipefail
           owner="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
-          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher; do
+          for role in api worker web relay sandbox artifact-materializer artifact-outbox-dispatcher app-runtime; do
             token_response="$(curl -fsSL \
               "https://ghcr.io/token?scope=repository:${owner}/opengeni-${role}:pull&service=ghcr.io")"
             token="$(jq -er '.token' <<<"$token_response")"

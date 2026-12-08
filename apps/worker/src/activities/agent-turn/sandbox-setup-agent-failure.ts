@@ -14,7 +14,10 @@ import {
   sanitizeModalShellStartFailureMessage,
   sanitizeProcessStartFailureMessage,
   SelfhostedControlError,
+  type UnresponsiveAgentRecovery,
+  type UnresponsiveComputeMachine,
 } from "@opengeni/runtime";
+import { ComputeControlError } from "@opengeni/runtime/sandbox";
 import { CancelledFailure } from "@temporalio/activity";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 
@@ -76,37 +79,67 @@ export function isSandboxAgentLivenessFailure(error: unknown): boolean {
   return false;
 }
 
-type SharedRigSetupCoordinator = (input: {
-  specHash: string;
-  timeoutMs: number;
-  execute: () => Promise<void>;
-}) => Promise<"executed" | "reused">;
-
 /**
  * Tracks whether one setup run stayed replay safe. Every setup hook is
  * idempotent except the rig setup script, which runs user-defined commands:
- * once it has started without finishing, a liveness failure leaves the setup
- * failed rather than retrying it.
+ * once the command that runs it has been sent without an answer, a liveness
+ * failure leaves the setup failed rather than retrying it. The rig's
+ * read-only marker probe and the staging of its script are idempotent like
+ * every other step, so a liveness failure there (as when the box's agent is
+ * replaced while setup checks whether the rig is already set up) is retried.
  */
 export function createSandboxSetupReplayGuard() {
   let rigScriptUnfinished = false;
   return {
-    /** Wrap the shared rig setup coordinator so the guard sees its script run. */
-    trackRigSetup(coordinator: SharedRigSetupCoordinator): SharedRigSetupCoordinator {
-      return async (input) =>
-        await coordinator({
-          ...input,
-          execute: async () => {
-            rigScriptUnfinished = true;
-            await input.execute();
-            rigScriptUnfinished = false;
-          },
-        });
+    /** Runs the command that runs the rig's setup script, so the guard sees
+     * it start and finish (`runOwnedSandboxSetup`'s `runRigSetupScript`). A
+     * failure that proves the script never ran (the command reached no agent,
+     * or the machine could not start it) leaves it replay safe. */
+    runRigSetupScript: async <T>(run: () => Promise<T>): Promise<T> => {
+      rigScriptUnfinished = true;
+      let result: T;
+      try {
+        result = await run();
+      } catch (error) {
+        if (provesNeverSent(error) || isSandboxProcessStartFailure(error)) {
+          rigScriptUnfinished = false;
+        }
+        throw error;
+      }
+      rigScriptUnfinished = false;
+      return result;
     },
     replaySafe(): boolean {
       return !rigScriptUnfinished;
     },
   };
+}
+
+/** Whether every agent error in the failure's cause graph says its request
+ * reached no agent (`neverSent`), and there is at least one. Anything else,
+ * or an unreadable graph, may have started the command. */
+function provesNeverSent(error: unknown): boolean {
+  const queue: unknown[] = [error];
+  const seen = new Set<object>();
+  let neverSent = false;
+  try {
+    for (let index = 0; index < queue.length; index += 1) {
+      if (seen.size >= 64) return false;
+      const node = queue[index];
+      if (!node || typeof node !== "object" || seen.has(node)) continue;
+      seen.add(node);
+      if (node instanceof SelfhostedControlError) {
+        if (!node.neverSent) return false;
+        neverSent = true;
+      }
+      const record = node as { cause?: unknown; error?: unknown; errors?: unknown };
+      queue.push(record.cause, record.error);
+      if (Array.isArray(record.errors)) queue.push(...record.errors);
+    }
+  } catch {
+    return false;
+  }
+  return neverSent;
 }
 
 export type SandboxSetupReplayGuard = ReturnType<typeof createSandboxSetupReplayGuard>;
@@ -508,7 +541,7 @@ export class SandboxBoxNotSavedError extends Error {
 
   constructor() {
     super(
-      "The workspace machine can't start programs and its files couldn't be saved yet. Opengeni will replace it once they're saved; retry then.",
+      "The workspace machine can't start programs and its files couldn't be saved yet. It will be replaced once they're saved; retry then.",
     );
   }
 }
@@ -651,6 +684,81 @@ export async function recoverSandboxSetupFailure(
     .publish([{ type: "sandbox.operation.completed", payload: { name } }])
     .catch(() => undefined);
   return new SandboxMachineRestartingError(error);
+}
+
+/**
+ * A compute box whose agent left a command's start unanswered for the op
+ * stream's bound (it died and did not come back, or the box hangs): restart
+ * it, at most once per turn, counted with the process-start restarts under the
+ * same operation, so the person's next command reaches a working box. A box
+ * whose agent answers again by now (another session sharing it may have
+ * restarted it) is left alone. Never throws: the outcome goes into the
+ * command's error.
+ */
+export async function recoverUnresponsiveComputeAgent(
+  machine: UnresponsiveComputeMachine,
+  recovery: Pick<SandboxProcessStartRecovery, "restartsThisTurn" | "publish" | "operationName"> & {
+    /** Whether the box's host is busy with it, as handing it off, and so
+     * refuses to wake it for a short while. Its agent is not at fault then,
+     * and a restart would only wait on the same host. */
+    hostBusy?: () => Promise<boolean>;
+  },
+): Promise<UnresponsiveAgentRecovery> {
+  if (await machine.agentAnswers().catch(() => false)) return "answering";
+  if (await (recovery.hostBusy?.() ?? Promise.resolve(false)).catch(() => false)) {
+    return "host_busy";
+  }
+  // A box asleep on a host with no room for it never wakes for a request
+  // alone: only the control service's wake moves it to a host with room
+  // (compute ADR 38). Once its agent answers, no restart is needed; a box
+  // the wake booted afresh reads as restarted (its programs ended), though
+  // the turn's one restart is not used.
+  const woken = machine.wakeAgent ? await machine.wakeAgent().catch(() => null) : null;
+  if (woken) return woken;
+  let restarts: { started: number; completed: number };
+  try {
+    restarts = await recovery.restartsThisTurn();
+  } catch {
+    // Without proof that no restart happened, never risk a restart loop.
+    return "restart_unavailable";
+  }
+  // Begun this turn, whether or not it finished (the worker may have stopped
+  // during it): never a second one.
+  if (restarts.started > 0) return "already_restarted";
+  const name = recovery.operationName;
+  try {
+    // Recorded before the restart, so a crash during it still counts.
+    await recovery.publish([
+      { type: "sandbox.operation.started", payload: { name, reason: "agent_unresponsive" } },
+    ]);
+  } catch {
+    // Unrecorded, it could repeat: none is made.
+    return "restart_unavailable";
+  }
+  try {
+    await machine.restartMachine();
+  } catch (restartError) {
+    await recovery
+      .publish([
+        { type: "sandbox.operation.failed", payload: { name, error: errorText(restartError) } },
+      ])
+      .catch(() => undefined);
+    // The control service could not carry it out for now (`503 unavailable`):
+    // most often the box's host is restarting its own agent while the box
+    // runs on. A 503 does not prove nothing was restarted, so the words say
+    // "probably" and send the agent to check its commands first.
+    return isComputeHostUnavailable(restartError) ? "host_unavailable" : "restart_failed";
+  }
+  await recovery
+    .publish([{ type: "sandbox.operation.completed", payload: { name } }])
+    .catch(() => undefined);
+  return "restarted";
+}
+
+/** A compute control refusal of `503 unavailable`: the box's host cannot
+ * serve it now (see compute/docs/agent-link.md). */
+function isComputeHostUnavailable(error: unknown): boolean {
+  return error instanceof ComputeControlError && error.kind === "unavailable";
 }
 
 /** A lost attempt (fenced, superseded) or a cancelled operation: never

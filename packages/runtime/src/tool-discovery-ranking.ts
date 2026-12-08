@@ -9,9 +9,13 @@ const STOPWORDS = new Set(
 /** Normalize inflections symmetrically (schedule/scheduled, create/creating). */
 function stem(word: string): string {
   if (word.length > 4 && word.endsWith("ies")) word = `${word.slice(0, -3)}y`;
+  else if (word.length > 4 && word.endsWith("ied")) word = `${word.slice(0, -3)}y`;
   else if (word.length > 4 && /(?:sses|xes|ches|shes)$/.test(word)) word = word.slice(0, -2);
   else if (word.length > 3 && word.endsWith("s") && !/(?:ss|us|is)$/.test(word))
     word = word.slice(0, -1);
+  // A noun in -ification names its verb's act: notification/notify,
+  // verification/verify, modification/modify.
+  if (word.length > 9 && word.endsWith("ification")) return `${word.slice(0, -9)}ify`;
   if (word.length > 5 && word.endsWith("ing")) {
     word = word.slice(0, -3);
     if (/([b-df-hj-np-tv-z])\1$/.test(word)) word = word.slice(0, -1);
@@ -130,9 +134,16 @@ const OPERATIONS = [
   "delete remove destroy",
   "pause stop halt",
   "resume continue unpause",
-  "send post deliver",
+  "send post deliver notify",
   "run execute trigger",
 ].map((group) => new Set(words(group)));
+/**
+ * How close to a request's best keyword match another match must score to load
+ * with it. Chosen by replaying recorded agent searches over a large catalog,
+ * as the ratio that loaded most of the siblings tasks went on to need without
+ * loading many tools they did not.
+ */
+const CLOSE_MATCH_RATIO = 0.7;
 const GENERIC_QUERY_TERMS = new Set(words("tool capability operation details available"));
 const isResourceTerm = (token: string) =>
   !OPERATIONS.some((group) => group.has(token)) && !GENERIC_QUERY_TERMS.has(token);
@@ -171,23 +182,59 @@ function fieldOf(tokens: readonly string[]): Field {
   return { frequencies, length: tokens.length };
 }
 
-const ACCOUNT_LINE_GUIDANCE =
-  "Use only this account; if the intended account for a write is unclear, ask before calling.";
+/** The guidance on the account line of a connector's only account in a turn. */
+const ONLY_ACCOUNT_GUIDANCE = "Use only this account.";
+const ACCOUNT_LINE_GUIDANCE = `${ONLY_ACCOUNT_GUIDANCE} When the request does not say which account to write to, use the default; ask only if there is none.`;
+
+/** The connector's accounts this route belongs among, as its label names them. */
+export type AccountLineLabel = Readonly<{
+  model: string;
+  defaultAccount?: string | undefined;
+  /**
+   * The connector's only account in the turn: its line names the account and
+   * keeps to it, with nothing to choose between.
+   */
+  only?: boolean | undefined;
+}>;
 
 /**
- * A connected-account tool's description when the turn has several accounts
- * of its connector: a first line naming the account, then the tool's own text.
+ * The account a description names: the route's model label, and whether it
+ * is the connector's default for writes and why, or which account is.
  */
-export function withAccountLine(account: string, description: string | undefined): string {
-  return `Account: ${account}. ${ACCOUNT_LINE_GUIDANCE}\n${description ?? ""}`.trimEnd();
+export function accountLineName(label: AccountLineLabel): string {
+  if (!label.defaultAccount) return label.model;
+  if (label.defaultAccount === label.model)
+    return `${label.model} (the default: the person's own account)`;
+  // Name the default by its account alone: the connector is this line's own.
+  const separator = label.defaultAccount.indexOf(" — ");
+  const account =
+    separator >= 0 ? label.defaultAccount.slice(separator + " — ".length) : label.defaultAccount;
+  return `${label.model} (not the default; the default is the person's own account, ${account})`;
+}
+
+/**
+ * A connected-account tool's description: a first line naming the account,
+ * then the tool's own text. A connector's only account in the turn gets the
+ * line's first sentence alone, so the model knows whose account it is.
+ */
+export function withAccountLine(
+  account: string | AccountLineLabel,
+  description: string | undefined,
+): string {
+  const name = typeof account === "string" ? account : accountLineName(account);
+  const guidance =
+    typeof account !== "string" && account.only ? ONLY_ACCOUNT_GUIDANCE : ACCOUNT_LINE_GUIDANCE;
+  return `Account: ${name}. ${guidance}\n${description ?? ""}`.trimEnd();
 }
 
 /** The account a withAccountLine description names, and the tool's own text. */
 function splitAccountLine(description: string): { account?: string; own: string } {
   const lineEnd = description.indexOf("\n");
   const line = lineEnd < 0 ? description : description.slice(0, lineEnd);
-  const suffix = `. ${ACCOUNT_LINE_GUIDANCE}`;
-  if (!line.startsWith("Account: ") || !line.endsWith(suffix)) return { own: description };
+  const suffix = [`. ${ACCOUNT_LINE_GUIDANCE}`, `. ${ONLY_ACCOUNT_GUIDANCE}`].find((candidate) =>
+    line.endsWith(candidate),
+  );
+  if (!line.startsWith("Account: ") || !suffix) return { own: description };
   return {
     account: line.slice("Account: ".length, -suffix.length),
     own: lineEnd < 0 ? "" : description.slice(lineEnd + 1),
@@ -203,6 +250,12 @@ export function descriptionPreview(description: string, maxCharacters: number): 
   const { account, own } = splitAccountLine(description);
   const text = account === undefined ? description : `Account: ${account}. ${own}`.trimEnd();
   return Array.from(text).slice(0, maxCharacters).join("");
+}
+
+/** The source or connection prefix of a tool's name: the integration it belongs to. */
+function sourceName(tool: Tool): string {
+  const name = "name" in tool && typeof tool.name === "string" ? tool.name : "";
+  return name.slice(0, Math.max(0, name.lastIndexOf("__")));
 }
 
 function document(tool: Tool): Document {
@@ -314,15 +367,37 @@ export class ToolSearchIndex {
     return selected;
   }
 
-  /** Best-match-first disclosure without pretending rank is calibrated certainty. */
-  bestMatches(query: string): Tool[] {
+  /**
+   * The strongest few matches of each request, best first: its best match and
+   * the next ones from the same integration that score close to it, up to
+   * `perRequest`. A task usually needs a tool together with its siblings
+   * (create a session, then message it; prepare a Knowledge save, then save),
+   * so loading the close ones together saves the agent a search for each. A
+   * clear winner loads alone. A sibling covers every resource word of the
+   * request, as its best match does; a request its best match does not fully
+   * cover loads only that best match. A close match from another integration
+   * or connection (a rival reading of the request, or a second account's copy
+   * of the tool) does not load; the receipt names it instead, so the agent is
+   * not left choosing between loaded rivals.
+   */
+  strongestMatches(query: string, perRequest: number): Tool[] {
     const selected: Tool[] = [];
     for (const clause of query.split(/[;\n]+/).filter((part) => words(part).length > 0)) {
       const hits = this.rankClause(clause);
       const best = hits[0];
-      // Operation-only/no-resource queries and exact ties remain compact.
-      if (!best || best.resourceCoverage === 0 || hits[1]?.score === best.score) return [];
-      if (!selected.includes(best.tool)) selected.push(best.tool);
+      if (!best) continue;
+      const source = sourceName(best.tool);
+      // Only a request its best match fully covers is sure enough of its
+      // subject to load siblings; a vague one (or a trailing remark the agent
+      // set off with a semicolon) loads just its best match.
+      let take = best.resourceCoverage >= 1 ? perRequest : 1;
+      for (const hit of hits) {
+        if (take === 0) break;
+        if (hit !== best && hit.score < best.score * CLOSE_MATCH_RATIO) break;
+        if (hit !== best && (sourceName(hit.tool) !== source || hit.resourceCoverage < 1)) continue;
+        take -= 1;
+        if (!selected.includes(hit.tool)) selected.push(hit.tool);
+      }
     }
     return selected;
   }

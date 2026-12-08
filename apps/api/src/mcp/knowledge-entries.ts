@@ -1,6 +1,7 @@
 import {
   AgentInstructionSaveRequest,
   WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS,
+  PERSONAL_INSTRUCTIONS_MAX_CHARS,
   WorkspaceInstructionPolicyTarget,
   KnowledgeSearchToolRequest,
   KnowledgeSavePreparationRequest,
@@ -13,6 +14,10 @@ import {
   withLearningRefusalMeta,
 } from "@opengeni/contracts/learning-refusal";
 import {
+  agentMemoryUnreadableMessage,
+  agentMemoryAccess,
+  type AgentMemoryAccess,
+  agentMemoryReadOnlyMessage,
   prepareKnowledgeFile,
   prepareKnowledgeSave,
   retainKnowledgeMessage,
@@ -27,6 +32,7 @@ import {
   confirmLegacyKnowledge,
   confirmLegacyInstruction,
   getKnowledgeEntry,
+  getSessionAgentMemoryState,
   listKnowledgeEntries,
   nestedAuthorityRefusalMessage,
   nestedPostgresSqlState,
@@ -39,8 +45,26 @@ import {
   KnowledgeEntryIdRequiredError,
   KnowledgeEntryIdTakenError,
 } from "@opengeni/db";
+import {
+  getPersonalInstructionForAgent,
+  PERSONAL_WORKSPACE_POLICY_TARGET,
+  PersonalInstructionToolError,
+  personalTargetIsWorkspacePolicy,
+  savePersonalInstructionForAgent,
+} from "./personal-instructions-tool";
+
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+
+/** instruction_policy_get/save: a workspace policy target, or the person's own instructions. */
+const InstructionToolTarget = z.union([
+  z
+    .literal("personal")
+    .describe(
+      "The personal instructions of the person you work for: only they edit them, and they apply only to the chats they start and the agents those start.",
+    ),
+  WorkspaceInstructionPolicyTarget,
+]);
 
 const TELL_PERSON =
   "Tell the person in your reply that it was not saved, why, and what would make it work; your other work can continue.";
@@ -68,14 +92,22 @@ function refusalAgentMessage(
   }
   const tell = surface === "instruction" ? TELL_PERSON : TELL_PERSON_IF_ASKED;
   const what = surface === "instruction" ? "workspace instructions" : "Knowledge";
-  switch (refusalMessage ? learningSaveCorrection(refusalMessage) : null) {
+  const fix = refusalMessage ? learningSaveCorrection(refusalMessage) : null;
+  switch (fix) {
     case "evidence_not_shared":
       return "Nothing was saved: cited evidence or a source is personal or not yet published, so readers of this destination couldn't see it. Retry without it, or cite a published entry they can read, with a new operation ID.";
+    case "source_not_shared":
+      return "Nothing was saved: the source file or document is private to its owner, belongs to another workspace or isn't ready, so readers of this destination couldn't open it. A private file can back only its owner's personal Knowledge: in their private chat, save without scope. Otherwise use a file or document everyone in the destination can open, or save the finding without the file, with a new operation ID.";
     case "reference_unavailable":
       return "Nothing was saved: a referenced entry, revision or source is unavailable. Check the referenced IDs and current versions, then retry with a new operation ID.";
-    case "skill_scope_kept":
+    case "scope_kept":
+      return "Nothing was saved: a new entry goes where this chat learns, and an existing entry keeps its own scope. Retry without scope, or save a new entry instead of changing one outside this chat's scope, with a new operation ID.";
     case null:
       break;
+    default: {
+      const unhandled: never = fix;
+      throw new Error(`unhandled learning save correction ${unhandled}`);
+    }
   }
   if (!refusal)
     return "Nothing was saved: this attempt is no longer current. Your other work can continue; retry with the same operation ID if the change still applies.";
@@ -93,6 +125,19 @@ function refusalAgentMessage(
   }
 }
 
+/**
+ * A write an agent's chat may not make into its agent's Memory, or a read of
+ * a Memory that is off (see agent-memory.ts).
+ */
+class AgentMemoryReadOnlyError extends Error {
+  constructor(
+    message: string,
+    readonly code: "agent_memory_read_only" | "agent_memory_off" = "agent_memory_read_only",
+  ) {
+    super(message);
+  }
+}
+
 /** One structured write and retrieval path, independent of the legacy Memory toggle. */
 export function registerKnowledgeEntryTools(
   server: McpServer,
@@ -102,7 +147,10 @@ export function registerKnowledgeEntryTools(
 ) {
   if (grant.principalKind !== "agent_attempt") return;
   async function run(
-    fn: (context: KnowledgeContext) => Promise<unknown>,
+    fn: (
+      context: KnowledgeContext,
+      attempt: { initiatingHumanSubjectId: string | null },
+    ) => Promise<unknown>,
     surface: "knowledge" | "instruction" = "knowledge",
     mode: "read" | "write" = "read",
   ) {
@@ -124,15 +172,12 @@ export function registerKnowledgeEntryTools(
           subjectId: attempt.subjectId,
           initiatingHumanSubjectId: attempt.initiatingHumanSubjectId,
         },
-        () => fn(context),
+        () => fn(context, { initiatingHumanSubjectId: attempt.initiatingHumanSubjectId ?? null }),
       );
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     } catch (error) {
-      if (
-        error instanceof KnowledgeEntryIdTakenError ||
-        error instanceof KnowledgeEntryIdRequiredError
-      ) {
-        return {
+      if (error instanceof PersonalInstructionToolError) {
+        const result = {
           isError: true,
           content: [
             {
@@ -141,6 +186,28 @@ export function registerKnowledgeEntryTools(
             },
           ],
         };
+        return error.code === "personal_instructions_off"
+          ? withLearningRefusalMeta(result, { destination: "instruction", reason: "learning_off" })
+          : result;
+      }
+      if (
+        error instanceof KnowledgeEntryIdTakenError ||
+        error instanceof KnowledgeEntryIdRequiredError ||
+        error instanceof AgentMemoryReadOnlyError
+      ) {
+        const result = {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({ error: { code: error.code, message: error.message } }),
+            },
+          ],
+        };
+        // A refused Memory write tells the timeline it was not saved.
+        return error instanceof AgentMemoryReadOnlyError && error.code === "agent_memory_read_only"
+          ? withLearningRefusalMeta(result, { destination: "knowledge", reason: "not_permitted" })
+          : result;
       }
       const state = nestedPostgresSqlState(error);
       const refusalMessage =
@@ -181,6 +248,98 @@ export function registerKnowledgeEntryTools(
       // refusal fact in `_meta`, which the model never sees, so the timeline
       // tells the person it was not saved.
       return refusal ? withLearningRefusalMeta(result, refusal) : result;
+    }
+  }
+  async function agentMemoryState(): Promise<AgentMemoryAccess | null> {
+    const state = await getSessionAgentMemoryState(deps.db, {
+      workspaceId: grant.workspaceId,
+      sessionId,
+    });
+    return state?.agentChat ? agentMemoryAccess(state.agent, state.chat) : null;
+  }
+  /** Groups of an entry, published and pending together; empty when unreadable. */
+  async function entryGroups(context: KnowledgeContext, entryId: string): Promise<string[]> {
+    const groups = new Set<string>();
+    for (const view of ["published", "needs_review"] as const) {
+      const existing = await getKnowledgeEntry(deps.db, context, entryId, { view }).catch(
+        () => null,
+      );
+      for (const id of existing?.revision.entry.groupIds ?? []) groups.add(id);
+    }
+    return [...groups];
+  }
+  /**
+   * Whether any of these groups is the collection or sits inside it (a
+   * sub-collection made in Memory). Collections nest shallowly; the walk stops
+   * after a few levels and at cycles.
+   */
+  async function withinCollection(
+    context: KnowledgeContext,
+    groupIds: readonly string[],
+    collection: string,
+  ): Promise<boolean> {
+    const seen = new Set<string>();
+    let level = [...groupIds];
+    for (let depth = 0; depth < 6 && level.length > 0; depth += 1) {
+      if (level.includes(collection)) return true;
+      const next: string[] = [];
+      for (const id of level) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        next.push(...(await entryGroups(context, id)));
+      }
+      level = next.filter((id) => !seen.has(id));
+    }
+    return false;
+  }
+  /**
+   * Refuse a Knowledge write this agent chat may not make: any save from a
+   * Slack DM, including retaining a message or file (it would land in
+   * workspace scope), and a write into the agent's
+   * Memory collection when the chat may only read it (a private chat of a
+   * shared agent, Memory scope off, or the agent's Memory off). A write
+   * touches the collection when it names the collection or a collection
+   * inside it, is the collection, or corrects or archives an entry in either.
+   */
+  async function requireAgentMemoryWrite(
+    context: KnowledgeContext,
+    target: {
+      kind: "save" | "archive";
+      groupIds?: readonly string[] | undefined;
+      entryId?: string | undefined;
+    },
+  ): Promise<void> {
+    const access = await agentMemoryState();
+    if (!access) return;
+    if (!access.saveKnowledge && target.kind === "save") {
+      throw new AgentMemoryReadOnlyError(agentMemoryReadOnlyMessage(access));
+    }
+    const collection = access.collectionId;
+    if (!collection || access.write) return;
+    const touches =
+      target.entryId === collection ||
+      (await withinCollection(context, target.groupIds ?? [], collection)) ||
+      (target.entryId
+        ? await withinCollection(context, await entryGroups(context, target.entryId), collection)
+        : false);
+    if (touches) throw new AgentMemoryReadOnlyError(agentMemoryReadOnlyMessage(access));
+  }
+  /** Refuse reading the agent's collection while its Memory is off (or from a shared chat with an Only me agent). */
+  async function requireAgentMemoryRead(target: {
+    groupId?: string | undefined;
+    entryId?: string | undefined;
+    groupIds?: readonly string[] | undefined;
+  }): Promise<void> {
+    if (!target.groupId && !target.entryId && !target.groupIds?.length) return;
+    const access = await agentMemoryState();
+    const collection = access?.collectionId;
+    if (!access || !collection || access.read) return;
+    if (
+      target.groupId === collection ||
+      target.entryId === collection ||
+      (target.groupIds ?? []).includes(collection)
+    ) {
+      throw new AgentMemoryReadOnlyError(agentMemoryUnreadableMessage(access), "agent_memory_off");
     }
   }
   // Compatibility recovery for tool selections persisted before the cutover.
@@ -249,15 +408,16 @@ export function registerKnowledgeEntryTools(
       inputSchema: KnowledgeSearchToolRequest.omit({ rootOnly: true }).shape,
     },
     (input) =>
-      run((context) =>
-        searchKnowledgeEntries(
+      run(async (context) => {
+        await requireAgentMemoryRead({ groupId: input.groupId });
+        return searchKnowledgeEntries(
           deps.db,
           context,
           input,
           () => deps.getDocumentServices().embedder,
           deps.settings,
-        ),
-      ),
+        );
+      }),
   );
   server.registerTool(
     "knowledge_browse",
@@ -272,12 +432,13 @@ export function registerKnowledgeEntryTools(
       },
     },
     (input) =>
-      run((context) =>
-        listKnowledgeEntries(deps.db, context, {
+      run(async (context) => {
+        await requireAgentMemoryRead({ groupId: input.groupId });
+        return listKnowledgeEntries(deps.db, context, {
           ...input,
           ...(input.groupId ? {} : { kind: "group" as const }),
-        }),
-      ),
+        });
+      }),
   );
   server.registerTool(
     "knowledge_get",
@@ -299,6 +460,10 @@ export function registerKnowledgeEntryTools(
           view: input.view,
         });
         if (!record) return { found: false };
+        await requireAgentMemoryRead({
+          entryId: input.entryId,
+          groupIds: record.revision.entry.groupIds,
+        });
         const content = record.revision.entry.content;
         const end = Math.min(content.length, input.offset + input.maxChars);
         return {
@@ -328,7 +493,14 @@ export function registerKnowledgeEntryTools(
       },
     },
     ({ fileId, purpose }) =>
-      run((context) => prepareKnowledgeFile(deps, context, fileId, purpose), "knowledge", "write"),
+      run(
+        async (context) => {
+          await requireAgentMemoryWrite(context, { kind: "save" });
+          return prepareKnowledgeFile(deps, context, fileId, purpose);
+        },
+        "knowledge",
+        "write",
+      ),
   );
   server.registerTool(
     "knowledge_retain_message",
@@ -338,13 +510,20 @@ export function registerKnowledgeEntryTools(
       inputSchema: { messageId: z.uuid().optional() },
     },
     ({ messageId }) =>
-      run((context) => retainKnowledgeMessage(deps.db, context, messageId), "knowledge", "write"),
+      run(
+        async (context) => {
+          await requireAgentMemoryWrite(context, { kind: "save" });
+          return retainKnowledgeMessage(deps.db, context, messageId);
+        },
+        "knowledge",
+        "write",
+      ),
   );
   server.registerTool(
     "knowledge_save",
     {
       description:
-        "Retain retrieval-only facts, decisions, requirements, incidents or notes, or deliberately selected reference sources, not a behavioral preference or instruction for future sessions. Use instruction_policy_save for short always-on workspace rules and skill_save for applicable procedures and behavioral preferences; do not store them here as facts such as 'the user prefers concise replies', even if those destinations are unavailable or require review. First use knowledge_prepare_save when available (otherwise search published and needs_review Knowledge and browse collections). Skip unchanged duplicates; improve an existing entry when the subject is the same. Do not save routine approvals, acknowledgments, temporary instructions, screenshots or OCR merely because they occurred. State the reusable finding with enough context for a future task, preserve uncertainty and evidence, and place it in the relevant existing collections. Do this autonomously when useful for future work. Choose kind by content: source for retained original text; fact for a specific claim (the label is not verification); decision for a choice made and its reasoning; requirement for a need or constraint; incident for a problem with cause, fix and outcome when known; note for other useful context. Choose the closest kind without asking the user to classify it. A group is a collection about a customer, product, system or subject, not a finding type. Search published and needs_review views for an existing entry and relevant group before creating one, use groupIds to link entries across sources, and reuse an entry in multiple groups instead of copying it. Nest collections by setting a group entry's groupIds to its parent collections; keep the hierarchy shallow and useful, and never create circular membership. To create, omit entryId and pass expectedVersion 0; the returned entryId identifies the new entry. To correct or reorganize, pass an existing entryId and its current version. Source text and selected facts are independent entries, not mandatory duplicate stages. Evidence pins another entry's exact revision. When a user supplies or confirms a fact, retain the actual message with knowledge_retain_message and cite the returned revision; do not leave its provenance only in prose. Preserve existing evidence and relationships on corrections unless they are specifically no longer applicable; a contradictory original remains useful evidence of what changed. Use the same operationId only for an exact retry. Agent learning decides publication: published is available immediately; pending is saved for review and your task continues without an approval prompt. A new entry saves where this chat learns: personal in a private chat, workspace in a shared chat. Do not turn Knowledge into instructions or Skills.",
+        "Retain retrieval-only facts, decisions, requirements, incidents or notes, or deliberately selected reference sources, not a behavioral preference or instruction for future sessions. Use instruction_policy_save for short always-on workspace rules and the person's own lasting preferences, and skill_save for applicable procedures; do not store them here as facts such as 'the user prefers concise replies', even if those destinations are unavailable or require review. First use knowledge_prepare_save when available (otherwise search published and needs_review Knowledge and browse collections). Skip unchanged duplicates; improve an existing entry when the subject is the same. Do not save routine approvals, acknowledgments, temporary instructions, screenshots or OCR merely because they occurred. State the reusable finding with enough context for a future task, preserve uncertainty and evidence, and place it in the relevant existing collections. Do this autonomously when useful for future work. Choose kind by content: source for retained original text; fact for a specific claim (the label is not verification); decision for a choice made and its reasoning; requirement for a need or constraint; incident for a problem with cause, fix and outcome when known; note for other useful context. Choose the closest kind without asking the user to classify it. A group is a collection about a customer, product, system or subject, not a finding type. Search published and needs_review views for an existing entry and relevant group before creating one, use groupIds to link entries across sources, and reuse an entry in multiple groups instead of copying it. Nest collections by setting a group entry's groupIds to its parent collections; keep the hierarchy shallow and useful, and never create circular membership. To create, omit entryId and pass expectedVersion 0; the returned entryId identifies the new entry. To correct or reorganize, pass an existing entryId and its current version. Source text and selected facts are independent entries, not mandatory duplicate stages. Evidence pins another entry's exact revision. When a user supplies or confirms a fact, retain the actual message with knowledge_retain_message and cite the returned revision; do not leave its provenance only in prose. Preserve existing evidence and relationships on corrections unless they are specifically no longer applicable; a contradictory original remains useful evidence of what changed. Use the same operationId only for an exact retry. Agent learning decides publication: published is available immediately; pending is saved for review and your task continues without an approval prompt. A new entry saves where this chat learns: personal in a private chat, workspace in a shared chat. Do not turn Knowledge into instructions or Skills.",
       inputSchema: {
         ...KnowledgeEntrySaveRequest.omit({ scope: true }).shape,
         scope: z
@@ -355,13 +534,25 @@ export function registerKnowledgeEntryTools(
           ),
       },
     },
-    (input) => run((context) => saveKnowledgeEntry(deps.db, context, input), "knowledge", "write"),
+    (input) =>
+      run(
+        async (context) => {
+          await requireAgentMemoryWrite(context, {
+            kind: "save",
+            groupIds: input.entry.groupIds,
+            entryId: input.entryId,
+          });
+          return saveKnowledgeEntry(deps.db, context, input);
+        },
+        "knowledge",
+        "write",
+      ),
   );
   server.registerTool(
     "knowledge_archive",
     {
       description:
-        "Archive obsolete Knowledge while preserving its history. Prefer a correction when an entry still has useful information. Requires the current entry version and follows this task's Agent learning policy.",
+        "Archive obsolete Knowledge while preserving its history; a collection takes what is only inside it along. Prefer a correction when an entry still has useful information. Requires the current entry version and follows this task's Agent learning policy.",
       inputSchema: {
         operationId: z.uuid(),
         entryId: z.uuid(),
@@ -369,34 +560,81 @@ export function registerKnowledgeEntryTools(
       },
     },
     (input) =>
-      run((context) => archiveKnowledgeEntry(deps.db, context, input), "knowledge", "write"),
+      run(
+        async (context) => {
+          await requireAgentMemoryWrite(context, { kind: "archive", entryId: input.entryId });
+          return archiveKnowledgeEntry(deps.db, context, input);
+        },
+        "knowledge",
+        "write",
+      ),
   );
   server.registerTool(
     "instruction_policy_get",
     {
       description:
-        "Read the current standing instruction and exact baseline for one target before every change. Preserve unrelated rules exactly. Reading remains available when agent authoring is Off.",
-      inputSchema: { target: WorkspaceInstructionPolicyTarget },
+        'Read the current standing instruction and exact baseline for one target before every change: a workspace policy, or "personal" for the instructions of the person you work for. Preserve unrelated rules exactly. Reading remains available when agent authoring is Off.',
+      inputSchema: { target: InstructionToolTarget },
     },
-    (input) => run((context) => getAgentInstruction(deps.db, context, input.target), "instruction"),
+    (input) =>
+      run(async (context, attempt) => {
+        if (input.target !== "personal") return getAgentInstruction(deps.db, context, input.target);
+        const person = {
+          accountId: context.accountId,
+          workspaceId: context.workspaceId,
+          subjectId: attempt.initiatingHumanSubjectId,
+        };
+        return (await personalTargetIsWorkspacePolicy(deps.db, person))
+          ? getAgentInstruction(deps.db, context, PERSONAL_WORKSPACE_POLICY_TARGET)
+          : getPersonalInstructionForAgent(deps.db, person);
+      }, "instruction"),
   );
   server.registerTool(
     "instruction_policy_save",
     {
-      description: `Change a concise standing workspace instruction through this task's Agent learning policy. Use for short always-on behavior such as 'Keep replies concise; expand when asked', within the intended workspace scope; active instructions enter applicable prompts without Knowledge retrieval. Read the current policy first and submit its exact baseline. Use editMode=append by default for a new rule; it preserves the current content and adds one blank-line separator. Use edit with a localized oldText that occurs exactly once and newText to update or remove only that passage. Agents cannot replace the complete instruction; direct the user to the manual workspace-instruction editor for a whole-policy rewrite. Each supplied text and the resulting instruction are limited to ${WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS} characters, the same limit as the human editor. Facts and incidents belong in knowledge_save and reusable procedures or context-specific preferences in skill_save. An instruction applies to everyone in the workspace, also when saved from a private chat; keep a rule meant only for the person in their personal Skill. Review first saves an inactive revision and returns pending; continue the task without an approval question. Report the actual receipt; Knowledge is not a workaround for Off, pending review, unavailable scope or size limits.`,
-      inputSchema: AgentInstructionSaveRequest.shape,
+      description: `Change a concise standing instruction through this task's Agent learning policy. Use for short always-on behavior such as 'Keep replies concise; expand when asked'; active instructions enter applicable prompts without Knowledge retrieval. A workspace target applies to everyone in the workspace, also when saved from a private chat. A lasting preference of the person you work for ('write me shorter') goes to target "personal": only they edit it, it applies to their own chats and the agents those start, and a workspace rule wins over it. Read the current instruction first and submit its exact baseline. Use editMode=append by default for a new rule; it preserves the current content and adds one blank-line separator. Use edit with a localized oldText that occurs exactly once and newText to update or remove only that passage. Agents cannot replace the complete instruction; direct the user to the manual editor for a whole rewrite. Each supplied text and the resulting workspace instruction are limited to ${WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS} characters, the same limit as the human editor; personal instructions to ${PERSONAL_INSTRUCTIONS_MAX_CHARS}. Facts and incidents belong in knowledge_save and reusable procedures in skill_save. Review first saves the change as pending; continue the task without an approval question. A personal change shows the person an Undo or Apply card in chat. Report the actual receipt; Knowledge is not a workaround for Off, pending review, unavailable scope or size limits.`,
+      inputSchema: { ...AgentInstructionSaveRequest.shape, target: InstructionToolTarget },
     },
     (input) =>
-      run((context) => saveAgentInstruction(deps.db, context, input), "instruction", "write"),
+      run(
+        async (context, attempt) => {
+          if (input.target !== "personal")
+            return saveAgentInstruction(deps.db, context, { ...input, target: input.target });
+          const person = {
+            accountId: context.accountId,
+            workspaceId: context.workspaceId,
+            subjectId: attempt.initiatingHumanSubjectId,
+          };
+          return (await personalTargetIsWorkspacePolicy(deps.db, person))
+            ? saveAgentInstruction(deps.db, context, {
+                ...input,
+                target: PERSONAL_WORKSPACE_POLICY_TARGET,
+              })
+            : savePersonalInstructionForAgent(deps.db, context, person, input);
+        },
+        "instruction",
+        "write",
+      ),
   );
   server.registerTool(
     "task_note_promote_knowledge",
     {
       description:
-        "Retain one active task note as durable Knowledge with its exact text and origin, only for retrieval-only information. Do not promote behavior rules or preferences to Knowledge; use instruction_policy_save for short always-on workspace rules or skill_save for applicable procedures and preferences, under their own scope and learning policy. Omit entryId; the returned entryId identifies the new entry. The note stays temporary and unchanged; this creates one Knowledge entry in this task's scope, governed by the same learning policy. Pending review never pauses the task. Use knowledge_save for a selected or rewritten finding instead.",
+        "Retain one active task note as durable Knowledge with its exact text and origin, only for retrieval-only information. Do not promote behavior rules or preferences to Knowledge; use instruction_policy_save for short always-on rules (workspace, or the person's own lasting preferences) or skill_save for procedures and context-specific preferences, under their own scope and learning policy. Omit entryId; the returned entryId identifies the new entry. The note stays temporary and unchanged; this creates one Knowledge entry in this task's scope, governed by the same learning policy. Pending review never pauses the task. Use knowledge_save for a selected or rewritten finding instead.",
       inputSchema: KnowledgeTaskNotePromotionRequest.shape,
     },
     (input) =>
-      run((context) => promoteTaskNoteToKnowledge(deps.db, context, input), "knowledge", "write"),
+      run(
+        async (context) => {
+          await requireAgentMemoryWrite(context, {
+            kind: "save",
+            groupIds: input.groupIds,
+            entryId: input.entryId,
+          });
+          return promoteTaskNoteToKnowledge(deps.db, context, input);
+        },
+        "knowledge",
+        "write",
+      ),
   );
 }

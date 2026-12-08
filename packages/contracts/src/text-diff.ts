@@ -1,0 +1,158 @@
+/**
+ * What changed between two texts, line by line and word by word. Pure and
+ * renderer-neutral: the React DiffView draws these lines, and an approval's
+ * card counts them ("+6 −2 lines"), so both always agree.
+ */
+
+export type DiffLineKind = "context" | "added" | "removed";
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  text: string;
+}
+
+export interface DiffSegment {
+  kind: "same" | "added" | "removed";
+  text: string;
+}
+
+/**
+ * Beyond this many cells the middle of two texts is not aligned line by line:
+ * every differing line there counts as removed and added. Keeps a huge or
+ * hostile input from taking unbounded memory (a 2,000 × 2,000 table is 16 MB).
+ */
+const MAX_TABLE_CELLS = 4_000_000;
+
+/** Longest common subsequence table, bottom-up. */
+function lcsMatrix<T>(a: readonly T[], b: readonly T[]): Uint32Array[] {
+  const rows: Uint32Array[] = Array.from(
+    { length: a.length + 1 },
+    () => new Uint32Array(b.length + 1),
+  );
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    const row = rows[i]!;
+    const next = rows[i + 1]!;
+    for (let j = b.length - 1; j >= 0; j -= 1) {
+      row[j] = a[i] === b[j] ? next[j + 1]! + 1 : Math.max(next[j]!, row[j + 1]!);
+    }
+  }
+  return rows;
+}
+
+function diffSequence<T>(
+  a: readonly T[],
+  b: readonly T[],
+): Array<{ kind: "same" | "added" | "removed"; value: T }> {
+  // The shared start and end need no table: most edits touch a small middle.
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start += 1;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA -= 1;
+    endB -= 1;
+  }
+  const out: Array<{ kind: "same" | "added" | "removed"; value: T }> = [];
+  for (let index = 0; index < start; index += 1) out.push({ kind: "same", value: a[index]! });
+  const midA = a.slice(start, endA);
+  const midB = b.slice(start, endB);
+  if ((midA.length + 1) * (midB.length + 1) > MAX_TABLE_CELLS) {
+    for (const value of midA) out.push({ kind: "removed", value });
+    for (const value of midB) out.push({ kind: "added", value });
+  } else {
+    const table = lcsMatrix(midA, midB);
+    let i = 0;
+    let j = 0;
+    while (i < midA.length && j < midB.length) {
+      if (midA[i] === midB[j]) {
+        out.push({ kind: "same", value: midA[i]! });
+        i += 1;
+        j += 1;
+      } else if (table[i + 1]![j]! >= table[i]![j + 1]!) {
+        out.push({ kind: "removed", value: midA[i]! });
+        i += 1;
+      } else {
+        out.push({ kind: "added", value: midB[j]! });
+        j += 1;
+      }
+    }
+    while (i < midA.length) out.push({ kind: "removed", value: midA[i++]! });
+    while (j < midB.length) out.push({ kind: "added", value: midB[j++]! });
+  }
+  for (let index = endA; index < a.length; index += 1) out.push({ kind: "same", value: a[index]! });
+  return out;
+}
+
+function splitLines(text: string): string[] {
+  if (text === "") return [];
+  return text.replace(/\r\n?/g, "\n").split("\n");
+}
+
+/**
+ * Line diff of two texts. Within each changed block, removed lines come
+ * before added ones, like a reviewer reads them.
+ */
+export function diffLines(before: string, after: string): DiffLine[] {
+  const raw = diffSequence(splitLines(before), splitLines(after));
+  const out: DiffLine[] = [];
+  let removed: string[] = [];
+  let added: string[] = [];
+  const flush = () => {
+    for (const text of removed) out.push({ kind: "removed", text });
+    for (const text of added) out.push({ kind: "added", text });
+    removed = [];
+    added = [];
+  };
+  for (const step of raw) {
+    if (step.kind === "same") {
+      flush();
+      out.push({ kind: "context", text: step.value });
+    } else if (step.kind === "removed") removed.push(step.value);
+    else added.push(step.value);
+  }
+  flush();
+  return out;
+}
+
+/** Word diff of two lines. Whitespace stays attached so the text reads naturally. */
+export function diffWords(before: string, after: string): DiffSegment[] {
+  const tokens = (text: string) => text.match(/\s+|[\p{L}\p{N}_'-]+|[^\s\p{L}\p{N}_'-]/gu) ?? [];
+  const merged: DiffSegment[] = [];
+  for (const step of diffSequence(tokens(before), tokens(after))) {
+    const last = merged.at(-1);
+    if (last && last.kind === step.kind) last.text += step.value;
+    else merged.push({ kind: step.kind, text: step.value });
+  }
+  // Fold whitespace that sits between two changes of the same kind into them,
+  // so "since the 1 Sep storage migration" reads as one change, not six.
+  const folded: DiffSegment[] = [];
+  for (let index = 0; index < merged.length; index += 1) {
+    const segment = merged[index]!;
+    const previous = folded.at(-1);
+    const next = merged[index + 1];
+    const bridging =
+      segment.kind === "same" &&
+      /^\s+$/.test(segment.text) &&
+      previous !== undefined &&
+      next !== undefined &&
+      previous.kind !== "same" &&
+      previous.kind === next.kind;
+    if (bridging) {
+      previous.text += segment.text;
+      continue;
+    }
+    if (previous && previous.kind === segment.kind) previous.text += segment.text;
+    else folded.push({ ...segment });
+  }
+  return folded;
+}
+
+export function diffStats(lines: readonly DiffLine[]): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const line of lines) {
+    if (line.kind === "added") added += 1;
+    else if (line.kind === "removed") removed += 1;
+  }
+  return { added, removed };
+}

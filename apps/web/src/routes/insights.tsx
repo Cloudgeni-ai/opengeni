@@ -12,6 +12,7 @@ import type { InsightsRange } from "@/components/insights/activity-data";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
 import { BackLink } from "@opengeni/react/ui/detail-page";
 import { LineTabsLink, LineTabsNav } from "@opengeni/react/ui/line-tabs";
+import { useSettingsPlaceTabs } from "@/components/settings/settings-places";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { canManageWorkspaceSettings } from "@opengeni/react/app/lib/permissions";
@@ -81,7 +82,9 @@ export function InsightsRoute({
   const openSession = (sessionId: string) =>
     void navigate({ href: workspaceSessionPath(workspaceId, sessionId) });
 
-  const tabs = (
+  // In settings, Spend and Activity are Usage's first tabs, then Your usage.
+  const placeTabs = useSettingsPlaceTabs();
+  const tabs = placeTabs ?? (
     <LineTabsNav aria-label="Insights views">
       {(
         [
@@ -118,14 +121,14 @@ export function InsightsRoute({
           />
         ) : null}
         <PageHeader
-          title="Insights"
+          title="Usage"
           description={`Spend, tokens and activity in ${workspace?.name ?? "this workspace"}.`}
           tabs={canRead ? tabs : undefined}
         />
       </div>
       {!canRead ? (
         <p role="alert" className="text-sm text-fg-muted">
-          Only workspace admins can see Insights. Ask a workspace admin for access.
+          Only workspace admins can see spend and activity. Ask a workspace admin for access.
         </p>
       ) : tab === "activity" ? (
         <WorkspaceActivity

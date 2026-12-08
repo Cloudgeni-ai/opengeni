@@ -33,8 +33,13 @@ import {
   subscriptionCoreLeaseBusyFailure,
 } from "./codex-core-errors";
 import type { CoreSubscriptionTurnLease } from "./credential-leases";
+import type { RunAgentTurnResult } from "../types";
 import type { SubscriptionCoreTurn } from "./turn-context";
-import { reconcileCoreCapacityWait, type CoreWaitBinding } from "../subscription-core-codex-waits";
+import {
+  reconcileCoreCapacityWait,
+  type CapacityWaitBinding,
+  type CoreWaitBinding,
+} from "../subscription-core-codex-waits";
 import {
   subscriptionCapacityArmingDiagnostic,
   subscriptionCapacityArmingFailure,
@@ -119,7 +124,8 @@ export async function assertCoreSourceConnected(
 
 /**
  * Wrap a core credential resolver for one attempt: every read and refresh
- * rechecks the source and this attempt's live lease. A lost lease marks the
+ * rechecks the source (a read through its own credential load) and this
+ * attempt's live lease. A lost lease marks the
  * local holder lost, so dispatch stops with the ordinary lease-loss error; a
  * failure is reclassified as a disconnect only on proven lifecycle
  * disconnect, never on an ordinary pause.
@@ -132,23 +138,61 @@ export function guardCoreTokenResolver<Snapshot>(
   resolver: { getToken: () => Promise<Snapshot>; refresh: () => Promise<Snapshot> },
   isLeaseLost: (error: unknown) => boolean,
 ): { getToken: () => Promise<Snapshot>; refresh: () => Promise<Snapshot> } {
-  const guarded = (resolve: () => Promise<Snapshot>) => async (): Promise<Snapshot> => {
-    await assertCoreSourceConnected(db, provider, core);
-    try {
-      lease.assertUsable();
-      return await resolve();
-    } catch (error) {
-      // The loader/refresh may have raced secret scrubbing or lease expiry.
-      // Reclassify only a proven lifecycle disconnect, never ordinary pause.
-      await assertCoreSourceConnected(db, provider, core);
-      if (isLeaseLost(error)) {
-        lease.markLost("not_found");
+  // A read needs no source check before it: a disconnected connection is
+  // disabled and scrubbed (a table check), so the credential load refuses it
+  // in its own lease-scoped transaction, and the catch below names that
+  // refusal a disconnect. A refresh may reach the provider, so it checks the
+  // source first.
+  const guarded =
+    (resolve: () => Promise<Snapshot>, checkSourceFirst: boolean) =>
+    async (): Promise<Snapshot> => {
+      if (checkSourceFirst) await assertCoreSourceConnected(db, provider, core);
+      try {
         lease.assertUsable();
+        return await resolve();
+      } catch (error) {
+        // The loader/refresh may have raced secret scrubbing or lease expiry.
+        // Reclassify only a proven lifecycle disconnect, never ordinary pause.
+        await assertCoreSourceConnected(db, provider, core);
+        if (isLeaseLost(error)) {
+          lease.markLost("not_found");
+          lease.assertUsable();
+        }
+        throw error;
       }
-      throw error;
-    }
+    };
+  return {
+    getToken: guarded(resolver.getToken, false),
+    refresh: guarded(resolver.refresh, true),
   };
-  return { getToken: guarded(resolver.getToken), refresh: guarded(resolver.refresh) };
+}
+
+/**
+ * The last step before a core request reaches the wire: its reservation.
+ * The reservation is the dispatch fence. In one transaction it rechecks the
+ * accepted turn and attempt, reads the source under the connection lock
+ * (disconnected or paused refuses) and holds the live lease KEY SHARE while
+ * it inserts the one-shot permit, so separate source and lease reads before
+ * it would prove nothing more and cost two more sequential transactions per
+ * model request. A lease the reservation finds lost marks the local holder
+ * lost and stops with the lease's own loss error, as the separate lease read
+ * did.
+ */
+export async function admitCoreRequest<T>(
+  lease: Pick<CoreSubscriptionTurnLease, "assertUsable" | "markLost">,
+  reserve: () => Promise<T>,
+  isLeaseLost: (error: unknown) => boolean,
+): Promise<T> {
+  lease.assertUsable();
+  try {
+    return await reserve();
+  } catch (error) {
+    if (isLeaseLost(error)) {
+      lease.markLost("not_found");
+      lease.assertUsable();
+    }
+    throw error;
+  }
 }
 
 /** The lease reference a core turn's credential reads and requests carry. */
@@ -263,6 +307,7 @@ export async function selectCoreSubscriptionTurnCapacity(
           placement.reason,
           placement.earliestResetAt,
           provider.displayName,
+          placement.waitAccount,
         );
       case "run":
         break;
@@ -352,6 +397,47 @@ export async function parkCoreSubscriptionTurn(
   waits: CoreWaitBinding,
   displayName: string,
 ): Promise<CapacityPhaseOutcome> {
+  return await parkProviderCapacityTurn(
+    deps,
+    wait,
+    waits,
+    subscriptionCoreCapacityWaitPayload(
+      wait.reason,
+      wait.earliestResetAt,
+      displayName,
+      wait.waitAccount,
+    ),
+  );
+}
+
+type ParkCapacityDeps = Pick<
+  CapacityPhaseDeps,
+  | "input"
+  | "db"
+  | "bus"
+  | "settings"
+  | "control"
+  | "attempt"
+  | "claimedResult"
+  | "acknowledgeLostAttemptOwnership"
+  | "observability"
+  | "wakeSessionWorkflow"
+  | "signalCodexCapacityWorkflow"
+> & {
+  eventing: { settle: CapacityPhaseDeps["eventing"]["settle"] };
+  session: Pick<CapacityPhaseDeps["session"], "parentSessionId">;
+};
+
+/** Both placement and a definitive billing refusal park the same logical turn. */
+export async function parkProviderCapacityTurn(
+  deps: ParkCapacityDeps,
+  wait: Pick<
+    WaitPlacement,
+    "reason" | "earliestResetAt" | "healthRetryAt" | "waitAccount" | "candidateProviders"
+  >,
+  waits: CapacityWaitBinding,
+  failurePayload: Record<string, unknown>,
+): Promise<{ exit: RunAgentTurnResult }> {
   const {
     input,
     db,
@@ -378,14 +464,11 @@ export async function parkCoreSubscriptionTurn(
       waitReason: wait.reason,
       earliestResetAt: wait.earliestResetAt,
       healthRetryAt: wait.healthRetryAt,
+      ...(wait.waitAccount ? { waitAccount: wait.waitAccount } : {}),
       ...(wait.candidateProviders !== undefined
         ? { candidateProviders: wait.candidateProviders }
         : {}),
-      failurePayload: subscriptionCoreCapacityWaitPayload(
-        wait.reason,
-        wait.earliestResetAt,
-        displayName,
-      ),
+      failurePayload,
     });
   } catch (error) {
     // Connectivity failures may hide a committed waiter: recover this exact
@@ -417,12 +500,24 @@ export async function parkCoreSubscriptionTurn(
     return { exit: claimedResult({ status: "idle" }) };
   }
   await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, armed.events);
-  if (armed.action === "stopped") {
-    control.turnMetricOutcome = "failed";
-    control.activityStatus = armed.sessionStatus === "queued" ? "idle" : "failed";
-    return { exit: claimedResult({ status: control.activityStatus }) };
-  }
   if (armed.action === "waiting") {
+    // A replayed arm that finds its own wait already in place writes no
+    // events and is not a new wait.
+    if (armed.events.length > 0) {
+      deps.observability.info("Turn started waiting for subscription capacity", {
+        provider: armed.waiter.provider,
+        waitReason: armed.waiter.waitReason,
+        earliestResetAt: armed.waiter.earliestResetAt?.toISOString() ?? null,
+        nextCheckAt: armed.waiter.nextCheckAt.toISOString(),
+        waiterId: armed.waiter.waiterId,
+        generation: armed.waiter.generation,
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId,
+        attemptId: input.attemptId,
+      });
+    }
     // A Steer that was waiting for this turn's next model step replaces the
     // capacity wait now (its waiter goes with the superseded turn).
     if (
@@ -433,12 +528,33 @@ export async function parkCoreSubscriptionTurn(
         turnId,
       })
     ) {
+      if (armed.events.length > 0) {
+        deps.observability.info("Turn stopped waiting for subscription capacity", {
+          provider: armed.waiter.provider,
+          outcome: "superseded",
+          reason: "steer",
+          waitReason: armed.waiter.waitReason,
+          waitedSeconds: 0,
+          waiterId: armed.waiter.waiterId,
+          generation: armed.waiter.generation,
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId,
+        });
+      }
       control.turnMetricOutcome = "cancelled";
       control.activityStatus = "idle";
       return { exit: claimedResult({ status: "idle" }) };
     }
     const evaluated = await reconcileCoreCapacityWait(
-      { db, bus, signalCodexCapacityWorkflow, settings: deps.settings },
+      {
+        db,
+        bus,
+        signalCodexCapacityWorkflow,
+        settings: deps.settings,
+        observability: deps.observability,
+      },
       waits,
       {
         accountId: input.accountId,
@@ -450,6 +566,7 @@ export async function parkCoreSubscriptionTurn(
     );
     if (evaluated?.action === "resumed") {
       control.turnMetricOutcome = "recovering";
+      control.turnRecoveryCause = "provider";
       control.activityStatus = "recovering";
       return { exit: claimedResult({ status: "recovering" }) };
     }
@@ -475,6 +592,7 @@ export async function parkCoreSubscriptionTurn(
         );
       }
       control.turnMetricOutcome = "recovering";
+      control.turnRecoveryCause = "provider";
       control.activityStatus = "waiting_capacity";
       return {
         exit: claimedResult({

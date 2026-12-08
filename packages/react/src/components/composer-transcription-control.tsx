@@ -2,6 +2,7 @@ import {
   COMPOSER_VOICE_INPUT_START_EVENT,
   composerVoiceEventScope,
 } from "../composer-voice-events";
+import type { ChatClient } from "@opengeni/sdk";
 import type {
   ClientVoiceInputConfig,
   OpenGeniClient,
@@ -12,6 +13,7 @@ import {
   ClipboardPasteIcon,
   LoaderCircleIcon,
   MicIcon,
+  MicOffIcon,
   RefreshCwIcon,
   SquareIcon,
   Trash2Icon,
@@ -29,6 +31,7 @@ import {
 } from "react";
 import { cn } from "../lib/cn";
 import { useComposerFooterSignal } from "../lib/composer-footer-signals";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import { useVoiceInput, type VoiceInputRecordingsClient } from "../hooks/use-voice-input";
 import type { RecorderPlatform } from "@opengeni/sdk/recordings";
 import type { VoiceRecordingStore } from "../voice-recording-store";
@@ -84,8 +87,15 @@ export type ComposerTranscriptionMessages = {
   errorTooLarge: string;
   errorInvalidAudio: string;
   errorStorageUnavailable: string;
+  errorProviderQuotaExceeded: string;
   errorRetryable: string;
   errorHandoffUncertain: string;
+  /** The microphone sent no sound at all, so nothing could be heard. */
+  errorNoSound: string;
+  /** The microphone worked, but no words were heard in what it recorded. */
+  errorNoSpeech: string;
+  /** While recording: the microphone sends no sound at all. */
+  microphoneSilent: string;
   errorUnknown: string;
 };
 
@@ -120,15 +130,20 @@ const defaultMessages = (t: OpenGeniText): ComposerTranscriptionMessages => ({
   errorTooLarge: t("composerTranscriptionControl.recordingIsTooLargeTry"),
   errorInvalidAudio: t("composerTranscriptionControl.theRecordingCouldNotBe"),
   errorStorageUnavailable: t("composerTranscriptionControl.voiceInputStoppedBecauseAudio"),
+  errorProviderQuotaExceeded: t("composerTranscriptionControl.speechServiceOutOfCredit"),
   errorRetryable: t("composerTranscriptionControl.savedTranscriptionFailedRetryWhen"),
   errorHandoffUncertain: t("composerTranscriptionControl.transcriptSavedCheckYourDraft"),
+  errorNoSound: t("composerTranscriptionControl.noSoundFromMicrophone"),
+  errorNoSpeech: t("composerTranscriptionControl.noSpeechHeard"),
+  microphoneSilent: t("composerTranscriptionControl.microphoneSendsNoSound"),
   errorUnknown: t("composerTranscriptionControl.voiceInputCouldNotStart"),
 });
 
 export type ComposerTranscriptionControlProps = {
   /** The SDK client. With `requestJson`, dictations are kept as recordings until heard. */
   client?:
-    | (Pick<OpenGeniClient, "transcribeAudio"> & Partial<Pick<OpenGeniClient, "requestJson">>)
+    | (Pick<ChatClient<OpenGeniClient>, "transcribeAudio"> &
+        Partial<Pick<ChatClient<OpenGeniClient>, "requestJson">>)
     | null
     | undefined;
   /** A recordings client, such as a host proxy. Built from `client` otherwise. */
@@ -191,7 +206,14 @@ export function ComposerTranscriptionControl({
 }: ComposerTranscriptionControlProps) {
   const t = useOpenGeniText();
   const composer = useChatComposer();
-  const messages = { ...defaultMessages(t), ...overrides };
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const messages = {
+    ...defaultMessages(t),
+    ...overrides,
+    ...(!showPurchasePrompts && {
+      errorInsufficientCredits: t("composerTranscriptionControl.voiceInputNoCreditsRecordingSaved"),
+    }),
+  };
   // Where the click that started this dictation happened: other voice
   // controls there let go of the microphone once the dictation may start.
   const startScope = useRef<EventTarget | null>(null);
@@ -254,7 +276,9 @@ export function ComposerTranscriptionControl({
     status === "requesting-permission"
       ? messages.requestingPermission
       : status === "recording"
-        ? messages.recording
+        ? transcription.microphoneSilent
+          ? messages.microphoneSilent
+          : messages.recording
         : status === "saving"
           ? messages.saving
           : status === "transcribing"
@@ -514,6 +538,17 @@ export function ComposerTranscriptionControl({
                 <XIcon className="size-3 shrink-0 opacity-70" aria-hidden />
               </button>
             ) : null}
+            {status === "recording" && transcription.microphoneSilent ? (
+              <span
+                title={messages.microphoneSilent}
+                className="inline-flex min-w-0 items-center gap-1 text-og-status-waiting"
+              >
+                <MicOffIcon className="size-3.5 shrink-0" aria-hidden />
+                <span className="og-transcription-error-label max-w-56 line-clamp-2 text-og-xs leading-tight max-sm:max-w-32">
+                  {messages.microphoneSilent}
+                </span>
+              </span>
+            ) : null}
             <span
               className="sr-only"
               role={status === "error" ? "alert" : "status"}
@@ -686,12 +721,18 @@ function transcriptionErrorMessage(code: string, messages: ComposerTranscription
       return messages.errorInvalidAudio;
     case "storage_unavailable":
       return messages.errorStorageUnavailable;
+    case "provider_quota_exceeded":
+      return messages.errorProviderQuotaExceeded;
     case "network":
     case "provider":
     case "timeout":
       return messages.errorRetryable;
     case "handoff_uncertain":
       return messages.errorHandoffUncertain;
+    case "no_sound":
+      return messages.errorNoSound;
+    case "no_speech":
+      return messages.errorNoSpeech;
     case "unknown":
       return messages.errorUnknown;
     default:

@@ -12,23 +12,45 @@ import {
   setSessionChannel,
 } from "@opengeni/db";
 import { createHash, randomUUID } from "node:crypto";
-import { assertGoalResumeAllowed, MissingPermissionRefusal } from "@opengeni/core";
+import {
+  AGENT_LIST_CHATS_TOOL,
+  assertGoalResumeAllowed,
+  createGitHubPersonalEventSource,
+  MissingPermissionRefusal,
+  personalGitHubReader,
+} from "@opengeni/core";
 import { mintEnrollToken } from "../sandbox/enrollment";
+import { registerSidebarLayoutTools } from "./sidebar-layout-tools";
 import { enableMachineScreenControl, enrollmentAccess } from "../sandbox/screen-control";
 import { registerAgentCallTools } from "./agent-call-tools";
 import { registerNotificationTools } from "./notification-tools";
+import { listEventSources as listSessionLinkEventSources } from "@opengeni/db";
+import { getAppServerManifest } from "@opengeni/db";
+import { appServerObjectKey, setupCardReader } from "@opengeni/contracts";
+import { sessionLinkGitHubWakeTarget } from "../integrations/session-link-status";
+import {
+  registerSessionCoordinationTools,
+  type SessionLinkWake,
+} from "./session-coordination-tools";
 import { excelAddinSetup, registerExcelTools } from "./excel-tools";
 import {
   connectableIntegrationDefinitions,
   integrationDefinitionCardPostedMessage,
   integrationDefinitionSetupContext,
   integrationDefinitionSetup,
+  chatToolSelectionIncludes,
 } from "./integration-definition-capabilities";
 import { capabilityAccountReadiness } from "./capability-account-readiness";
+import {
+  capabilityForSourceId,
+  sourceConnector,
+  type CapabilitySource,
+} from "./capability-source-ids";
 import { sessionChatUrl, withUserSetupCard, type UserSetupCardPost } from "./user-setup-card";
 import {
   prepareWorkspaceArtifactUpload,
   prepareWorkspaceArtifactPublication,
+  inlineAppSource,
   workspaceArtifactDownloads,
 } from "../site-uploads";
 import {
@@ -106,17 +128,24 @@ import {
   type SessionStatus,
   SubmitHumanInputResponseRequest,
   FIRST_PARTY_MCP_CALLER_META_KEY,
+  FIRST_PARTY_MCP_MODEL_CALL_ID_META_KEY,
+  TOOL_DISCOVERY_CARD_META_KEY,
+  firstPartyMcpToolAliasTarget,
+  GOAL_SESSION_FAILED_RATIONALE,
+  goalStoppedWithFailedChat,
 } from "@opengeni/contracts";
 import {
   SessionCreateConnectionSelectionUnavailableError,
   beginRigChangeVerificationAttempt,
   getSession,
+  getSessionAgentMemoryState,
   getScheduledTaskRevisionAuthoritySubject,
   getSessionGoal,
   getSessionMcpMonitoringSummary,
   getSessionQueueSnapshot,
   getSessionQueueMonitoringSummary,
   getSessionTurn,
+  getSessionTurnSurfaces,
   getSessionTurnMcpAccountBindings,
   getOrCreatePreferenceRegistrySnapshot,
   getPreferenceRegistryFullContent,
@@ -124,6 +153,7 @@ import {
   listScheduledTasks,
   listSessionEventPage,
   appendTurnCapabilityCardOnce,
+  withConnectionCardNotice,
   listOutstandingSessionSystemUpdates,
   listSessionDiscoverySummaries,
   getSandbox,
@@ -164,6 +194,7 @@ import {
   createTaskNote,
   listTaskNotes,
   replaceTaskNote,
+  TaskNoteRefusedError,
   releaseWorkClaim,
   upsertWorkClaim,
   acceptSessionHumanInputResponse,
@@ -177,6 +208,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   canonicalPublicOrigin,
   codemodeWorkspaceUrl,
+  personalGitHubOffersWorkflowScope,
   servedSandboxBackends,
 } from "@opengeni/config";
 import {
@@ -207,7 +239,11 @@ import { normalizeObjectSchema } from "@modelcontextprotocol/sdk/server/zod-comp
 import { ApiHttpError, scheduledTaskTargetAccessHttpError } from "../http/api-error";
 import { assertDescribedToolInput, contractToolInput } from "./contract-input";
 import { registerSiteDataTools } from "./site-data-tools";
+import { registerAppSyncTools } from "./app-sync-tools";
+import { registerAppServerTools } from "./app-server-tools";
+import { registerAppWebhookTools } from "./app-webhook-tools";
 import { registerSitePublicationTools } from "./site-publication-tools";
+import { registerAppPackageTools } from "./app-package-tools";
 import { registerSiteSqlTools } from "./site-sql-tools";
 import { siteSqlGatewayConfig } from "../site-sql/gateway";
 import { resolveSiteAgentDataContext } from "../site-publishing/agent-data-tools";
@@ -219,8 +255,18 @@ import {
   scheduledTaskCreateToolValidation,
   scheduledTaskEventsToolInput,
   scheduledTaskOverlapPolicyToolInput,
+  scheduledTaskAgentNameRefusal,
+  scheduledTaskAgentNameToolInput,
+  scheduledTaskUpdateToolValidation,
+  withResolvedScheduledTaskAgent,
 } from "./scheduled-task-input";
 import { registerEventTools } from "./event-tools";
+import {
+  browserExtensionForAgents,
+  browserExtensionSentence,
+  connectedMachineCardReadyMessage,
+  personConnectedMachines,
+} from "./connected-machine-card";
 import {
   exactAgentAttemptClaims,
   sessionFleetContextForCaller,
@@ -259,7 +305,19 @@ import {
   SessionAuthorizationUnavailableError,
   dispatchWithSessionAuthorizationReadReuse,
   searchCapabilityCatalogItems,
+  connectedFirstCatalogMatchOrder,
   suggestCapabilityCatalogItems,
+  connectionReconnectDay,
+  connectionsNeedingReconnectFor,
+  listConnectionsNeedingReconnect,
+  listOwnConnectionMetadata,
+  nangoBackendsFor,
+  builtInIntegrationDuplicated,
+  builtInIntegrationPolicyApplies,
+  builtInIntegrationTurnedOffDetail,
+  withoutBuiltInIntegrationDuplicates,
+  nangoReplacedSocialProviders,
+  type ConnectionNeedingReconnect,
   type ResolvedSessionAuthorization,
 } from "@opengeni/core";
 import {
@@ -268,20 +326,24 @@ import {
   resolveScheduledTaskPreflightModel,
   workflowIdForSession,
 } from "@opengeni/core";
-import type { ApiRouteDeps } from "@opengeni/core";
+import type { AccessGrantAuthorization, ApiRouteDeps } from "@opengeni/core";
 import {
   githubBindingStatus,
   listWorkspaceGitHubInstallationBindings,
   githubRepositoryResourceRef,
   listWorkspaceGitHubRepositories,
 } from "../github-access";
+import {
+  GITHUB_REPOSITORY_ATTACH_TOOL_NAME,
+  attachApprovedSessionRepository,
+} from "../session-repository-attach";
 import { githubBrowserBaseUrl, githubBrowserGrantClaims } from "../github-browser-flow";
 import {
   canonicalPersonalGitHubConnection,
   listPersonalGitHubConnections,
 } from "../integrations/personal-github";
 import {
-  GITHUB_IDENTITIES_GUIDANCE,
+  githubIdentitiesGuidance,
   GITHUB_APP_SETTINGS_GUIDANCE,
   githubSettingsUrl,
   personalGitHubConsoleBaseUrl,
@@ -292,11 +354,153 @@ import {
   type PersonalGitHubPerson,
 } from "./github-identity-status";
 import { PERSONAL_GITHUB_CAPABILITY_ID } from "@opengeni/contracts/personal-github";
+import { connectionAccountLabel } from "@opengeni/contracts/connection-account-label";
+import {
+  canonicalMcpEndpointUrl,
+  MICROSOFT_DYNAMICS_CAPABILITY_ID,
+  MICROSOFT_DYNAMICS_CONNECTION_NAME,
+  microsoftDynamicsEnvironmentAddress,
+  microsoftDynamicsAddressProblem,
+  microsoftDynamicsMcpEndpoint,
+  microsoftDynamicsProductForMcpUrl,
+  type MicrosoftDynamicsProduct,
+} from "@opengeni/contracts/microsoft-dynamics";
+import {
+  capabilityConnectEndpoint,
+  capabilityConnectInputs,
+  type CapabilityConnectInput,
+} from "@opengeni/contracts/capability-connect-inputs";
+
+/**
+ * How to show a card that asks the person for its connect-time inputs: the
+ * card tool posts it, and the agent may fill in values the person already gave.
+ */
+function connectInputsCardDetail(
+  capabilityId: string,
+  inputs: readonly CapabilityConnectInput[],
+): string {
+  const asks = inputs.map((input) => input.label.toLowerCase()).join(" and ");
+  const keys = inputs.map((input) => input.id).join(", ");
+  return `Call capability_authorization_request with capabilityId ${capabilityId}: its card asks the person for the ${asks}, then signs them in. If they already gave it, also pass it in inputs (${keys}) to fill it in.`;
+}
+
+/** A catalog match's connect-time inputs, which its card asks the person for. */
+function connectInputsOf(
+  item: CapabilityCatalogItem,
+  setup: CapabilitySetupProjection,
+): { connectInputs?: { id: string; label: string }[] } {
+  const inputs =
+    setup.status === "authorization_required" && capabilityConnectInputs(item.surfaceType);
+  return inputs ? { connectInputs: inputs.map(({ id, label }) => ({ id, label })) } : {};
+}
+
+/** How a Microsoft Dynamics environment is connected. */
+const MICROSOFT_DYNAMICS_SETUP_DETAIL = `Each connection is one Dynamics environment. ${connectInputsCardDetail(MICROSOFT_DYNAMICS_CAPABILITY_ID, capabilityConnectInputs("microsoft_dynamics") ?? [])}`;
+
+/** The workspace's own Dynamics environments: catalog entries for an exact environment endpoint. */
+function microsoftDynamicsEnvironments(
+  items: readonly CapabilityCatalogItem[],
+): CapabilityCatalogItem[] {
+  return items.filter((item) => {
+    const url = item.mcpUrl ?? item.endpointUrl;
+    return (
+      item.kind === "mcp" &&
+      !!url &&
+      microsoftDynamicsProductForMcpUrl(url) !== null &&
+      capabilityCatalogItemIsTrustedForExposure(item)
+    );
+  });
+}
+
+/**
+ * The generic Microsoft Dynamics entry's setup once the workspace already has
+ * environments: one this caller can use is ready, and one they can still
+ * connect is offered by its own card, which needs no address. Null when there
+ * are none, so the entry asks for the environment's address as before.
+ */
+function microsoftDynamicsSetupFromEnvironments(
+  environments: readonly { item: CapabilityCatalogItem; setup: CapabilitySetupProjection }[],
+): CapabilitySetupProjection | null {
+  const describe = (list: typeof environments) =>
+    list
+      .map(({ item }) => {
+        const address = microsoftDynamicsEnvironmentAddress(item.mcpUrl ?? item.endpointUrl ?? "");
+        return `${item.name}${address ? ` (${address})` : ""}, capabilityId ${item.id}`;
+      })
+      .join("; ");
+  const ready = environments.filter(({ setup }) => setup.status === "ready");
+  if (ready.length > 0)
+    return {
+      status: "ready",
+      action: null,
+      detail: `Already connected and usable in this chat: ${describe(ready)}. Use its tools. Only for a different environment: ${MICROSOFT_DYNAMICS_SETUP_DETAIL}`,
+    };
+  const connectable = environments.filter(({ setup }) => setup.status === "authorization_required");
+  if (connectable.length > 0)
+    return {
+      status: "authorization_required",
+      action: "connect",
+      detail: `This workspace already has ${describe(connectable)}. Call capability_authorization_request with ${connectable.length === 1 ? "this capabilityId" : "the capabilityId of the one the person means"}; its card signs them in without asking for the address. Only for a different environment: ${MICROSOFT_DYNAMICS_SETUP_DETAIL}`,
+    };
+  if (environments.length > 0)
+    return {
+      status: "authorization_required",
+      action: "connect",
+      detail: `This workspace already has ${describe(environments)}, but it is not usable in this chat: ${environments[0]!.setup.detail} Only for a different environment: ${MICROSOFT_DYNAMICS_SETUP_DETAIL}`,
+    };
+  return null;
+}
+
+/**
+ * What a posted setup card means for the turn: the chat continues the request
+ * once the person finishes it, so the agent doesn't ask them to report back.
+ */
+const SETUP_CARD_CONTINUES =
+  "When the person who asked finishes it, you get an update and continue then, so don't ask them to tell you when they're done.";
+
+/**
+ * Why a Microsoft Dynamics address can't be connected here, in words the
+ * agent can pass on, or null when it can. `product` is null when the address
+ * is not a recognized Dynamics environment.
+ */
+function microsoftDynamicsSetupProblem(
+  settings: ApiRouteDeps["settings"],
+  product: MicrosoftDynamicsProduct | null,
+  addressProblem: string | null = null,
+): string | null {
+  if (
+    !settings.microsoftDynamicsClientId?.trim() ||
+    !settings.microsoftDynamicsClientSecret?.trim()
+  )
+    return "Microsoft Dynamics isn't available on this Opengeni deployment yet. Nothing was posted; tell the person.";
+  if (!product && addressProblem)
+    return `${addressProblem} Nothing was posted; ask the person for that address, then call custom_mcp_setup_request again.`;
+  if (!product)
+    return "That isn't a Dynamics environment address. Ask the person to open Dynamics and copy the address bar (it looks like https://contoso.crm4.dynamics.com), or find Environment URL in the Power Platform admin center, then call custom_mcp_setup_request again.";
+  return null;
+}
+
+/**
+ * A Microsoft-hosted Dynamics or Power Platform page that is not itself an
+ * environment address (for example apps.powerapps.com or home.dynamics.com).
+ * Third-party Dynamics MCP servers live elsewhere and stay ordinary servers.
+ */
+function looksLikeMicrosoftDynamicsPage(address: string): boolean {
+  try {
+    const host = new URL(address).hostname.toLowerCase();
+    return /(^|\.)(dynamics\.com|powerapps\.com|microsoftdynamics\.us|microsoftdynamics\.de|dynamics\.cn|appsplatform\.us)$/.test(
+      host,
+    );
+  } catch {
+    return false;
+  }
+}
 import {
   changeWorkspaceFileVisibility,
   codemodeCallExecutionMachine,
   publishSandboxFileArtifact,
 } from "../sandbox-file-artifacts";
+import { changeSiteAudienceForAgent } from "../site-audience-change";
 import {
   projectWorkspaceArtifactDetailProvenance,
   projectWorkspaceArtifactMutationProvenance,
@@ -326,10 +530,14 @@ import {
   scheduledTaskForGrant,
   pauseScheduledTaskAsAdmin,
   pausePrivateScheduledTaskAsAdmin,
+  resumeScheduledTaskAsAdmin,
+  scheduledTaskTogglesAsAdmin,
+  scheduledTaskFinishedOnce,
   requirePausableScheduledTask,
   requireVisibleScheduledTask,
   scheduledTaskAccess,
   scheduledTaskViewerForGrant,
+  eventSourceAccess as sessionLinkEventSourceAccess,
   siteViewerForGrant,
   resolveNewSiteAudience,
   resolveNewProjectAudience,
@@ -348,6 +556,7 @@ import {
   validatedScheduledTaskUpdate,
   withScheduledTaskEvents,
   withScheduledTaskRunEventOccurrences,
+  scheduledTaskViewerSubjectForGrant,
 } from "@opengeni/core";
 import {
   acceptSessionUserMessageWithOutcome,
@@ -391,6 +600,15 @@ import {
   COMMAND_WAIT_MAX_COMMANDS,
 } from "./command-read";
 import {
+  ToolArgumentError,
+  isSdkToolArgumentRejectionMessage,
+  isToolArgumentRejection,
+  markToolArgumentRejection,
+  toolArgumentRejectionResult,
+} from "./tool-argument-error";
+import { FirstPartyMcpServer, taskNoteRefusalResult } from "./database-tool-failure";
+import type { Observability } from "@opengeni/observability";
+import {
   boundSessionEventCompactResult,
   boundSessionEventMcpPage,
   boundSessionDetailMcp,
@@ -424,8 +642,11 @@ import {
   type SessionWaitResult,
 } from "./session-wait";
 import {
+  agentSessionInputReceipt,
   mcpMutationReceipt,
+  operatorSessionInputSummary,
   sessionControlMutationReceipt,
+  sessionMessageStatusSummary,
   sessionCreateMutationReceipt,
 } from "./receipts";
 import {
@@ -451,6 +672,7 @@ import {
 } from "../integrations/slack-interactions";
 import {
   proposeSlackAgentFromChat,
+  CARD_INSTRUCTIONS_MAX_CHARS,
   SLACK_AGENT_PROPOSE_TOOL_DESCRIPTION,
 } from "../integrations/slack-agent-proposals";
 import {
@@ -465,10 +687,15 @@ import {
   allowanceExhaustedMessage,
   parseAllowanceExhaustedRefusal,
 } from "@opengeni/contracts/allowance-refusal";
-import { inChatCapabilitySetup } from "@opengeni/contracts/personal-integration-setup";
-import { withOrganizationIntegrationPolicyFence } from "@opengeni/db/organization-integration-policy";
+import {
+  deploymentCannotConnect,
+  inChatCapabilitySetup,
+} from "@opengeni/contracts/personal-integration-setup";
+import {
+  readOrganizationIntegrationPolicyForServing,
+  withOrganizationIntegrationPolicyFence,
+} from "@opengeni/db/organization-integration-policy";
 import { registerEditableArtifactAgentTools } from "./editable-artifacts";
-import { registerCompanyProfileAgentAdminTools } from "./company-profile-agent-admin";
 import { mintSandboxCodemodeToken } from "@opengeni/runtime/sandbox";
 import { deleteScheduledTaskWithDurableCleanup } from "../scheduled-task-deletion";
 import { scheduleTimeZoneFacts, withAgentScheduleTimeZone } from "../scheduled-task-time-zone";
@@ -480,7 +707,8 @@ import {
   requireSiteVersionPublishOpen,
 } from "../site-publishing/service";
 import { sitePlatformBrakeToolRefusal } from "../site-publishing/platform-usage";
-import { withSitePageSizeWarnings } from "../site-publishing/page-size";
+import { SITE_PAGE_HEAVY_BYTES, withSitePageSizeWarnings } from "../site-publishing/page-size";
+import { withSitePageScriptWarnings } from "../site-publishing/page-scripts";
 
 import {
   createSessionAdminReach,
@@ -495,6 +723,13 @@ import {
   type OtherWorkspaceSessionTool,
 } from "./session-other-workspace";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import {
+  agentRefToolInput,
+  delegatedChatHasListChatsTool,
+  delegatedChatInstructions,
+  resolveDelegationAgent,
+  delegationAgentSubject,
+} from "../agent-delegation";
 import { errorMessage } from "@opengeni/contracts/values";
 
 export type McpServerOptions = {
@@ -524,6 +759,18 @@ export type McpServerOptions = {
    * `slack_bot_*` tool unlisted; omitted keeps them listed.
    */
   slackBotAvailable?: boolean | undefined;
+  /**
+   * Native social providers a Nango-backed integration currently serves
+   * (docs/nango.md). Their provider tools are not listed; calls are refused
+   * either way.
+   */
+  nangoReplacedSocialProviders?: ReadonlySet<string> | undefined;
+  /**
+   * The caller's resolved authorization, set by the routes. First-party tools
+   * use it only to prove organization powers that a chat or schedule they
+   * create gives its agent; absent, such powers are refused.
+   */
+  organizationAuthority?: AccessGrantAuthorization | undefined;
 };
 
 /**
@@ -586,7 +833,7 @@ const ORCHESTRATION_FAILURE_MESSAGE_MAX_UTF8_BYTES = 1_024;
 // API-wide request-body ceiling for this 200-code-point field.
 const MCP_DISCOVERY_QUERY_MAX_UTF16_CODE_UNITS = WORK_DISCOVERY_QUERY_MAX_CHARS * 8;
 
-type OrchestrationToolName = "session_create" | "session_send_message" | "session_steer";
+type OrchestrationToolName = "session_create" | "session_queue_message" | "session_steer";
 
 function boundedOrchestrationFailureMessage(value: string): string {
   const normalized = value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
@@ -614,6 +861,15 @@ function orchestrationFailureCode(tool: OrchestrationToolName, error: HTTPExcept
                 ? "unavailable"
                 : "rejected";
   return `${tool}_${suffix}`.slice(0, ORCHESTRATION_FAILURE_CODE_MAX_LENGTH);
+}
+
+function agentDelegationFailureResult(code: string, message: string) {
+  const envelope = { error: { code, message: boundedOrchestrationFailureMessage(message) } };
+  return markToolArgumentRejection({
+    content: [{ type: "text" as const, text: JSON.stringify(envelope, null, 2) }],
+    structuredContent: envelope,
+    isError: true as const,
+  });
 }
 
 function sessionCreateValidationFailureResult(error: z4.ZodError) {
@@ -648,11 +904,11 @@ function sessionCreateValidationFailureResult(error: z4.ZodError) {
       ),
     },
   };
-  return {
+  return markToolArgumentRejection({
     content: [{ type: "text" as const, text: JSON.stringify(envelope, null, 2) }],
     structuredContent: envelope,
     isError: true as const,
-  };
+  });
 }
 
 export function orchestrationFailureEnvelope(
@@ -799,11 +1055,12 @@ function orchestrationFailureResult(
       // Diagnostic construction must never replace the original tool outcome.
     }
   }
-  return {
+  const failure = {
     content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
     structuredContent: result,
     isError: true as const,
   };
+  return isToolArgumentRejection(error) ? markToolArgumentRejection(failure) : failure;
 }
 
 const FIRST_PARTY_MCP_TOOL_NAME_SET = new Set<string>(FIRST_PARTY_MCP_TOOL_NAMES);
@@ -844,6 +1101,16 @@ const buildScheduledTaskUpdateToolInput = (events: boolean) =>
           .omit(SCHEDULED_TASK_TOOL_OMITTED_AGENT_CONFIG)
           .strict()
           .optional(),
+        agentConfigPatch: z4
+          .object({
+            ...UpdateScheduledTaskRequest.out.shape.agentConfigPatch.unwrap().shape,
+            agentName: scheduledTaskAgentNameToolInput(),
+          })
+          .strict()
+          .optional()
+          .describe(
+            "Change prompt, model, reasoningEffort or the agent (agentName or agentId; null removes it) without replacing agentConfig.",
+          ),
         ...(events ? { events: scheduledTaskEventsToolInput() } : {}),
       })
       // Only a person pins connector accounts; agents never do.
@@ -855,7 +1122,7 @@ const buildScheduledTaskUpdateToolInput = (events: boolean) =>
         ...(events ? {} : { events: true as const }),
       })
       .strict(),
-    UpdateScheduledTaskRequest,
+    scheduledTaskUpdateToolValidation(),
   );
 const scheduledTaskUpdateToolInputs = {
   withEvents: staticToolInput(() => buildScheduledTaskUpdateToolInput(true)),
@@ -872,12 +1139,13 @@ const sessionCreateToolInputs = new Map<string, ReturnType<typeof buildSessionCr
 function sessionCreateToolInput(
   allowedTools: readonly FirstPartyMcpToolName[],
   servedBackends: readonly SandboxBackend[],
+  personalGitHub = false,
 ) {
-  const key = `${allowedTools.join(",")}|${servedBackends.join(",")}`;
+  const key = `${allowedTools.join(",")}|${servedBackends.join(",")}|${personalGitHub}`;
   let input = sessionCreateToolInputs.get(key);
   if (!input) {
     if (sessionCreateToolInputs.size >= 256) sessionCreateToolInputs.clear();
-    input = buildSessionCreateToolInput(allowedTools, servedBackends);
+    input = buildSessionCreateToolInput(allowedTools, servedBackends, personalGitHub);
     sessionCreateToolInputs.set(key, input);
   }
   return input;
@@ -886,6 +1154,7 @@ function sessionCreateToolInput(
 function buildSessionCreateToolInput(
   allowedTools: readonly FirstPartyMcpToolName[],
   servedBackends: readonly SandboxBackend[],
+  personalGitHub = false,
 ) {
   const capabilityToggle = z4.boolean().optional();
   const sessionCreateAgentInput = z4
@@ -949,7 +1218,11 @@ function buildSessionCreateToolInput(
         .array(ResourceRef)
         .optional()
         .describe(
-          "Omit to inherit parent repositories only. Files are never inherited automatically; explicitly include file resources to attach them. An empty array inherits no resources.",
+          `Omit to inherit parent repositories only. Files are never inherited automatically; explicitly include file resources to attach them. An empty array inherits no resources.${
+            personalGitHub
+              ? ' For a repository as the person, give uri, ref and connectionType "github_personal"; the rest comes from this turn\'s Your GitHub access.'
+              : ""
+          }`,
         ),
       tools: z4.array(ToolRef).optional(),
       mcpServers: z4.array(SessionMcpServerInput).optional(),
@@ -964,12 +1237,9 @@ function buildSessionCreateToolInput(
       reasoningEffort: CreateSessionRequest.out.shape.reasoningEffort.describe(
         "Omit to inherit the exact calling turn's reasoning effort.",
       ),
-      latencyMode: z4
-        .enum(["standard", "priority", "fast"])
-        .optional()
-        .describe(
-          "Omit for standard latency, even when model and reasoning are inherited. Fast or priority must be selected explicitly and supported by the model.",
-        ),
+      latencyMode: CreateSessionRequest.out.shape.latencyMode.describe(
+        "Omit for standard latency, even when model and reasoning are inherited. Fast, priority or ultrafast must be selected explicitly and supported by the model.",
+      ),
       // Advertise only the backends this deployment serves; core rejects any
       // other value at create (sandboxBackendServed).
       sandboxBackend: z4.enum(servedBackends as [SandboxBackend, ...SandboxBackend[]]).optional(),
@@ -1016,6 +1286,7 @@ function buildSessionCreateToolInput(
       // deterministic failure instead of the omission path's safe own-box fallback.
       sandbox: z4.union([z4.literal("new"), z4.object({ groupId: z4.string().uuid() })]).optional(),
       agent: sessionCreateAgentInput,
+      agentName: agentRefToolInput().optional(),
     })
     .strict();
   return contractToolInput(sessionCreateInput, sessionCreateInput, {
@@ -1023,7 +1294,7 @@ function buildSessionCreateToolInput(
   });
 }
 
-class PolicyMcpServer extends McpServer {
+export class PolicyMcpServer extends FirstPartyMcpServer {
   private registeredToolCount = 0;
 
   constructor(
@@ -1031,8 +1302,53 @@ class PolicyMcpServer extends McpServer {
     private readonly sessionId: string | null,
     private readonly selectedTools: ReadonlySet<FirstPartyMcpToolName> | null,
     private readonly appActions: { startedByPerson: boolean; fullAccess: boolean } | null = null,
+    failureLog?: Pick<Observability, "error">,
   ) {
-    super({ name: "opengeni", version: "1.0.0" });
+    super({ name: "opengeni", version: "1.0.0" }, failureLog);
+    const sdk = this as unknown as {
+      createToolError(message: string): { _meta?: Record<string, unknown> };
+      executeToolHandler(tool: unknown, args: unknown, extra: unknown): Promise<unknown>;
+    };
+    // The SDK refuses arguments that do not match a tool's schema before the
+    // tool runs, and builds that error result from the message alone. Mark it
+    // as an argument rejection like the ones tools throw themselves.
+    const createToolError = sdk.createToolError.bind(this);
+    sdk.createToolError = (message) => {
+      const result = createToolError(message);
+      return isSdkToolArgumentRejectionMessage(message)
+        ? markToolArgumentRejection(result)
+        : result;
+    };
+    // A tool that refuses the caller's arguments throws; return the same error
+    // result the SDK would make from it, marked so it is not counted as a tool
+    // failure. Tool handlers themselves keep throwing.
+    const executeToolHandler = sdk.executeToolHandler.bind(this);
+    sdk.executeToolHandler = async (tool, args, extra) => {
+      try {
+        return await executeToolHandler(tool, args, extra);
+      } catch (error) {
+        if (error instanceof Error && isToolArgumentRejection(error)) {
+          return toolArgumentRejectionResult(error);
+        }
+        throw error;
+      }
+    };
+    // Hidden aliases (FIRST_PARTY_MCP_TOOL_ALIASES): a call by a tool's former
+    // name runs the registered tool under its current name. Lookups by name
+    // resolve the alias; listing enumerates only registered names, so
+    // tools/list never shows one. `_registeredTools` is the MCP SDK's private
+    // table: apps/api/test/first-party-tool-aliases.test.ts fails if an SDK
+    // upgrade changes it.
+    const tools = this as unknown as { _registeredTools: Record<string, RegisteredTool> };
+    tools._registeredTools = new Proxy(tools._registeredTools, {
+      get(target, property, receiver) {
+        if (typeof property === "string" && !Object.hasOwn(target, property)) {
+          const current = firstPartyMcpToolAliasTarget(property);
+          if (current !== undefined && Object.hasOwn(target, current)) return target[current];
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
   }
 
   /**
@@ -1113,9 +1429,14 @@ class PolicyMcpServer extends McpServer {
     }
     this.registeredToolCount += 1;
     const handler = cb as (...args: unknown[]) => unknown;
-    return super.registerTool(name, config, ((...args: unknown[]) => {
-      return dispatchWithSessionAuthorizationReadReuse(() => handler(...args));
-    }) as ToolCallback<InputArgs>);
+    return super.registerTool(
+      name,
+      config,
+      (async (...args: unknown[]) =>
+        await dispatchWithSessionAuthorizationReadReuse(() =>
+          handler(...args),
+        )) as ToolCallback<InputArgs>,
+    );
   }
 
   ensureToolsListHandler(): void {
@@ -1270,9 +1591,20 @@ export function buildOpenGeniMcpServer(
     const authority = (await authorizedSocialConnections()).find(
       ({ connection }) => connection.id === connectionId,
     );
-    if (!authority) throw new Error(`Unknown or unavailable social connection: ${connectionId}`);
+    if (!authority)
+      throw new ToolArgumentError(`Unknown or unavailable social connection: ${connectionId}`);
+    // While Nango serves a provider, its native accounts are not used here.
+    if (
+      nangoReplacedSocialProviders(await nangoBackendsFor(deps.db, deps.settings)).has(
+        authority.connection.provider,
+      )
+    )
+      throw new ToolArgumentError(`Unknown or unavailable social connection: ${connectionId}`);
     return authority;
   };
+  const nativeSocialProviders = (["x", "reddit"] as const).filter(
+    (provider) => !options.nangoReplacedSocialProviders?.has(provider),
+  );
   const requireAuthorizedSocialConnectionForProvider = async (
     provider: "x" | "reddit",
     connectionId: string,
@@ -1323,6 +1655,7 @@ export function buildOpenGeniMcpServer(
       startedByPerson: appActions.startedByPerson,
       fullAccess: appActions.fullAccess,
     },
+    deps.observability,
   );
   // One authority for everything this session does as a person: the app
   // action tools, and the session tools' chats in other workspaces, which
@@ -1374,7 +1707,7 @@ export function buildOpenGeniMcpServer(
       },
     );
   }
-  // A bot saves itself as a template people can start new bots from.
+  // A chat makes itself an agent people can start new chats with.
   if (sessionId !== null) {
     registerBotTemplateTools({
       server,
@@ -1384,6 +1717,28 @@ export function buildOpenGeniMcpServer(
       authorize: async () => {
         await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       },
+      json,
+    });
+  }
+  // Who the chat waits on and what it works on (session-coordination-tools.ts).
+  // A link's wake is set up with the schedule tools below, when this chat
+  // may create event automations.
+  let sessionLinkWake: SessionLinkWake | null = null;
+  if (sessionId !== null) {
+    registerSessionCoordinationTools({
+      server,
+      deps,
+      grant,
+      sessionId,
+      authorize: async () => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+      },
+      wake: () => sessionLinkWake,
+      wakeTarget: async (link) =>
+        await sessionLinkGitHubWakeTarget(deps, grant.workspaceId, link, async () => {
+          const { subjectId } = await scheduledTaskViewerForGrant(deps.db, grant, deps.settings);
+          return subjectId ? { accountId: grant.accountId, subjectId } : null;
+        }),
       json,
     });
   }
@@ -1421,6 +1776,7 @@ export function buildOpenGeniMcpServer(
       deps,
       grant,
       sessionId,
+      cardTool: selectedTools === null || selectedTools.has("capability_authorization_request"),
       authorize: async () => {
         await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       },
@@ -1456,7 +1812,7 @@ export function buildOpenGeniMcpServer(
     "artifacts_list",
     {
       description:
-        "List the published Sites you can see in this workspace (shared with the workspace, or Only me Sites that belong to the person you act for) and their current versions and audience.",
+        "List the published apps you can see in this workspace (shared with the workspace, or Only me apps that belong to the person you act for) and their current versions and audience.",
       inputSchema: {},
     },
     async () => {
@@ -1477,26 +1833,7 @@ export function buildOpenGeniMcpServer(
   if (sessionId !== null && exactAgentAttemptClaims(grant) !== null) {
     registerPreferenceRegistryTools(server, deps, grant, json);
     registerTaskNoteTools(server, deps, grant, sessionId, json);
-    if (deps.settings.workClaimMutationsEnabled) {
-      registerWorkClaimTools(server, deps, grant, sessionId, json);
-    }
-    const attempt = exactAgentAttemptClaims(grant)!;
-
-    registerCompanyProfileAgentAdminTools({
-      server,
-      db: deps.db,
-      attempt: {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId,
-        ...attempt,
-        agentSubjectId: grant.subjectId,
-      },
-      authorize: async () => {
-        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
-      },
-
-      json,
-    });
+    registerWorkClaimTools(server, deps, grant, sessionId, json);
   }
   if (sessionId !== null && exactAgentAttemptClaims(grant) !== null) {
     registerWorkspaceArtifactTools(server, deps, grant, sessionId, json);
@@ -1510,6 +1847,36 @@ export function buildOpenGeniMcpServer(
         sessionId,
       );
     registerSiteDataTools(
+      server,
+      deps,
+      grant,
+      async () => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+      },
+      json,
+      siteAgent,
+    );
+    registerAppSyncTools(
+      server,
+      deps,
+      grant,
+      async () => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+      },
+      json,
+      siteAgent,
+    );
+    registerAppWebhookTools(
+      server,
+      deps,
+      grant,
+      async () => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+      },
+      json,
+      siteAgent,
+    );
+    registerAppServerTools(
       server,
       deps,
       grant,
@@ -1540,6 +1907,16 @@ export function buildOpenGeniMcpServer(
         await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       },
       json,
+    );
+    registerAppPackageTools(
+      server,
+      deps,
+      grant,
+      async () => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+      },
+      json,
+      siteAgent,
     );
     registerSandboxFileArtifactTool(server, deps, grant, sessionId, json);
     registerEditableArtifactAgentTools({
@@ -1598,9 +1975,11 @@ export function buildOpenGeniMcpServer(
     json,
     // Chats in other workspaces: only while this session has full access.
     appActions?.fullAccess === true ? sessionAdminReach : null,
+    options.organizationAuthority,
   );
 
   registerProjectTools(server, deps, grant, can, json);
+  if (can("workspace:read")) registerSidebarLayoutTools(server, deps, grant, json);
   if (sessionId !== null && can("workspace:read")) {
     registerCapabilityDiscoveryTools(server, deps, grant, sessionId, json);
   }
@@ -1625,6 +2004,55 @@ export function buildOpenGeniMcpServer(
               repositoryWithScheduledTaskResource(repository),
             ),
           });
+        } catch (error) {
+          if (error instanceof GitHubAppConfigurationError) {
+            throw new Error(`GitHub App is not configured: ${error.missing.join(", ")}`, {
+              cause: error,
+            });
+          }
+          throw error;
+        }
+      },
+    );
+  }
+
+  // The agent's own chat only, from a signed attempt; a person approves each
+  // call in the chat, and the API attaches only a call a person approved.
+  if (can("github:use") && sessionId !== null && attemptClaims !== null) {
+    const attempt = attemptClaims;
+    server.registerTool(
+      GITHUB_REPOSITORY_ATTACH_TOOL_NAME,
+      {
+        description:
+          "Ask to attach a repository the workspace GitHub App offers to this chat. A person approves it in the chat; once approved it joins this chat's repositories from the next turn, with this chat's GitHub App access. Find it with github_repositories_list.",
+        inputSchema: {
+          repository: z4
+            .string()
+            .min(1)
+            .max(512)
+            .describe("owner/name, as listed by github_repositories_list"),
+          ref: z4
+            .string()
+            .min(1)
+            .max(255)
+            .optional()
+            .describe("Branch to check out; defaults to the repository's default branch."),
+        },
+      },
+      async ({ repository, ref }) => {
+        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
+        try {
+          return json(
+            await attachApprovedSessionRepository(deps, {
+              accountId: grant.accountId,
+              workspaceId: grant.workspaceId,
+              sessionId,
+              turnId: attempt.turnId,
+              attemptId: attempt.attemptId,
+              repository,
+              ref,
+            }),
+          );
         } catch (error) {
           if (error instanceof GitHubAppConfigurationError) {
             throw new Error(`GitHub App is not configured: ${error.missing.join(", ")}`, {
@@ -1668,7 +2096,8 @@ export function buildOpenGeniMcpServer(
         const selected = connectionIds?.length
           ? connectionIds.map((id) => {
               const match = authorized.find(({ connection }) => connection.id === id);
-              if (!match) throw new Error(`Unknown or unavailable social connection: ${id}`);
+              if (!match)
+                throw new ToolArgumentError(`Unknown or unavailable social connection: ${id}`);
               return match;
             })
           : authorized;
@@ -1714,7 +2143,7 @@ export function buildOpenGeniMcpServer(
           const foundIds = new Set(connections.map((connection) => connection.id));
           const missing = [...selectedIds].filter((id) => !foundIds.has(id));
           if (missing.length > 0) {
-            throw new Error(`Unknown social connection IDs: ${missing.join(", ")}`);
+            throw new ToolArgumentError(`Unknown social connection IDs: ${missing.join(", ")}`);
           }
         }
         const sinceDate = since
@@ -1846,7 +2275,7 @@ export function buildOpenGeniMcpServer(
     // Reddit Integration cards. The legacy social_* names remain available to
 
     // identity and reject a near-identical Connection from the other adapter.
-    for (const provider of ["x", "reddit"] as const) {
+    for (const provider of nativeSocialProviders) {
       const providerName = provider === "x" ? "X" : "Reddit";
       server.registerTool(
         `${provider}_accounts_list`,
@@ -2062,7 +2491,7 @@ export function buildOpenGeniMcpServer(
       },
     );
 
-    for (const provider of ["x", "reddit"] as const) {
+    for (const provider of nativeSocialProviders) {
       const providerName = provider === "x" ? "X" : "Reddit";
       server.registerTool(
         `${provider}_posts_sync`,
@@ -2173,7 +2602,7 @@ export function buildOpenGeniMcpServer(
         return await requireVisibleScheduledTask(deps.db, grant, id);
       } catch (error) {
         if (error instanceof HTTPException && error.status === 404)
-          throw new Error(`Scheduled task not found: ${id}`, { cause: error });
+          throw new ToolArgumentError(`Scheduled task not found: ${id}`, { cause: error });
         throw error;
       }
     };
@@ -2249,11 +2678,21 @@ export function buildOpenGeniMcpServer(
         ),
       },
       async (rawArgs) => {
-        const { input: args, timeZoneDefault } = await withAgentScheduleTimeZone(
+        const { input: zonedArgs, timeZoneDefault } = await withAgentScheduleTimeZone(
           deps.db,
           grant,
           rawArgs,
         );
+        // An agent named by name runs as the person this chat acts for may use it.
+        const args = await withResolvedScheduledTaskAgent(zonedArgs, async (ref) => {
+          const resolved = await resolveDelegationAgent(deps, grant, grant.workspaceId, ref);
+          return resolved.ok
+            ? { ok: true, agentId: resolved.agent.id }
+            : {
+                ok: false,
+                message: scheduledTaskAgentNameRefusal(ref, resolved) ?? resolved.message,
+              };
+        });
         const payload = resolveScheduledTaskCreateInput(args, sessionId);
         await requireLimit(deps, {
           accountId: grant.accountId,
@@ -2270,7 +2709,9 @@ export function buildOpenGeniMcpServer(
           toolsProvided: scheduledTaskToolsProvided(args),
           sessionAuthorization: deps.sessionAuthorization,
           authorizationSurface: "first_party_mcp",
+          organizationAuthority: options.organizationAuthority,
           eventSourceFetch: deps.eventSourceFetch,
+          githubPersonalFetch: deps.githubPersonalFetch,
         });
         try {
           await syncCreatedScheduledTask({
@@ -2300,11 +2741,151 @@ export function buildOpenGeniMcpServer(
       },
     );
 
+    // session_links_add's wakeWhen: the same create path as above, with a
+    // one-time GitHub event trigger into this chat.
+    if (eventTriggers && sessionId !== null) {
+      sessionLinkWake = async (wake) => {
+        // Asking again for the same wake reuses the pending automation.
+        const pending = (
+          await listScheduledTasks(deps.db, grant.workspaceId, 100, 0, sessionId)
+        ).find(
+          (task) =>
+            task.targetSessionId === sessionId &&
+            task.status === "active" &&
+            task.name === wake.name &&
+            task.events?.once === true &&
+            task.events.completedAt === null,
+        );
+        if (pending) {
+          return { automationId: pending.id, name: pending.name, once: true, existing: true };
+        }
+        const viewer = await scheduledTaskViewerForGrant(deps.db, grant, deps.settings);
+        // The workspace's GitHub App source, or, where only the person's own
+        // GitHub connection can read the repository, their "GitHub (your
+        // connection)" source, added on first use.
+        const sources = await listSessionLinkEventSources(
+          deps.db,
+          grant.workspaceId,
+          viewer.subjectId,
+        );
+        const usable = (kind: "github" | "github_personal") =>
+          sources.find(
+            (candidate) =>
+              candidate.kind === kind &&
+              (kind === "github" || candidate.ownerSubjectId === viewer.subjectId) &&
+              sessionLinkEventSourceAccess(viewer, candidate) !== "none",
+          );
+        let kind: "github" | "github_personal" =
+          wake.via === "personal" ? "github_personal" : "github";
+        let source: { id: string } | undefined = usable(kind);
+        // The App reads the repository but the workspace has no GitHub event
+        // source: the person's own connection can still watch it.
+        const repository = wake.conditions.find(
+          (condition) => condition.field === "data.repository.full_name",
+        )?.value;
+        if (
+          !source &&
+          kind === "github" &&
+          viewer.subjectId &&
+          typeof repository === "string" &&
+          (await personalGitHubReader(
+            { db: deps.db, settings: deps.settings, fetch: deps.githubPersonalFetch },
+            {
+              accountId: grant.accountId,
+              workspaceId: grant.workspaceId,
+              subjectId: viewer.subjectId,
+              repository,
+            },
+          ).catch(() => null))
+        ) {
+          kind = "github_personal";
+          source = usable(kind);
+        }
+        if (!source && kind === "github_personal" && viewer.subjectId) {
+          source = await createGitHubPersonalEventSource({
+            db: deps.db,
+            settings: deps.settings,
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId,
+            createdBySubjectId: grant.subjectId,
+            ownerSubjectId: viewer.subjectId,
+          }).catch((error: unknown) => {
+            throw new ToolArgumentError(
+              `${errorMessage(error)} The link was added without a wake.`,
+            );
+          });
+        }
+        if (!source) {
+          throw new ToolArgumentError(
+            "No GitHub event source is available. A person adds it in Automations (it needs the workspace's GitHub app); the link was added without a wake.",
+          );
+        }
+        const payload = resolveScheduledTaskCreateInput(
+          {
+            name: wake.name,
+            prompt: wake.prompt,
+            events: {
+              once: true,
+              triggers: [
+                {
+                  sourceId: source.id,
+                  eventTypes: [wake.eventType],
+                  conditions: wake.conditions,
+                  // A merge or release made through Opengeni's own GitHub App
+                  // (an agent or the merge queue) still reports back.
+                  includeOwnEvents: true,
+                },
+              ],
+            },
+          },
+          sessionId,
+        );
+        await requireLimit(deps, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          action: "schedule:create",
+          quantity: 1,
+        });
+        const task = await createValidatedScheduledTask({
+          settings: deps.settings,
+          db: deps.db,
+          objectStorage: deps.objectStorage,
+          grant,
+          payload,
+          toolsProvided: false,
+          sessionAuthorization: deps.sessionAuthorization,
+          authorizationSurface: "first_party_mcp",
+          organizationAuthority: options.organizationAuthority,
+          eventSourceFetch: deps.eventSourceFetch,
+          githubPersonalFetch: deps.githubPersonalFetch,
+        });
+        try {
+          await syncCreatedScheduledTask({
+            db: deps.db,
+            workflowClient: deps.workflowClient,
+            task,
+          });
+        } catch (error) {
+          if (!(error instanceof ScheduledTaskSyncError) || error.persistenceRestored) {
+            throw error;
+          }
+          // The automation is saved; its schedule sync is retried. Don't create it again.
+          return {
+            automationId: task.id,
+            name: task.name,
+            once: true,
+            partialFailure: { stage: "schedule_sync", retryable: true },
+          };
+        }
+        return { automationId: task.id, name: task.name, once: true };
+      };
+    }
+
     server.registerTool(
       "scheduled_tasks_update",
       {
         description:
-          "Update a schedule without reconstructing its configuration: use prompt for message edits or targetSessionId to move it to an existing chat. Omitted fields are preserved. Send expectedExecutionDigest from get to reject stale edits. A move inherits the destination chat’s execution settings; if it reports an attached-access change, review it before retrying with adoptSessionSettings=true. For separate-agent model defaults use agentConfigPatch. agentConfig is full replacement; bounded get output is not replacement input. A schedule whose configuration.connectors is workspace_default keeps following the workspace's default connectors; its agentConfig.tools lists only connectors added on top." +
+          "Update a schedule without reconstructing its configuration: use prompt for message edits or targetSessionId to move it to an existing chat. Omitted fields are preserved. Send expectedExecutionDigest from get to reject stale edits. A move inherits the destination chat’s execution settings; if it reports an attached-access change, review it before retrying with adoptSessionSettings=true. To change the model, reasoning or agent of each run use agentConfigPatch. agentConfig is full replacement; bounded get output is not replacement input. A schedule whose configuration.connectors is workspace_default keeps following the workspace's default connectors; its agentConfig.tools lists only connectors added on top." +
           (eventTriggers
             ? " events replaces the event triggers and their run policy; triggers: [] removes them."
             : ""),
@@ -2313,11 +2894,27 @@ export function buildOpenGeniMcpServer(
       async ({ id, ...requested }) => {
         const existing = await requireVisibleTask(id);
         const previous: ScheduledTaskRestoreState = { task: existing };
-        const { input: raw, timeZoneDefault } = await withAgentScheduleTimeZone(
+        const { input: zoned, timeZoneDefault } = await withAgentScheduleTimeZone(
           deps.db,
           grant,
           requested,
           existing.schedule,
+        );
+        // An agent named by name runs as the person this chat acts for may use it.
+        const raw = await withResolvedScheduledTaskAgent(
+          zoned,
+          async (ref) => {
+            const resolved = await resolveDelegationAgent(deps, grant, grant.workspaceId, ref);
+            return resolved.ok
+              ? { ok: true, agentId: resolved.agent.id }
+              : {
+                  ok: false,
+                  message:
+                    scheduledTaskAgentNameRefusal(ref, resolved, "agentConfigPatch") ??
+                    resolved.message,
+                };
+          },
+          "agentConfigPatch",
         );
         const payload = UpdateScheduledTaskRequest.parse(raw);
         const patchWarnings = (task: ScheduledTask) =>
@@ -2329,6 +2926,7 @@ export function buildOpenGeniMcpServer(
               ]
             : [];
         const updateOrError = await validatedScheduledTaskUpdate({
+          githubPersonalFetch: deps.githubPersonalFetch,
           settings: deps.settings,
           db: deps.db,
           objectStorage: deps.objectStorage,
@@ -2396,7 +2994,7 @@ export function buildOpenGeniMcpServer(
           pausable = await requirePausableScheduledTask(deps.db, grant, id, viewer);
         } catch (error) {
           if (error instanceof HTTPException && error.status === 404)
-            throw new Error(`Scheduled task not found: ${id}`, { cause: error });
+            throw new ToolArgumentError(`Scheduled task not found: ${id}`, { cause: error });
           throw error;
         }
         if (pausable.access === "summary") {
@@ -2409,11 +3007,8 @@ export function buildOpenGeniMcpServer(
           return json(scheduledTaskReceipt("scheduled_tasks_pause", existing, "unchanged", false));
         }
         const previous: ScheduledTaskRestoreState = { task: existing };
-        const adminPause =
-          viewer.admin &&
-          (viewer.subjectId === null || existing.ownerSubjectId !== viewer.subjectId);
-        const task = adminPause
-          ? await pauseScheduledTaskAsAdmin(deps.db, grant.workspaceId, id)
+        const task = scheduledTaskTogglesAsAdmin(viewer, existing)
+          ? await pauseScheduledTaskAsAdmin(deps.db, grant, existing)
           : await updateScheduledTaskForApi(deps.db, grant, id, { status: "paused" });
         await syncUpdatedScheduledTask({
           db: deps.db,
@@ -2433,11 +3028,25 @@ export function buildOpenGeniMcpServer(
       },
       async ({ id }) => {
         const existing = await requireVisibleTask(id);
-        if (existing.status === "active") {
+        // An active one is already on, unless it ran once and needs re-arming.
+        if (existing.status === "active" && !(await scheduledTaskFinishedOnce(deps.db, existing))) {
           return json(scheduledTaskReceipt("scheduled_tasks_resume", existing, "unchanged", false));
         }
         const previous: ScheduledTaskRestoreState = { task: existing };
+        // Admins resume what they may pause; editing and running stay with the owner.
+        const viewer = await scheduledTaskViewerForGrant(deps.db, grant, deps.settings);
+        if (scheduledTaskTogglesAsAdmin(viewer, existing)) {
+          const task = await resumeScheduledTaskAsAdmin(deps.db, grant, existing, deps.settings);
+          await syncUpdatedScheduledTask({
+            db: deps.db,
+            workflowClient: deps.workflowClient,
+            previous,
+            task,
+          });
+          return json(scheduledTaskReceipt("scheduled_tasks_resume", task, "updated", true));
+        }
         const update = await validatedScheduledTaskUpdate({
+          githubPersonalFetch: deps.githubPersonalFetch,
           settings: deps.settings,
           db: deps.db,
           objectStorage: deps.objectStorage,
@@ -2521,10 +3130,11 @@ export function buildOpenGeniMcpServer(
           );
         }
         const triggerToken = scheduledTaskTriggerToken(triggerId);
-        const agentRunUsageIdempotencyKey =
-          task.action.kind === "agent_turn"
-            ? manualScheduledTaskTriggerUsageKey(grant.workspaceId, task.id, triggerToken)
-            : `knowledge-source-sync:manual:${grant.workspaceId}:${task.id}:${triggerToken}`;
+        const agentRunUsageIdempotencyKey = manualScheduledTaskTriggerUsageKey(
+          grant.workspaceId,
+          task.id,
+          triggerToken,
+        );
         const triggerWorkflowId = manualScheduledTaskTriggerWorkflowId(task.id, triggerToken);
         await triggerScheduledTaskForGrant(deps.db, grant, deps.workflowClient, {
           task,
@@ -2588,7 +3198,7 @@ export function buildOpenGeniMcpServer(
             target,
           ) !== "full"
         )
-          throw new Error(`Scheduled task not found: ${id}`);
+          throw new ToolArgumentError(`Scheduled task not found: ${id}`);
         const { task, changed } = await deleteScheduledTaskWithDurableCleanup(deps, {
           grant,
           taskId: id,
@@ -2616,24 +3226,28 @@ export function buildOpenGeniMcpServer(
         },
       },
       async ({ taskId, limit }) => {
-        await requireVisibleTask(taskId);
+        const task = await requireVisibleTask(taskId);
         const runs = await listScheduledTaskRuns(deps.db, grant.workspaceId, taskId, limit ?? 100);
         return json({
-          runs: (eventsRun ? await withScheduledTaskRunEventOccurrences(deps.db, runs) : runs).map(
-            (run) => {
-              const visible = scheduledTaskRunForGrant(run, grant);
-              // Counts only: events_get with the run id reads its events.
-              return visible.eventOccurrence
-                ? {
-                    ...visible,
-                    eventOccurrence: {
-                      triggerIds: visible.eventOccurrence.triggerIds,
-                      eventCount: visible.eventOccurrence.eventCount,
-                    },
-                  }
-                : visible;
-            },
-          ),
+          runs: (eventsRun
+            ? await withScheduledTaskRunEventOccurrences(deps.db, runs, {
+                ownerSubjectId: task.ownerSubjectId,
+                readerSubjectId: await scheduledTaskViewerSubjectForGrant(deps.db, grant),
+              })
+            : runs
+          ).map((run) => {
+            const visible = scheduledTaskRunForGrant(run, grant);
+            // Counts only: events_get with the run id reads its events.
+            return visible.eventOccurrence
+              ? {
+                  ...visible,
+                  eventOccurrence: {
+                    triggerIds: visible.eventOccurrence.triggerIds,
+                    eventCount: visible.eventOccurrence.eventCount,
+                  },
+                }
+              : visible;
+          }),
         });
       },
     );
@@ -2663,8 +3277,9 @@ function registerSandboxFileArtifactTool(
   server.registerTool(
     "sandbox_file_publish",
     {
-      description:
-        "Publish one file from this session's workspace so the person can open it. Use it for every file you hand over: document, spreadsheet, PDF, image, video, archive or data. Link the result as [Descriptive label](artifact:<artifactId>), or ![Descriptive label](artifact:<artifactId>) to preview an image, video, audio or PDF inline; never give a sandbox: link instead. The artifactId is also the file's workspace file ID, which tools such as a browser upload accept. A new file gets this chat's visibility unless you pass visibility. To change who can open an existing file, such as a generated image, pass its artifactId and visibility instead of path. Check access.whoCanOpen in the result before sharing the link with anyone else.",
+      // Sites take the same artifactId path, so they are named only where the
+      // grant may change one.
+      description: `Publish one file from this session's workspace so the person can open it. Use it for every file you hand over: document, spreadsheet, PDF, image, video, archive or data. Link the result as [Descriptive label](artifact:<artifactId>), or ![Descriptive label](artifact:<artifactId>) to preview an image, video, audio or PDF inline; never give a sandbox: link instead. The artifactId is also the file's workspace file ID, which tools such as a browser upload accept. A new file gets this chat's visibility unless you pass visibility. To change who can open an existing file${hasPermission(grant.permissions, "artifacts:publish") ? " or app" : ""}, such as a generated image, pass its artifactId and visibility instead of path. Check access.whoCanOpen in the result before sharing the link with anyone else.`,
       inputSchema: {
         path: z4.string().min(1).max(4_096).optional(),
         artifactId: z4.string().uuid().optional(),
@@ -2679,11 +3294,20 @@ function registerSandboxFileArtifactTool(
     async ({ path, artifactId, visibility }, extra) => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       if ((path === undefined) === (artifactId === undefined))
-        throw new Error("Pass exactly one of path or artifactId.");
+        throw new ToolArgumentError("Pass exactly one of path or artifactId.");
       if (artifactId !== undefined) {
         if (!visibility)
-          throw new Error("Pass visibility with artifactId to change who can open that file.");
-        return json(await changeWorkspaceFileVisibility(deps, { grant, artifactId, visibility }));
+          throw new ToolArgumentError(
+            "Pass visibility with artifactId to change who can open that file.",
+          );
+        const change = { grant, artifactId, visibility };
+        const fileAccess = await changeWorkspaceFileVisibility(deps, change);
+        if (fileAccess)
+          return json({
+            ...fileAccess,
+            artifactReference: `[Open file](artifact:${artifactId})`,
+          });
+        return json(await changeSiteAudienceForAgent(deps, change));
       }
       const session = await requireSession(deps.db, grant.workspaceId, sessionId);
       // A Codemode call names its operation in the worker's trusted call
@@ -2700,15 +3324,17 @@ function registerSandboxFileArtifactTool(
             ? operationId
             : null,
       });
-      return json(
-        await publishSandboxFileArtifact(deps, {
-          grant,
-          session,
-          path: path!,
-          visibility,
-          executionMachine,
-        }),
-      );
+      const receipt = await publishSandboxFileArtifact(deps, {
+        grant,
+        session,
+        path: path!,
+        visibility,
+        executionMachine,
+      });
+      return json({
+        ...receipt,
+        artifactReference: `[Open file](artifact:${receipt.artifact.artifactId})`,
+      });
     },
   );
 }
@@ -2955,7 +3581,7 @@ function registerSlackBotTools(
     "slack_agent_handoff",
     {
       description:
-        "Pass the Slack request this chat is answering to the Slack agent the person asked for by name. It works only when the message names that agent; otherwise answer yourself and use slack_agent_suggest. That agent answers in the same thread. After status passed_on, make your entire final response exactly NO_REPLY.",
+        "Pass this Slack request to the agent the person asked for by name; it answers in the same thread. After status passed_on, make your entire final response exactly NO_REPLY.",
       inputSchema: {
         agent: z4.string().min(1).max(120),
         note: z4
@@ -2977,7 +3603,7 @@ function registerSlackBotTools(
     "slack_agent_suggest",
     {
       description:
-        "After answering a Slack request yourself, name the Slack agent that handles requests like it when the person did not ask for one. Opengeni adds a button under your answer to ask that agent. Don't mention the suggestion in your answer.",
+        "After answering yourself, name the agent that handles requests like this one; a button to ask it is added under your answer. Don't mention the suggestion.",
       inputSchema: { agent: z4.string().min(1).max(120) },
     },
     async ({ agent }) => {
@@ -2991,11 +3617,11 @@ function registerSlackBotTools(
     "slack_agent_chats",
     {
       description:
-        "List this Slack agent's other recent chats, newest first, to recover context people did not repeat. Read one with session_events.",
+        "List this agent's other recent shared chats, newest first. Read one with session_events.",
       inputSchema: { limit: z4.number().int().min(1).max(50).optional() },
     },
     async ({ limit }) => {
-      if (!sessionId) throw new Error("Listing agent chats requires a chat started from Slack");
+      if (!sessionId) throw new Error("Listing agent chats requires an agent's chat");
       await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       return json(await listSlackAgentChatsForSession(deps, { grant, sessionId, limit }));
     },
@@ -3008,7 +3634,7 @@ function registerSlackBotTools(
       inputSchema: {
         name: z4.string().min(1).max(80),
         description: z4.string().min(1).max(200),
-        instructions: z4.string().max(8000).optional(),
+        instructions: z4.string().max(CARD_INSTRUCTIONS_MAX_CHARS).optional(),
         workspace: z4.string().min(1).max(200).optional(),
         avatar: AvatarInput.unwrap().unwrap(),
       },
@@ -3017,7 +3643,7 @@ function registerSlackBotTools(
       if (!sessionId) throw new Error("Proposing an agent requires a chat started from Slack");
       await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       const exactAvatar = avatarFromToolInput(avatar);
-      if (!exactAvatar) throw new Error("An icon is required");
+      if (!exactAvatar) throw new ToolArgumentError("An icon is required");
       return json(
         await proposeSlackAgentFromChat(deps, {
           grant,
@@ -3041,12 +3667,15 @@ function registerSlackBotTools(
     "slack_bot_prepare_message",
     {
       description:
-        "Prepare a message as the workspace Slack bot, never as a personal Slack account. Supply channelId and, if multiple bots are available, connectionId. Scheduled and interactive work use the same capability. Older schedules may omit both to use their saved destination. Nothing is sent until slack_bot_send_prepared_message is called with the returned messageId. Reuse that messageId for retries. Bot membership and organization sharing are checked when sending.",
+        "Prepare a message as the workspace Slack bot, never as a personal Slack account. Supply channelId (a person's user ID sends them a direct message) and, if multiple bots are available, connectionId. Scheduled and interactive work use the same capability. Older schedules may omit both to use their saved destination. Nothing is sent until slack_bot_send_prepared_message is called with the returned messageId. Reuse that messageId for retries. Bot membership and organization sharing are checked when sending.",
       inputSchema: {
         connectionId: z4.string().uuid().optional(),
+        // Person ids share channelId so that a server on the previous release,
+        // which allows only C/G here, refuses a direct message instead of
+        // dropping an unknown field and using a schedule's saved channel.
         channelId: z4
           .string()
-          .regex(/^[CG][A-Z0-9]{2,63}$/)
+          .regex(/^[CGUW][A-Z0-9]{2,63}$/)
           .optional(),
         text: z4.string().min(1).max(40_000),
         threadTimestamp: z4
@@ -3057,13 +3686,23 @@ function registerSlackBotTools(
     },
     async ({ text, threadTimestamp, channelId, connectionId }) => {
       await authorizeBotPost();
+      const userId = channelId && /^[UW]/.test(channelId) ? channelId : undefined;
       return json(
         await prepareSlackBotPost({
           db: deps.db,
           grant,
           sessionId,
           text,
-          ...(channelId ? { channelId } : {}),
+          ...(userId
+            ? {
+                userId,
+                settings: deps.settings,
+                ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
+                authorizeProviderRequest: authorizeBotPost,
+              }
+            : channelId
+              ? { channelId }
+              : {}),
           ...(connectionId ? { connectionId } : {}),
           ...(threadTimestamp ? { threadTimestamp } : {}),
         }),
@@ -3079,17 +3718,18 @@ function registerSlackBotTools(
     },
     async ({ messageId }) => {
       await authorizeBotPost();
-      return json(
-        await sendSlackBotPost({
-          db: deps.db,
-          settings: deps.settings,
-          grant,
-          sessionId,
-          messageId,
-          ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
-          authorizeProviderRequest: authorizeBotPost,
-        }),
-      );
+      const { channelId, ...sent } = await sendSlackBotPost({
+        db: deps.db,
+        settings: deps.settings,
+        grant,
+        sessionId,
+        messageId,
+        ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
+        authorizeProviderRequest: authorizeBotPost,
+      });
+      // A direct message is reported by the person's id; never pass on a
+      // conversation id that names one.
+      return json(channelId?.startsWith("D") ? sent : { channelId, ...sent });
     },
   );
 
@@ -3404,6 +4044,14 @@ export async function assertGoalReactivationAllowed(
   }
 }
 
+/**
+ * `wait_for_input`'s description: the single statement of how a wait behaves.
+ * It names no tool or feature a session may lack (goals, child sessions,
+ * Steer, Codemode); the system prompt adds that guidance only where it applies.
+ */
+export const WAIT_FOR_INPUT_DESCRIPTION =
+  "End this turn and wait out of turn. If you are only waiting for the person's answer, do not call it: reply and end your turn, and their answer arrives as a new message. Use it only while something you started is still running or for an explicit timer, not for work you can still advance; for a long or uncertain wait, use it in place of sleeping or polling inside the turn. When this turn answers a person's message, put the complete answer in reply, shown exactly as written; text written before this call may reach them only as a short summary. On success the runtime ends the turn after this tool batch. A new message, scheduled input, the result of work you started through your tools (outside systems such as CI only through a configured event trigger or schedule), or the deadline starts the next turn. timeoutSeconds is a safety deadline, not a blocking wait: choose it for the dependency or an explicit check or update cadence, potentially hours or days within the schema limits, not for reassurance; no short wait or status check is needed first, and the deadline never cancels a command. The turn's first absolute deadline persists and repeated calls do not extend it: after answering a question during a wait, keep the same reason and pass the time remaining. If less than the schema minimum remains or the deadline has passed, a turn that only answered a question and consumed no other machine input may end without a new wait; otherwise register a valid wait if still needed and say how the deadline changed.";
+
 function registerGoalTools(
   server: McpServer,
   deps: ApiRouteDeps,
@@ -3532,7 +4180,7 @@ function registerGoalTools(
         changeKind: z4.enum(["refinement", "adaptation", "replacement"]),
         rationale: goalRationale,
         expectedObjectiveRevision: z4.number().int().positive(),
-        idempotencyKey: z4.string().uuid(),
+        idempotencyKey: z4.guid(),
       },
     },
     async ({
@@ -3545,7 +4193,7 @@ function registerGoalTools(
     }) => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.goal.write");
       if (text === undefined && successCriteria === undefined) {
-        throw new Error("goal_update requires text or successCriteria");
+        throw new ToolArgumentError("goal_update requires text or successCriteria");
       }
       const context = exactAgentCommandContext(grant, sessionId);
       const command = {
@@ -3575,6 +4223,11 @@ function registerGoalTools(
         replay: semantic.replay,
         outcome: semantic.outcome,
         proposalId: semantic.proposalId,
+        ...(semantic.outcome === "unchanged"
+          ? {
+              message: `Nothing changed: the goal already has this content, so its objective revision stays ${semantic.goal.objectiveRevision}.`,
+            }
+          : {}),
       });
     },
   );
@@ -3586,7 +4239,7 @@ function registerGoalTools(
         "Record concrete progress toward the unchanged active goal. progressNote is a short human-readable status with useful milestones, at most 8192 UTF-8 bytes. Use normal spaces and sentences; summarize instead of compressing words. It is not the deliverable, a raw command transcript, or instructions for the next turn; the final answer still belongs in chat. Optionally append reportRequirements for secondary user-facing reports discovered during other work; existing requirement IDs and titles cannot be changed or removed. This does not change goal text, success criteria, mutation policy, or objective revision. Do not use it merely to keep the continuation loop alive.",
       inputSchema: {
         progressNote: progressNoteSchema,
-        idempotencyKey: z4.string().uuid(),
+        idempotencyKey: z4.guid(),
         reportRequirements: SessionGoalReportRequirements.optional(),
       },
     },
@@ -3621,14 +4274,16 @@ function registerGoalTools(
   server.registerTool(
     "wait_for_input",
     {
-      description:
-        "End this turn and wait out of turn for relevant session input (self-only; no goal needed). On success the Opengeni runtime ends the turn at the tool-batch boundary with no further model step or final message. Use it for long or uncertain waits, such as right after spawning a child that needs minutes, instead of sleeping or polling session_wait, session_get or command_wait; no preliminary short wait or status recheck is required. timeoutSeconds is a relative safety wake, not a blocking wait: pick it for the dependency or a meaningful user/task/Skill monitoring cadence, potentially hours or days within the schema limits, not for unchanged reassurance unless an explicit update cadence requires it. The turn's first absolute deadline persists and repeated calls do not extend it: after answering a question during a wait, keep it by passing the time remaining, not a fresh full timeout. If less than the schema minimum remains or the deadline has passed, a question-only human/API turn that consumed no immediate machine input may finish without replacing the retained wait; otherwise register a valid wait if needed and make any unavoidable deadline adjustment explicit. Timeout never cancels a background command. Wakes on a human/API prompt, agent message or Steer, child terminal result (final answer in payload.finalAnswer), scheduled input, terminal background-command result, or the deadline. Use goal_pause instead when the goal itself should stop pending a human decision. Pending Codemode calls require the same live attempt: observe them with command_wait/command_read instead of ending the turn. When this turn answers a person's message, put the complete answer in reply, shown exactly as written; text written before this call may reach them only as a short summary.",
+      // The one statement of how a wait behaves. The system prompt says only
+      // when to end a turn on one, and only for the features a session has,
+      // so this text names no tool or feature a session may lack.
+      description: WAIT_FOR_INPUT_DESCRIPTION,
       inputSchema: {
         reply: z4
           .string()
           .nullish()
           .describe(
-            "Your complete message to the person, shown verbatim (Markdown, tables and artifact images work); do not also write it before this call. Omit it when there is nothing new to tell them.",
+            "Your complete message to the person, shown verbatim (Markdown, tables and artifact images work); do not also write it before this call.",
           ),
         reason: inputWaitReasonSchema.describe(
           "Shown directly to the user (at most 2048 UTF-8 bytes): one short, natural sentence with normal spacing saying what you are waiting for, without internal IDs, cursors, commit hashes, paths or continuation instructions. Example: Waiting for the build and database checks to finish.",
@@ -3638,7 +4293,7 @@ function registerGoalTools(
           .int()
           .min(SESSION_INPUT_WAIT_MIN_SECONDS)
           .max(SESSION_INPUT_WAIT_MAX_SECONDS),
-        idempotencyKey: z4.string().uuid().optional(),
+        idempotencyKey: z4.guid().optional(),
       },
     },
     async ({ reason, timeoutSeconds, idempotencyKey }) => {
@@ -3686,7 +4341,7 @@ function registerGoalTools(
     "goal_complete",
     {
       description:
-        "Mark the session goal as completed with short concrete proof for the goal ledger (evidence: at most 8192 characters). Evidence is not the deliverable; do not squeeze a report into it or remove spaces to fit. Put your final answer to the user in reply (the requested deliverable, or its summary and retained artifact link): it is shown exactly as written and the Opengeni runtime ends the turn after this tool batch, so call this tool on its own after you have seen your last results. Without reply, reply to the user after this tool succeeds. Completion stops automatic goal continuations. Every persisted report requirement must have a matching reportDeliveries entry with a native document artifactId and its server-issued inspectionReceiptId from a post-edit body inspection; missing, stale, inaccessible or summary-only proof fails, so inspect again after an edit. Omit reportDeliveries only when no reports were declared.",
+        "Mark the session goal as completed with short concrete proof for the goal ledger (evidence: at most 8192 characters). Evidence is not the deliverable; do not squeeze a report into it or remove spaces to fit. Put your final answer to the user in reply (the requested deliverable, or its summary and retained artifact link): it is shown exactly as written and the runtime ends the turn after this tool batch, so call this tool on its own after you have seen your last results. Without reply, reply to the user after this tool succeeds. Completion stops automatic goal continuations. Every persisted report requirement must have a matching reportDeliveries entry with a native document artifactId and its server-issued inspectionReceiptId from a post-edit body inspection; missing, stale, inaccessible or summary-only proof fails, so inspect again after an edit. Omit reportDeliveries only when no reports were declared.",
       inputSchema: {
         evidence: z4
           .string()
@@ -3758,7 +4413,7 @@ function registerGoalTools(
           goal.metadata.reportDeliveriesV1 ?? [],
         ).map((delivery) => ({
           ...delivery,
-          artifactReference: `[Open report](/workspaces/${grant.workspaceId}/artifacts/editable/${delivery.artifactId})`,
+          artifactReference: `[Open report](artifact:${delivery.artifactId})`,
         })),
         handoff: reply?.trim()
           ? "Your reply is this turn's final answer and ends the turn after this tool batch; if this turn still continues, give that answer as your final reply."
@@ -3829,10 +4484,15 @@ function registerGoalTools(
     },
     async () => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.goal.write");
-      await requireSession(deps.db, grant.workspaceId, sessionId);
+      const goalSession = await requireSession(deps.db, grant.workspaceId, sessionId);
       const existing = await getSessionGoal(deps.db, grant.workspaceId, sessionId);
       if (!existing) {
         throw new Error("this session has no goal; use goal_set first");
+      }
+      // A goal whose chat a failure stopped continues only when a message
+      // revives the chat, as the REST resume answers.
+      if (goalStoppedWithFailedChat(existing, goalSession.status)) {
+        throw new Error(GOAL_SESSION_FAILED_RATIONALE);
       }
       const { goal, events, workflowWakeRevision } = await setSessionGoalStatusWithEvent(
         deps.db,
@@ -3918,8 +4578,10 @@ function registerWorkspaceArtifactTools(
         if (error instanceof SessionAuthorizationDeniedError) return false;
         throw error;
       });
-  const mutation = async (response: WorkspaceArtifactMutationResponse) =>
-    await projectWorkspaceArtifactMutationProvenance(response, canReadProvenanceSession);
+  const mutation = async (response: WorkspaceArtifactMutationResponse) => ({
+    ...(await projectWorkspaceArtifactMutationProvenance(response, canReadProvenanceSession)),
+    artifactReference: `[Open app](artifact:${response.artifact.id})`,
+  });
   // A published Site follows its Site here exactly as through the API routes:
   // the same hook resyncs the edge and scans a version that became current.
   const siteMutation = async (response: WorkspaceArtifactMutationResponse, scan: boolean) =>
@@ -3941,6 +4603,32 @@ function registerWorkspaceArtifactTools(
       ...(source ? { source } : {}),
       ...(requestedTools ? { requestedTools } : {}),
     });
+  };
+  // The published page's HTML, for its script warnings: inline HTML as sent,
+  // an upload read back from storage. Null when it is too heavy to read,
+  // can't be read or takes over a second; the publish never fails for this.
+  const publishedHtml = async (
+    prepared: { contentKey: string; sizeBytes: number },
+    html: string | undefined,
+  ): Promise<string | null> => {
+    if (html !== undefined) return html;
+    if (prepared.sizeBytes > SITE_PAGE_HEAVY_BYTES || !deps.objectStorage) return null;
+    const storage = deps.objectStorage;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        storage
+          .getObjectBytes(prepared.contentKey)
+          .then((object) => (object ? new TextDecoder().decode(object.bytes) : null)),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 1000);
+        }),
+      ]);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
   };
   const provenance = (
     idempotencyKey: string,
@@ -3971,7 +4659,7 @@ function registerWorkspaceArtifactTools(
     "artifacts_prepare_upload",
     {
       description:
-        "Get signed upload URLs for a Site's HTML and optional source JSON. Upload with curl or fetch, then pass uploadId to artifacts_create/artifacts_publish. No hashes or sizes needed. Source upload may be omitted for HTML-only Sites.",
+        'Get signed upload URLs for an app\'s HTML, optional source JSON, for a multi-file build optional assets JSON {files: [{path, base64}]} holding every build file beside the entry HTML, and optional server code JSON {main, files: [{path, content}], tools?, egress?, secrets?} (see the sites Skill; omit it to keep the current code, {"files": []} removes it). Upload with curl or fetch, then pass uploadId to artifacts_create/artifacts_publish. No hashes or sizes needed. Source and assets uploads may be omitted for single-file apps.',
       inputSchema: {},
     },
     async () => {
@@ -3984,7 +4672,7 @@ function registerWorkspaceArtifactTools(
     "artifacts_get_source",
     {
       description:
-        "Get artifact metadata, version id, and signed download URLs for HTML and optional source JSON. Download with curl or Bun. If source is null, edit the HTML instead. Omit versionId for the current version.",
+        "Get artifact metadata, version id, and the version's source: its source JSON (or HTML when source is null; edit the HTML then) and its server code files (server, null without code). Each comes with a signed download URL, and with its text in content when the whole app is small; download only what has no content, with curl or Bun. Omit versionId for the current version.",
       inputSchema: {
         artifactId: z4.string().uuid(),
         versionId: z4.string().uuid().optional(),
@@ -4010,11 +4698,56 @@ function registerWorkspaceArtifactTools(
         projectWorkspaceArtifactDetailProvenance(rawDetail, canReadSourceSession),
         projectWorkspaceArtifactVersionProvenance(ref.version, canReadSourceSession),
       ]);
-      const downloads = await workspaceArtifactDownloads(deps.objectStorage, ref, "sandbox");
+      const storage = deps.objectStorage;
+      const [downloads, serverManifest] = await Promise.all([
+        workspaceArtifactDownloads(storage, ref, "sandbox"),
+        getAppServerManifest(deps.db, grant.workspaceId, artifactId, ref.version.id),
+      ]);
+      const inline = await inlineAppSource(
+        storage,
+        ref,
+        (serverManifest?.files ?? []).map((file) => ({
+          key: appServerObjectKey(grant.workspaceId, file.sha256),
+          sizeBytes: file.sizeBytes,
+        })),
+      );
+      if (inline.page !== null) {
+        if (downloads.source) Object.assign(downloads.source, { content: inline.page });
+        else Object.assign(downloads.html, { content: inline.page });
+      }
+      // The version's server code: download each file to edit it, then upload
+      // the whole bundle again ({main, files, tools, egress, secrets,
+      // toolResults}); keeping toolResults keeps what env.tools.call returns.
+      const serverCode = serverManifest
+        ? {
+            main: serverManifest.main,
+            tools: serverManifest.tools ?? [],
+            egress: serverManifest.egress,
+            secrets: serverManifest.secrets,
+            toolResults: serverManifest.toolResults ?? "raw",
+            files: await Promise.all(
+              serverManifest.files.map(async (file, index) => {
+                const signed = await storage.createGetUrl({
+                  key: appServerObjectKey(grant.workspaceId, file.sha256),
+                  audience: "sandbox",
+                });
+                const content = inline.server[index] ?? null;
+                return {
+                  path: file.path,
+                  url: signed.url,
+                  expiresAt: signed.expiresAt,
+                  ...(content === null ? {} : { content }),
+                };
+              }),
+            ),
+          }
+        : null;
       return json({
         detail,
         version: projectedVersion,
         downloads,
+        server: serverCode,
+        artifactReference: `[Open app](artifact:${artifactId})`,
       });
     },
   );
@@ -4023,7 +4756,7 @@ function registerWorkspaceArtifactTools(
     "artifacts_create",
     {
       description:
-        'Create and publish a Site from a complete HTML document. Its audience follows this chat unless you set visibility: in an Only me chat it is Only me (just the person you act for can see it; they can share it with the workspace from the Site page, and in a Personal workspace publishing it to the web shares it), otherwise everyone in the workspace can open it. Set visibility to "workspace" or "private" only when the person asks for that audience. The exact HTML runs in an opaque-origin sandboxed iframe with JavaScript, external resources, forms, popups, and downloads enabled, but without parent-origin authority or top-level navigation. Keep the HTML small: compress images and link video or large media instead of embedding them; the result lists warnings for a heavy page.',
+        'Create and publish an app from a complete HTML document. Its audience follows this chat unless you set visibility: in an Only me chat it is Only me (just the person you act for can see it; they can share it with the workspace from the app page, and in a Personal workspace publishing it to the web shares it), otherwise everyone in the workspace can open it. Set visibility to "workspace" or "private" only when the person asks for that audience. The exact HTML runs in an opaque-origin sandboxed iframe with JavaScript, external resources, forms, popups, and downloads enabled, but without parent-origin authority or top-level navigation. Keep the HTML small: compress images and link video or large media instead of embedding them; the result lists warnings for a heavy page and for inline scripts that fail before they run.',
       inputSchema: {
         title: z4.string().min(1).max(120),
         description: z4.string().max(2000).nullable().optional(),
@@ -4084,20 +4817,24 @@ function registerWorkspaceArtifactTools(
       const artifactId = crypto.randomUUID();
       const slugBase = slug ?? (normalizeWorkspaceArtifactSlug(title) || "artifact");
       const resolvedSlug = slug ?? `${slugBase.slice(0, 87)}-${artifactId.slice(0, 8)}`;
+      const prepared = await prepare(html, source, requestedTools, uploadId);
       return json(
-        withSitePageSizeWarnings(
-          await mutation(
-            await createWorkspaceArtifact(deps.db, {
-              artifactId,
-              slug: resolvedSlug,
-              requestedSlug: slug ?? null,
-              title,
-              description: description ?? null,
-              ...audience,
-              ...(await prepare(html, source, requestedTools, uploadId)),
-              ...provenance(idempotencyKey, "artifacts_create"),
-            }),
+        withSitePageScriptWarnings(
+          withSitePageSizeWarnings(
+            await mutation(
+              await createWorkspaceArtifact(deps.db, {
+                artifactId,
+                slug: resolvedSlug,
+                requestedSlug: slug ?? null,
+                title,
+                description: description ?? null,
+                ...audience,
+                ...prepared,
+                ...provenance(idempotencyKey, "artifacts_create"),
+              }),
+            ),
           ),
+          await publishedHtml(prepared, html),
         ),
       );
     },
@@ -4107,7 +4844,7 @@ function registerWorkspaceArtifactTools(
     "artifacts_publish",
     {
       description:
-        "Publish a new immutable HTML version. The exact HTML runs in an opaque-origin sandboxed iframe. First read the current source and pass its version id for optimistic concurrency. The result lists warnings for a heavy page (embedded images or video): compress or link them instead.",
+        "Publish a new immutable HTML version. The exact HTML runs in an opaque-origin sandboxed iframe. First read the current source and pass its version id for optimistic concurrency. The result lists warnings for a heavy page (embedded images or video: compress or link them instead) and for inline scripts that fail before they run.",
       inputSchema: {
         artifactId: z4.string().uuid(),
         expectedCurrentVersionId: z4.string().uuid(),
@@ -4162,20 +4899,25 @@ function registerWorkspaceArtifactTools(
         ),
       );
       if (braked) return braked;
+      const viewer = await siteViewerForGrant(deps.db, grant);
+      const prepared = await prepare(html, source, requestedTools, uploadId);
       return json(
-        withSitePageSizeWarnings(
-          await siteMutation(
-            await publishWorkspaceArtifactVersion(deps.db, {
-              artifactId,
-              viewer: await siteViewerForGrant(deps.db, grant),
-              expectedCurrentVersionId,
-              ...(title !== undefined ? { title } : {}),
-              ...(description !== undefined ? { description } : {}),
-              ...(await prepare(html, source, requestedTools, uploadId)),
-              ...provenance(idempotencyKey, "artifacts_publish"),
-            }),
-            true,
+        withSitePageScriptWarnings(
+          withSitePageSizeWarnings(
+            await siteMutation(
+              await publishWorkspaceArtifactVersion(deps.db, {
+                artifactId,
+                viewer,
+                expectedCurrentVersionId,
+                ...(title !== undefined ? { title } : {}),
+                ...(description !== undefined ? { description } : {}),
+                ...prepared,
+                ...provenance(idempotencyKey, "artifacts_publish"),
+              }),
+              true,
+            ),
           ),
+          await publishedHtml(prepared, html),
         ),
       );
     },
@@ -4297,6 +5039,15 @@ function registerTaskNoteTools(
   const authorize = async () => {
     await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
   };
+  // A refusal the task-note routines raise becomes a typed, actionable result.
+  const result = async (run: () => Promise<unknown>) => {
+    try {
+      return json(await run());
+    } catch (error) {
+      if (error instanceof TaskNoteRefusedError) return taskNoteRefusalResult(error);
+      throw error;
+    }
+  };
   const boundedUtf8 = (maxBytes: number, label: string) =>
     z4
       .string()
@@ -4326,12 +5077,13 @@ function registerTaskNoteTools(
     },
     async ({ includeArchived, limit }) => {
       await authorize();
-      return json(
-        await listTaskNotes(deps.db, {
-          ...attemptClaims(),
-          includeArchived,
-          limit,
-        }),
+      return await result(
+        async () =>
+          await listTaskNotes(deps.db, {
+            ...attemptClaims(),
+            includeArchived,
+            limit,
+          }),
       );
     },
   );
@@ -4350,14 +5102,15 @@ function registerTaskNoteTools(
     },
     async ({ operationId, kind, text, expiresInDays }) => {
       await authorize();
-      return json(
-        await createTaskNote(deps.db, {
-          ...attemptClaims(),
-          operationId,
-          kind,
-          text,
-          expiresInDays,
-        }),
+      return await result(
+        async () =>
+          await createTaskNote(deps.db, {
+            ...attemptClaims(),
+            operationId,
+            kind,
+            text,
+            expiresInDays,
+          }),
       );
     },
   );
@@ -4376,14 +5129,15 @@ function registerTaskNoteTools(
     },
     async ({ operationId, noteId, expectedVersion, reason }) => {
       await authorize();
-      return json(
-        await archiveTaskNote(deps.db, {
-          ...attemptClaims(),
-          operationId,
-          noteId,
-          expectedVersion,
-          reason,
-        }),
+      return await result(
+        async () =>
+          await archiveTaskNote(deps.db, {
+            ...attemptClaims(),
+            operationId,
+            noteId,
+            expectedVersion,
+            reason,
+          }),
       );
     },
   );
@@ -4420,17 +5174,18 @@ function registerTaskNoteTools(
       reason,
     }) => {
       await authorize();
-      return json(
-        await replaceTaskNote(deps.db, {
-          ...attemptClaims(),
-          operationId,
-          replacedNoteId,
-          expectedReplacedVersion,
-          replacementKind,
-          replacementText,
-          replacementExpiresInDays,
-          reason,
-        }),
+      return await result(
+        async () =>
+          await replaceTaskNote(deps.db, {
+            ...attemptClaims(),
+            operationId,
+            replacedNoteId,
+            expectedReplacedVersion,
+            replacementKind,
+            replacementText,
+            replacementExpiresInDays,
+            reason,
+          }),
       );
     },
   );
@@ -4507,7 +5262,9 @@ function registerWorkClaimTools(
     }) => {
       await authorize();
       if ((versionKind === undefined) !== (versionValue === undefined)) {
-        throw new Error("work_claim_upsert versionKind and versionValue must be supplied together");
+        throw new ToolArgumentError(
+          "work_claim_upsert versionKind and versionValue must be supplied together",
+        );
       }
       return json(
         await upsertWorkClaim(deps.db, {
@@ -4786,13 +5543,26 @@ function registerFleetTools(
       if (!appended.accepted) {
         throw new Error("The calling turn was replaced before the setup card committed.");
       }
+      // Someone reading this chat where the card shows (for example inside a
+      // host app, also for a scheduled run there) needs no link, and may not
+      // be able to open one.
+      const surfaces = await getSessionTurnSurfaces(
+        deps.db,
+        grant.workspaceId,
+        claims.callerTurnId,
+      ).catch(() => null);
+      const reader = setupCardReader(surfaces?.surface, surfaces?.personSurface);
       return {
         eventId: appended.existingEventId ?? appended.events[0]?.id ?? null,
-        chatUrl: sessionChatUrl(
-          deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
-          grant.workspaceId,
-          sessionId,
-        ),
+        reader,
+        chatUrl:
+          reader === "here"
+            ? null
+            : sessionChatUrl(
+                deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
+                grant.workspaceId,
+                sessionId,
+              ),
       };
     };
 
@@ -4935,12 +5705,13 @@ function registerFleetTools(
           new Set(),
           false,
           new Set(),
-          new Set(),
+          // A workspace admin tool, like sandboxes_list that its result names.
+          new Set(["sandboxes_list"]),
         );
         if (setup.status === "unavailable") {
           return json({ kind: "selfhosted", status: "unavailable", message: setup.detail });
         }
-        const eventId = await appendCapabilityCardEvent(deps, grant, sessionId, {
+        const { eventId } = await appendCapabilityCardEvent(deps, grant, sessionId, {
           item,
           action: "connect",
           rationale: "Connect your computer so this chat can run on it.",
@@ -4950,11 +5721,13 @@ function registerFleetTools(
           kind: "selfhosted",
           status: "card_posted",
           eventId,
-          message: `${
+          message:
             setup.status === "ready"
-              ? `${setup.detail} The Connected Machine card lists them, so the person can choose one for this chat or connect another.`
-              : "The Connected Machine card was posted. It shows the person what to do, so do not describe its buttons or steps; nothing is connected yet."
-          } Check sandboxes_list after they confirm. Chrome needs the browser extension (${browserExtension(deps.settings).installUrl}) on the connected machine.`,
+              ? `${connectedMachineCardReadyMessage(
+                  await personConnectedMachines(deps, grant, sessionId),
+                  browserExtensionForAgents(deps.settings),
+                )} Check sandboxes_list after they confirm.`
+              : `The Connected Machine card was posted. It shows the person what to do, so do not describe its buttons or steps; nothing is connected yet. Check sandboxes_list after they confirm. ${browserExtensionSentence(browserExtensionForAgents(deps.settings))}`,
         });
       }
       return json(
@@ -4983,7 +5756,9 @@ function registerConnectedMachineTools(
     "connected_machine_enroll_token",
     {
       description:
-        "Create a single-use Connected Machine enrollment token for this workspace (expires in one hour) using existing enrollments:manage authority. Returns the token, expiry and Unix/PowerShell install commands. Use it when you can run commands on the target machine yourself (run_on, SSH, a VM you control): run the matching command there, then verify the machine with sandboxes_list. One token connects one machine; mint another for each additional machine (the same machine may rerun its command). When the person must run it on their own computer, post the Connected Machine card instead (capability_authorization_request with api:connected-machine), which mints the command in their browser; do not paste a token into the chat. Screen control is optional and defaults off; to turn it on for a machine that is already connected, use connected_machine_enable_screen_control instead of reconnecting. The token grants whole-machine access on enrollment; do not put it in public code or unrelated logs. Existing machine connections are preserved. For Chrome, the person installs the Opengeni Browser extension (" +
+        "Create a single-use Connected Machine enrollment token for this workspace (expires in one hour) using existing enrollments:manage authority. Returns the token, expiry and Unix/PowerShell install commands. Use it when you can run commands on the target machine yourself (run_on, SSH, a VM you control): run the matching command there, then verify the machine with sandboxes_list. One token connects one machine; mint another for each additional machine (the same machine may rerun its command). When the person must run it on their own computer, post the Connected Machine card instead (capability_authorization_request with api:connected-machine), which mints the command in their browser; do not paste a token into the chat. Screen control is optional and defaults off; to turn it on for a machine that is already connected, use connected_machine_enable_screen_control instead of reconnecting. The token grants whole-machine access on enrollment; do not put it in public code or unrelated logs. Existing machine connections are preserved. For Chrome, the person installs the " +
+        browserExtension(deps.settings).name +
+        " extension (" +
         browserExtension(deps.settings).installUrl +
         ") after the machine is connected.",
       inputSchema: { allowScreenControl: z4.boolean().optional() },
@@ -5015,7 +5790,9 @@ function registerConnectedMachineTools(
     "connected_machine_enable_screen_control",
     {
       description:
-        "Turn screen control on for a machine that is already connected, in place, so agents can see and use its screen (computer and attached-Chrome tools). `target` is a sandboxes_list id or an enrollment id. Needs no human click, token, terminal or reconnect: the platform records the consent on that machine and its agent refreshes its own credentials over the live connection. status=active means it is on now. status=pending means it is allowed and turns on by itself: reason=offline when the machine next connects; reason=agent_update_required after its agent is updated (update it with the machine update action, POST /v1/workspaces/{workspaceId}/machines/{enrollmentId}/update); reason=renewal_failed: call again shortly; reason=reconnect_required: the machine's connection predates in-place changes, so rerun the connect command on it (connected_machine_enroll_token with allowScreenControl=true). On a Mac the OS must also allow Screen Recording, Accessibility and Input Monitoring for the app that runs the agent (the name macOS lists in those panes): open each pane on the Mac with run_on exec `open 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'` (Privacy_Accessibility, Privacy_ListenEvent; also the privacy-settings machine action) and ask the person to switch that app on there, choosing Quit & Reopen if macOS asks; the machine list reports runtime.macPermissions. Chrome additionally needs the Opengeni Browser extension (" +
+        "Turn screen control on for a machine that is already connected, in place, so agents can see and use its screen (computer and attached-Chrome tools). `target` is a sandboxes_list id or an enrollment id. Needs no human click, token, terminal or reconnect: the platform records the consent on that machine and its agent refreshes its own credentials over the live connection. status=active means it is on now. status=pending means it is allowed and turns on by itself: reason=offline when the machine next connects; reason=agent_update_required after its agent is updated (update it with the machine update action, POST /v1/workspaces/{workspaceId}/machines/{enrollmentId}/update); reason=renewal_failed: call again shortly; reason=reconnect_required: the machine's connection predates in-place changes, so rerun the connect command on it (connected_machine_enroll_token with allowScreenControl=true). On a Mac the OS must also allow Screen Recording, Accessibility and Input Monitoring for the app that runs the agent (the name macOS lists in those panes): open each pane on the Mac with run_on exec `open 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'` (Privacy_Accessibility, Privacy_ListenEvent; also the privacy-settings machine action) and ask the person to switch that app on there, choosing Quit & Reopen if macOS asks; the machine list reports runtime.macPermissions. Chrome additionally needs the " +
+        browserExtension(deps.settings).name +
+        " extension (" +
         browserExtension(deps.settings).installUrl +
         ") on that machine.",
       inputSchema: { target: z4.string().min(1) },
@@ -5043,7 +5820,9 @@ function registerConnectedMachineTools(
         enrollment = enrollments.find((candidate) => candidate.id === sandbox?.enrollmentId);
       }
       if (!enrollment) {
-        throw new Error("machine not found in this access scope; use a sandboxes_list id");
+        throw new ToolArgumentError(
+          "machine not found in this access scope; use a sandboxes_list id",
+        );
       }
       if (enrollment.scope === "organization" && !grant.permissions.includes("account:admin")) {
         throw new MissingPermissionRefusal("account:admin");
@@ -5501,6 +6280,8 @@ function registerWorkspaceOrchestrationTools(
   // Set only while this session has full access: how its session tools reach
   // a chat in another workspace.
   sessionAdminReach: SessionAdminReach | null = null,
+  // Proves organization powers a created chat gives its agent (see McpServerOptions).
+  organizationAuthority?: AccessGrantAuthorization,
 ): void {
   // A chat's canonical link, from the deployment's web base URL and this
   // workspace, so agents never build one themselves; null when none is set.
@@ -5580,21 +6361,29 @@ function registerWorkspaceOrchestrationTools(
   // answer to its model. Record it on the reading turn: when that attempt
   // completes its turn, a pending terminal result repeating only answers the
   // model already holds is superseded instead of starting another inference.
-  // Only a direct model call counts: a Codemode script may keep the output to
-  // itself. Best-effort: a failure leaves that result to be delivered.
+  // The model's call id lets a later attempt of the same turn, which resumes
+  // from durable history holding this read's output, count it too.
+  // A Codemode call (for example `ogtool call` in a shell command) is recorded
+  // apart: a script may keep the output to itself, so it counts only when the
+  // turn's durable history shows the model received the answer. An unmarked
+  // call proves nothing. Best-effort: a failure leaves that result to be
+  // delivered.
   const recordConsumedChildResults = async (
     children: { sessionId: string; sequences: number[] }[],
     extra: { _meta?: Record<string, unknown> } | undefined,
   ): Promise<void> => {
     const claims = exactAgentAttemptClaims(grant);
+    const caller = extra?._meta?.[FIRST_PARTY_MCP_CALLER_META_KEY];
     if (
-      extra?._meta?.[FIRST_PARTY_MCP_CALLER_META_KEY] !== "model" ||
+      (caller !== "model" && caller !== "codemode") ||
       !callerSessionId ||
       !claims ||
       claims.sessionId !== callerSessionId ||
       !children.some((child) => child.sequences.length > 0)
     )
       return;
+    const callId =
+      caller === "model" ? extra?._meta?.[FIRST_PARTY_MCP_MODEL_CALL_ID_META_KEY] : undefined;
     try {
       await recordConsumedChildAnswers(deps.db, {
         accountId: grant.accountId,
@@ -5603,6 +6392,8 @@ function registerWorkspaceOrchestrationTools(
         turnId: claims.turnId,
         attemptId: claims.attemptId,
         executionGeneration: claims.executionGeneration,
+        via: caller,
+        ...(typeof callId === "string" ? { callId } : {}),
         children,
       });
     } catch (error) {
@@ -5688,7 +6479,7 @@ function registerWorkspaceOrchestrationTools(
       "session_message_status",
       {
         description:
-          "Follow the exact update ID returned by session_send_message or session_steer. Returns delivery state, consuming turn and an exact outcome read when present; acceptance or another turn finishing is not completion. Never resends. Use session_wait for changes, then read again. A paused pending target requires an explicitly authorized resume; do not silently steer it.",
+          "Follow the exact update ID returned by session_queue_message or session_steer. Returns a plain summary, delivery state (pending until the target gets it), the turn that read it and an exact outcome read when present; acceptance or another turn finishing is not completion. Never resends. Use session_wait for changes, then read again. A paused pending target requires an explicitly authorized resume; do not silently steer it.",
         inputSchema: { sessionId: z4.string().uuid(), updateId: z4.string().uuid() },
       },
       async ({ sessionId, updateId }) => {
@@ -5720,6 +6511,12 @@ function registerWorkspaceOrchestrationTools(
           : null;
         await authorizeFirstPartySession(deps, grant, sessionId, "session.events.read");
         return json({
+          summary: sessionMessageStatusSummary({
+            kind: update.kind as "agent_message" | "agent_steer_instruction",
+            state: update.state,
+            deliveredAt: update.deliveredAt,
+            hasOutcome: outcome !== null,
+          }),
           sessionId,
           updateId,
           delivery: update.state,
@@ -5830,7 +6627,7 @@ function registerWorkspaceOrchestrationTools(
             .uuid()
             .optional()
             .describe(
-              "Conversations created through this Site, regardless of their project. Keep unchanged when paging.",
+              "Conversations created through this app, regardless of their project. Keep unchanged when paging.",
             ),
           recentHours: z4.number().int().positive().max(WORK_DISCOVERY_RECENT_HOURS_MAX).optional(),
           projectId: z4
@@ -5880,6 +6677,14 @@ function registerWorkspaceOrchestrationTools(
           grant,
           "first_party_mcp",
         );
+        // Mine is the person the agent's turn acts for. The worker signs every
+        // agent call under its own subject, which starts and prompts nothing;
+        // a turn that acts for no person keeps it, so its Mine stays empty.
+        const attempt = mineOnly === true ? exactAgentAttemptClaims(grant) : null;
+        const mineSubjectId = attempt
+          ? ((await requireLiveAgentAttemptAuthorization(deps.db, grant, attempt.sessionId))
+              .initiatingHumanSubjectId ?? grant.subjectId)
+          : grant.subjectId;
         const startedAtMs = performance.now();
         const mode = subject ? "subject" : query?.trim() ? "query" : "browse";
         const metricAuthorizationScope =
@@ -5892,37 +6697,23 @@ function registerWorkspaceOrchestrationTools(
           query,
           subject,
         });
-        if (relevanceRequested && !deps.settings.workDiscoveryEnabled) {
-          observeWorkDiscovery(deps.observability, {
-            surface: "first_party_mcp",
-            mode,
-            outcome: "disabled",
-            authorizationScope: metricAuthorizationScope,
-            durationMs: performance.now() - startedAtMs,
-            responseBytes: 0,
-            resultCount: 0,
-            overlapCount: 0,
-            matchCounts: {},
-          });
-          throw new Error("sessions_list work discovery is disabled by the operator");
-        }
         try {
           const orderBy: SessionDiscoveryOrderBy =
             requestedOrderBy ??
             decodedCursor?.orderBy ??
             (relevanceRequested ? "relevance" : "createdAt");
           if (decodedCursor && decodedCursor.orderBy !== orderBy) {
-            throw new Error("sessions_list cursor order does not match orderBy");
+            throw new ToolArgumentError("sessions_list cursor order does not match orderBy");
           }
           const normalizedUpdatedAfter =
             updatedAfter !== undefined
               ? normalizeSessionDiscoveryRevision(updatedAfter, "updatedAfter")
               : (decodedCursor?.updatedAfter ?? undefined);
           if (normalizedUpdatedAfter !== undefined && orderBy !== "updatedAt") {
-            throw new Error("sessions_list updatedAfter requires orderBy=updatedAt");
+            throw new ToolArgumentError("sessions_list updatedAfter requires orderBy=updatedAt");
           }
           if (decodedCursor && decodedCursor.updatedAfter !== (normalizedUpdatedAfter ?? null)) {
-            throw new Error("sessions_list cursor does not match updatedAfter");
+            throw new ToolArgumentError("sessions_list cursor does not match updatedAfter");
           }
           const page = await listSessionDiscoverySummaries(deps.db, grant.workspaceId, {
             limit: boundedSessionDiscoveryLimit(limit),
@@ -5942,8 +6733,9 @@ function registerWorkspaceOrchestrationTools(
             ...(parentSessionId !== undefined ? { parentSessionId } : {}),
             ...(subject ? { subject: subject as WorkClaimSubjectFilter } : {}),
             ...(claimLimit !== undefined ? { claimLimit } : {}),
-            includeWorkDiscovery: deps.settings.workDiscoveryEnabled && relatedWorkRequested,
+            includeWorkDiscovery: relatedWorkRequested,
             subjectId: grant.subjectId,
+            ...(mineOnly === true ? { mineSubjectId } : {}),
             ...(authorizationScope ? { authorizationScope } : {}),
           });
           const result =
@@ -6001,7 +6793,7 @@ function registerWorkspaceOrchestrationTools(
       inThisWorkspaceOr("session_get", async ({ sessionId: requestedSessionId, detail }) => {
         const sessionId = requestedSessionId ?? exactAgentAttemptClaims(grant)?.sessionId;
         if (sessionId === undefined) {
-          throw new Error(
+          throw new ToolArgumentError(
             "session_get requires an explicit sessionId without authenticated current agent session context",
           );
         }
@@ -6013,7 +6805,7 @@ function registerWorkspaceOrchestrationTools(
         );
         const session = await getSession(deps.db, grant.workspaceId, sessionId);
         if (!session) {
-          throw new Error("session not found");
+          throw new ToolArgumentError("session not found");
         }
         const queue = await (
           detail === "full" ? getSessionQueueSnapshot : getSessionQueueMonitoringSummary
@@ -6159,7 +6951,7 @@ function registerWorkspaceOrchestrationTools(
           // or direct adapter calls: the canonical registry owns accepted types.
           const canonicalType = (type: string) => {
             const parsed = SessionEventType.safeParse(type);
-            if (!parsed.success) throw new Error(unknownSessionEventTypeMessage(type));
+            if (!parsed.success) throw new ToolArgumentError(unknownSessionEventTypeMessage(type));
             return parsed.data;
           };
           const includeTypes = requestedIncludeTypes?.map(canonicalType);
@@ -6167,7 +6959,7 @@ function registerWorkspaceOrchestrationTools(
           const latestClass =
             latest === undefined ? undefined : sessionEventLatestClassToSemanticClass(latest);
           if (requestedResultMode === "compact" && latestClass === undefined) {
-            throw new Error("resultMode=compact requires latest");
+            throw new ToolArgumentError("resultMode=compact requires latest");
           }
           await requireSession(deps.db, grant.workspaceId, sessionId);
           const auditRequested = [
@@ -6184,7 +6976,7 @@ function registerWorkspaceOrchestrationTools(
             ((view !== undefined && view !== "debug") || cursor !== undefined) &&
             auditRequested
           ) {
-            throw new Error(
+            throw new ToolArgumentError(
               sessionEventAuditSelectorMessage({
                 sessionId,
                 view,
@@ -6242,7 +7034,7 @@ function registerWorkspaceOrchestrationTools(
             includeArguments !== undefined ||
             includeOutput !== undefined
           ) {
-            throw new Error(
+            throw new ToolArgumentError(
               `cursor/callId/toolName/includeArguments/includeOutput require a non-debug view; view=debug pages with after/before. Use ${JSON.stringify(
                 callId === undefined &&
                   toolName === undefined &&
@@ -6266,7 +7058,7 @@ function registerWorkspaceOrchestrationTools(
               (filter) => filter !== undefined,
             )
           ) {
-            throw new Error("latest cannot be combined with event filters");
+            throw new ToolArgumentError("latest cannot be combined with event filters");
           }
           const mode = requestedMode ?? "monitoring";
           const direction = latestClass
@@ -6390,7 +7182,7 @@ function registerWorkspaceOrchestrationTools(
         async ({ targets, includeOwnPendingUpdates, waitFor, maxWaitSeconds }, extra) => {
           const distinct = new Set(targets.map((target) => target.sessionId));
           if (distinct.size !== targets.length) {
-            throw new Error("session_wait targets must name distinct sessions");
+            throw new ToolArgumentError("session_wait targets must name distinct sessions");
           }
           // Authorize and resolve every target exactly as session_events does,
           // before any live-fanout subscription exists for it.
@@ -6556,7 +7348,8 @@ function registerWorkspaceOrchestrationTools(
                 ...identity,
                 commandId: id,
               });
-              if (!command) throw new Error("Background command not found in this session");
+              if (!command)
+                throw new ToolArgumentError("Background command not found in this session");
               return command.state === "exited" || command.state === "lost";
             };
             const readOutput = async (
@@ -6585,7 +7378,8 @@ function registerWorkspaceOrchestrationTools(
               yieldTo: async () => await callerTurnSteerPending(callerSessionId),
             };
             if (commandIds === undefined && cursors === undefined) {
-              if (commandId === undefined) throw new Error("Pass commandId or commandIds");
+              if (commandId === undefined)
+                throw new ToolArgumentError("Pass commandId or commandIds");
               // A malformed cursor fails before any wait.
               parseCommandOutputCursor(cursor, commandId);
               return json(
@@ -6603,13 +7397,15 @@ function registerWorkspaceOrchestrationTools(
             const ids = [
               ...new Set([...(commandId === undefined ? [] : [commandId]), ...(commandIds ?? [])]),
             ];
-            if (ids.length === 0) throw new Error("Pass commandId or commandIds");
+            if (ids.length === 0) throw new ToolArgumentError("Pass commandId or commandIds");
             // Each cursor names its own command; match them up by that prefix.
             const cursorById = new Map<string, string>();
             for (const value of [...(cursor === undefined ? [] : [cursor]), ...(cursors ?? [])]) {
               const owner = ids.find((id) => value.startsWith(`${id}:`));
               if (owner === undefined)
-                throw new Error("Each cursor must belong to one of the listed commands");
+                throw new ToolArgumentError(
+                  "Each cursor must belong to one of the listed commands",
+                );
               parseCommandOutputCursor(value, owner);
               cursorById.set(owner, value);
             }
@@ -6636,12 +7432,13 @@ function registerWorkspaceOrchestrationTools(
       "session_create",
       {
         description:
-          "Spawn a new agent session (a worker) only for a concrete, bounded subtask that can run independently and has a defined integration point in your current work. Delegation has setup and coordination overhead: by default, answer directly when the work takes only a few steps, and send a related follow-up to a worker you already spawned with session_send_message instead of spawning another. Explicit user requests and applicable Skill guidance for delegation, independent review, or fresh workers override that default within existing authority. After spawning work that needs minutes, once nothing else can advance, call wait_for_input and end the turn instead of alternating session_wait and session_get; no preliminary short wait or status recheck is required. The worker's terminal result wakes you and carries its final answer (payload.finalAnswer). Do not duplicate a child's implementation; independent review or comparison may intentionally examine the same subject with a distinct deliverable. Track the child and join its actual result before completing dependent work. Give the child a concise semantic title; if omitted, one is derived from its delegated goal or initial message. The child inherits this session's visibility, agent-access scope and end-user label; a private session can only create a same-owner private child, and memoryScope may only narrow this session's selector. Give a goal-bearing child its delegated objective. Its goal.rootConstraints may be an exact applicable subset of this accepted turn's frozen root constraints; omit that field to inherit all of them. Omit sandbox for the safe default: compatible children share the creator's box, while a different Sandbox Environment or machineTarget gets its own box. Use 'new' for deliberate isolation or {groupId} for a strict compatible sibling join. Put targetSandboxId and its optional workingDir together inside machineTarget; a machineTarget is always an own-box create even when the parent is backend none. Normally omit tools, mcpServers, and firstPartyMcpTools so the worker inherits this session's exact selections; specialize its task through initialMessage rather than a hand-written partial tool list. To create a worker that cannot start, message, or follow other sessions, use agent: { capabilities: { from: 'all', subagents: false } } and keep tool lists omitted; its final answer still reaches you automatically. Explicit tool arrays replace the inherited selection and are only for deliberate restrictions. Do not use a child-local depth override. Public REST/SDK callers retain advanced absolute depth and explicit shared-placement controls.",
+          "Spawn a new agent session (a worker) only for a concrete, bounded subtask that can run independently and has a defined integration point in your current work. Delegation has setup and coordination overhead: by default, answer directly when the work takes only a few steps, and queue a related follow-up to a worker you already spawned with session_queue_message instead of spawning another. Explicit user requests and applicable Skill guidance for delegation, independent review, or fresh workers override that default within existing authority. After spawning work that needs minutes, once nothing else can advance, call wait_for_input and end the turn instead of alternating session_wait and session_get; no preliminary short wait or status recheck is required. The worker's terminal result wakes you and carries its final answer (payload.finalAnswer). Do not duplicate a child's implementation; independent review or comparison may intentionally examine the same subject with a distinct deliverable. Track the child and join its actual result before completing dependent work. Give the child a concise semantic title; if omitted, one is derived from its delegated goal or initial message. The child inherits this session's visibility, agent-access scope and end-user label; a private session can only create a same-owner private child, and memoryScope may only narrow this session's selector. Give a goal-bearing child its delegated objective. Its goal.rootConstraints may be an exact applicable subset of this accepted turn's frozen root constraints; omit that field to inherit all of them. Omit sandbox for the safe default: compatible children share the creator's box, while a different Sandbox Environment or machineTarget gets its own box. Use 'new' for deliberate isolation or {groupId} for a strict compatible sibling join. Put targetSandboxId and its optional workingDir together inside machineTarget; a machineTarget is always an own-box create even when the parent is backend none. Normally omit tools, mcpServers, and firstPartyMcpTools so the worker inherits this session's exact selections; specialize its task through initialMessage rather than a hand-written partial tool list. To create a worker that cannot start, message, or follow other sessions, use agent: { capabilities: { from: 'all', subagents: false } } and keep tool lists omitted; its final answer still reaches you automatically. Explicit tool arrays replace the inherited selection and are only for deliberate restrictions. To hand work to another agent of this workspace, give agentName (its name or id): the child runs with that agent's Instructions, Memory and Can use. Do not use a child-local depth override. Public REST/SDK callers retain advanced absolute depth and explicit shared-placement controls.",
         // `selfhosted` is reached through machineTarget, so it is not offered
         // as a bare backend choice.
         inputSchema: sessionCreateToolInput(
           childSelectableTools,
           servedSandboxBackends(deps.settings).filter((backend) => backend !== "selfhosted"),
+          deps.settings.githubPersonalOauthEnabled,
         ),
       },
       async (args) => {
@@ -6649,9 +7446,71 @@ function registerWorkspaceOrchestrationTools(
           if (callerSessionId !== null) {
             await authorizeFirstPartySession(deps, grant, callerSessionId, "session.child.create");
           }
-          const { machineTarget, title, projectId, ...request } = args;
+          const { machineTarget, title, projectId, agentName, ...request } = args;
+          // Delegation by name: the child is a chat with that agent.
+          let delegated: { agentId: string; instructions?: string } | null = null;
+          // Its Memory's `slack_agent_chats`, added like an app chat's
+          // addition. Only a chat created without a calling chat follows the
+          // defaults and takes additions; a child sees only what its parent
+          // sees.
+          let delegatedFirstPartyAdditions: FirstPartyMcpToolName[] = [];
+          // Whose agents the child may run, when not the grant's subject.
+          let agentAccessSubjectId: string | undefined;
+          if (agentName !== undefined) {
+            // The child inherits the calling chat's privacy; its Memory
+            // guidance must match what the knowledge tools will allow.
+            const caller =
+              callerSessionId !== null
+                ? ((
+                    await getSessionAgentMemoryState(deps.db, {
+                      workspaceId: grant.workspaceId,
+                      sessionId: callerSessionId,
+                    })
+                  )?.chat ?? null)
+                : null;
+            const resolved = await resolveDelegationAgent(
+              deps,
+              grant,
+              grant.workspaceId,
+              agentName,
+              caller,
+            );
+            if (!resolved.ok) return agentDelegationFailureResult(resolved.code, resolved.message);
+            const createRequest = request as {
+              firstPartyMcpTools?: FirstPartyMcpToolName[];
+              firstPartyMcpPermissions?: Permission[];
+            };
+            const listChatsTool =
+              resolved.agent.memoryEnabled &&
+              (await delegatedChatHasListChatsTool(deps, {
+                workspaceId: grant.workspaceId,
+                callerSessionId,
+                requestedTools: createRequest.firstPartyMcpTools,
+                requestedPermissions: createRequest.firstPartyMcpPermissions,
+              }));
+            const instructions = delegatedChatInstructions(resolved.agent, {
+              instructions: request.instructions,
+              ownerSubjectId: caller?.ownerSubjectId ?? grant.subjectId ?? null,
+              private: caller?.private ?? false,
+              slackDm: caller?.slackDm ?? false,
+              memoryOff: request.memoryScope === "off" || (caller?.memoryOff ?? false),
+              listChatsTool,
+            });
+            if (listChatsTool && callerSessionId === null) {
+              delegatedFirstPartyAdditions = [AGENT_LIST_CHATS_TOOL];
+            }
+            delegated = {
+              agentId: resolved.agent.id,
+              ...(instructions !== undefined ? { instructions } : {}),
+            };
+            const agentSubject = delegationAgentSubject(grant, caller);
+            if (agentSubject && agentSubject !== grant.subjectId) {
+              agentAccessSubjectId = agentSubject;
+            }
+          }
           const rawRequest = {
             ...request,
+            ...(delegated ?? {}),
             ...(projectId !== undefined ? { channelId: projectId } : {}),
             ...(machineTarget
               ? {
@@ -6674,6 +7533,13 @@ function registerWorkspaceOrchestrationTools(
             rawRequest,
             undefined,
             title === undefined ? {} : { automaticTitleCandidate: title },
+            {
+              ...(agentAccessSubjectId ? { agentAccessSubjectId } : {}),
+              ...(delegatedFirstPartyAdditions.length
+                ? { firstPartyMcpToolAdditions: delegatedFirstPartyAdditions }
+                : {}),
+              ...(organizationAuthority ? { organizationAuthority } : {}),
+            },
           );
           return json(
             sessionCreateMutationReceipt(
@@ -6691,14 +7557,14 @@ function registerWorkspaceOrchestrationTools(
 
   if (can("sessions:control")) {
     server.registerTool(
-      "session_send_message",
+      "session_queue_message",
       {
         description:
-          "To continue related work, by default message a worker you already spawned instead of spawning a new one; it keeps its context. Acceptance is not execution. Keep resource.id: for agent messages, match that ID in payload.updateIds from session_events view=debug, includeTypes=[system.update.delivered], payloadMode=full; retain the event turnId and read its relevant result. An unrelated in-flight turn completing does not prove delivery. Explicit user requests and applicable Skill guidance for independent review or fresh workers override that default within existing authority. Do not resend an unconsumed message; inspect blockers. Worker messages are coalescible machine input, added to history when claimed. Sessionless operator calls append a human/API prompt and resource.id is its turn ID. Use your last consumed event sequence. Report stalled delivery if it cannot safely progress.",
+          "Send a message to another session or agent: send messages to a worker you spawned, your parent or a peer session. Like a person's Queue in the chat, a session that is mid-turn gets the message only after its current turn ends, and it does not change what that session is doing now; an idle session starts its next turn with it. To change what a session is doing now, use session_steer instead. To continue related work, by default queue a follow-up to a worker you already spawned instead of spawning a new one; it keeps its context. Explicit user requests and applicable Skill guidance for independent review or fresh workers override that default within existing authority. The result's summary says when the target gets it. Queued is not delivered: follow the returned updateId with session_message_status; another of the target's turns finishing does not prove it got your message. Do not send a message again while it is still queued; inspect blockers and report a stalled handoff if it cannot safely progress. Sessionless operator calls append a human/API prompt that queues the same way, and resource.id is its turn ID.",
         inputSchema: {
           sessionId: z4.string().uuid(),
           text: z4.string().min(1),
-          idempotencyKey: z4.string().uuid(),
+          idempotencyKey: z4.guid(),
           // Header-value rotation only. URL/name/tool settings are immutable
           // after create; core enforces mcp_servers:attach on this field.
           mcpCredentialUpdates: z4.array(SessionMcpCredentialUpdateInput).optional(),
@@ -6706,7 +7572,7 @@ function registerWorkspaceOrchestrationTools(
         },
       },
       inThisWorkspaceOr(
-        "session_send_message",
+        "session_queue_message",
         async ({ sessionId: targetSessionId, text, idempotencyKey, mcpCredentialUpdates }) => {
           try {
             await authorizeFirstPartySession(deps, grant, targetSessionId, "session.append");
@@ -6722,32 +7588,17 @@ function registerWorkspaceOrchestrationTools(
                 { targetSessionId, text, idempotencyKey },
               );
               return json(
-                mcpMutationReceipt({
-                  operation: "session_send_message",
-                  committed: true,
-                  outcome: result.replay ? "replayed" : "accepted",
-                  changed: !result.replay,
-                  resource: {
-                    type: "session_system_update",
-                    id: result.updateId,
-                    state: result.effectiveState,
-                  },
-                  relatedResources: [{ type: "session", id: targetSessionId }],
+                agentSessionInputReceipt({
+                  operation: "session_queue_message",
+                  targetSessionId,
+                  updateId: result.updateId,
+                  readAt: result.readAt,
+                  replay: result.replay,
                   timestamp: result.receipt.createdAt.toISOString(),
-                  idempotency: { status: result.replay ? "replayed" : "applied" },
-                  facts: {
-                    delivery: "coalesced_internal_update",
-                    wakeRequested: result.wakeRevision !== null,
-                    resumeRequired: result.effectiveState === "paused",
-                  },
-                  nextAction: {
-                    tool: "session_get",
-                    arguments: { sessionId: targetSessionId },
-                  },
                 }),
               );
             }
-            const { accepted, turn, replay, waitsForMachineOwner } =
+            const { accepted, turn, replay, routing, waitsForMachineOwner } =
               await acceptSessionUserMessageWithOutcome(
                 deps,
                 grant,
@@ -6765,10 +7616,11 @@ function registerWorkspaceOrchestrationTools(
               );
             return json(
               mcpMutationReceipt({
-                operation: "session_send_message",
+                operation: "session_queue_message",
                 committed: true,
-                outcome: replay ? "replayed" : "accepted",
+                outcome: replay ? "replayed" : "queued",
                 changed: !replay,
+                summary: operatorSessionInputSummary({ routing, replay }),
                 resource: {
                   type: "session_turn",
                   id: turn.id,
@@ -6794,7 +7646,7 @@ function registerWorkspaceOrchestrationTools(
             );
           } catch (error) {
             return orchestrationFailureResult(
-              "session_send_message",
+              "session_queue_message",
               error,
               deps,
               grant,
@@ -6812,7 +7664,7 @@ function registerWorkspaceOrchestrationTools(
           "Pause the selected session workstream, including descendants. From an agent, pausing an ancestor also stops this caller; it cannot then issue its own Resume. Do not use ancestor Pause merely to prevent concurrent edits. Waiting prompts stay saved and inert until Resume.",
         inputSchema: {
           sessionId: z4.string().uuid(),
-          idempotencyKey: z4.string().uuid(),
+          idempotencyKey: z4.guid(),
           reason: z4.string().min(1).max(500).optional(),
           workspaceId: workspaceIdToolInput(),
         },
@@ -6882,7 +7734,7 @@ function registerWorkspaceOrchestrationTools(
           "Resume the selected session workstream through older parent/workspace pauses. This creates no message.",
         inputSchema: {
           sessionId: z4.string().uuid(),
-          idempotencyKey: z4.string().uuid(),
+          idempotencyKey: z4.guid(),
           reason: z4.string().min(1).max(500).optional(),
           workspaceId: workspaceIdToolInput(),
         },
@@ -6949,11 +7801,11 @@ function registerWorkspaceOrchestrationTools(
       "session_steer",
       {
         description:
-          "Atomically replace another session's current direction and resume it. The Agent Steer is a typed machine input shown in the target queue/timeline and durably retained in model history; it never impersonates a human prompt. Sessionless operator calls append a human/API steer and resource.id is its turn ID.",
+          "Change what another session or agent (a worker you spawned, your parent or a peer) is doing now. Like a person's Steer in the chat, it gets your instruction at its next step, after its current tool calls finish, and the instruction replaces its current direction. A paused session is resumed; a session with no turn running starts one. To add information without changing what a session is doing now, use session_queue_message instead. A newer steer replaces an older one the target has not received yet. The Agent Steer is a typed machine input shown in the target queue/timeline and durably retained in model history; it never impersonates a human prompt. Follow the returned updateId with session_message_status. Sessionless operator calls append a human/API steer and resource.id is its turn ID.",
         inputSchema: {
           sessionId: z4.string().uuid(),
           instruction: z4.string().min(1),
-          idempotencyKey: z4.string().uuid(),
+          idempotencyKey: z4.guid(),
           workspaceId: workspaceIdToolInput(),
         },
       },
@@ -6961,7 +7813,7 @@ function registerWorkspaceOrchestrationTools(
         try {
           if (callerSessionId === null) {
             await authorizeFirstPartySession(deps, grant, sessionId, "session.steer");
-            const { accepted, turn, replay, waitsForMachineOwner } =
+            const { accepted, turn, replay, routing, waitsForMachineOwner } =
               await acceptSessionUserMessageWithOutcome(deps, grant, grant.workspaceId, sessionId, {
                 text: instruction,
                 delivery: "steer",
@@ -6972,8 +7824,9 @@ function registerWorkspaceOrchestrationTools(
               mcpMutationReceipt({
                 operation: "session_steer",
                 committed: true,
-                outcome: replay ? "replayed" : "updated",
+                outcome: replay ? "replayed" : "steered",
                 changed: !replay,
+                summary: operatorSessionInputSummary({ routing, replay }),
                 resource: {
                   type: "session_turn",
                   id: turn.id,
@@ -6997,25 +7850,13 @@ function registerWorkspaceOrchestrationTools(
             { targetSessionId: sessionId, instruction, idempotencyKey },
           );
           return json(
-            mcpMutationReceipt({
+            agentSessionInputReceipt({
               operation: "session_steer",
-              committed: true,
-              outcome: result.replay ? "replayed" : "updated",
-              changed: !result.replay,
-              resource: {
-                type: "session_system_update",
-                id: result.updateId,
-                state: result.effectiveState,
-              },
-              relatedResources: [{ type: "session", id: sessionId }],
-              timestamp: result.receipt.createdAt.toISOString(),
-              idempotency: { status: result.replay ? "replayed" : "applied" },
-              facts: {
-                interruptionCount: result.interruptionCount,
-                stoppingPreviousAttempt: result.interruptionCount > 0,
-              },
+              targetSessionId: sessionId,
               updateId: result.updateId,
-              nextAction: { tool: "session_get", arguments: { sessionId } },
+              readAt: result.readAt,
+              replay: result.replay,
+              timestamp: result.receipt.createdAt.toISOString(),
             }),
           );
         } catch (error) {
@@ -7034,7 +7875,7 @@ function registerWorkspaceOrchestrationTools(
             sessionId: z4.string().uuid(),
             requestId: z4.string().uuid(),
             response: SubmitHumanInputResponseRequest,
-            idempotencyKey: z4.string().uuid(),
+            idempotencyKey: z4.guid(),
           },
         },
         async ({ sessionId, requestId, response, idempotencyKey }) => {
@@ -7097,7 +7938,7 @@ function registerWorkspaceOrchestrationTools(
             throw error;
           }
           if (accepted.action === "not_found") {
-            throw new Error("human-input request not found");
+            throw new ToolArgumentError("human-input request not found");
           }
           await publishDurableSessionEvents(
             deps.bus,
@@ -7305,7 +8146,7 @@ function registerProjectTools(
       },
       async ({ projectId }) => {
         const project = await getChannel(deps.db, grant.workspaceId, projectId);
-        if (!project) throw new Error("Project not found");
+        if (!project) throw new ToolArgumentError("Project not found");
         return json({ project });
       },
     );
@@ -7362,7 +8203,7 @@ function registerProjectTools(
           ...update,
           ...(exactAvatar !== undefined ? { avatar: exactAvatar } : {}),
         });
-        if (!project) throw new Error("Project not found");
+        if (!project) throw new ToolArgumentError("Project not found");
         return json({ project });
       },
     );
@@ -7389,7 +8230,7 @@ function registerProjectTools(
       },
       async ({ projectId }) => {
         if (!(await deleteChannel(deps.db, grant.workspaceId, projectId)))
-          throw new Error("Project not found");
+          throw new ToolArgumentError("Project not found");
         return json({ ok: true, projectId });
       },
     );
@@ -7412,7 +8253,7 @@ function registerProjectTools(
             channelId: projectId,
           }))
         )
-          throw new Error("Session not found");
+          throw new ToolArgumentError("Session not found");
         return json({ ok: true, sessionId, projectId });
       },
     );
@@ -7425,8 +8266,110 @@ type CapabilitySetupProjection =
       status: "authorization_required";
       action: "connect" | "add_credentials" | "enable";
       detail: string;
+      /**
+       * `not_enabled`: the connector isn't turned on here, and the person
+       * already has their one own login for it, which its card uses here
+       * without a new sign-in. Absent for an ordinary first connection.
+       */
+      reason?: "not_enabled";
     }
   | { status: "unavailable"; action: null; detail: string };
+
+/** One account of a catalog entry that stopped working, as the agent reads it. */
+type CapabilityReconnectAccount = {
+  connectionId: string;
+  account: string;
+  ownership: "personal" | "workspace";
+  stoppedWorkingOn: string;
+  /** A card in this chat can reconnect it (it was added in this workspace). */
+  reconnectHere: boolean;
+};
+
+/**
+ * The person's own and the workspace's accounts for this entry that stopped
+ * working (the provider rejected the saved sign-in). Matched by provider and
+ * MCP endpoint. Entries this deployment cannot connect have none to offer.
+ */
+function capabilityReconnectCandidates(
+  item: CapabilityCatalogItem,
+  inventory: readonly ConnectionNeedingReconnect[],
+): ConnectionNeedingReconnect[] {
+  if (inventory.length === 0 || item.kind !== "mcp" || deploymentCannotConnect(item)) return [];
+  return connectionsNeedingReconnectFor(inventory, {
+    providerDomain: item.connectionRef?.providerDomain ?? capabilityProviderDomain(item),
+    mcpUrl: item.mcpUrl ?? item.endpointUrl,
+  });
+}
+
+/**
+ * The accounts a reconnect card can be for, by connectionId, so the agent can
+ * choose one without another catalog search (which it may not have).
+ */
+function reconnectChoices(
+  item: Pick<CapabilityCatalogItem, "name">,
+  candidates: readonly ConnectionNeedingReconnect[],
+): string {
+  const here = candidates.filter((candidate) => candidate.addedHere);
+  if (here.length === 0)
+    return `No account of ${item.name} that stopped working can be reconnected from this workspace.`;
+  const listed = here
+    .map(
+      (candidate) =>
+        `${capabilityReconnectAccountLabel(item, candidate)} (connectionId ${candidate.connectionId})`,
+    )
+    .join("; ");
+  return `Pass the connectionId of the one to reconnect: ${listed}.`;
+}
+
+function capabilityReconnectAccountLabel(
+  item: Pick<CapabilityCatalogItem, "name">,
+  candidate: ConnectionNeedingReconnect,
+): string {
+  return candidate.ownership === "personal"
+    ? `the person's ${item.name} account ${candidate.account}`
+    : `the workspace's shared ${item.name} account ${candidate.account}`;
+}
+
+/**
+ * Name the accounts that stopped working in the entry's setup, so the agent
+ * can tell the person what happened and offer the card that reconnects that
+ * same account, instead of a first-time Connect that cannot fix it.
+ */
+function withCapabilityReconnectSetup(
+  item: CapabilityCatalogItem,
+  setup: CapabilitySetupProjection,
+  candidates: readonly ConnectionNeedingReconnect[],
+): CapabilitySetupProjection & { reconnect?: CapabilityReconnectAccount[] } {
+  if (candidates.length === 0) return setup;
+  const here = candidates.filter((candidate) => candidate.addedHere);
+  const lines = candidates.map((candidate) => {
+    const label = capabilityReconnectAccountLabel(item, candidate);
+    const stopped = `${label.charAt(0).toUpperCase()}${label.slice(1)} was connected but stopped working on ${connectionReconnectDay(candidate.since)}: its sign-in expired or was revoked, so it needs reconnecting.`;
+    return candidate.addedHere
+      ? stopped
+      : `${stopped} It was added in another workspace, so a card here can't reconnect it; the person reconnects it from Connections in the workspace where it was added.`;
+  });
+  const guidance =
+    here.length === 0
+      ? "Tell the person plainly that it stopped working and where to reconnect it."
+      : `Tell the person plainly that it was connected and stopped working. capability_authorization_request posts a card that reconnects that same account${
+          here.length > 1 ? "; pass the connectionId of the one the task needs" : ""
+        }. Once reconnected, it works from the person's next message.`;
+  const reconnectText = `${lines.join(" ")} ${guidance}`;
+  return {
+    ...setup,
+    // Once the account is known to be broken, that is the whole story unless
+    // another account is ready; then both are true.
+    detail: setup.status === "ready" ? `${setup.detail} ${reconnectText}` : reconnectText,
+    reconnect: candidates.map((candidate) => ({
+      connectionId: candidate.connectionId,
+      account: candidate.account,
+      ownership: candidate.ownership,
+      stoppedWorkingOn: connectionReconnectDay(candidate.since),
+      reconnectHere: candidate.addedHere,
+    })),
+  };
+}
 
 function registerCapabilityDiscoveryTools(
   server: McpServer,
@@ -7437,6 +8380,14 @@ function registerCapabilityDiscoveryTools(
 ): void {
   const signedTools = grant.metadata?.["firstPartyMcpTools"];
   const secretsSelected = Array.isArray(signedTools) && signedTools.includes("secret_search");
+  // The card tool comes with workspace connectors as well as with workspace
+  // administration, so an agent may have it without the admin-only catalog
+  // search: its description then names only where else capability IDs come from.
+  const catalogSelected =
+    !Array.isArray(signedTools) || signedTools.includes("capability_catalog_search");
+  const connectCardLead = catalogSelected
+    ? "Show a Connect card in this chat for a suitable capability returned by capability_catalog_search with setup.nextAction. "
+    : "Show a Connect card in this chat for something the person must connect for the task, by the capability ID a tool result or notice names, or one named below. ";
   const catalog = () =>
     buildCapabilityCatalog({
       db: deps.db,
@@ -7447,26 +8398,162 @@ function registerCapabilityDiscoveryTools(
   const authorize = async () => {
     await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
   };
+  // A turn's notice, tool discovery's unavailableSources and tool receipts
+  // name a source by the id it runs under (a connector's server, an account
+  // route, an installed integration's instance), not by its capability id.
+  // The card tool takes either: the source's id finds the entry that sets it
+  // up. Read only when the id is no catalog entry.
+  const capabilitySource = async (
+    sourceId: string,
+    listed: readonly CapabilityCatalogItem[],
+  ): Promise<CapabilitySource | undefined> => {
+    const connector = await sourceConnector(sourceId, () =>
+      getSessionTurnMcpAccountBindings(
+        deps.db,
+        grant.workspaceId,
+        sessionId,
+        exactAgentCommandContext(grant, sessionId).callerTurnId,
+      ),
+    );
+    if (!connector) return undefined;
+    const source =
+      capabilityForSourceId(connector.serverId, listed, []) ??
+      capabilityForSourceId(
+        connector.serverId,
+        listed,
+        (await integrationDefinitionSetupContext(deps, grant, sessionId)).instances,
+      );
+    return source && connector.connectionId
+      ? { ...source, connectionId: connector.connectionId }
+      : source;
+  };
   // Agent-only setup entries next to the workspace catalog: GitHub, Connected
   // Machine and the reviewed integration definitions this workspace can connect.
   const recommendations = () =>
     nativeConnectionCapabilityRecommendations({
       connectedMachines: deps.settings.sandboxSelfhostedEnabled,
       personalGitHub: deps.settings.githubPersonalOauthEnabled,
+      personalGitHubAllRepositories: deps.settings.githubPersonalAllRepositoriesEnabled,
       browserExtension: browserExtension(deps.settings),
       integrationDefinitions: connectableIntegrationDefinitions(deps.settings, grant.workspaceId),
+      ...(deps.settings.microsoftDynamicsClientId?.trim() &&
+      deps.settings.microsoftDynamicsClientSecret?.trim()
+        ? { microsoftDynamics: true }
+        : {}),
     });
   // Indexed marketplace plugins: a person installs one from its card.
   const plugins = () => marketplacePluginCapabilityItems(deps.db, grant.workspaceId);
+  // Connections that exist but stopped working: the workspace's shared ones
+  // and those of the person this agent acts for. Read only for MCP entries and
+  // never used to select credentials; a failed read just names none.
+  const reconnectInventory = async (
+    items: readonly CapabilityCatalogItem[],
+  ): Promise<ConnectionNeedingReconnect[]> => {
+    if (!items.some((item) => item.kind === "mcp")) return [];
+    try {
+      const subjectId = await actingHumanSubjectId();
+      return await listConnectionsNeedingReconnect(deps.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        subjectId: subjectId ?? null,
+        integrationBackends: await nangoBackendsFor(deps.db, deps.settings),
+      });
+    } catch {
+      return [];
+    }
+  };
+  // The human this agent acts for, as their own connections see them.
+  const actingHumanSubjectId = async (): Promise<string | null | undefined> =>
+    exactAgentAttemptClaims(grant)
+      ? (await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId))
+          .initiatingHumanSubjectId
+      : grant.principalKind === "service" || grant.principalKind === "api_key"
+        ? null
+        : grant.subjectId;
+  // For each OAuth connector not turned on here, the person's one own login
+  // for its endpoint (the card's rule), by capability ID: the card offers to
+  // use it here without a new sign-in. Read only for such entries and never
+  // used to select credentials; a failed read names none.
+  const ownLoginsToUseHere = async (
+    items: readonly CapabilityCatalogItem[],
+  ): Promise<Map<string, string>> => {
+    const found = new Map<string, string>();
+    const connectors = items.filter(
+      (item) =>
+        item.kind === "mcp" &&
+        !item.enabled &&
+        item.authKind === "oauth2" &&
+        Boolean(item.mcpUrl ?? item.endpointUrl),
+    );
+    if (connectors.length === 0) return found;
+    try {
+      const subjectId = await actingHumanSubjectId();
+      if (!subjectId) return found;
+      const logins = (
+        await listOwnConnectionMetadata(deps.db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          subjectId,
+          reach: "anywhere",
+        })
+      ).filter((login) => login.kind === "oauth2" && login.status === "active");
+      for (const item of connectors) {
+        const endpoint = item.mcpUrl ?? item.endpointUrl;
+        const matching = logins.filter((login) => login.metadata.mcpUrl === endpoint);
+        if (matching.length === 1)
+          found.set(item.id, connectionAccountLabel(matching[0]!, item.name));
+      }
+    } catch {
+      return found;
+    }
+    return found;
+  };
 
   // Installation is workspace metadata; an enabled personal MCP is usable only
   // when its tools actually made it into this caller's immutable attempt catalog.
   // This is a readiness projection, never credential resolution or a new grant.
-  const setupProjections = async (items: CapabilityCatalogItem[]) => {
+  // A built-in integration the organization's policy leaves out has no card:
+  // its connection would be refused, so the agent says it is turned off.
+  // `namedInstance`: the runtime id of the one integration instance the agent
+  // named; a reviewed definition's setup then answers for that account alone.
+  const projectSetups = async (
+    items: CapabilityCatalogItem[],
+    namedInstance?: string,
+  ): Promise<CapabilitySetupProjection[]> => {
+    const [setups, policy, ownLogins] = await Promise.all([
+      projectSetupsAllowed(items, namedInstance),
+      items.some(builtInIntegrationPolicyApplies)
+        ? readOrganizationIntegrationPolicyForServing(deps.db, {
+            accountId: grant.accountId,
+          }).catch(() => null)
+        : null,
+      ownLoginsToUseHere(items),
+    ]);
+    return setups.map((setup, index) => {
+      const item = items[index]!;
+      const turnedOff = policy ? builtInIntegrationTurnedOffDetail(item, policy) : null;
+      if (turnedOff && setup.status !== "ready")
+        return { status: "unavailable", action: null, detail: turnedOff };
+      const account = ownLogins.get(item.id);
+      if (account && setup.status === "authorization_required" && setup.action === "connect")
+        return {
+          status: "authorization_required",
+          action: "connect",
+          reason: "not_enabled",
+          detail: `${item.name} isn't turned on in this workspace yet, but the person already has their own ${item.name} login (${account}). Its card offers to use that login here, with no new sign-in, and turns ${item.name} on here for each person's own account. If the person may not turn it on here, the card says so and a workspace admin has to turn it on.`,
+        };
+      return setup;
+    });
+  };
+  const projectSetupsAllowed = async (
+    items: CapabilityCatalogItem[],
+    namedInstance?: string,
+  ): Promise<CapabilitySetupProjection[]> => {
     const availableServerIds = new Set<string>();
     const availableFirstPartyTools = new Set<string>();
     const acceptedServerIds = new Set<string>();
     let accountSelectionKnown = false;
+    let chatIncludes = (_serverId: string) => true;
     if (
       items.some(
         (item) =>
@@ -7475,6 +8562,9 @@ function registerCapabilityDiscoveryTools(
       )
     ) {
       const claims = exactAgentCommandContext(grant, sessionId);
+      chatIncludes = chatToolSelectionIncludes(
+        await getSession(deps.db, grant.workspaceId, sessionId),
+      );
       const attemptCatalog = await getAttemptToolCatalog(deps.db, {
         accountId: grant.accountId,
         workspaceId: grant.workspaceId,
@@ -7504,9 +8594,18 @@ function registerCapabilityDiscoveryTools(
     }
     // One read of the person's integration accounts and this chat's tool
     // selection for every definition item.
-    const integrationContext = items.some((item) => item.surfaceType === "integration_definition")
+    const allInstances = items.some((item) => item.surfaceType === "integration_definition")
       ? await integrationDefinitionSetupContext(deps, grant, sessionId)
       : null;
+    const integrationContext =
+      allInstances && namedInstance
+        ? {
+            ...allInstances,
+            instances: allInstances.instances.filter(
+              (instance) => instance.serverId === namedInstance,
+            ),
+          }
+        : allInstances;
     return await Promise.all(
       items.map((item) =>
         item.id === EXCEL_ADDIN_CAPABILITY_ID
@@ -7526,9 +8625,34 @@ function registerCapabilityDiscoveryTools(
                     accountSelectionKnown,
                     availableFirstPartyTools,
                     new Set((grant.metadata?.firstPartyMcpTools as string[] | undefined) ?? []),
+                    chatIncludes,
                   ),
       ),
     );
+  };
+  // The workspace's Dynamics environments with this caller's setup for each.
+  const dynamicsEnvironmentSetups = async (items?: readonly CapabilityCatalogItem[]) => {
+    const environments = microsoftDynamicsEnvironments(items ?? (await catalog()).items);
+    if (environments.length === 0) return [];
+    const setups = await projectSetups(environments);
+    return environments.map((item, index) => ({ item, setup: setups[index]! }));
+  };
+  // The generic Dynamics entry reflects environments already here, so an agent
+  // is not told to ask for an address of an environment that is connected.
+  // `catalogItems`: the workspace catalog when the caller already read it.
+  const setupProjections = async (
+    items: CapabilityCatalogItem[],
+    catalogItems?: readonly CapabilityCatalogItem[],
+    namedInstance?: string,
+  ) => {
+    const setups = await projectSetups(items, namedInstance);
+    const index = items.findIndex((item) => item.id === MICROSOFT_DYNAMICS_CAPABILITY_ID);
+    if (index === -1 || setups[index]!.status === "unavailable") return setups;
+    const fromEnvironments = microsoftDynamicsSetupFromEnvironments(
+      await dynamicsEnvironmentSetups(catalogItems),
+    );
+    if (fromEnvironments) setups[index] = fromEnvironments;
+    return setups;
   };
 
   server.registerTool(
@@ -7544,7 +8668,13 @@ function registerCapabilityDiscoveryTools(
     async ({ query, limit }) => {
       await authorize();
       const [current, pluginItems] = await Promise.all([catalog(), plugins()]);
-      const candidates = [...current.items, ...recommendations(), ...pluginItems];
+      // One service is offered once: a registry entry that duplicates a
+      // built-in integration this deployment offers is left out.
+      const candidates = withoutBuiltInIntegrationDuplicates([
+        ...current.items,
+        ...recommendations(),
+        ...pluginItems,
+      ]);
       const ranked = searchCapabilityCatalogItems(candidates, query, limit ?? 8);
       // A plugin installs for the whole workspace. When the catalogue also
       // offers one of its MCP servers as a connection, its setup names that
@@ -7570,13 +8700,19 @@ function registerCapabilityDiscoveryTools(
                   .map((item) => [item.id, item] as const),
               ).values(),
             ];
-      const projected = await setupProjections([...ranked.map(({ item }) => item), ...connections]);
+      const [projected, inventory] = await Promise.all([
+        setupProjections([...ranked.map(({ item }) => item), ...connections], current.items),
+        reconnectInventory(ranked.map(({ item }) => item)),
+      ]);
       const setups = projected.slice(0, ranked.length);
       const usableConnections = connections.filter(
         (_, index) => projected[ranked.length + index]!.status !== "unavailable",
       );
       for (const [index, { item }] of ranked.entries()) {
-        if (item.kind !== "plugin" || item.enabled) continue;
+        // A plugin that is only a built-in the organization turned off keeps
+        // that answer: it has no card.
+        if (item.kind !== "plugin" || item.enabled || setups[index]!.status === "unavailable")
+          continue;
         const endpoints = new Set(pluginMcpEndpointKeys(item));
         setups[index] = pluginCapabilitySetup(
           item,
@@ -7587,28 +8723,44 @@ function registerCapabilityDiscoveryTools(
             .map((connection) => ({ capabilityId: connection.id, name: connection.name })),
         );
       }
-      const matches = ranked.map(({ item, matchedOn, approximate }, index) => ({
-        capabilityId: item.id,
-        name: item.name,
-        description: item.description,
-        kind: item.kind,
-        source: item.source,
-        category: item.category,
-        tags: item.tags.slice(0, 16),
-        providerDomain: item.providerDomain,
-        authKind: item.authKind,
-        tier: item.tier,
-        matchedOn,
-        approximate,
-        setup: {
-          ...setups[index]!,
-          requiredVariables: capabilityRequiredVariables(item),
-          nextAction:
-            setups[index]!.status === "authorization_required"
-              ? { toolName: "capability_authorization_request", capabilityId: item.id }
-              : null,
-        },
-      }));
+      // A service the person can already use comes before a same-category
+      // one they would still have to connect, unless the query names it.
+      const order = connectedFirstCatalogMatchOrder(
+        ranked,
+        setups.map((setup) => setup.status === "ready"),
+      );
+      const matches = order.map((index) => {
+        const { item, matchedOn, approximate } = ranked[index]!;
+        const setup = withCapabilityReconnectSetup(
+          item,
+          setups[index]!,
+          capabilityReconnectCandidates(item, inventory),
+        );
+        return {
+          capabilityId: item.id,
+          name: item.name,
+          description: item.description,
+          kind: item.kind,
+          source: item.source,
+          category: item.category,
+          tags: item.tags.slice(0, 16),
+          providerDomain: item.providerDomain,
+          authKind: item.authKind,
+          tier: item.tier,
+          matchedOn,
+          approximate,
+          setup: {
+            ...setup,
+            requiredVariables: capabilityRequiredVariables(item),
+            ...connectInputsOf(item, setup),
+            nextAction:
+              setup.status === "authorization_required" ||
+              setup.reconnect?.some((account) => account.reconnectHere)
+                ? { toolName: "capability_authorization_request", capabilityId: item.id }
+                : null,
+          },
+        };
+      });
       // A miss must not read as "this integration does not exist" while the
       // workspace catalog has entries: return the closest names, clearly
       // labelled as suggestions rather than matches.
@@ -7641,28 +8793,157 @@ function registerCapabilityDiscoveryTools(
     {
       description:
         (deps.settings.githubPersonalOauthEnabled
-          ? "Show a Connect card in this chat for a suitable capability returned by capability_catalog_search with setup.nextAction. Supply its capability ID and a brief rationale explaining how it helps the task; no separate confirmation is needed before showing the card. Requesting setup needs no integration-management permission and grants no access. The authenticated human completes setup through the card; never ask them to paste credentials into chat. Do not request another card for the same pending setup, or for a candidate reported ready or unavailable. GitHub App (api:github-app), Your GitHub (api:github-personal) and Connected Machine (api:connected-machine) are exceptions: when already connected their card is still shown, listing repositories or machines the person can use in this chat. For 'connect my GitHub' or 'do it as me' use api:github-personal; for 'install the GitHub app' use api:github-app. Use api:connected-machine when the person should connect their own computer: the card gives them a one-line connect command and the Opengeni Browser Chrome extension link; never paste an enroll token into the chat yourself."
-          : "Show a Connect card in this chat for a suitable capability returned by capability_catalog_search with setup.nextAction. Supply its capability ID and a brief rationale explaining how it helps the task; no separate confirmation is needed before showing the card. Requesting setup needs no integration-management permission and grants no access. The authenticated human completes setup through the card; never ask them to paste credentials into chat. Do not request another card for the same pending setup, or for a candidate reported ready or unavailable. GitHub App (api:github-app) and Connected Machine (api:connected-machine) are exceptions: when already connected their card is still shown, listing repositories or machines the person can use in this chat. Use api:connected-machine when the person should connect their own computer: the card gives them a one-line connect command and the Opengeni Browser Chrome extension link; never paste an enroll token into the chat yourself.") +
+          ? connectCardLead +
+            "Supply its capability ID and a brief rationale explaining how it helps the task; no separate confirmation is needed before showing the card. Requesting setup needs no integration-management permission and grants no access. The authenticated human completes setup through the card; never ask them to paste credentials into chat. Do not request another card for the same pending setup, or for a candidate reported ready or unavailable. GitHub App (api:github-app), Your GitHub (api:github-personal) and Connected Machine (api:connected-machine) are exceptions: when already connected their card is still shown, listing repositories or machines the person can use in this chat. For 'connect my GitHub' or 'do it as me' use api:github-personal; for 'install the GitHub app' use api:github-app. Use api:connected-machine when the person should connect their own computer: the card gives them a one-line connect command and the " +
+            browserExtension(deps.settings).name +
+            " Chrome extension link; never paste an enroll token into the chat yourself."
+          : connectCardLead +
+            "Supply its capability ID and a brief rationale explaining how it helps the task; no separate confirmation is needed before showing the card. Requesting setup needs no integration-management permission and grants no access. The authenticated human completes setup through the card; never ask them to paste credentials into chat. Do not request another card for the same pending setup, or for a candidate reported ready or unavailable. GitHub App (api:github-app) and Connected Machine (api:connected-machine) are exceptions: when already connected their card is still shown, listing repositories or machines the person can use in this chat. Use api:connected-machine when the person should connect their own computer: the card gives them a one-line connect command and the " +
+            browserExtension(deps.settings).name +
+            " Chrome extension link; never paste an enroll token into the chat yourself.") +
         (secretsSelected
           ? ' For a single password, API key or code for a service with no connector here, ask with a kind: "secret" question in request_human_input instead; you get a saved reference back.'
           : ""),
       inputSchema: {
         capabilityId: z4.string().min(1).max(512),
         rationale: z4.string().min(1).max(2000),
+        connectionId: z4
+          .string()
+          .uuid()
+          .optional()
+          .describe(
+            "When setup.reconnect lists accounts that stopped working: the connectionId of the one to reconnect. The card then reconnects that same account.",
+          ),
+        inputs: z4
+          .record(z4.string().min(1).max(64), z4.string().max(2048))
+          .optional()
+          .describe(
+            "When setup.connectInputs lists values the card asks for: those the person already gave, by id. The card shows them filled in.",
+          ),
       },
     },
-    async ({ capabilityId, rationale }) => {
+    async ({ capabilityId, rationale, connectionId, inputs }, extra) => {
+      // No values is the same as no inputs.
+      const suppliedInputs = inputs && Object.keys(inputs).length > 0 ? inputs : undefined;
       await authorize();
+      // Tool discovery shows a card for a search that clearly names one
+      // integration; it shows that card at most once per chat.
+      const fromDiscovery = extra?._meta?.[TOOL_DISCOVERY_CARD_META_KEY] === true;
       const current = await catalog();
-      const item =
-        [...current.items, ...recommendations()].find(
-          (candidate) => candidate.id === capabilityId,
-        ) ?? (await marketplacePluginCapabilityItem(deps.db, grant.workspaceId, capabilityId));
-      if (!item || !capabilityCatalogItemIsTrustedForExposure(item)) {
-        throw new Error("Unknown or untrusted capability; search the catalog again.");
+      // What the card's message adds about connections already here.
+      let alsoHere = "";
+      // The agent's inputs chose an existing connection instead of a card field.
+      let inputsConsumed = false;
+      // The agent's inputs name a connection not here yet: the card asks for
+      // it even when another connection of the entry is ready.
+      let anotherConnection = false;
+      const listed = [...current.items, ...recommendations()];
+      // A source named by the id it runs under: its entry, and the account
+      // it names, which setup answers for instead of a sibling account.
+      let namedSource: CapabilitySource | undefined;
+      let item =
+        listed.find((candidate) => candidate.id === capabilityId) ??
+        (await marketplacePluginCapabilityItem(deps.db, grant.workspaceId, capabilityId));
+      if (!item) {
+        namedSource = await capabilitySource(capabilityId, listed);
+        item = namedSource?.item;
       }
-      const [setup] = await setupProjections([item]);
-      if (!setup) throw new Error("Capability setup projection is unavailable.");
+      if (!item || !capabilityCatalogItemIsTrustedForExposure(item)) {
+        throw new ToolArgumentError("Unknown or untrusted capability; search the catalog again.");
+      }
+      // A registry entry for a service this deployment connects through its
+      // built-in integration gets the built-in's card.
+      item = builtInIntegrationDuplicated(item, listed) ?? item;
+      // Each Dynamics connection is one customer environment. An environment
+      // already here answers for the generic entry: ready when this caller can
+      // use it, else its own card (which needs no address) when it is the only
+      // one. Otherwise the card needs the environment's address, which only
+      // the person knows.
+      if (item.id === MICROSOFT_DYNAMICS_CAPABILITY_ID) {
+        const [own] = await projectSetups([item]);
+        if (own?.status === "unavailable")
+          return json({
+            capabilityId: item.id,
+            status: "unavailable",
+            cardShown: false,
+            message: own.detail,
+          });
+        const environments = await dynamicsEnvironmentSetups(current.items);
+        const fromEnvironments = microsoftDynamicsSetupFromEnvironments(environments);
+        // Inputs that name an environment already here answer with that
+        // environment. Inputs that name another one, or can't be used, get
+        // the card that asks for it.
+        const named = suppliedInputs
+          ? capabilityConnectEndpoint(item.surfaceType, suppliedInputs)
+          : null;
+        const namedHere =
+          named && "endpointUrl" in named
+            ? environments.find(
+                ({ item: environment }) =>
+                  (environment.mcpUrl ?? environment.endpointUrl) === named.endpointUrl,
+              )
+            : undefined;
+        if (namedHere) {
+          item = namedHere.item;
+          inputsConsumed = true;
+        } else if (suppliedInputs) {
+          anotherConnection = true;
+        } else {
+          if (fromEnvironments?.status === "ready")
+            return json({
+              capabilityId: item.id,
+              status: "ready",
+              cardShown: false,
+              message: fromEnvironments.detail,
+            });
+          // The only environment this person can still connect needs no
+          // address.
+          const connectable = environments.filter(
+            ({ setup }) => setup.status === "authorization_required",
+          );
+          if (connectable.length === 1) item = connectable[0]!.item;
+          else if (fromEnvironments) alsoHere = ` ${fromEnvironments.detail}`;
+        }
+      }
+      const [[projected], inventory] = await Promise.all([
+        setupProjections([item], undefined, namedSource?.instanceServerId),
+        reconnectInventory([item]),
+      ]);
+      if (!projected) throw new Error("Capability setup projection is unavailable.");
+      const setup: CapabilitySetupProjection =
+        anotherConnection && projected.status === "ready"
+          ? { status: "authorization_required", action: "connect", detail: projected.detail }
+          : projected;
+      // An account of this entry that stopped working is reconnected in place:
+      // a first-time Connect cannot replace it. The agent names the one the
+      // task needs; without a name, the only one here is used while no
+      // account is ready for this turn.
+      const candidates = capabilityReconnectCandidates(item, inventory);
+      let reconnect: ConnectionNeedingReconnect | undefined;
+      // The account a named source runs as is the one to reconnect.
+      const namedReconnect = namedSource?.connectionId
+        ? candidates.find((candidate) => candidate.connectionId === namedSource!.connectionId)
+        : undefined;
+      if (connectionId !== undefined) {
+        reconnect = candidates.find((candidate) => candidate.connectionId === connectionId);
+        if (!reconnect)
+          throw new ToolArgumentError(
+            `That connectionId is not an account of ${item.name} that stopped working. ${reconnectChoices(item, candidates)}`,
+          );
+      } else if (namedReconnect) {
+        reconnect = namedReconnect;
+      } else if (setup.status !== "ready") {
+        const here = candidates.filter((candidate) => candidate.addedHere);
+        if (here.length > 1)
+          throw new ToolArgumentError(
+            `Several ${item.name} accounts stopped working. ${reconnectChoices(item, here)}`,
+          );
+        reconnect = here[0];
+      }
+      if (reconnect && !reconnect.addedHere)
+        throw new Error(
+          `${reconnect.account} was added in another workspace, so a card here can't reconnect it. Tell the person to reconnect it from Connections in the workspace where it was added.`,
+        );
       // GitHub is the one capability whose card stays useful once connected:
       // it lists the shared repositories with a "Use" action that attaches one
       // to this chat, so a ready GitHub still gets its card.
@@ -7673,17 +8954,19 @@ function registerCapabilityDiscoveryTools(
       // chat" and can connect another, so it is shown when machines exist too.
       const machineCardWhenReady =
         setup.status === "ready" && item.id === CONNECTED_MACHINE_CAPABILITY_ID;
-      if (setup.status === "ready" && !githubCardWhenReady && !machineCardWhenReady) {
+      if (setup.status === "ready" && !githubCardWhenReady && !machineCardWhenReady && !reconnect) {
         return json({
           capabilityId: item.id,
           status: "ready",
+          cardShown: false,
           message: setup.detail,
         });
       }
-      if (setup.status === "unavailable") {
+      if (setup.status === "unavailable" && !reconnect) {
         return json({
           capabilityId: item.id,
           status: "unavailable",
+          cardShown: false,
           message: setup.detail,
         });
       }
@@ -7707,48 +8990,112 @@ function registerCapabilityDiscoveryTools(
       const personCannotConnect =
         person !== null &&
         inChatCapabilitySetup(person, item.id, item, memberIntegrationSetup).kind === "unavailable";
-      const eventId = await appendCapabilityCardEvent(deps, grant, sessionId, {
-        item,
-        action: setup.action ?? "connect",
-        rationale,
+      // A card for a new connection asks for the entry's connect-time inputs,
+      // filled in with what the agent passed when that is usable.
+      const declaredInputs = reconnect ? null : capabilityConnectInputs(item.surfaceType);
+      const supplied = declaredInputs && suppliedInputs ? suppliedInputs : null;
+      const suppliedEndpoint = supplied
+        ? capabilityConnectEndpoint(item.surfaceType, supplied)
+        : null;
+      const cardInputs = declaredInputs?.map((input) => {
+        const value = supplied?.[input.id]?.trim();
+        return {
+          ...input,
+          ...(value && suppliedEndpoint && "endpointUrl" in suppliedEndpoint ? { value } : {}),
+        };
       });
+      const { eventId, alreadyShown } = await appendCapabilityCardEvent(deps, grant, sessionId, {
+        item,
+        action: reconnect ? "connect" : (setup.action ?? "connect"),
+        rationale,
+        ...(reconnect ? { reconnect } : {}),
+        ...(cardInputs ? { inputs: cardInputs } : {}),
+        // Tool discovery's card is not posted again until the person writes.
+        // A model call always posts: a card whose state changed (a machine
+        // just connected) is worth showing again.
+        ...(fromDiscovery ? { once: "since_latest_message" as const } : {}),
+      });
+      // Every result says whether a card is in the chat, so a caller can
+      // never report one that was not shown. A card already there keeps the
+      // status and guidance it would have had, and says it was not reposted.
+      const shown = { cardShown: eventId !== null, ...(alreadyShown ? { alreadyShown } : {}) };
+      const inputsUnused =
+        suppliedInputs && !declaredInputs && !inputsConsumed
+          ? " The inputs you passed were not used: this card asks for none."
+          : "";
+      const posted = (body: { message: string } & Record<string, unknown>) =>
+        json({
+          ...body,
+          message: `${
+            alreadyShown
+              ? `${body.message.replace(" was posted", " is already in this chat")} It was not posted again.`
+              : body.message
+          }${inputsUnused}`,
+        });
+      if (reconnect) {
+        return posted({
+          capabilityId: item.id,
+          status: "authorization_requested",
+          action: "connect",
+          connectionId: reconnect.connectionId,
+          eventId,
+          ...shown,
+          message: personCannotConnect
+            ? `The card was posted, but this person can't reconnect ${item.name} from here: their access doesn't allow it, and the card tells them so. Tell them ${reconnect.account} stopped working on ${connectionReconnectDay(reconnect.since)} and that whoever manages this app has to reconnect it. Nothing is reconnected.`
+            : `The card to reconnect ${capabilityReconnectAccountLabel(item, reconnect)} was posted. It signs in again to that same account, which stopped working on ${connectionReconnectDay(reconnect.since)}; nothing is reconnected yet. Tell the person plainly that it stopped working and that the card reconnects it. It works from their next message after reconnecting.`,
+        });
+      }
       if (machineCardWhenReady) {
-        return json({
+        return posted({
           capabilityId: item.id,
           status: "ready",
           eventId,
-          message: `${setup.detail} The Connected Machine card is in this chat: the person can choose a machine for this chat or connect another. Chrome needs the browser extension (${browserExtension(deps.settings).installUrl}) on a connected machine.`,
+          ...shown,
+          message: connectedMachineCardReadyMessage(
+            await personConnectedMachines(deps, grant, sessionId),
+            browserExtensionForAgents(deps.settings),
+          ),
         });
       }
       if (githubCardWhenReady) {
-        return json({
+        return posted({
           capabilityId: item.id,
           status: "ready",
           eventId,
+          ...shown,
           message:
             item.id === PERSONAL_GITHUB_CAPABILITY_ID
-              ? `${setup.detail} The Your GitHub card is in this chat: the person can choose which repositories Opengeni may use as them.`
+              ? `${setup.detail} The Your GitHub card is in this chat: the person can choose which repositories the agent may use as them.`
               : `${setup.detail} The GitHub card is in this chat: the person picks a repository with its "Use" button, which attaches it to this chat.`,
         });
       }
-      return json({
+      // The connector isn't on here, and its card uses the person's own login.
+      const notEnabled =
+        setup.status === "authorization_required" && setup.reason === "not_enabled";
+      return posted({
         capabilityId: item.id,
         status: "authorization_requested",
         action: setup.action,
+        ...(notEnabled ? { reason: "not_enabled" } : {}),
         eventId,
+        ...shown,
         message: personCannotConnect
           ? item.kind === "plugin"
             ? `The card was posted, but this person can't install the ${item.name} plugin: installing plugins needs permission to manage this workspace's plugins, and the card tells them so. Don't ask them to use the card. Tell them a workspace admin has to install it. Nothing is installed.`
             : `The card was posted, but this person can't connect ${item.name} from here: their access doesn't allow it, and the card tells them so. Don't ask them to use the card or sign in. Tell them that whoever manages this app has to allow it first. Nothing is connected.`
-          : item.id === CONNECTED_MACHINE_CAPABILITY_ID
-            ? "The Connected Machine card was posted. It shows the person what to do, so do not describe its buttons or steps; nothing is connected yet. Do not paste an enroll token into the chat."
-            : item.id === EXCEL_ADDIN_CAPABILITY_ID
-              ? "The Excel add-in card was posted with its install link and steps, so do not repeat them; no workbook is connected yet. excel_run works once the person opens the add-in in their workbook."
-              : item.surfaceType === "integration_definition"
-                ? integrationDefinitionCardPostedMessage(item)
-                : item.kind === "plugin"
-                  ? `The ${item.name} plugin card was posted. The person reviews what it adds and installs it for the workspace; nothing is installed yet. Once they do, its Skills are yours from your next turn, and its MCP servers may still need connecting: search the catalog for them then.`
-                  : "The recommendation was posted for human confirmation. No access has been granted yet.",
+          : notEnabled
+            ? `The card was posted. ${item.name} isn't turned on in this workspace yet; the card offers to use the person's existing ${item.name} login here, with no new sign-in, and turns ${item.name} on here for each person's own account. Nothing is turned on yet. Don't ask them to sign in again. If the card says only an admin can turn it on, tell them a workspace admin has to turn ${item.name} on. ${SETUP_CARD_CONTINUES}`
+            : item.id === CONNECTED_MACHINE_CAPABILITY_ID
+              ? "The Connected Machine card was posted. It shows the person what to do, so do not describe its buttons or steps; nothing is connected yet. Do not paste an enroll token into the chat."
+              : item.id === EXCEL_ADDIN_CAPABILITY_ID
+                ? "The Excel add-in card was posted with its install link and steps, so do not repeat them; no workbook is connected yet. excel_run works once the person opens the add-in in their workbook."
+                : declaredInputs
+                  ? `The card was posted. It asks the person for the ${declaredInputs.map((input) => input.label.toLowerCase()).join(" and ")}, then signs them in; nothing is connected yet.${suppliedEndpoint && "problem" in suppliedEndpoint ? ` What you passed was not filled in: ${suppliedEndpoint.problem}` : ""} ${SETUP_CARD_CONTINUES}${alsoHere}`
+                  : item.surfaceType === "integration_definition"
+                    ? integrationDefinitionCardPostedMessage(item)
+                    : item.kind === "plugin"
+                      ? `The ${item.name} plugin card was posted. The person reviews what it adds and installs it for the workspace; nothing is installed yet. Once they do, its Skills are yours from your next turn, and its MCP servers may still need connecting: search the catalog for them then.`
+                      : `The recommendation was posted for human confirmation. No access has been granted yet. ${SETUP_CARD_CONTINUES}`,
       });
     },
   );
@@ -7765,6 +9112,9 @@ function registerCapabilityDiscoveryTools(
           .url()
           .max(2048)
           .refine((url) => {
+            // An unreadable Dynamics address is answered with what to paste instead.
+            if (microsoftDynamicsMcpEndpoint(url) || microsoftDynamicsAddressProblem(url))
+              return true;
             const parsed = new URL(url);
             return (
               parsed.protocol === "https:" &&
@@ -7816,8 +9166,31 @@ function registerCapabilityDiscoveryTools(
           .optional(),
       },
     },
-    async ({ name, endpointUrl, rationale, ownership, mcpSetup }) => {
+    async ({ name, endpointUrl: suppliedEndpointUrl, rationale, ownership, mcpSetup }) => {
       await authorize();
+      // A Dynamics environment address becomes its connection endpoint and
+      // signs in through Microsoft; say plainly when this deployment can't.
+      const dynamics = microsoftDynamicsMcpEndpoint(suppliedEndpointUrl);
+      const addressProblem = dynamics ? null : microsoftDynamicsAddressProblem(suppliedEndpointUrl);
+      if (
+        dynamics ||
+        addressProblem ||
+        (name.trim().toLowerCase() === MICROSOFT_DYNAMICS_CONNECTION_NAME.toLowerCase() &&
+          looksLikeMicrosoftDynamicsPage(suppliedEndpointUrl))
+      ) {
+        const unavailable = microsoftDynamicsSetupProblem(
+          deps.settings,
+          dynamics?.product ?? null,
+          addressProblem,
+        );
+        if (unavailable) return json({ status: "unavailable", message: unavailable });
+      }
+      const endpointUrl = dynamics
+        ? dynamics.mcpUrl
+        : mcpSetup
+          ? suppliedEndpointUrl
+          : canonicalMcpEndpointUrl(suppliedEndpointUrl);
+      if (dynamics) mcpSetup = undefined;
       const payload = ToolAuthNeededPayload.parse({
         serverId: "opengeni",
         toolName: "custom_mcp_setup_request",
@@ -7868,7 +9241,7 @@ function registerCapabilityDiscoveryTools(
         claims.callerTurnId,
         claims.callerExecutionGeneration,
         claims.callerAttemptId,
-        [{ type: "tool.auth_needed", payload }],
+        withConnectionCardNotice([{ type: "tool.auth_needed" as const, payload }]),
       );
       if (!appended.accepted) {
         throw new Error("The calling turn was replaced before the setup request committed.");
@@ -7877,8 +9250,8 @@ function registerCapabilityDiscoveryTools(
         status: "setup_requested",
         eventId: appended.events[0]?.id ?? null,
         message: mcpSetup
-          ? "The prepared connection card was posted. The person enters only the missing key in its protected fields. No server was added or contacted."
-          : "The human review card was posted. No server was added or contacted.",
+          ? `The prepared connection card was posted. The person enters only the missing key in its protected fields. No server was added or contacted. ${SETUP_CARD_CONTINUES}`
+          : `The human review card was posted. No server was added or contacted. ${SETUP_CARD_CONTINUES}`,
       });
     },
   );
@@ -7908,7 +9281,26 @@ async function capabilitySetupProjection(
   accountSelectionKnown: boolean,
   availableFirstPartyTools: ReadonlySet<string>,
   selectedFirstPartyTools: ReadonlySet<string>,
+  chatIncludes: (serverId: string) => boolean = () => true,
 ): Promise<CapabilitySetupProjection> {
+  // The rule the Capabilities page uses to hide such entries: no card could
+  // finish a connection this deployment cannot start.
+  if (deploymentCannotConnect(item)) {
+    return {
+      status: "unavailable",
+      action: null,
+      detail:
+        item.runtime.notes ??
+        "New connections to this integration are not available on this deployment.",
+    };
+  }
+  if (item.id === MICROSOFT_DYNAMICS_CAPABILITY_ID) {
+    return {
+      status: "authorization_required",
+      action: "connect",
+      detail: MICROSOFT_DYNAMICS_SETUP_DETAIL,
+    };
+  }
   if (item.surfaceType === "first_party_onepassword") {
     // 1Password is connected and its vaults linked in Settings > Secrets; the
     // agent reaches linked vaults through secret references, not tools.
@@ -7975,7 +9367,10 @@ async function capabilitySetupProjection(
       return {
         status: "ready",
         action: null,
-        detail: "Machines are connected to this workspace; sandboxes_list shows which are online.",
+        // sandboxes_list is a workspace admin tool; the card lists them too.
+        detail: selectedFirstPartyTools.has("sandboxes_list")
+          ? "Machines are connected to this workspace; sandboxes_list shows which are online."
+          : "Machines are connected to this workspace.",
       };
     }
     return {
@@ -8030,6 +9425,14 @@ async function capabilitySetupProjection(
         status: "ready",
         action: null,
         detail: "This capability has tools available in this turn.",
+      };
+    }
+    if (item.runtime.mcpServerId && !chatIncludes(item.runtime.mcpServerId)) {
+      return {
+        status: "unavailable",
+        action: null,
+        detail:
+          "This integration is enabled, but this chat's tool selection leaves it out. Include it in the chat's tools, then send a new message. This does not mean the account is disconnected; do not request reconnection based on missing tools alone.",
       };
     }
     if (
@@ -8098,11 +9501,43 @@ async function appendCapabilityCardEvent(
     action: "connect" | "add_credentials" | "enable";
     rationale: string;
     toolName?: string;
+    /** The account that stopped working which this card reconnects. */
+    reconnect?: ConnectionNeedingReconnect;
+    /** The connect-time inputs the card asks for, with the agent's values. */
+    inputs?: NonNullable<ToolAuthNeededPayload["capability"]>["inputs"];
+    /**
+     * Post the card only when no current card of the same kind for the
+     * capability is already shown in this turn, or (`since_latest_message`)
+     * since the person's latest message; `alreadyShown` then names that card.
+     */
+    once?: "turn" | "since_latest_message";
   },
-): Promise<string | null> {
+): Promise<{ eventId: string | null; alreadyShown: boolean }> {
   const { item } = input;
   const claims = exactAgentCommandContext(grant, sessionId);
   const payload = capabilityCardPayload(item, input);
+  if (input.once) {
+    const once = await appendTurnCapabilityCardOnce(
+      deps.db,
+      grant.workspaceId,
+      sessionId,
+      claims.callerTurnId,
+      claims.callerExecutionGeneration,
+      claims.callerAttemptId,
+      item.id,
+      { type: "tool.auth_needed", payload },
+      null,
+      { sinceLatestMessage: input.once === "since_latest_message" },
+    );
+    await publishDurableSessionEvents(deps.bus, grant.workspaceId, sessionId, once.events);
+    if (!once.accepted) {
+      throw new Error("The calling turn was replaced before the authorization request committed.");
+    }
+    return {
+      eventId: once.existingEventId ?? once.events[0]?.id ?? null,
+      alreadyShown: once.existingEventId !== null,
+    };
+  }
   const appended = await appendAndPublishTurnEventsFenced(
     deps.db,
     deps.bus,
@@ -8111,12 +9546,12 @@ async function appendCapabilityCardEvent(
     claims.callerTurnId,
     claims.callerExecutionGeneration,
     claims.callerAttemptId,
-    [{ type: "tool.auth_needed", payload }],
+    withConnectionCardNotice([{ type: "tool.auth_needed" as const, payload }]),
   );
   if (!appended.accepted) {
     throw new Error("The calling turn was replaced before the authorization request committed.");
   }
-  return appended.events[0]?.id ?? null;
+  return { eventId: appended.events[0]?.id ?? null, alreadyShown: false };
 }
 
 /** The `tool.auth_needed` payload that renders a capability card in the chat. */
@@ -8126,13 +9561,24 @@ function capabilityCardPayload(
     action: "connect" | "add_credentials" | "enable";
     rationale: string;
     toolName?: string;
+    reconnect?: Pick<ConnectionNeedingReconnect, "connectionId" | "ownership">;
+    inputs?: NonNullable<ToolAuthNeededPayload["capability"]>["inputs"];
   },
 ): ToolAuthNeededPayload {
   return ToolAuthNeededPayload.parse({
     serverId: item.runtime.mcpServerId ?? "opengeni",
     toolName: input.toolName ?? "capability_authorization_request",
     providerDomain: capabilityProviderDomain(item),
-    reason: "missing_connection",
+    // A card for an account that stopped working reconnects that exact
+    // connection; every other card is a first connection.
+    ...(input.reconnect
+      ? {
+          reason: "refresh_failed",
+          connectionId: input.reconnect.connectionId,
+          connectionSubjectScope:
+            input.reconnect.ownership === "personal" ? "subject" : "workspace",
+        }
+      : { reason: "missing_connection" }),
     capability: {
       id: item.id,
       name: item.name,
@@ -8141,6 +9587,7 @@ function capabilityCardPayload(
       action: input.action,
       rationale: input.rationale,
       requiredVariables: capabilityRequiredVariables(item),
+      ...(input.inputs?.length ? { inputs: input.inputs } : {}),
     },
   });
 }
@@ -8204,6 +9651,7 @@ async function personalGitHubStatusForGrant(
       publicOrigin: canonicalPublicOrigin(deps.settings.publicBaseUrl),
       requestOrigin,
     }),
+    workflowOffered: personalGitHubOffersWorkflowScope(deps.settings),
     person: deps.settings.githubPersonalOauthEnabled
       ? await personalGitHubPersonForGrant(deps.db, grant, sessionId)
       : null,
@@ -8214,14 +9662,21 @@ async function personalGitHubStatusForGrant(
           subjectId,
         }),
       ),
-    loadRepositoryCount: async (subjectId, connection) => {
+    loadRepositoryChoice: async (subjectId, connection) => {
       const state = await getPersonalGitHubRepositorySelectionState(deps.db, {
         accountId: grant.accountId,
         originWorkspaceId: connection.workspaceId,
         subjectId,
         connectionId: connection.id,
       });
-      return state ? state.repositories.length : null;
+      if (!state) return null;
+      return {
+        repositoryCount: state.repositories.length,
+        // A mode saved while the deployment allowed it is not used once it no longer does.
+        allRepositoriesAccess: deps.settings.githubPersonalAllRepositoriesEnabled
+          ? (state.allRepositoriesAccess ?? null)
+          : null,
+      };
     },
   });
 }
@@ -8238,7 +9693,7 @@ function registerGitHubConnectTool(
     "github_connect_link",
     {
       description: deps.settings.githubPersonalOauthEnabled
-        ? `Report both GitHub identities and their setup links. ${GITHUB_IDENTITIES_GUIDANCE} The personal field covers the person's own account: connected, login and repositoryCount, or connectUrl to give them when it is not connected (manageUrl opens their repository chooser). The other fields are the Opengeni app: truthful workspace binding status, installations, and for a caller with github:manage a fresh installUrl (also linkUrl) to install it on another organization or account. ${GITHUB_APP_SETTINGS_GUIDANCE} When unclear, explain the difference in one or two sentences. On personal repositories, use github_personal__* tools and plain git; gh and raw GitHub API calls do not act as the person. Never returns tokens.`
+        ? `Report both GitHub identities and their setup links. ${githubIdentitiesGuidance(deps.settings.githubPersonalAllRepositoriesEnabled)} The personal field covers the person's own account: connected, login${deps.settings.githubPersonalAllRepositoriesEnabled ? ", repositoryCount (their chosen list) and allRepositories" : " and repositoryCount"}, or connectUrl to give them when it is not connected (manageUrl opens their repository chooser).${deps.settings.githubPersonalAllRepositoriesEnabled ? " When allRepositories.enabled, any repository the person can reach on GitHub is usable as them up to allRepositories.access, without choosing it first." : ""} The other fields are the workspace's GitHub app: truthful workspace binding status, installations, and for a caller with github:manage a fresh installUrl (also linkUrl) to install it on another organization or account. ${GITHUB_APP_SETTINGS_GUIDANCE} When unclear, explain the difference in one or two sentences. On personal repositories mounted in a managed sandbox, git and gh act as the person; elsewhere use github_personal__* tools. Never returns tokens.`
         : `Report truthful GitHub App workspace binding status and, for a human grant with github:manage, return the fresh GitHub owner-consent link. ${GITHUB_APP_SETTINGS_GUIDANCE} Server App configuration alone is never reported as a usable binding. Personal GitHub sign-in is not enabled on this deployment (personal.status is disabled).`,
       inputSchema: {},
     },
@@ -8257,6 +9712,7 @@ function registerGitHubConnectTool(
           status: "unknown",
           login: null,
           repositoryCount: null,
+          allRepositories: null,
           connectUrl: null,
           manageUrl: null,
           note: "Your GitHub status could not be read right now; try again.",
@@ -8431,7 +9887,7 @@ const SESSION_DISCOVERY_UUID =
 
 function normalizeSessionDiscoveryTimestamp(value: string, label: string): string {
   if (!SESSION_DISCOVERY_TIMESTAMP.test(value) || Number.isNaN(new Date(value).getTime())) {
-    throw new Error(`sessions_list ${label} must be an ISO UTC date-time`);
+    throw new ToolArgumentError(`sessions_list ${label} must be an ISO UTC date-time`);
   }
   // Preserve up to six fractional digits. Converting through JS Date would
   // discard PostgreSQL microseconds and can skip equal-millisecond rows.
@@ -8440,11 +9896,13 @@ function normalizeSessionDiscoveryTimestamp(value: string, label: string): strin
 
 function normalizeSessionDiscoveryRevision(value: string, label: string): string {
   if (!SESSION_DISCOVERY_REVISION.test(value)) {
-    throw new Error(`sessions_list ${label} must be a decimal activity revision`);
+    throw new ToolArgumentError(`sessions_list ${label} must be a decimal activity revision`);
   }
   const revision = BigInt(value);
   if (revision > SESSION_DISCOVERY_REVISION_MAX) {
-    throw new Error(`sessions_list ${label} exceeds the database activity revision range`);
+    throw new ToolArgumentError(
+      `sessions_list ${label} exceeds the database activity revision range`,
+    );
   }
   return revision.toString();
 }
@@ -8471,7 +9929,7 @@ export function decodeSessionDiscoveryCursor(value: string): SessionDiscoveryCur
         (originSiteId !== null &&
           (typeof originSiteId !== "string" || !SESSION_DISCOVERY_UUID.test(originSiteId)))
       ) {
-        throw new Error("invalid cursor fields");
+        throw new ToolArgumentError("invalid cursor fields");
       }
       decoded = {
         v: originSiteId ? 4 : orderBy === "relevance" ? 3 : 2,
@@ -8566,7 +10024,7 @@ export function decodeSessionDiscoveryCursor(value: string): SessionDiscoveryCur
       typeof parsed.id !== "string" ||
       !SESSION_DISCOVERY_UUID.test(parsed.id)
     ) {
-      throw new Error("invalid cursor fields");
+      throw new ToolArgumentError("invalid cursor fields");
     }
     if (
       relevance &&
@@ -8575,10 +10033,10 @@ export function decodeSessionDiscoveryCursor(value: string): SessionDiscoveryCur
         typeof parsed.filterHash !== "string" ||
         !/^[0-9a-f]{64}$/.test(parsed.filterHash))
     ) {
-      throw new Error("invalid relevance cursor fields");
+      throw new ToolArgumentError("invalid relevance cursor fields");
     }
     if (!relevance && (parsed.sortRank !== undefined || parsed.filterHash !== undefined)) {
-      throw new Error("chronological cursor cannot carry relevance fields");
+      throw new ToolArgumentError("chronological cursor cannot carry relevance fields");
     }
     const sortAt = normalizeSessionDiscoveryTimestamp(parsed.sortAt, "cursor sortAt");
     const snapshotAt = normalizeSessionDiscoveryTimestamp(parsed.snapshotAt, "cursor snapshotAt");
@@ -8587,7 +10045,9 @@ export function decodeSessionDiscoveryCursor(value: string): SessionDiscoveryCur
       "cursor sortRevision",
     );
     if (BigInt(sortRevision) >= 1n << 64n) {
-      throw new Error("cursor sortRevision exceeds the database activity revision range");
+      throw new ToolArgumentError(
+        "cursor sortRevision exceeds the database activity revision range",
+      );
     }
     const snapshotRevision = normalizeSessionDiscoveryRevision(
       parsed.snapshotRevision,
@@ -8598,10 +10058,10 @@ export function decodeSessionDiscoveryCursor(value: string): SessionDiscoveryCur
         ? null
         : normalizeSessionDiscoveryRevision(parsed.updatedAfter, "cursor updatedAfter");
     if (normalizedUpdatedAfter !== null && parsed.orderBy !== "updatedAt") {
-      throw new Error("incremental cursor requires updatedAt order");
+      throw new ToolArgumentError("incremental cursor requires updatedAt order");
     }
     if (parsed.orderBy === "createdAt" && (sortRevision !== "0" || snapshotRevision !== "0")) {
-      throw new Error("creation cursor cannot carry activity revisions");
+      throw new ToolArgumentError("creation cursor cannot carry activity revisions");
     }
     const orderBy: SessionDiscoveryOrderBy = relevance
       ? "relevance"
@@ -8619,7 +10079,7 @@ export function decodeSessionDiscoveryCursor(value: string): SessionDiscoveryCur
       ...(isV4 ? { originSiteId: parsed.originSiteId as string } : {}),
     };
   } catch {
-    throw new Error("sessions_list cursor is invalid");
+    throw new ToolArgumentError("sessions_list cursor is invalid");
   }
 }
 
@@ -8926,7 +10386,7 @@ export function capSessionDiscoveryPage(
 function parseMcpDate(raw: string, label: string): Date {
   const date = new Date(raw);
   if (Number.isNaN(date.getTime())) {
-    throw new Error(`${label} must be an ISO date-time`);
+    throw new ToolArgumentError(`${label} must be an ISO date-time`);
   }
   return date;
 }

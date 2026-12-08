@@ -13,7 +13,7 @@ use std::time::Duration;
 use compute_core::{HostPolicy, SandboxId};
 use compute_engine::{
     CancellationToken, Completion, Engine, EngineError, ErrorKind, Found, LastWords, MemoryProfile,
-    MemorySource, MemoryStats, RestoreFiles, SnapshotFiles, SnapshotKind, VmSpec, Writes,
+    MemorySource, MemoryStats, Readable, RestoreFiles, SnapshotFiles, SnapshotKind, VmSpec, Writes,
 };
 use compute_host::client::Client;
 use compute_host::protocol::{
@@ -35,6 +35,7 @@ mod disk_reading;
 mod disk_relief;
 mod fleet;
 mod images;
+mod kernel;
 mod link;
 mod memory;
 mod observe;
@@ -46,9 +47,11 @@ mod requests;
 #[path = "../support/required.rs"]
 mod required;
 mod restart;
+mod restart_in_place;
 mod roots;
 mod sleep;
 mod stopped;
+mod stuck_disk;
 
 /// Bytes of fake guest memory that hold its value. A memory image is as long
 /// as the sandbox's memory, so the rest of it is a hole.
@@ -102,6 +105,11 @@ struct World {
     /// Restores still to refuse as a VMM does when it cannot load an image
     /// (with a memory-lost error), whatever the image holds.
     refuse_restores: Mutex<usize>,
+    /// While set, this host is of another kind than the one that made any
+    /// image: the engine says so of every runtime it is asked about, and
+    /// refuses every restore, as a VMM does an image whose processor state
+    /// does not fit.
+    another_kind: AtomicBool,
     resumes: AtomicUsize,
     adopted: AtomicUsize,
     /// While set, every resume is refused before the guest runs.
@@ -206,6 +214,9 @@ struct World {
     /// While set, a guest asked to write its disks out answers only once
     /// it is cleared, as one still trimming its disk.
     syncs_held: AtomicBool,
+    /// While set, a guest asked to write its disks out does not say it
+    /// did, as one that cannot.
+    syncs_refused: AtomicBool,
     /// While set, a paused VM's guest takes no connection, as with a real
     /// VMM, whose guest's processors do not run while it is paused.
     paused_take_nothing: AtomicBool,
@@ -550,6 +561,12 @@ async fn guest(listener: UnixListener, state: GuestState) {
                     while state.world.syncs_held.load(Ordering::SeqCst) {
                         sleep(Duration::from_millis(5)).await;
                     }
+                    if state.world.syncs_refused.load(Ordering::SeqCst) {
+                        if write.write_all(b"cannot\n").await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
                 }
                 let Some(reply) = state.answer(&line, &mut flood) else {
                     break;
@@ -833,6 +850,16 @@ impl Engine for Fake {
         "fake"
     }
 
+    fn reads(&self, made_under: &str) -> Readable {
+        if self.world.another_kind.load(Ordering::SeqCst) {
+            Readable::Elsewhere(format!("{made_under} is another kind of host"))
+        } else if made_under == self.runtime() {
+            Readable::Yes
+        } else {
+            Readable::Unknown
+        }
+    }
+
     fn process_identity(&self, vm: &FakeVm) -> Result<String, EngineError> {
         Self::alive(vm, "process_identity")?;
         Ok(format!("fake-{}", vm.serial))
@@ -846,7 +873,8 @@ impl Engine for Fake {
         let refuse = {
             let mut left = self.world.refuse_restores.lock().unwrap();
             left.checked_sub(1).map(|fewer| *left = fewer)
-        };
+        }
+        .or_else(|| self.world.another_kind.load(Ordering::SeqCst).then_some(()));
         if refuse.is_some() {
             // As Firecracker does: the VMM starts, then refuses the load.
             return Err(EngineError::new(
@@ -1301,6 +1329,7 @@ impl Lab {
             first_wake_within: HostConfig::FIRST_WAKE_WITHIN,
             disk_reading: None,
             stream_idle: HostConfig::STREAM_IDLE,
+            hand_off_unwakeable: HostConfig::HAND_OFF_UNWAKEABLE,
             guest_ports: Vec::new(),
             restore_notice_port: None,
             guest_checks: compute_host::GuestChecks::DEFAULT,
@@ -1566,11 +1595,13 @@ fn vm_name(id: Id) -> String {
 const NEVER: SleepConfig = SleepConfig {
     pause_after_ms: None,
     save_after_ms: None,
+    keep_memory: false,
     archive_after_ms: None,
     drop_after_ms: None,
     evict_after_ms: None,
     forget_after_ms: None,
     compress: false,
+    earlier_compress: compute_host::protocol::Dropped,
     checkpoint_every_ms: None,
 };
 
@@ -1578,6 +1609,7 @@ const NEVER: SleepConfig = SleepConfig {
 const SAVE_IN_PLACE: SleepConfig = SleepConfig {
     pause_after_ms: Some(30),
     save_after_ms: Some(60),
+    keep_memory: true,
     ..NEVER
 };
 
@@ -1585,6 +1617,15 @@ const SAVE_IN_PLACE: SleepConfig = SleepConfig {
 const SAVE_QUICKLY: SleepConfig = SleepConfig {
     drop_after_ms: Some(90),
     ..SAVE_IN_PLACE
+};
+
+/// Pauses quickly and, as the rules of a sandbox whose memory is not kept
+/// do, ends its VM process soon after with no memory of it saved.
+const END_QUICKLY: SleepConfig = SleepConfig {
+    pause_after_ms: Some(30),
+    save_after_ms: Some(60),
+    drop_after_ms: Some(90),
+    ..NEVER
 };
 
 /// Pauses soon after the last activity.

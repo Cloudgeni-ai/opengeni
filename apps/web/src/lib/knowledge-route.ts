@@ -12,9 +12,11 @@ export type KnowledgeSubpage =
   /** Old links: Agent learning is Settings > Agent learning now, and redirects there. */
   | "learning"
   | "instructions"
-  | "identity"
   | "edit-instructions"
-  | "instructions-history";
+  | "instructions-history"
+  /** Instructions > Personal: the signed-in person's own instructions. */
+  | "edit-personal-instructions"
+  | "personal-instructions-history";
 
 export interface KnowledgeSearch {
   /** Library is the default tab. `files` and `skills` are old links. */
@@ -23,6 +25,8 @@ export interface KnowledgeSearch {
   entry?: string;
   /** An earlier revision of that entry. */
   revision?: string;
+  /** Opened from this agent's page (its Memory): the back link returns there. */
+  agent?: string;
   page?: KnowledgeSubpage;
   /** Add knowledge into this collection. */
   collection?: string;
@@ -34,6 +38,8 @@ export interface KnowledgeSearch {
   review?: boolean;
   /** Opens the Library filtered to one scope (old Documents links, Organization documents). */
   scope?: KnowledgeScopeFilter;
+  /** The Instructions tab shows the signed-in person's own instructions. */
+  instructions?: "personal";
 }
 
 export type KnowledgeScopeFilter = "organization" | "workspace" | "personal";
@@ -49,9 +55,10 @@ const SUBPAGES: readonly KnowledgeSubpage[] = [
   "edit",
   "learning",
   "instructions",
-  "identity",
   "edit-instructions",
   "instructions-history",
+  "edit-personal-instructions",
+  "personal-instructions-history",
 ];
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/u;
@@ -87,6 +94,7 @@ export function parseKnowledgeSearch(search: Record<string, unknown>): Knowledge
   const page = SUBPAGES.find((each) => each === search.page);
   const entry = id(search.entry);
   const revision = entry ? id(search.revision) : undefined;
+  const agent = entry ? id(search.agent) : undefined;
   const collection = id(search.collection);
   const file = typeof search.file === "string" && search.file ? search.file : undefined;
   const proposal =
@@ -98,11 +106,15 @@ export function parseKnowledgeSearch(search: Record<string, unknown>): Knowledge
     ...(view ? { view } : {}),
     ...(entry ? { entry } : {}),
     ...(revision ? { revision } : {}),
+    ...(agent ? { agent } : {}),
     ...(page ? { page } : {}),
     ...(collection ? { collection } : {}),
     ...(file ? { file } : {}),
     ...(proposal ? { proposal } : {}),
     ...(search.review === true ? { review: true } : {}),
     ...(scope ? { scope } : {}),
+    ...(view === "instructions" && search.instructions === "personal"
+      ? { instructions: "personal" as const }
+      : {}),
   };
 }

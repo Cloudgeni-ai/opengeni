@@ -150,7 +150,8 @@ export type ClaimedNativePushDelivery = {
   payload: {
     rule: NativePushRule;
     eventType?: string;
-    sessionId: string;
+    /** Absent from a notice about something other than a chat (1503), which carries `link`. */
+    sessionId?: string;
     workspaceId: string;
     subjectId: string;
     title?: string;
@@ -168,11 +169,22 @@ export type ClaimedNativePushDelivery = {
     callId?: string;
     ringUntil?: string;
     /**
+     * The end of a call's ring that was settled elsewhere (rule `call`, 1344):
+     * an Android phone stops ringing, with this reason.
+     */
+    callEnded?: "answeredElsewhere" | "declinedElsewhere" | "remoteEnded";
+    /**
      * An approval whose MCP server asks the person a question (1113): it is
      * answered in the app, where the question is shown, never on the lock
      * screen.
      */
     serverQuestionKind?: "confirm" | "form";
+    /**
+     * Where a tap goes for a notice about something other than a chat (1503),
+     * such as a subscription account that needs signing in again: a path in
+     * the web app.
+     */
+    link?: string;
   };
   attempts: number;
 };

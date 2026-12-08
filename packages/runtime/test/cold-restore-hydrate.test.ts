@@ -17,6 +17,16 @@ import {
 } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
 import type { ModalCreateIntent } from "../src/sandbox/providers/modal-create-boundary";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 const hydrateCalls: Uint8Array[] = [];
 const createArgs: Array<{ manifest?: unknown; snapshot?: unknown }> = [];
@@ -85,8 +95,13 @@ class FakeModalSandboxClient {
               ? "snapshot_directory"
               : null;
         const actualPersistence = snapshot?.workspacePersistence ?? expectedPersistence;
+        // The Modal provider lets a tar session mount a directory snapshot.
+        const mountedIntoTarSession =
+          expectedPersistence === "snapshot_directory" &&
+          session.state.workspacePersistence === "tar";
         if (
           expectedPersistence &&
+          !mountedIntoTarSession &&
           (actualPersistence !== expectedPersistence ||
             session.state.workspacePersistence !== expectedPersistence)
         ) {
@@ -199,6 +214,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
       establishRuntimeSandboxSessionFromEnvelope(modalSettings(), null, {
         sessionId: "create-admission-failed",
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         environment: {},
         onBeforeSandboxCreate: async () => {
           throw new Error("fence not persisted");
@@ -225,6 +241,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
         {
           sessionId: "unknown-create-fallback",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           environment: {},
           logicalFallbackSettings: modalSettings({ modalImageId: "im-logical" }),
           onBeforeSandboxCreate: async () => {
@@ -252,6 +269,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
       {
         sessionId: "prepare-before-fence",
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         environment: {},
         logicalFallbackSettings: modalSettings({ modalImageId: "im-logical" }),
         onBeforeSandboxCreate: async (_settings, intent) => {
@@ -309,6 +327,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
         {
           sessionId: "dispatch-before-failure",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           environment: {},
           logicalFallbackSettings: modalSettings({ modalImageId: "im-logical" }),
           onBeforeSandboxCreate: async () => {
@@ -575,6 +594,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
       {
         sessionId: "sess-docker-continuity",
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         backendOverride: "docker",
         environment: {},
         clientFactory: () => ({
@@ -638,6 +658,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
         {
           sessionId: "sess-docker-continuity-missing",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           backendOverride: "docker",
           environment: {},
           clientFactory: () => ({
@@ -719,7 +740,12 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
     const established = await establishSandboxSessionFromEnvelope(
       modalSettings(),
       envelopeWithArchive(SNAPSHOT_B64),
-      { sessionId: "sess-cold", recovery: "create-or-restore", environment: {} },
+      {
+        sessionId: "sess-cold",
+        recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
+        environment: {},
+      },
     );
 
     // (1) create() was called WITHOUT a `snapshot` arg (would throw on Modal).
@@ -742,13 +768,67 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
     const established = await establishSandboxSessionFromEnvelope(
       modalSettings({ modalWorkspacePersistence: "snapshot_filesystem" }),
       envelopeWithArchive(DIRECTORY_SNAPSHOT_B64),
-      { sessionId: "sess-cold-directory", recovery: "create-or-restore", environment: {} },
+      {
+        sessionId: "sess-cold-directory",
+        recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
+        environment: {},
+      },
     );
 
     expect(hydrateCalls).toHaveLength(1);
     expect(new TextDecoder().decode(hydrateCalls[0]!)).toBe(DIRECTORY_SNAPSHOT_REF);
     expect(clientPersistenceModes).toEqual(["snapshot_filesystem", "snapshot_directory"]);
     expect(established.instanceId).toBe("sb-fresh");
+    expect(established.origin).toBe("restored");
+  });
+
+  test("a directory snapshot is restored into a tar destination when the operator configured tar", async () => {
+    hydrateCalls.length = 0;
+    createArgs.length = 0;
+    clientPersistenceModes.length = 0;
+
+    const established = await establishSandboxSessionFromEnvelope(
+      modalSettings({ modalWorkspacePersistence: "tar" }),
+      envelopeWithArchive(DIRECTORY_SNAPSHOT_B64),
+      {
+        sessionId: "sess-cold-directory-tar",
+        recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
+        environment: {},
+      },
+    );
+
+    expect(createArgs).toHaveLength(1);
+    expect(hydrateCalls).toHaveLength(1);
+    expect(new TextDecoder().decode(hydrateCalls[0]!)).toBe(DIRECTORY_SNAPSHOT_REF);
+    // One client, in the configured mode: the destination never saves another
+    // native snapshot.
+    expect(clientPersistenceModes).toEqual(["tar"]);
+    expect(
+      (established.sessionState as { workspacePersistence?: unknown }).workspacePersistence,
+    ).toBe("tar");
+    expect(established.origin).toBe("restored");
+  });
+
+  test("a filesystem snapshot keeps its own mode when the operator configured tar", async () => {
+    hydrateCalls.length = 0;
+    createArgs.length = 0;
+    clientPersistenceModes.length = 0;
+
+    const established = await establishSandboxSessionFromEnvelope(
+      modalSettings({ modalWorkspacePersistence: "tar" }),
+      envelopeWithArchive(SNAPSHOT_B64),
+      {
+        sessionId: "sess-cold-filesystem-tar",
+        recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
+        environment: {},
+      },
+    );
+
+    expect(hydrateCalls).toHaveLength(0);
+    expect(clientPersistenceModes).toEqual(["tar", "snapshot_filesystem"]);
     expect(established.origin).toBe("restored");
   });
 
@@ -763,6 +843,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
         {
           sessionId: "sess-cold-inconsistent-persistence",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           environment: {},
         },
       ),
@@ -788,6 +869,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
         {
           sessionId: "sess-hydrate-replacement-order",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           environment: {},
           onSandboxCreated: async (created) => {
             createdIds.push(created.instanceId);
@@ -828,6 +910,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
           {
             sessionId: "sess-restore-rejected",
             recovery: "create-or-restore",
+            admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
             environment: {},
             onSandboxCreated: async (created) => {
               attributed.push(created.instanceId);
@@ -868,7 +951,12 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
     const established = await establishSandboxSessionFromEnvelope(
       modalSettings(),
       envelopeWithArchive(undefined),
-      { sessionId: "sess-cold-noarch", recovery: "create-or-restore", environment: {} },
+      {
+        sessionId: "sess-cold-noarch",
+        recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
+        environment: {},
+      },
     );
 
     expect(createArgs).toHaveLength(1);
@@ -898,6 +986,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
     const established = await establishRuntimeSandboxSessionFromEnvelope(settings, null, {
       sessionId: "sess-stale-rig-image",
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       environment: {},
       logicalFallbackSettings,
       clientFactory: (_backend, currentSettings) => {
@@ -951,6 +1040,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
         {
           sessionId: "sess-opensandbox-create-throttle",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           environment: {},
           backendOverride: "opensandbox",
           clientFactory: () => ({
@@ -1003,6 +1093,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
       {
         sessionId: "sess-native-mode-logical-fallback",
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         environment: {},
         logicalFallbackSettings,
         clientFactory: (_backend, currentSettings) => {
@@ -1046,6 +1137,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
           {
             sessionId: "sess-missing-selected-snapshot",
             recovery: "create-or-restore",
+            admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
             environment: {},
             logicalFallbackSettings: modalSettings({ modalImageId: "im-fallback" }),
             onSandboxCreated: async () => {
@@ -1092,7 +1184,12 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
         establishSandboxSessionFromEnvelope(
           modalSettings(),
           envelopeWithArchivePair(DIRECTORY_SNAPSHOT_B64, SNAPSHOT_PREV_B64),
-          { sessionId: "sess-hydrate-prev", recovery: "create-or-restore", environment: {} },
+          {
+            sessionId: "sess-hydrate-prev",
+            recovery: "create-or-restore",
+            admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
+            environment: {},
+          },
         ),
       ).rejects.toMatchObject({ code: "archive_hydration_failed" });
       expect(createArgs).toHaveLength(1);
@@ -1117,6 +1214,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
         {
           sessionId: "sess-hydrate-fail-closed",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           environment: {},
         },
       ).then(
@@ -1145,6 +1243,7 @@ describe("cold-restore archive+hydrate (sandbox-file-persistence)", () => {
         establishSandboxSessionFromEnvelope(modalSettings(), envelopeWithArchive(TAR_B64), {
           sessionId: "sess-partial-restore",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           environment: {},
         }),
       ).rejects.toMatchObject({ code: "workspace_fingerprint_mismatch" });

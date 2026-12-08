@@ -45,6 +45,15 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { SessionListRow } from "../../../session-list-model";
+import {
+  hasRealChatMatch,
+  OTHER_WORKSPACES_SEARCHED,
+  pickChatSearchResults,
+  scoreChatSearch,
+  useServerChatSearch,
+  type ChatSearchMatch,
+  type ChatSearchPageLoader,
+} from "../../../chat-search";
 import { useAppContext } from "../../app-context";
 import {
   chatParentTitle,
@@ -93,11 +102,12 @@ import {
 } from "../../lib/actions/registry";
 import { cn } from "../../lib/utils";
 import { DialogOverlay, DialogPortal } from "../../../ui/dialog";
+import { ModalLayer } from "../../../lib/modal-layer";
 import { formatRelativeTime } from "../../../ui/relative-time";
 import { Keycaps } from "./keycaps";
 import { ChatTitleInParent } from "./chat-title";
 import { WorkspaceTag } from "./workspace-tag";
-import { SessionAvatar } from "../session/session-avatar";
+import { ChatAvatar } from "../session/chat-avatar";
 import { ChatStatusMarks, useChatStatusRefresh } from "./chat-status";
 import { currentChatStatus, type ChatStatus } from "../../lib/actions/chat-status";
 
@@ -128,10 +138,6 @@ type Group = { label: string; items: Item[]; best: number };
 
 const RECENT_LIMIT = 6;
 const CHAT_RESULT_LIMIT = 8;
-/** Sub-agent chats a search lists, below the chats, so they never crowd them out. */
-const SUBAGENT_RESULT_LIMIT = 3;
-/** The server's matches among every chat in this workspace, sub-agent chats included. */
-const SERVER_SUBAGENT_LIMIT = 10;
 const ACTION_RESULT_LIMIT = 6;
 const WORKSPACE_RESULT_LIMIT = 4;
 const SITE_RESULT_LIMIT = 5;
@@ -153,10 +159,6 @@ const SERVER_MEETING_LIMIT = 8;
 const MIN_SERVER_MEETING_QUERY = 2;
 const NO_MEETINGS: readonly FoundMeeting[] = [];
 const SERVER_DEBOUNCE_MS = 120;
-/** Other workspaces whose titles the server searches too, most used first. */
-const OTHER_WORKSPACES_SEARCHED = 9;
-/** A chat in another workspace ranks just below an equal match here. */
-const ELSEWHERE_PENALTY = 10;
 
 function relativeMeta(record: ChatRecord, now: number): string | undefined {
   if (record.archived) return "Archived";
@@ -239,11 +241,9 @@ function Highlighted(props: { text: string; query: string | undefined }) {
 }
 
 /**
- * The server's title search: this workspace, and the person's other workspaces
- * they use most, side by side. Each workspace's matches join the list as they
- * arrive. Those searches cover top-level chats, so a workspace full of
- * sub-agent chats cannot push them out of the page; one more small search of
- * this workspace finds the sub-agent chats that match.
+ * The shared server chat search (top-level chats here and in the person's
+ * other workspaces, plus every chat here for sub-agent ones), with each page's
+ * chats remembered so the menu can show them next time.
  */
 function useServerTitleSearch(
   workspaceIds: readonly string[],
@@ -252,75 +252,17 @@ function useServerTitleSearch(
   open: boolean,
 ) {
   const { client } = useAppContext();
-  const [state, setState] = useState<{ query: string; rows: SessionListRow[]; loading: boolean }>({
-    query: "",
-    rows: [],
-    loading: false,
+  // The menu needs list rows, not each session's full tool/configuration payload.
+  // Older embedded clients may not expose the optional summary method yet.
+  const loadPage = useCallback<ChatSearchPageLoader<SessionListRow>>(
+    (id, options) =>
+      (client.listSessionSummaryPage ?? client.listSessionPage).call(client, id, options),
+    [client],
+  );
+  return useServerChatSearch(loadPage, workspaceIds, query, {
+    enabled: open,
+    onPage: (rows) => rememberChats(subjectId, rows),
   });
-  const searchKey = workspaceIds.join(",");
-  useEffect(() => {
-    const trimmed = query.trim();
-    if (!open || !trimmed || !searchKey) {
-      setState({ query: "", rows: [], loading: false });
-      return;
-    }
-    setState((current) => ({ ...current, loading: true }));
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      const targets = searchKey.split(",").map((workspaceId, index) => ({
-        workspaceId,
-        // This workspace first and fullest; a few from each of the others.
-        limit: index === 0 ? 20 : 6,
-        topLevel: true,
-      }));
-      targets.splice(1, 0, {
-        workspaceId: targets[0]!.workspaceId,
-        limit: SERVER_SUBAGENT_LIMIT,
-        topLevel: false,
-      });
-      let pending = targets.length;
-      let first = true;
-      const settle = (rows: SessionListRow[]) => {
-        if (controller.signal.aborted) return;
-        pending -= 1;
-        const replace = first;
-        first = false;
-        setState((current) => ({
-          query: trimmed,
-          rows: replace || current.query !== trimmed ? rows : [...current.rows, ...rows],
-          loading: pending > 0,
-        }));
-      };
-      for (const target of targets) {
-        // The menu needs list rows, not each session's full tool/configuration payload.
-        // Older embedded clients may not expose the optional summary method yet.
-        const listPage = client.listSessionSummaryPage ?? client.listSessionPage;
-        listPage
-          .call(client, target.workspaceId, {
-            search: trimmed,
-            archiveStatus: "all",
-            limit: target.limit,
-            ...(target.topLevel ? { parentSessionId: null } : {}),
-            signal: controller.signal,
-          })
-          .then((page) => {
-            if (controller.signal.aborted) return;
-            const rows = [...(page.pinned ?? []), ...page.sessions];
-            rememberChats(subjectId, rows);
-            settle(rows);
-          })
-          .catch(() => {
-            // Local results still show; the server search is an addition.
-            settle([]);
-          });
-      }
-    }, SERVER_DEBOUNCE_MS);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [client, searchKey, subjectId, query, open]);
-  return state;
 }
 
 function isAccessFailure(error: unknown): boolean {
@@ -912,8 +854,8 @@ function CommandMenuDialog(props: {
       const sites = recentSites(knownSites, env.currentSiteId, RECENT_SITE_LIMIT);
       if (sites.length > 0) {
         result.push({
-          label: "Recent Sites",
-          items: sites.map((site) => siteItem(site, "Recent Sites")),
+          label: "Recent apps",
+          items: sites.map((site) => siteItem(site, "Recent apps")),
           best: 0,
         });
       }
@@ -974,22 +916,27 @@ function CommandMenuDialog(props: {
     // Chats: everything the app knows, ranked by title, plus the server's
     // matches. Sub-agent chats rank the same way but list on their own.
     const recentIndex = new Map(directory.recent.map((id, index) => [id, index]));
-    const serverIds = new Set(server.query === trimmed ? server.rows.map((row) => row.id) : []);
-    const scored: Array<{ record: ChatRecord; rank: number; loose: boolean }> = [];
-    const subagentScored: Array<{ record: ChatRecord; rank: number; loose: boolean }> = [];
+    const serverIds = new Set(
+      server.query === trimmed ? server.matches.map((match) => match.row.id) : [],
+    );
+    const chatMatches: ChatSearchMatch<ChatRecord>[] = [];
     for (const record of directory.rows.values()) {
       if (!reachable(record.workspaceId)) continue;
-      let rank = rankLabel(record.title, trimmed);
-      const loose = rank !== null && rank < LOOSE_MATCH_BELOW;
-      // The server matched every word in the title or first message.
-      if (rank === null && serverIds.has(record.id)) rank = 50;
-      if (rank === null) continue;
-      const visited = recentIndex.get(record.id);
-      if (visited !== undefined) rank += Math.max(0, 20 - visited);
-      if (record.pinned) rank += 5;
-      if (record.archived) rank -= 300;
-      if (record.workspaceId !== workspaceId) rank -= ELSEWHERE_PENALTY;
-      (listsAsTopLevel(record) ? scored : subagentScored).push({ record, rank, loose });
+      const match = scoreChatSearch(
+        record,
+        {
+          title: record.title,
+          parentId: record.parentId,
+          pinned: record.pinned,
+          archived: record.archived,
+          updatedAt: record.updatedAt,
+          elsewhere: record.workspaceId !== workspaceId,
+          serverMatched: serverIds.has(record.id),
+          recentVisit: recentIndex.get(record.id),
+        },
+        trimmed,
+      );
+      if (match) chatMatches.push(match);
     }
 
     const actionScores: Array<{ item: Item; rank: number; loose: boolean }> = [];
@@ -1040,20 +987,15 @@ function CommandMenuDialog(props: {
     // Letters-in-order guesses only help when nothing really matches; next to
     // real matches they are noise ("pin" → "Postgres … investigation").
     const hasRealMatch =
-      scored.some((entry) => !entry.loose) ||
+      hasRealChatMatch(chatMatches) ||
       siteScores.some((entry) => !entry.loose) ||
       meetingScores.some((entry) => !entry.loose) ||
       actionScores.some((entry) => !entry.loose) ||
       workspaceScores.some((entry) => !entry.loose);
-    const chats = scored
-      .filter((entry) => !hasRealMatch || !entry.loose)
-      .sort((a, b) => b.rank - a.rank || b.record.updatedAt - a.record.updatedAt)
-      .slice(0, CHAT_RESULT_LIMIT);
-    // Only real matches: a letters-in-order guess among that many chats is noise.
-    const subagentChats = subagentScored
-      .filter((entry) => !entry.loose)
-      .sort((a, b) => b.rank - a.rank || b.record.updatedAt - a.record.updatedAt)
-      .slice(0, SUBAGENT_RESULT_LIMIT);
+    const { chats, subagentChats } = pickChatSearchResults(chatMatches, {
+      realMatch: hasRealMatch,
+      limit: CHAT_RESULT_LIMIT,
+    });
     const sitesFound = siteScores
       .filter((entry) => !hasRealMatch || !entry.loose)
       .slice(0, SITE_RESULT_LIMIT);
@@ -1073,7 +1015,7 @@ function CommandMenuDialog(props: {
     if (chats.length > 0) {
       result.push({
         label: "Chats",
-        items: chats.map((entry) => chatItem(entry.record, "Chats", trimmed)),
+        items: chats.map((entry) => chatItem(entry.item, "Chats", trimmed)),
         best: chats[0]!.rank,
       });
     }
@@ -1096,8 +1038,8 @@ function CommandMenuDialog(props: {
     result.sort((a, b) => b.best - a.best);
     if (sitesFound.length > 0) {
       const sitesGroup: Group = {
-        label: "Sites",
-        items: sitesFound.map((entry) => siteItem(entry.site, "Sites", trimmed)),
+        label: "Apps",
+        items: sitesFound.map((entry) => siteItem(entry.site, "Apps", trimmed)),
         best: sitesFound[0]!.rank,
       };
       // Sites always follow chats; with no chats they take their place by match.
@@ -1109,7 +1051,7 @@ function CommandMenuDialog(props: {
     if (subagentChats.length > 0) {
       const subagentGroup: Group = {
         label: "Sub-agent chats",
-        items: subagentChats.map((entry) => chatItem(entry.record, "Sub-agent chats", trimmed)),
+        items: subagentChats.map((entry) => chatItem(entry.item, "Sub-agent chats", trimmed)),
         best: subagentChats[0]!.rank,
       };
       // Right below the chats; with no chats, after anything that matches as well.
@@ -1128,7 +1070,7 @@ function CommandMenuDialog(props: {
       const lastFound = Math.max(
         result.findIndex((group) => group.label === "Chats"),
         result.findIndex((group) => group.label === "Sub-agent chats"),
-        result.findIndex((group) => group.label === "Sites"),
+        result.findIndex((group) => group.label === "Apps"),
       );
       const at =
         lastFound >= 0
@@ -1185,7 +1127,7 @@ function CommandMenuDialog(props: {
     query,
     reachable,
     server.query,
-    server.rows,
+    server.matches,
     serverMeetings.found,
     serverMeetings.previous,
     serverSites.sites,
@@ -1338,242 +1280,251 @@ function CommandMenuDialog(props: {
     : pickingWorkspace
       ? "Switch to workspace…"
       : meetingPages
-        ? "Search chats, Sites and meetings, or run an action…"
-        : "Search chats and Sites, or run an action…";
+        ? "Search chats, apps and meetings, or run an action…"
+        : "Search chats and apps, or run an action…";
   const optionId = (item: Item) => `${listId}-${item.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
   return (
     <DialogPrimitive.Root open={props.open} onOpenChange={onOpenChange}>
       <DialogPortal>
-        <DialogOverlay className="bg-black/25 dark:bg-black/45" />
-        <DialogPrimitive.Content
-          data-og-command-menu=""
-          aria-label="Command menu"
-          aria-describedby={undefined}
-          onOpenAutoFocus={(event) => {
-            event.preventDefault();
-            inputRef.current?.focus();
-          }}
-          onCloseAutoFocus={(event) => {
-            // An action moves focus where it belongs (the new chat's composer,
-            // the title being renamed); only a plain close returns focus.
-            if (ranAction.current) {
+        <ModalLayer overlay={DialogOverlay} className="bg-black/25 dark:bg-black/45">
+          <DialogPrimitive.Content
+            data-og-command-menu=""
+            aria-label="Command menu"
+            aria-describedby={undefined}
+            onOpenAutoFocus={(event) => {
               event.preventDefault();
-              return;
-            }
-            const target = props.returnFocus.current;
-            if (target?.isConnected) {
-              event.preventDefault();
-              target.focus({ preventScroll: true });
-            }
-            const next = afterClose.current;
-            afterClose.current = null;
-            next?.();
-          }}
-          onEscapeKeyDown={(event) => {
-            // Esc steps back out of a chat's actions, or the workspace list
-            // reached from the menu, before it closes the menu.
-            if (!focusChat && !(pickingWorkspace && !props.pickWorkspace)) return;
-            event.preventDefault();
-            leaveChat();
-          }}
-          onKeyDown={onKeyDown}
-          className={cn(
-            "fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(560px,76dvh)] w-[calc(100vw-1.5rem)] max-w-[640px] -translate-x-1/2 flex-col overflow-hidden",
-            "rounded-2xl border border-border bg-surface text-fg shadow-og-lg outline-hidden",
-            "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-98",
-            "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-98",
-            "duration-[120ms] max-sm:top-3",
-          )}
-        >
-          <DialogPrimitive.Title className="sr-only">Command menu</DialogPrimitive.Title>
-          <div className="flex min-h-13 shrink-0 items-center gap-2.5 border-b border-border px-4">
-            <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
-            {focusChat ? (
-              <button
-                type="button"
-                onClick={leaveChat}
-                title="Back to all results"
-                className="inline-flex max-w-[45%] shrink-0 items-center gap-1 rounded-full bg-hover py-0.5 pr-1.5 pl-2.5 text-xs font-medium text-fg outline-hidden hover:bg-selection focus-visible:outline-2 focus-visible:outline-ring/55"
-              >
-                <span className="truncate">{focusChat.title}</span>
-                <ChevronRightIcon aria-hidden="true" className="size-3.5 text-fg-muted" />
-              </button>
-            ) : pickingWorkspace ? (
-              <button
-                type="button"
-                onClick={leaveChat}
-                title="Back to all results"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-hover py-0.5 pr-1.5 pl-2.5 text-xs font-medium text-fg outline-hidden hover:bg-selection focus-visible:outline-2 focus-visible:outline-ring/55"
-              >
-                Workspaces
-                <ChevronRightIcon aria-hidden="true" className="size-3.5 text-fg-muted" />
-              </button>
-            ) : null}
-            <input
-              ref={inputRef}
-              role="combobox"
-              aria-expanded="true"
-              aria-controls={listId}
-              aria-autocomplete="list"
-              aria-activedescendant={activeItem ? optionId(activeItem) : undefined}
-              aria-label={
-                focusChat
-                  ? `Actions for ${focusChat.title}`
-                  : pickingWorkspace
-                    ? "Search workspaces"
-                    : meetingPages
-                      ? "Search chats, Sites, meetings and actions"
-                      : "Search chats, Sites and actions"
+              inputRef.current?.focus();
+            }}
+            onCloseAutoFocus={(event) => {
+              // An action moves focus where it belongs (the new chat's composer,
+              // the title being renamed); only a plain close returns focus.
+              if (ranAction.current) {
+                event.preventDefault();
+                return;
               }
-              autoComplete="off"
-              autoCorrect="off"
-              spellCheck={false}
-              enterKeyHint="go"
-              value={query}
-              maxLength={200}
-              placeholder={placeholder}
-              onChange={(event) => setQuery(event.target.value)}
-              // The whole menu is the focus context; a ring on the field adds noise.
-              style={{ outline: "none" }}
-              className="h-13 min-w-0 flex-1 bg-transparent text-[15px] text-fg outline-hidden placeholder:text-fg-subtle"
-            />
-            {searching ? (
-              <span
-                aria-hidden="true"
-                className="size-3.5 shrink-0 animate-spin rounded-full border-[1.5px] border-fg-subtle/40 border-t-fg-muted"
-              />
-            ) : null}
-          </div>
-          <div
-            ref={listRef}
-            id={listId}
-            role="listbox"
-            aria-label={focusChat ? "Chat actions" : pickingWorkspace ? "Workspaces" : "Results"}
-            className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
+              const target = props.returnFocus.current;
+              if (target?.isConnected) {
+                event.preventDefault();
+                target.focus({ preventScroll: true });
+              }
+              const next = afterClose.current;
+              afterClose.current = null;
+              next?.();
+            }}
+            onEscapeKeyDown={(event) => {
+              // Esc steps back out of a chat's actions, or the workspace list
+              // reached from the menu, before it closes the menu.
+              if (!focusChat && !(pickingWorkspace && !props.pickWorkspace)) return;
+              event.preventDefault();
+              leaveChat();
+            }}
+            onKeyDown={onKeyDown}
+            className={cn(
+              "fixed top-[12dvh] left-1/2 z-50 flex max-h-[min(560px,76dvh)] w-[calc(100vw-1.5rem)] max-w-[640px] -translate-x-1/2 flex-col overflow-hidden",
+              "rounded-2xl border border-border bg-surface text-fg shadow-og-lg outline-hidden",
+              "data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-98",
+              "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-98",
+              "duration-[120ms] max-sm:top-3",
+            )}
           >
-            {items.length === 0 ? (
-              <p className="px-2.5 py-6 text-center text-sm text-fg-muted">
-                {searching ? "Searching…" : "No matches"}
-              </p>
-            ) : (
-              groups.map((group) =>
-                group.items.length === 0 ? null : (
-                  <div key={group.label} role="group" aria-label={group.label}>
-                    {groups.length > 1 || !focusChat ? (
-                      <div className="truncate px-2.5 pt-2 pb-1 text-xs leading-4.5 font-medium text-fg-muted">
-                        {group.label}
-                      </div>
-                    ) : null}
-                    {group.items.map((item) => {
-                      const index = items.indexOf(item);
-                      const selected = index === activeIndex;
-                      const Icon = item.icon;
-                      return (
-                        <div
-                          key={item.key}
-                          id={optionId(item)}
-                          data-item-key={item.key}
-                          role="option"
-                          aria-selected={selected}
-                          onPointerMove={() => {
-                            if (!selected) setActive(index);
-                          }}
-                          onPointerDown={(event) => event.preventDefault()}
-                          onClick={(event) =>
-                            item.run({ newTab: platform === "mac" ? event.metaKey : event.ctrlKey })
-                          }
-                          className={cn(
-                            "relative flex min-h-9 w-full min-w-0 cursor-default items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-fg-label select-none pointer-coarse:min-h-11",
-                            selected ? "bg-hover text-fg" : null,
-                          )}
-                        >
-                          {item.chat?.avatar ? (
-                            <SessionAvatar
-                              avatar={item.chat.avatar}
-                              name={item.chat.title}
-                              workspaceId={item.chat.workspaceId}
-                              seed={item.chat.id}
-                              size="xs"
-                            />
-                          ) : item.tile ? (
-                            <span
-                              aria-hidden="true"
-                              className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-surface-3 text-2xs font-semibold text-fg-muted"
-                            >
-                              {item.tile}
-                            </span>
-                          ) : (
-                            <Icon
-                              aria-hidden="true"
-                              className={cn(
-                                "size-4 shrink-0",
-                                selected ? "text-fg" : "text-fg-muted",
-                              )}
-                            />
-                          )}
-                          {item.parentTitle ? (
-                            <ChatTitleInParent
-                              title={<Highlighted text={item.title} query={item.highlight} />}
-                              parentTitle={item.parentTitle}
-                            />
-                          ) : (
-                            <span className="min-w-0 flex-1 truncate">
-                              <Highlighted text={item.title} query={item.highlight} />
-                            </span>
-                          )}
-                          {item.workspaceTag ? <WorkspaceTag name={item.workspaceTag} /> : null}
-                          <ChatStatusMarks status={item.status ?? null} />
-                          {item.meta ? (
-                            <span className="shrink-0 text-xs text-fg-muted tabular-nums">
-                              {item.meta}
-                            </span>
-                          ) : null}
-                          {item.chord ? (
-                            // Touch screens have no keys to press.
-                            <Keycaps
-                              chord={item.chord}
-                              platform={platform}
-                              className="pointer-coarse:hidden"
-                            />
-                          ) : null}
+            <DialogPrimitive.Title className="sr-only">Command menu</DialogPrimitive.Title>
+            <div className="flex min-h-13 shrink-0 items-center gap-2.5 border-b border-border px-4">
+              <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
+              {focusChat ? (
+                <button
+                  type="button"
+                  onClick={leaveChat}
+                  title="Back to all results"
+                  className="inline-flex max-w-[45%] shrink-0 items-center gap-1 rounded-full bg-hover py-0.5 pr-1.5 pl-2.5 text-xs font-medium text-fg outline-hidden hover:bg-selection focus-visible:outline-2 focus-visible:outline-ring/55"
+                >
+                  <span className="truncate">{focusChat.title}</span>
+                  <ChevronRightIcon aria-hidden="true" className="size-3.5 text-fg-muted" />
+                </button>
+              ) : pickingWorkspace ? (
+                <button
+                  type="button"
+                  onClick={leaveChat}
+                  title="Back to all results"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-hover py-0.5 pr-1.5 pl-2.5 text-xs font-medium text-fg outline-hidden hover:bg-selection focus-visible:outline-2 focus-visible:outline-ring/55"
+                >
+                  Workspaces
+                  <ChevronRightIcon aria-hidden="true" className="size-3.5 text-fg-muted" />
+                </button>
+              ) : null}
+              <input
+                ref={inputRef}
+                role="combobox"
+                aria-expanded="true"
+                aria-controls={listId}
+                aria-autocomplete="list"
+                aria-activedescendant={activeItem ? optionId(activeItem) : undefined}
+                aria-label={
+                  focusChat
+                    ? `Actions for ${focusChat.title}`
+                    : pickingWorkspace
+                      ? "Search workspaces"
+                      : meetingPages
+                        ? "Search chats, apps, meetings and actions"
+                        : "Search chats, apps and actions"
+                }
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                enterKeyHint="go"
+                value={query}
+                maxLength={200}
+                placeholder={placeholder}
+                onChange={(event) => setQuery(event.target.value)}
+                // The whole menu is the focus context; a ring on the field adds noise.
+                style={{ outline: "none" }}
+                className="h-13 min-w-0 flex-1 bg-transparent text-[15px] text-fg outline-hidden placeholder:text-fg-subtle"
+              />
+              {searching ? (
+                <span
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 animate-spin rounded-full border-[1.5px] border-fg-subtle/40 border-t-fg-muted"
+                />
+              ) : null}
+            </div>
+            <div
+              ref={listRef}
+              id={listId}
+              role="listbox"
+              aria-label={focusChat ? "Chat actions" : pickingWorkspace ? "Workspaces" : "Results"}
+              className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5"
+            >
+              {items.length === 0 ? (
+                <p className="px-2.5 py-6 text-center text-sm text-fg-muted">
+                  {searching ? "Searching…" : "No matches"}
+                </p>
+              ) : (
+                groups.map((group) =>
+                  group.items.length === 0 ? null : (
+                    <div key={group.label} role="group" aria-label={group.label}>
+                      {groups.length > 1 || !focusChat ? (
+                        <div className="truncate px-2.5 pt-2 pb-1 text-xs leading-4.5 font-medium text-fg-muted">
+                          {group.label}
                         </div>
-                      );
-                    })}
-                  </div>
-                ),
-              )
-            )}
-          </div>
-          <div className="hidden shrink-0 items-center gap-4 border-t border-border px-4 py-2 text-xs text-fg-muted pointer-fine:flex">
-            <FooterHint
-              keys={[{ code: "ArrowUp" }, { code: "ArrowDown" }]}
-              label="Move"
-              platform={platform}
-            />
-            <FooterHint
-              keys={[{ code: "Enter" }]}
-              label={pickingWorkspace ? "Switch" : "Open"}
-              platform={platform}
-            />
-            {focusChat || pickingWorkspace ? (
-              <FooterHint keys={[{ code: "Escape" }]} label="Back" platform={platform} />
-            ) : (
-              <FooterHint keys={[{ code: "Tab" }]} label="Chat actions" platform={platform} />
-            )}
-            {surface === "web" && !focusChat && !pickingWorkspace ? (
+                      ) : null}
+                      {group.items.map((item) => {
+                        const index = items.indexOf(item);
+                        const selected = index === activeIndex;
+                        const Icon = item.icon;
+                        return (
+                          <div
+                            key={item.key}
+                            id={optionId(item)}
+                            data-item-key={item.key}
+                            role="option"
+                            aria-selected={selected}
+                            onPointerMove={() => {
+                              if (!selected) setActive(index);
+                            }}
+                            onPointerDown={(event) => event.preventDefault()}
+                            onClick={(event) =>
+                              item.run({
+                                newTab: platform === "mac" ? event.metaKey : event.ctrlKey,
+                              })
+                            }
+                            className={cn(
+                              "relative flex min-h-9 w-full min-w-0 cursor-default items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-fg-label select-none pointer-coarse:min-h-11",
+                              selected ? "bg-hover text-fg" : null,
+                            )}
+                          >
+                            {item.chat ? (
+                              <ChatAvatar
+                                chat={item.chat}
+                                name={item.chat.title}
+                                fallback={
+                                  <Icon
+                                    aria-hidden="true"
+                                    className={cn(
+                                      "size-4 shrink-0",
+                                      selected ? "text-fg" : "text-fg-muted",
+                                    )}
+                                  />
+                                }
+                              />
+                            ) : item.tile ? (
+                              <span
+                                aria-hidden="true"
+                                className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-surface-3 text-2xs font-semibold text-fg-muted"
+                              >
+                                {item.tile}
+                              </span>
+                            ) : (
+                              <Icon
+                                aria-hidden="true"
+                                className={cn(
+                                  "size-4 shrink-0",
+                                  selected ? "text-fg" : "text-fg-muted",
+                                )}
+                              />
+                            )}
+                            {item.parentTitle ? (
+                              <ChatTitleInParent
+                                title={<Highlighted text={item.title} query={item.highlight} />}
+                                parentTitle={item.parentTitle}
+                              />
+                            ) : (
+                              <span className="min-w-0 flex-1 truncate">
+                                <Highlighted text={item.title} query={item.highlight} />
+                              </span>
+                            )}
+                            {item.workspaceTag ? <WorkspaceTag name={item.workspaceTag} /> : null}
+                            <ChatStatusMarks status={item.status ?? null} />
+                            {item.meta ? (
+                              <span className="shrink-0 text-xs text-fg-muted tabular-nums">
+                                {item.meta}
+                              </span>
+                            ) : null}
+                            {item.chord ? (
+                              // Touch screens have no keys to press.
+                              <Keycaps
+                                chord={item.chord}
+                                platform={platform}
+                                className="pointer-coarse:hidden"
+                              />
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ),
+                )
+              )}
+            </div>
+            <div className="hidden shrink-0 items-center gap-4 border-t border-border px-4 py-2 text-xs text-fg-muted pointer-fine:flex">
               <FooterHint
-                keys={[{ code: "Enter", mod: true }]}
-                label="New tab"
+                keys={[{ code: "ArrowUp" }, { code: "ArrowDown" }]}
+                label="Move"
                 platform={platform}
               />
-            ) : null}
-            <span className="ml-auto inline-flex items-center gap-1.5">
-              <Keycaps chord={{ code: "Slash", mod: true }} platform={platform} />
-              All shortcuts
-            </span>
-          </div>
-        </DialogPrimitive.Content>
+              <FooterHint
+                keys={[{ code: "Enter" }]}
+                label={pickingWorkspace ? "Switch" : "Open"}
+                platform={platform}
+              />
+              {focusChat || pickingWorkspace ? (
+                <FooterHint keys={[{ code: "Escape" }]} label="Back" platform={platform} />
+              ) : (
+                <FooterHint keys={[{ code: "Tab" }]} label="Chat actions" platform={platform} />
+              )}
+              {surface === "web" && !focusChat && !pickingWorkspace ? (
+                <FooterHint
+                  keys={[{ code: "Enter", mod: true }]}
+                  label="New tab"
+                  platform={platform}
+                />
+              ) : null}
+              <span className="ml-auto inline-flex items-center gap-1.5">
+                <Keycaps chord={{ code: "Slash", mod: true }} platform={platform} />
+                All shortcuts
+              </span>
+            </div>
+          </DialogPrimitive.Content>
+        </ModalLayer>
       </DialogPortal>
     </DialogPrimitive.Root>
   );

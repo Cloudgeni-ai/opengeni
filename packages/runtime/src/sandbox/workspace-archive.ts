@@ -14,12 +14,22 @@ import {
   type WorkspaceTreeFingerprint,
 } from "@opengeni/contracts";
 import { withSandboxProviderCapture } from "./provider-operation-gate";
+import {
+  escapeWorkspaceGlobPattern,
+  workspaceTarExcludeArgs,
+  workspaceTopLevelExcludeGlobs,
+} from "./workspace-tar-excludes";
 import type { VerifiedHostWorkspaceArchive } from "./archive-spool";
 import {
   captureHostWorkspaceArchive,
   fingerprintHostWorkspace,
   type HostWorkspaceRootIdentity,
 } from "./host-archive-spool";
+import {
+  captureWorkspaceTarStreamToSpool,
+  workspaceTarStreamSession,
+  type WorkspaceTarStreamSession,
+} from "./workspace-tar-stream";
 
 export {
   WORKSPACE_ARCHIVE_DESCRIPTOR_VERSION,
@@ -46,9 +56,11 @@ export type VerifiedWorkspaceArchivePayload =
   | VerifiedWorkspaceArchive
   | VerifiedHostWorkspaceArchive;
 
-/** Host-backed portable archives can go directly to object storage without an
- * intermediate whole-document string or buffer. Existing inline/provider APIs
- * retain their compatibility path when disk-backed publication is unavailable. */
+/** Archives bound for object storage never pass through one whole in-memory
+ * buffer: host-backed workspaces are read from disk into a private spool, and
+ * a remote session that can stream its tar (`WorkspaceTarStreamSession`)
+ * streams it into one. Without object storage, or for a provider without a
+ * stream, the inline/provider compatibility path is unchanged. */
 export async function captureWorkspaceArchiveForStorage(
   session: unknown,
   capturedAtMs: number,
@@ -58,6 +70,17 @@ export async function captureWorkspaceArchiveForStorage(
   const target = session as WorkspaceSession;
   await target.assertWorkspaceCaptureAuthority?.();
   const root = hostBackedWorkspaceRoot(target);
+  const stream = objectStorageAvailable && !root ? workspaceTarStreamSession(session) : null;
+  if (stream) {
+    return await withSandboxProviderCapture(
+      session,
+      async () =>
+        await captureWorkspaceArchiveExclusive(session, capturedAtMs, options, (capture) =>
+          captureStreamedOrVerifiedWorkspaceArchive(session, stream, capturedAtMs, capture),
+        ),
+      options.signal,
+    );
+  }
   if (
     process.platform !== "linux" ||
     !root ||
@@ -132,6 +155,139 @@ export class WorkspaceArchiveIntegrityError extends Error {
   }
 }
 
+/**
+ * Why a hydration failed, for the server log, without workspace content: the
+ * error's class and code, a tar check's reason with any member path cut off,
+ * an extractor's exit code, and from its stderr only allowlisted facts about
+ * the Python exception it ended with (see restoreScriptFailure). Never the
+ * stderr text itself, which can name workspace files.
+ */
+export function workspaceArchiveHydrationFailureSummary(error: unknown): string {
+  if (!(error instanceof Error)) return `non-error ${typeof error}`;
+  const parts = [error.constructor?.name || error.name || "Error"];
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === "string" && /^[a-z_]{1,64}$/u.test(code)) parts.push(`code=${code}`);
+  const details = (error as { details?: unknown }).details;
+  if (details && typeof details === "object") {
+    const { reason, exitCode, stderr } = details as {
+      reason?: unknown;
+      exitCode?: unknown;
+      stderr?: unknown;
+    };
+    if (typeof reason === "string") {
+      const category = reason.split(":")[0]!.trim().slice(0, 80);
+      if (category) parts.push(`reason=${JSON.stringify(category)}`);
+    }
+    if (typeof exitCode === "number" && Number.isInteger(exitCode)) {
+      parts.push(`exitCode=${exitCode}`);
+    }
+    if (typeof stderr === "string") {
+      parts.push(...restoreScriptFailure(stderr));
+    }
+  }
+  return parts.join(" ");
+}
+
+/** Exceptions the workspace restore script can end with, by class name. */
+const RESTORE_SCRIPT_EXCEPTIONS = new Set([
+  "BlockingIOError",
+  "CompressionError",
+  "EOFError",
+  "Error",
+  "ExtractError",
+  "FileExistsError",
+  "FileNotFoundError",
+  "HeaderError",
+  "IncompleteMoveError",
+  "InterruptedError",
+  "IsADirectoryError",
+  "KeyError",
+  "KeyboardInterrupt",
+  "MemoryError",
+  "NotADirectoryError",
+  "OSError",
+  "OverflowError",
+  "PermissionError",
+  "ReadError",
+  "RuntimeError",
+  "StreamError",
+  "TarError",
+  "TimeoutError",
+  "TypeError",
+  "UnicodeDecodeError",
+  "UnicodeEncodeError",
+  "ValueError",
+]);
+
+/** The restore script's own messages (before any `:`); a test keeps them in step. */
+export const RESTORE_SCRIPT_FAILURE_MESSAGES: ReadonlySet<string> = new Set([
+  "absolute archive member",
+  "archive contains a non-file member",
+  "archive contains a reserved restore path",
+  "archive contains an ephemeral path",
+  "archive extracted-byte limit exceeded",
+  "archive file has no content",
+  "archive member limit exceeded",
+  "could not remove the source of a copied entry",
+  "escaping archive member",
+  "restore destination already exists",
+  "restore workspace path escaped root",
+  "restore workspace path has an invalid prefix",
+  "workspace restore rollback failed",
+  "workspace root does not exist",
+]);
+
+const ERRNO_NAMES: Record<string, string> = {
+  "1": "EPERM",
+  "2": "ENOENT",
+  "5": "EIO",
+  "12": "ENOMEM",
+  "13": "EACCES",
+  "16": "EBUSY",
+  "17": "EEXIST",
+  "18": "EXDEV",
+  "20": "ENOTDIR",
+  "21": "EISDIR",
+  "22": "EINVAL",
+  "24": "EMFILE",
+  "28": "ENOSPC",
+  "30": "EROFS",
+  "36": "ENAMETOOLONG",
+  "39": "ENOTEMPTY",
+  "122": "EDQUOT",
+};
+
+/**
+ * Allowlisted facts about the Python exception a restore script's stderr ends
+ * with: its class (from a fixed set), the first errno number in its message,
+ * the script's own fixed message, and the failing line of the script. Nothing
+ * else from stderr is kept, so file names (quoted, unquoted, cut off by
+ * truncation, or from tar) never reach the log.
+ */
+function restoreScriptFailure(stderr: string): string[] {
+  const parts: string[] = [];
+  const lines = stderr.split(/\r?\n/u);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    // A traceback's final exception starts at column 0: `[module.]Class: message`.
+    const match = /^(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w*)(?:: (.*))?$/u.exec(lines[index]!);
+    if (!match) continue;
+    if (!RESTORE_SCRIPT_EXCEPTIONS.has(match[1]!)) break;
+    parts.push(`error=${match[1]}`);
+    const message = match[2] ?? "";
+    const errno = /\[Errno (\d{1,4})\]/u.exec(message)?.[1];
+    if (errno) parts.push(`errno=${ERRNO_NAMES[errno] ?? errno}`);
+    const own = message
+      .replace(/^\[Errno \d{1,4}\] /u, "")
+      .split(":")[0]!
+      .trim();
+    if (RESTORE_SCRIPT_FAILURE_MESSAGES.has(own)) parts.push(`message=${JSON.stringify(own)}`);
+    break;
+  }
+  const line = [...stderr.matchAll(/File "<string>", line (\d{1,6})\b/gu)].at(-1)?.[1];
+  if (line) parts.push(`scriptLine=${line}`);
+  return parts;
+}
+
 type WorkspaceSession = {
   /** Present only on the reaper's restricted Docker capture attachment. */
   assertWorkspaceCaptureAuthority?: () => Promise<void>;
@@ -151,6 +307,10 @@ type WorkspaceSession = {
    * primitive on the concrete JS instance. Opengeni uses it only through an
    * explicit provider policy to bypass replacing/unledgered native capture. */
   persistWorkspaceTar?: () => Promise<Uint8Array | undefined>;
+  /** Top-level globs the session's own archive leaves out beyond the
+   * manifest's ephemeral paths (compute and OpenSandbox: their restore
+   * staging and backup folders). */
+  workspaceArchiveExcludedGlobs?: () => readonly unknown[];
   state?: {
     workspacePersistence?: unknown;
     workspaceRootPath?: unknown;
@@ -199,12 +359,26 @@ function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+/**
+ * Decode canonical padded base64 in one pass. Workspace archives reach
+ * hundreds of MB, so the decoded bytes are returned as a view over the
+ * decoder's own buffer rather than copied, and canonical form is proven
+ * without re-encoding the whole payload: the alphabet/padding shape is
+ * checked up front, the decoded length must match the padding, and only the
+ * final quantum (the one place non-zero pad bits can hide) is re-encoded.
+ */
 function decodeBase64Strict(value: string): Uint8Array | null {
   if (value.length === 0 || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) {
     return null;
   }
-  const bytes = Uint8Array.from(Buffer.from(value, "base64"));
-  return Buffer.from(bytes).toString("base64") === value ? bytes : null;
+  const decoded = Buffer.from(value, "base64");
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  if (decoded.length !== (value.length / 4) * 3 - padding) return null;
+  const lastQuantumStart = (value.length / 4 - 1) * 3;
+  if (decoded.subarray(lastQuantumStart).toString("base64") !== value.slice(-4)) return null;
+  // A plain Uint8Array view, not the Buffer subclass: callers compare and
+  // serialize it as ordinary bytes.
+  return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.length);
 }
 
 export function describeNativeSnapshotArchive(
@@ -249,6 +423,18 @@ export function readVerifiedWorkspaceArchive(
       "selected workspace archive is not a base64 string",
     );
   }
+  const descriptor = requireWorkspaceArchiveDescriptor(metadata);
+  const bytes = decodeBase64Strict(base64);
+  if (!bytes) {
+    throw new WorkspaceArchiveIntegrityError(
+      "archive_base64_invalid",
+      `workspace archive revision ${descriptor.revision} has invalid base64 bytes`,
+    );
+  }
+  return verifyDecodedWorkspaceArchive(bytes, base64, descriptor);
+}
+
+function requireWorkspaceArchiveDescriptor(metadata: unknown): WorkspaceArchiveDescriptor {
   if (metadata === undefined || metadata === null) {
     throw new WorkspaceArchiveIntegrityError(
       "archive_metadata_missing",
@@ -262,13 +448,14 @@ export function readVerifiedWorkspaceArchive(
       "selected workspace archive metadata is invalid",
     );
   }
-  const bytes = decodeBase64Strict(base64);
-  if (!bytes) {
-    throw new WorkspaceArchiveIntegrityError(
-      "archive_base64_invalid",
-      `workspace archive revision ${descriptor.revision} has invalid base64 bytes`,
-    );
-  }
+  return descriptor;
+}
+
+function verifyDecodedWorkspaceArchive(
+  bytes: Uint8Array,
+  base64: string,
+  descriptor: WorkspaceArchiveDescriptor,
+): VerifiedWorkspaceArchive {
   const actualHash = sha256(bytes);
   if (bytes.length !== descriptor.archiveBytes || actualHash !== descriptor.archiveSha256) {
     throw new WorkspaceArchiveIntegrityError(
@@ -306,14 +493,33 @@ export function readVerifiedWorkspaceArchive(
   };
 }
 
-/** Fetch object-storage tar bytes into the in-memory restore envelope. Legacy
- * inline base64 is left unchanged. Both payloads must agree when both exist. */
+/**
+ * Whether cold restore reads this envelope's object-storage archive itself,
+ * through a verified disk spool (`loadHostWorkspaceArchive`), instead of the
+ * caller inlining it. Every portable tar does; a host-backed projection only on
+ * Linux, where it is restored natively.
+ */
+export function workspaceArchiveObjectRestoresFromSpool(
+  sessionState: Record<string, unknown>,
+): boolean {
+  if (!parseWorkspaceArchiveObjectRef(sessionState.workspaceArchiveRef)) return false;
+  const descriptor = parseWorkspaceArchiveDescriptor(sessionState.workspaceArchiveMeta);
+  return (
+    descriptor?.version === 1 &&
+    (descriptor.workspace.projection !== "sdk_local_archive_v1" || process.platform === "linux")
+  );
+}
+
+/** Fetch an object-storage archive that cold restore does not spool itself
+ * (see `workspaceArchiveObjectRestoresFromSpool`) into the in-memory restore
+ * envelope; spooled archives are returned unchanged. Legacy inline base64 is
+ * left unchanged. Both payloads must agree when both exist. */
 export async function inlineWorkspaceArchiveForRestore(
   sessionState: Record<string, unknown>,
   getObjectBytes: (key: string) => Promise<{ bytes: Uint8Array } | null>,
 ): Promise<Record<string, unknown>> {
   const ref = parseWorkspaceArchiveObjectRef(sessionState.workspaceArchiveRef);
-  if (!ref) return sessionState;
+  if (!ref || workspaceArchiveObjectRestoresFromSpool(sessionState)) return sessionState;
   const object = await getObjectBytes(ref.key);
   if (!object) {
     throw new WorkspaceArchiveIntegrityError(
@@ -328,7 +534,12 @@ export async function inlineWorkspaceArchiveForRestore(
       `workspace archive object ${ref.key} failed SHA-256/size verification`,
     );
   }
-  const base64 = Buffer.from(object.bytes).toString("base64");
+  const descriptor = requireWorkspaceArchiveDescriptor(sessionState.workspaceArchiveMeta);
+  const base64 = Buffer.from(
+    object.bytes.buffer,
+    object.bytes.byteOffset,
+    object.bytes.byteLength,
+  ).toString("base64");
   const inline = sessionState.workspaceArchive;
   if (typeof inline === "string" && inline.length > 0 && inline !== base64) {
     throw new WorkspaceArchiveIntegrityError(
@@ -336,7 +547,9 @@ export async function inlineWorkspaceArchiveForRestore(
       "inline workspace archive and object-storage ref disagree",
     );
   }
-  readVerifiedWorkspaceArchive(base64, sessionState.workspaceArchiveMeta);
+  // The fetched bytes are already in hand: verify them directly rather than
+  // decoding the base64 copy that was just made.
+  verifyDecodedWorkspaceArchive(object.bytes, base64, descriptor);
   return { ...sessionState, workspaceArchive: base64 };
 }
 
@@ -404,36 +617,48 @@ function workspaceFingerprintExcludes(session: WorkspaceSession): string[] {
     .sort((left, right) => left.localeCompare(right));
 }
 
+/** Top-level globs the session's archive leaves out (see
+ * `WorkspaceSession.workspaceArchiveExcludedGlobs`). Every remote fingerprint,
+ * content manifest and size walk leaves out the same ones, checked by the
+ * same `workspaceTopLevelExcludeGlobs` as the archive: a folder the archive
+ * skips but the fingerprint counts makes a restore unverifiable. */
+function workspaceFingerprintExcludeGlobs(session: WorkspaceSession): string[] {
+  const globs = session.workspaceArchiveExcludedGlobs?.();
+  return globs === undefined ? [] : workspaceTopLevelExcludeGlobs(globs);
+}
+
 /** Workspace-relative paths a session never persists (its manifest's
  * ephemeral paths). Archives and fingerprints leave them out. */
 export function workspaceArchiveExcludedPaths(session: unknown): string[] {
   return workspaceFingerprintExcludes(session as WorkspaceSession);
 }
 
-/** A literal path as a glob pattern: `*`, `?`, `[`, `]` and `\` match only
- * themselves. The Agents SDK escapes its tar `--exclude` patterns the same
- * way, so the fingerprint leaves out exactly what the archive leaves out. */
-function escapeGlobPattern(path: string): string {
-  return path.replace(/([*?[\]\\])/gu, "\\$1");
-}
+/** A literal path as a glob pattern; the archive's tar exclusions escape
+ * paths the same way, so the fingerprint leaves out exactly what the archive
+ * leaves out. */
+const escapeGlobPattern = escapeWorkspaceGlobPattern;
 
-function findPruneExpression(excludedPaths: readonly string[]): string {
-  const findExcludes = excludedPaths.flatMap((path) => [
-    `-path ${shellQuote(`./${escapeGlobPattern(path)}`)}`,
-    `-path ${shellQuote(`./${escapeGlobPattern(path)}/*`)}`,
-  ]);
+function findPruneExpression(
+  excludedPaths: readonly string[],
+  topLevelGlobs: readonly string[] = [],
+): string {
+  const findExcludes = [
+    ...excludedPaths.map((path) => `./${escapeGlobPattern(path)}`),
+    ...topLevelGlobs.map((glob) => `./${glob}`),
+  ].flatMap((pattern) => [`-path ${shellQuote(pattern)}`, `-path ${shellQuote(`${pattern}/*`)}`]);
   return findExcludes.length === 0 ? "" : `\\( ${findExcludes.join(" -o ")} \\) -prune -o `;
 }
 
-function workspaceFingerprintCommand(excludedPaths: readonly string[]): string {
+function workspaceFingerprintCommand(
+  excludedPaths: readonly string[],
+  topLevelGlobs: readonly string[] = [],
+): string {
   // Exactly the SDK's archive exclusions (`workspaceTarExcludeArgs`): one
   // escaped pattern anchored at `./`. A bare `--exclude=<name>` would also
   // match the same name deeper in the tree (`docs/target` for a top-level
   // `target`), which the archive keeps, so a restore could never verify.
-  const tarExcludes = excludedPaths.map((path) =>
-    shellQuote(`--exclude=./${escapeGlobPattern(path)}`),
-  );
-  const findPrefix = findPruneExpression(excludedPaths);
+  const tarExcludes = workspaceTarExcludeArgs(excludedPaths, topLevelGlobs);
+  const findPrefix = findPruneExpression(excludedPaths, topLevelGlobs);
   const script = String.raw`set -eu
 cd /workspace
 digest=$(LC_ALL=C tar ${tarExcludes.join(" ")} --sort=name --mtime="@0" --owner=0 --group=0 --numeric-owner --hard-dereference --format=gnu -cf - . | sha256sum | awk "{print \$1}")
@@ -470,7 +695,15 @@ export async function probeRemoteWorkspaceSize(
   // snapshot's size compares with a captured one. An unreadable folder makes
   // find exit 1 with the rest counted, which still measures the workspace;
   // only a timeout (124) or a missing tool discards the walk.
-  const prune = findPruneExpression(workspaceFingerprintExcludes(target));
+  let prune: string;
+  try {
+    prune = findPruneExpression(
+      workspaceFingerprintExcludes(target),
+      workspaceFingerprintExcludeGlobs(target),
+    );
+  } catch {
+    return null;
+  }
   const script = String.raw`set -u
 cd /workspace 2>/dev/null || exit 0
 out=$(timeout ${seconds} find . -xdev ${prune}-type f -printf "%s\n" 2>/dev/null | awk "{n+=1; s+=\$1} END {printf \"%d %.0f\", n, s}")
@@ -927,7 +1160,10 @@ async function fingerprintRemoteWorkspace(
       "sandbox session cannot execute the workspace fingerprint probe",
     );
   }
-  const cmd = workspaceFingerprintCommand(workspaceFingerprintExcludes(target));
+  const cmd = workspaceFingerprintCommand(
+    workspaceFingerprintExcludes(target),
+    workspaceFingerprintExcludeGlobs(target),
+  );
   let result: unknown;
   let match: RegExpMatchArray | null = null;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -1015,8 +1251,12 @@ function workspaceRoot(target: WorkspaceSession): string {
   return typeof root === "string" && isAbsolute(root) ? root : "/workspace";
 }
 
-function workspaceContentManifestCommand(root: string, excludedPaths: readonly string[]): string {
-  const prune = findPruneExpression(excludedPaths);
+function workspaceContentManifestCommand(
+  root: string,
+  excludedPaths: readonly string[],
+  topLevelGlobs: readonly string[] = [],
+): string {
+  const prune = findPruneExpression(excludedPaths, topLevelGlobs);
   const script = String.raw`set -eu
 cd ${shellQuote(root)}
 digest=$( { find . -xdev -mindepth 1 ${prune}-type d -printf "d  %P\0"; find . -xdev -mindepth 1 ${prune}-type f -printf "%P\0" | xargs -0 -r sha256sum -z --; } | LC_ALL=C sort -z | sha256sum | awk "{print \$1}")
@@ -1044,6 +1284,7 @@ export async function readRemoteWorkspaceContentManifest(
     cmd: workspaceContentManifestCommand(
       workspaceRoot(target),
       workspaceFingerprintExcludes(target),
+      workspaceFingerprintExcludeGlobs(target),
     ),
     yieldTimeMs: 300_000,
     maxOutputTokens: 1_000,
@@ -1132,23 +1373,26 @@ export async function captureVerifiedWorkspaceArchive(
 ): Promise<VerifiedWorkspaceArchive> {
   return await withSandboxProviderCapture(
     session,
-    async () => await captureVerifiedWorkspaceArchiveExclusive(session, capturedAtMs, options),
+    async () =>
+      await captureWorkspaceArchiveExclusive(session, capturedAtMs, options, (capture) =>
+        captureVerifiedWorkspaceArchiveWithManifestExclusions(session, capturedAtMs, capture),
+      ),
     options?.signal,
   );
 }
 
-async function captureVerifiedWorkspaceArchiveExclusive(
+/** Runs one capture (`capture`) under the caller's options. Paths the caller
+ * leaves out widen the manifest's ephemeral paths for exactly this capture,
+ * which leaves them out of both the tar and its fingerprint. */
+async function captureWorkspaceArchiveExclusive<T extends VerifiedWorkspaceArchivePayload>(
   session: unknown,
   capturedAtMs: number,
-  options?: WorkspaceArchiveCaptureOptions,
-): Promise<VerifiedWorkspaceArchive> {
+  options: WorkspaceArchiveCaptureOptions | undefined,
+  capture: (options: WorkspaceArchiveCaptureOptions | undefined) => Promise<T>,
+): Promise<T> {
   const omitPaths = normalizedOmitPaths(options?.omitPaths);
   if (omitPaths.length === 0) {
-    return await captureVerifiedWorkspaceArchiveWithManifestExclusions(
-      session,
-      capturedAtMs,
-      options,
-    );
+    return await capture(options);
   }
   // The SDK and the fingerprint both read the manifest's ephemeral paths, so
   // widening them for this one capture leaves the same paths out of the tar
@@ -1171,42 +1415,59 @@ async function captureVerifiedWorkspaceArchiveExclusive(
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const { omitPaths: _omitted, ...captureOptions } = options ?? { requestId: "" };
-    const capture = captureVerifiedWorkspaceArchiveWithManifestExclusions(
-      session,
-      capturedAtMs,
-      options ? captureOptions : undefined,
-    );
+    const running = capture(options ? captureOptions : undefined);
     const boundMs = options?.providerTimeoutMs;
     const archive =
       boundMs !== undefined && Number.isFinite(boundMs) && boundMs > 0
         ? await Promise.race([
-            capture,
+            running,
             new Promise<never>((_resolve, reject) => {
-              timer = setTimeout(
-                () =>
-                  reject(
-                    new WorkspaceArchiveIntegrityError(
-                      "workspace_capture_timeout",
-                      `a workspace capture that leaves paths out did not finish within ${boundMs} ms`,
-                    ),
+              timer = setTimeout(() => {
+                const error = new WorkspaceArchiveIntegrityError(
+                  "workspace_capture_timeout",
+                  `a workspace capture that leaves paths out did not finish within ${boundMs} ms`,
+                );
+                // The bound ends only the wait: the tar keeps reading inside
+                // the box until its command returns. The caller keeps this
+                // lease's capture slot until then, so a retry never starts a
+                // second tar next to it. A spool it still produces is
+                // nobody's, so it is removed as soon as it lands.
+                captureStillRunning.set(
+                  error,
+                  running.then(
+                    async (late) => await disposeWorkspaceArchive(late).catch(() => undefined),
+                    () => undefined,
                   ),
-                boundMs,
-              );
+                );
+                reject(error);
+              }, boundMs);
             }),
           ])
-        : await capture;
-    if (archive.kind !== "tar" || archive.descriptor.version !== 1) {
+        : await running;
+    if (archive.kind === "provider_snapshot" || archive.descriptor.version !== 1) {
+      await disposeWorkspaceArchive(archive);
       throw new WorkspaceArchiveIntegrityError(
         "native_snapshot_fallback_unverified",
         "a workspace capture that leaves paths out returned a native snapshot",
       );
     }
-    return { ...archive, descriptor: { ...archive.descriptor, omittedPaths: omitPaths } };
+    return { ...archive, descriptor: { ...archive.descriptor, omittedPaths: omitPaths } } as T;
   } finally {
     if (timer) clearTimeout(timer);
     if (ownProperty) manifest.ephemeralPersistencePaths = configured;
     else delete manifest.ephemeralPersistencePaths;
   }
+}
+
+const captureStillRunning = new WeakMap<object, Promise<void>>();
+
+/** For a capture rejected because its bound expired: settles once the
+ * capture's own provider command has returned. Null for any other error,
+ * whose capture has already settled. */
+export function workspaceCaptureStillRunning(error: unknown): Promise<void> | null {
+  return typeof error === "object" && error !== null
+    ? (captureStillRunning.get(error) ?? null)
+    : null;
 }
 
 /** Workspace-relative, normalized, de-duplicated and sorted. A path that
@@ -1247,12 +1508,7 @@ async function captureVerifiedWorkspaceArchiveWithManifestExclusions(
     );
   }
   const configuredPersistence = target.state?.workspacePersistence;
-  const configuredTarFallback = workspaceFingerprintExcludes(target).length > 0;
-  const expectsNativeSnapshot =
-    !portableTar &&
-    typeof configuredPersistence === "string" &&
-    configuredPersistence !== "tar" &&
-    !configuredTarFallback;
+  const expectsNativeSnapshot = captureExpectsNativeSnapshot(target, options);
   const before = expectsNativeSnapshot ? null : await fingerprintSandboxWorkspace(target);
   const bytes = portableTar
     ? await target.persistWorkspaceTar!()
@@ -1310,6 +1566,78 @@ async function captureVerifiedWorkspaceArchiveWithManifestExclusions(
     descriptor,
     kind: "tar",
   };
+}
+
+/** A provider configured for native snapshots returns a small receipt, not a
+ * tar, unless paths are left out (a native snapshot cannot leave them out). */
+function captureExpectsNativeSnapshot(
+  target: WorkspaceSession,
+  options: WorkspaceArchiveCaptureOptions | undefined,
+): boolean {
+  const configuredPersistence = target.state?.workspacePersistence;
+  return (
+    options?.strategy !== "portable_tar" &&
+    typeof configuredPersistence === "string" &&
+    configuredPersistence !== "tar" &&
+    workspaceFingerprintExcludes(target).length === 0
+  );
+}
+
+/**
+ * The tar capture of a session that streams its workspace tar: the same
+ * before/after fingerprint contract as `captureVerifiedWorkspaceArchive`, with
+ * the tar written to a private disk spool on this host as it streams instead
+ * of returned as one buffer. A native-snapshot receipt keeps the ordinary path.
+ */
+async function captureStreamedOrVerifiedWorkspaceArchive(
+  session: unknown,
+  stream: WorkspaceTarStreamSession,
+  capturedAtMs: number,
+  options?: WorkspaceArchiveCaptureOptions,
+): Promise<VerifiedWorkspaceArchivePayload> {
+  const target = session as WorkspaceSession;
+  if (captureExpectsNativeSnapshot(target, options)) {
+    return await captureVerifiedWorkspaceArchiveWithManifestExclusions(
+      session,
+      capturedAtMs,
+      options,
+    );
+  }
+  await target.assertWorkspaceCaptureAuthority?.();
+  const before = await fingerprintSandboxWorkspace(target);
+  const spool = await captureWorkspaceTarStreamToSpool(stream);
+  try {
+    if (spool.byteSize === 0) {
+      throw new WorkspaceArchiveIntegrityError(
+        "archive_base64_invalid",
+        "sandbox workspace persistence returned an empty archive",
+        { retryable: true },
+      );
+    }
+    const after = await fingerprintSandboxWorkspace(target);
+    if (!fingerprintsEqual(before, after)) {
+      throw new WorkspaceArchiveIntegrityError(
+        "workspace_changed_during_capture",
+        "workspace changed while its durable archive was being captured",
+        { retryable: true },
+      );
+    }
+    return {
+      kind: "host_spool",
+      spool,
+      descriptor: {
+        version: 1,
+        revision: `wa1:${String(capturedAtMs).padStart(13, "0")}:${spool.sha256}`,
+        archiveSha256: spool.sha256,
+        archiveBytes: spool.byteSize,
+        capturedAt: new Date(capturedAtMs).toISOString(),
+        workspace: before,
+      },
+    };
+  } catch (error) {
+    await spool.dispose().catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function verifyRestoredWorkspace(

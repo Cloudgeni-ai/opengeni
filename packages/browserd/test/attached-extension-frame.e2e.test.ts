@@ -5,6 +5,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { join, resolve } from "node:path";
 import { BrowserInteractionController } from "@opengeni/interaction";
 import type { BrowserObservation } from "@opengeni/contracts";
+import { quarantineTest } from "@opengeni/testing/quarantine";
 import { AttachedBrowserBridgeError } from "../src/attached-bridge";
 import { AttachedChromeCdpConnection } from "../src/attached-cdp";
 import { AgentBrowserDriver } from "../src/cdp-driver";
@@ -13,12 +14,20 @@ import { AgentBrowserDriver } from "../src/cdp-driver";
 // Chromium tab next to a stand-in password manager: an extension that shows
 // its inline menu (a frame of its own page) whenever a field gets focus.
 // Chrome ends the extension's debugging of a tab when such a frame appears.
-const e2e = process.env.OPENGENI_BROWSERD_E2E === "1" ? test : test.skip;
+// Tests listed in packages/testing/quarantine.json still run but do not fail the lane.
+const e2e = quarantineTest(
+  process.env.OPENGENI_BROWSERD_E2E === "1" ? test : test.skip,
+  import.meta.path,
+);
 
 const EXTENSION_ROOT = resolve(import.meta.dir, "../../../apps/browser-extension");
 
 // "src": the menu frame's address is its page; "blank": the frame is created
-// blank and then loaded with the page, so its address does not show it.
+// blank and then loaded with the page, so its address does not show it;
+// "dynamic": the menu's page is served at a random address
+// (use_dynamic_url), so the frame's address names no extension id, as with
+// Bitwarden.
+type Menu = "src" | "blank" | "dynamic";
 const PASSWORD_MANAGER = `
 let host = null;
 let frame = null;
@@ -54,10 +63,12 @@ const PAGE_FRAMES = ["error", "hopping", "posted"] as const;
 // during that search.
 // "menu-open": another tab of the same site, with the password manager's
 // menu open; no agent drives it.
-type PageMode = "agent" | "adding" | "menu-open" | "nested-data";
+// "loading": the page holds a frame of its own that never finishes loading,
+// as an ad or tracker frame whose server does not answer.
+type PageMode = "agent" | "adding" | "menu-open" | "nested-data" | "loading";
 
 function page(
-  menu: "src" | "blank",
+  menu: Menu,
   otherOrigin: string,
   pageFrames: boolean,
   mode: PageMode = "agent",
@@ -101,6 +112,7 @@ setTimeout(() => document.getElementById("email").dispatchEvent(new FocusEvent("
 <iframe id="widget" title="Widget"></iframe>
 ${frames}
 ${mode === "nested-data" ? '<iframe id="holder" title="Page-owned container" src="/holder"></iframe>' : ""}
+${mode === "loading" ? `<iframe id="loading" title="Loading" src="${otherOrigin}/never"></iframe>` : ""}
 ${adding}
 <script>
 // The page's own frame, created blank and loaded from another origin by script.
@@ -139,7 +151,7 @@ document.getElementById("send").onclick = () => {
 type Fixture = Awaited<ReturnType<typeof launch>>;
 
 async function launch(
-  menu: "src" | "blank",
+  menu: Menu,
   pageFrames: boolean,
   options: { mode?: PageMode; menuTabs?: number } = {},
 ) {
@@ -159,7 +171,13 @@ async function launch(
       name: "Inline menu fixture",
       version: "1.0",
       content_scripts: [{ matches: ["<all_urls>"], js: ["content.js"], all_frames: true }],
-      web_accessible_resources: [{ resources: ["menu.html"], matches: ["<all_urls>"] }],
+      web_accessible_resources: [
+        {
+          resources: ["menu.html"],
+          matches: ["<all_urls>"],
+          ...(menu === "dynamic" ? { use_dynamic_url: true } : {}),
+        },
+      ],
     }),
   );
   await writeFile(join(manager, "content.js"), PASSWORD_MANAGER);
@@ -168,8 +186,9 @@ async function launch(
   const other = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: (request) => {
+    fetch: async (request) => {
       const path = new URL(request.url).pathname;
+      if (path === "/never") return await new Promise<Response>(() => {});
       const body =
         path === "/hop"
           ? "<!doctype html><title>Hop</title><script>setTimeout(() => location.replace('/hop?' + Date.now()), 200)</script>"
@@ -442,7 +461,7 @@ const shows = (observation: BrowserObservation, text: string) =>
   nodes(observation).some((node) => (node.name ?? "").includes(text));
 
 async function withFixture(
-  menu: "src" | "blank",
+  menu: Menu,
   run: (fixture: Fixture) => Promise<void>,
   pageFrames = false,
   options: { mode?: PageMode; menuTabs?: number } = {},
@@ -554,6 +573,44 @@ e2e(
 );
 
 e2e(
+  "a sign-in page stays controllable while a password manager serves its inline menu at a random address",
+  async () => {
+    await withFixture("dynamic", async ({ observe, act }) => {
+      let observation = await observe();
+      // The click shows the menu, and Chrome ends debugging of the tab.
+      const focus = await act(observation, {
+        type: "click",
+        locator: ref(observation, "textbox", "Email"),
+      });
+      expect(["completed", "outcome_unknown"]).toContain(focus.state);
+      observation = await observe();
+      const send = await act(observation, {
+        type: "click",
+        locator: ref(observation, "button", "Send code"),
+      });
+      expect(["completed", "outcome_unknown"]).toContain(send.state);
+      observation = await observe();
+      observation = await observe();
+      const fill = await act(observation, {
+        type: "fill",
+        locator: ref(observation, "textbox", "Code"),
+        value: "123456",
+      });
+      expect(fill.state).toBe("completed");
+      observation = await observe();
+      const verify = await act(observation, {
+        type: "click",
+        locator: ref(observation, "button", "Verify"),
+      });
+      expect(verify.state).toBe("completed");
+      observation = await observe();
+      expect(shows(observation, "verified 123456")).toBe(true);
+    });
+  },
+  90_000,
+);
+
+e2e(
   "the page's own frames that the extension cannot script are never removed with a password manager's blank-created menu",
   async () => {
     await withFixture(
@@ -611,6 +668,40 @@ e2e(
   90_000,
 );
 
+for (const menu of ["src", "dynamic"] as const)
+  e2e(
+    `clicking a login field and typing into it completes while a password manager would show its inline menu (${menu})`,
+    async () => {
+      await withFixture(menu, async ({ observe, act, heldFrames }) => {
+        for (let attempt = 0; attempt < 30 && !heldFrames().includes("widget"); attempt++)
+          await Bun.sleep(100);
+        const observation = await observe();
+        const email = ref(observation, "textbox", "Email");
+        // The click focuses the field, which is when the password manager
+        // adds its menu frame and Chrome ends the tab's debugging under the
+        // press; the typing follows at once.
+        const typed = await act(observation, {
+          type: "batch",
+          actions: [
+            { type: "click", locator: email },
+            { type: "press", key: "End" },
+            { type: "type", locator: email, text: ".no" },
+          ],
+        });
+        expect(typed.error ?? null, JSON.stringify(typed.error)).toBeNull();
+        expect(typed.state).toBe("completed");
+        const after = await observe();
+        expect(
+          nodes(after).some((node) => (node as { value?: string }).value === "a@example.com.no"),
+          JSON.stringify(nodes(after).filter((node) => node.role === "textbox")),
+        ).toBe(true);
+        // The page's own frame stays.
+        expect(heldFrames()).toContain("widget");
+      });
+    },
+    90_000,
+  );
+
 e2e(
   "an action right after an observation works when a password manager's menu ends the tab's debugging in between",
   async () => {
@@ -635,6 +726,36 @@ e2e(
       observation = await observe();
       expect(shows(observation, "Verify")).toBe(true);
     });
+  },
+  90_000,
+);
+
+e2e(
+  "the menu is removed while the page holds a frame that never finishes loading",
+  async () => {
+    await withFixture(
+      "src",
+      async ({ observe, act }) => {
+        let observation = await observe();
+        const arm = await act(observation, {
+          type: "click",
+          locator: ref(observation, "button", "Focus the email field"),
+        });
+        expect(arm.state).toBe("completed");
+        // The field gets focus and the menu appears.
+        await Bun.sleep(2_000);
+        observation = await observe();
+        const send = await act(observation, {
+          type: "click",
+          locator: ref(observation, "button", "Send code"),
+        });
+        expect(send.error?.message ?? "").not.toContain("could not be removed");
+        observation = await observe();
+        expect(ref(observation, "textbox", "Code")).toBeDefined();
+      },
+      false,
+      { mode: "loading" },
+    );
   },
   90_000,
 );

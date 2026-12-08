@@ -1,13 +1,47 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resetSharedAzureEntraAccessTokenSources } from "@opengeni/network/azure-entra";
 import { testSettings } from "@opengeni/testing";
-import type { DecisionUsage } from "@opengeni/decisions";
+import { DecisionError, type DecisionUsage } from "@opengeni/decisions";
 import type { DocumentEmbedder } from "@opengeni/documents";
 import { createToolSelector } from "@opengeni/runtime";
 import {
+  TOOL_DECISION_DURATION_METRIC,
+  TOOL_DECISION_SPAN,
   configuredToolDecisionModel,
   configuredToolMeaningRanker,
+  toolSelectionFallbackReason,
 } from "../src/activities/agent-turn/tool-discovery";
 import { configuredDecisionModel } from "../src/activities/agent-turn/decision-model";
+
+describe("tool search selection fallback reasons", () => {
+  const failure = (error: unknown, timedOut = false) => ({
+    error,
+    elapsedMs: 8000,
+    timedOut,
+    attempts: 2,
+  });
+
+  test("names the deadline, rate limits, provider errors, failed requests and bad answers", () => {
+    expect(toolSelectionFallbackReason(failure(new Error("aborted"), true))).toBe("deadline");
+    expect(
+      toolSelectionFallbackReason(failure(new DecisionError("slow down", { status: 429 }))),
+    ).toBe("rate_limited");
+    expect(
+      toolSelectionFallbackReason(failure(new DecisionError("bad gateway", { status: 502 }))),
+    ).toBe("provider_error");
+    expect(
+      toolSelectionFallbackReason(
+        failure(new DecisionError("network", { code: "request_failed" })),
+      ),
+    ).toBe("request_failed");
+    expect(toolSelectionFallbackReason(failure(new DecisionError("invalid typed answers")))).toBe(
+      "invalid_answer",
+    );
+  });
+});
 
 describe("tool search meaning ranking", () => {
   const remote = (overrides: Partial<DocumentEmbedder> = {}) => {
@@ -179,6 +213,96 @@ describe("shared deployment decision category", () => {
     ).toBeUndefined();
     expect(unavailable).toBe(1);
   });
+  test("an Azure AI Foundry decision model posts to its endpoint as the deployment identity, in the EU", async () => {
+    const resource = "https://foundry-decisions.services.ai.azure.test";
+    const endpoint = `${resource}/providers/microsoft/v1/systemone`;
+    const directory = await mkdtemp(join(tmpdir(), "foundry-decisions-"));
+    const tokenFile = join(directory, "token");
+    await writeFile(tokenFile, "projected-assertion");
+    const originalFetch = globalThis.fetch;
+    const tokenRequests: URLSearchParams[] = [];
+    const calls: Array<{ url: string; authorization: string | null; body: any }> = [];
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.startsWith("https://login.microsoftonline.com/")) {
+        tokenRequests.push(new URLSearchParams(String(init?.body)));
+        return Response.json({ access_token: "entra-token", expires_in: 3600 });
+      }
+      calls.push({
+        url,
+        authorization: new Headers(init?.headers).get("authorization"),
+        body: JSON.parse(String(init?.body)),
+      });
+      return Response.json({
+        id: "decision-response",
+        model: "decision-deployment",
+        answers: { 0: { type: "noul", noul: 0.6 }, 1: { type: "noul", noul: 0.1 } },
+        usage: { input_tokens: 120, output_tokens: 0 },
+      });
+    }) as typeof fetch;
+    resetSharedAzureEntraAccessTokenSources();
+    try {
+      const settings = testSettings({
+        decisionModelAuth: "deployment_identity",
+        decisionModelProvider: "openrouter",
+        decisionModelId: "decision-deployment",
+        decisionModelEndpoint: endpoint,
+        azureTenantId: "tenant-test",
+        azureClientId: "client-test",
+        azureFederatedTokenFile: tokenFile,
+        requiredModelGeography: "eu",
+        sideFeatureResidencyJson: JSON.stringify({
+          "decision_model.openrouter": {
+            endpoint: resource,
+            residency: {
+              geography: "eu",
+              deploymentType: "azure_data_zone",
+              regions: ["germanywestcentral"],
+              evidence: {
+                source: "operator_declaration",
+                reference: "Decision deployment, DataZoneStandard",
+                verifiedAt: "2026-11-18",
+              },
+            },
+          },
+        }),
+      });
+      const choose = configuredToolDecisionModel({
+        settings,
+        recordUsage: async () => {},
+        onUnavailable: () => {
+          throw new Error("available");
+        },
+      })!;
+      const candidates = [
+        { name: "tasks__read", description: "Read task", inputFields: ["id"] },
+        { name: "tasks__list", description: "List tasks", inputFields: [] },
+      ];
+      expect(await createToolSelector(choose)({ query: "read task", candidates })).toEqual([
+        { name: "tasks__read", probability: 0.6 },
+        { name: "tasks__list", probability: 0.1 },
+      ]);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.url).toBe(endpoint);
+      expect(calls[0]!.authorization).toBe("Bearer entra-token");
+      // The openrouter-shaped request: the deployment as the model, state and named questions.
+      expect(calls[0]!.body.model).toBe("decision-deployment");
+      expect(calls[0]!.body.state).toBeDefined();
+      expect(calls[0]!.body.questions["0"].type).toBe("noul");
+      expect(tokenRequests[0]!.get("scope")).toBe("https://cognitiveservices.azure.com/.default");
+      // The deployment's threshold travels with the selector.
+      expect(createToolSelector(choose).loadThreshold).toBeUndefined();
+      expect(createToolSelector(choose, { loadThreshold: 0.7 }).loadThreshold).toBe(0.7);
+      // Undeclared, the route is not EU, so the model is not configured for this run.
+      expect(
+        configuredDecisionModel({ ...settings, sideFeatureResidencyJson: undefined }),
+      ).toBeUndefined();
+    } finally {
+      globalThis.fetch = originalFetch;
+      resetSharedAzureEntraAccessTokenSources();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
   test("uses the typed endpoint, model and usage hook rather than chat completions", async () => {
     const bodies: Array<Record<string, unknown>> = [];
     const usage: DecisionUsage[] = [];
@@ -223,5 +347,119 @@ describe("shared deployment decision category", () => {
       inputTokens: 100,
       costSource: "provider-reported",
     });
+  });
+  test("each decision request is a span and a duration sample, a hedge loser included", async () => {
+    const spans: Array<{ name: string; attributes: Record<string, unknown>; error?: unknown }> = [];
+    const samples: Array<{ name: string; labels?: Record<string, unknown>; value: number }> = [];
+    const observability = {
+      startSpan: (name: string, attributes: Record<string, unknown> = {}) => ({
+        traceId: "0".repeat(32),
+        spanId: "0".repeat(16),
+        end: (end: { attributes?: Record<string, unknown>; error?: unknown } = {}) => {
+          spans.push({
+            name,
+            attributes: { ...attributes, ...end.attributes },
+            ...("error" in end ? { error: end.error } : {}),
+          });
+        },
+      }),
+      observeHistogram: (sample: {
+        name: string;
+        labels?: Record<string, unknown>;
+        value: number;
+      }) => {
+        samples.push(sample);
+      },
+    };
+    let requests = 0;
+    const choose = configuredToolDecisionModel({
+      settings: testSettings({
+        decisionModelProvider: "openrouter",
+        decisionModelId: "openai/gpt-6-luna-decisions",
+        decisionModelApiKey: "test-key-configured",
+      }),
+      observability: observability as never,
+      // The first request never answers; the hedged second one does.
+      fetch: (async (_url, init) => {
+        if (++requests === 1)
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), {
+              once: true,
+            });
+          });
+        return Response.json({
+          id: "decision-response",
+          model: "actual-model-version",
+          answers: { 0: { type: "noul", noul: 0.9 } },
+          usage: { input_tokens: 1234, output_tokens: 0 },
+        });
+      }) as typeof fetch,
+      recordUsage: async () => {},
+      onUnavailable: () => {
+        throw new Error("available");
+      },
+    })!;
+    expect(
+      await createToolSelector(choose)({
+        query: "read task",
+        candidates: [{ name: "tasks__read", description: "Read task", inputFields: ["id"] }],
+      }),
+    ).toEqual([{ name: "tasks__read", probability: 0.9 }]);
+    expect(requests).toBe(2);
+    // The losing request is cancelled as the winner returns and settles after it.
+    for (let tick = 0; spans.length < 2 && tick < 100; tick++) await Bun.sleep(1);
+    expect(spans.map((span) => [span.name, span.attributes])).toEqual([
+      [
+        TOOL_DECISION_SPAN,
+        {
+          provider: "openrouter/openai/gpt-6-luna-decisions",
+          questions: 1,
+          outcome: "completed",
+          input_tokens: 1234,
+        },
+      ],
+      [
+        TOOL_DECISION_SPAN,
+        { provider: "openrouter/openai/gpt-6-luna-decisions", questions: 1, outcome: "cancelled" },
+      ],
+    ]);
+    expect(spans.every((span) => !("error" in span))).toBe(true);
+    expect(samples.map((sample) => [sample.name, sample.labels])).toEqual([
+      [TOOL_DECISION_DURATION_METRIC.name, { outcome: "completed" }],
+      [TOOL_DECISION_DURATION_METRIC.name, { outcome: "cancelled" }],
+    ]);
+    // The winner waited for the hedge, so its sample covers that wait.
+    expect(samples[0]!.value).toBeGreaterThan(0);
+  });
+  test("a refused decision request is a failed span carrying its error", async () => {
+    const ended: Array<{ attributes?: Record<string, unknown>; error?: unknown }> = [];
+    const choose = configuredToolDecisionModel({
+      settings: testSettings({
+        decisionModelProvider: "openrouter",
+        decisionModelId: "openai/gpt-6-luna-decisions",
+        decisionModelApiKey: "test-key-configured",
+      }),
+      observability: {
+        startSpan: () => ({
+          traceId: "0".repeat(32),
+          spanId: "0".repeat(16),
+          end: (end = {}) => {
+            ended.push(end);
+          },
+        }),
+        observeHistogram: () => {},
+      } as never,
+      fetch: (async () => new Response("bad request", { status: 400 })) as typeof fetch,
+      recordUsage: async () => {},
+      onUnavailable: () => {
+        throw new Error("available");
+      },
+    })!;
+    await expect(
+      choose.decide("state", { 0: { type: "predicate", instructions: "q" } } as never),
+    ).rejects.toThrow("HTTP 400");
+    expect(ended).toHaveLength(1);
+    expect(ended[0]!.attributes).toEqual({ outcome: "failed" });
+    expect(ended[0]!.error).toBeInstanceOf(DecisionError);
   });
 });

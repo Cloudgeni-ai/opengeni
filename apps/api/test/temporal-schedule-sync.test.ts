@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { ScheduledTask } from "@opengeni/contracts";
 import {
+  ScheduledTaskScheduleUnavailableError,
   ScheduledTaskSyncError,
   syncCreatedScheduledTask,
   syncUpdatedScheduledTask,
@@ -12,12 +13,18 @@ import {
   createScheduledTask,
   deleteScheduledTask,
   getScheduledTask,
+  listScheduledTaskScheduleReconciliations,
   updateScheduledTask,
   type Database,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { createTemporalScheduleSynchronizer } from "../src/temporal-schedule-sync";
+import { ScheduleNotFoundError, ServiceError } from "@temporalio/client";
+import { reconcileExhaustedScheduledTasks } from "../src/scheduled-task-lifecycle";
+import {
+  createTemporalScheduleSynchronizer,
+  isTemporalUnavailableError,
+} from "../src/temporal-schedule-sync";
 
 let shared: SharedTestDatabase;
 let client: DbClient;
@@ -85,6 +92,28 @@ const withDeadline = async <T>(deadline: number, work: () => Promise<T>): Promis
   return await work();
 };
 
+/** What the Temporal SDK throws when an RPC fails with a gRPC status. */
+function temporalRpcFailure(rpc: string, code: number) {
+  const status = Object.assign(new Error(`${code} status: synthetic`), {
+    code,
+    details: "synthetic",
+    metadata: {},
+  });
+  return new ServiceError(`Failed to ${rpc} schedule`, { cause: status });
+}
+
+function workflowClientFor(sync: ReturnType<typeof createTemporalScheduleSynchronizer>) {
+  return {
+    syncScheduledTask: async ({ task: saved, onFailure }) => sync.sync(saved, onFailure),
+  } as SessionWorkflowClient;
+}
+
+async function pendingReconciliations(taskId: string) {
+  return (await listScheduledTaskScheduleReconciliations(client.db, 100)).filter(
+    (row) => row.task_id === taskId,
+  );
+}
+
 async function waitForScheduleLockWaiter(temporalScheduleId: string) {
   const key = `scheduled-task-temporal:${temporalScheduleId}`;
   for (let attempt = 0; attempt < 200; attempt++) {
@@ -127,6 +156,36 @@ test.each(["interval", "manual"] as const)(
     expect(removals).toEqual([]);
   },
 );
+
+test("a written spec is recorded for the task's fires, and a refused one is not", async () => {
+  if (!available) return;
+  const saved = await task({ type: "calendar", timeZone: "Europe/Oslo", hour: 2, minute: 30 });
+  const syncedAt = async () =>
+    (
+      await shared.admin<{ synced: Date | null }[]>`
+        select temporal_spec_synced_at as synced from scheduled_task_fire_state
+        where task_id = ${saved.id}`
+    )[0]?.synced ?? null;
+  const refused = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw new Error("Temporal refused the spec");
+    },
+    remove: async () => undefined,
+  });
+  await expect(refused.sync(saved)).rejects.toThrow("Temporal refused the spec");
+  expect(await syncedAt()).toBeNull();
+
+  const before = Date.now();
+  await createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => undefined,
+    remove: async () => undefined,
+  }).sync(saved);
+  expect((await syncedAt())!.getTime()).toBeGreaterThanOrEqual(before - 5_000);
+});
 
 test("overlapping writers serialize and the waiting replica rereads the newer edit", async () => {
   if (!available) return;
@@ -314,7 +373,11 @@ test.each(["restore", "delete"] as const)(
       [result] = await Promise.all([running, waiting]);
     }
     expect(result).toBeInstanceOf(ScheduledTaskSyncError);
-    expect(result).toMatchObject({ persistenceRestored: true, cause: failure });
+    expect(result).toMatchObject({
+      persistenceRestored: true,
+      reason: "scheduler_error",
+      cause: failure,
+    });
     const saved = await getScheduledTask(client.db, workspace.workspaceId, original.id);
     expect(external).toEqual(saved);
     if (compensation === "delete") expect(saved).toBeNull();
@@ -354,8 +417,158 @@ test("a failed transaction commit never reports compensation as committed", asyn
         syncScheduledTask: async ({ task: saved, onFailure }) => sync.sync(saved, onFailure),
       } as SessionWorkflowClient,
     }),
-  ).rejects.toMatchObject({ persistenceRestored: false, cause: commitFailure });
+  ).rejects.toMatchObject({
+    persistenceRestored: false,
+    reason: "storage_error",
+    cause: commitFailure,
+  });
   expect(await getScheduledTask(client.db, workspace.workspaceId, original.id)).toEqual(changed);
+});
+
+test("Temporal unavailability is read from the SDK error's gRPC status", () => {
+  // DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED, ABORTED, UNAVAILABLE
+  for (const code of [4, 8, 10, 14])
+    expect(isTemporalUnavailableError(temporalRpcFailure("describe", code))).toBe(true);
+  // INVALID_ARGUMENT, NOT_FOUND, PERMISSION_DENIED, INTERNAL
+  for (const code of [3, 5, 7, 13])
+    expect(isTemporalUnavailableError(temporalRpcFailure("describe", code))).toBe(false);
+  expect(isTemporalUnavailableError(new ScheduleNotFoundError("missing", "schedule-1"))).toBe(
+    false,
+  );
+  expect(isTemporalUnavailableError(new Error("Failed to describe schedule"))).toBe(false);
+});
+
+test("an unreachable Temporal is reported as schedule unavailability and frees the lock", async () => {
+  if (!available) return;
+  const original = await task();
+  const failure = temporalRpcFailure("describe", 4);
+  const sync = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw failure;
+    },
+    remove: async () => {},
+  });
+  const error = await sync.sync(original).then(
+    () => null,
+    (rejected: unknown) => rejected,
+  );
+  expect(error).toBeInstanceOf(ScheduledTaskScheduleUnavailableError);
+  expect(error).toMatchObject({ cause: failure, message: "Failed to describe schedule" });
+  // The writer lock is free for the next attempt.
+  await createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {},
+    remove: async () => {},
+  }).sync(original);
+});
+
+test.each(["create", "update"] as const)(
+  "an unreachable Temporal keeps the saved %s and the outbox pump installs it later",
+  async (write) => {
+    if (!available) return;
+    const original = await task();
+    const saved =
+      write === "create"
+        ? original
+        : await updateScheduledTask(client.db, workspace.workspaceId, original.id, {
+            schedule: { type: "interval", everySeconds: 7_200 },
+          });
+    const failure = temporalRpcFailure("describe", 14);
+    const down = createTemporalScheduleSynchronizer({
+      db: client.db,
+      withDeadline,
+      upsert: async () => {
+        throw failure;
+      },
+      remove: async () => {
+        throw failure;
+      },
+    });
+    const input = { db: client.db, workflowClient: workflowClientFor(down), task: saved };
+    const result =
+      write === "create"
+        ? await syncCreatedScheduledTask(input)
+        : await syncUpdatedScheduledTask({ ...input, previous: { task: original } });
+    expect(result).toEqual({ schedule: "pending" });
+    // The write stands: no compensation deleted or restored it.
+    expect(await getScheduledTask(client.db, workspace.workspaceId, original.id)).toEqual(saved);
+    expect(await pendingReconciliations(original.id)).toHaveLength(1);
+
+    // While Temporal stays down, the pump keeps the entry for a later attempt.
+    await reconcileExhaustedScheduledTasks({
+      db: client.db,
+      sync: (pending) => down.sync(pending),
+    });
+    expect(await pendingReconciliations(original.id)).toHaveLength(0); // deferred, not yet due
+    await shared.admin`
+      update scheduled_task_schedule_outbox set next_attempt_at = now() where task_id = ${original.id}
+    `;
+    expect(await pendingReconciliations(original.id)).toHaveLength(1);
+
+    const installed: ScheduledTask[] = [];
+    const up = createTemporalScheduleSynchronizer({
+      db: client.db,
+      withDeadline,
+      upsert: async (current) => {
+        installed.push(current);
+      },
+      remove: async () => {
+        throw new Error("Unexpected removal");
+      },
+    });
+    await reconcileExhaustedScheduledTasks({ db: client.db, sync: (pending) => up.sync(pending) });
+    expect(installed.filter((current) => current.id === original.id)).toEqual([saved]);
+    const [remaining] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from scheduled_task_schedule_outbox where task_id = ${original.id}
+    `;
+    expect(remaining?.count).toBe(0);
+  },
+);
+
+test("when the retry cannot be queued, an unreachable Temporal still undoes the create", async () => {
+  if (!available) return;
+  const original = await task();
+  const failure = temporalRpcFailure("create", 14);
+  const down = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw failure;
+    },
+    remove: async () => {},
+  });
+  let savepoints = 0;
+  const error = await syncCreatedScheduledTask({
+    db: client.db,
+    task: original,
+    workflowClient: {
+      syncScheduledTask: async ({ task: saved, onFailure }) =>
+        down.sync(saved, async (tx, cause) =>
+          onFailure!(
+            {
+              // The first savepoint is the outbox enqueue; fail only that one.
+              transaction: async (work: (savepoint: Database) => Promise<unknown>) =>
+                tx.transaction(async (savepoint) => {
+                  const result = await work(savepoint);
+                  if (savepoints++ === 0) throw new Error("Synthetic outbox failure");
+                  return result;
+                }),
+            } as Database,
+            cause,
+          ),
+        ),
+    } as SessionWorkflowClient,
+  }).then(
+    () => null,
+    (rejected: unknown) => rejected,
+  );
+  expect(error).toBeInstanceOf(ScheduledTaskSyncError);
+  expect(error).toMatchObject({ persistenceRestored: true, reason: "scheduler_unavailable" });
+  expect(await getScheduledTask(client.db, workspace.workspaceId, original.id)).toBeNull();
+  expect(await pendingReconciliations(original.id)).toHaveLength(0);
 });
 
 test("a failed compensation savepoint rolls back its edits and reports unrestored persistence", async () => {

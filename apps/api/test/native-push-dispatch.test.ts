@@ -2,13 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import type { ClaimedNativePushDelivery } from "@opengeni/db";
 import {
+  createApnsSender,
   createFcmSender,
   nativeCallPushBody,
   nativePushAlert,
   nativePushInterruptionLevel,
   nativePushCategory,
   nativePushData,
+  nativeFcmMessage,
+  nativePushEndsCall,
   nativePushRingsCall,
+  plainNotificationText,
+  withNativePushLinkUrls,
 } from "../src/native-push-dispatch";
 import {
   nativeAppRedirectAllowed,
@@ -48,6 +53,22 @@ describe("native push presentation", () => {
       undefined,
     );
     expect(nativePushCategory(payload)).toBe(undefined);
+  });
+
+  test("lock-screen text shows bare source links without hosted-search tracking", () => {
+    expect(
+      plainNotificationText(
+        "Permit rules: https://example.com/rules/4-1?_t_q=which+rule&utm_source=openai and [the guide](https://example.com/g?utm_source=openai)",
+      ),
+    ).toBe("Permit rules: https://example.com/rules/4-1 and the guide");
+  });
+
+  test("lock-screen text has no web-search citation handles", () => {
+    expect(
+      plainNotificationText(
+        "The permit is required. \uE200cite\uE202turn559410search0\uE201\n- **Due:** Friday",
+      ),
+    ).toBe("The permit is required.\n• Due: Friday");
   });
 
   test("an MCP server's question shows as the question and opens the app", () => {
@@ -164,6 +185,47 @@ describe("native push presentation", () => {
     expect(nativePushData({ ...payload, sequence: 42 })).toMatchObject({ sequence: 42 });
   });
 
+  test("a notice about something other than a chat opens its link on tap", () => {
+    const path =
+      "/workspaces/22222222-2222-4222-8222-222222222222/organization?section=models&view=connect-org:claude_subscription&account=org:claude:44444444-4444-4444-8444-444444444444";
+    const notice: ClaimedNativePushDelivery["payload"] = {
+      rule: "needs_input",
+      eventType: "subscription.connection.needs_relogin",
+      workspaceId: payload.workspaceId,
+      subjectId: "user:abc",
+      title: "Sign in to Claude again",
+      subtitle: "person@example.test",
+      link: path,
+    };
+    const [linked] = withNativePushLinkUrls(
+      [{ ...delivery(), payload: notice }],
+      "https://console.example.test/",
+    );
+    expect(nativePushData(linked!.payload)).toEqual({
+      url: `https://console.example.test${path}`,
+      workspaceId: payload.workspaceId,
+      subjectId: "user:abc",
+      rule: "needs_input",
+      eventType: "subscription.connection.needs_relogin",
+    });
+    // Without a web address the push still shows; a tap opens the app.
+    const [unlinked] = withNativePushLinkUrls([{ ...delivery(), payload: notice }], undefined);
+    expect(nativePushData(unlinked!.payload)).not.toHaveProperty("url");
+    // Only a path in the web app becomes a link; a chat's push is unchanged.
+    const [elsewhere] = withNativePushLinkUrls(
+      [{ ...delivery(), payload: { ...notice, link: "//elsewhere.test/x" } }],
+      "https://console.example.test",
+    );
+    expect(nativePushData(elsewhere!.payload)).not.toHaveProperty("url");
+    expect(withNativePushLinkUrls([delivery()], "https://console.example.test")[0]).toEqual(
+      delivery(),
+    );
+    // Each notice shows on its own on Android instead of collapsing into one.
+    expect(nativeFcmMessage({ token: "fcm-token-123", payload: notice }).android.collapse_key).toBe(
+      undefined,
+    );
+  });
+
   test("a call ring goes to PushKit with the call, and shows as a call on Android", () => {
     const ring = {
       ...payload,
@@ -193,6 +255,76 @@ describe("native push presentation", () => {
     });
     expect(nativePushInterruptionLevel(ring)).toBe("time-sensitive");
     expect(nativePushData(ring)).toMatchObject({ callId: ring.callId, ringUntil: ring.ringUntil });
+  });
+
+  test("an Android call ring carries the call for the ring screen and expires with the ring", () => {
+    const ring = {
+      ...payload,
+      rule: "call" as const,
+      callId: "44444444-4444-4444-8444-444444444444",
+      title: "Deploy watcher",
+      body: "Production is down",
+      ringUntil: "2026-10-26T18:00:40.000Z",
+    };
+    const message = nativeFcmMessage(
+      { token: "fcm-token-123", payload: ring },
+      Date.parse("2026-10-26T18:00:10.500Z"),
+    );
+    expect(message.android).toEqual({ priority: "HIGH", collapse_key: ring.callId, ttl: "29s" });
+    // An app without system calls still shows the ordinary notification.
+    expect(message.data.title).toBe("Deploy watcher is calling");
+    expect(message.data.message).toBe("Production is down");
+    expect(JSON.parse(message.data.opengeniCall!)).toEqual({
+      type: "ring",
+      callId: ring.callId,
+      sessionId: payload.sessionId,
+      workspaceId: payload.workspaceId,
+      subjectId: "user:abc",
+      title: "Deploy watcher",
+      reason: "Production is down",
+      ringUntil: ring.ringUntil,
+    });
+
+    const notice = nativeFcmMessage({ token: "fcm-token-123", payload });
+    expect(notice.android).toEqual({ priority: "HIGH", collapse_key: payload.sessionId });
+    expect(notice.data.opengeniCall).toBeUndefined();
+  });
+
+  test("the end of a ring settled elsewhere is a silent Android message that replaces the ring", () => {
+    const ended = {
+      ...payload,
+      body: undefined,
+      rule: "call" as const,
+      callId: "44444444-4444-4444-8444-444444444444",
+      callEnded: "answeredElsewhere" as const,
+      ringUntil: "2026-10-26T18:00:40.000Z",
+    };
+    expect(nativePushEndsCall(ended)).toBe(true);
+    expect(nativePushRingsCall(ended)).toBe(false);
+    expect(nativePushEndsCall({ ...ended, callEnded: undefined })).toBe(false);
+    const message = nativeFcmMessage(
+      { token: "fcm-token-123", payload: ended },
+      Date.parse("2026-10-26T18:00:20.000Z"),
+    );
+    // Same collapse key as the ring, so FCM swaps a ring it has not delivered.
+    expect(message.android).toEqual({ priority: "HIGH", collapse_key: ended.callId, ttl: "20s" });
+    // No title or message: expo-notifications presents nothing for it.
+    expect(Object.keys(message.data)).toEqual(["opengeniCall"]);
+    expect(JSON.parse(message.data.opengeniCall!)).toEqual({
+      type: "ended",
+      callId: ended.callId,
+      reason: "answeredElsewhere",
+    });
+    // iOS hears a call's outcome from the app; the sender never sends one.
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const apns = createApnsSender({
+      keyId: "KEY",
+      teamId: "TEAM",
+      privateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    });
+    return apns({ ...delivery(), platform: "ios", voipToken: null, payload: ended }).then(
+      (result) => expect(result.outcome).toBe("failed"),
+    );
   });
 });
 

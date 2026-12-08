@@ -157,7 +157,9 @@ describe("worker prompt tool availability", () => {
     for (const tool of ["knowledge_save", "knowledge_prepare_save", "knowledge_retain_message"])
       expect(knowledgeOff).not.toContain(tool);
     // Retrieval, grounding, the learning-mode rule and instruction changes stay.
-    expect(knowledgeOff).toContain("Use knowledge_search and knowledge_get before work");
+    expect(knowledgeOff).toContain(
+      "Use knowledge_search and knowledge_get before answering about this workspace",
+    );
     expect(knowledgeOff).toContain("Follow the accepted learning modes and scope:");
     expect(knowledgeOff).toContain("instruction_policy_save");
     expect(knowledgeOff).toContain("task_note_save");
@@ -166,9 +168,35 @@ describe("worker prompt tool availability", () => {
     const allOff = withLearning({ knowledge: "off", instructions: "off", skills: "off" });
     expect(allOff).not.toContain("instruction_policy_save");
     expect(allOff).not.toContain("knowledge_save");
+    expect(allOff).not.toContain("skill_save");
     expect(allOff).toContain("# Knowledge and durable storage");
     // Skills learning Off does not disable installed Skills: reading guidance stays.
     expect(allOff).toContain("# Using skills");
+
+    // With Skills and Instructions learning Off, a personal preference is
+    // reported as not saved instead of widened into a workspace rule.
+    expect(allOff).toContain("standing preference; report it as not saved.");
+    // A personal preference is a personal instruction: the Instructions
+    // learning mode decides it, not Skills learning.
+    const skillsOff = withLearning({
+      knowledge: "automatic",
+      instructions: "automatic",
+      skills: "off",
+    });
+    expect(skillsOff).not.toContain("skill_save");
+    expect(skillsOff).toContain(
+      'save it in the same turn with instruction_policy_save, target "personal" for the person\'s own preference, without asking first',
+    );
+    expect(skillsOff).toContain("knowledge_save");
+    // Instructions learning Off refuses personal preferences outright; they
+    // never fall back to a Skill.
+    const instructionsOff = withLearning({
+      knowledge: "automatic",
+      instructions: "off",
+      skills: "automatic",
+    });
+    expect(instructionsOff).toContain("standing preference; report it as not saved.");
+    expect(instructionsOff).not.toContain("standing preference: save it in the same turn");
   });
 
   test("a selection excluding goal and Knowledge functions stops naming them", () => {
@@ -203,7 +231,9 @@ describe("worker prompt tool availability", () => {
       (tool) => tool !== "knowledge_save" && tool !== "knowledge_prepare_save",
     );
     const narrowed = promptFor(stored, null);
-    expect(narrowed).toContain("Use knowledge_search and knowledge_get before work");
+    expect(narrowed).toContain(
+      "Use knowledge_search and knowledge_get before answering about this workspace",
+    );
     expect(narrowed).not.toContain("knowledge_save");
     expect(narrowed).not.toContain("knowledge_prepare_save");
   });

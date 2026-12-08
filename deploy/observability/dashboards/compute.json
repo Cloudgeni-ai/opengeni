@@ -488,8 +488,8 @@
     {
       "id": 9,
       "type": "timeseries",
-      "title": "Disk free per host",
-      "description": "Disk free for sandboxes on each host, as a share of what it gives them.",
+      "title": "Filesystem space and booking headroom",
+      "description": "Available state-filesystem space before reservations, versus headroom for additional worst-case sandbox writes after reservations. Both are shares of the state filesystem. Missing filesystem readings from older hosts are unknown, not zero. Total size is sampled at host-agent startup: restart the agent after a filesystem resize. This does not measure a separate backing filesystem.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -519,8 +519,15 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (host_name) (compute_fleet_host_disk_free_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"}) / max by (host_name) (compute_fleet_host_disk_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"} > 0)",
-          "legendFormat": "{{host_name}}",
+          "expr": "max by (host_name) (compute_fleet_host_disk_available_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"}) / max by (host_name) (compute_fleet_host_disk_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"} > 0)",
+          "legendFormat": "{{host_name}} · filesystem available",
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "max by (host_name) (compute_fleet_host_disk_booking_headroom_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"}) / max by (host_name) (compute_fleet_host_disk_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"} > 0)",
+          "legendFormat": "{{host_name}} · booking headroom",
           "editorMode": "code",
           "range": true
         }
@@ -1623,6 +1630,53 @@
       }
     },
     {
+      "id": 39,
+      "type": "timeseries",
+      "title": "Bytes moved by step",
+      "description": "Bytes each kind of step moves, by why it ran: uploaded to and copied within object storage, fetched from it, and disk space given back. Scheduled checkpoints here are the disk backups of running sandboxes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "custom": {
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": ["mean", "max"]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (compute_step, compute_cause, compute_bytes_kind) (rate(compute_step_moved_bytes_total{host_name=~\"$host\"}[$__rate_interval]))",
+          "legendFormat": "{{compute_step}} {{compute_cause}} {{compute_bytes_kind}}",
+          "editorMode": "code",
+          "range": true
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 91,
+        "w": 24,
+        "h": 8
+      }
+    },
+    {
       "id": 33,
       "type": "row",
       "title": "Sandbox memory",
@@ -1630,7 +1684,7 @@
       "panels": [],
       "gridPos": {
         "x": 0,
-        "y": 91,
+        "y": 99,
         "w": 24,
         "h": 1
       }
@@ -1639,7 +1693,7 @@
       "id": 34,
       "type": "timeseries",
       "title": "Requested, borrowed and compressed",
-      "description": "Memory running sandboxes requested, what they hold in RAM above their requests (borrowed), the host memory their compressed pages take, and how much of their memory is out of RAM at its original size. Borrowed memory is what the host takes back first when it is short.",
+      "description": "Memory running sandboxes requested, what they hold in RAM above their requests (borrowed), the host memory their compressed pages take, and how much of their memory is out of RAM at its original size. Borrowed memory is what the host takes back first when it is short. Free swap slots: every page out of RAM takes one at its original size, and with none left nothing more is compressed.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -1694,11 +1748,18 @@
           "legendFormat": "{{host_name}} out of RAM",
           "editorMode": "code",
           "range": true
+        },
+        {
+          "refId": "E",
+          "expr": "max by (host_name) (compute_host_swap_free_bytes{host_name=~\"$host\"})",
+          "legendFormat": "{{host_name}} free swap slots",
+          "editorMode": "code",
+          "range": true
         }
       ],
       "gridPos": {
         "x": 0,
-        "y": 92,
+        "y": 100,
         "w": 12,
         "h": 8
       }
@@ -1745,7 +1806,7 @@
       ],
       "gridPos": {
         "x": 12,
-        "y": 92,
+        "y": 100,
         "w": 12,
         "h": 8
       }
@@ -1806,7 +1867,7 @@
       ],
       "gridPos": {
         "x": 0,
-        "y": 100,
+        "y": 108,
         "w": 8,
         "h": 8
       }
@@ -1882,7 +1943,7 @@
       ],
       "gridPos": {
         "x": 8,
-        "y": 100,
+        "y": 108,
         "w": 8,
         "h": 8
       }
@@ -1936,7 +1997,7 @@
       ],
       "gridPos": {
         "x": 16,
-        "y": 100,
+        "y": 108,
         "w": 8,
         "h": 8
       }

@@ -1,4 +1,5 @@
 import {
+  type ConnectedModelListPrice,
   type ConnectionKind,
   type ConnectionMetadata,
   type ConnectionStatus,
@@ -9,9 +10,10 @@ import {
   VERCEL_AI_GATEWAY_CREDENTIAL_OPERATION_DIGEST_METADATA_KEY,
   VERCEL_AI_GATEWAY_CREDENTIAL_OPERATION_ID_METADATA_KEY,
 } from "@opengeni/contracts";
-import { and, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, withWorkspaceSubjectRls, type Database } from "./database";
 import * as schema from "./schema";
+import type { ConnectedModelListPricing } from "./schema";
 
 /** Server-owned verification facts; public schemas expose them read-only and nullable. */
 export type ConnectionMetadataWithVerification = ConnectionMetadata & {
@@ -38,6 +40,9 @@ export const connectionMetadataColumns = {
   verifiedInstallAt: schema.connections.verifiedInstallAt,
   verifiedInstallVersion: schema.connections.verifiedInstallVersion,
   metadata: schema.connections.metadata,
+  label: schema.connections.label,
+  priceBasisModelId: schema.connections.priceBasisModelId,
+  listPricing: schema.connections.listPricing,
   createdBySubjectId: schema.connections.createdBySubjectId,
   updatedBySubjectId: schema.connections.updatedBySubjectId,
   createdAt: schema.connections.createdAt,
@@ -113,6 +118,39 @@ export async function getConnectionMetadata(
 }
 
 /**
+ * `getConnectionMetadata` for several connections of one workspace in one
+ * scope: the same context, visibility and row filter, so each id maps to
+ * exactly what its own `getConnectionMetadata` read returns (null when absent
+ * or not visible). Nothing else is read.
+ */
+export async function getConnectionMetadataByIds(
+  db: Database,
+  workspaceId: string,
+  connectionIds: readonly string[],
+  subjectId?: string | null,
+): Promise<Map<string, ConnectionMetadataWithVerification | null>> {
+  const ids = [...new Set(connectionIds)];
+  const found = new Map<string, ConnectionMetadataWithVerification | null>(
+    ids.map((id) => [id, null]),
+  );
+  if (ids.length === 0) return found;
+  return await withConnectionSubjectRls(db, workspaceId, subjectId, async (scopedDb) => {
+    const rows = await scopedDb
+      .select(connectionMetadataColumns)
+      .from(schema.connections)
+      .where(
+        and(
+          eq(schema.connections.workspaceId, workspaceId),
+          inArray(schema.connections.id, ids),
+          connectionSubjectVisibility(subjectId),
+        ),
+      );
+    for (const row of rows) found.set(row.id, mapConnectionMetadata(row));
+    return found;
+  });
+}
+
+/**
  * The workspace a provider connection was added in, when the caller may use
  * it from `workspaceId`: their own personal connection (while they are an
  * active organization member), or a shared connection an organization vault
@@ -136,6 +174,16 @@ export async function getProviderConnectionHomeWorkspace(
   });
 }
 
+/** A workspace model key's stored price in its public shape, or null when unknown. */
+export function connectionListPrice(row: {
+  priceBasisModelId?: string | null;
+  listPricing?: ConnectedModelListPricing | null;
+}): ConnectedModelListPrice | null {
+  if (row.listPricing) return { basis: "custom", pricing: row.listPricing };
+  if (row.priceBasisModelId) return { basis: "model", modelId: row.priceBasisModelId };
+  return null;
+}
+
 export function mapConnectionMetadata(row: {
   id: string;
   authorityId?: string | null;
@@ -155,6 +203,9 @@ export function mapConnectionMetadata(row: {
   verifiedInstallAt: Date | null;
   verifiedInstallVersion: number | null;
   metadata: Record<string, unknown>;
+  label?: string | null;
+  priceBasisModelId?: string | null;
+  listPricing?: ConnectedModelListPricing | null;
   createdBySubjectId: string | null;
   updatedBySubjectId: string | null;
   createdAt: Date;
@@ -192,6 +243,11 @@ export function mapConnectionMetadata(row: {
     verifiedInstallAt: row.verifiedInstallAt?.toISOString() ?? null,
     verifiedInstallVersion: row.verifiedInstallVersion,
     metadata: publicMetadata,
+    ...(row.label ? { label: row.label } : {}),
+    // A workspace model key's price (see schema.connections.priceBasisModelId).
+    ...(row.metadata.directModelProvider === undefined
+      ? {}
+      : { listPrice: connectionListPrice(row) }),
     createdBySubjectId: row.createdBySubjectId,
     updatedBySubjectId: row.updatedBySubjectId,
     createdAt: row.createdAt.toISOString(),

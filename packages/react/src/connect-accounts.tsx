@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { ChatClient } from "@opengeni/sdk";
 import type { ConnectAccount, ConnectController } from "@opengeni/connect";
 import { useConnect } from "./hooks/use-connect";
 import { ConnectAccountIdentity } from "./connect-account-identity";
@@ -11,10 +12,18 @@ export type ConnectAccountsProps = {
   className?: string;
   /** Enables explicit account-bound reconnect. Host supplies the exact destination. */
   returnUrl?: string;
+  /** Sign-in runs in a popup: it ends on a page that closes the popup. */
+  finishInPopup?: boolean;
   /** Uses authenticated catalogue assets and exact connection references for service identity. */
-  client?: OpenGeniClient | undefined;
+  client?: ChatClient<OpenGeniClient> | undefined;
   /** Reconcile surrounding service state after a confirmed account disconnect. */
   onDisconnected?: (() => void) | undefined;
+  /**
+   * An account kept by an integration platform (`backend` set) signs in again
+   * through its connector's own Connect, never a native reconnect. The host
+   * opens that Connect; without it such a row only says where to sign in.
+   */
+  onReconnectViaConnector?: ((account: ConnectAccount) => void) | undefined;
 };
 
 /** Local credential revocation only. Unknown or changed versions must be
@@ -33,8 +42,10 @@ function ScopedAccounts({
   controller,
   className,
   returnUrl,
+  finishInPopup = false,
   client,
   onDisconnected,
+  onReconnectViaConnector,
 }: ConnectAccountsProps) {
   const t = useOpenGeniText();
   const view = useConnect(controller);
@@ -44,7 +55,7 @@ function ScopedAccounts({
   const [error, setError] = useState(false);
   const [reload, setReload] = useState(0);
   const [catalog, setCatalog] = useState<{
-    client: OpenGeniClient;
+    client: ChatClient<OpenGeniClient>;
     items: CapabilityCatalogItem[];
   } | null>(null);
   const mutation = useRef<AbortController | null>(null);
@@ -114,7 +125,9 @@ function ScopedAccounts({
     }
   };
   const reconnect = async (account: ConnectAccount) => {
-    if (!returnUrl || mutation.current || view.busy) return;
+    // Never a native attempt for a platform account: it would start a fresh
+    // sign-in beside it instead of restoring it.
+    if (account.backend || !returnUrl || mutation.current || view.busy) return;
     setError(false);
     try {
       await controller.begin({
@@ -122,6 +135,7 @@ function ScopedAccounts({
         ownership: account.ownership,
         reconnectAccountId: account.id,
         returnUrl,
+        ...(finishInPopup ? { finishInPopup: true as const } : {}),
         idempotencyKey: crypto.randomUUID(),
       });
     } catch {
@@ -171,16 +185,32 @@ function ScopedAccounts({
                   </svg>
                 </summary>
                 <div className="og-connect-account-actions">
-                  {returnUrl && account.status === "auth_needed" && (
-                    <button
-                      type="button"
-                      aria-label={t("connectAccounts.reconnectLabel", { label: account.label })}
-                      disabled={busy || view.busy}
-                      onClick={() => void reconnect(account)}
-                    >
-                      {t("connectAccounts.reconnect")}
-                    </button>
-                  )}
+                  {account.status === "auth_needed" &&
+                    (account.backend ? (
+                      onReconnectViaConnector ? (
+                        <button
+                          type="button"
+                          aria-label={t("connectAccounts.reconnectLabel", { label: account.label })}
+                          disabled={busy || view.busy}
+                          onClick={() => onReconnectViaConnector(account)}
+                        >
+                          {t("connectAccounts.reconnect")}
+                        </button>
+                      ) : (
+                        <p>{t("connectAccounts.signInFromConnector")}</p>
+                      )
+                    ) : (
+                      returnUrl && (
+                        <button
+                          type="button"
+                          aria-label={t("connectAccounts.reconnectLabel", { label: account.label })}
+                          disabled={busy || view.busy}
+                          onClick={() => void reconnect(account)}
+                        >
+                          {t("connectAccounts.reconnect")}
+                        </button>
+                      )
+                    ))}
                   {selected === `${account.providerId}:${account.id}` ? (
                     <div
                       role="group"

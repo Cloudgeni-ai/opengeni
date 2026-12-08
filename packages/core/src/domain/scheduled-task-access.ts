@@ -27,7 +27,6 @@ import {
   ToolAuthNeededReason,
   mergeToolRefs,
   resolveWorkspaceSessionToolDefaults,
-  scheduledTaskKnowledgeSource,
   type AccessGrant,
   type ConnectionMetadata,
   type FirstPartyMcpToolName,
@@ -42,6 +41,7 @@ import {
   type ScheduledTaskPolicyDrift,
   type ScheduledTaskRun,
   type ScheduledTaskRunAccessFailure,
+  type Session,
   type SessionAuthorizationPort,
   type SessionAuthorizationSurface,
   type ToolRef,
@@ -49,7 +49,7 @@ import {
 import { GOOGLE_DRIVE_PUBLICATION_SERVER_ID } from "@opengeni/contracts/google-drive";
 import { PERSONAL_GITHUB_CONNECTION_SURFACE_ID } from "@opengeni/contracts/personal-github";
 import {
-  getSession,
+  getSessionToolConfigs,
   listActiveScheduledTasksWithPinnedAccounts,
   listScheduledTaskAccessAttentionEvents,
   listScheduledTaskHumanWaitAttention,
@@ -329,6 +329,7 @@ const AuthNeededFact = z.object({
   canonicalServerId: z.string().min(1).optional(),
   providerDomain: z.string().min(1),
   reason: ToolAuthNeededReason,
+  accountReason: z.literal("account_scope_fixed").optional(),
   capability: z.unknown().optional(),
   setupRequest: z.unknown().optional(),
 });
@@ -349,7 +350,10 @@ export function scheduledTaskRunAccessFailures(
     const fact = parsed.data;
     if (fact.capability !== undefined || fact.setupRequest !== undefined) continue;
     const serverId = (fact.canonicalServerId ?? fact.serverId).slice(0, 256);
-    const key = `${serverId}\u0000${fact.reason}`;
+    // The exact account reason, when the notice carries one beside its
+    // legacy-safe reason.
+    const reason = fact.accountReason ?? fact.reason;
+    const key = `${serverId}\u0000${reason}`;
     const prior = byKey.get(key);
     if (prior) {
       prior.count += 1;
@@ -360,7 +364,7 @@ export function scheduledTaskRunAccessFailures(
       serverId,
       name: connector(serverId, names, fact.providerDomain).name,
       providerDomain: fact.providerDomain.slice(0, 512),
-      reason: fact.reason,
+      reason,
       count: 1,
       firstOccurredAt: event.occurredAt,
     });
@@ -420,8 +424,8 @@ function scheduledTaskToolsFollowTask(task: Pick<ScheduledTask, "runMode" | "reu
   );
 }
 
-function hasAgentAccess(task: Pick<ScheduledTask, "action" | "agentConfig">): boolean {
-  return task.action.kind === "agent_turn" && scheduledTaskKnowledgeSource(task) === null;
+function hasAgentAccess(task: Pick<ScheduledTask, "action">): boolean {
+  return task.action.kind === "agent_turn";
 }
 
 export type ScheduledTaskAccessPlan = {
@@ -435,14 +439,54 @@ export type ScheduledTaskAccessPlan = {
   changed: boolean;
 };
 
+/** The parts of a schedule's target chat its access plan reads. */
+type ScheduledTaskTargetToolConfig = Pick<Session, "id" | "tools" | "toolPolicy" | "mcpServers">;
+
 /** Request-local reads shared by every task one viewer's list decorates. */
 export type ScheduledTaskAccessReadCache = {
   registries: Map<string, Promise<Settings>>;
   connections: Map<string, Promise<ConnectionMetadata[]>>;
+  /** Keyed by {@link targetKey}. */
+  targets: Map<string, Promise<ScheduledTaskTargetToolConfig | null>>;
 };
 
 export function scheduledTaskAccessReadCache(): ScheduledTaskAccessReadCache {
-  return { registries: new Map(), connections: new Map() };
+  return { registries: new Map(), connections: new Map(), targets: new Map() };
+}
+
+function targetKey(workspaceId: string, sessionId: string): string {
+  return `${workspaceId}:${sessionId}`;
+}
+
+/**
+ * Read the target chats of every listed schedule that runs in one, in a single
+ * query, so decorating a list costs one read rather than one full session read
+ * per schedule. A failed read fails each schedule that uses it, as a per-task
+ * read would, and only omits that schedule's advisory fields. One failed
+ * batched read therefore drops the plan and drift fields of every listed
+ * schedule with a target chat; they are advisory, so the list still loads.
+ */
+function primeScheduledTaskTargets(
+  db: Database,
+  workspaceId: string,
+  tasks: readonly ScheduledTask[],
+  cache: ScheduledTaskAccessReadCache,
+): void {
+  const ids = [
+    ...new Set(
+      tasks.flatMap((task) =>
+        task.runMode === "existing_session" && task.targetSessionId ? [task.targetSessionId] : [],
+      ),
+    ),
+  ].filter((id) => !cache.targets.has(targetKey(workspaceId, id)));
+  if (ids.length === 0) return;
+  const read = getSessionToolConfigs(db, workspaceId, ids);
+  for (const id of ids) {
+    const target = read.then((configs) => configs.get(id) ?? null);
+    // Observed by the schedule that awaits it; never an unhandled rejection.
+    target.catch(() => undefined);
+    cache.targets.set(targetKey(workspaceId, id), target);
+  }
 }
 
 function cached<T>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>) {
@@ -505,10 +549,15 @@ export async function computeScheduledTaskAccessPlan(input: {
       : requireWorkspace(db, task.workspaceId).then((workspace) => workspace.settings),
   ]);
   const followsTask = scheduledTaskToolsFollowTask(task);
-  const target =
-    task.runMode === "existing_session" && task.targetSessionId
-      ? await getSession(db, task.workspaceId, task.targetSessionId)
-      : null;
+  const targetSessionId =
+    task.runMode === "existing_session" ? (task.targetSessionId ?? null) : null;
+  const target = targetSessionId
+    ? await cached(cache.targets, targetKey(task.workspaceId, targetSessionId), () =>
+        getSessionToolConfigs(db, task.workspaceId, [targetSessionId]).then(
+          (configs) => configs.get(targetSessionId) ?? null,
+        ),
+      )
+    : null;
   const accountRegistry = target
     ? settingsWithSessionMcpServerMetadata(ownerRegistry, target.mcpServers)
     : ownerRegistry;
@@ -667,6 +716,7 @@ export async function withScheduledTaskPolicyDrift(input: {
     hasPermission(grant.permissions, "scheduled_tasks:manage") &&
     isScheduledTaskAccessRefreshHuman(input.authorization, workspaceId);
   const cache = scheduledTaskAccessReadCache();
+  primeScheduledTaskTargets(input.db, workspaceId, actionable, cache);
   const decorations = new Map<
     string,
     { policyDrift: ScheduledTaskPolicyDrift | null; accountPlan: ScheduledTaskAccountPlan }
@@ -909,6 +959,7 @@ export async function scheduledTasksWithUnavailableAccounts(input: {
     return [];
   }
   const cache = scheduledTaskAccessReadCache();
+  primeScheduledTaskTargets(input.db, input.grant.workspaceId, actionable, cache);
   const blocked: Array<{
     task: ScheduledTask;
     unavailableAccounts: ScheduledTaskAccessConnector[];

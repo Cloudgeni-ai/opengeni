@@ -67,12 +67,21 @@ export async function deleteWorkspaceWithReconciliation(input: {
   }
 }
 
-/** Reconcile organization-admin deletion through its content-blind overview. */
+/**
+ * Reconcile organization-admin deletion by point-reading the workspace (a 404
+ * confirms it), then return the overview's first page for navigation.
+ */
 export async function deleteOrganizationWorkspaceWithReconciliation(input: {
   client: {
     deleteOrganizationWorkspace: (organizationId: string, workspaceId: string) => Promise<void>;
+    getOrganizationWorkspace: (
+      organizationId: string,
+      workspaceId: string,
+      options?: { memberLimit?: number },
+    ) => Promise<{ id: string }>;
     getOrganizationAdministrationOverview: (
       organizationId: string,
+      options?: { memberLimit?: number },
     ) => Promise<{ workspaces: readonly { id: string }[] }>;
   };
   organizationId: string;
@@ -80,25 +89,20 @@ export async function deleteOrganizationWorkspaceWithReconciliation(input: {
   confirmDelaysMs?: readonly number[];
   sleep?: (ms: number) => Promise<void>;
 }): Promise<{ workspaces: readonly { id: string }[] } | null> {
-  let reconciledOverview: { workspaces: readonly { id: string }[] } | null = null;
   await deleteWorkspaceWithReconciliation({
     deleteWorkspace: async () =>
       await input.client.deleteOrganizationWorkspace(input.organizationId, input.workspaceId),
-    readWorkspace: async () => {
-      const overview = await input.client.getOrganizationAdministrationOverview(
-        input.organizationId,
-      );
-      reconciledOverview = overview;
-      return overview.workspaces.find((workspace) => workspace.id === input.workspaceId) ?? null;
-    },
+    readWorkspace: async () =>
+      await input.client.getOrganizationWorkspace(input.organizationId, input.workspaceId, {
+        memberLimit: 0,
+      }),
     ...(input.confirmDelaysMs ? { confirmDelaysMs: input.confirmDelaysMs } : {}),
     ...(input.sleep ? { sleep: input.sleep } : {}),
   });
-  if (reconciledOverview) {
-    return reconciledOverview;
-  }
   try {
-    return await input.client.getOrganizationAdministrationOverview(input.organizationId);
+    return await input.client.getOrganizationAdministrationOverview(input.organizationId, {
+      memberLimit: 0,
+    });
   } catch {
     // Deletion already succeeded (or was authoritatively absent). A failed
     // navigation refresh must not turn that irreversible result into an error.

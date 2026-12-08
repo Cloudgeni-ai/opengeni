@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   DEFAULT_FIRST_PARTY_MCP_TOOLS,
+  agentConfigFirstPartyMcpTools,
   allAgentCapabilities,
+  resolveAgentConfig,
+  resolveAgentToolFamilies,
+  type AgentCapabilities,
   type FirstPartyMcpToolName,
   type Permission,
   type ResolvedAgentConfig,
@@ -41,7 +45,7 @@ const PROMPT_NAMED_TOOLS = [
   "capability_authorization_request",
   "custom_mcp_setup_request",
   "session_events",
-  "session_send_message",
+  "session_queue_message",
   "session_wait",
   "session_get",
   "wait_for_input",
@@ -226,7 +230,7 @@ describe("modular prompt: tool-specific clauses", () => {
   });
 
   test("knowledge guidance with every tool available equals the shared legacy constant", () => {
-    expect(knowledgeGuidance(() => true)).toEqual(KNOWLEDGE_GUIDANCE);
+    expect(knowledgeGuidance(() => true, { skillSave: true })).toEqual(KNOWLEDGE_GUIDANCE);
   });
 
   for (const tool of PROMPT_NAMED_TOOLS) {
@@ -253,7 +257,6 @@ describe("modular prompt: tool-specific clauses", () => {
     );
     expect(composed).not.toContain("opengeni__goal_");
     // Goal-state guidance that names no tool remains.
-    expect(composed).toContain("an active goal continues on its own");
     expect(composed).toContain("A `goal.completed` event records goal state");
   });
 
@@ -284,7 +287,7 @@ describe("modular prompt: tool-specific clauses", () => {
       "If the user asks to create, inspect, continue, pause, resume, steer, rename, or otherwise manage a session",
       "Do not repurpose or direct an unrelated existing session unless the user explicitly asks. If no matching session tool is available on this turn, handle what you can in this session and report any required delegation that is unavailable instead of inventing an API.",
       "When supervising work, an accepted message, queued status, or changing timestamp is not proof of execution.",
-      "After Send or Steer, use session_message_status",
+      "After Queue or Steer, use session_message_status",
       "After spawning, keep each child id and event cursor.",
       "Do not present delegated work as incorporated until you have consumed the completed result.",
       "`child_requires_action`",
@@ -327,7 +330,7 @@ describe("modular prompt: tool-specific clauses", () => {
       unavailable: ["knowledge_save", "knowledge_prepare_save", "knowledge_retain_message"],
     });
     expect(composed).toContain(
-      "Use knowledge_search and knowledge_get before work that depends on prior decisions or requirements; skip unrelated searches.",
+      "Use knowledge_search and knowledge_get before answering about this workspace's own projects,",
     );
     expect(composed).toContain("Follow the accepted learning modes and scope:");
     expect(composed).toContain("Learn from user corrections, adopted choices");
@@ -339,7 +342,7 @@ describe("modular prompt: tool-specific clauses", () => {
   test("knowledge_save allowed but knowledge_search absent keeps saving guidance", () => {
     const composed = compose({ unavailable: ["knowledge_search"] });
     expect(composed).toContain(
-      "Use knowledge_get before work that depends on prior decisions or requirements.",
+      "Use knowledge_get before answering about this workspace's own projects,",
     );
     expect(composed).toContain("Save useful lasting findings with knowledge_save");
     expect(composed).toContain("Before saving, use knowledge_prepare_save");
@@ -386,6 +389,58 @@ describe("modular prompt: tool-specific clauses", () => {
       "Pending Codemode calls need the current live attempt; keep observing them with `command_wait`/`command_read` instead of ending the turn.",
     );
   });
+
+  // How a wait behaves (when to call it, `reply`, the deadline, the minimum,
+  // no preliminary wait, sleeping instead) is the wait_for_input
+  // description's; the prompt keeps only when to end a turn on one.
+  test("the prompt does not repeat what the wait_for_input description says", () => {
+    const composed = compose();
+    for (const repeated of [
+      "reuse that reason and keep its deadline",
+      "remaining time is below the tool's minimum",
+      "has not consumed immediate machine input",
+      "No short execution wait or preliminary status recheck is required",
+      "Avoid holding execution open with long sleeps",
+      "Do not use `wait_for_input` for work you can still advance",
+      "put the whole answer in its `reply` argument",
+      "This does not relax live-attempt requirements",
+    ]) {
+      expect(composed).not.toContain(repeated);
+    }
+    expect(composed).toContain(
+      "## Waiting\n\nOutside a question or status turn, do not end with only a status reply",
+    );
+    expect(composed).toContain(
+      "an explicit user/task/Skill update cadence calls for an update. When monitoring requires timed checks, use the available recurring-monitoring or session-wait mechanism at that meaningful cadence rather than ritual polling.\n\n## Compaction",
+    );
+    // The reply contract stays in the final-answer rule.
+    expect(composed).toContain(
+      "a turn that ends with `wait_for_input` has none: its `reply` carries any answer",
+    );
+    // Codemode's live-attempt rule renders with compute, in Background commands.
+    expect(composed).toContain(
+      "Exception: pending Codemode calls need the current live attempt; keep observing them with `command_wait`/`command_read` instead of ending the turn.",
+    );
+  });
+
+  test("without automations or child sessions, Waiting names neither", () => {
+    const composed = composeModularAgentInstructions({
+      capabilities: { ...allAgentCapabilities(), schedules: false, subagents: false },
+      renderer: "opengeni",
+      identity: DEFAULT_AGENT_IDENTITY,
+      resources: ALL_RESOURCES,
+      codemode: undefined,
+    }).composed;
+    expect(composed).toContain("## Waiting\n\nOutside a question or status turn");
+    expect(composed).not.toContain("recurring-monitoring or session-wait mechanism");
+    const waiting = composed.slice(
+      composed.indexOf("## Waiting"),
+      composed.indexOf("## Compaction"),
+    );
+    for (const absent of ["session_", "child", "goal", "Steer", "Codemode"]) {
+      expect(waiting).not.toContain(absent);
+    }
+  });
 });
 
 describe("buildAgent instructions: tool availability", () => {
@@ -428,7 +483,7 @@ describe("buildAgent instructions: tool availability", () => {
   });
 
   test("with every prompt-named tool absent, no instruction layer names one", () => {
-    // The attempt directives are not pruned (see PROMPT_CHANGELOG); the
+    // The attempt directives are not pruned (see the prompt changelog); the
     // Codemode directive names no prompt-named tool, so nothing survives.
     const inspection = inspectPersistentAgentInstructions(settings, {
       agentConfig,
@@ -442,5 +497,80 @@ describe("buildAgent instructions: tool availability", () => {
       [],
     );
     expect(PROMPT_NAMED_TOOLS.filter((tool) => names(inspection.composed, tool))).toEqual([]);
+  });
+});
+
+describe("prompt text names only setup tools the capability set has", () => {
+  /** A new session's turn: stored selection, then the turn's capability gate. */
+  function composeFor(capabilities: AgentCapabilities) {
+    const config = resolveAgentConfig({
+      creator: "api",
+      workspace: { defaults: null, humanInputEnabled: true },
+      deployment: { unavailable: {} },
+      goal: false,
+      request: { capabilities },
+    }).config!;
+    const selected = resolveAgentToolFamilies(config).firstPartyTools(
+      agentConfigFirstPartyMcpTools(config, DEFAULT_FIRST_PARTY_MCP_TOOLS),
+    );
+    const composed = composeModularAgentInstructions({
+      capabilities: config.capabilities,
+      renderer: "opengeni",
+      identity: DEFAULT_AGENT_IDENTITY,
+      resources: ALL_RESOURCES,
+      toolAvailability: deriveAgentPromptToolAvailability({ selectedFirstPartyTools: selected }),
+    }).composed;
+    return { composed, selected };
+  }
+
+  const SETUP_TOOLS = [
+    "capability_catalog_search",
+    "capability_authorization_request",
+    "custom_mcp_setup_request",
+  ] as const satisfies readonly FirstPartyMcpToolName[];
+
+  test("an agent without workspace admin is told about the Connect card it has, and only that", () => {
+    const { composed, selected } = composeFor({ from: "all", workspaceAdmin: false });
+    expect(selected).toContain("capability_authorization_request");
+    expect(composed).toContain("# Integration setup");
+    expect(names(composed, "capability_authorization_request")).toBe(true);
+    expect(names(composed, "capability_catalog_search")).toBe(false);
+    expect(names(composed, "custom_mcp_setup_request")).toBe(false);
+  });
+
+  test("workspace admin keeps its integration setup text unchanged", () => {
+    const admin = composeFor("all").composed;
+    expect(admin).toBe(
+      compose(
+        deriveAgentPromptToolAvailability({
+          selectedFirstPartyTools: [...DEFAULT_FIRST_PARTY_MCP_TOOLS],
+        }),
+      ),
+    );
+    expect(admin).toContain(
+      "For a suitable match with `setup.nextAction`, call `capability_authorization_request`",
+    );
+  });
+
+  test("across capability sets, no setup tool is named that the agent lacks", () => {
+    const sets: AgentCapabilities[] = [
+      "all",
+      "none",
+      { from: "all", workspaceAdmin: false },
+      { from: "all", workspaceConnectors: false },
+      { from: "all", workspaceAdmin: false, workspaceConnectors: false },
+      { from: "none", workspaceConnectors: true },
+      { from: "none", workspaceAdmin: true },
+      { from: "none", browser: true },
+      { from: "none", secrets: true, workspaceConnectors: true },
+    ];
+    for (const capabilities of sets) {
+      const { composed, selected } = composeFor(capabilities);
+      const named = SETUP_TOOLS.filter((tool) => names(composed, tool));
+      expect({ capabilities, unlisted: named.filter((tool) => !selected.includes(tool)) }).toEqual({
+        capabilities,
+        unlisted: [],
+      });
+    }
   });
 });

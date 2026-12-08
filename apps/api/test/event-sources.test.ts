@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -6,13 +6,17 @@ import type { ScheduledTask } from "@opengeni/contracts";
 import type { EventOccurrenceToStart } from "@opengeni/db";
 import {
   eventRouteSecret,
+  reconcileGitHubWebhookDeliveries,
   signStandardWebhook,
   type ApiRouteDeps,
+  type GitHubWebhookRedeliveryPort,
   type SessionWorkflowClient,
 } from "@opengeni/core";
 import {
   appendSessionEvents,
   bindAuthorizedGitHubInstallationRepositories,
+  claimEventSourceFeed,
+  claimMcpEventSubscription,
   claimRecordingTranscriptVersion,
   completeRecordingTranscriptVersion,
   createConnection,
@@ -25,17 +29,28 @@ import {
   createOrganizationApiKey,
   createWorkspace,
   deleteGitHubInstallationBinding,
+  dropMcpEventSubscriptionWebhook,
   encryptEnvironmentValue,
+  ensureMcpEventSubscriptionWebhook,
   ensureExternalIdentity,
+  EVENT_DISPATCH_SETTLE_MS,
+  EventFeedLeaseLostError,
   eventOccurrenceProducerKey,
+  finishEventSourceFeedStep,
   getScheduledTask,
+  GITHUB_REMOVED_REPOSITORY_HOLD_MS,
   githubInstallationRouteKey,
+  listGitHubInstallationAccessForWorkspace,
   markEventOccurrenceStarted,
+  recordEventSourceFeedDelivery,
+  sessionListChangesFor,
+  wakeWorkspaceEventSourceFeeds,
   withBillingOriginOverride,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { waitFor } from "@opengeni/testing/process";
 import {
   type FakeMcpEventsProfile,
   type FakeMcpEventsServer,
@@ -44,7 +59,15 @@ import {
 } from "@opengeni/testing/mcp-events-server";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp, type AppDependencies } from "../src/app";
-import { dispatchDueEventTriggers } from "../src/event-trigger-dispatch";
+import {
+  dispatchDueEventTriggers,
+  startEventTriggerDispatchPump,
+  startWorkspaceFactWakes,
+} from "../src/event-trigger-dispatch";
+import {
+  runPendingGitHubInstallationRepositoryResyncs,
+  settleGitHubInstallationRepositorySyncs,
+} from "../src/github-installation-sync";
 import { buildOpenGeniMcpServer } from "../src/mcp/server";
 import {
   addMcpEventSource,
@@ -968,6 +991,224 @@ describe("event sources", () => {
       ].sort(),
     );
   });
+
+  test("a workspace-level caller's webhook belongs to the workspace: everyone uses it, admins and callers manage it", async () => {
+    const f = await fixture({ enabled: true });
+    // An organization API key acts for the workspace, not for a person.
+    const created = await f.app.request(f.sources, {
+      method: "POST",
+      headers: f.service,
+      body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Service orders" }),
+    });
+    expect(created.status).toBe(201);
+    const { source, signingSecret } = await f.json(created);
+    expect(signingSecret).toStartWith("whsec_");
+    expect(source).toMatchObject({
+      kind: "webhook",
+      adapter: "standard",
+      ownerSubjectId: null,
+      visibility: "workspace",
+      status: "active",
+    });
+
+    // A custom webhook may wait for its app's secret, also without an owner.
+    const waiting = await f.app.request(f.sources, {
+      method: "POST",
+      headers: f.service,
+      body: JSON.stringify({
+        kind: "webhook",
+        adapter: "custom",
+        name: "Service alerts",
+        format: { signature: { scheme: "url_token" }, type: { path: "event" } },
+      }),
+    });
+    expect(waiting.status).toBe(201);
+    expect((await f.json(waiting)).source).toMatchObject({
+      ownerSubjectId: null,
+      visibility: "workspace",
+      status: "blocked",
+      awaitingSigningSecret: true,
+    });
+
+    // Every member sees it and points automations at it.
+    const listed = await f.json(await f.app.request(f.sources, { headers: f.other.headers }));
+    expect(listed.sources.map((entry: any) => entry.id)).toContain(source.id);
+    const automation = await f.createAutomation(f.owner.headers, {
+      triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+    });
+    expect(automation.status).toBe(201);
+    const accepted = await f.deliver(
+      source.webhookUrl,
+      signingSecret,
+      JSON.stringify({ type: "order.created", data: { id: "ord_1" } }),
+    );
+    expect(accepted.status).toBe(200);
+
+    // A member who is not an admin uses it but can't change it, and it has no
+    // owner to keep it private.
+    const renamed = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({ name: "Mine now" }),
+    });
+    expect(renamed.status).toBe(403);
+    const hidden = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.service,
+      body: JSON.stringify({ visibility: "private" }),
+    });
+    expect(hidden.status).toBe(422);
+    const rename = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.service,
+      body: JSON.stringify({ name: "Orders" }),
+    });
+    expect(rename.status).toBe(200);
+    expect((await f.json(rename)).name).toBe("Orders");
+
+    // The database keeps an ownerless webhook shared with the workspace.
+    let refused: unknown;
+    try {
+      await shared.admin`update event_sources set visibility = 'private' where id = ${source.id}`;
+    } catch (error) {
+      refused = error;
+    }
+    expect(String((refused as Error | undefined)?.message)).toContain("event_sources_shape_chk");
+  });
+
+  test("an idle dispatch pump starts an automation when its events settle, no later than the old 2 s poll", async () => {
+    const f = await fixture({ enabled: true });
+    const created = await f.json(
+      await f.app.request(f.sources, {
+        method: "POST",
+        headers: f.owner.headers,
+        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Latency" }),
+      }),
+    );
+    const { source, signingSecret } = created;
+    const automation = await f.json(
+      await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+      }),
+    );
+    // Its own client, which LISTENs for the database's hints.
+    const listened = createDb(shared.appUrl, { notificationDatabaseUrl: shared.appUrl });
+    const hints = sessionListChangesFor(listened.db)!;
+    let connected = false;
+    const release = hints.subscribeQueueWakes!((event) => {
+      if (event.type !== "wake") connected = event.type === "connected";
+    });
+    await waitFor(() => connected, { timeoutMs: 10_000 });
+    const starts: number[] = [];
+    let failNext = false;
+    const stop = startEventTriggerDispatchPump({
+      db: listened.db,
+      settings: f.settings,
+      bus: f.bus,
+      startRun: async (occurrence) => {
+        if (occurrence.taskId !== automation.id) return;
+        starts.push(Date.now());
+        if (failNext) {
+          failNext = false;
+          throw new Error("worker unavailable");
+        }
+      },
+    });
+    const late: Record<string, number> = {};
+    const send = async (id: string) => {
+      const body = JSON.stringify({ type: "order.created", data: { id } });
+      const sentAt = Date.now();
+      expect((await f.deliver(source.webhookUrl, signingSecret, body, id)).status).toBe(200);
+      return sentAt;
+    };
+    try {
+      // Idle for a while first: the pump has backed off.
+      await Bun.sleep(6_000);
+      let sentAt = await send("msg_latency_1");
+      await waitFor(() => starts.length >= 1, { timeoutMs: 15_000, intervalMs: 5 });
+      late["matched event"] = starts[0]! - (sentAt + EVENT_DISPATCH_SETTLE_MS);
+
+      // A start that fails is retried at its retry time.
+      await Bun.sleep(5_000);
+      failNext = true;
+      sentAt = await send("msg_latency_2");
+      await waitFor(() => starts.length >= 2, { timeoutMs: 15_000, intervalMs: 5 });
+      late["second event"] = starts[1]! - (sentAt + EVENT_DISPATCH_SETTLE_MS);
+      let retryDue = 0;
+      await waitFor(
+        async () => {
+          const [row] = await shared.admin<{ due: Date | null }[]>`
+            select dispatch_due_at as due from scheduled_task_event_settings
+            where task_id = ${automation.id}`;
+          retryDue = row?.due?.getTime() ?? 0;
+          return retryDue > starts[1]!;
+        },
+        { timeoutMs: 5_000, intervalMs: 20 },
+      );
+      await waitFor(() => starts.length >= 3, { timeoutMs: 30_000, intervalMs: 5 });
+      late["start retry"] = starts[2]! - retryDue;
+    } finally {
+      await stop();
+      release();
+      await listened.close();
+    }
+    console.info("Automation event lateness after its due time (ms):", late);
+    for (const [kind, ms] of Object.entries(late)) {
+      // The old poll started it up to 2 s after it was due.
+      expect({ kind, ok: ms < 1_000 }).toEqual({ kind, ok: true });
+    }
+  }, 90_000);
+
+  test("a dispatch that throws is reported as failed, so the idle pump retries at its interval", async () => {
+    const f = await fixture({ enabled: true });
+    const created = await f.json(
+      await f.app.request(f.sources, {
+        method: "POST",
+        headers: f.owner.headers,
+        body: JSON.stringify({ kind: "webhook", adapter: "standard", name: "Failing dispatch" }),
+      }),
+    );
+    const { source, signingSecret } = created;
+    const automation = await f.json(
+      await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, eventTypes: ["order.created"] }],
+      }),
+    );
+    const body = JSON.stringify({ type: "order.created", data: { id: "ord_fail" } });
+    expect((await f.deliver(source.webhookUrl, signingSecret, body)).status).toBe(200);
+    await makeDue(f.workspace.id);
+    // The claim's transaction fails (a lock timeout, a brief database fault)
+    // and rolls back: the task stays due, and no hint announces it.
+    const failing = new Proxy(db.db, {
+      get(target, property, receiver) {
+        if (property === "transaction") {
+          return async () => {
+            throw new Error("canceling statement due to lock timeout");
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const started: EventOccurrenceToStart[] = [];
+    const deps = {
+      settings: f.settings,
+      bus: f.bus,
+      startRun: async (occurrence: EventOccurrenceToStart) => {
+        if (occurrence.taskId === automation.id) started.push(occurrence);
+      },
+    };
+    const outcome = await dispatchDueEventTriggers({ ...deps, db: failing });
+    expect(outcome.due).toBeGreaterThanOrEqual(1);
+    expect(outcome.failed).toBe(outcome.due);
+    expect(started).toHaveLength(0);
+    const [row] = await shared.admin<{ due: Date | null }[]>`
+      select dispatch_due_at as due from scheduled_task_event_settings where task_id = ${automation.id}`;
+    expect(row!.due!.getTime()).toBeLessThanOrEqual(Date.now());
+    // Once the database answers again the same task starts.
+    const recovered = await dispatchDueEventTriggers({ ...deps, db: db.db });
+    expect(recovered.failed).toBe(0);
+    expect(started).toHaveLength(1);
+  }, 60_000);
 });
 
 describe("agent tools", () => {
@@ -1439,11 +1680,17 @@ describe("MCP event sources", () => {
     });
     app = f.app;
     const started: EventOccurrenceToStart[] = [];
-    const pump = async () => {
+    /** One pass of the subscription pump; `now` is the time its steps see. */
+    const pump = async (now?: Date) => {
       await shared.admin`update mcp_event_subscriptions
         set next_action_at = now() - interval '1 second', lease_until = null
         where workspace_id = ${f.workspace.id}`;
-      await pumpDueMcpEventSubscriptions({ db: db.db, settings: f.settings, bus: f.bus });
+      await pumpDueMcpEventSubscriptions({
+        db: db.db,
+        settings: f.settings,
+        bus: f.bus,
+        ...(now ? { now: () => now } : {}),
+      });
     };
     const dispatch = async () => {
       await makeDue(f.workspace.id);
@@ -1457,7 +1704,8 @@ describe("MCP event sources", () => {
       });
     };
     const subscriptions = async () =>
-      await shared.admin`select mode, cursor, gap_pending, server_subscription_id, failures
+      await shared.admin`select mode, poll_reason, poll_reason_at, route_id, cursor, gap_pending,
+          server_subscription_id, failures
         from mcp_event_subscriptions where workspace_id = ${f.workspace.id}`;
     const createSource = async () => {
       const created = await f.app.request(f.sources, {
@@ -1732,6 +1980,97 @@ describe("MCP event sources", () => {
     await Promise.all([owner.close(), reader.close()]);
   });
 
+  test("fields and arguments every event type shares are listed once; types that differ keep their own", async () => {
+    // A server whose hundreds of types share one payload and one arguments schema.
+    const argumentsSchema = {
+      type: "object",
+      properties: {
+        account: { type: "string", description: "Only events in this account" },
+        region: { type: "string", description: "Only events in this region" },
+      },
+      required: ["account"],
+      additionalProperties: false,
+    };
+    const payloadSchema = {
+      type: "object",
+      properties: Object.fromEntries(
+        ["id", "account", "region", "title", "status", "actor"].map((name) => [
+          name,
+          { type: "string", description: `The record's ${name}` },
+        ]),
+      ),
+    };
+    const catalog: FakeMcpEventType[] = Array.from({ length: 300 }, (_, index) => ({
+      name: `record_${index}.changed`,
+      description: `Record ${index} changed.`,
+      delivery: ["poll"],
+      inputSchema: argumentsSchema,
+      payloadSchema,
+    }));
+    const sharedShape = startFakeMcpEventsServer({ eventTypes: catalog });
+    const mixed = startFakeMcpEventsServer({ eventTypes: [TICKET_CREATED, TICKET_CLOSED] });
+    fakes.push(sharedShape, mixed);
+    const f = await fixture({
+      enabled: true,
+      mcpServers: [
+        { id: "shared-fixture", name: "Shared Fixture", url: sharedShape.url },
+        { id: "mixed-fixture", name: "Mixed Fixture", url: mixed.url },
+      ],
+    });
+    const owner = await agent(f, f.owner.subjectId);
+
+    const described = await owner.call("event_sources_list", {
+      sourceId: "mcp-server:shared-fixture",
+    });
+    expect(described.everyEventType).toEqual({
+      fields: Object.keys(payloadSchema.properties).map((name) => ({
+        field: `data.${name}`,
+        description: `The record's ${name}`,
+      })),
+      argumentsSchema,
+    });
+    expect(described.eventTypes).toEqual(
+      catalog.map(({ name, description }) => ({ type: name, description })),
+    );
+
+    // Types with different fields or arguments each keep theirs, as before.
+    const separate = await owner.call("event_sources_list", {
+      sourceId: "mcp-server:mixed-fixture",
+    });
+    expect(separate).not.toHaveProperty("everyEventType");
+    expect(separate.eventTypes).toEqual([
+      {
+        type: "ticket.created",
+        description: "A ticket was created in a queue.",
+        fields: ["data.queue", "data.title"],
+        argumentsSchema: TICKET_CREATED.inputSchema,
+      },
+      {
+        type: "ticket.closed",
+        description: "A ticket was closed.",
+        fields: ["data.title"],
+        argumentsSchema: TICKET_CLOSED.inputSchema,
+      },
+    ]);
+
+    // A trigger uses the shared arguments like a type's own.
+    const created = await owner.call("scheduled_tasks_create", {
+      name: "Record 7",
+      ...separateAgent,
+      events: {
+        triggers: [
+          {
+            sourceId: "mcp-server:shared-fixture",
+            eventTypes: ["record_7.changed"],
+            arguments: { account: "acme" },
+          },
+        ],
+      },
+    });
+    expect(created.outcome).toBe("created");
+    await owner.close();
+  });
+
   test("a polled stream delivers new events once, in order, and wakes the automation", async () => {
     const f = await mcpFixture();
     const source = await f.createSource();
@@ -1814,6 +2153,10 @@ describe("MCP event sources", () => {
       statusReasonCode: "forbidden",
       statusReasonDetail: "Queue is private",
     });
+    // A refusal of one trigger's settings is not about the source: it stays active.
+    expect(
+      await f.json(await f.app.request(`${f.sources}/${source.id}`, { headers: f.owner.headers })),
+    ).toMatchObject({ status: "active" });
 
     await f.pump();
     expect((await f.task(automation.id)).events.triggers[0]).toMatchObject({
@@ -1953,16 +2296,179 @@ describe("MCP event sources", () => {
       data: { reason: "dns" },
     });
     await f.pump();
-    expect(await f.subscriptions()).toMatchObject([{ mode: "poll", failures: 0 }]);
+    expect(await f.subscriptions()).toMatchObject([
+      { mode: "poll", poll_reason: "callback_failed", failures: 0 },
+    ]);
     await f.fake.emit("ticket.closed", { title: "Polled instead" });
     await f.pump();
-    // Polling sticks: the webhook is not tried again.
+    // Polling sticks for a day: the webhook is not tried again meanwhile.
     expect(f.fake.requestsFor("events/subscribe")).toHaveLength(1);
     expect(f.fake.requestsFor("events/poll")).toHaveLength(2);
     expect((await f.events(source.id)).map((event) => event.data.title)).toEqual([
       "Polled instead",
     ]);
     expect((await f.task(automation.id)).events.triggers[0].status).toBe("active");
+  });
+
+  test("a step another one took over can't change how a stream's events arrive", async () => {
+    const f = await mcpFixture();
+    const source = await f.createSource();
+    await f.automation(source.id, "ticket.closed", {});
+    f.fake.failNext("events/subscribe", {
+      code: -32_027,
+      message: "Callback endpoint error",
+      data: { reason: "dns" },
+    });
+    await f.pump();
+    const [{ id }] = await shared.admin<{ id: string }[]>`
+      select id from mcp_event_subscriptions where workspace_id = ${f.workspace.id}`;
+    const claim = async () => {
+      await shared.admin`update mcp_event_subscriptions
+        set next_action_at = now() - interval '1 second', lease_until = null where id = ${id}`;
+      return (await claimMcpEventSubscription(db.db, f.workspace.id, id, 60_000))!.subscription
+        .claimGeneration;
+    };
+    // One step claims the polling stream to move it to webhook and stalls;
+    // another takes it over and moves it.
+    const stalled = await claim();
+    const current = await claim();
+    const secret = encryptEnvironmentValue(
+      new Uint8Array(32).fill(7),
+      "whsec_dGVzdHRlc3R0ZXN0dGVzdA==",
+    );
+    await expect(
+      ensureMcpEventSubscriptionWebhook(db.db, f.workspace.id, id, secret, stalled),
+    ).rejects.toThrow(EventFeedLeaseLostError);
+    const route = await ensureMcpEventSubscriptionWebhook(
+      db.db,
+      f.workspace.id,
+      id,
+      secret,
+      current,
+    );
+    expect(route?.routeId).toBeString();
+
+    // The stalled step's subscribe fails late: its fallback to polling leaves
+    // the newer step's webhook in place.
+    await expect(
+      dropMcpEventSubscriptionWebhook(
+        db.db,
+        f.workspace.id,
+        id,
+        { reason: "callback_failed", since: new Date() },
+        stalled,
+      ),
+    ).rejects.toThrow(EventFeedLeaseLostError);
+    expect(await f.subscriptions()).toMatchObject([{ mode: "webhook", route_id: route!.routeId }]);
+    const [kept] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from event_ingress_routes where route_id = ${route!.routeId}`;
+    expect(kept!.count).toBe(1);
+  });
+
+  test("a polled stream moves to webhook once its server offers it, losing and repeating no event", async () => {
+    const f = await mcpFixture();
+    const source = await f.createSource();
+    const automation = await f.automation(source.id, "ticket.created", { queue: "billing" });
+    await f.pump();
+    // The type offers only polling, so it polls for want of a webhook.
+    expect(await f.subscriptions()).toMatchObject([{ mode: "poll", poll_reason: "not_offered" }]);
+    await f.fake.emit("ticket.created", { queue: "billing", title: "Polled" }, { eventId: "t-1" });
+    await f.pump();
+
+    // The server starts offering webhook delivery while an event waits to be polled.
+    await f.fake.emit(
+      "ticket.created",
+      { queue: "billing", title: "Replayed" },
+      { eventId: "t-2" },
+    );
+    f.fake.setEventTypes([{ ...TICKET_CREATED, delivery: ["poll", "webhook"] }, TICKET_CLOSED]);
+    const [polling] = await f.subscriptions();
+    const polls = f.fake.requestsFor("events/poll").length;
+    // The step reads the event types again an hour on and sees the webhook.
+    await f.pump(new Date(Date.now() + 61 * 60_000));
+    expect(await f.subscriptions()).toMatchObject([
+      { mode: "webhook", poll_reason: null, poll_reason_at: null, failures: 0 },
+    ]);
+    // It subscribed from its last poll cursor and stopped polling.
+    expect(f.fake.requestsFor("events/subscribe")).toHaveLength(1);
+    expect(f.fake.requestsFor("events/subscribe")[0]?.params).toMatchObject({
+      cursor: polling!.cursor,
+    });
+    expect(f.fake.requestsFor("events/poll")).toHaveLength(polls);
+
+    await f.fake.emit("ticket.created", { queue: "billing", title: "Pushed" }, { eventId: "t-3" });
+    // The server sends an event that already arrived by poll; it is stored once.
+    await f.fake.emit("ticket.created", { queue: "billing", title: "Polled" }, { eventId: "t-1" });
+    await f.pump();
+    expect(f.fake.requestsFor("events/poll")).toHaveLength(polls);
+    expect((await f.events(source.id)).map((event) => event.data.title)).toEqual([
+      "Pushed",
+      "Replayed",
+      "Polled",
+    ]);
+    await f.dispatch();
+    expect(f.started.map((run) => run.taskId)).toContain(automation.id);
+  });
+
+  test("a failed move to webhook keeps the stream polling, and it tries again a day later", async () => {
+    const f = await mcpFixture();
+    const source = await f.createSource();
+    await f.automation(source.id, "ticket.created", { queue: "billing" });
+    await f.pump();
+    await f.fake.emit("ticket.created", { queue: "billing", title: "Before" }, { eventId: "t-1" });
+    await f.pump();
+
+    f.fake.setEventTypes([{ ...TICKET_CREATED, delivery: ["poll", "webhook"] }, TICKET_CLOSED]);
+    await f.fake.emit(
+      "ticket.created",
+      { queue: "billing", title: "Meanwhile" },
+      { eventId: "t-2" },
+    );
+    f.fake.failNext("events/subscribe", {
+      code: -32_027,
+      message: "Callback endpoint error",
+      data: { reason: "dns" },
+    });
+    const failedAt = new Date(Date.now() + 61 * 60_000);
+    await f.pump(failedAt);
+    // The step polled instead, so the waiting event still arrived.
+    const [failed] = await f.subscriptions();
+    expect(failed).toMatchObject({
+      mode: "poll",
+      poll_reason: "callback_failed",
+      route_id: null,
+      failures: 0,
+    });
+    expect(new Date(failed!.poll_reason_at).getTime()).toBe(failedAt.getTime());
+    expect((await f.events(source.id)).map((event) => event.data.title)).toEqual([
+      "Meanwhile",
+      "Before",
+    ]);
+
+    // For a day it keeps polling and doesn't try the webhook.
+    await f.fake.emit("ticket.created", { queue: "billing", title: "Still polled" });
+    await f.pump(new Date(failedAt.getTime() + 23 * 60 * 60_000));
+    expect(f.fake.requestsFor("events/subscribe")).toHaveLength(1);
+    expect(await f.subscriptions()).toMatchObject([
+      { mode: "poll", poll_reason: "callback_failed" },
+    ]);
+    expect((await f.events(source.id)).map((event) => event.data.title)).toEqual([
+      "Still polled",
+      "Meanwhile",
+      "Before",
+    ]);
+
+    // A day after the failure it tries again, from the cursor polling reached.
+    const [polling] = await f.subscriptions();
+    await f.pump(new Date(failedAt.getTime() + 24 * 60 * 60_000 + 1_000));
+    expect(f.fake.requestsFor("events/subscribe")).toHaveLength(2);
+    expect(f.fake.requestsFor("events/subscribe")[1]?.params).toMatchObject({
+      cursor: polling!.cursor,
+    });
+    expect(await f.subscriptions()).toMatchObject([
+      { mode: "webhook", poll_reason: null, failures: 0 },
+    ]);
+    expect(await f.events(source.id)).toHaveLength(3);
   });
 
   test("a server built for ChatGPT's earlier draft works over webhooks", async () => {
@@ -1994,7 +2500,215 @@ describe("MCP event sources", () => {
     await f.pump();
     expect((await f.task(automation.id)).events.triggers[0].status).toBe("blocked");
   });
+
+  test("polling keeps one MCP session: one handshake and one events/list, then only polls", async () => {
+    const stub = startSessionfulMcpEventsStub({ nextPollMs: 30_000 });
+    try {
+      const f = await fixture({
+        enabled: true,
+        mcpServers: [{ id: "session-stub", name: "Session Stub", url: stub.url }],
+      });
+      const created = await f.app.request(f.sources, {
+        method: "POST",
+        headers: f.owner.headers,
+        body: JSON.stringify({ kind: "mcp", serverId: "session-stub" }),
+      });
+      expect(created.status).toBe(201);
+      const source = (await f.json(created)).source as { id: string };
+      for (const queue of ["billing", "support"]) {
+        const automation = await f.createAutomation(f.owner.headers, {
+          triggers: [{ sourceId: source.id, eventTypes: ["ticket.created"], arguments: { queue } }],
+        });
+        expect(automation.status).toBe(201);
+      }
+      // Setting up the source and its triggers connects on its own; count the polling alone.
+      stub.reset();
+      let clock = Date.now();
+      const pump = async () => {
+        await shared.admin`update mcp_event_subscriptions
+          set next_action_at = now() - interval '1 second', lease_until = null
+          where workspace_id = ${f.workspace.id}`;
+        await pumpDueMcpEventSubscriptions({
+          db: db.db,
+          settings: f.settings,
+          bus: f.bus,
+          now: () => new Date(clock),
+        });
+        clock += 30_000;
+      };
+      const polls = 5;
+      for (let step = 0; step < polls; step += 1) await pump();
+      // Two subscriptions to one server with one sign-in share a session. Its
+      // handshake is the era probe (`server/discover`, which this 2025-era
+      // server doesn't know), `initialize` and `notifications/initialized`.
+      expect(stub.counts()).toEqual({
+        "server/discover": 1,
+        initialize: 1,
+        "notifications/initialized": 1,
+        "events/list": 1,
+        "events/poll": polls * 2,
+      });
+      expect(stub.sessionsOpened).toBe(1);
+
+      // The server forgets the session: a poll on it is refused with 404, and
+      // the step starts one new session and polls again on it. Both steps run
+      // at once, so either one or both may meet the old session first. The
+      // server is known to be 2025-era by now, so the new session skips the probe.
+      stub.expireSessions();
+      await pump();
+      const rejected = stub.rejectedForExpiredSession;
+      expect([1, 2]).toContain(rejected);
+      expect(stub.counts()).toEqual({
+        "server/discover": 1,
+        initialize: 2,
+        "notifications/initialized": 2,
+        "events/list": 2,
+        "events/poll": polls * 2 + 2 + rejected,
+      });
+      const rows = await shared.admin`select failures, cursor from mcp_event_subscriptions
+        where workspace_id = ${f.workspace.id}`;
+      expect(rows.map((row) => row.failures)).toEqual([0, 0]);
+
+      // Polling carries on in the new session.
+      await pump();
+      expect(stub.counts()).toMatchObject({
+        initialize: 2,
+        "events/list": 2,
+        "events/poll": polls * 2 + 4 + rejected,
+      });
+    } finally {
+      await stub.stop();
+    }
+  });
 });
+
+/**
+ * A 2025-era MCP server that keeps sessions, as most deployed servers do: it
+ * answers `initialize` with an `Mcp-Session-Id`, refuses requests without a
+ * session, answers 404 to a session it no longer knows, and counts every
+ * JSON-RPC message it receives by method.
+ */
+function startSessionfulMcpEventsStub(options: { nextPollMs: number }) {
+  const sessions = new Set<string>();
+  let counts: Record<string, number> = {};
+  let sessionsOpened = 0;
+  let rejectedForExpiredSession = 0;
+  const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json", ...headers },
+    });
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (request) => {
+      const sessionId = request.headers.get("mcp-session-id");
+      if (request.method === "DELETE") {
+        if (sessionId) sessions.delete(sessionId);
+        return new Response(null, { status: 200 });
+      }
+      // No server-to-client stream.
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const message = (await request.json()) as {
+        id?: number | string;
+        method: string;
+        params?: Record<string, any>;
+      };
+      counts[message.method] = (counts[message.method] ?? 0) + 1;
+      // A 2025-era server: it doesn't know the 2026 era probe.
+      if (message.method === "server/discover") {
+        return json({
+          jsonrpc: "2.0",
+          id: message.id,
+          error: { code: -32_601, message: "Method not found" },
+        });
+      }
+      if (message.method === "initialize" && !sessionId) {
+        const id = crypto.randomUUID();
+        sessions.add(id);
+        sessionsOpened += 1;
+        return json(
+          {
+            jsonrpc: "2.0",
+            id: message.id,
+            result: {
+              protocolVersion: message.params?.protocolVersion,
+              capabilities: { extensions: { "io.modelcontextprotocol/events": {} } },
+              serverInfo: { name: "session-stub", version: "1.0.0" },
+            },
+          },
+          200,
+          { "mcp-session-id": id },
+        );
+      }
+      if (!sessionId) {
+        return json(
+          {
+            jsonrpc: "2.0",
+            id: message.id ?? null,
+            error: { code: -32_000, message: "Bad Request: No valid session ID provided" },
+          },
+          400,
+        );
+      }
+      if (!sessions.has(sessionId)) {
+        rejectedForExpiredSession += 1;
+        return json(
+          {
+            jsonrpc: "2.0",
+            id: message.id ?? null,
+            error: { code: -32_001, message: "Session not found" },
+          },
+          404,
+        );
+      }
+      if (message.id === undefined) return new Response(null, { status: 202 });
+      if (message.method === "events/list") {
+        return json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { events: [TICKET_CREATED] },
+        });
+      }
+      if (message.method === "events/poll") {
+        return json({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: {
+            events: [],
+            cursor: "c0",
+            hasMore: false,
+            nextPollMs: options.nextPollMs,
+          },
+        });
+      }
+      return json({
+        jsonrpc: "2.0",
+        id: message.id,
+        error: { code: -32_601, message: "Method not found" },
+      });
+    },
+  });
+  return {
+    url: `http://127.0.0.1:${server.port}/mcp`,
+    counts: () => ({ ...counts }),
+    get sessionsOpened() {
+      return sessionsOpened;
+    },
+    get rejectedForExpiredSession() {
+      return rejectedForExpiredSession;
+    },
+    reset() {
+      counts = {};
+      sessionsOpened = 0;
+      rejectedForExpiredSession = 0;
+    },
+    expireSessions() {
+      sessions.clear();
+    },
+    stop: async () => await server.stop(true),
+  };
+}
 
 describe("GitHub event sources", () => {
   const webhookSecret = "github-hook-secret";
@@ -2016,13 +2730,14 @@ describe("GitHub event sources", () => {
   }
 
   async function githubFixture(
-    app: ReturnType<typeof fakeGitHubApp>,
-    options: { webhookBaseUrl?: string } = {},
+    app: { api: AppDependencies["githubAppApi"] },
+    options: { webhookBaseUrl?: string; enabled?: boolean } = {},
   ) {
+    const { enabled = true, ...rest } = options;
     const f = await fixture({
-      enabled: true,
+      enabled,
       github: { webhookSecret, appSlug: "opengeni-agent", api: app.api },
-      ...options,
+      ...rest,
     });
     const bind = async (installationId: number, repositoryIds: number[]) => {
       const checkedAt = new Date();
@@ -2272,6 +2987,332 @@ describe("GitHub event sources", () => {
     expect(await deliver(second, 801)).toEqual({ deliveries: 1 });
   });
 
+  test("installation webhooks keep the workspace's repositories in line with GitHub", async () => {
+    const installationId = installation();
+    const github = { repositoryIds: [601, 602], suspended: false, listCalls: 0 };
+    const repository = (id: number) => ({
+      id,
+      installationId,
+      fullName: `acme/repo-${id}`,
+      name: `repo-${id}`,
+      private: true,
+      htmlUrl: `https://github.com/acme/repo-${id}`,
+      cloneUrl: `https://github.com/acme/repo-${id}.git`,
+      defaultBranch: "main",
+      accountLogin: "acme",
+      accountType: "Organization",
+    });
+    // Event triggers are off: the App's installation events still apply.
+    const f = await githubFixture(
+      {
+        api: {
+          ...fakeGitHubApp([]).api,
+          getInstallation: async ({ installationId: requested }) =>
+            requested === installationId
+              ? {
+                  installationId,
+                  accountId: 9001,
+                  accountLogin: "acme",
+                  accountType: "Organization",
+                  suspended: github.suspended,
+                }
+              : null,
+          listRepositories: async () => {
+            github.listCalls += 1;
+            return github.repositoryIds.map(repository);
+          },
+        },
+      },
+      { enabled: false },
+    );
+    await f.bind(installationId, [601, 602]);
+    const allowed = async () =>
+      (await listGitHubInstallationAccessForWorkspace(db.db, f.workspace.id))
+        .find((binding) => binding.installationId === installationId)!
+        .repositoryIds.sort((left, right) => left - right);
+    const deliver = async (event: string, payload: Record<string, unknown>, secret?: string) => {
+      const response = await f.app.request(
+        "/v1/webhooks/github",
+        signed(
+          JSON.stringify({ installation: { id: installationId }, ...payload }),
+          event,
+          crypto.randomUUID(),
+          secret,
+        ),
+      );
+      await settleGitHubInstallationRepositorySyncs();
+      return response;
+    };
+
+    // A removal applies before GitHub is answered.
+    github.repositoryIds = [601];
+    const removed = await f.app.request(
+      "/v1/webhooks/github",
+      signed(
+        JSON.stringify({
+          action: "removed",
+          installation: { id: installationId },
+          repository_selection: "selected",
+          repositories_added: [],
+          repositories_removed: [{ id: 602 }],
+        }),
+        "installation_repositories",
+      ),
+    );
+    expect(removed.status).toBe(200);
+    expect(await allowed()).toEqual([601]);
+    await settleGitHubInstallationRepositorySyncs();
+
+    // An addition is read from GitHub, never taken from the delivery.
+    github.repositoryIds = [601, 603];
+    expect(
+      (
+        await deliver("installation_repositories", {
+          action: "added",
+          repository_selection: "selected",
+          repositories_added: [{ id: 603 }, { id: 999 }],
+          repositories_removed: [],
+        })
+      ).status,
+    ).toBe(200);
+    expect(await allowed()).toEqual([601, 603]);
+
+    // A forged delivery changes nothing.
+    github.repositoryIds = [601];
+    expect(
+      (
+        await deliver(
+          "installation_repositories",
+          { action: "removed", repositories_removed: [{ id: 603 }] },
+          "not-the-secret",
+        )
+      ).status,
+    ).toBe(401);
+    expect(await allowed()).toEqual([601, 603]);
+
+    // "All repositories" now: every repository, including one created later.
+    github.repositoryIds = [601, 603, 604, 605];
+    await deliver("installation_repositories", {
+      action: "added",
+      repository_selection: "all",
+      repositories_added: [{ id: 604 }],
+      repositories_removed: [],
+    });
+    expect(await allowed()).toEqual([601, 603, 604, 605]);
+    github.repositoryIds = [601, 603, 604, 605, 606];
+    await deliver("repository", { action: "created", repository: { id: 606 } });
+    expect(await allowed()).toEqual([601, 603, 604, 605, 606]);
+    github.repositoryIds = [601, 603, 604, 606];
+    await deliver("repository", { action: "deleted", repository: { id: 605 } });
+    expect(await allowed()).toEqual([601, 603, 604, 606]);
+
+    // Suspension leaves the list for when the installation returns; the
+    // binding is unusable through its live lifecycle check meanwhile.
+    github.suspended = true;
+    const callsBeforeSuspend = github.listCalls;
+    await deliver("installation", { action: "unsuspend" });
+    expect(github.listCalls).toBe(callsBeforeSuspend);
+    expect(await allowed()).toEqual([601, 603, 604, 606]);
+    github.suspended = false;
+
+    // An uninstalled App removes everything at once.
+    await deliver("installation", { action: "deleted" });
+    expect(await allowed()).toEqual([]);
+  });
+
+  function githubRepository(installationId: number, id: number) {
+    return {
+      id,
+      installationId,
+      fullName: `acme/repo-${id}`,
+      name: `repo-${id}`,
+      private: true,
+      htmlUrl: `https://github.com/acme/repo-${id}`,
+      cloneUrl: `https://github.com/acme/repo-${id}.git`,
+      defaultBranch: "main",
+      accountLogin: "acme",
+      accountType: "Organization",
+    };
+  }
+
+  async function allowedRepositories(workspaceId: string, installationId: number) {
+    return (await listGitHubInstallationAccessForWorkspace(db.db, workspaceId))
+      .find((binding) => binding.installationId === installationId)!
+      .repositoryIds.sort((left, right) => left - right);
+  }
+
+  test("a removed repository stays removed while GitHub's list still names it", async () => {
+    const installationId = installation();
+    // GitHub's list lags its own webhook: it still names 602 after removing it.
+    const github = { repositoryIds: [601, 602] };
+    const f = await githubFixture(
+      {
+        api: {
+          ...fakeGitHubApp([]).api,
+          getInstallation: async () => ({
+            installationId,
+            accountId: 9001,
+            accountLogin: "acme",
+            accountType: "Organization",
+            suspended: false,
+          }),
+          listRepositories: async () =>
+            github.repositoryIds.map((id) => githubRepository(installationId, id)),
+        },
+      },
+      { enabled: false },
+    );
+    await f.bind(installationId, [601, 602]);
+    const deliver = async (payload: Record<string, unknown>) => {
+      const response = await f.app.request(
+        "/v1/webhooks/github",
+        signed(
+          JSON.stringify({ installation: { id: installationId }, ...payload }),
+          "installation_repositories",
+        ),
+      );
+      expect(response.status).toBe(200);
+      await settleGitHubInstallationRepositorySyncs();
+    };
+
+    await deliver({
+      action: "removed",
+      repository_selection: "selected",
+      repositories_added: [],
+      repositories_removed: [{ id: 602 }],
+    });
+    // The resync the removal started read 602 again and did not restore it.
+    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([601]);
+
+    // An "added" delivery may arrive out of order with the removal: within the
+    // hold window the repository stays out.
+    await deliver({
+      action: "added",
+      repository_selection: "selected",
+      repositories_added: [{ id: 602 }],
+      repositories_removed: [],
+    });
+    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([601]);
+
+    // GitHub's list still names it, so the installation is read again when
+    // the hold ends, and it shows up without another webhook.
+    setSystemTime(new Date(Date.now() + GITHUB_REMOVED_REPOSITORY_HOLD_MS + 2_000));
+    try {
+      expect(runPendingGitHubInstallationRepositoryResyncs()).toBeGreaterThanOrEqual(1);
+      await settleGitHubInstallationRepositorySyncs();
+      expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([601, 602]);
+      // Nothing is held any more: no further read is scheduled for it.
+      expect(runPendingGitHubInstallationRepositoryResyncs()).toBe(0);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("an empty list GitHub cannot confirm leaves the workspace's repositories alone", async () => {
+    const installationId = installation();
+    let listCalls = 0;
+    // A host that cannot report the installation, and answers a failure with
+    // an empty list.
+    const f = await githubFixture(
+      {
+        api: {
+          ...fakeGitHubApp([]).api,
+          listRepositories: async () => {
+            listCalls += 1;
+            return [];
+          },
+        },
+      },
+      { enabled: false },
+    );
+    await f.bind(installationId, [611, 612]);
+    const response = await f.app.request(
+      "/v1/webhooks/github",
+      signed(
+        JSON.stringify({
+          action: "added",
+          installation: { id: installationId },
+          repository_selection: "all",
+          repositories_added: [{ id: 613 }],
+          repositories_removed: [],
+        }),
+        "installation_repositories",
+      ),
+    );
+    expect(response.status).toBe(200);
+    await settleGitHubInstallationRepositorySyncs();
+    expect(listCalls).toBe(1);
+    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([611, 612]);
+  });
+
+  test("with event triggers off, the App's webhook is still answered", async () => {
+    const installationId = installation();
+    const f = await githubFixture(fakeGitHubApp(["pull_request"]), { enabled: false });
+    await f.bind(installationId, [621]);
+    const response = await f.app.request(
+      "/v1/webhooks/github",
+      signed(pullRequestOpened(installationId, 621), "pull_request"),
+    );
+    expect(response.status).toBe(200);
+    expect(await f.json(response)).toEqual({ deliveries: 0 });
+  });
+
+  test("with event triggers off, a forged removal or uninstall changes nothing", async () => {
+    const installationId = installation();
+    const f = await githubFixture(fakeGitHubApp([]), { enabled: false });
+    await f.bind(installationId, [641, 642]);
+    const removal = JSON.stringify({
+      action: "removed",
+      installation: { id: installationId },
+      repository_selection: "selected",
+      repositories_added: [],
+      repositories_removed: [{ id: 642 }],
+    });
+    const uninstall = JSON.stringify({ action: "deleted", installation: { id: installationId } });
+    const forged = [
+      signed(removal, "installation_repositories", crypto.randomUUID(), "not-the-secret"),
+      signed(uninstall, "installation", crypto.randomUUID(), "not-the-secret"),
+    ];
+    const { "x-hub-signature-256": _signature, ...unsignedHeaders } = signed(
+      uninstall,
+      "installation",
+    ).headers;
+    const unsigned = { method: "POST", headers: unsignedHeaders, body: uninstall };
+    for (const request of [...forged, unsigned]) {
+      const response = await f.app.request("/v1/webhooks/github", request);
+      expect(response.status).toBe(401);
+    }
+    await settleGitHubInstallationRepositorySyncs();
+    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([641, 642]);
+  });
+
+  test("an event that removes a repository still reaches the workspace's GitHub source", async () => {
+    const installationId = installation();
+    const f = await githubFixture(fakeGitHubApp(["pull_request", "repository"]));
+    await f.bind(installationId, [631, 632]);
+    expect((await f.addSource()).status).toBe(201);
+    const response = await f.app.request(
+      "/v1/webhooks/github",
+      signed(
+        JSON.stringify({
+          action: "deleted",
+          installation: { id: installationId },
+          repository: {
+            id: 632,
+            name: "repo-632",
+            full_name: "acme/repo-632",
+            owner: { login: "acme" },
+          },
+          sender: { login: "octocat", type: "User" },
+        }),
+        "repository",
+      ),
+    );
+    expect(response.status).toBe(200);
+    expect(await f.json(response)).toEqual({ deliveries: 1 });
+    expect(await allowedRepositories(f.workspace.id, installationId)).toEqual([631]);
+  });
+
   test("an App that sends its webhooks elsewhere is left alone", async () => {
     const github = fakeGitHubApp(["pull_request"], "https://ci.example/hooks/github");
     const f = await githubFixture(github);
@@ -2282,6 +3323,97 @@ describe("GitHub event sources", () => {
     expect(message).toContain("https://ci.example/hooks/github");
     expect(message).toContain("https://opengeni.example/v1/webhooks/github");
     expect(github.setUrls).toEqual([]);
+  });
+
+  test("deliveries GitHub could not make during an outage are asked for again and stored once", async () => {
+    const f = await githubFixture(fakeGitHubApp(["pull_request"]));
+    const installationId = installation();
+    await f.bind(installationId, [631]);
+    const { source } = await f.json(await f.addSource());
+    const automation = await f.json(
+      await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, eventTypes: ["pull_request.opened"] }],
+      }),
+    );
+    const body = pullRequestOpened(installationId, 631);
+    const lost = crypto.randomUUID();
+    const refused = crypto.randomUUID();
+    const now = Date.now();
+    // While Opengeni was down GitHub got no answer for one delivery; another
+    // was refused, which asking again can't fix.
+    const attempts = [
+      { id: 1, guid: lost, deliveredAt: new Date(now - 4 * 60_000), statusCode: 0 },
+      { id: 2, guid: refused, deliveredAt: new Date(now - 3 * 60_000), statusCode: 400 },
+    ];
+    const redelivered: number[] = [];
+    let receiverUrl = "https://opengeni.example/v1/webhooks/github";
+    const port: GitHubWebhookRedeliveryPort = {
+      appId: `app-${crypto.randomUUID()}`,
+      getWebhookUrl: async () => receiverUrl,
+      listAttempts: async () => ({
+        attempts: [...attempts].sort((a, b) => b.deliveredAt.getTime() - a.deliveredAt.getTime()),
+        nextCursor: null,
+      }),
+      // GitHub sends the delivery again with its original id, and records the attempt.
+      redeliver: async (attemptId) => {
+        redelivered.push(attemptId);
+        const attempt = attempts.find((candidate) => candidate.id === attemptId)!;
+        const response = await f.app.request(
+          "/v1/webhooks/github",
+          signed(body, "pull_request", attempt.guid),
+        );
+        attempts.push({
+          id: attempts.length + 1,
+          guid: attempt.guid,
+          deliveredAt: new Date(),
+          statusCode: response.status,
+        });
+      },
+    };
+    const reconcile = async () => {
+      await shared.admin`update github_webhook_reconciliations
+        set next_run_at = now() - interval '1 second' where app_id = ${port.appId}`;
+      return await reconcileGitHubWebhookDeliveries({
+        db: db.db,
+        settings: f.settings,
+        github: port,
+      });
+    };
+    const stored = async () =>
+      (
+        await f.json(
+          await f.app.request(`${f.sources}/${source.id}/events`, { headers: f.owner.headers }),
+        )
+      ).events.length as number;
+
+    expect(await reconcile()).toEqual({ ran: true, redelivered: 1, unsettled: 1 });
+    expect(redelivered).toEqual([1]);
+    expect(await stored()).toBe(1);
+    // Another replica can't run a pass while this one's is due later.
+    expect(
+      await reconcileGitHubWebhookDeliveries({ db: db.db, settings: f.settings, github: port }),
+    ).toEqual({ ran: false });
+    // The next pass sees it delivered and leaves everything alone.
+    expect(await reconcile()).toEqual({ ran: true, redelivered: 0, unsettled: 0 });
+    expect(redelivered).toEqual([1]);
+    // GitHub sending it once more by itself is still one event.
+    await f.app.request("/v1/webhooks/github", signed(body, "pull_request", lost));
+    expect(await stored()).toBe(1);
+    const [queued] =
+      await shared.admin`select count(*)::int as count from scheduled_task_event_inbox
+      where task_id = ${automation.id}`;
+    expect(queued!.count).toBe(1);
+
+    // While the App sends its webhooks elsewhere, its failures are not ours to repeat.
+    receiverUrl = "https://ci.example/hooks/github";
+    attempts.push({
+      id: attempts.length + 1,
+      guid: crypto.randomUUID(),
+      deliveredAt: new Date(Date.now() - 4 * 60_000),
+      statusCode: 502,
+    });
+    expect(await reconcile()).toEqual({ ran: true, redelivered: 0, unsettled: 0 });
+    expect(redelivered).toEqual([1]);
   });
 
   test("a deployment with a separate webhook address gives that address out", async () => {
@@ -2740,6 +3872,52 @@ describe("Gmail event sources", () => {
       statusReason: "Reconnect Gmail to keep its mail coming",
       statusReasonCode: "reconnect",
     });
+    // The source reads as blocked too: nothing listening on it receives mail.
+    const sourceNow = async () =>
+      await f.json(await f.app.request(`${f.sources}/${source.id}`, { headers: f.owner.headers }));
+    // Marked as rolled up, so pickers still offer it: the fix is reconnecting, not a new source.
+    expect(await sourceNow()).toMatchObject({
+      status: "blocked",
+      statusReasonCode: "reconnect",
+      triggersBlocked: true,
+    });
+    const listed = (
+      await f.json(await f.app.request(f.sources, { headers: f.owner.headers }))
+    ).sources.find((entry: { id: string }) => entry.id === source.id);
+    expect(listed).toMatchObject({ status: "blocked", statusReasonCode: "reconnect" });
+    // Changing the source while it is blocked answers with the rolled-up status too.
+    const renamed = await f.app.request(`${f.sources}/${source.id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({ name: "Support inbox" }),
+    });
+    expect(renamed.status).toBe(200);
+    expect(await f.json(renamed)).toMatchObject({
+      name: "Support inbox",
+      status: "blocked",
+      triggersBlocked: true,
+    });
+    // A run-once automation that has run no longer listens, so it blocks nothing.
+    await shared.admin`update scheduled_task_event_settings set once = true, completed_at = now()
+      where task_id = ${automation.id}`;
+    expect(await sourceNow()).toMatchObject({ status: "active" });
+    expect(await sourceNow()).not.toHaveProperty("triggersBlocked");
+    await shared.admin`update scheduled_task_event_settings set once = false, completed_at = null
+      where task_id = ${automation.id}`;
+    // A block a person fixes is checked again every 15 minutes, however long it lasts.
+    const waitMinutes = async () =>
+      Number(
+        (
+          await shared.admin`select extract(epoch from next_action_at - now()) / 60 as minutes
+            from event_source_feeds where workspace_id = ${f.workspace.id}`
+        )[0]!.minutes,
+      );
+    expect(await waitMinutes()).toBeGreaterThan(14);
+    await shared.admin`update event_source_feeds set failing_since = now() - interval '2 hours'
+      where workspace_id = ${f.workspace.id}`;
+    await f.pump();
+    expect(await waitMinutes()).toBeGreaterThan(14);
+    expect(await waitMinutes()).toBeLessThan(16);
 
     f.gmail.revoke(false);
     await f.pump();
@@ -2748,6 +3926,8 @@ describe("Gmail event sources", () => {
       statusReason: null,
       statusReasonCode: null,
     });
+    expect(await sourceNow()).toMatchObject({ status: "active", statusReason: null });
+    expect(await sourceNow()).not.toHaveProperty("triggersBlocked");
 
     const paused = await f.app.request(`${f.tasks}/${automation.id}`, {
       method: "PATCH",
@@ -2957,7 +4137,7 @@ describe("This workspace event sources", () => {
     expect(stored.some((event) => event.subject === "Their private 1:1")).toBe(false);
     expect(stored.some((event) => event.data.recordingId === earlier)).toBe(false);
     expect(ready.find((event) => event.data.recordingId === mine)).toMatchObject({
-      summary: "Transcript ready: Weekly sync",
+      summary: "Meeting transcript ready: Weekly sync",
       actor: { kind: "unknown" },
       data: {
         recordingId: mine,
@@ -3048,7 +4228,7 @@ describe("This workspace event sources", () => {
     );
     expect(saved).toHaveLength(2);
     expect(saved.find((event) => event.data.sessionId === agentChat)).toMatchObject({
-      summary: "Notes saved: Planning",
+      summary: "Meeting notes saved: Planning",
       actor: { kind: "opengeni" },
       data: { recordingId, noteRevision: 1 },
     });
@@ -3196,7 +4376,270 @@ describe("This workspace event sources", () => {
     await f.dispatch();
     expect(f.started.map((run) => run.taskId)).toEqual([automation.id]);
   });
+
+  test("a written fact wakes the feed at once; the timer only catches missed wakes", async () => {
+    const f = await workspaceFixture();
+    const { source } = await f.json(await f.createSource(f.owner.headers));
+    await f.createAutomation(f.owner.headers, {
+      triggers: [{ sourceId: source.id, eventTypes: ["recording.transcript.ready"] }],
+    });
+    await f.pump();
+    const waitSeconds = async () =>
+      Number(
+        (
+          await shared.admin`select extract(epoch from next_action_at - now()) as seconds
+            from event_source_feeds where source_id = ${source.id}`
+        )[0]!.seconds,
+      );
+    // Nobody hears the hints: the 15-second timer.
+    expect(await waitSeconds()).toBeLessThan(16);
+
+    const listening = createDb(shared.appUrl, { notificationDatabaseUrl: shared.appUrl });
+    const wakes = startWorkspaceFactWakes({ db: listening.db, settings: f.settings, bus: f.bus });
+    try {
+      await until(wakes.heard);
+      // The meeting's transcript commits, the hint wakes the feed, and it is read now.
+      await f.meeting(f.owner.subjectId, "Weekly sync", "private");
+      await until(async () =>
+        (await f.events(source.id, f.owner.headers)).some(
+          (event) => event.type === "recording.transcript.ready",
+        ),
+      );
+      // Hints are heard, so the next read is a 5-minute safety check.
+      await until(async () => (await waitSeconds()) > 60);
+      expect(await waitSeconds()).toBeLessThan(301);
+    } finally {
+      await wakes.stop();
+      await listening.close();
+    }
+  });
+
+  test("a wake during a read keeps the feed due; a failing feed keeps its retry wait", async () => {
+    const f = await workspaceFixture();
+    const { source } = await f.json(await f.createSource(f.owner.headers));
+    // Nothing listens yet: nothing to wake.
+    expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([]);
+    await f.createAutomation(f.owner.headers, {
+      triggers: [{ sourceId: source.id, eventTypes: ["turn.completed"] }],
+    });
+    await f.pump();
+    const later = new Date(Date.now() + 60_000);
+    const due = async () =>
+      (
+        await shared.admin<{ due: boolean }[]>`select next_action_at <= now() as due
+          from event_source_feeds where source_id = ${source.id}`
+      )[0]!.due;
+    const read = async (wakeMidway: boolean) => {
+      await shared.admin`update event_source_feeds set next_action_at = now() - interval '1 second'
+        where source_id = ${source.id}`;
+      const claimed = await claimEventSourceFeed(db.db, f.workspace.id, source.id, 60_000);
+      expect(claimed).not.toBeNull();
+      // Claimed: the next read is the lease's end, to the microsecond.
+      const [leased] = await shared.admin<{ same: boolean }[]>`
+        select next_action_at = lease_until as same from event_source_feeds
+        where source_id = ${source.id}`;
+      expect(leased?.same).toBe(true);
+      if (wakeMidway) {
+        expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([source.id]);
+      }
+      await finishEventSourceFeedStep(db.db, f.workspace.id, source.id, {
+        claimGeneration: claimed!.feed.claimGeneration,
+        nextActionAt: later,
+        outcome: { kind: "success" },
+      });
+    };
+    await read(false);
+    expect(await due()).toBe(false);
+    await read(true);
+    expect(await due()).toBe(true);
+
+    await shared.admin`update event_source_feeds set failures = 2, next_action_at = ${later}
+      where source_id = ${source.id}`;
+    expect(await wakeWorkspaceEventSourceFeeds(db.db, f.workspace.id)).toEqual([]);
+    expect(await due()).toBe(false);
+  });
+
+  test("a fact whose transaction commits long after it was written is delivered, once", async () => {
+    const f = await workspaceFixture();
+    const { source } = await f.json(await f.createSource(f.owner.headers));
+    const automation = await f.json(
+      await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, eventTypes: ["turn.completed"] }],
+      }),
+    );
+    await f.pump();
+    // The feed has listened for an hour.
+    await shared.admin`update event_source_feeds
+      set cursor = (cursor::jsonb || jsonb_build_object('from',
+        ${new Date(Date.now() - 60 * 60_000).toISOString()}::text))::text
+      where source_id = ${source.id}`;
+    const team = await chat(f, f.other, "Team plan", "workspace");
+    const slow = crypto.randomUUID();
+    const stored = async (factId: string) =>
+      Number(
+        (
+          await shared.admin`select count(*)::int as count from inbound_events
+            where source_id = ${source.id} and external_id = ${factId}`
+        )[0]!.count,
+      );
+    // A transaction writes its fact half an hour before it commits.
+    let written!: () => void;
+    const wrote = new Promise<void>((resolve) => (written = resolve));
+    let commit!: () => void;
+    const committing = new Promise<void>((resolve) => (commit = resolve));
+    const writer = shared.admin.begin(async (sql) => {
+      await sql`insert into workspace_activity_events (workspace_id, id, account_id, type,
+          occurred_at, created_at, session_id, turn_id, subject_id, data)
+        values (${f.workspace.id}, ${slow}, ${f.workspace.accountId}, 'turn.completed',
+          now() - interval '30 minutes', now() - interval '30 minutes', ${team.sessionId},
+          ${team.turnId}, ${f.other.subjectId}, '{}'::jsonb)`;
+      written();
+      await committing;
+    });
+    try {
+      await wrote;
+      // Meanwhile later facts commit and are read, more than once.
+      await finish(f, team, "Plan ready");
+      await f.pump();
+      await f.pump();
+      expect(await stored(slow)).toBe(0);
+      expect(await f.queued(automation.id)).toBe(1);
+    } finally {
+      commit();
+      await writer;
+    }
+    await f.pump();
+    expect(await stored(slow)).toBe(1);
+    await f.pump();
+    expect(await stored(slow)).toBe(1);
+    expect(await f.queued(automation.id)).toBe(2);
+  });
+
+  test("during a rolling deploy the previous release resumes the feed where it was, and back", async () => {
+    const f = await workspaceFixture();
+    const { source } = await f.json(await f.createSource(f.owner.headers));
+    const automation = await f.json(
+      await f.createAutomation(f.owner.headers, {
+        triggers: [{ sourceId: source.id, eventTypes: ["turn.completed"] }],
+      }),
+    );
+    await f.pump();
+    const cursor = async () =>
+      JSON.parse(
+        (
+          await shared.admin<{ cursor: string }[]>`select cursor from event_source_feeds
+            where source_id = ${source.id}`
+        )[0]!.cursor,
+      ) as Record<string, unknown>;
+    // The previous release reads a cursor as {from, read} and starts the feed
+    // again from now when either is missing.
+    const previousRelease = (value: Record<string, unknown>) => {
+      const from = typeof value.from === "string" ? new Date(value.from) : null;
+      const read = typeof value.read === "string" ? new Date(value.read) : null;
+      return from && read && !Number.isNaN(from.getTime()) && !Number.isNaN(read.getTime())
+        ? { from: from.toISOString(), read: read.toISOString() }
+        : null;
+    };
+    const started = await cursor();
+    expect(previousRelease(started)).toEqual({
+      from: started.from as string,
+      read: started.from as string,
+    });
+
+    const team = await chat(f, f.other, "Team plan", "workspace");
+    await finish(f, team, "Plan ready");
+    await f.pump();
+    expect(await f.queued(automation.id)).toBe(1);
+    const advanced = await cursor();
+    const seen = previousRelease(advanced);
+    // It keeps the feed's start, and moved its own position to this read.
+    expect(seen?.from).toBe(started.from as string);
+    expect(new Date(seen!.read).getTime()).toBeGreaterThan(
+      new Date(started.from as string).getTime(),
+    );
+
+    // A replica of the previous release reads next and writes its own cursor;
+    // a chat finishes after that, and this release picks the feed up again.
+    await shared.admin`update event_source_feeds
+      set cursor = ${JSON.stringify(seen)} where source_id = ${source.id}`;
+    const later = await chat(f, f.other, "Next plan", "workspace");
+    await finish(f, later, "Next plan ready");
+    await f.pump();
+    await f.pump();
+    expect(await f.queued(automation.id)).toBe(2);
+    expect(previousRelease(await cursor())?.from).toBe(started.from as string);
+  });
+
+  test("a read that lost its claim can't move the feed back", async () => {
+    const f = await workspaceFixture();
+    const { source } = await f.json(await f.createSource(f.owner.headers));
+    await f.createAutomation(f.owner.headers, {
+      triggers: [{ sourceId: source.id, eventTypes: ["turn.completed"] }],
+    });
+    await f.pump();
+    const cursor = async () =>
+      (
+        await shared.admin<{ cursor: string }[]>`select cursor from event_source_feeds
+          where source_id = ${source.id}`
+      )[0]!.cursor;
+    // One replica claims the feed and stalls past its lease.
+    await shared.admin`update event_source_feeds set next_action_at = now() - interval '1 second'
+      where source_id = ${source.id}`;
+    const stalled = await claimEventSourceFeed(db.db, f.workspace.id, source.id, 60_000);
+    expect(stalled).not.toBeNull();
+    const staleCursor = stalled!.feed.cursor!;
+    // Another replica takes the feed over and reads a chat that finished.
+    const team = await chat(f, f.other, "Team plan", "workspace");
+    await finish(f, team, "Plan ready");
+    await f.pump();
+    const advanced = await cursor();
+    expect(advanced).not.toBe(staleCursor);
+
+    // The stalled read wakes up and writes what it read: nothing changes.
+    const body = new TextEncoder().encode("{}");
+    const dedupeKey = `stale:${crypto.randomUUID()}`;
+    await expect(
+      recordEventSourceFeedDelivery(db.db, {
+        workspaceId: f.workspace.id,
+        sourceId: source.id,
+        cursor: staleCursor,
+        claim: { generation: stalled!.feed.claimGeneration, leaseMs: 60_000 },
+        delivery: {
+          status: "accepted",
+          reason: null,
+          dedupeKey,
+          body,
+          bodyBytes: body.byteLength,
+          bodySha256: createHash("sha256").update(body).digest("hex"),
+          headers: {},
+          events: [],
+          match: () => false,
+        },
+      }),
+    ).rejects.toThrow("Another read took over this feed");
+    expect(
+      await finishEventSourceFeedStep(db.db, f.workspace.id, source.id, {
+        claimGeneration: stalled!.feed.claimGeneration,
+        cursor: staleCursor,
+        nextActionAt: new Date(Date.now() + 60 * 60_000),
+        outcome: { kind: "success" },
+      }),
+    ).toBeNull();
+    expect(await cursor()).toBe(advanced);
+    const [kept] = await shared.admin<{ count: number }[]>`
+      select count(*)::int as count from event_deliveries
+      where source_id = ${source.id} and dedupe_key = ${dedupeKey}`;
+    expect(kept!.count).toBe(0);
+  });
 });
+
+async function until(check: () => boolean | Promise<boolean>, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
 
 describe("automation templates", () => {
   const sendJson = (headers: Record<string, string>, method: string, body?: unknown) => ({

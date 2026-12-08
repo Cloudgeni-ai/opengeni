@@ -46,9 +46,10 @@ values are USD micro-units (1 USD = 1,000,000).
 Migration defaults: Free $0/$10 credit/5 seats, Pro $20/$200/10, Max $200/$2,000/unlimited,
 Enterprise manual price/0 automatic credit/unlimited. Stripe IDs start null, so
 paid plans are not purchasable until an operator applies a catalog with Stripe
-prices. The launch catalog is Free $0/$10/5 seats, Pro $20/$100/10 seats and
-Max $100/$500/unlimited (5× prepaid credit on paid plans); apply it with
-`plans:catalog` at activation rather than relying on the migration defaults.
+prices. The production catalog is Free $0/$10/3 seats, Pro $20/$100/5 seats,
+Max $100/$500/10 seats and Enterprise unlimited (5× prepaid credit on paid
+plans; seat limits since 24 November 2026); apply it with `plans:catalog`
+rather than relying on the migration defaults.
 
 ### Changing a plan's price or monthly credit
 
@@ -398,6 +399,27 @@ lock before admitting or recording fresh funding/usage, so late post-use
 charges cannot spend it or hide debt. The existing billing routes return this shared
 snapshot, and the SDK re-exports `BillingPlanBalance`, `SubscriptionPlan`, and
 `SubscriptionPlanCatalog` alongside `BillingBalance`.
+
+Own subscriptions (Codex, Claude, SuperGrok) need a plan that includes them
+(`planIncludesOwnSubscriptions`); Send is refused otherwise. So that people
+hear it before Send, `GET /v1/workspaces/:id/model-catalog` returns
+`ownSubscriptionPlan: { key, label, monthlyPriceMicros }` and the same
+`requiredPlan` on each own-subscription model while the organization's plan
+doesn't include them. The plan named is the cheapest self-service plan with a
+price that does (`ownSubscriptionUpgradePlan` in
+`@opengeni/contracts/billing-origin`), read from the runtime catalog. Both
+fields are absent when plans are off, the account is legacy, the plan already
+includes them (also while its payment has lapsed: upgrading isn't the fix, and
+Send still says why), the catalog sells no such plan, or the catalog can't be
+read. An organization without a plan row is named the plan, as admission
+refuses it too. Connect pages and
+onboarding then say "Using your own subscription needs Pro ($20/month).", the
+picker labels those models "Needs Pro" and keeps them selectable, and the new
+chat page shows a notice before Send when one is chosen. That notice has one
+action: "Upgrade to Pro" for people who manage billing, otherwise "Ask an
+organization owner to upgrade to Pro." When one is connected but not chosen,
+the same notice shows once and can be dismissed for that organization on that
+device.
 
 New endpoints use the existing selected-organization permissions and require
 Stripe billing plus the deployment switch:

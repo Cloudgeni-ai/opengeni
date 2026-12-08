@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
+import { COMPATIBLE_MODEL_NO_API_KEY } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
@@ -18,6 +19,7 @@ import {
   replaceOrganizationCompatibleEndpointKey,
   retireOrganizationCompatibleEndpointModel,
   revokeOrganizationCompatibleEndpoint,
+  setOrganizationCompatibleEndpointModelReasoning,
   updateModelConnectionAccess,
   upsertOrganizationModelProviderConnection,
   type DbClient,
@@ -148,9 +150,51 @@ test("an organization connects several endpoints, each with its own models", asy
     ["https://api.alpha.example/v1", ["shared/model", "alpha/large"]],
     ["https://api.beta.example/v1", ["shared/model"]],
   ]);
+  // Key state is read only when asked for.
+  expect(listed.map(({ hasKey }) => hasKey)).toEqual([null, null]);
   // Another organization sees none of them.
   expect(await listOrganizationCompatibleEndpoints(client.db, actor(two))).toEqual([]);
   expect(await visible(two, two.sharedId)).toEqual([]);
+});
+
+test("the list says which endpoints send a key, assuming one it can't read", async () => {
+  if (!available) return;
+  const keyed = await connect(two, {
+    baseUrl: "https://keyed.example/v1",
+    apiKey: "keyed-key",
+    model: "m",
+  });
+  const keyless = await connect(two, {
+    baseUrl: "http://localhost:11434/v1",
+    apiKey: COMPATIBLE_MODEL_NO_API_KEY,
+    model: "m",
+  });
+  const unreadable = await connect(two, {
+    baseUrl: "https://unreadable.example/v1",
+    apiKey: "other-key",
+    model: "m",
+  });
+  await shared!.admin`
+    update organization_model_provider_connections
+    set credential_encrypted = ${encryptEnvironmentValue(randomBytes(32), "rotated-away")}
+    where id = ${unreadable.endpoint.id}`;
+  const hasKey = new Map(
+    (await listOrganizationCompatibleEndpoints(client.db, actor(two), { keyState: settings })).map(
+      (listed) => [listed.endpoint.id, listed.hasKey],
+    ),
+  );
+  expect([
+    hasKey.get(keyed.endpoint.id),
+    hasKey.get(keyless.endpoint.id),
+    hasKey.get(unreadable.endpoint.id),
+  ]).toEqual([true, false, true]);
+  for (const endpoint of [keyed, keyless, unreadable])
+    await revokeOrganizationCompatibleEndpoint(client.db, {
+      ...actor(two),
+      connectionId: endpoint.endpoint.id,
+      operationId: crypto.randomUUID(),
+      expectedVersion: endpoint.endpoint.version,
+    });
 });
 
 test("a replayed connect returns what it created; a changed request under its id conflicts", async () => {
@@ -301,14 +345,15 @@ test("other organization keys stay one per kind, and the catalog ignores endpoin
       values (${two.accountId}, 'openrouter', 'x', ${crypto.randomUUID()}, ${"a".repeat(64)},
         ${two.owner})`,
   ).rejects.toThrow();
-  // An endpoint without a public HTTPS base URL, or a model without its endpoint, is refused.
+  // An endpoint without an http(s) base URL, or a model without its endpoint, is refused.
+  // (Which hosts and schemes a deployment accepts is the API's decision.)
   await expect(
     shared!.admin`
       insert into organization_model_provider_connections
         (account_id, provider_kind, credential_encrypted, operation_id, request_hash,
          updated_by_subject_id, endpoint, compatible_api)
       values (${two.accountId}, 'openai_compatible', 'x', ${crypto.randomUUID()},
-        ${"a".repeat(64)}, ${two.owner}, 'http://insecure.example/v1', 'chat')`,
+        ${"a".repeat(64)}, ${two.owner}, 'ftp://files.example/v1', 'chat')`,
   ).rejects.toThrow();
   await expect(
     shared!.admin`
@@ -324,4 +369,74 @@ test("other organization keys stay one per kind, and the catalog ignores endpoin
     providerKinds: ["openrouter"],
   });
   expect(catalog.openrouter.active).toBe(true);
+});
+
+test("a model's reasoning levels are saved with it, versioned, and read by workspaces", async () => {
+  if (!available) return;
+  const reasoning = {
+    efforts: ["none", "low", "high", "max"] as const,
+    defaultEffort: "high" as const,
+  };
+  const created = await createOrganizationCompatibleEndpoint(client.db, {
+    ...actor(two),
+    credentialEncrypted: encryptEnvironmentValue(key, "reasoning-key"),
+    credentialDigest: "digest:reasoning-key",
+    baseUrl: "https://api.reasoning.example/v1",
+    api: "chat",
+    label: null,
+    upstreamModelId: "acme/thinker",
+    reasoning: { ...reasoning, efforts: [...reasoning.efforts] },
+    operationId: crypto.randomUUID(),
+  });
+  expect(created.model.reasoning).toEqual({
+    efforts: ["none", "low", "high", "max"],
+    defaultEffort: "high",
+  });
+  const plain = await createOrganizationCompatibleEndpointModel(client.db, {
+    ...actor(two),
+    connectionId: created.endpoint.id,
+    upstreamModelId: "acme/plain",
+    operationId: crypto.randomUUID(),
+  });
+  expect(plain.reasoning).toBeNull();
+
+  const input = {
+    ...actor(two),
+    connectionId: created.endpoint.id,
+    customModelId: plain.id,
+    expectedVersion: plain.version,
+    reasoning: { efforts: ["low", "high"] as ("low" | "high")[], defaultEffort: "low" as const },
+  };
+  const changed = await setOrganizationCompatibleEndpointModelReasoning(client.db, input);
+  expect(changed).toMatchObject({ version: plain.version + 1, reasoning: input.reasoning });
+  // A replay whose answer was lost returns the saved model; a stale change conflicts.
+  expect(await setOrganizationCompatibleEndpointModelReasoning(client.db, input)).toEqual(changed);
+  await expect(
+    setOrganizationCompatibleEndpointModelReasoning(client.db, { ...input, reasoning: null }),
+  ).rejects.toBeInstanceOf(OrganizationModelProviderConflictError);
+  const cleared = await setOrganizationCompatibleEndpointModelReasoning(client.db, {
+    ...input,
+    expectedVersion: changed.version,
+    reasoning: null,
+  });
+  expect(cleared).toMatchObject({ version: changed.version + 1, reasoning: null });
+
+  // Workspaces the endpoint is available in see the same levels in their catalog read.
+  const [seen] = (
+    await listOrganizationCompatibleEndpointsForWorkspace(client.db, {
+      accountId: two.accountId,
+      workspaceId: two.sharedId,
+    })
+  ).filter((endpoint) => endpoint.id === created.endpoint.id);
+  expect(
+    Object.fromEntries(seen!.models.map((model) => [model.upstreamModelId, model.reasoning])),
+  ).toEqual({ "acme/thinker": created.model.reasoning, "acme/plain": null });
+
+  // The database refuses a default outside the saved levels.
+  await expect(
+    shared!.admin`
+      update organization_model_provider_custom_models
+      set reasoning_efforts = array['low']::text[], default_reasoning_effort = 'high'
+      where id = ${plain.id}`,
+  ).rejects.toThrow("organization_model_provider_custom_models_reasoning_chk");
 });

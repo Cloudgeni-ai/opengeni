@@ -24,12 +24,55 @@ describe("integration names in a query", () => {
     expect(integrationVendorWord("x.ai")).toBeNull();
   });
 
+  test("the platform's own domain names none of its built-in integrations", () => {
+    expect(integrationVendorWord("opengeni.ai")).toBeNull();
+    expect(
+      kinds("count the issues in the current Opengeni app", "Connected Machine", "opengeni.ai"),
+    ).toEqual([]);
+    // Its own name still names it.
+    expect(kinds("set up a Connected Machine", "Connected Machine", "opengeni.ai")).toEqual([
+      "name",
+    ]);
+  });
+
   test("a subdomain word is never the vendor's word", () => {
     expect(kinds("read the docs for this API", "Voice Agents", "docs.synthflow.ai")).toEqual([]);
     expect(kinds("ask the developers", "Intercom", "developers.intercom.com")).toEqual([]);
     expect(kinds("call them with synthflow", "Voice Agents", "docs.synthflow.ai")).toEqual([
       "domain",
     ]);
+  });
+
+  test("a later name word that is the name's own domain word is the product's brand", () => {
+    const dynamics = (query: string) =>
+      integrationMentionsIn(query, {
+        name: "Microsoft Dynamics",
+        providerDomain: "dynamics.com",
+      });
+    expect(dynamics("open opportunities in Dynamics 365")).toEqual([
+      { kind: "product_word", capitalised: true },
+    ]);
+    expect(
+      dynamics("open opportunities in Dynamics 365").some((mention) =>
+        isDistinctiveIntegrationMention(mention, "Microsoft Dynamics"),
+      ),
+    ).toBe(true);
+    // In lower case it is an ordinary word.
+    const plain = dynamics("notes on team dynamics");
+    expect(plain.map((mention) => mention.kind)).toEqual(["product_word"]);
+    expect(
+      plain.some((mention) => isDistinctiveIntegrationMention(mention, "Microsoft Dynamics")),
+    ).toBe(false);
+    // A vendor word that opens the name names no product of it, and a domain
+    // several products share names none.
+    expect(kinds("open my Google inbox", "Google Calendar", "google.com")).toEqual([]);
+    expect(
+      integrationMentionsIn(
+        "open Dynamics",
+        { name: "Microsoft Dynamics", providerDomain: "dynamics.com" },
+        { sharedDomains: new Set(["dynamics.com"]) },
+      ),
+    ).toEqual([]);
   });
 
   test("spacing, case and near spellings name the integration", () => {
@@ -44,6 +87,23 @@ describe("integration names in a query", () => {
     expect(kinds("add the lead to hub spot", "HubSpot")).toEqual(["joined"]);
     expect(kinds("update HUBSPOT", "HubSpot")).toEqual(["name"]);
     expect(kinds("find my jira tickets", "Atlassian", "jira.com")).toEqual(["domain"]);
+  });
+
+  test("ordinary words that only join into a near spelling name nothing", () => {
+    expect(kinds("list issue comments full history", "Fullstory", "fullstory.com")).toEqual([]);
+    expect(kinds("open fullstroy", "Fullstory", "fullstory.com")).toEqual(["near_spelling"]);
+    expect(kinds("send it to wipsr flow", "Wispr Flow")).toEqual(["near_spelling"]);
+  });
+
+  test("words that keep a one-word name's breaks still near-spell it", () => {
+    // The misspelling stays inside one word; the other is the name's own piece.
+    expect(kinds("transcribe the call with whisper flow", "Whisprflow", "wisprflow.ai")).toEqual([
+      "near_spelling",
+    ]);
+    expect(kinds("open full stroy", "Fullstory", "fullstory.com")).toEqual(["near_spelling"]);
+    // Letters added at the break, or a changed piece start, are ordinary words.
+    expect(kinds("open full history", "Fullstory", "fullstory.com")).toEqual([]);
+    expect(kinds("whisp erflow", "Whisprflow", "wisprflow.ai")).toEqual([]);
   });
 
   test("swapped neighbouring letters name a name of five or more letters", () => {

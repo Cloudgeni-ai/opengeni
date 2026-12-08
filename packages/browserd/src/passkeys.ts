@@ -137,6 +137,11 @@ export class BrowserPasskeyManager {
   private readonly timeoutMs: number;
   private readonly desired = new Map<string, DesiredCredential>();
   private readonly authenticators = new Map<string, Authenticator>();
+  /** Highest sign count seen per credential, kept across replacements so a
+   *  set loaded again never presents a lower counter than a page last saw. */
+  private readonly signCounts = new Map<string, number>();
+  /** Who the loaded set belongs to, as the last replacing sync named it. */
+  private loadedOwner: string | null = null;
   private events: BrowserPasskeyEvent[] = [];
   private queue: Promise<void> = Promise.resolve();
 
@@ -157,6 +162,9 @@ export class BrowserPasskeyManager {
    * Install an authenticator holding every desired credential into one page
    * target. Call it before the target runs script (auto-attach paused).
    * Returns false when the target already has one or WebAuthn is unavailable.
+   * It returns without waiting for the page itself: a tab the page opened
+   * (a link to a new tab, `window.open`) answers its page commands only once
+   * it runs, which is after this returns and the caller resumes it.
    */
   async attachTarget(
     connection: PasskeyCdpConnection,
@@ -168,10 +176,15 @@ export class BrowserPasskeyManager {
           return false;
       }
       const { sessionId } = target;
+      // Sent before the authenticator, and before the target runs, so no page
+      // script ever sees passkey autofill a tab with an authenticator would
+      // answer unasked. The answer is not awaited here (see above); a tab that
+      // cannot take the withdrawal loses its authenticator again.
+      const withdrawn = this.withdrawAutofill(connection, sessionId, true).then(
+        () => true,
+        () => false,
+      );
       try {
-        // Before the authenticator, so no page script ever sees passkey
-        // autofill a tab with an authenticator would answer unasked.
-        await this.withdrawAutofill(connection, sessionId, true);
         await this.send(connection, "WebAuthn.enable", { enableUI: false }, sessionId);
         const added = await this.send<{ authenticatorId?: unknown }>(
           connection,
@@ -214,6 +227,9 @@ export class BrowserPasskeyManager {
         for (const [key, credential] of this.desired) {
           await this.install(authenticator, key, credential);
         }
+        void withdrawn.then(async (ok) => {
+          if (!ok) await this.serial(async () => await this.remove(authenticator));
+        });
         return true;
       } catch {
         // A target without the WebAuthn domain (or one that closed during
@@ -224,13 +240,27 @@ export class BrowserPasskeyManager {
     });
   }
 
+  /** Take one authenticator out of its tab and stop tracking it. */
+  private async remove(authenticator: Authenticator): Promise<void> {
+    if (this.authenticators.get(authenticator.sessionId) !== authenticator) return;
+    this.forget(authenticator.sessionId);
+    await this.send(
+      authenticator.connection,
+      "WebAuthn.removeVirtualAuthenticator",
+      { authenticatorId: authenticator.authenticatorId },
+      authenticator.sessionId,
+    ).catch(() => undefined);
+  }
+
   /**
    * Install {@link PASSKEY_AUTOFILL_WITHDRAWAL_SCRIPT} on a page session, or on
    * a cross-origin frame's own session (such a frame shares its page's
    * authenticator), while the target still waits for its debugger. Chromium
    * runs a session's new-document scripts only while its Page domain is
-   * enabled, so it stays enabled. A frame that closed meanwhile simply needs
-   * nothing; a page that cannot take it gets no authenticator.
+   * enabled, so it stays enabled. Both commands go out at once: a target
+   * waiting for its debugger answers them only after it resumes, and runs
+   * them, in order, before its first script. A frame that closed meanwhile
+   * simply needs nothing; a page that cannot take it gets no authenticator.
    */
   async withdrawAutofill(
     connection: PasskeyCdpConnection,
@@ -238,13 +268,15 @@ export class BrowserPasskeyManager {
     required = false,
   ): Promise<void> {
     try {
-      await this.send(connection, "Page.enable", {}, sessionId);
-      await this.send(
-        connection,
-        "Page.addScriptToEvaluateOnNewDocument",
-        { source: PASSKEY_AUTOFILL_WITHDRAWAL_SCRIPT, runImmediately: true },
-        sessionId,
-      );
+      await Promise.all([
+        this.send(connection, "Page.enable", {}, sessionId),
+        this.send(
+          connection,
+          "Page.addScriptToEvaluateOnNewDocument",
+          { source: PASSKEY_AUTOFILL_WITHDRAWAL_SCRIPT, runImmediately: true },
+          sessionId,
+        ),
+      ]);
     } catch (error) {
       if (required) throw error;
     }
@@ -265,8 +297,11 @@ export class BrowserPasskeyManager {
   /**
    * Controller-private sync. A non-null `credentials` replaces the loaded set
    * (keeping the higher of the local and supplied sign count per credential,
-   * and in-session registrations not yet acknowledged). Acknowledged events are
-   * dropped; every still-pending event is returned, oldest first.
+   * and in-session registrations not yet acknowledged while the set keeps its
+   * owner). Acknowledged events are dropped; every still-pending event is
+   * returned, oldest first. A caller that names an owner (even null) gets each
+   * registration stamped with the owner of the set loaded when the page made
+   * it; older callers, which parse events strictly, get the previous shape.
    */
   async sync(input: BrowserPasskeySyncRequestValue): Promise<BrowserPasskeySyncResponseValue> {
     const request = BrowserPasskeySyncRequest.parse(input);
@@ -287,18 +322,29 @@ export class BrowserPasskeyManager {
         if (entry) entry.unacknowledgedRegistration = false;
       }
       this.events = this.events.filter((event) => !acknowledged.has(event.eventId));
-      if (request.credentials !== null) await this.replaceDesired(request.credentials);
+      if (request.credentials !== null) {
+        const owner = request.owner ?? null;
+        await this.replaceDesired(request.credentials, owner === this.loadedOwner);
+        this.loadedOwner = owner;
+      }
+      const ownerAware = request.owner !== undefined;
       return BrowserPasskeySyncResponse.parse({
         browserSessionId: this.browserSessionId,
         controllerGeneration: this.controllerGeneration,
         authenticators: this.authenticators.size,
-        events: this.events.slice(0, BROWSER_MAX_PASSKEY_EVENTS),
+        events: this.events.slice(0, BROWSER_MAX_PASSKEY_EVENTS).map((event) => {
+          if (ownerAware || event.type !== "registered") return event;
+          const { owner: _owner, ...unowned } = event;
+          return unowned;
+        }),
+        ...(ownerAware ? { supportsOwners: true } : {}),
       });
     });
   }
 
   private async replaceDesired(
     credentials: NonNullable<BrowserPasskeySyncRequestValue["credentials"]>,
+    sameOwner: boolean,
   ): Promise<void> {
     const next = new Map<string, DesiredCredential>();
     const changedBackupFlags = new Set<string>();
@@ -316,14 +362,22 @@ export class BrowserPasskeyManager {
       next.set(key, {
         material: {
           ...material,
-          signCount: Math.max(material.signCount, local?.material.signCount ?? 0),
+          signCount: Math.max(
+            material.signCount,
+            local?.material.signCount ?? 0,
+            this.signCounts.get(key) ?? 0,
+          ),
         },
         itemId,
         unacknowledgedRegistration: false,
       });
     }
-    for (const [key, entry] of this.desired) {
-      if (!next.has(key) && entry.unacknowledgedRegistration) next.set(key, entry);
+    // A registration not yet saved stays usable for its own owner only;
+    // its pending event is left for that owner to save or anyone to discard.
+    if (sameOwner) {
+      for (const [key, entry] of this.desired) {
+        if (!next.has(key) && entry.unacknowledgedRegistration) next.set(key, entry);
+      }
     }
     const removed = [...this.desired.keys()].filter((key) => !next.has(key));
     this.desired.clear();
@@ -362,6 +416,7 @@ export class BrowserPasskeyManager {
       credential = cdpCredential(fetched.credential) ?? credential;
     }
     source.installed.set(key, credential.signCount);
+    this.noteSignCount(key, credential.signCount);
     // Our own installs may echo as additions. Only an unknown credential is a
     // registration made by the page.
     if (this.desired.has(key)) return;
@@ -385,6 +440,7 @@ export class BrowserPasskeyManager {
       targetId: source.targetId,
       origin: await this.targetOrigin(source),
       credential: material,
+      owner: this.loadedOwner,
     });
     for (const authenticator of [...this.authenticators.values()]) {
       if (authenticator !== source) await this.install(authenticator, key, entry);
@@ -400,6 +456,7 @@ export class BrowserPasskeyManager {
     if (!credential) return;
     const key = credentialKey(credential.credentialId);
     source.installed.set(key, credential.signCount);
+    this.noteSignCount(key, credential.signCount);
     const entry = this.desired.get(key);
     if (entry) {
       entry.material = {
@@ -506,6 +563,10 @@ export class BrowserPasskeyManager {
     if (!authenticator) return;
     this.authenticators.delete(sessionId);
     for (const unsubscribe of authenticator.unsubscribe) unsubscribe();
+  }
+
+  private noteSignCount(key: string, signCount: number): void {
+    this.signCounts.set(key, Math.max(signCount, this.signCounts.get(key) ?? 0));
   }
 
   private async send<T = Record<string, unknown>>(

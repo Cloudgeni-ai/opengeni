@@ -111,6 +111,7 @@ export const SECTION_KEYS = [
   "secret-values",
   "secret-ask-card",
   "secret-approval",
+  "secret-use-only",
   "mcp-question",
   "cadence-picker",
   // People
@@ -135,20 +136,30 @@ export const SECTION_KEYS = [
   "page-access",
   "page-api-keys",
   "page-connected-agents",
+  "page-skills",
   "page-service-accounts",
   "page-models",
   "page-models-cache",
   "page-models-sharing",
   "page-schedules",
   "page-schedule-form",
+  "page-agent-trigger",
+  "page-enable",
+  "page-agents-job-card",
   "page-meetings",
   "page-meeting-reminders",
   "page-dictation",
   "page-knowledge",
+  "page-personal-instructions",
   "page-org-people",
   "page-org-connectors",
+  "page-connection-health",
   "page-eu-only",
+  "page-sign-out-recordings",
+  "page-admin-step-up",
   "page-github-integration",
+  "page-sidebar",
+  "page-appearance",
 ] as const;
 
 export type SectionKey = (typeof SECTION_KEYS)[number];
@@ -395,7 +406,7 @@ export const SECTIONS: readonly SectionMeta[] = [
     group: "Selection",
     title: "Setting row",
     purpose: "One setting, one row, exactly one control, aligned with its neighbours.",
-    usedOn: "General, Model account page, Organization security, Integrations",
+    usedOn: "General, Model account page, Organization security, connected tools",
     recommended: "a",
     whyRecommended: "Every control lines up, and labels stop truncating on phones.",
     alternatives: [
@@ -441,7 +452,7 @@ export const SECTIONS: readonly SectionMeta[] = [
     group: "Selection",
     title: "Switch",
     purpose: "Immediate on/off that saves on change.",
-    usedOn: "Settings, Model accounts, Integrations, Schedules, composer menus",
+    usedOn: "Settings, Model accounts, connected tools, Schedules, composer menus",
     recommended: "a",
     whyRecommended:
       "One size, one focus ring, one disabled look, and a visible off state in both themes.",
@@ -773,6 +784,14 @@ export const SECTIONS: readonly SectionMeta[] = [
     load: () => import("./secret-approval"),
   },
   {
+    key: "secret-use-only",
+    group: "Forms",
+    title: "Use-only secrets",
+    purpose: "Show who can see a secret's values, and make one use-only.",
+    usedOn: "Item page and item editor",
+    load: () => import("./secret-use-only"),
+  },
+  {
     key: "chat-approvals",
     group: "Chat",
     title: "Approvals",
@@ -845,7 +864,7 @@ export const SECTIONS: readonly SectionMeta[] = [
     group: "Forms",
     title: "Cadence picker",
     purpose: "Say when something runs, as a sentence, with a preview.",
-    usedOn: "Schedules, knowledge source sync",
+    usedOn: "Schedules",
     recommended: "a",
     whyRecommended:
       "The rule reads the way people think about it, and the time zone is part of the sentence.",
@@ -1016,6 +1035,14 @@ export const SECTIONS: readonly SectionMeta[] = [
     load: () => import("./page-connected-agents"),
   },
   {
+    key: "page-skills",
+    group: "Pages",
+    title: "Skills",
+    purpose: "The workspace's skills, filtered by whose they are next to the search.",
+    usedOn: "Capabilities > Skills",
+    load: () => import("./page-skills"),
+  },
+  {
     key: "page-service-accounts",
     group: "Pages",
     title: "Service accounts",
@@ -1038,6 +1065,51 @@ export const SECTIONS: readonly SectionMeta[] = [
     purpose: "Production Models components with an in-memory API fixture.",
     usedOn: "Settings > Models",
     load: () => import("./page-models-cache"),
+  },
+  {
+    key: "page-sidebar",
+    group: "Pages",
+    title: "Sidebar",
+    purpose:
+      "The rail's links and groups and the Sidebar page, with an in-memory layout: agent links, renaming a group, and Customize.",
+    usedOn: "Rail > links above the chats; Sidebar page",
+    load: () => import("./page-sidebar"),
+  },
+  {
+    key: "page-appearance",
+    group: "Pages",
+    title: "Appearance",
+    purpose:
+      "A person's own look: light, dark or system, a theme for each (preset, accent, background, foreground), fonts and text size, applied to the whole app at once.",
+    usedOn: "Settings > Preferences > Appearance",
+    load: () => import("./page-appearance"),
+  },
+  {
+    key: "page-agent-trigger",
+    group: "Pages",
+    title: "Agent: Add trigger",
+    purpose:
+      "Production Starts when section and its Add trigger dialog with an in-memory API fixture.",
+    usedOn: "Agents > agent > Starts when",
+    load: () => import("./page-agent-trigger"),
+  },
+  {
+    key: "page-enable",
+    group: "Pages",
+    title: "Get started and Enable",
+    purpose:
+      "Production Get started showcase, Enable page and first-run question with an in-memory API fixture.",
+    usedOn: "Get started; Agents and Capabilities > Ready-made",
+    load: () => import("./page-enable"),
+  },
+  {
+    key: "page-agents-job-card",
+    group: "Pages",
+    title: "Agents: job card",
+    purpose:
+      "Production Agents list, ready-made preview and agent page (with Add trigger) over an in-memory API fixture.",
+    usedOn: "Agents; Agents > ready-made agent; Agents > agent",
+    load: () => import("./page-agents-job-card"),
   },
   {
     key: "page-models-sharing",
@@ -1098,6 +1170,15 @@ export const SECTIONS: readonly SectionMeta[] = [
     load: () => import("./page-knowledge"),
   },
   {
+    key: "page-personal-instructions",
+    group: "Pages",
+    title: "Personal instructions",
+    purpose:
+      "Knowledge > Instructions > Personal and the chat receipt with Undo: production components with fixture text.",
+    usedOn: "Knowledge > Instructions; chats",
+    load: () => import("./page-personal-instructions"),
+  },
+  {
     key: "page-org-people",
     group: "Pages",
     title: "Organization people",
@@ -1111,8 +1192,17 @@ export const SECTIONS: readonly SectionMeta[] = [
     title: "Organization connectors",
     purpose:
       "Connectors an organization adds once for the workspaces it chooses: how people sign in, where each works, turning it off and replacing its key.",
-    usedOn: "Organization settings > Integrations",
+    usedOn: "Organization settings > Connected tools",
     load: () => import("./page-org-connectors"),
+  },
+  {
+    key: "page-connection-health",
+    group: "Pages",
+    title: "Connection health",
+    purpose:
+      "Why a connection needs attention and its one repair, the same on the Connections list and the connector's page.",
+    usedOn: "Capabilities > Connections, a connector's page",
+    load: () => import("./page-connection-health"),
   },
   {
     key: "page-eu-only",
@@ -1124,9 +1214,27 @@ export const SECTIONS: readonly SectionMeta[] = [
     load: () => import("./page-eu-only"),
   },
   {
+    key: "page-sign-out-recordings",
+    group: "Pages",
+    title: "Sign out with recordings uploading",
+    purpose:
+      "Signing out while recordings are still uploading from this device asks to wait for the upload or discard them; with nothing pending it signs out at once.",
+    usedOn: "Account menu > Sign out, browser accounts, desktop app accounts",
+    load: () => import("./page-sign-out-recordings"),
+  },
+  {
+    key: "page-admin-step-up",
+    group: "Pages",
+    title: "Admin passkey step-up",
+    purpose:
+      "Changing who has access asks the owner or admin to confirm with their passkey, then goes through; someone without a passkey is sent to add one.",
+    usedOn: "Members, roles and invitations; creating API keys; shared connections",
+    load: () => import("./page-admin-step-up"),
+  },
+  {
     key: "page-github-integration",
     group: "Pages",
-    title: "GitHub integration",
+    title: "GitHub connected tool",
     purpose:
       "GitHub's two identities, Your GitHub and the Opengeni app, each with one action, in production components.",
     usedOn: "Capabilities > GitHub",

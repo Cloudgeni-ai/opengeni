@@ -1,5 +1,8 @@
+import type { ToolReviewCurrentValueRead } from "@opengeni/contracts/tool-review-current-values";
+import { GMAIL_UPDATE_DRAFT_READ } from "./tool-review-known-reads";
 import {
   TOOL_REVIEW_SELECTION_LABELS_MAX,
+  toolScopeShortfallReason,
   type McpServerConnectionRef,
   type ToolAuthNeededPayload,
 } from "@opengeni/contracts";
@@ -17,6 +20,12 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import PostalMime, { addressParser, decodeWords } from "postal-mime";
 import { isRoutingMutationOutcomeUnknownError } from "./sandbox/routing/routing-session";
 import { connectorAttachmentFileName } from "./connector-attachments";
+import { nangoProviderDomain, type NangoProxyTransport } from "@opengeni/contracts/nango";
+import {
+  NANGO_PROXY_TRANSPORTS,
+  sendWithCredential,
+  type NangoUsageRecorder,
+} from "./nango-transport";
 import { projectGmailToolResultForModel } from "./gmail-model-projection";
 import {
   GMAIL_EXTRA_TOOLS,
@@ -55,12 +64,16 @@ const MUTATION_TOOLS = new Set([
   "unlabel_message",
   "unlabel_thread",
 ]);
+/** Tools whose review composes the email, which needs the tool's own access. */
+const GMAIL_COMPOSE_REVIEW_TOOLS = ["send_draft", "send_message", "create_draft", "update_draft"];
 /**
  * The account was connected with less access than this tool needs. The person
  * is asked in the chat to allow more, through the same connect card.
  */
 const GMAIL_MORE_ACCESS_NEEDED =
-  "Gmail has not been given access for this action yet. The person is asked in the chat to allow it; try again after they do.";
+  "Gmail has not been given access for this action yet. The person is asked in the chat to allow it; until they do, calling it again fails the same way.";
+const GMAIL_NOT_AVAILABLE_FOR_CONNECTION =
+  "This Gmail action is not available for the connected account.";
 
 type ResolveCredentialResult =
   | {
@@ -72,6 +85,8 @@ type ResolveCredentialResult =
       authoritySource?: "host";
       authorizeProviderRequest?: () => Promise<boolean>;
       expiresAt?: Date | null;
+      /** Present for a Nango-backed connection: send through the Nango proxy. */
+      proxy?: NangoProxyTransport;
     }
   | {
       status: "auth_needed";
@@ -99,10 +114,13 @@ export type GmailRestMcpServerOptions = {
     connectionRef: McpServerConnectionRef;
     destinationUrl: string;
     forceRefresh?: boolean;
+    acceptedTransports?: readonly "nango_proxy"[];
   }) => Promise<ResolveCredentialResult>;
   onAuthNeeded?: (payload: ToolAuthNeededPayload) => void | Promise<void>;
   onResolvedConnectionId?: (connectionId: string) => void;
   fetchImpl?: FetchLike;
+  /** Best-effort accounting for requests sent through the Nango proxy. */
+  recordNangoUsage?: NangoUsageRecorder;
   /** Private host callbacks; bytes and transfer URLs never enter model results. */
   materializeGmailFile?: (request: GmailFileMaterializationRequest) => Promise<unknown>;
   readGmailFile?: (request: {
@@ -464,10 +482,13 @@ export function isOfficialGmailMcpConfig(
   url: string,
   connectionRef: McpServerConnectionRef | undefined,
 ): boolean {
+  const domain = connectionRef?.providerDomain.toLowerCase();
   return (
     canonicalUrl(url) === canonicalUrl(OFFICIAL_GMAIL_MCP_URL) &&
-    connectionRef?.providerDomain.toLowerCase() === "gmailmcp.googleapis.com" &&
-    connectionRef.kind === "oauth2"
+    // The same reviewed bridge serves the native grant and, when the operator
+    // routes Gmail through Nango, the Nango connection (docs/nango.md).
+    (domain === "gmailmcp.googleapis.com" || domain === nangoProviderDomain("gmail")) &&
+    connectionRef?.kind === "oauth2"
   );
 }
 
@@ -494,6 +515,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       connectionRef: this.options.connectionRef,
       destinationUrl: `${GMAIL_REST_API_BASE}/labels`,
       forceRefresh: false,
+      acceptedTransports: NANGO_PROXY_TRANSPORTS,
       ...(this.options.subjectId ? { subjectId: this.options.subjectId } : {}),
     });
     if (result.status === "auth_needed") {
@@ -513,17 +535,72 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     );
   }
 
+  /** update_draft rewrites the whole draft; its approval reads the draft first with get_draft. */
+  currentValueRead(toolName: string): ToolReviewCurrentValueRead | undefined {
+    return toolName === "update_draft" ? GMAIL_UPDATE_DRAFT_READ : undefined;
+  }
+
   async reviewContext(
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<Partial<import("@opengeni/contracts").ToolReviewContext>> {
-    // Ask for missing access before the person is asked to approve the action.
-    await this.resolveForTool(toolName, `${GMAIL_REST_API_BASE}/profile`, false);
-    if (["send_draft", "send_message", "create_draft", "update_draft"].includes(toolName)) {
+    const account = await this.resolveAccount(toolName, `${GMAIL_REST_API_BASE}/profile`, false);
+    // Access the person can allow is asked with the action itself: approving
+    // first asks Google for it, so there is one decision, not a card first.
+    const accessNeeded = this.reviewAccessNeed(toolName, account);
+    if (!accessNeeded) {
+      // Ask for missing access before the person is asked to approve the action.
+      await this.checkToolGrant(toolName, account);
+      return await this.reviewFacts(toolName, args, false);
+    }
+    // The email being approved must be shown. It is read with the account's
+    // read access; without that the review is refused and access asked first.
+    const canRead = (tool: string) => gmailToolSupportsScopes(tool, account.grantedScopes ?? []);
+    if (GMAIL_COMPOSE_REVIEW_TOOLS.includes(toolName)) {
+      if (!canRead(toolName === "send_draft" ? "get_draft" : "get_message"))
+        await this.checkToolGrant(toolName, account);
+    } else if (!canRead("get_message")) {
+      // Message samples only enrich the card; without read access it lists ids.
+      return { accessNeeded };
+    }
+    return { ...(await this.reviewFacts(toolName, args, true)), accessNeeded };
+  }
+
+  /**
+   * The scopes this tool still needs on the pinned account, when the person
+   * can grant them (a native sign-in Opengeni can ask Google again for), or
+   * null. A fixed-access or host-owned account is refused as before.
+   */
+  private reviewAccessNeed(
+    toolName: string,
+    result: Extract<ResolveCredentialResult, { status: "ok" }>,
+  ): import("@opengeni/contracts").ToolReviewAccessNeeded | null {
+    const scopeNeed = result.grantedScopes
+      ? gmailToolScopeNeed(toolName, result.grantedScopes)
+      : null;
+    if (!scopeNeed || result.proxy || result.authoritySource === "host") return null;
+    return {
+      providerDomain: this.options.connectionRef.providerDomain,
+      connectionId: result.connectionId,
+      scopes: [...scopeNeed],
+    };
+  }
+
+  private async reviewFacts(
+    toolName: string,
+    args: Record<string, unknown>,
+    readOnly: boolean,
+  ): Promise<Partial<import("@opengeni/contracts").ToolReviewContext>> {
+    if (GMAIL_COMPOSE_REVIEW_TOOLS.includes(toolName)) {
+      // Reading for the preview uses read access when the tool's own is missing.
+      const messageTool = readOnly ? "get_message" : toolName;
       const raw =
         toolName === "send_draft"
-          ? await this.readDraftRaw(requiredId(args.draftId, "draftId"), toolName)
-          : await this.composeMime(args, await this.readReply(args, toolName), toolName);
+          ? await this.readDraftRaw(
+              requiredId(args.draftId, "draftId"),
+              readOnly ? "get_draft" : toolName,
+            )
+          : await this.composeMime(args, await this.readReply(args, messageTool), messageTool);
       if (toolName === "send_draft") assertContentHash(raw, args.expectedContentSha256);
       const parsed = await PostalMime.parse(raw, {
         maxHeadersSize: 128 * 1024,
@@ -1493,6 +1570,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
             toolName: tool,
             connectionRef: this.options.connectionRef,
             destinationUrl,
+            acceptedTransports: NANGO_PROXY_TRANSPORTS,
           });
           return (
             current.status === "ok" &&
@@ -1593,10 +1671,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     return raw;
   }
 
-  private async readFileInput(
-    value: unknown,
-    maxBytes = MAX_ATTACHMENT_BYTES,
-  ): Promise<Uint8Array> {
+  private fileInputReference(value: unknown): { path: string; sha256: string } {
     if (!value || typeof value !== "object" || Array.isArray(value))
       throw new GmailRestInputError("file must contain path and sha256");
     const file = value as Record<string, unknown>;
@@ -1606,12 +1681,16 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       throw new GmailRestInputError("file.sha256 must be an exact SHA-256");
     if (!this.options.readGmailFile)
       throw new GmailRestInputError("Gmail file input requires an available agent filesystem");
-    const bytes = await this.options.readGmailFile({
-      path,
-      sha256: hash.toLowerCase(),
-      maxBytes,
-    });
-    if (bytes.byteLength > maxBytes || sha256(bytes) !== hash.toLowerCase())
+    return { path, sha256: hash.toLowerCase() };
+  }
+
+  private async readFileInput(
+    value: unknown,
+    maxBytes = MAX_ATTACHMENT_BYTES,
+  ): Promise<Uint8Array> {
+    const reference = this.fileInputReference(value);
+    const bytes = await this.options.readGmailFile!({ ...reference, maxBytes });
+    if (bytes.byteLength > maxBytes || sha256(bytes) !== reference.sha256)
       throw new GmailRestInputError("Gmail file bytes changed or exceed the input size limit");
     return bytes;
   }
@@ -1637,24 +1716,43 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       (!Array.isArray(args.attachments) || args.attachments.length > 100)
     )
       throw new GmailRestInputError("attachments must be an array of at most 100 items");
-    const attachments =
-      args.attachments === undefined
-        ? undefined
-        : await Promise.all(
-            (args.attachments as unknown[]).map(async (value) => {
-              if (!value || typeof value !== "object" || Array.isArray(value))
-                throw new GmailRestInputError("Invalid attachment");
-              const item = value as Record<string, unknown>;
-              if (item.file !== undefined && item.content !== undefined)
-                throw new GmailRestInputError("Choose attachment file or content, not both");
-              return item.file
-                ? {
-                    ...item,
-                    content: Buffer.from(await this.readFileInput(item.file)).toString("base64"),
-                  }
-                : item;
-            }),
-          );
+    // Validate the complete descriptor list before any filesystem work. A
+    // request-local cache shares exact reads, never attachment occurrences or
+    // authorization across operations. Distinct files retain parallel I/O.
+    const descriptors = (args.attachments as unknown[] | undefined)?.map((value) => {
+      if (!value || typeof value !== "object" || Array.isArray(value))
+        throw new GmailRestInputError("Invalid attachment");
+      const item = value as Record<string, unknown>;
+      if (item.file !== undefined && item.content !== undefined)
+        throw new GmailRestInputError("Choose attachment file or content, not both");
+      const reference = item.file === undefined ? undefined : this.fileInputReference(item.file);
+      return { item, reference };
+    });
+    for (const [index, { item }] of (descriptors ?? []).entries()) attachmentMetadata(item, index);
+    const reads = new Map<string, Promise<string>>();
+    const settled =
+      descriptors &&
+      (await Promise.allSettled(
+        descriptors.map(async ({ item, reference }) => {
+          if (!reference) return item;
+          const key = JSON.stringify([reference.path, reference.sha256]);
+          let read = reads.get(key);
+          if (!read) {
+            read = this.readFileInput(reference).then((bytes) =>
+              Buffer.from(bytes).toString("base64"),
+            );
+            reads.set(key, read);
+          }
+          return { ...item, content: await read };
+        }),
+      ));
+    const failed = settled?.find(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    if (failed) throw failed.reason;
+    const attachments = settled?.map(
+      (result) => (result as PromiseFulfilledResult<Record<string, unknown>>).value,
+    );
     const mime = Buffer.from(
       buildDraftMime({ ...args, ...(attachments ? { attachments } : {}) }, reply),
     );
@@ -1720,6 +1818,16 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     destinationUrl: string,
     forceRefresh: boolean,
   ): Promise<Extract<ResolveCredentialResult, { status: "ok" }>> {
+    const result = await this.resolveAccount(toolName, destinationUrl, forceRefresh);
+    return await this.checkToolGrant(toolName, result);
+  }
+
+  /** Resolve and pin the account's credential, without checking its grant. */
+  private async resolveAccount(
+    toolName: string,
+    destinationUrl: string,
+    forceRefresh: boolean,
+  ): Promise<Extract<ResolveCredentialResult, { status: "ok" }>> {
     const result = await this.options.resolveCredential({
       workspaceId: this.options.workspaceId,
       serverId: this.options.serverId,
@@ -1727,6 +1835,7 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       destinationUrl,
       toolName,
       forceRefresh,
+      acceptedTransports: NANGO_PROXY_TRANSPORTS,
       ...(this.options.subjectId ? { subjectId: this.options.subjectId } : {}),
     });
     if (result.status === "auth_needed") {
@@ -1738,25 +1847,40 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
       throw new GmailRestAuthError("Gmail account changed during this tool session");
     }
     this.pinnedConnectionId = result.connectionId;
+    return result;
+  }
+
+  /** Refuse a tool its account's grant doesn't cover, asking for the access in the chat. */
+  private async checkToolGrant(
+    toolName: string,
+    result: Extract<ResolveCredentialResult, { status: "ok" }>,
+  ): Promise<Extract<ResolveCredentialResult, { status: "ok" }>> {
     // A host-supplied credential may not report grants; Google then decides.
-    if (result.grantedScopes && !gmailToolSupportsScopes(toolName, result.grantedScopes)) {
-      await this.reportAuthNeeded(
-        {
-          status: "auth_needed",
-          reason: "insufficient_scope",
-          providerDomain: this.options.connectionRef.providerDomain,
-          ...(this.options.connectionRef.provider
-            ? { provider: this.options.connectionRef.provider }
-            : {}),
-          connectionId: result.connectionId,
-          ...(result.authoritySource === "host" ? { authoritySource: "host" as const } : {}),
-          scopes: [gmailToolRequiredScope(toolName)],
-          ...(this.options.connectionRef.resource
-            ? { resource: this.options.connectionRef.resource }
-            : {}),
-        },
+    const scopeNeed = result.grantedScopes
+      ? gmailToolScopeNeed(toolName, result.grantedScopes)
+      : null;
+    if (scopeNeed) {
+      // A proxy-managed account (Nango) has fixed access: asking for more
+      // would only reopen the same consent, so the tool is simply not
+      // available for it and no step-up is offered.
+      const fixedAccess = !!result.proxy;
+      await this.options.onAuthNeeded?.({
+        serverId: this.options.serverId,
         toolName,
-      );
+        providerDomain: this.options.connectionRef.providerDomain,
+        ...(this.options.connectionRef.provider
+          ? { provider: this.options.connectionRef.provider }
+          : {}),
+        ...toolScopeShortfallReason(fixedAccess),
+        connectionId: result.connectionId,
+        ...(result.authoritySource === "host" ? { authoritySource: "host" as const } : {}),
+        scopes: [...scopeNeed],
+        ...(this.options.connectionRef.resource
+          ? { resource: this.options.connectionRef.resource }
+          : {}),
+        ...(this.options.subjectId ? { subjectId: this.options.subjectId } : {}),
+      });
+      if (fixedAccess) throw new GmailRestProviderError(GMAIL_NOT_AVAILABLE_FOR_CONNECTION, 403);
       throw new GmailRestAuthError(GMAIL_MORE_ACCESS_NEEDED);
     }
     return result;
@@ -1779,11 +1903,11 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
     }
     const resolve = async (forceRefresh: boolean) =>
       await this.resolveForTool(toolName, url.toString(), forceRefresh);
-    const send = async (headers: Record<string, string>) => {
+    const send = async (credential: Extract<ResolveCredentialResult, { status: "ok" }>) => {
       const context = this.requestContext.getStore();
-      const request: RequestInit = {
+      const request: RequestInit & { headers: Record<string, string> } = {
         ...init,
-        headers: { ...headers, ...headersRecord(init.headers) },
+        headers: headersRecord(init.headers),
         redirect: "error",
         signal: AbortSignal.any([
           ...(init.signal || context?.signal ? [init.signal || context!.signal!] : []),
@@ -1791,14 +1915,17 @@ export class GmailRestMcpServer implements LocalMcpBridgeServer {
         ]),
       };
       if (!replaySafe && context) context.mutationSubmitted = true;
-      return await this.fetchImpl(url, request);
+      return await sendWithCredential(this.fetchImpl, url, request, credential, {
+        ...(this.options.recordNangoUsage ? { recorder: this.options.recordNangoUsage } : {}),
+        toolName,
+      });
     };
     const sendBounded = async (credential: Extract<ResolveCredentialResult, { status: "ok" }>) => {
       if (credential.authorizeProviderRequest && !(await credential.authorizeProviderRequest())) {
         throw new GmailRestAuthError("Authentication required for Gmail");
       }
       try {
-        return await send(credential.headers);
+        return await send(credential);
       } catch (error) {
         if (error instanceof GmailRestAuthError) throw error;
         if (!replaySafe)
@@ -1882,7 +2009,15 @@ export const GMAIL_REST_MCP_BRIDGE_ADAPTER: LocalMcpBridgeAdapter<
       connectionRef: config.connectionRef,
     });
   },
+  toolScopeNeed: gmailToolScopeNeed,
 });
+
+/** The Gmail access a tool needs beyond `grantedScopes`, or null when they are enough. */
+function gmailToolScopeNeed(toolName: string, grantedScopes: readonly string[]): string[] | null {
+  return gmailToolSupportsScopes(toolName, grantedScopes)
+    ? null
+    : [gmailToolRequiredScope(toolName)];
+}
 
 const MESSAGE_HEADERS = ["Subject", "From", "To", "Cc", "Bcc", "Date", "Message-ID"];
 
@@ -2112,12 +2247,20 @@ function parseAttachments(value: unknown): Array<{
     }
     return {
       content,
-      filename: optionalString(record.filename, `attachments[${index}].filename`, 255) ?? "",
-      mimeType: attachmentMimeType(record.mimeType, index),
-      inline: record.inline === true,
-      contentId: optionalContentId(record.contentId),
+      ...attachmentMetadata(record, index),
     };
   });
+}
+
+/** Metadata validation must not decode inline payloads during file preflight.
+ * Their bytes are decoded once, under the aggregate limit in parseAttachments. */
+function attachmentMetadata(record: Record<string, unknown>, index: number) {
+  return {
+    filename: optionalString(record.filename, `attachments[${index}].filename`, 255) ?? "",
+    mimeType: attachmentMimeType(record.mimeType, index),
+    inline: record.inline === true,
+    contentId: optionalContentId(record.contentId),
+  };
 }
 
 function decodeAttachmentContent(value: string, index: number): Buffer {

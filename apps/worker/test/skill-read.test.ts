@@ -85,7 +85,14 @@ describe("skill_read gateway definition", () => {
       .find((entry) => entry.type === "workspace-skills")!
       .clone()
       .bind(session);
-    const catalog = await capability.instructions(session.state.manifest);
+    // The system prompt names where repository skills live; the index itself
+    // reaches the model as a Repository skills history item.
+    const notice = await capability.instructions(session.state.manifest);
+    expect(notice).toContain("repository_skill_read");
+    expect(notice).not.toContain("opengeni-client");
+    const catalog = (
+      await (capability as unknown as { index(): Promise<{ text: string } | null> }).index()
+    )?.text;
     const repositoryReader = capability
       .tools()
       .find((entry) => entry.type === "function" && entry.name === "repository_skill_read")!;
@@ -144,6 +151,7 @@ describe("skill_read gateway definition", () => {
     ["projects", "bundled_project_skills"],
     ["visualize", "bundled_default_skills"],
     ["document-parsing", "bundled_default_skills"],
+    ["code-review", "bundled_default_skills"],
     ["sites", "bundled_site_skills"],
   ] as const)
     test(`selected ${name} reads exact packaged guidance without sandbox access; host [] excludes it`, async () => {
@@ -200,30 +208,41 @@ describe("skill_read gateway definition", () => {
               if (text?.type !== "text") throw new Error("missing Skill text");
               const rendered = JSON.parse(text.text).files[0].content as string;
               expect(rendered).toBe(markdown);
-              const start = rendered.indexOf("## Make new Sites readable by default");
-              const build = rendered.indexOf("## Edit an existing Site");
+              const start = rendered.indexOf("## Look");
+              const build = rendered.indexOf("## Edit an existing app");
               expect(start).toBeGreaterThan(-1);
               expect(start).toBeLessThan(build);
               const guidance = rendered.slice(start, build).replace(/\s+/gu, " ");
               for (const rule of [
-                "16–18px",
-                "14–16px",
-                "genuinely secondary metadata",
-                "1.5–1.7 for prose",
-                "keep the browser's root font size",
-                "Do not shrink primary copy on mobile",
-                "Honor a user's deliberate design",
-                "retain an existing app's type system",
+                "single-file apps included",
+                "The person's requested design, or the existing app's.",
+                "Knowledge or Skills",
+                "that product's accent and logo",
+                '<link rel="stylesheet" href="/__opengeni/ui.css">',
+                "`og-app` on `<body>`",
+                "prefers-color-scheme",
+                "1–1.125rem",
+                "reflow on a phone instead of shrinking text",
                 "SessionConversation",
-                "not a mandatory theme or runtime CSS override",
-                "frontend-design",
+                "`!important`",
+                "don't search for one",
                 "text enlarged to 200%",
+                "read `references/design.md`",
+                "a design of its own",
               ])
                 expect(guidance).toContain(rule);
-              expect(guidance).toContain(".site-copy { font-size: 1.0625rem;");
-              expect(guidance).toContain(".site-control { font: inherit; font-size: 1rem;");
-              expect(guidance).toContain(".site-table { font-size: 0.9375rem;");
-              expect(guidance).toContain(".site-meta { font-size: 0.8125rem;");
+              // The descriptor asks for the design reference in the first read.
+              const both = await environment.callModel({
+                modelName: "skill_read",
+                arguments: { skill, paths: ["SKILL.md", "references/design.md"] },
+                subjectId: "agent:test",
+              });
+              const read = both.structuredContent as { files: { path: string; content: string }[] };
+              expect(read.files.map((file) => file.path)).toEqual([
+                "SKILL.md",
+                "references/design.md",
+              ]);
+              expect(read.files[1]!.content).toContain("## Signs of a generated page");
             }
           }
         }
@@ -257,6 +276,29 @@ describe("skill_read gateway definition", () => {
     expect((await read({ listFiles: false, paths: [files[1]!.path] })).structuredContent).toEqual({
       files: [files[1]],
     });
+  });
+
+  test("explicit paths that are not in the Skill return beside the files that exist", async () => {
+    const identity = { skillId: "workspace-skill", revisionId: "revision", scopeVersion: 4 };
+    const read = reader(async () => ({ ...identity, files }));
+    const partial = await read({ paths: ["SKILL.md", "references/x.md"] });
+    expect(partial.isError).toBe(false);
+    const expected = {
+      ...identity,
+      files: [files[0]],
+      missing: ["references/x.md"],
+      availablePaths: ["SKILL.md", "references/a.md"],
+      note: "Each path in missing is not a file of this Skill, so reading it again will not help. Paths are relative to this Skill's folder; a file that another Skill names is read from that Skill. availablePaths lists every file of this Skill.",
+    };
+    expect(partial.structuredContent).toEqual(expected);
+    expect(partial.content).toEqual([{ type: "text", text: JSON.stringify(expected) }]);
+
+    // A read where no path exists is a normal result, not a retry-inviting error.
+    const none = await read({ paths: ["references/x.md"] });
+    expect(none.isError).toBe(false);
+    expect(none.structuredContent).toEqual({ ...expected, files: [] });
+    const text = none.content[0]?.type === "text" ? none.content[0].text : "";
+    expect(text).not.toContain("Please try again");
   });
 
   test("the default read indexes scripts; explicit paths and inventory do not", async () => {
@@ -334,6 +376,22 @@ describe("skill_read gateway definition", () => {
     ]) {
       await expect(reader(async () => invalid)({ listFiles: true })).rejects.toThrow();
     }
+  });
+
+  test("a full read discloses the tools the Skill declares; paths and listings disclose none", async () => {
+    const definition = createSkillReadAttemptToolDefinition({
+      authorize: async () => {},
+      load: async () => [
+        {
+          path: "SKILL.md",
+          content:
+            "---\nname: records\ndescription: Work with records\ntools:\n  - records.swap\n  - get_line\n---\n# Records",
+        },
+      ],
+    });
+    expect(await definition.discloses!({ skill: "records" })).toEqual(["records.swap", "get_line"]);
+    expect(await definition.discloses!({ skill: "records", paths: ["SKILL.md"] })).toEqual([]);
+    expect(await definition.discloses!({ skill: "records", listFiles: true })).toEqual([]);
   });
 
   test("inventory rechecks authority before loading", async () => {
@@ -804,6 +862,8 @@ describe("skill_read use telemetry", () => {
           authorize: async () => {},
           load: async (skill) => {
             if (skill === "missing") throw new Error("Skill is not available in this session.");
+            if (skill === "broken")
+              return { ...builtin, files: [{ path: "../outside.md", content: "" }] };
             return builtin;
           },
           telemetry: {
@@ -817,10 +877,15 @@ describe("skill_read use telemetry", () => {
     const read = (args: Record<string, unknown>) =>
       environment.callModel({ modelName: "skill_read", arguments: args, subjectId: "agent:test" });
     await expect(read({ skill: "missing" })).rejects.toThrow("not available");
-    await expect(read({ skill: "deploy", paths: ["nope.md"] })).rejects.toThrow();
+    await expect(read({ skill: "broken", paths: ["SKILL.md"] })).rejects.toThrow("safe relative");
+    // A path the Skill lacks is a normal result that names it, not a refusal.
+    const partial = await read({ skill: "deploy", paths: ["nope.md"] });
+    expect(partial.isError).toBe(false);
+    expect(partial.structuredContent).toMatchObject({ files: [], missing: ["nope.md"] });
     expect(observations).toEqual([
       { caller: "model", kind: "refused", source: null, skill: "missing" },
       { caller: "model", kind: "refused", source: "builtin", skill: "builtin:opengeni-help" },
+      { caller: "model", kind: "files", source: "builtin", skill: "builtin:opengeni-help" },
     ]);
   });
 
@@ -869,34 +934,99 @@ describe("skill_read use telemetry", () => {
     ]);
   });
 
-  test("the fact is dropped rather than push a result past the model-visible cap", async () => {
-    const resultFor = async (size: number, telemetry: boolean) => {
-      const { observed, plain } = readers({
-        files: [{ path: "SKILL.md", content: "a".repeat(size) }],
-        origin: builtin.origin,
-      });
-      return await (telemetry ? observed : plain)({});
-    };
-    // The largest SKILL.md whose plain result the model still receives as is.
-    let low = 0;
-    let high = 600_000;
-    while (low < high) {
-      const middle = Math.ceil((low + high) / 2);
-      const fits = await resultFor(middle, false)
-        .then(modelToolResultFits)
-        .catch(() => false);
-      if (fits) low = middle;
-      else high = middle - 1;
-    }
-    const plainAtCap = await resultFor(low, false);
-    expect(modelToolResultFits(plainAtCap)).toBe(true);
-    const belowCap = skillUseFromToolOutput(await resultFor(low - 1_000, true));
-    expect(belowCap).not.toBeNull();
-    // With the fact attached, the model would get a spill receipt instead.
-    expect(modelToolResultFits({ ...plainAtCap, _meta: { [SKILL_USE_META_KEY]: belowCap } })).toBe(
-      false,
+  test("a read too large to show whole keeps its fact, which never reaches the model", async () => {
+    const { observed } = readers({
+      files: [{ path: "SKILL.md", content: "a".repeat(300_000) }],
+      origin: builtin.origin,
+    });
+    const result = await observed({});
+    expect(modelToolResultFits(result)).toBe(false);
+    expect(skillUseFromToolOutput(result)).toMatchObject({ kind: "full" });
+  });
+});
+
+// Skill files are instructions: a model read of several files returns each
+// file whole or not at all, and names the ones left out with the exact read.
+describe("skill_read whole files", () => {
+  const INLINE_MAX = 40_000;
+  const files = [
+    { path: "SKILL.md", content: "a".repeat(20_000) },
+    { path: "references/one.md", content: "b".repeat(15_000) },
+    { path: "references/two.md", content: "c".repeat(15_000) },
+    { path: "references/three.md", content: "d".repeat(2_000) },
+  ];
+  const loaded = {
+    skillId: "workspace-skill",
+    revisionId: "revision-1",
+    scopeVersion: 4,
+    files,
+    origin: { id: "workspace-skill", source: "workspace" as const },
+  };
+  const definition = (inline: boolean) =>
+    createSkillReadAttemptToolDefinition({
+      authorize: async () => {},
+      load: async () => loaded,
+      ...(inline ? { inlineMaxBytes: () => INLINE_MAX } : {}),
+    });
+  const read = (kind: "model" | "codemode", paths: string[], inline = true) =>
+    definition(inline).execute(
+      { skill: "deploy", paths },
+      { operationId: crypto.randomUUID(), caller: { kind, subjectId: "agent:test" } },
     );
-    const observedAtCap = await resultFor(low, true);
-    expect(observedAtCap).toEqual(plainAtCap);
+  const paths = files.map((file) => file.path);
+
+  test("files that do not all fit return whole, and the rest are named with the exact read", async () => {
+    const output = await read("model", paths);
+    const content = output.structuredContent as {
+      notIncluded: { path: string; bytes: number }[];
+      notIncludedNote: string;
+      files: { path: string; content: string }[];
+    };
+    // Request order is kept: the first files that fit, then the rest named.
+    expect(content.files).toEqual(files.slice(0, 1).concat(files.slice(1, 2)));
+    expect(content.notIncluded).toEqual([
+      { path: "references/two.md", bytes: 15_000 },
+      { path: "references/three.md", bytes: 2_000 },
+    ]);
+    expect(content.notIncludedNote).toContain(
+      `skill_read {"skill":"deploy","paths":["references/two.md","references/three.md"]}`,
+    );
+    // The note comes before the files, so the model meets it first.
+    expect(Object.keys(content).indexOf("notIncluded")).toBeLessThan(
+      Object.keys(content).indexOf("files"),
+    );
+    // The result fits one tool result whole: nothing is cut mid-file.
+    expect(modelToolResultFits(output, INLINE_MAX)).toBe(true);
+  });
+
+  test("the named read returns the rest, and a read that fits is unchanged", async () => {
+    const rest = await read("model", ["references/two.md", "references/three.md"]);
+    const plain = await read("model", ["references/two.md", "references/three.md"], false);
+    expect(rest).toEqual(plain);
+    expect((rest.structuredContent as Record<string, unknown>).notIncluded).toBeUndefined();
+  });
+
+  test("Codemode reads get every file", async () => {
+    const output = await read("codemode", paths);
+    expect((output.structuredContent as { files: unknown[] }).files).toEqual(files);
+    expect((output.structuredContent as Record<string, unknown>).notIncluded).toBeUndefined();
+  });
+
+  test("one file larger than a result can show is still returned", async () => {
+    const big = {
+      ...loaded,
+      files: [{ path: "SKILL.md", content: "e".repeat(60_000) }, files[3]!],
+    };
+    const output = await createSkillReadAttemptToolDefinition({
+      authorize: async () => {},
+      load: async () => big,
+      inlineMaxBytes: () => INLINE_MAX,
+    }).execute(
+      { skill: "deploy", paths: ["SKILL.md", "references/three.md"] },
+      { operationId: crypto.randomUUID(), caller: { kind: "model", subjectId: "agent:test" } },
+    );
+    const content = output.structuredContent as { files: { path: string }[]; notIncluded: unknown };
+    expect(content.files.map((file) => file.path)).toEqual(["SKILL.md"]);
+    expect(content.notIncluded).toEqual([{ path: "references/three.md", bytes: 2_000 }]);
   });
 });

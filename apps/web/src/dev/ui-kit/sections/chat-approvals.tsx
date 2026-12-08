@@ -1,4 +1,5 @@
 import { ApprovalSurface, type PendingApproval } from "@opengeni/react";
+import { useState } from "react";
 import { SecretsUiProvider } from "@opengeni/react/session-ui";
 import {
   OpenGeniApiError,
@@ -167,6 +168,23 @@ const DELETE_BRANCH = scene(
   { display: { toolName: "delete_branch", connector: "GitHub", providerDomain: "github.com" } },
 );
 
+const UPDATE_RECORD = scene(
+  "update",
+  "mcp_records__update_record",
+  {
+    table: "accounts",
+    id: "7f3c1a",
+    record: { creditlimit: 25000, telephone1: "+47 22 33 44 55" },
+  },
+  {
+    display: {
+      toolName: "update_record",
+      connector: "Records",
+      providerDomain: "records.example.com",
+    },
+  },
+);
+
 const APP_ACTION = scene(
   "app",
   "admin_action_call",
@@ -205,21 +223,159 @@ const DELETE_CONNECTIONS = ["Linear", "Notion", "Slack", "Jira"].map((name) =>
   ),
 );
 
+// Three pushes a worker made in a row, each asking first.
+const PUSHES = [5163, 2048, 9310].map((bytes, index) =>
+  scene(
+    `push-${index}`,
+    "ref_create",
+    { repository: "Cloudgeni-ai/opengeni", bytes },
+    {
+      context: { kind: "generic", title: "Push to Cloudgeni-ai/opengeni" },
+      reason: "This action asks first by default.",
+    },
+  ),
+);
+
+// Waiting on a connection only its owner may approve: this person can decline it.
+const OWNER_ONLY = (() => {
+  const base = scene(
+    "owner-only",
+    "mcp_github__create_pull_request",
+    { owner: "acme", repo: "site", title: "Update pricing page", head: "pricing", base: "main" },
+    { reason: "Only the owner of this GitHub account can approve this action." },
+  );
+  return { ...base, review: { ...base.review!, availableActions: ["reject"] } } as Scene;
+})();
+
 const SCENES = [
   SEND_EMAIL,
   TRASH,
   PULL_REQUEST,
   DELETE_BRANCH,
+  UPDATE_RECORD,
   APP_ACTION,
   LEGACY,
   ...DELETE_CONNECTIONS,
+  ...PUSHES,
+  OWNER_ONLY,
 ];
 
+/** A host's own review of a call whose arguments are only identifiers. */
+function hostScene(
+  id: string,
+  args: Record<string, unknown>,
+  review: Omit<
+    ToolActionReview,
+    "version" | "id" | "actionDigest" | "revision" | "status" | "createdAt" | "updatedAt"
+  >,
+): Scene {
+  const approval: PendingApproval = {
+    id: `kit-host-${id}`,
+    name: `mcp_tracker__${id.replace(/-/g, "_")}`,
+    arguments: JSON.stringify(args),
+    display: { toolName: id.replace(/-/g, "_"), connector: "Tracker" },
+  };
+  return {
+    approval,
+    review: {
+      version: 1,
+      id: approval.id,
+      actionDigest: `kit-host-${id}`,
+      revision: "host",
+      status: "pending",
+      createdAt: "2026-12-06T09:00:00Z",
+      updatedAt: "2026-12-06T09:00:00Z",
+      ...review,
+    } as ToolActionReview,
+  };
+}
+
+const ARCHIVE_CARDS = hostScene(
+  "archive-cards",
+  { cardIds: ["crd_7Q2x9", "crd_8R3y0", "crd_9S4z1", "crd_0T5a2", "crd_1U6b3"] },
+  {
+    title: "Archive 5 cards on the Launch board",
+    samples: [
+      { id: "crd_7Q2x9", title: "Fix the login page", subtitle: "Done", provenance: "host" },
+      { id: "crd_8R3y0", title: "Update the pricing table", subtitle: "Done", provenance: "host" },
+      { id: "crd_9S4z1", title: "Plan the launch party", subtitle: "Done", provenance: "host" },
+    ],
+    selectionCount: 5,
+    consequence: "Archived cards leave the board for everyone and can't be restored from here.",
+    consequenceKind: "irreversible",
+    effects: [],
+    fields: [
+      { path: "/board", label: "Board", preview: "Launch", truncated: false },
+      { path: "/column", label: "Column", preview: "Done", truncated: false },
+    ],
+    moreFields: 0,
+    reason: "",
+    approveLabel: "Archive",
+    availableActions: ["approve", "reject"],
+    detailsAvailable: true,
+  },
+);
+
+const RELEASE_NOTE_BODY = [
+  "Hi everyone,",
+  "This week's release brings faster search across every board, a cleaner card view on phones,",
+  "and exports that keep your column order. Boards with many archived cards now open in under a second,",
+  "and the activity log shows who moved a card and when. Thanks to everyone who sent feedback:",
+  "most of these changes started as your suggestions. Reply to this email if anything looks off,",
+  "and we'll get back to you within a day.",
+  "Coming next: shared templates for recurring boards, due-date reminders by email, and a calendar view",
+  "that shows every card with a date. We're also rebuilding notifications so you choose which boards",
+  "can reach you, and when. If you'd like to try any of these early, reply and we'll add you to the preview.",
+  "Finally, a reminder that the old export format retires at the end of the month; the new one opens",
+  "in every spreadsheet app and keeps your labels. Thanks again for building with us.",
+].join(" ");
+
+const SEND_RELEASE_NOTE = hostScene(
+  "send-release-note",
+  { audienceId: "aud_4f2", templateId: "tpl_91c" },
+  {
+    title: "Email the release note to 240 customers",
+    consequence: "The email goes out to people outside your team as soon as you approve.",
+    consequenceKind: "external",
+    effects: [],
+    fields: [
+      { path: "/subject", label: "Subject", preview: "What's new this week", truncated: false },
+      { path: "/body", label: "Message", preview: RELEASE_NOTE_BODY, truncated: false },
+    ],
+    moreFields: 0,
+    reason: "",
+    approveLabel: "Send",
+    availableActions: ["approve", "reject"],
+    detailsAvailable: true,
+  },
+);
+
+const MOVE_CARD = hostScene(
+  "move-card",
+  { cardId: "crd_2V7c4", columnId: "col_done" },
+  {
+    title: "Move “Write the launch post” to Done",
+    consequence: "Its assignee is told the card is finished.",
+    effects: [],
+    fields: [{ path: "/column", label: "To", preview: "Done", truncated: false }],
+    moreFields: 0,
+    reason: "",
+    approveLabel: "Move",
+    availableActions: ["approve", "reject"],
+    detailsAvailable: true,
+  },
+);
+
+const HOST_SCENES = [ARCHIVE_CARDS, SEND_RELEASE_NOTE, MOVE_CARD];
+
 const loadReview = async (approval: PendingApproval): Promise<ToolActionReview> => {
-  const found = SCENES.find((entry) => entry.approval.id === approval.id);
+  const found = [...SCENES, ...HOST_SCENES].find((entry) => entry.approval.id === approval.id);
   if (!found?.review) throw new OpenGeniApiError(404, "Review not found");
   return found.review;
 };
+
+/** A review that never arrives: the card shows only what the call says. */
+const neverLoads = () => new Promise<ToolActionReview>(() => {});
 
 const loadDetails = async (review: ToolActionReview, path: string, offset: number) => {
   const found = SCENES.find((entry) => entry.approval.id === review.id)!;
@@ -235,22 +391,64 @@ function Surface({
   scenes,
   error,
   responding,
+  loading,
+  allowApproveAll,
 }: {
   scenes: Scene[];
   error?: string;
   responding?: boolean;
+  loading?: boolean;
+  allowApproveAll?: boolean;
 }) {
   return (
     <ApprovalSurface
       approvals={scenes.map((entry) => entry.approval)}
-      loadReview={loadReview}
+      loadReview={loading ? neverLoads : loadReview}
       loadDetails={loadDetails}
       onViewDetails={() => undefined}
       responding={responding}
       error={error ?? null}
+      allowApproveAll={allowApproveAll}
       onApprove={async () => wait(900)}
       onReject={async () => wait(900)}
     />
+  );
+}
+
+/**
+ * Decided actions leave, as the server's events remove them; `failing` ones
+ * refuse their decision and stay waiting. Reset puts every action back.
+ */
+const NONE_FAILING: readonly string[] = [];
+
+function DecidingSurface({
+  scenes,
+  failing = NONE_FAILING,
+}: {
+  scenes: Scene[];
+  failing?: readonly string[];
+}) {
+  const [decided, setDecided] = useState<ReadonlySet<string>>(() => new Set());
+  const decide = async (approval: PendingApproval) => {
+    await wait(700);
+    if (failing.includes(approval.id))
+      throw new OpenGeniApiError(403, "Only the owner of this GitHub account can approve this.");
+    setDecided((current) => new Set(current).add(approval.id));
+  };
+  const waiting = scenes.filter((entry) => !decided.has(entry.approval.id));
+  return waiting.length ? (
+    <ApprovalSurface
+      approvals={waiting.map((entry) => entry.approval)}
+      loadReview={loadReview}
+      loadDetails={loadDetails}
+      onViewDetails={() => undefined}
+      onApprove={decide}
+      onReject={decide}
+    />
+  ) : (
+    <button type="button" className="text-sm underline" onClick={() => setDecided(new Set())}>
+      Reset
+    </button>
   );
 }
 
@@ -268,6 +466,43 @@ const RESUMING_CHILD = {
   createdAt: "2026-09-26T11:40:00Z",
   updatedAt: "2026-09-26T11:48:00Z",
   requiresActionSince: null,
+} as never;
+
+// A finished sub-session whose connection card is still open: nothing to
+// answer here, so the line offers Dismiss.
+const CARD_WAIT_CHILD = {
+  id: "session-kit-agents",
+  workspaceId: "ws-kit",
+  status: "idle",
+  title: "Agents: create by chat, common triggers, cost per agent",
+  titleSource: "agent",
+  lastSequence: 5410,
+  createdAt: "2026-11-24T15:16:03Z",
+  updatedAt: "2026-11-24T21:53:20Z",
+  requiresActionSince: null,
+  awaitingConnectionSince: "2026-11-24T21:49:15Z",
+} as never;
+
+const cardWaitChildClient = {
+  getSession: async () => CARD_WAIT_CHILD,
+  streamEvents: async function* () {},
+  listHumanInputRequests: async () => [],
+  submitHumanInputResponse: async () => {
+    throw new OpenGeniApiError(409, "No question is waiting");
+  },
+  listEventPage: async () => ({ events: [], hasMore: false }),
+  sendMessage: async () => {
+    throw new OpenGeniApiError(409, "Nothing to send");
+  },
+  sendApprovalDecision: async () => {
+    throw new OpenGeniApiError(409, "Nothing to decide");
+  },
+  getToolActionReview: async () => {
+    throw new OpenGeniApiError(404, "No review");
+  },
+  getToolReviewDetails: async () => {
+    throw new OpenGeniApiError(404, "No review");
+  },
 } as never;
 
 const resumingChildClient = {
@@ -324,6 +559,42 @@ export default function ChatApprovalsSection() {
           </KitBlock>
         ) : null}
 
+        {showPart("approve-all") ? (
+          <KitBlock
+            title="Several waiting at once"
+            description="Approve all sends one decision per action through the ordinary approval path. It counts only actions this person may approve; one that is refused stays waiting and is named."
+          >
+            <ChatFrame
+              events={[
+                ...lead(
+                  "Push the three fixes to their branches.",
+                  "Each push asks first. They're waiting for you.",
+                ),
+                kitEvent("session.requiresAction", {
+                  approvals: PUSHES.map((entry) => entry.approval),
+                }),
+              ]}
+              height={640}
+            >
+              <DecidingSurface scenes={PUSHES} />
+            </ChatFrame>
+          </KitBlock>
+        ) : null}
+
+        {showPart("approve-all-states") ? (
+          <StatesGrid title="Several waiting at once" columns={2}>
+            <StateCell label="Three waiting" align="stretch">
+              <DecidingSurface scenes={PUSHES} />
+            </StateCell>
+            <StateCell label="One only its owner can approve" align="stretch">
+              <DecidingSurface scenes={[...PUSHES.slice(0, 2), OWNER_ONLY]} />
+            </StateCell>
+            <StateCell label="One is refused" align="stretch">
+              <DecidingSurface scenes={PUSHES} failing={[PUSHES[1]!.approval.id]} />
+            </StateCell>
+          </StatesGrid>
+        ) : null}
+
         {showPart("resuming") ? (
           <KitBlock
             title="While a decision resumes the turn"
@@ -366,6 +637,36 @@ export default function ChatApprovalsSection() {
           </KitBlock>
         ) : null}
 
+        {showPart("card-wait-sub-session") ? (
+          <KitBlock
+            title="A sub-session waiting only on a connection card"
+            description="Nothing to answer in the parent: the line links to the sub-session and can be dismissed until it waits again."
+          >
+            <DescendantRequests
+              client={cardWaitChildClient}
+              workspaceId="ws-kit"
+              parentSessionId="session-kit"
+              waiting={[CARD_WAIT_CHILD]}
+            />
+          </KitBlock>
+        ) : null}
+
+        {showPart("standard") ? (
+          <StatesGrid title="The standard card" columns={2}>
+            <StateCell label="Named records, an irreversible action" align="stretch">
+              <Surface scenes={[ARCHIVE_CARDS]} />
+            </StateCell>
+            <StateCell label="Reaches outside, with a long message" align="stretch">
+              <Surface scenes={[SEND_RELEASE_NOTE]} />
+            </StateCell>
+            <StateCell label="Three waiting, one can't be undone: no Approve all" align="stretch">
+              <Surface scenes={HOST_SCENES} />
+            </StateCell>
+            <StateCell label="While its review loads" align="stretch">
+              <Surface scenes={[MOVE_CARD]} loading />
+            </StateCell>
+          </StatesGrid>
+        ) : null}
         {showPart("kinds") ? (
           <StatesGrid title="Kinds" columns={2}>
             <StateCell label="Send an email" align="stretch">
@@ -383,6 +684,9 @@ export default function ChatApprovalsSection() {
             </StateCell>
             <StateCell label="Destructive connector tool" align="stretch">
               <Surface scenes={[DELETE_BRANCH]} />
+            </StateCell>
+            <StateCell label="Update a record (small object shown inline)" align="stretch">
+              <Surface scenes={[UPDATE_RECORD]} />
             </StateCell>
             <StateCell label="Opengeni app action" align="stretch">
               <Surface scenes={[APP_ACTION]} />

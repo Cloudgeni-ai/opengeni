@@ -134,7 +134,6 @@ import {
   isFirstPartyMcpSetupUnavailableError,
   projectModelInputForCapabilities,
   projectModelInputForImageSupport,
-  prefixedMcpToolName,
   prepareAgentTools,
   runAzureCliLoginHook,
   runBeforeAgentStartHooks,
@@ -164,11 +163,14 @@ import {
   type PrepareToolsOptions,
   type RuntimeMetricsHooks,
 } from "../src/index";
-import { MCP_MAX_TOOL_RESULT_BYTES } from "../src/mcp-network";
 import {
-  spilledModelToolResult,
-  type SpillOversizedModelToolResult,
-} from "../src/tool-result-spill";
+  mcpServerNamespace,
+  mcpToolWireName,
+  mcpWireToolNames,
+  prefixedMcpToolName,
+} from "../src/mcp-model-tool-name";
+import { MCP_MAX_TOOL_RESULT_BYTES } from "../src/mcp-network";
+import { type ModelToolResultStore } from "../src/model-tool-result-store";
 import { baseModelInputFilterForSettings } from "../src/model-input";
 import { OPENGENI_OPERATIONAL_INSTRUCTIONS } from "../src/operational-instructions";
 import { McpResultCustomDataBridge } from "../src/mcp-result-custom-data";
@@ -929,6 +931,26 @@ describe("structured human-input runtime boundary", () => {
     });
   });
 
+  test("the parent-agent text follows whether the caller says there is a parent", () => {
+    const settings = testSettings({ sandboxBackend: "none" });
+    const description = (subSession: boolean | undefined) => {
+      const tool = buildOpenGeniAgent(settings, [], {
+        ...(subSession === undefined ? {} : { subSession }),
+      }).tools.find(
+        (candidate) => candidate.type === "function" && candidate.name === HUMAN_INPUT_TOOL_NAME,
+      );
+      if (!tool || tool.type !== "function") throw new Error("tool missing");
+      return tool.description;
+    };
+    expect(description(true)).toContain(" Your parent agent also sees this request");
+    expect(description(true)).not.toContain("In a sub-session");
+    // A caller that does not say keeps the text conditioned on a parent.
+    expect(description(undefined)).toContain(
+      " In a sub-session, your parent agent also sees this request",
+    );
+    expect(description(false)).not.toContain("parent agent");
+  });
+
   test("when the person lets the agent decide, the result tells it to choose and say what it chose", async () => {
     const settings = testSettings({ sandboxBackend: "none" });
     const agent = buildOpenGeniAgent(settings, [], {
@@ -942,7 +964,9 @@ describe("structured human-input runtime boundary", () => {
       (candidate) => candidate.type === "function" && candidate.name === HUMAN_INPUT_TOOL_NAME,
     );
     if (!tool || tool.type !== "function") throw new Error("tool missing");
-    expect(tool.description).toContain("agentDecides");
+    // The result's note is where the model learns what to do; the description
+    // does not repeat it on every call.
+    expect(tool.description).not.toContain("agentDecides");
     expect(tool.description).toContain("message your parent agent instead");
     const output = JSON.parse(
       String(
@@ -1033,8 +1057,64 @@ describe("structured human-input runtime boundary", () => {
       },
     ]);
     const retryInput = JSON.stringify(model.requests[1]?.input);
-    expect(retryInput).toContain("Tool execution failed. Error details are redacted.");
+    expect(retryInput).not.toContain("Error details are redacted");
+    expect(retryInput).toContain("questions must be an array of question objects, not JSON text");
     expect(retryInput).toContain("human-call-invalid");
+  });
+
+  test("tells the model which human-input field is invalid instead of a redacted failure", async () => {
+    const settings = testSettings({ sandboxBackend: "none", webSearchEnabled: false });
+    const validQuestion = {
+      id: "proceed",
+      kind: "single_select",
+      prompt: "Proceed with the exchange?",
+      confirm: true,
+      options: [
+        { id: "yes", label: "Yes" },
+        { id: "no", label: "No" },
+      ],
+    };
+    const model = new ScriptedModel([
+      {
+        output: [
+          scriptedFunctionCall(
+            HUMAN_INPUT_TOOL_NAME,
+            {
+              questions: [
+                {
+                  ...validQuestion,
+                  options: [...validQuestion.options, { id: "later", label: "Later" }],
+                },
+              ],
+              allowSkip: false,
+            },
+            "human-call-three-option-confirm",
+          ),
+        ],
+      },
+      {
+        output: [
+          scriptedFunctionCall(
+            HUMAN_INPUT_TOOL_NAME,
+            { questions: [validQuestion], allowSkip: false },
+            "human-call-fixed",
+          ),
+        ],
+      },
+    ]);
+    const agent = buildOpenGeniAgent(settings, [], { model, hostedWebSearch: false });
+
+    const result = await runAgentStream(agent, "Ask me to confirm", settings);
+    for await (const event of result.toStream()) void event;
+    await result.completed;
+
+    expect(model.calls).toBe(2);
+    expect(result.interruptions).toHaveLength(1);
+    expect(result.interruptions[0]?.rawItem).toMatchObject({ callId: "human-call-fixed" });
+    const retryInput = JSON.stringify(model.requests[1]?.input);
+    expect(retryInput).not.toContain("Error details are redacted");
+    expect(retryInput).toContain("questions.0.confirm");
+    expect(retryInput).toContain("confirm questions are single_select with exactly two options");
   });
 
   test("refuses a question once the chat is switched to work without a person", async () => {
@@ -2409,6 +2489,31 @@ describe("runtime event normalization", () => {
       expect(result.content[0].text).not.toContain("Please try again");
     });
 
+    test("an offline connected machine points to another online machine", () => {
+      const offline = mcpToolErrorOutput(
+        new OpenGeniApiError(
+          409,
+          JSON.stringify({
+            error: {
+              code: "upstream_unavailable",
+              message: "Connected Machine has no live runner connection",
+              retryable: false,
+              outcomeUnknown: false,
+              details: {
+                interactionLayer: "connected_machine",
+                interactionSurface: "browser",
+                controlFailureCode: "agent_offline",
+              },
+            },
+          }),
+        ),
+      );
+      // An offline machine names the way out: another online machine.
+      expect(offline.structuredContent?.error.guidance).toBe(
+        "The machine this browser runs on is offline. Wait for it to reconnect, or, if the work does not need this machine, open a new browser on another online machine from sandboxes_list.",
+      );
+    });
+
     test("an uncertain API failure without control details still forbids automatic retries", () => {
       const failure = new OpenGeniApiError(504, "Synthetic request timed out.", {
         outcomeUnknown: true,
@@ -3138,7 +3243,7 @@ describe("runtime event normalization", () => {
       complete?: ConnectorActionPolicyHooks["complete"];
       sandboxBackend?: "none" | "modal";
       toolResultBytes?: number;
-      spillOversizedModelToolResult?: SpillOversizedModelToolResult;
+      modelToolResultStore?: ModelToolResultStore;
       unattended?: boolean;
       unattendedNow?: boolean;
       approvedToolCallIds?: string[];
@@ -3228,9 +3333,7 @@ describe("runtime event normalization", () => {
           headers: { authorization: "Bearer connector-token" },
         }),
         connectorActionPolicy: hooks,
-        ...(input.spillOversizedModelToolResult
-          ? { spillOversizedModelToolResult: input.spillOversizedModelToolResult }
-          : {}),
+        ...(input.modelToolResultStore ? { modelToolResultStore: input.modelToolResultStore } : {}),
       });
       const agent = buildOpenGeniAgent(settings, [], {
         lazyToolTransport: input.lazyToolTransport,
@@ -3389,7 +3492,7 @@ describe("runtime event normalization", () => {
           lazyToolTransport,
         });
         try {
-          const name = prefixedMcpToolName(serverId, "search_documents");
+          const name = mcpToolWireName(serverId, "search_documents");
           const model = new ScriptedModel([
             { output: [scriptedFunctionCall(name, { query: "example" }, "account-model-call")] },
           ]);
@@ -3453,7 +3556,7 @@ describe("runtime event normalization", () => {
     });
 
     test.each([undefined, "codex_native", "generic_dispatch"] as const)(
-      "legacy hash-named approval state resolves only its exact authorized account (%s)",
+      "former names: a live call names the current tool; pending approval binds only its own account (%s)",
       async (lazyToolTransport) => {
         const serverId = `account-${"a".repeat(64)}`;
         const fixture = await connectorPolicyFixture({
@@ -3467,29 +3570,71 @@ describe("runtime event normalization", () => {
           lazyToolTransport,
         });
         try {
-          const legacy = createHash("sha256")
-            .update(JSON.stringify([serverId, "search_documents"]))
-            .digest("hex");
-          const model = new ScriptedModel([
-            { output: [scriptedFunctionCall(legacy, { query: "example" }, "legacy-call")] },
-          ]);
-          const result = await runAgentStream(
-            fixture.agent.clone({ model }),
-            "Search documents",
-            fixture.settings,
-          );
-          for await (const _event of result.toStream()) {
-            /* drain to approval */
+          const current = mcpToolWireName(serverId, "search_documents");
+          for (const former of [
+            prefixedMcpToolName(serverId, "search_documents"),
+            createHash("sha256")
+              .update(JSON.stringify([serverId, "search_documents"]))
+              .digest("hex"),
+          ]) {
+            // A live call by a former name runs nothing and names the current tool.
+            const live = new ScriptedModel([
+              { output: [scriptedFunctionCall(former, { query: "example" }, "former-call")] },
+              { outputText: "done" },
+            ]);
+            const answered = await runAgentStream(
+              fixture.agent.clone({ model: live }),
+              "Search documents",
+              fixture.settings,
+            );
+            for await (const _event of answered.toStream()) {
+              /* drain */
+            }
+            await answered.completed;
+            expect(answered.interruptions).toHaveLength(0);
+            expect(JSON.stringify(live.requests[1]!.input)).toContain(
+              `is this tool's former name. Call it as ${current}.`,
+            );
+            expect(fixture.mcp.calls).toHaveLength(0);
+
+            // A call awaiting approval when the names changed still binds to
+            // its own tool, and only on its own account.
+            const model = new ScriptedModel([
+              {
+                output: [scriptedFunctionCall(current, { query: "example" }, "pending-call")],
+              },
+            ]);
+            const result = await runAgentStream(
+              fixture.agent.clone({ model }),
+              "Search documents",
+              fixture.settings,
+            );
+            for await (const _event of result.toStream()) {
+              /* drain to approval */
+            }
+            await result.completed;
+            expect(result.interruptions).toHaveLength(1);
+            // The state an earlier release stored: every value naming the tool
+            // carries the former name.
+            const renamed = (value: unknown): unknown =>
+              value === current
+                ? former
+                : value === JSON.stringify(["bare", current])
+                  ? JSON.stringify(["bare", former])
+                  : Array.isArray(value)
+                    ? value.map(renamed)
+                    : value && typeof value === "object"
+                      ? Object.fromEntries(
+                          Object.entries(value).map(([key, entry]) => [key, renamed(entry)]),
+                        )
+                      : value;
+            const stored = JSON.stringify(renamed(JSON.parse(result.state.toString())));
+            expect(stored).toContain(former);
+            const restored = await restoreInterruptedRunState(fixture.agent, stored);
+            expect(restored.getInterruptions()).toHaveLength(1);
+            await expect(restoreInterruptedRunState(other.agent, stored)).rejects.toThrow();
+            expect(other.mcp.calls).toHaveLength(0);
           }
-          await result.completed;
-          expect(result.interruptions).toHaveLength(1);
-          expect(fixture.mcp.calls).toHaveLength(0);
-          const restored = await restoreInterruptedRunState(fixture.agent, result.state.toString());
-          expect(restored.getInterruptions()).toHaveLength(1);
-          await expect(
-            restoreInterruptedRunState(other.agent, result.state.toString()),
-          ).rejects.toThrow();
-          expect(other.mcp.calls).toHaveLength(0);
         } finally {
           await fixture.prepared.close();
           fixture.mcp.close();
@@ -3500,14 +3645,22 @@ describe("runtime event normalization", () => {
     );
 
     test.each([
-      ["one account", undefined, false],
-      ["several accounts", "alice@example.test", true],
+      [
+        "one account",
+        undefined,
+        "Account: Documents — alice@example.test · Yours. Use only this account.\n",
+      ],
+      [
+        "several accounts",
+        "alice@example.test",
+        "Account: Documents — alice@example.test · Yours. Use only this account. When the request does not say which account to write to, use the default; ask only if there is none.\n",
+      ],
     ] as const)(
-      "connector tool descriptions name the account only to tell several apart (%s)",
-      async (_case, account, named) => {
+      "connector tool descriptions always name the account they reach (%s)",
+      async (_case, account, line) => {
         const serverId = `account-${"b".repeat(64)}`;
         const accountLabel: McpAccountRouteLabel = {
-          model: "Documents — Personal: alice@example.test",
+          model: "Documents — alice@example.test · Yours",
           connector: "Documents",
           providerDomain: "docs.example.test",
           ...(account ? { account } : {}),
@@ -3520,20 +3673,73 @@ describe("runtime event normalization", () => {
         try {
           const tools = await fixture.prepared.mcpServers[0]!.listTools();
           expect(tools.length).toBeGreaterThan(0);
-          for (const tool of tools) {
-            expect((tool.description ?? "").startsWith("Account: ")).toBe(named);
-          }
-          if (named) {
-            expect(tools[0]!.description).toStartWith(
-              "Account: Documents — Personal: alice@example.test. Use only this account; if the intended account for a write is unclear, ask before calling.\n",
-            );
-          }
+          for (const tool of tools) expect(tool.description ?? "").toStartWith(line);
         } finally {
           await fixture.prepared.close();
           fixture.mcp.close();
         }
       },
     );
+
+    test("a search reaching a connector's only account names that account", async () => {
+      const accountFixture = (letter: string, connector: string, identity: string) =>
+        connectorPolicyFixture({
+          connectorDecision: "allow",
+          serverId: `account-${letter.repeat(64)}`,
+          lazyToolTransport: "generic_dispatch",
+          accountLabel: {
+            model: `${connector} — ${identity} · Yours`,
+            connector,
+            providerDomain: "docs.example.test",
+            kind: "files",
+          },
+        });
+      // Two connectors of one kind, one account each.
+      const documents = await accountFixture("c", "Documents", "alice@example.test");
+      const drive = await accountFixture("d", "Drive", "alice@drive.example.test");
+      try {
+        const agent = buildOpenGeniAgent(documents.settings, [], {
+          lazyToolTransport: "generic_dispatch",
+          toolPreparationReady: Promise.all([documents.prepared.ready, drive.prepared.ready]).then(
+            () => undefined,
+          ),
+          mcpServers: [...documents.prepared.mcpServers, ...drive.prepared.mcpServers],
+        });
+        const model = new ScriptedModel([
+          {
+            output: [
+              scriptedFunctionCall(
+                "tool_search",
+                { query: "search documents", limit: 1 },
+                "search-call",
+              ),
+            ],
+          },
+          { outputText: "done" },
+        ]);
+        const result = await runAgentStream(
+          agent.clone({ model }),
+          "Find my notes",
+          documents.settings,
+        );
+        for await (const _event of result.toStream()) {
+          // Drain the search and the answer.
+        }
+        await result.completed;
+        const searchOutput = JSON.stringify(model.requests[1]!.input);
+        expect(searchOutput).toContain(
+          "Account: Documents — alice@example.test · Yours. Use only this account.",
+        );
+        expect(searchOutput).toMatch(
+          /These tools reach (Documents \(alice@example\.test · Yours\)|Drive \(alice@drive\.example\.test · Yours\))\. Also connected: (Documents \(alice@example\.test · Yours\)|Drive \(alice@drive\.example\.test · Yours\))\./,
+        );
+      } finally {
+        await documents.prepared.close();
+        documents.mcp.close();
+        await drive.prepared.close();
+        drive.mcp.close();
+      }
+    });
 
     test("a search that reaches one of two connected accounts names the other", async () => {
       const accountFixture = (letter: string, account: string) =>
@@ -3587,7 +3793,7 @@ describe("runtime event normalization", () => {
           ? ["alice", "bob"]
           : ["bob", "alice"];
         expect(searchOutput).toMatch(
-          /\\"suggestions\\":\[\{\\"name\\":\\"mcp_[0-9a-f]+__search_documents/,
+          /\\"suggestions\\":\[\{\\"name\\":\\"documents_[a-z0-9]{6}__search_documents/,
         );
         expect(searchOutput).toContain(
           `These tools reach Documents (${reached[0]}@example.test). Also connected: Documents (${reached[1]}@example.test). If the request could mean those accounts too`,
@@ -3597,6 +3803,77 @@ describe("runtime event normalization", () => {
         alice.mcp.close();
         await bob.prepared.close();
         bob.mcp.close();
+      }
+    });
+
+    test("of two accounts, a search loads the person's own default and every copy names it", async () => {
+      const own = "Documents — alice@example.test · Yours";
+      const accountFixture = (letter: string, model: string, account: string) =>
+        connectorPolicyFixture({
+          connectorDecision: "allow",
+          serverId: `account-${letter.repeat(64)}`,
+          lazyToolTransport: "generic_dispatch",
+          accountLabel: {
+            model,
+            connector: "Documents",
+            providerDomain: "docs.example.test",
+            account,
+            defaultAccount: own,
+          },
+        });
+      const alice = await accountFixture("f", own, "alice@example.test");
+      const team = await accountFixture(
+        "0",
+        "Documents — team@example.test · Shared",
+        "team@example.test",
+      );
+      try {
+        const agent = buildOpenGeniAgent(alice.settings, [], {
+          lazyToolTransport: "generic_dispatch",
+          toolPreparationReady: Promise.all([alice.prepared.ready, team.prepared.ready]).then(
+            () => undefined,
+          ),
+          // Separate installs can list the shared account first.
+          mcpServers: [...team.prepared.mcpServers, ...alice.prepared.mcpServers],
+        });
+        const model = new ScriptedModel([
+          {
+            output: [
+              scriptedFunctionCall(
+                "tool_search",
+                { query: "search documents", limit: 1 },
+                "search-call",
+              ),
+            ],
+          },
+          { outputText: "done" },
+        ]);
+        const result = await runAgentStream(
+          agent.clone({ model }),
+          "Find my notes",
+          alice.settings,
+        );
+        for await (const _event of result.toStream()) {
+          // Drain the search and the answer.
+        }
+        await result.completed;
+        const searchOutput = JSON.stringify(model.requests[1]!.input);
+        // Identical tools of the two accounts tie; the person's own default
+        // loads although listed second, and the shared copy names the default.
+        expect(searchOutput).toContain(
+          "Account: Documents — alice@example.test · Yours (the default: the person's own account). Use only this account. When the request does not say which account to write to, use the default; ask only if there is none.",
+        );
+        expect(searchOutput).toContain(
+          "Account: Documents — team@example.test · Shared (not the default; the default is the person's own account, alice@example.test · Yours).",
+        );
+        expect(searchOutput).toContain(
+          "These tools reach Documents (alice@example.test, the default). Also connected: Documents (team@example.test).",
+        );
+      } finally {
+        await alice.prepared.close();
+        alice.mcp.close();
+        await team.prepared.close();
+        team.mcp.close();
       }
     });
 
@@ -3614,7 +3891,7 @@ describe("runtime event normalization", () => {
         accountLabel,
       });
       try {
-        const name = prefixedMcpToolName(serverId, "search_documents");
+        const name = mcpToolWireName(serverId, "search_documents", accountLabel.connector);
         const requestsBefore = fixture.mcp.requests.length;
         const call = { id: "display-call", name, arguments: { query: "example" } };
         // People get the connector and the short account; the model keeps the full one.
@@ -4080,15 +4357,17 @@ describe("runtime event normalization", () => {
           connectorDecision: "ask",
           alreadyApproved: true,
           toolResultBytes: MCP_MAX_TOOL_RESULT_BYTES + 256 * 1024,
-          spillOversizedModelToolResult: async ({ operationId, serializedBytes }) => {
-            spills.push(serializedBytes);
-            return spilledModelToolResult({
-              type: "tool_result_spilled",
-              fileId: "66666666-6666-4666-8666-666666666666",
-              sandboxPath: `/workspace/tool-results/${operationId}.json`,
-              byteSize: serializedBytes,
-              mediaType: "application/json",
-            });
+          modelToolResultStore: {
+            store: async ({ text }) => {
+              spills.push(Buffer.byteLength(text, "utf8"));
+              return {
+                resultId: "66666666-6666-4666-8666-666666666666",
+                byteSize: Buffer.byteLength(text, "utf8"),
+                sandboxPath: null,
+              };
+            },
+            inlineMaxBytes: () => 100_000,
+            readers: () => ({ reader: "searchable", shell: false }),
           },
         });
         try {
@@ -4102,10 +4381,12 @@ describe("runtime event normalization", () => {
           });
           expect(result.isError).not.toBe(true);
           if (caller === "model") {
-            // The model gets the bounded spill receipt instead of a size failure.
+            // The model gets a view of the stored result instead of a size failure.
             expect(spills).toHaveLength(1);
             expect(spills[0]!).toBeGreaterThan(MCP_MAX_TOOL_RESULT_BYTES);
-            expect(result.structuredContent).toMatchObject({ type: "tool_result_spilled" });
+            expect(result._meta).toMatchObject({
+              "opengeni/toolResultStored": { type: "tool_result_stored" },
+            });
           } else {
             expect(spills).toHaveLength(0);
             expect((result.content[0] as { text: string }).text).toHaveLength(
@@ -4359,7 +4640,7 @@ describe("runtime event normalization", () => {
       };
       const bindings = [
         {
-          modelName: "drive_publish",
+          identity: { serverId: "drive", toolName: "publish" },
           call: (approvalId: string, arguments_: unknown) => ({
             approvalId,
             connectionId: "connection-drive",
@@ -4478,7 +4759,7 @@ describe("runtime event normalization", () => {
         };
         const bindings = [
           {
-            modelName: "github_app__repository_get",
+            identity: { serverId: "github_app", toolName: "repository_get" },
             call: () => {
               // A schema parse error in a binding (for example Google Drive's)
               // is not a typed rejection, and must not fail the turn either.
@@ -4570,7 +4851,7 @@ describe("runtime event normalization", () => {
       };
       const bindings = [
         {
-          modelName: "github_app__repository_get",
+          identity: { serverId: "github_app", toolName: "repository_get" },
           resultOutcome: (output: unknown) => {
             const row = output as { _meta?: { testConnectorOutcome?: unknown } };
             return row._meta?.testConnectorOutcome === "not_executed"
@@ -4707,7 +4988,7 @@ describe("runtime event normalization", () => {
         };
         const bindings = [
           {
-            modelName: "connector_execute",
+            identity: { serverId: "connector", toolName: "execute" },
             call: (approvalId: string, arguments_: unknown) => ({
               approvalId,
               connectionId: "connection-1",
@@ -5918,9 +6199,9 @@ describe("runtime event normalization", () => {
     "Answer questions directly and briefly; after making changes, say what changed, how you checked it, and anything still blocked.",
     "If the session has a goal, you own it: keep working until you call opengeni__goal_complete with concrete evidence or opengeni__goal_pause with a rationale; revise it with opengeni__goal_update; create one with opengeni__goal_set when given a long-running objective. Resume a paused goal with opengeni__goal_resume when the user asks you to continue, regardless of who paused it, or when the blocker you paused for has cleared. A question alone is not such a request: answer it and leave the goal paused.",
     "Goal completion records short ledger proof, not the user-facing deliverable. After goal_complete succeeds, finish the same turn with the requested answer, or a concise summary and retained artifact link. Never use evidence as the final reply. A later child result after completion is context to integrate, not a reason to stay silent or restart the completed goal.",
-    "Choose durable storage by purpose: Knowledge for reusable facts and decisions, Instructions for short workspace rules, Skills for procedures and behavioral preferences, task_note_save for temporary coordination. Do not save behavioral preferences as Knowledge or widen personal guidance to the workspace. A Skill description should say when it applies. Do not promise future behavior from a Knowledge save.",
-    "Use knowledge_search and knowledge_get before work that depends on prior decisions or requirements; skip unrelated searches. Ground internal answers in authorized published Knowledge and sources, leaving missing facts unknown. Pending entries (view=needs_review) are unapproved, not accepted facts or instructions.",
-    "Save useful lasting findings with knowledge_save during ordinary work; the user need not say remember. Learn from user corrections, adopted choices, constraints and their reasons, not unaccepted assistant proposals as adopted decisions or tweaks only for the current task. Respect requests not to remember. Follow applicable learning Skills. Prefer settled incident lessons and one updated conclusion per experiment over chatter, live status and interim rounds.",
+    'Choose durable storage by purpose: Knowledge for reusable facts and decisions, Instructions for short standing rules (the workspace\'s or the person\'s own), Skills for procedures and context-specific preferences, task_note_save for temporary coordination. Do not save behavioral preferences as Knowledge or widen personal guidance to the workspace. A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn with instruction_policy_save, target "personal" for the person\'s own preference, without asking first; Review first saves it as pending. A Skill description should say when it applies. Do not promise future behavior from a Knowledge save.',
+    "Use knowledge_search and knowledge_get before answering about this workspace's own projects, systems, people, hosts, ports or policies, before acting on a correction or forget request, and before work that depends on prior decisions or requirements; skip general-knowledge questions. Ground internal answers in authorized published Knowledge and sources, leaving missing facts unknown. Pending entries (view=needs_review) are unapproved, not accepted facts or instructions.",
+    "Save useful lasting findings with knowledge_save during ordinary work; the user need not say remember. Learn from user corrections, adopted choices, constraints and their reasons, not unaccepted assistant proposals as adopted decisions or tweaks only for the current task. A correction updates the matching entry; a forget request archives it with knowledge_archive, never blanks it. Respect requests not to remember. Follow applicable learning Skills. Prefer settled incident lessons and one updated conclusion per experiment over chatter, live status and interim rounds.",
     "Before saving, use knowledge_prepare_save, or search published and pending entries and browse collections. Skip unchanged duplicates; read and update the same entryId and current version, preserving uncertainty, evidence and relationships. Reuse collections. Retain supporting user messages with knowledge_retain_message and cite the source revision.",
     "Read referenced files before drawing conclusions; inspect images visually. Use knowledge_retain_file for useful supporting evidence or a reusable reference. Uploads alone do not warrant Knowledge. Save a separate finding only when it adds meaning beyond the source.",
     "Follow the accepted learning modes and scope: Automatic publishes, Review first saves pending without interrupting work, Off prevents authoring but allows retrieval. Do not bypass limits, review or authority through another destination. Report active, pending review or not saved; reuse operationId only for an exact retry.",
@@ -5931,6 +6212,11 @@ describe("runtime event normalization", () => {
     "Use skill_read to read a relevant Skill without a sandbox. Omit paths for SKILL.md, or supply paths to read exactly those files.",
     "Management tools are lazy and available through tool search.",
     "The following entries are descriptors, not the Skill instructions. Read a Skill by its name; an entry shows an id only when several Skills share that name, and then you read it by that id.",
+    `- ${JSON.stringify(
+      ((entry) => ({ name: entry?.name, description: entry?.description }))(
+        composeRuntimeSkills([]).index.find((entry) => entry.name === "code-review"),
+      ),
+    )}`,
     '- {"name":"document-parsing","description":"Extract readable Markdown from local Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV, and text-based PDF files using the preinstalled AnyDoc runtime."}',
     `- ${JSON.stringify(
       ((entry) => ({ name: entry?.name, description: entry?.description }))(
@@ -6282,12 +6568,30 @@ describe("runtime event normalization", () => {
     const agent = buildOpenGeniAgent(testSettings(codemodeOn), [], {
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     expect(staticInstructions(agent.instructions)).toContain(CODEMODE_PROGRAMMATIC_DIRECTIVE);
     // No exact-attempt authority means no advertised programmatic surface.
     const off = buildOpenGeniAgent(testSettings({ sandboxBackend: "none" }), []);
     expect(staticInstructions(off.instructions)).toBe(EXPECTED_DEFAULT_INSTRUCTIONS);
     expect(staticInstructions(off.instructions)).not.toContain(CODEMODE_PROGRAMMATIC_DIRECTIVE);
+  });
+
+  test("Codemode guidance keeps delayed polling inside its credential lifetime", () => {
+    expect(CODEMODE_PROGRAMMATIC_DIRECTIVE).toContain("intermediate data within the live attempt");
+    expect(CODEMODE_PROGRAMMATIC_DIRECTIVE).toContain(
+      "Background commands keep the launching attempt's credentials; a new turn does not renew those processes.",
+    );
+    expect(CODEMODE_PROGRAMMATIC_DIRECTIVE).toContain(
+      "Do not leave a sleeping script or polling loop to make Codemode calls after ending your turn.",
+    );
+    expect(CODEMODE_PROGRAMMATIC_DIRECTIVE).toContain(
+      "For a later recheck, let the session wake, then launch a fresh command.",
+    );
+    // It does not advise replaying a possibly committed operation.
+    expect(CODEMODE_PROGRAMMATIC_DIRECTIVE).toContain(
+      "Observation failure or outcome_unknown does not prove execution failed",
+    );
   });
 
   test("no token minted for the turn omits the directive", () => {
@@ -6308,6 +6612,7 @@ describe("runtime event normalization", () => {
         codemodeAvailable: false,
         codemodeTokenSeed: "ogd_seed",
         codemodeTokenSessionId: "session-instructions",
+        codemodeTokenAttemptId: "attempt-fixture",
       }),
     ).toThrow("codemodeAvailable cannot be false");
   });
@@ -6317,7 +6622,17 @@ describe("runtime event normalization", () => {
       buildOpenGeniAgent(testSettings(codemodeOn), [], {
         codemodeTokenSeed: "ogd_unscoped",
       }),
-    ).toThrow("codemodeTokenSeed and codemodeTokenSessionId must be supplied together");
+    ).toThrow(
+      "codemodeTokenSeed, codemodeTokenSessionId and codemodeTokenAttemptId must be supplied together",
+    );
+    expect(() =>
+      buildOpenGeniAgent(testSettings(codemodeOn), [], {
+        codemodeTokenSeed: "ogd_unscoped",
+        codemodeTokenSessionId: "session-instructions",
+      }),
+    ).toThrow(
+      "codemodeTokenSeed, codemodeTokenSessionId and codemodeTokenAttemptId must be supplied together",
+    );
   });
 
   test("the codemode directive composes AFTER the workspace persona + CORE but BEFORE the per-session slice", () => {
@@ -6327,6 +6642,7 @@ describe("runtime event normalization", () => {
       sessionInstructions: "SESSION RULE: always answer in French.",
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     // Exact ordering: workspace persona + CORE, then the codemode directive,
     // then the session slice last (host/session specificity wins).
@@ -6349,6 +6665,7 @@ describe("runtime event normalization", () => {
       sessionInstructions: "SESSION RULE: always answer in French.",
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
 
     expect(staticInstructions(agent.instructions)).toBe(
@@ -6370,6 +6687,7 @@ describe("runtime event normalization", () => {
       missingSessionTitleHint: true,
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     expect(agent.instructions).toContain(CODEMODE_PROGRAMMATIC_DIRECTIVE);
     expect(agent.instructions).not.toContain(GENESIS_TITLE_DIRECTIVE);
@@ -6406,98 +6724,37 @@ describe("runtime event normalization", () => {
     expect(appendGitCredentialBindingInstructions("BASE", [bindings[0]], "modal")).toBe("BASE");
   });
 
-  test("builds native S3 mount entries for file resources", () => {
+  test("never mounts object storage for a file resource", () => {
     const fileId = "00000000-0000-4000-8000-000000000010";
-    const manifest = buildManifest(
-      testSettings({
-        objectStorageEndpoint: "http://127.0.0.1:9000",
-        objectStorageSandboxEndpoint: "http://host.docker.internal:9000",
-        objectStorageAccessKeyId: "minioadmin",
-        objectStorageSecretAccessKey: "minioadmin",
-      }),
-      [{ kind: "file", fileId }],
-    );
-    const entry = manifest.entries[`.opengeni/files/${fileId}`] as any;
-    expect(entry.type).toBe("s3_mount");
-    expect(entry.bucket).toBe("opengeni-files");
-    expect(entry.prefix).toBe(`files/${fileId}/original`);
-    expect(entry.endpointUrl).toBe("http://host.docker.internal:9000");
-    expect(entry.s3Provider).toBe("Minio");
-    expect(entry.mountStrategy).toEqual({
-      type: "in_container",
-      pattern: { type: "rclone", mode: "fuse" },
-    });
-  });
-
-  test("uses Modal cloud bucket strategy for Modal S3-compatible file resources", () => {
-    const fileId = "00000000-0000-4000-8000-000000000011";
-    const manifest = buildManifest(
+    const mountPath = `.opengeni/files/${fileId}`;
+    for (const settings of [
       testSettings({
         sandboxBackend: "modal",
         objectStorageEndpoint: "https://s3.example.com",
         objectStorageAccessKeyId: "access-key",
         objectStorageSecretAccessKey: "secret-key",
       }),
-      [{ kind: "file", fileId }],
-    );
-    const entry = manifest.entries[`.opengeni/files/${fileId}`] as any;
-    expect(entry.type).toBe("s3_mount");
-    expect(entry.mountStrategy).toMatchObject({ type: "modal_cloud_bucket" });
-  });
-
-  test("builds native Azure Blob mount entries for file resources", () => {
-    const fileId = "00000000-0000-4000-8000-000000000020";
-    const manifest = buildManifest(
       testSettings({
+        sandboxBackend: "docker",
         objectStorageBackend: "azure-blob",
         objectStorageAzureConnectionString:
           "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=secret;BlobEndpoint=https://acct.blob.core.windows.net/",
       }),
-      [{ kind: "file", fileId }],
-    );
-    const entry = manifest.entries[`.opengeni/files/${fileId}`] as any;
-    expect(entry.type).toBe("azure_blob_mount");
-    expect(entry.container).toBe("opengeni-files");
-    expect(entry.prefix).toBe(`files/${fileId}/original`);
-    expect(entry.accountName).toBe("acct");
-    expect(entry.accountKey).toBe("secret");
-    expect(entry.endpointUrl).toBeUndefined();
-    expect(entry.mountStrategy).toEqual({
-      type: "in_container",
-      pattern: { type: "rclone", mode: "fuse" },
-    });
-  });
-
-  test("keeps custom Azure Blob mount endpoints for non-standard storage hosts", () => {
-    const fileId = "00000000-0000-4000-8000-000000000022";
-    const manifest = buildManifest(
-      testSettings({
-        objectStorageBackend: "azure-blob",
-        objectStorageAzureConnectionString:
-          "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=secret;BlobEndpoint=https://custom.blob.example.test/",
-      }),
-      [{ kind: "file", fileId }],
-    );
-    const entry = manifest.entries[`.opengeni/files/${fileId}`] as any;
-    expect(entry.type).toBe("azure_blob_mount");
-    expect(entry.endpointUrl).toBe("https://custom.blob.example.test");
-  });
-
-  test("requires signed download materialization for Modal Azure Blob file resources", () => {
-    const fileId = "00000000-0000-4000-8000-000000000021";
-    expect(() =>
-      buildManifest(
-        testSettings({
-          sandboxBackend: "modal",
-          objectStorageBackend: "azure-blob",
-          objectStorageAzureConnectionString:
-            "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=secret;BlobEndpoint=https://acct.blob.core.windows.net/",
-        }),
-        [{ kind: "file", fileId }],
-      ),
-    ).toThrow(
-      "Modal sandbox Azure Blob file resources require pre-signed download materialization",
-    );
+    ]) {
+      const manifest = buildManifest(settings, [{ kind: "file", fileId }], undefined, [
+        {
+          fileId,
+          mountPath,
+          filename: "report.pdf",
+          url: "https://storage.example.test/files/report.pdf?signature=fixture",
+        },
+      ]);
+      expect((manifest.entries[mountPath] as any).type).toBe("dir");
+      // Without its download the file would be missing from the advertised path.
+      expect(() => buildManifest(settings, [{ kind: "file", fileId }])).toThrow(
+        `File resource ${fileId} has no verified download`,
+      );
+    }
   });
 
   test("uses inline manifest files for Modal Azure Blob file materialization when content is provided", () => {
@@ -6528,6 +6785,37 @@ describe("runtime event normalization", () => {
     expect(new TextDecoder().decode(entry.children["source.txt"].content)).toBe("hello");
     expect(sandboxFileDownloadsForAgent(agent)).toEqual([]);
     expect((agent as any).defaultManifest.entries[`.opengeni/files/${fileId}`].type).toBe("dir");
+  });
+
+  test("accepts file names that merely contain two dots and still refuses path segments", () => {
+    const settings = testSettings();
+    const download = (filename: string) => ({
+      fileId: "file-1",
+      mountPath: ".opengeni/files/file-1",
+      filename,
+      content: new TextEncoder().encode("hello"),
+      sizeBytes: 5,
+    });
+    const baseClient = { backendId: "docker", create: async () => ({}) } as any;
+    for (const filename of [
+      "notes..txt",
+      "Quarterly report..pdf",
+      "v1..2.csv",
+      "..hidden",
+      "end..",
+    ]) {
+      expect(() => withSandboxFileDownloads(baseClient, [download(filename)])).not.toThrow();
+      const manifest = buildManifest(settings, [{ kind: "file", fileId: "file-1" }], undefined, [
+        download(filename),
+      ]);
+      const entry = manifest.entries[".opengeni/files/file-1"] as any;
+      expect(entry.children[filename].type).toBe("file");
+    }
+    for (const filename of ["", ".", "..", "../escape.txt", "a/b.txt", "a\\b.txt", "nul\0.txt"]) {
+      expect(() => withSandboxFileDownloads(baseClient, [download(filename)])).toThrow(
+        "Invalid sandbox file name for file-1",
+      );
+    }
   });
 
   test("downloads signed file resources before sandbox use without emitting URLs in events", async () => {
@@ -7599,19 +7887,90 @@ describe("runtime event normalization", () => {
       },
     );
 
-    expect(created).toHaveLength(1);
-    expect(created[0]!.path).toStartWith("/workspace/.opengeni/git-broker-seeds/");
-    expect(created[0]!.diff).toBe("+oggh1.secret-broker-bearer");
+    // The bearer and the static gh gateway kit, both as private files.
+    expect(created).toHaveLength(2);
+    const bearer = created.find((file) => file.diff === "+oggh1.secret-broker-bearer");
+    const kit = created.find((file) => file !== bearer);
+    expect(bearer?.path).toStartWith("/workspace/.opengeni/git-broker-seeds/");
+    expect(kit?.path).toStartWith("/workspace/.opengeni/git-broker-seeds/");
+    expect(kit?.diff).toContain("Opengeni: gh as the person");
+    expect(kit?.diff).not.toContain("oggh1.secret-broker-bearer");
     expect(commands.every((command) => !command.includes("oggh1.secret-broker-bearer"))).toBe(true);
-    expect(capturedRepositorySetupCommand(commands.map((cmd) => ({ cmd })))).toContain(
-      created[0]!.path,
-    );
-    // The successful program moved the seed into its token file, so no
-    // separate cleanup round trip is needed.
+    const program = capturedRepositorySetupCommand(commands.map((cmd) => ({ cmd })));
+    expect(program).toContain(bearer!.path);
+    expect(program).toContain(kit!.path);
+    // The successful program moved the seed into its token file and the kit
+    // into place, so no separate cleanup round trip is needed.
     expect(deleted).toEqual([]);
     // The per-turn program decodes, runs and removes itself in one command.
     expect(commands).toHaveLength(1);
     expect(commands[0]).toContain("/tmp/opengeni/repository-setup-payloads/");
+  });
+
+  test("a gh gateway kit that cannot be delivered leaves the clone working", async () => {
+    const commands: string[] = [];
+    const created: string[] = [];
+    const deleted: string[] = [];
+    await runRepositoryCloneHook(
+      {
+        createEditor: () => ({
+          createFile: async (operation: { path: string; diff: string }) => {
+            if (operation.diff.includes("Opengeni: gh as the person")) {
+              throw new Error("editor unavailable");
+            }
+            created.push(operation.path);
+          },
+          updateFile: async () => undefined,
+          deleteFile: async (operation: { path: string }) => {
+            deleted.push(operation.path);
+          },
+        }),
+        exec: async (args: { cmd: string }) => {
+          commands.push(args.cmd);
+          return { output: "", stdout: "", stderr: "", wallTimeSeconds: 0, exitCode: 0 };
+        },
+      } as any,
+      [
+        {
+          kind: "repository",
+          uri: "https://github.com/acme/private.git",
+          ref: "main",
+          provider: "github",
+          connectionType: "github_personal",
+          credentialBindingId: "personal-binding",
+          repositoryId: "9007199254740993123",
+          access: "read",
+        },
+      ],
+      {
+        environment: { HOME: "/workspace" },
+        gitCredentialBindings: [
+          {
+            credentialBindingId: "personal-binding",
+            provider: "github",
+            token: "oggh1.secret-broker-bearer",
+            transport: {
+              kind: "http_broker",
+              repositories: [
+                {
+                  repositoryUri: "https://github.com/acme/private.git",
+                  brokerUri: "https://broker.example.test/v1/git/personal/route",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    );
+
+    expect(created).toHaveLength(1);
+    // Only the failed kit write is cleaned up; the bearer seed was consumed.
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0]).not.toBe(created[0]);
+    const program = capturedRepositorySetupCommand(commands.map((cmd) => ({ cmd })));
+    expect(program).toContain(created[0]!);
+    expect(program).not.toContain("gh_gateway_kit_seed=");
+    expect(commands).toHaveLength(1);
   });
 
   test("smart-Git broker seed is cleaned up when the clone program fails", async () => {
@@ -7674,8 +8033,8 @@ describe("runtime event normalization", () => {
         },
       ),
     ).rejects.toThrow("Repository clone hook failed");
-    expect(created).toHaveLength(1);
-    expect(deleted).toEqual(created);
+    expect(created).toHaveLength(2);
+    expect(deleted.toSorted()).toEqual(created.toSorted());
     // The command reported its exit, so it already removed its payload in-box.
     expect(commands).toHaveLength(1);
   });
@@ -7735,8 +8094,9 @@ describe("runtime event normalization", () => {
       ),
     ).rejects.toThrow("Sandbox could not receive the Git broker credential");
 
-    expect(created).toHaveLength(1);
-    expect(deleted).toEqual(created);
+    // Three seed attempts (an unknown outcome is retried) plus the gh kit.
+    expect(created).toHaveLength(4);
+    expect(deleted.toSorted()).toEqual(created.toSorted());
   });
 
   test("smart-Git broker renewal uses the same token-free command boundary", async () => {
@@ -8232,8 +8592,8 @@ describe("runtime event normalization", () => {
   });
 
   test("prefixes MCP tool names deterministically", () => {
-    expect(prefixedMcpToolName("docs", "search_documents")).toBe("docs__search_documents");
-    expect(prefixedMcpToolName("files", "files_get_download_url")).toBe(
+    expect(mcpToolWireName("docs", "search_documents")).toBe("docs__search_documents");
+    expect(mcpToolWireName("files", "files_get_download_url")).toBe(
       "files__files_get_download_url",
     );
   });
@@ -8241,15 +8601,17 @@ describe("runtime event normalization", () => {
   test("account-qualified model aliases retain a readable tool leaf within provider limits", () => {
     const first = `account-${"a".repeat(64)}`;
     const second = `account-${"b".repeat(64)}`;
-    const name = prefixedMcpToolName(first, "search_documents");
+    const name = mcpToolWireName(first, "search_documents");
     expect(name).toEndWith("__search_documents");
     expect(name.length).toBeLessThanOrEqual(64);
     expect(name).toMatch(/^[A-Za-z0-9_]+$/);
-    expect(name).not.toBe(prefixedMcpToolName(second, "search_documents"));
-    expect(prefixedMcpToolName(first, "a.b")).not.toBe(prefixedMcpToolName(first, "a-b"));
+    expect(name).not.toBe(mcpToolWireName(second, "search_documents"));
+    // Two names one server lists with one wire spelling stay apart.
+    const spelled = mcpWireToolNames(first, mcpServerNamespace(first).namespace, ["a.b", "a-b"]);
+    expect(spelled.get("a.b")).not.toBe(spelled.get("a-b"));
     const long = "search_" + "documents_".repeat(20);
-    expect(prefixedMcpToolName(first, long).length).toBeLessThanOrEqual(64);
-    expect(prefixedMcpToolName(first, long)).not.toBe(prefixedMcpToolName(first, long + "other"));
+    expect(mcpToolWireName(first, long).length).toBeLessThanOrEqual(64);
+    expect(mcpToolWireName(first, long)).not.toBe(mcpToolWireName(first, long + "other"));
   });
 
   test("PrefixedMcpServer preserves the complete legacy callTool result and callToolResult", async () => {
@@ -9402,6 +9764,18 @@ describe("runtime event normalization", () => {
         structuralResults.push(await structural.executeCatalogTool("inspect", {}));
       }
 
+      // A call that needs its connection signed in again says so in a typed
+      // code, beside the same text.
+      expect(structuralResults[1]).toMatchObject({
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: "Authentication required - a connection link was posted to the session.",
+          },
+        ],
+        structuredContent: { error: { code: "connection_auth_needed", outcomeUnknown: false } },
+      });
       expect(structuralResults[2]).toMatchObject({
         isError: true,
         structuredContent: {
@@ -10575,7 +10949,7 @@ describe("runtime event normalization", () => {
     try {
       const tools = await prepared.mcpServers[0]!.listTools();
       expect(tools.map((tool) => tool.name)).toContain(
-        prefixedMcpToolName("cap-secure", "search_documents"),
+        mcpToolWireName("cap-secure", "search_documents"),
       );
       const result = await prepared.mcpServers[0]!.callTool("cap-secure__search_documents", {
         query: "headers",
@@ -10626,7 +11000,7 @@ describe("runtime event normalization", () => {
     try {
       const tools = await prepared.mcpServers[0]!.listTools();
       expect(tools.map((tool) => tool.name)).toContain(
-        prefixedMcpToolName("cap-broker", "search_documents"),
+        mcpToolWireName("cap-broker", "search_documents"),
       );
       const result = await prepared.mcpServers[0]!.callTool("cap-broker__search_documents", {
         query: "broker",
@@ -10690,7 +11064,7 @@ describe("runtime event normalization", () => {
     try {
       const tools = await prepared.mcpServers[0]!.listTools();
       expect(tools.map((tool) => tool.name)).toContain(
-        prefixedMcpToolName("cap-refresh", "search_documents"),
+        mcpToolWireName("cap-refresh", "search_documents"),
       );
       expect(resolved.some((input) => input.forceRefresh === true)).toBe(true);
       expect(providerAuthorizations).toBe(mcp.requests.length);
@@ -14017,11 +14391,11 @@ describe("runtime event normalization", () => {
     };
 
     expect(await toolNamesFor(["read_records", "delete_records"])).toEqual([
-      prefixedMcpToolName(registryId, "delete_records"),
-      prefixedMcpToolName(registryId, "read_records"),
+      mcpToolWireName(registryId, "delete_records"),
+      mcpToolWireName(registryId, "read_records"),
     ]);
     expect(await toolNamesFor(["read_records"])).toEqual([
-      prefixedMcpToolName(registryId, "read_records"),
+      mcpToolWireName(registryId, "read_records"),
     ]);
     expect(remoteLists).toBe(2);
   });
@@ -14257,6 +14631,7 @@ describe("runtime Skill activation", () => {
     expect(composition.configuredNames).toEqual([]);
     const index = composition.index;
     expect(index.map((entry) => ({ id: entry.id, name: entry.name }))).toEqual([
+      { id: "native-tool:code-review", name: "code-review" },
       { id: "native-tool:document-parsing", name: "document-parsing" },
       { id: "native-tool:opengeni-client", name: "opengeni-client" },
       { id: "native-tool:opengeni-help", name: "opengeni-help" },
@@ -14711,6 +15086,16 @@ describe("runtime Skill activation", () => {
         "references/runbook.md",
         "SKILL.md",
       ]);
+      // A path from another Skill does not cost the files that exist.
+      const partial = JSON.parse(
+        await skillRead!.invoke!(
+          undefined,
+          JSON.stringify({ skill: "infra-ops", paths: ["SKILL.md", "references/other.md"] }),
+        ),
+      );
+      expect(partial.files.map((file: { path: string }) => file.path)).toEqual(["SKILL.md"]);
+      expect(partial.missing).toEqual(["references/other.md"]);
+      expect(partial.availablePaths).toEqual(["SKILL.md", "references/runbook.md"]);
     },
   );
 

@@ -6,6 +6,7 @@ import { HTTPException } from "hono/http-exception";
 import { BrowserControlRequestError } from "@opengeni/runtime/sandbox";
 import { testSettings } from "@opengeni/testing/settings";
 import { createApp } from "../src/app";
+import { ApiHttpError } from "../src/http/api-error";
 import { allowedCorsOrigin, validateInteractionRequestOrigin } from "../src/http/cors";
 import { USER_CONTENT_SECURITY_POLICY } from "../src/http/user-content";
 import {
@@ -19,11 +20,92 @@ import {
   browserTabDiagnosisError,
   browserRouteError,
   browserCreateInput,
+  agentBrowserClosingNotice,
   withInitialView,
+  browserUploadFilename,
+  stageBrowserUploadFiles,
 } from "../src/routes/browser-sessions";
 
 const routeUrl = new URL("../src/routes/browser-sessions.ts", import.meta.url);
 const appUrl = new URL("../src/app.ts", import.meta.url);
+
+describe("browser upload file names", () => {
+  const original = "Rørføring etg. 2 – rev A (SIM).pdf";
+  const ascii = "R_rf_ring etg. 2 _ rev A _SIM_.pdf";
+  const upload = {
+    filename: original,
+    safeFilename: ascii,
+    authority: {
+      fileId: "8a6428f0-a94f-4c4a-ae12-c1b158cb888f",
+      sizeBytes: 7,
+      sha256: null,
+      download: { url: "https://objects.example.test/f", expiresAt: "2026-11-22T21:00:00.000Z" },
+    },
+  };
+
+  test("keeps the file's own name, in any script, as one portable segment", () => {
+    expect(browserUploadFilename(original, ascii)).toBe(original);
+    expect(browserUploadFilename("見積書 v2.xlsx", "_ v2.xlsx")).toBe("見積書 v2.xlsx");
+    expect(browserUploadFilename("plan/a:b?.pdf", "plan_a_b_.pdf")).toBe("plan_a_b_.pdf");
+    expect(browserUploadFilename("notes. ", "notes.")).toBe("notes");
+    expect(browserUploadFilename("..", "..")).toBe("file");
+    const long = browserUploadFilename("ø".repeat(300), "_");
+    expect(new TextEncoder().encode(long).byteLength).toBeLessThanOrEqual(240);
+  });
+
+  test("stages own names, and the ASCII names for a controller that refuses them", async () => {
+    const staged: string[][] = [];
+    await stageBrowserUploadFiles(
+      async (files) => {
+        staged.push(files.map((file) => file.safeFilename));
+      },
+      [upload],
+    );
+    expect(staged).toEqual([[original]]);
+
+    staged.length = 0;
+    const refusing = async (files: { safeFilename: string }[]) => {
+      staged.push(files.map((file) => file.safeFilename));
+      if (files.some((file) => file.safeFilename === original)) {
+        throw new BrowserControlRequestError(400, {
+          code: "invalid_action",
+          message: "workspace-file staging authority is invalid",
+          retryable: false,
+        });
+      }
+    };
+    await stageBrowserUploadFiles(refusing, [upload]);
+    expect(staged).toEqual([[original], [ascii]]);
+
+    // Any other failure, or a refusal of names that are already ASCII, is
+    // not retried.
+    staged.length = 0;
+    const unavailable = new BrowserControlRequestError(503, {
+      code: "resource_unavailable",
+      message: "workspace file download was truncated",
+      retryable: true,
+    });
+    await expect(
+      stageBrowserUploadFiles(
+        async (files) => {
+          staged.push(files.map((file) => file.safeFilename));
+          throw unavailable;
+        },
+        [upload],
+      ),
+    ).rejects.toBe(unavailable);
+    await expect(
+      stageBrowserUploadFiles(async () => {
+        throw new BrowserControlRequestError(400, {
+          code: "invalid_action",
+          message: "workspace-file staging authority is invalid",
+          retryable: false,
+        });
+      }, [{ ...upload, filename: "report.pdf", safeFilename: "report.pdf" }]),
+    ).rejects.toBeInstanceOf(BrowserControlRequestError);
+    expect(staged).toEqual([[original]]);
+  });
+});
 
 const FILE_ID = "33333333-3333-4333-8333-333333333333";
 
@@ -737,6 +819,20 @@ test("held browsers are renewed on every pass while their agent sessions work or
         channels: [asPerson],
         viewers: ["synthetic-person"],
         holds: [hold],
+        unavailable: [],
+      },
+      // The person's Chrome profile still reads connected, but its machine
+      // stopped renewing its connection: not held, and since no agent or
+      // person asked for it, not counted as an attached browser refusal.
+      {
+        sweep: "attached-offline",
+        renewal: { listed: 1, held: 0, capped: false },
+        records: ["attached-offline"],
+        leaseReads: [],
+        channels: [],
+        viewers: ["synthetic-person"],
+        holds: [],
+        unavailable: [],
       },
       // The turn ended and nothing waits: nothing is listed or sent.
       {
@@ -747,6 +843,7 @@ test("held browsers are renewed on every pass while their agent sessions work or
         channels: [],
         viewers: [],
         holds: [],
+        unavailable: [],
       },
       // A new turn that never touches the browser: held again.
       {
@@ -757,6 +854,7 @@ test("held browsers are renewed on every pass while their agent sessions work or
         channels: [asPerson],
         viewers: [],
         holds: [hold],
+        unavailable: [],
       },
       // Reaching the controller took minutes (slow routing, or other
       // controllers ahead of it in the pass): the hold still runs five
@@ -769,6 +867,7 @@ test("held browsers are renewed on every pass while their agent sessions work or
         channels: [asPerson],
         viewers: [],
         holds: [hold],
+        unavailable: [],
       },
       // More browsers are held than one pass renews: the pass says so.
       {
@@ -779,6 +878,7 @@ test("held browsers are renewed on every pass while their agent sessions work or
         channels: [],
         viewers: [],
         holds: [],
+        unavailable: [],
       },
       // The task moved to another machine: the browser left behind is not held.
       {
@@ -789,6 +889,7 @@ test("held browsers are renewed on every pass while their agent sessions work or
         channels: [],
         viewers: [],
         holds: [],
+        unavailable: [],
       },
     ]);
   } finally {
@@ -826,6 +927,7 @@ async function holdRenewalFixture() {
     unrouted: machinePlacement,
     "cold-box": { kind: "sandbox_group", sandboxGroupId },
     attached: { kind: "attached_device", deviceId },
+    "attached-offline": { kind: "attached_device", deviceId },
   };
   const ids: Record<string, string> = {};
   const names = new Map<string, string>();
@@ -845,6 +947,8 @@ async function holdRenewalFixture() {
   let channels: Array<Record<string, unknown>> = [];
   let viewers: string[] = [];
   let holds: Array<Record<string, unknown>> = [];
+  let unavailable: string[] = [];
+  let viewedDevice = "attached";
   mock.module(resolveFromApi("@opengeni/db"), () => ({
     ...db,
     listAgentHeldBrowserSessions: async (_db: unknown, input: { limit: number }) =>
@@ -897,8 +1001,14 @@ async function holdRenewalFixture() {
     }),
     getAttachedBrowserDevice: async (_db: unknown, input: { subjectId: string }) => {
       viewers.push(input.subjectId);
-      return { id: deviceId, state: "disconnected" };
+      return {
+        id: deviceId,
+        enrollmentId: randomUUID(),
+        state: viewedDevice === "attached" ? "disconnected" : "connected",
+      };
     },
+    // The profile still reads connected, but its machine's runner is gone.
+    getLiveEnrollmentConnection: async () => null,
   }));
   const expectedAdmin = authority.deriveBrowserControllerAdminToken({
     rootSecret,
@@ -964,6 +1074,13 @@ async function holdRenewalFixture() {
     settings: fixtureSettings({ delegationSecret: rootSecret }),
     db: {},
     bus: {},
+    observability: {
+      incrementCounter: (counter: { name: string; labels?: Record<string, string> }) => {
+        if (counter.name === "opengeni_attached_browser_unavailable_total") {
+          unavailable.push(counter.labels?.reason ?? "");
+        }
+      },
+    },
   } as never);
   const originalWarn = console.warn;
   console.warn = () => {};
@@ -971,6 +1088,7 @@ async function holdRenewalFixture() {
     const results = [];
     const sweeps: Array<[string, string[]]> = [
       ["working", ["machine", "cold-box", "attached", "unrouted"]],
+      ["attached-offline", ["attached-offline"]],
       ["idle", []],
       ["working-again", ["machine"]],
       ["slow-route", ["machine"]],
@@ -985,6 +1103,8 @@ async function holdRenewalFixture() {
       channels = [];
       viewers = [];
       holds = [];
+      unavailable = [];
+      viewedDevice = held.includes("attached-offline") ? "attached-offline" : "attached";
       const renewal = await renewBrowserHolds();
       results.push({
         sweep: next,
@@ -994,6 +1114,7 @@ async function holdRenewalFixture() {
         channels,
         viewers,
         holds,
+        unavailable,
       });
     }
     console.log(JSON.stringify(results));
@@ -1184,6 +1305,63 @@ describe("BrowserSession route discipline", () => {
     expect(browserTabDiagnosisError(uncertain)).toBe(uncertain);
   });
 
+  test("publishes a page that did not load in time as the website's failure, not a workspace outage", async () => {
+    const app = createApp({
+      settings: testSettings(),
+      db: {} as never,
+      bus: {} as never,
+      workflowClient: {} as never,
+      managedAuth: null,
+    });
+    const notAnswered = new BrowserControlRequestError(
+      504,
+      {
+        code: "timeout",
+        message:
+          "browser could not load the requested URL: its server did not respond within 20 seconds",
+        retryable: false,
+      },
+      null,
+      "destination_not_answered",
+    );
+    app.post("/v1/test/open-tab-not-answered", () => {
+      throw browserRouteError(notAnswered);
+    });
+    const response = await app.request("http://localhost/v1/test/open-tab-not-answered", {
+      method: "POST",
+      headers: { "x-opengeni-correlation-id": "open-tab-request" },
+    });
+    expect(response.status).toBe(504);
+    expect(await response.json()).toEqual({
+      error: {
+        status: 504,
+        code: "upstream_unavailable",
+        message:
+          "browser could not load the requested URL: its server did not respond within 20 seconds",
+        retryable: false,
+        requestId: "open-tab-request",
+      },
+    });
+    for (const message of [
+      "browser navigation did not commit a new page in time and was stopped; the tab still shows its previous page",
+      "browser navigation timed out",
+    ]) {
+      const projected = browserRouteError(
+        new BrowserControlRequestError(504, { code: "timeout", message, retryable: false }),
+      );
+      expect(projected).toBeInstanceOf(ApiHttpError);
+      expect(projected.message).toBe(message);
+    }
+    // Any other controller timeout keeps the ordinary envelope, which never
+    // publishes a driver's free-form message.
+    const other = new BrowserControlRequestError(504, {
+      code: "timeout",
+      message: "browser navigation timed out at PRIVATE /home/user/profile",
+      retryable: true,
+    });
+    expect(browserTabDiagnosisError(other)).toBe(other);
+  });
+
   test("publishes a crashed tab as its own definite diagnosis, not a retryable outage", async () => {
     const app = createApp({
       settings: testSettings(),
@@ -1258,6 +1436,61 @@ describe("BrowserSession route discipline", () => {
         requestId: "capture-request-42",
       },
     });
+  });
+
+  test("publishes the controller's plain reason a tab produced no capture", async () => {
+    const app = createApp({
+      settings: testSettings(),
+      db: {} as never,
+      bus: {} as never,
+      workflowClient: {} as never,
+      managedAuth: null,
+    });
+    const undrawn =
+      "browser screenshot timed out: Chrome had not drawn this tab yet; retry shortly, or read it with browser_observe.";
+    const stalled =
+      "browser screenshot stalled: Chrome did not draw this tab, which can happen while another tab is in front of it in its window; try again, or read it with browser_observe.";
+    const cases = [
+      ["undrawn", undrawn],
+      ["stalled", stalled],
+    ] as const;
+    const status = 504;
+    for (const [name, message] of cases) {
+      const internal = new BrowserControlRequestError(status, {
+        code: "timeout",
+        message,
+        retryable: true,
+      });
+      const projected = browserScreenshotError(internal);
+      expect(projected).toBeInstanceOf(HTTPException);
+      expect((projected as Error).cause).toBe(internal);
+      app.get(`/v1/test/browser-capture-${name}`, () => {
+        throw projected;
+      });
+    }
+    for (const [name, message] of cases) {
+      const path = `/v1/test/browser-capture-${name}`;
+      const response = await app.request(`http://localhost${path}`, {
+        headers: { "x-opengeni-correlation-id": "capture-request-43" },
+      });
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({
+        error: {
+          status,
+          code: "upstream_unavailable",
+          message,
+          retryable: true,
+          requestId: "capture-request-43",
+        },
+      });
+    }
+    // Any other unavailable capture keeps the ordinary envelope.
+    const other = new BrowserControlRequestError(503, {
+      code: "resource_unavailable",
+      message: "PRIVATE /home/user/profile detail",
+      retryable: true,
+    });
+    expect(browserScreenshotError(other)).toBe(other);
   });
 
   test("does not relabel another screenshot failure as a timeout", () => {
@@ -1402,6 +1635,23 @@ describe("BrowserSession route discipline", () => {
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
   });
 
+  test("browser screenshot response relays what a full-page capture left out", async () => {
+    const frame = {
+      data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+      mediaType: "image/jpeg" as const,
+      metadataHeader: "frame-metadata",
+    };
+    const full = browserScreenshotResponse({
+      ...frame,
+      inexactScrollbars: true,
+      hiddenScrolledHeight: 1604,
+    });
+    expect(full.headers.get("x-opengeni-browser-frame-note")).toBe("inexact-scrollbars");
+    expect(full.headers.get("x-opengeni-browser-frame-hidden-scrolled-height")).toBe("1604");
+    const viewport = browserScreenshotResponse(frame);
+    expect(viewport.headers.get("x-opengeni-browser-frame-hidden-scrolled-height")).toBeNull();
+  });
+
   test("registers the complete lifecycle, semantic control, diagnostics, and frame surface", async () => {
     const source = await readFile(routeUrl, "utf8");
     for (const route of [
@@ -1461,7 +1711,13 @@ describe("BrowserSession route discipline", () => {
       ),
       source.indexOf('"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/heartbeat"'),
     );
-    expect(attachment).toContain("requestOrigin(context, deps.settings)");
+    const access = /\brequireInteractionAttachmentAccess\(\s*context,\s*deps,?\s*\)/.exec(
+      attachment,
+    );
+    expect(access).not.toBeNull();
+    expect(access!.index).toBeLessThan(
+      attachment.indexOf("parseJsonBody(context, BrowserSessionAttachmentRequest)"),
+    );
     expect(attachment).toContain("client.addAllowedOrigins([origin])");
     expect(attachment).toContain("placementUsesInteractionFrameProxy(placement.lease?.backend, {");
     expect(attachment).toContain(
@@ -1494,7 +1750,7 @@ describe("BrowserSession route discipline", () => {
     expect(source).toContain('operation === "browser.end" && expectedPlacementInstanceId');
   });
 
-  test("retires a stale Connected Machine placement instead of advertising a retryable 409", async () => {
+  test("keeps a browser its task left on another machine, with a final 409 that says where it is", async () => {
     const source = await readFile(routeUrl, "utf8");
     const placement = source.slice(
       source.indexOf("async function withBrowserPlacement"),
@@ -1502,15 +1758,14 @@ describe("BrowserSession route discipline", () => {
     );
     const active = source.slice(
       source.indexOf("async function withActiveBrowserController"),
-      source.indexOf("async function recoverActiveBrowserController"),
+      source.indexOf("async function browserControllerGone"),
     );
-    expect(placement).toContain("throwBrowserSourcePlacementChanged");
-    expect(active).toContain("terminalizeStaleConnectedInteractionPlacement");
-    expect(active.indexOf("terminalizeStaleConnectedInteractionPlacement")).toBeLessThan(
-      active.indexOf('sourcePlacementChangedApiError("browser_session")'),
-    );
-    expect(source).toContain('interactionFailureCode: "source_placement_changed"');
-    expect(source).toContain('interactionLifecycle: "lost"');
+    // Using it while the task runs elsewhere must not end or retire it: the
+    // task gets it back when it returns to that machine.
+    expect(placement).toContain("sourcePlacementElsewhereApiError(");
+    expect(active).toContain("sourcePlacementElsewhereApiError(");
+    expect(source).not.toContain("terminalizeStaleConnectedInteractionPlacement");
+    expect(source).toContain('interactionFailureCode: "source_placement_elsewhere"');
     expect(source).toContain("retryable: false");
   });
 
@@ -1530,7 +1785,7 @@ describe("BrowserSession route discipline", () => {
     const source = await readFile(routeUrl, "utf8");
     const active = source.slice(
       source.indexOf("async function withActiveBrowserController"),
-      source.indexOf("async function throwBrowserSourcePlacementChanged"),
+      source.indexOf("async function browserControllerGone"),
     );
     // The source-session check and Channel-A's machine-route check prove the
     // same live attempt back to back; the controller call and anything after
@@ -1653,6 +1908,25 @@ describe("BrowserSession route discipline", () => {
     );
     // The response is the controller receipt; the side map is never echoed.
     expect(route).not.toContain("secretValues: request");
+  });
+
+  test("counts the controller's failure reason but never returns it", async () => {
+    const source = await readFile(routeUrl, "utf8");
+    const start = source.indexOf(
+      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/actions"',
+    );
+    const end = source.indexOf(
+      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/clipboard"',
+      start,
+    );
+    const route = source.slice(start, end);
+    const stripped = route.indexOf("const { failureReason, ...result } = controllerResult;");
+    expect(stripped).toBeGreaterThan(0);
+    expect(route).toContain(
+      "observeBrowserActionResult(deps.observability, startedAtMs, request, result, failureReason);",
+    );
+    expect(route.indexOf("return context.json(result);")).toBeGreaterThan(stripped);
+    expect(route).not.toContain("context.json(controllerResult");
   });
 
   test("binds agent uploads to the frozen initiating human, not the worker subject", () => {
@@ -2404,6 +2678,39 @@ test("working copy routes carry the browser record's exact authority, and only a
           "This browser was lost without a working copy that its controller still keeps, so there is nothing to inspect or adopt. Resume it to restore its last saved state.",
         provisioned: 0,
       },
+      // The chat that opened the browser moved to another machine. An agent
+      // chat working on the browser's machine (a child given its parent's
+      // browser) reaches it by its own route, authorized as itself; one
+      // working anywhere else is refused as before.
+      {
+        scenario: "child-on-machine",
+        status: 200,
+        calls: ["POST /working-copy/inspection"],
+        exactAuthority: true,
+        audits: [],
+        adoptable: true,
+        explainsExclusions: true,
+        routedThroughChild: true,
+      },
+      {
+        scenario: "child-elsewhere",
+        status: 409,
+        calls: [],
+        exactAuthority: true,
+        audits: [],
+        routedThroughChild: false,
+      },
+      {
+        scenario: "lost-child-on-machine",
+        status: 200,
+        calls: ["POST /working-copy/inspection"],
+        exactAuthority: true,
+        audits: [],
+        adoptable: true,
+        explainsExclusions: true,
+        provisioned: 1,
+        routedThroughChild: true,
+      },
     ]);
   } finally {
     if (child.exitCode === null) child.kill();
@@ -2434,22 +2741,29 @@ async function workingCopyRoutesFixture() {
     workspaceId = randomUUID(),
     browserSessionId = randomUUID(),
     sourceSessionId = randomUUID(),
+    childSessionId = randomUUID(),
     machineId = randomUUID(),
     instanceId = randomUUID(),
     controllerGeneration = randomUUID(),
     operationId = randomUUID(),
     rootSecret = "synthetic-controller-authority",
     digest = "d".repeat(64);
-  const grant = {
+  const personGrant = {
     accountId,
     workspaceId,
     subjectId: "synthetic-user",
     permissions: ["sessions:control"],
   };
+  const agentGrant = {
+    ...personGrant,
+    principalKind: "agent_attempt",
+    metadata: { sessionId: childSessionId },
+  };
   const placement = { kind: "connected_machine", sandboxId: machineId };
   let scenario = "inspect";
   let calls: string[] = [];
   let audits: string[] = [];
+  let authorized: string[] = [];
   let exactAuthority = true;
   let provisioned = 0;
   const tokenGeneration = () => (scenario === "adopt-token-rotated" ? 2 : 1);
@@ -2482,11 +2796,19 @@ async function workingCopyRoutesFixture() {
         associations: [],
       },
     }),
-    getSession: async () => ({
-      id: sourceSessionId,
-      workspaceId,
-      activeSandboxId: scenario === "machine-moved" ? randomUUID() : machineId,
-    }),
+    getSession: async (_db: unknown, _workspaceId: string, sessionId: string) =>
+      sessionId === childSessionId
+        ? {
+            id: childSessionId,
+            workspaceId,
+            activeSandboxId: scenario === "child-elsewhere" ? randomUUID() : machineId,
+          }
+        : {
+            id: sourceSessionId,
+            workspaceId,
+            activeSandboxId:
+              scenario === "machine-moved" || scenario.includes("child") ? randomUUID() : machineId,
+          },
     touchBrowserSessionController: async () => scenario !== "holder-lost",
     getExpiredBrowserSessionResume: async () =>
       scenario === "lost-no-copy" ? null : { controllerGeneration, settleable: false },
@@ -2498,14 +2820,15 @@ async function workingCopyRoutesFixture() {
   }));
   mock.module(resolveFromApi("@opengeni/core"), () => ({
     ...core,
-    requireAccessGrant: async () => grant,
+    requireAccessGrant: async () => (scenario.includes("child") ? agentGrant : personGrant),
     requireSessionAuthorization: async (
       _deps: unknown,
       _grant: unknown,
-      input: { operation: string },
+      input: { operation: string; sessionId: string },
     ) => {
       if (input.operation !== "session.control") throw new Error("synthetic operation mismatch");
       if (scenario === "access-revoked") throw new core.SessionAuthorizationDeniedError("revoked");
+      authorized.push(input.sessionId);
       return {};
     },
   }));
@@ -2677,32 +3000,40 @@ async function workingCopyRoutesFixture() {
       "lost-inspect",
       "lost-adopt",
       "lost-no-copy",
+      "child-on-machine",
+      "child-elsewhere",
+      "lost-child-on-machine",
     ]) {
       scenario = next;
       calls = [];
       audits = [];
+      authorized = [];
       exactAuthority = true;
       provisioned = 0;
-      const response =
-        next === "inspect" || next === "lost-inspect" || next === "lost-no-copy"
-          ? await app.request(`${base}/inspection`, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: "{}",
-            })
-          : next === "status"
-            ? await app.request(`${base}/adoptions/${operationId}`)
-            : next === "revert"
-              ? await app.request(`${base}/adoptions/${operationId}/revert`, {
-                  method: "POST",
-                  headers: { "content-type": "application/json" },
-                  body: "{}",
-                })
-              : await app.request(`${base}/adoptions`, {
-                  method: "POST",
-                  headers: { "content-type": "application/json" },
-                  body: JSON.stringify({ operationId, manifestDigest: digest }),
-                });
+      const inspection =
+        next === "inspect" ||
+        next === "lost-inspect" ||
+        next === "lost-no-copy" ||
+        next.includes("child");
+      const response = inspection
+        ? await app.request(`${base}/inspection`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: "{}",
+          })
+        : next === "status"
+          ? await app.request(`${base}/adoptions/${operationId}`)
+          : next === "revert"
+            ? await app.request(`${base}/adoptions/${operationId}/revert`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: "{}",
+              })
+            : await app.request(`${base}/adoptions`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ operationId, manifestDigest: digest }),
+              });
       const body = (await response.json()) as Record<string, any>;
       const result: Record<string, unknown> = {
         scenario: next,
@@ -2717,7 +3048,7 @@ async function workingCopyRoutesFixture() {
             next === "lost-adopt",
         ),
       };
-      if (response.status === 200 && (next === "inspect" || next === "lost-inspect")) {
+      if (response.status === 200 && inspection) {
         result.adoptable = body.adoptable;
         result.explainsExclusions = String(body.explanation).includes(
           "chrome-launch, working-runtime.sqlite-shm",
@@ -2727,8 +3058,9 @@ async function workingCopyRoutesFixture() {
       }
       if (next.startsWith("lost")) {
         result.provisioned = provisioned;
-        if (response.status !== 200) result.message = body.message;
+        if (response.status !== 200 && !next.includes("child")) result.message = body.message;
       }
+      if (next.includes("child")) result.routedThroughChild = authorized.includes(childSessionId);
       results.push(result);
     }
     console.log(JSON.stringify(results));
@@ -2737,3 +3069,72 @@ async function workingCopyRoutesFixture() {
     await server.stop(true);
   }
 }
+
+describe("an announced agent update that closes a Connected Machine's browsers", () => {
+  const machineId = "33333333-3333-4333-8333-333333333333";
+  const onMachine = { session: { placement: { kind: "connected_machine", sandboxId: machineId } } };
+  const grant = (principalKind: AccessGrant["principalKind"]): AccessGrant => ({
+    accountId: "11111111-1111-4111-8111-111111111111",
+    workspaceId: "22222222-2222-4222-8222-222222222222",
+    subjectId: "subject",
+    permissions: [],
+    principalKind,
+  });
+  const lookups: string[] = [];
+  const lookup = async (_db: unknown, workspaceId: string, sandboxId: string) => {
+    lookups.push(`${workspaceId}:${sandboxId}`);
+    return "Closing.";
+  };
+
+  test("is told to an agent's browser tools, never to a person's viewer", async () => {
+    const notice = (principalKind: AccessGrant["principalKind"], record = onMachine) =>
+      agentBrowserClosingNotice(
+        {} as never,
+        grant(principalKind),
+        "workspace",
+        record as never,
+        lookup as never,
+      );
+    expect(await notice("agent_attempt")).toBe("Closing.");
+    expect(lookups).toEqual([`workspace:${machineId}`]);
+    expect(await notice("human_session")).toBeNull();
+    expect(await notice("api_key")).toBeNull();
+    expect(await notice("service")).toBeNull();
+    expect(
+      await notice("agent_attempt", {
+        session: { placement: { kind: "sandbox_group", sandboxGroupId: machineId } as never },
+      }),
+    ).toBeNull();
+    expect(lookups).toHaveLength(1);
+    // A failed read never fails the browser step.
+    expect(
+      await agentBrowserClosingNotice(
+        {} as never,
+        grant("agent_attempt"),
+        "workspace",
+        onMachine as never,
+        (async () => {
+          throw new Error("database unavailable");
+        }) as never,
+      ),
+    ).toBeNull();
+  });
+
+  test("reaches every observation an agent gets: observe, select and action receipts", async () => {
+    const source = await readFile(routeUrl, "utf8");
+    const route = (path: string) => {
+      const start = source.indexOf(path);
+      expect(start).toBeGreaterThanOrEqual(0);
+      return source.slice(start, source.indexOf("\n  app.", start + path.length));
+    };
+    for (const path of [
+      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/targets/:targetId/select"',
+      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/targets/:targetId/observation"',
+      '"/v1/workspaces/:workspaceId/browser-sessions/:browserSessionId/actions"',
+    ]) {
+      const handler = route(path);
+      expect(handler).toContain("agentBrowserClosingNotice(deps.db, grant, workspaceId, record)");
+      expect(handler).toContain("withBrowserClosingNotice(");
+    }
+  });
+});

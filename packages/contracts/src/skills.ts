@@ -6,6 +6,8 @@ export {
   parseLenientSkillFrontmatter,
   parseSkillFrontmatter,
   readSkillMetadata,
+  SKILL_DECLARED_TOOLS_MAX,
+  skillDeclaredTools,
   SkillFrontmatterError,
   type LenientSkillFrontmatter,
 } from "./skill-metadata";
@@ -27,6 +29,11 @@ export const SkillActor = /* @__PURE__ */ defineSchema(() =>
       kind: z.literal("human"),
       subjectId: primitives.nonEmptyString,
       principalKind: z.literal("human_session"),
+    }),
+    z.object({
+      kind: z.literal("organization_api_key"),
+      subjectId: primitives.nonEmptyString,
+      principalKind: z.literal("api_key"),
     }),
     z.object({
       kind: z.literal("agent"),
@@ -89,6 +96,13 @@ export type SkillSaveInput = SkillWriteContext & {
   files: SkillFile[];
   scope?: SkillScope;
   reason: string;
+  /**
+   * "follow": a person's save that takes the mode Agent learning gives its
+   * destination, as an agent's save does (Review first leaves it pending, Off
+   * refuses it). Sent for Skills a connected agent uploads.
+   */
+  learningPolicy?: "follow";
+  initialReach?: OrganizationSkillReach;
 };
 export type SkillRevisionInput = SkillWriteContext & {
   removalOperationId?: string | undefined;
@@ -192,6 +206,13 @@ export const OrganizationSkillReach = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type OrganizationSkillReach = z.infer<typeof OrganizationSkillReach>;
+/** Direct backend requests only; the agent-facing Skill save contract is unchanged. */
+export const SaveOrganizationSkillRequest = /* @__PURE__ */ defineSchema(() =>
+  SaveWorkspaceSkillRequest.omit({ scope: true }).extend({
+    initialReach: OrganizationSkillReach.optional(),
+  }),
+);
+export type SaveOrganizationSkillRequest = z.infer<typeof SaveOrganizationSkillRequest>;
 /** `PUT .../skills/content/:skillId/reach`: organization Skills only. */
 export const UpdateOrganizationSkillReachRequest = OrganizationSkillReach;
 export type UpdateOrganizationSkillReachRequest = OrganizationSkillReach;

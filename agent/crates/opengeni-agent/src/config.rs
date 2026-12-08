@@ -85,17 +85,46 @@ pub fn config_dir() -> Result<PathBuf, ConfigError> {
     Ok(home.join(".config").join("opengeni").join("agent"))
 }
 
-/// Best-effort home-directory resolution without pulling in an extra crate.
+/// The account's home directory: `$HOME`, then `%USERPROFILE%`, then the
+/// operating system's own record for the account. A program that starts
+/// processes with a cleared environment (an automation tool launching Chrome,
+/// which then starts the browser native host) must not hide the agent's config.
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
+    home_dir_from(|name| std::env::var_os(name), account_home)
+}
+
+fn home_dir_from(
+    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+    account: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .find_map(|name| variable(name).filter(|home| !home.is_empty()))
         .map(PathBuf::from)
-        .or_else(|| {
-            // Windows fallback.
-            std::env::var_os("USERPROFILE")
-                .filter(|h| !h.is_empty())
-                .map(PathBuf::from)
-        })
+        .or_else(account)
+}
+
+/// The current account's home directory as the operating system records it,
+/// independent of the process environment.
+#[cfg(unix)]
+pub(crate) fn account_home() -> Option<PathBuf> {
+    nix::unistd::User::from_uid(nix::unistd::getuid())
+        .ok()
+        .flatten()
+        .map(|user| user.dir)
+        .filter(|home| home.is_absolute())
+}
+
+/// The current account's profile directory as Windows records it,
+/// independent of the process environment.
+#[cfg(windows)]
+pub(crate) fn account_home() -> Option<PathBuf> {
+    opengeni_agent_windows_ffi::user_profile_dir()
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn account_home() -> Option<PathBuf> {
+    None
 }
 
 /// Directory containing one independently replaceable credential document per
@@ -215,6 +244,10 @@ pub struct StoredCredentials {
     pub relay_token: String,
     /// The minisign public key pinned for self-update verification (M11).
     pub update_pubkey: String,
+    /// Ed25519 keys control requests must be signed with (base64url). Empty
+    /// while the deployment does not enforce control signatures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control_verification_keys: Vec<String>,
     /// Whether the user consented to whole-machine access.
     pub consented_whole_machine: bool,
     /// Whether the user consented to screen capture + synthetic input.
@@ -254,6 +287,7 @@ impl StoredCredentials {
             // freshly-enrolled agent presents it on its first channel registration.
             relay_token: proto.relay_token,
             update_pubkey: proto.update_pubkey,
+            control_verification_keys: proto.control_verification_keys,
             consented_whole_machine: proto.consented_whole_machine,
             consented_screen_control: proto.consented_screen_control,
             update_channel: update_channel.into(),
@@ -521,6 +555,38 @@ pub(crate) mod tests {
     use super::*;
     use std::sync::{Mutex, MutexGuard};
 
+    #[test]
+    fn home_prefers_the_environment_then_the_account_record() {
+        let account = || Some(PathBuf::from("/accounts/me"));
+        assert_eq!(
+            home_dir_from(|_| None, account),
+            Some(PathBuf::from("/accounts/me"))
+        );
+        assert_eq!(
+            home_dir_from(|name| (name == "HOME").then(|| "".into()), account),
+            Some(PathBuf::from("/accounts/me")),
+            "an empty variable is no home"
+        );
+        assert_eq!(
+            home_dir_from(
+                |name| (name == "USERPROFILE").then(|| "/profiles/me".into()),
+                account
+            ),
+            Some(PathBuf::from("/profiles/me"))
+        );
+        assert_eq!(
+            home_dir_from(|_| Some("/home/me".into()), || None),
+            Some(PathBuf::from("/home/me"))
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_operating_system_names_the_account_home() {
+        let home = account_home().expect("the account has a home");
+        assert!(home.is_absolute(), "{}", home.display());
+    }
+
     /// `$OPENGENI_CONFIG_DIR` is process-global, so the config tests (which each
     /// point it at their own temp dir) must not run concurrently or they clobber
     /// each other. This mutex serializes them; each test holds the guard for its
@@ -549,6 +615,7 @@ pub(crate) mod tests {
             relay_url: "https://relay.example".to_string(),
             relay_token: "agent-relay-token".to_string(),
             update_pubkey: "RWQ...".to_string(),
+            control_verification_keys: Vec::new(),
             consented_whole_machine: true,
             consented_screen_control: false,
             update_channel: "stable".to_string(),
@@ -659,6 +726,7 @@ pub(crate) mod tests {
             nats_urls: vec!["tls://x:4222".to_string()],
             relay_url: "https://r".to_string(),
             relay_token: "ogr_producer".to_string(),
+            control_verification_keys: Vec::new(),
             update_pubkey: "k".to_string(),
             consented_whole_machine: true,
             consented_screen_control: true,

@@ -23,13 +23,20 @@ import { RailProvider } from "@opengeni/react/app/components/rail/rail-context";
 import { ActionsProvider } from "@opengeni/react/app/lib/actions/actions-provider";
 import { DesktopThisComputerProvider } from "@opengeni/react/app/components/desktop/this-computer";
 import { AppShotCoordinator } from "@opengeni/react/app/components/desktop/app-shots";
-import { desktopCapability } from "@opengeni/react/app/lib/desktop";
-import { resolveWorkspaceVoiceInputEnabled } from "@opengeni/contracts";
 import { RailShell } from "@/components/rail/rail-shell";
 import { webSecretsUi } from "@opengeni/react/app/lib/secrets-ui";
 import { workspaceManagementLocation } from "@opengeni/react/app/lib/workspace-management-location";
 import { OrganizationWorkspaceAdministrationBoundary } from "@/components/settings/organization-workspace-administration";
 import { Button } from "@opengeni/react/ui/button";
+import { ConfirmDialog } from "@opengeni/react/ui/confirm-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@opengeni/react/ui/dialog";
 import { WorkspaceTenantBoundary } from "@opengeni/react/app/components/workspace-tenant-boundary";
 import { WorkspaceUnavailableRoute } from "@/routes/workspace-unavailable";
 import { useAppContext, type AppContextValue } from "@opengeni/react/app/app-context";
@@ -52,12 +59,6 @@ import type { SlackUserLinkAccessRequest } from "@opengeni/react/app/types";
 const LazyWorkspaceManagementShell = lazy(() =>
   import("@/components/settings/workspace-settings-shell").then((module) => ({
     default: module.WorkspaceManagementShell,
-  })),
-);
-// Only the desktop app has a dictation shortcut, so other pages never load it.
-const LazyDesktopDictationHost = lazy(() =>
-  import("@opengeni/react/desktop-dictation").then((module) => ({
-    default: module.DesktopDictationHost,
   })),
 );
 function WorkspaceManagementShell(props: ComponentProps<typeof LazyWorkspaceManagementShell>) {
@@ -107,11 +108,41 @@ function emptySlackAccessState(): SlackAccessState {
   return { request: null, error: null, busy: false };
 }
 
-export function SlackLinkAccessRequiredDescription({ workspaceName }: { workspaceName: string }) {
-  return (
+export function SlackLinkAccessRequiredDescription({
+  workspaceName,
+  slackAccountLabel = null,
+}: {
+  workspaceName: string;
+  slackAccountLabel?: string | null | undefined;
+}) {
+  return slackAccountLabel ? (
+    <>
+      You need access to <strong>{workspaceName}</strong> to connect the Slack account{" "}
+      <strong>{slackAccountLabel}</strong>.
+    </>
+  ) : (
     <>
       You need access to <strong>{workspaceName}</strong> to connect your Slack account.
     </>
+  );
+}
+
+/**
+ * Names the Slack account a link would attach to the signed-in person. A link
+ * can come from someone else, so nothing is linked until they confirm it.
+ */
+export function SlackLinkConfirmationDescription({
+  slackAccountLabel,
+}: {
+  slackAccountLabel: string | null | undefined;
+}) {
+  return slackAccountLabel ? (
+    <>
+      Link <strong className="font-medium text-fg">{slackAccountLabel}</strong> to your Opengeni
+      account.
+    </>
+  ) : (
+    "Link this Slack account to your Opengeni account."
   );
 }
 
@@ -130,7 +161,7 @@ export function SlackLinkPanel({
   linked: boolean;
   title: string;
   description: ReactNode;
-  action: ReactNode;
+  action?: ReactNode;
 }) {
   const Icon = linked ? CircleCheckIcon : LinkIcon;
   return (
@@ -145,9 +176,99 @@ export function SlackLinkPanel({
         />
         <h1 className="text-base font-semibold">{title}</h1>
         <p className="mt-2 text-sm leading-5 text-fg-muted">{description}</p>
-        <div className="mt-4 flex flex-wrap justify-center gap-2">{action}</div>
+        {action ? <div className="mt-4 flex flex-wrap justify-center gap-2">{action}</div> : null}
       </div>
     </section>
+  );
+}
+
+/**
+ * For someone who can already use the workspace: a link they opened is linked
+ * only after they confirm which Slack account it is, since the link may have
+ * come from someone else.
+ */
+export function SlackLinkConfirmDialog({
+  request,
+  busy,
+  error,
+  onLink,
+  onCancel,
+}: {
+  request: SlackUserLinkAccessRequest | null;
+  busy: boolean;
+  error: string | null;
+  onLink: () => Promise<void>;
+  onCancel: () => void;
+}) {
+  return (
+    <ConfirmDialog
+      open={request?.status === "prepared" && request.canLink === true}
+      destructive={false}
+      onOpenChange={(open) => {
+        if (!open && !busy) onCancel();
+      }}
+      title="Link your Slack account?"
+      description={
+        <SlackLinkConfirmationDescription slackAccountLabel={request?.slackAccountLabel} />
+      }
+      confirmLabel="Link account"
+      confirmDisabled={busy}
+      onConfirm={async () => {
+        await onLink();
+        // The dialog closes once the request reads as linked.
+        return false;
+      }}
+    >
+      {error ? (
+        <p role="alert" className="text-sm text-danger">
+          {error}
+        </p>
+      ) : null}
+    </ConfirmDialog>
+  );
+}
+
+export const SLACK_LINK_LINKED_TITLE = "Linked.";
+export const SLACK_LINK_LINKED_DESCRIPTION = "Go back to Slack and ask again.";
+
+/**
+ * After a Slack account is linked, for someone without access to the link's
+ * workspace: it stays on screen, since Slack is where they continue.
+ */
+export function SlackLinkLinkedPanel() {
+  return (
+    <SlackLinkPanel
+      linked
+      title={SLACK_LINK_LINKED_TITLE}
+      description={SLACK_LINK_LINKED_DESCRIPTION}
+    />
+  );
+}
+
+/** The same outcome for someone in the workspace, over the workspace they're in. */
+export function SlackLinkLinkedDialog({ open, onDone }: { open: boolean; onDone: () => void }) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onDone();
+      }}
+    >
+      <DialogContent showCloseButton={false} className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 text-base">
+            <CircleCheckIcon aria-hidden className="size-5 text-status-idle" />
+            {SLACK_LINK_LINKED_TITLE}
+          </DialogTitle>
+          <DialogDescription>{SLACK_LINK_LINKED_DESCRIPTION}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" className="min-h-11" onClick={onDone}>
+            Done
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -174,6 +295,7 @@ export function WorkspaceShellRouteContent({
     captureWorkspaceInvocation,
     clearSlackLinkContinuation,
     client,
+    completeSlackLinkContinuation,
     ownsWorkspaceInvocation,
     preparePendingSlackLink,
     revalidatePrincipalAccess,
@@ -224,8 +346,13 @@ export function WorkspaceShellRouteContent({
   const workspaceStateReady = context.workspaceStateOwnerId === workspaceId;
 
   const hasSlackLinkContinuation = context.slackLinkContinuationWorkspaceId === workspaceId;
+  // Kept by the app, so it survives the access revalidation after linking.
+  const slackLinked = context.slackLinkLinkedWorkspaceId === workspaceId;
   const hasNarrowSlackFlow =
-    hasSlackLinkContinuation || slackAccessRequest !== null || slackAccessError !== null;
+    hasSlackLinkContinuation ||
+    slackLinked ||
+    slackAccessRequest !== null ||
+    slackAccessError !== null;
 
   useEffect(() => {
     activeSlackOperation.current = null;
@@ -236,14 +363,18 @@ export function WorkspaceShellRouteContent({
   const completeSlackAccess = useCallback(
     (operation: WorkspaceOperationIdentity): boolean => {
       if (!ownsSlackOperation(operation)) return false;
-      toast.success("Slack identity linked", {
-        description: "You can return to Slack and invoke Opengeni again.",
-      });
-      clearSlackLinkContinuation();
+      if (completeSlackLinkContinuation) completeSlackLinkContinuation(workspaceId);
+      else clearSlackLinkContinuation();
       revalidatePrincipalAccess();
       return true;
     },
-    [clearSlackLinkContinuation, ownsSlackOperation, revalidatePrincipalAccess],
+    [
+      clearSlackLinkContinuation,
+      completeSlackLinkContinuation,
+      ownsSlackOperation,
+      revalidatePrincipalAccess,
+      workspaceId,
+    ],
   );
 
   const refreshSlackAccess = useCallback(
@@ -381,6 +512,9 @@ export function WorkspaceShellRouteContent({
       );
       if (!ownsSlackOperation(operation)) return;
       updateSlackAccess(workspaceId, (current) => ({ ...current, request }));
+      if (request.status === "completed") {
+        completeSlackAccess(operation);
+      }
     } catch (error) {
       if (ownsSlackOperation(operation)) {
         updateSlackAccess(workspaceId, (current) => ({
@@ -400,7 +534,11 @@ export function WorkspaceShellRouteContent({
     }
   }
 
-  async function cancelSlackAccess() {
+  /**
+   * Cancel the request. In the narrow flow there is no workspace to stay in,
+   * so it goes home; someone already in the workspace (`stay`) stays there.
+   */
+  async function cancelSlackAccess(options?: { stay?: boolean }) {
     if (
       !slackAccessRequest ||
       (slackAccessRequest.status !== "prepared" && slackAccessRequest.status !== "pending")
@@ -419,6 +557,10 @@ export function WorkspaceShellRouteContent({
       if (!ownsSlackOperation(operation)) return;
       clearSlackLinkContinuation();
       if (!ownsSlackOperation(operation)) return;
+      if (options?.stay) {
+        updateSlackAccess(workspaceId, () => emptySlackAccessState());
+        return;
+      }
       await navigate({ to: "/", replace: true });
     } catch (error) {
       if (ownsSlackOperation(operation)) {
@@ -518,38 +660,18 @@ export function WorkspaceShellRouteContent({
           aria-label="Slack workspace access"
           className="flex min-h-full items-center justify-center bg-canvas p-4"
         >
-          {!slackAccessRequest && !slackAccessError ? (
+          {slackLinked || (slackAccessRequest?.status === "completed" && !slackAccessError) ? (
+            <SlackLinkLinkedPanel />
+          ) : !slackAccessRequest && !slackAccessError ? (
             <LoadingPanel label="Checking Slack access" />
-          ) : slackAccessRequest?.status === "completed" && !slackAccessError ? (
-            <SlackLinkPanel
-              linked
-              title="Slack account linked"
-              description="You can go back to Slack."
-              action={
-                <Button asChild type="button" variant="outline">
-                  <Link to="/" onClick={context.clearSlackLinkContinuation}>
-                    Open Opengeni
-                  </Link>
-                </Button>
-              }
-            />
-          ) : slackAccessRequest?.status === "prepared" &&
-            slackAccessRequest.organizationMemberLink ? (
+          ) : slackAccessRequest?.status === "prepared" && slackAccessRequest.canLink ? (
             <SlackLinkPanel
               linked={false}
               title="Link your Slack account"
               description={
-                slackAccessRequest.organizationMemberLink.slackAccountLabel ? (
-                  <>
-                    Link{" "}
-                    <strong className="font-medium text-fg">
-                      {slackAccessRequest.organizationMemberLink.slackAccountLabel}
-                    </strong>{" "}
-                    to your Opengeni account.
-                  </>
-                ) : (
-                  "Link this Slack account to your Opengeni account."
-                )
+                <SlackLinkConfirmationDescription
+                  slackAccountLabel={slackAccessRequest.slackAccountLabel}
+                />
               }
               action={
                 <>
@@ -578,7 +700,16 @@ export function WorkspaceShellRouteContent({
                   ? "Access requested"
                   : "Workspace access required"
               }
-              description={<SlackLinkAccessRequiredDescription workspaceName={workspaceName} />}
+              description={
+                <SlackLinkAccessRequiredDescription
+                  workspaceName={workspaceName}
+                  slackAccountLabel={
+                    slackAccessRequest?.status === "prepared"
+                      ? slackAccessRequest.slackAccountLabel
+                      : null
+                  }
+                />
+              }
               action={
                 <div className="flex flex-wrap justify-center gap-2">
                   {slackAccessRequest?.status === "prepared" ? (
@@ -621,13 +752,23 @@ export function WorkspaceShellRouteContent({
   }
 
   return (
-    <AuthorizedWorkspaceShell
-      context={context}
-      workspaceId={workspaceId}
-      onMount={onAuthorizedShellMount}
-    >
-      <Outlet />
-    </AuthorizedWorkspaceShell>
+    <>
+      <SlackLinkConfirmDialog
+        request={slackAccessRequest}
+        busy={slackAccessBusy}
+        error={slackAccessError}
+        onLink={linkSlackAccount}
+        onCancel={() => void cancelSlackAccess({ stay: true })}
+      />
+      <SlackLinkLinkedDialog open={slackLinked} onDone={context.clearSlackLinkContinuation} />
+      <AuthorizedWorkspaceShell
+        context={context}
+        workspaceId={workspaceId}
+        onMount={onAuthorizedShellMount}
+      >
+        <Outlet />
+      </AuthorizedWorkspaceShell>
+    </>
   );
 }
 
@@ -668,17 +809,8 @@ function AuthorizedWorkspaceShell({
       <SecretsUiProvider value={webSecretsUi}>
         <DesktopThisComputerProvider workspaceId={workspaceId}>
           <AppShotCoordinator workspaceId={workspaceId} />
-          {/* In the desktop app, the dictation shortcut records here and the
-          app types the text into whatever app has the cursor. */}
-          {desktopCapability("dictation") ? (
-            <Suspense fallback={null}>
-              <LazyDesktopDictationHost
-                client={context.client}
-                workspaceId={workspaceId}
-                enabled={resolveWorkspaceVoiceInputEnabled(activeWorkspace?.settings) ?? true}
-              />
-            </Suspense>
-          ) : null}
+          {/* The desktop app's dictation shortcut records above the workspace
+          pages (in the root), so switching workspace never stops it. */}
           {/* Settings mode swaps the rail: workspace and organization settings
           share one settings shell that draws the settings rail, and "Back to
           sessions" returns to the main rail. */}

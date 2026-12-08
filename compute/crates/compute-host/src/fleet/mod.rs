@@ -34,6 +34,7 @@ mod listen;
 mod lossy;
 mod pointers;
 mod record;
+pub mod stopped;
 mod tls;
 
 use std::net::SocketAddr;
@@ -58,8 +59,8 @@ pub use fence::{
 pub use gate::Admission;
 pub use gate::{LeaseGate, boot_now, slept};
 pub use guard::{
-    Fence, Freezes, GuardConfig, STEP as GUARD_STEP, Said, guard_ready, hold_lock, keep_resident,
-    ready_lock, run_guard,
+    Fence, Freezes, GOING_DOWN_WITHIN, GuardConfig, STEP as GUARD_STEP, Said, Stop, guard_ready,
+    hold_lock, keep_resident, machine_going_down, ready_lock, run_guard,
 };
 pub use lease::{terms_of, wire_terms};
 pub use leased::Leased;
@@ -376,7 +377,7 @@ impl FleetConfig {
             guest: self.guest,
         };
         tokio::select! {
-            result = renewer.run() => result,
+            result = renewer.run_apart() => result,
             result = listen::listen(listener, listening) => result.context("serving the control service"),
         }
     }

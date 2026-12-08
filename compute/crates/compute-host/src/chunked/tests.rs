@@ -1,4 +1,6 @@
+use std::fs;
 use std::io::{Seek, SeekFrom, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -110,10 +112,12 @@ async fn a_former_owner_writes_nothing_once_a_later_one_claims_the_copy() {
             receipt: receipt.clone(),
             memory: true,
             disk_bytes: CHUNK_BYTES,
-            // What it was saved with: its memory's length from its manifest.
+            // What it was saved with: its memory's length from its manifest,
+            // and the runtime that made it.
             made_at: MadeAt {
                 vcpus: Some(VCPUS),
                 memory_bytes: Some(CHUNK_BYTES),
+                runtime: Some(RUNTIME.to_owned()),
             },
         }
     );
@@ -1049,6 +1053,17 @@ struct Counted {
     inner: InMemory,
     reads: std::sync::atomic::AtomicUsize,
     writes: std::sync::atomic::AtomicUsize,
+    /// Done before the next pack is written, once.
+    before_pack: BeforePack,
+}
+
+#[derive(Default)]
+struct BeforePack(std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>);
+
+impl std::fmt::Debug for BeforePack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BeforePack")
+    }
 }
 
 impl Counted {
@@ -1056,6 +1071,12 @@ impl Counted {
     fn take(&self) -> (usize, usize) {
         use std::sync::atomic::Ordering::SeqCst;
         (self.reads.swap(0, SeqCst), self.writes.swap(0, SeqCst))
+    }
+
+    /// Does `work` before the next pack is written, as a sweep's taking
+    /// stock while an archive uploads would.
+    fn before_pack(&self, work: impl std::future::Future<Output = ()> + Send + 'static) {
+        *self.before_pack.0.lock().unwrap() = Some(Box::pin(work));
     }
 }
 
@@ -1081,6 +1102,12 @@ impl ObjectStore for Counted {
         if is_chunk(location) {
             self.writes
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        if location.as_ref().contains("/packs/") {
+            let work = self.before_pack.0.lock().unwrap().take();
+            if let Some(work) = work {
+                work.await;
+            }
         }
         self.inner.put_opts(location, payload, opts).await
     }
@@ -1157,9 +1184,47 @@ async fn stored_image(dir: &Path) -> (PathBuf, ImageId, Arc<Counted>, Chunked) {
     let backend = Arc::new(Counted::default());
     let store =
         Chunked::new(ChunkStore::new(backend.clone(), ObjectPath::from("t")).with_packs(false));
-    let image = store.put_rootfs(&path).await.unwrap();
+    let image = store.put_rootfs(&path, None).await.unwrap();
     backend.take();
     (path, image, backend, store)
+}
+
+/// An image built over the one before shares its unchanged chunks at the
+/// same offsets (ADR 40): fetched with the one before as its seed, only
+/// the chunks that changed are downloaded (ADR 41).
+#[tokio::test]
+async fn an_image_fetched_over_the_one_before_downloads_only_what_changed() {
+    use crate::store::Store as _;
+    let dir = tempfile::tempdir().unwrap();
+    let (before, _, backend, store) = stored_image(dir.path()).await;
+    let next = dir.path().join("next");
+    sparse(
+        &next,
+        at_chunk(4, 0),
+        &[
+            (at_chunk(0, 1), b"boot"),
+            (at_chunk(1, 2), b"LIBS"),
+            (at_chunk(2, 3), b"etc"),
+            (at_chunk(3, 4), b"usr"),
+        ],
+    );
+    let image = store.put_rootfs(&next, None).await.unwrap();
+    backend.take();
+
+    let fetched = dir.path().join("fetched");
+    assert!(
+        store
+            .fetch_image(image, &fetched, Some(&before))
+            .await
+            .unwrap()
+    );
+    assert_eq!(fs::read(&fetched).unwrap(), fs::read(&next).unwrap());
+    assert_eq!(backend.take().0, 1, "only the changed chunk is downloaded");
+
+    let whole = dir.path().join("whole");
+    assert!(store.fetch_image(image, &whole, None).await.unwrap());
+    assert_eq!(fs::read(&whole).unwrap(), fs::read(&next).unwrap());
+    assert_eq!(backend.take().0, 4, "without a seed, every chunk with data");
 }
 
 /// The files of a sandbox whose disk was made from `image` at `path`, as
@@ -1400,6 +1465,7 @@ async fn an_archive_holds_what_it_stores_until_it_publishes() {
         .archive_once(sandbox, save(), &saved, &CancellationToken::new())
         .await
         .unwrap()
+        .expect("no sweep took stock")
         .stored()
         .unwrap();
     assert_eq!(held.len(), 2, "both chunks, not the zeros");

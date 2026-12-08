@@ -8,15 +8,21 @@
 //! ```text
 //! opengeni-speakers diarize --models DIR [--threads N] [--min-speakers N]
 //!     [--max-speakers N] [--threshold D] [--merge-threshold D] [--step S]
+//!     [--clustering vbx|ahc] [--plda DIR] [--vbx-init D] [--fa F] [--fb F]
 //!     < audio.f32
 //! opengeni-speakers embed --models DIR --segments FILE < audio.f32
 //! opengeni-speakers align --models DIR --words FILE [--threads N] < audio.f32
+//! opengeni-speakers align-serve --models DIR [--threads N] [--sessions N]
 //! opengeni-speakers describe MODEL.onnx
 //! ```
 //!
 //! `--models DIR` holds `segmentation.onnx` (pyannote segmentation 3.0) and
 //! `embedding.onnx` (a speaker-embedding model exported for sherpa-onnx);
 //! `--segmentation` and `--embedding` name the files directly instead.
+//! When it also holds the PLDA trained for that embedding model
+//! (`xvec_transform.npz` and `plda.npz`), `diarize` clusters with VBx;
+//! otherwise, or with `--clustering ahc`, it cuts the dendrogram at
+//! `--threshold`.
 //! `align` reads `alignment.onnx` (Omnilingual ASR CTC) and
 //! `alignment-tokens.txt` from the same directory, and a JSON array of the
 //! transcript's words from `--words`.
@@ -32,12 +38,13 @@ mod cluster;
 mod diarize;
 mod fbank;
 mod models;
+mod vbx;
 
 use diarize::{Options, SAMPLE_RATE};
 use models::{Embedder, Result, Segmentation, normalized};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -51,7 +58,7 @@ fn parse_args() -> Result<Args> {
     let mut raw = std::env::args().skip(1);
     let command = raw
         .next()
-        .ok_or("usage: opengeni-speakers diarize|embed|align|describe ...")?;
+        .ok_or("usage: opengeni-speakers diarize|embed|align|align-serve|describe ...")?;
     let mut values = HashMap::new();
     let mut positional = Vec::new();
     while let Some(arg) = raw.next() {
@@ -91,6 +98,22 @@ impl Args {
             .or_else(|| std::env::var("OPENGENI_SPEAKER_MODELS").ok())
             .ok_or(format!("give --models DIR or --{name} FILE"))?;
         Ok(PathBuf::from(dir).join(format!("{name}.onnx")))
+    }
+    /// `--plda DIR`, else the models directory when it holds the PLDA.
+    fn plda_dir(&self) -> Option<PathBuf> {
+        if let Some(path) = self.values.get("plda") {
+            return Some(PathBuf::from(path));
+        }
+        let plda = PathBuf::from(
+            self.values
+                .get("models")
+                .cloned()
+                .or_else(|| std::env::var("OPENGENI_SPEAKER_MODELS").ok())?,
+        );
+        vbx::PLDA_FILES
+            .iter()
+            .all(|name| plda.join(name).is_file())
+            .then_some(plda)
     }
     /// `--threads`, else `default` capped at the machine's cores.
     fn threads(&self, default: usize) -> Result<usize> {
@@ -149,12 +172,22 @@ fn decode_pcm(mut input: impl Read) -> Result<Vec<f32>> {
 fn embedders(
     env: &ort::environment::Environment,
     args: &Args,
+    name: &str,
     threads: usize,
 ) -> Result<Vec<Embedder>> {
-    let path = args.model("embedding")?;
+    let path = args.model(name)?;
     (0..threads)
         .map(|_| Embedder::load(env, &path, 1))
         .collect()
+}
+
+/// The model that tells speakers apart: `diarization-embedding.onnx` when
+/// the models include one, else the voice model `embedding.onnx` itself.
+fn scan_model(args: &Args) -> &'static str {
+    match args.model("diarization-embedding") {
+        Ok(path) if path.is_file() => "diarization-embedding",
+        _ => "embedding",
+    }
 }
 
 #[derive(Serialize)]
@@ -178,7 +211,7 @@ fn run_diarize(args: &Args) -> Result<String> {
         .build()
         .map_err(|e| e.to_string())?;
     let mut segmentation = Segmentation::load(&env, &args.model("segmentation")?, threads)?;
-    let mut embedders = embedders(&env, args, threads)?;
+    let mut embedders = embedders(&env, args, scan_model(args), threads)?;
     let audio = read_audio(args)?;
     let defaults = Options::default();
     let options = Options {
@@ -195,6 +228,25 @@ fn run_diarize(args: &Args) -> Result<String> {
         min_clean_seconds: args.get("min-clean")?.unwrap_or(defaults.min_clean_seconds),
         min_turn_seconds: args.get("min-turn")?.unwrap_or(defaults.min_turn_seconds),
         min_gap_seconds: args.get("min-gap")?.unwrap_or(defaults.min_gap_seconds),
+        vbx_init_threshold: args.get("vbx-init")?.unwrap_or(defaults.vbx_init_threshold),
+        vbx: vbx::VbxOptions {
+            fa: args.get("fa")?.unwrap_or(defaults.vbx.fa),
+            fb: args.get("fb")?.unwrap_or(defaults.vbx.fb),
+            max_iters: defaults.vbx.max_iters,
+        },
+    };
+    // VBx when a PLDA for the scan model is at hand (`--plda DIR`, or in the
+    // models directory); `--clustering ahc` keeps the cut.
+    let plda = match args.values.get("clustering").map(String::as_str) {
+        Some("ahc") => None,
+        Some("vbx") | None => match args.plda_dir() {
+            Some(dir) => Some(vbx::Plda::load(&dir)?),
+            None if args.values.get("clustering").is_some() => {
+                return Err("--clustering vbx needs a PLDA: give --plda DIR".into());
+            }
+            None => None,
+        },
+        Some(other) => return Err(format!("--clustering: no method {other:?}")),
     };
     // A growing recording is scanned as it arrives (`--scan-only`), keeping
     // its windows in `--cache-out`; a later run takes them from `--cache-in`
@@ -231,7 +283,14 @@ fn run_diarize(args: &Args) -> Result<String> {
         })
         .map_err(|e| e.to_string());
     }
-    let result = diarize::diarize_scanned(&segmentation, &audio, &options, scanned)?;
+    let mut result =
+        diarize::diarize_scanned(&segmentation, &audio, &options, plda.as_ref(), scanned)?;
+    if scan_model(args) != "embedding" {
+        // Voices are recognised across recordings in the voice model's space.
+        drop(embedders);
+        let mut voices = crate::embedders(&env, args, "embedding", threads)?;
+        diarize::voice_vectors(&mut voices, &audio, &mut result)?;
+    }
     let output = DiarizeOutput {
         result: &result,
         audio_ms,
@@ -256,7 +315,8 @@ struct ScanOutput {
 /// What a window's scan depends on: both models and the settings that shape
 /// windows and embeddings. A cache made under anything else is not reused.
 fn cache_fingerprint(args: &Args, segmentation: &Segmentation, options: &Options) -> Result<u64> {
-    const VERSION: u64 = 1;
+    // 2: embeddings are kept as the model gives them, not unit length.
+    const VERSION: u64 = 2;
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let mut add = |bytes: &[u8]| {
         for byte in bytes {
@@ -265,7 +325,7 @@ fn cache_fingerprint(args: &Args, segmentation: &Segmentation, options: &Options
         }
     };
     add(&VERSION.to_le_bytes());
-    for name in ["segmentation", "embedding"] {
+    for name in ["segmentation", scan_model(args)] {
         let path = args.model(name)?;
         let bytes =
             std::fs::read(&path).map_err(|error| format!("reading {}: {error}", path.display()))?;
@@ -321,7 +381,7 @@ fn run_embed(args: &Args) -> Result<String> {
         .with_name("opengeni-speakers")
         .build()
         .map_err(|e| e.to_string())?;
-    let mut embedders = embedders(&env, args, threads)?;
+    let mut embedders = embedders(&env, args, "embedding", threads)?;
     let audio = read_audio(args)?;
     let to_sample = |ms: u64| ((ms as usize) * SAMPLE_RATE / 1000).min(audio.len());
     let mut labels: Vec<String> = Vec::new();
@@ -359,6 +419,7 @@ fn run_embed(args: &Args) -> Result<String> {
         }
         let weights: Vec<f32> = jobs.iter().map(|piece| piece.len() as f32).collect();
         let vectors = diarize::embed_all(&mut embedders, jobs.len(), |index| &jobs[index])?;
+        let vectors: Vec<Vec<f32>> = vectors.into_iter().map(normalized).collect();
         let mut sum = vec![0f32; vectors[0].len()];
         for (vector, weight) in vectors.iter().zip(&weights) {
             for (total, value) in sum.iter_mut().zip(vector) {
@@ -382,30 +443,47 @@ struct AlignOutput {
     elapsed_ms: u64,
 }
 
-/// Word timings for a transcript that came without them.
-fn run_align(args: &Args) -> Result<String> {
-    let started = Instant::now();
-    let threads = args.threads(usize::MAX)?;
-    let file = args.values.get("words").ok_or("--words FILE is needed")?;
-    let words: Vec<String> = serde_json::from_slice(
-        &std::fs::read(file).map_err(|error| format!("reading {file}: {error}"))?,
-    )
-    .map_err(|error| format!("{file}: {error}"))?;
+/// The aligner's model and vocabulary, from `--models` or named directly.
+fn load_aligner(args: &Args, env: &ort::environment::Environment) -> Result<align::Aligner> {
+    load_aligner_with(args, env, args.threads(usize::MAX)?)
+}
+
+fn load_aligner_with(
+    args: &Args,
+    env: &ort::environment::Environment,
+    threads: usize,
+) -> Result<align::Aligner> {
     let model = args.model("alignment")?;
     let tokens = match args.values.get("tokens") {
         Some(path) => PathBuf::from(path),
         None => model.with_file_name("alignment-tokens.txt"),
     };
-    let env = ort::init()
+    align::Aligner::load(env, &model, &tokens, threads)
+}
+
+fn environment() -> Result<ort::environment::Environment> {
+    ort::init()
         .with_name("opengeni-speakers")
         .build()
-        .map_err(|e| e.to_string())?;
-    let mut aligner = align::Aligner::load(&env, &model, &tokens, threads)?;
+        .map_err(|e| e.to_string())
+}
+
+fn open(path: &str) -> Result<std::fs::File> {
+    std::fs::File::open(path).map_err(|error| format!("reading {path}: {error}"))
+}
+
+/// Word timings for a transcript that came without them.
+fn run_align(args: &Args) -> Result<String> {
+    let started = Instant::now();
+    let file = args.values.get("words").ok_or("--words FILE is needed")?;
+    let words: Vec<String> = serde_json::from_slice(
+        &std::fs::read(file).map_err(|error| format!("reading {file}: {error}"))?,
+    )
+    .map_err(|error| format!("{file}: {error}"))?;
+    let env = environment()?;
+    let aligner = load_aligner(args, &env)?;
     let result = match args.values.get("input") {
-        Some(path) => aligner.align(
-            std::fs::File::open(path).map_err(|error| format!("reading {path}: {error}"))?,
-            &words,
-        )?,
+        Some(path) => aligner.align(open(path)?, &words)?,
         None => aligner.align(std::io::stdin().lock(), &words)?,
     };
     let output = AlignOutput {
@@ -415,12 +493,146 @@ fn run_align(args: &Args) -> Result<String> {
     serde_json::to_string(&output).map_err(|e| e.to_string())
 }
 
+/// One request to `align-serve`: a transcript's words and the audio they
+/// were heard in, as 16 kHz mono f32 PCM: a file (`input`), or what a
+/// decoder writes to its stdout (`decode`, its command line), so no decoded
+/// copy of the audio is written to disk.
+#[derive(Deserialize)]
+struct AlignRequest {
+    words: Vec<String>,
+    input: Option<String>,
+    decode: Option<Vec<String>>,
+}
+
+fn align_request(aligner: &align::Aligner, request: AlignRequest) -> Result<align::Alignment> {
+    match (request.input, request.decode) {
+        (Some(path), None) => aligner.align(open(&path)?, &request.words),
+        (None, Some(command)) => {
+            let (program, arguments) = command.split_first().ok_or("decode: no command")?;
+            let mut child = std::process::Command::new(program)
+                .args(arguments)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|error| format!("decode: {program}: {error}"))?;
+            let stdout = child.stdout.take().ok_or("decode: no stdout")?;
+            let mut stderr = child.stderr.take().ok_or("decode: no stderr")?;
+            let errors = std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = stderr.read_to_string(&mut text);
+                text
+            });
+            let aligned = aligner.align(stdout, &request.words);
+            // Reading stops early only on a failure; the decoder is not needed then.
+            if aligned.is_err() {
+                let _ = child.kill();
+            }
+            let status = child.wait().map_err(|error| format!("decode: {error}"))?;
+            let errors = errors.join().unwrap_or_default();
+            let aligned = aligned?;
+            if !status.success() {
+                let tail: String = errors.trim().chars().rev().take(400).collect();
+                let tail: String = tail.chars().rev().collect();
+                return Err(format!("the decoder failed ({status}): {tail}"));
+            }
+            Ok(aligned)
+        }
+        _ => Err("give either input or decode".into()),
+    }
+}
+
+/// The fewest threads an `align-serve` copy of the model gets.
+const SERVE_THREADS_PER_SESSION: usize = 4;
+
+/// Word timings for many transcripts from models loaded once, so a worker
+/// holds a fixed number of copies however many pieces it aligns. Each line
+/// on stdin is a JSON request `{"id", "words", "input" or "decode"}`; each
+/// answer is a JSON line with the same `id` and the alignment or an
+/// `error`, in the order they finish. `--sessions N` loads N copies that
+/// align N pieces at once, sharing the threads: one copy at a time keeps
+/// memory low, and a few copies get more from a large machine (4 copies of
+/// 4 threads align about 20% more than one of 16), up to one copy for each
+/// 4 threads. A `{"ready": true, "sessions": N}` line says how many copies
+/// are loaded. It ends when stdin does, after answering
+/// everything it was asked.
+fn run_align_serve(args: &Args) -> Result<String> {
+    let threads = args.threads(usize::MAX)?;
+    // More copies than a quarter of the threads only take memory.
+    let sessions = args
+        .get::<usize>("sessions")?
+        .unwrap_or(1)
+        .clamp(1, (threads / SERVE_THREADS_PER_SESSION).max(1));
+    let threads = (threads / sessions).max(1);
+    let env = environment()?;
+    let mut aligners = Vec::with_capacity(sessions);
+    for _ in 0..sessions {
+        aligners.push(load_aligner_with(args, &env, threads)?);
+    }
+    let stdout = std::sync::Mutex::new(std::io::stdout());
+    let answer = |line: serde_json::Value| {
+        if let Ok(mut out) = stdout.lock() {
+            // A closed stdout means the caller is gone; stdin ends next.
+            let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+        }
+    };
+    answer(serde_json::json!({ "ready": true, "sessions": sessions }));
+    let (send, receive) = std::sync::mpsc::sync_channel::<(serde_json::Value, String)>(0);
+    let receive = std::sync::Mutex::new(receive);
+    std::thread::scope(|scope| {
+        for aligner in &aligners {
+            let (receive, answer) = (&receive, &answer);
+            scope.spawn(move || {
+                loop {
+                    let next = match receive.lock() {
+                        Ok(receiver) => receiver.recv(),
+                        Err(_) => return,
+                    };
+                    let Ok((id, line)) = next else { return };
+                    let started = Instant::now();
+                    let result = serde_json::from_str::<AlignRequest>(&line)
+                        .map_err(|error| format!("bad request: {error}"))
+                        .and_then(|request| align_request(aligner, request));
+                    answer(match result {
+                        Ok(result) => {
+                            let mut value = serde_json::to_value(AlignOutput {
+                                result,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                            })
+                            .unwrap_or_default();
+                            value["id"] = id;
+                            value
+                        }
+                        Err(error) => serde_json::json!({ "id": id, "error": error }),
+                    });
+                }
+            });
+        }
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let id = serde_json::from_str::<serde_json::Value>(&line)
+                .ok()
+                .and_then(|value| value.get("id").cloned())
+                .unwrap_or(serde_json::Value::Null);
+            if send.send((id, line)).is_err() {
+                break;
+            }
+        }
+        drop(send);
+    });
+    Ok(serde_json::json!({ "done": true }).to_string())
+}
+
 fn run() -> Result<String> {
     let args = parse_args()?;
     match args.command.as_str() {
         "diarize" => run_diarize(&args),
         "embed" => run_embed(&args),
         "align" => run_align(&args),
+        "align-serve" => run_align_serve(&args),
         "describe" => {
             let path = args
                 .positional

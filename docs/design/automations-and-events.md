@@ -69,10 +69,32 @@ MCP source the trigger also holds the subscription arguments the server's
 4. **Matching happens when the event is stored.** In the same transaction,
    active triggers on that source are evaluated and matches are queued in the
    automation's **event inbox**. A dispatcher turns inbox rows into runs.
+   A dispatcher that claims runs to start keeps the automation due a minute
+   later (`dispatch_start_deadline_at`, migration 1916): if it dies before
+   starting them or recording that the start failed, the next claim returns
+   the same pending runs, and their producer keys make a repeated start one
+   run. The deadline never holds a new event back.
 5. **Run policy.** Per automation:
    - *Batching*: the dispatcher waits about 3 seconds after the first pending
      event so a burst (a push with many commits, a bulk edit) becomes one run.
      Every pending event goes into that run's occurrence, oldest first.
+   - *Per subject* (`runPerSubject`, migration 1873): pending events are split
+     by their subject (a pull request, an issue, a thread) and each subject
+     becomes its own run, ordered by its first event's arrival. A subject's
+     next run waits while its previous run of the same automation is still
+     being started or its chat is queued, running, recovering or waiting for
+     capacity, rechecked every 30 seconds and for at most two hours after that
+     run was created. A chat the dispatcher's workspace scope cannot read (an
+     Only me chat) counts as settled. Events without a subject share one run.
+     A once-automation takes every event in its one run.
+   - *Quiet period* (`quietSeconds`, 0 to 900): a run, or each subject's run,
+     starts once no new event for it arrived for that long, and at the latest
+     three times that after its first event, so a series of pushes becomes one
+     run. Without it the run starts about 3 seconds after the first event, as
+     before. The storm guard counts each run started this way; groups past
+     the hour's allowance wait in the inbox. The PR reviewer's ready-made
+     trigger uses both (120 seconds), so it reviews each pull request again
+     once its pushes settle. The automation form offers both under Advanced.
    - *Overlap* keeps its existing meaning, because an event run is an ordinary
      occurrence: a run into an existing chat with `skip` needs that chat to be
      idle, and otherwise its update waits in the chat for the current turn;
@@ -147,6 +169,14 @@ answer 401; a body the adapter cannot read is stored as `failed` and answers
 400, so it can be replayed after an adapter fix. A disabled source stores the
 delivery as `ignored`.
 
+A body digest key (a delivery whose sender gave it no id of its own) only
+tells a retry from its original: it deduplicates within 24 hours
+(`BODY_HASH_DEDUPE_WINDOW_MS`). The same body arriving later is a new event,
+so a webhook that sends the identical payload every day still fires every
+day; the older delivery keeps its row under a retired key. A key the sender
+gave (a delivery id, `webhook-id`, Slack's event id) deduplicates for as long
+as the delivery is kept.
+
 #### Custom webhooks
 
 A `custom` source reads any other app's webhooks as its stored `format`
@@ -218,6 +248,11 @@ has.
     follows the workspace's GitHub connection: its routes, one per bound
     installation, are recomputed whenever a binding changes or the source is
     added again (which repairs lost routes).
+  - Adding it needs that connection. Without one, the web app's add form
+    says GitHub isn't connected and offers **Connect GitHub** (the workspace's
+    GitHub connection in Connected tools, the same Connect flow), instead of
+    the server's "Connect GitHub to this workspace first" error
+    (`apps/web/src/components/schedules/event-source-connect-first.tsx`).
   - The route table has no tenant RLS, so a GitHub route keeps no
     installation id: its key is an HMAC-SHA-256 of the installation under a
     route secret derived from the deployment's encryption key. A deployment
@@ -237,13 +272,35 @@ has.
   - Events: issues, issue and review comments, pull requests, reviews, pushes,
     check runs and suites, workflow runs, releases. The logins of the
     deployment's own Apps (`<slug>[bot]`) mark own events.
+  - **Missed deliveries are asked for again.** GitHub does not retry a
+    failed webhook by itself; it keeps every delivery attempt of an App for
+    three days and redelivers one on request, with its original
+    `X-GitHub-Delivery`. Every 5 minutes one API replica (a lease in
+    `github_webhook_reconciliations`, migration 1915) reads the App's
+    attempts back to where its last pass found everything settled and asks
+    again for each delivery none of whose attempts succeeded and whose
+    latest one got no answer, a 408, a 429 or a 5xx; a refusal (another 4xx)
+    is not repeated. Its wait is one minute after the latest attempt,
+    doubling with each attempt GitHub lists, so a delivery lost while
+    Opengeni was down arrives soon after it is back, and stored deliveries
+    skip a redelivery by its id. Only the deployment's own App, and only
+    while it sends its webhooks here; a host that provides the App
+    (`githubAppApi`) owns its redelivery. A delivery that fails for one of
+    its workspaces still reaches the others and then answers 5xx, so that
+    workspace gets it again.
 - **Slack**: the existing Slack events receiver keeps its conversational
   behaviour and additionally records the callback for the workspace the Slack
-  team is installed in, when that workspace has a Slack source. The receiver's
-  installation routing already names that workspace, so the source needs no
-  ingress route.
-  - One Slack source per workspace, shared with the workspace like the channels
-    the app is in.
+  team is installed in (the bot's home), when that workspace has a Slack
+  source. The receiver's installation routing already names that workspace,
+  so the source needs no ingress route.
+  - A workspace the organization shares the bot with (Slack bot availability,
+    see [Slack](../slack-bot.md#slack-events-for-automations)) can add a Slack
+    source too, and the same callback is recorded there as well, for as long
+    as the share covers that workspace. One SQL call per callback finds those
+    sources under each workspace's own RLS context (migration 1530); turning
+    sharing off or narrowing it stops delivery at the next callback.
+  - One Slack source per Slack team in a workspace, shared with the workspace
+    like the channels the app is in.
   - Types: `message.posted` (messages and thread replies), `message.edited`,
     `message.deleted`, `reaction.added`, `member.joined_channel`,
     `member.left_channel`. Data carries the channel id and type, the Slack user
@@ -254,7 +311,10 @@ has.
   - Own events are read from the callback itself (its `api_app_id` and the
     authorized bot user), so a stored delivery reads the same on replay.
   - Recording never affects the conversation: a failure is logged and the
-    callback is handled as before.
+    callback is handled as before. A failure for one workspace never stops
+    the others.
+  - Slack offers no redelivery: it retries a callback that got no 2xx three
+    times within about an hour, and its event id deduplicates the retries.
 - **Gmail**: one person's mailbox, read with the Gmail connection their chats
   use. Gmail only pushes changes through an operator-owned Pub/Sub topic, so
   instead of depending on that setup the source has a **feed**: Opengeni reads
@@ -285,6 +345,48 @@ has.
   the feed retries every 15 minutes and the first good read unblocks them.
   Other failures back off and block after an hour. Adding another app of this
   kind is one adapter.
+- **One read writes at a time.** Each claim of a feed (and of an MCP Events
+  subscription) increments its `claim_generation` (migrations 1909 and
+  1910). A read writes its deliveries and position, and finishes, only while
+  its claim is still the latest: a read that stalled past its lease and was
+  taken over by another replica can neither store what it read nor move the
+  position back, and stops. Each delivery a read records renews its lease.
+
+### GitHub (your connection)
+
+Where the workspace has no GitHub app (or it can't read a repository), a
+person's own GitHub connection (Your GitHub) can still tell a chat that a
+pull request merged or a release was published: a source of kind
+`github_personal` (migrations `1533` to `1536`), named "GitHub (your
+connection)". A chat's merge wake (`session_links_add` with `wakeWhen`,
+[session-status-and-links.md](../session-status-and-links.md)) adds it on
+first use; `POST /event-sources {kind: "github_personal"}` does too.
+
+- **One source per person, private to them.** Creating it again returns the
+  existing one; it needs their active Your GitHub connection, and a
+  workspace-level caller gets 422. It can't be shared with the workspace.
+- **A feed that reads only what its triggers name.** GitHub sends nothing
+  for a personal connection, so the feed (`github-personal-source.ts`) reads
+  GitHub's REST API as the owner every two minutes while an automation
+  listens: for a `pull_request.closed` trigger whose conditions name
+  `data.repository.full_name` and `data.pull_request.number` (equals), that
+  pull request; for a `release.published` trigger naming the repository, its
+  latest releases. Only repositories the person allowed Opengeni to use are
+  read, and only with GET, as for the person's other Your GitHub work. Triggers
+  without those conditions never fire; at most the 25 newest pull requests
+  and 10 newest repositories are read, and one repository failing doesn't
+  hold up the others.
+- **Same events as the app's.** A merge or release that happened after the
+  trigger was created (less two minutes, as GitHub's times have whole
+  seconds) is shaped like the app webhook's event (`shape` in
+  `github-events.ts`), so the same conditions match, and is recorded once
+  per merge or release (its delivery's dedupe key); the feed keeps no
+  cursor. Types: `pull_request.closed` and `release.published`.
+- **Failures.** A disconnected Your GitHub (or GitHub refusing its sign-in)
+  blocks the source's triggers with a reconnect reason; other GitHub errors
+  (such as its rate limit) are retried, and when every read fails they back
+  off and block after an hour, like other feeds. Its deliveries can't be
+  replayed.
 
 ### This workspace
 
@@ -299,13 +401,38 @@ are the facts workspace webhooks already send, by the same type names.
   again returns the existing one, so clients add it on first use without a
   setup step. A workspace-level caller (an API key alone) gets 422.
 - **A feed read as the owner.** It has no route and is read like Gmail's
-  feed, but every 15 seconds and from the database: both fact tables, under
+  feed, but from the database, woken by a commit-time hint when a fact is
+  written (a 5-minute safety read otherwise): both fact tables, under
   the owner's row security, so a trigger only ever sees what its owner may
   see (their own recordings and chats and those shared with the workspace;
   workspace usage for administrators, a member's usage for that member).
-  Facts are stamped when written, not when committed, so each read looks
-  back 10 minutes and skips events the source already stored; the first read
-  only learns where "now" is.
+  Facts are stamped when written, not when committed, so the feed's position
+  is a transaction, not a time: each fact records the transaction that wrote
+  it (`writer_xact_id`, migrations 1911 to 1914), and a read keeps the oldest
+  transaction still running when it read (`pg_snapshot_xmin`). Every fact it
+  could not see yet was written by that transaction or a later one, so the
+  next read starts there, however long a writer stayed open, and skips what
+  the source already stored. A full page moves the position only to its last
+  fact's writer. The first read only learns where "now" is. A position the
+  earlier, time-based release stored is read once from its old 10-minute
+  look-back for facts written before the migration.
+- **Private events stay with the owner.** Each event's `data.visibility` says
+  whether everyone in the workspace may see it (`workspace`) or only the
+  owner (`private`: their Only me meeting or chat, an Only me App, a member's
+  usage). A run caused by a private event is an Only me chat of the
+  automation's owner, whatever the automation's visibility, like the
+  meeting's own summary chat. An automation that continues one shared chat
+  leaves such events out when it claims them, before batching or the hourly
+  limit, with one skipped run (reason `owner_only_event`) and one notice to
+  the owner on that chat per streak, naming no event. The chat the run lands
+  in decides, not the automation's visibility: a shared automation that
+  continues an Only me chat of its owner runs on them there. Others
+  reading the run history see only which event it was, not its title or
+  summary; history stored before this applies counts as private. The
+  owner's own agent still reads their events, as it reads their meetings.
+  The database fences
+  (`guard_session_authority_write`, the generated-session fence) accept that
+  Only me chat only for an occurrence Opengeni marked `ownerOnly`.
 - **Types** are the outbound workspace webhook types
   (`WORKSPACE_WEBHOOK_EVENT_TYPES`) less an explicit exclusion list
   (`session.status.changed`, `session.notification.withdrawn`), so a new
@@ -379,7 +506,15 @@ are the facts workspace webhooks already send, by the same type names.
 - **Mode.** Webhook when the event type offers it and the deployment has a
   public https webhook address and an encryption key; otherwise poll. If the server
   can't reach the webhook address or refuses webhook delivery, the step falls
-  back to polling at once when the type offers it, and polling then sticks.
+  back to polling at once when the type offers it. The row records why it
+  polls (`poll_reason`, with `poll_reason_at`): `not_offered` when no webhook
+  was on offer, `callback_failed` after a failed webhook. A polling row moves
+  to webhook as soon as the type offers it (event types are read again at
+  least hourly), except within a day of a failed webhook, when it keeps
+  polling and then tries again. The move subscribes with the last poll cursor,
+  so the server replays what came after it (deduplicated on `eventId`), and
+  stops polling only once the subscribe succeeds; any failure keeps the row
+  polling in the same step and records `callback_failed`.
   Push needs a held-open connection per subscription, which Opengeni does not
   keep; types that offer only push are shown as unavailable.
 - **Webhook mode.** The callback URL is the subscription's own ingress route,
@@ -468,7 +603,10 @@ and the person's sources page shows only what they use.
 An event run is a scheduled-task run with `triggerType: "event"` and producer
 key `scheduled-task-event:<occurrenceId>`, started as the same Temporal fire
 workflow with that key as its workflow id, so a retried start is one run. It
-acts with the automation's own authority, like a scheduled fire.
+acts with the automation's own authority, like a scheduled fire. An App data
+sync (action `app_sync`, [app-sync.md](../app-sync.md)) takes event triggers
+from workspace sources the same way: the fire queues the run for the sync
+executor, no chat is created and the events are not passed to the tool.
 
 Its `scheduled_occurrence` chat update carries an `events` field: the
 occurrence id, how many events the batch accounts for, whether events may have
@@ -531,7 +669,10 @@ Two read tools are added, both deferred (loaded through tool search):
   `readyToAdd` the [ready sources](#ready-sources) they don't have yet; with a
   `sourceId` (a source's id or a ready id) it returns that source's event
   types, the fields conditions can match and an MCP event type's subscription
-  arguments. A trigger's `sourceId` can also be a ready id. Either use adds
+  arguments. When every type has the same fields and arguments schema, as on
+  an MCP server whose hundreds of types share one shape, they come once in
+  `everyEventType` instead of with each type. A trigger's `sourceId` can also
+  be a ready id. Either use adds
   the caller's own source, so an agent that may manage automations never has
   to ask a person to add one first; one that may not gets "Event source not
   found" for a ready id.
@@ -580,6 +721,14 @@ Runs inherit access like scheduled runs: they follow the destination chat, or
 the workspace defaults and the owner's own access for a separate agent, unless
 the owner explicitly narrows them.
 
+### Linked pull request wakes
+
+`session_links_add` with `wakeWhen` creates a one-time event automation on the
+current chat for a linked GitHub pull request's merge or its repository's next
+release, through the ordinary `scheduled_tasks_create` path (no second engine).
+A one-time event automation's wake of a chat that started in Slack reopens
+the thread delivery from the wake; recurring ones don't. See [../session-status-and-links.md](../session-status-and-links.md).
+
 ## Surfaces
 
 - **HTTP and SDK.** Scheduled task create and update take `events:
@@ -614,6 +763,13 @@ the owner explicitly narrows them.
   Meetings, and the "Also run for what Opengeni does" switch is offered for
   "This workspace" as well as GitHub and Slack. A run the chain limit left
   out shows as skipped with reason "chain limit".
+  Each event starts at most one run per agent (`agentConfig.agentId`) and
+  owner: when several such automations match it, one queues it (not one held
+  back by the storm guard or a blocker its owner was told about, then the
+  oldest). An automation left with none of the delivery's events records a
+  skipped run with reason `duplicate_agent_run` (migration 1565), once per
+  streak. Automations of different agents or owners, and ones without an
+  agent, each run.
   Event sources have a page with their endpoint, status and delivery log. Chats
   show what they are waiting for: the chat row's mark and hover card, the
   command menu and the chat header name the event and its source ("Waiting
@@ -631,6 +787,30 @@ the owner explicitly narrows them.
   generated from the event's JSON Schema, with JSON as the fallback. The web
   app's form and the panel share the "When" field and the automation model.
 - **Agent tools.** See [Agent tools](#agent-tools).
+
+## Agent triggers
+
+An agent's **Starts when** (docs/agents.md) is a list of ordinary
+automations whose `agentConfig.agentId` names the agent. A chat the
+scheduler starts for it (each run, or the first run of the automation's own
+chat) is bound to that agent, so it runs with the agent's Instructions,
+Memory and Can use; the run is created as the task, with the task owner's
+access to the agent. An existing chat must already be bound to the same
+agent. Every trigger type the catalog offers works, including
+types added later, because the trigger is the automation's own: nothing is
+agent-specific in intake or delivery. The runs keep every automation limit:
+the chain limit on event-started chats, the storm guard (`maxRunsPerHour`)
+and usage limits. Saving checks the agent is one the owner can use, for the
+automation as it will be after the edit (agent, run mode, chat and
+visibility); changing the agent of an automation with its own chat starts a
+new chat with the new agent (see `docs/agents.md`). The agent page's **Add
+trigger** and **Set up** open a small dialog that saves such an automation
+directly, shared like the agent (see `docs/agents.md`). The automation form
+takes `?agent=<id>` (and `?agentTrigger=<n>` for a ready-made agent's
+suggestion) and binds the new automation to the agent; the dialog's **Open
+full form** opens it with `?returnTo=agent`, so Cancel and Save return to
+the agent's page. A ready-made agent's suggested triggers are never created on their
+own: each waits until the person picks its source and saves.
 
 ## Templates
 

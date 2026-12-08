@@ -29,6 +29,11 @@ newer Opengeni tools are absent, or an account a person pinned was
 disconnected. This page describes how Opengeni shows that, how the owner
 refreshes it, and how the owner learns that a run could not use a connector.
 
+App data syncs (action `app_sync`, [app-sync.md](app-sync.md)) create no chat,
+so none of this applies to them: each run resolves the sync owner's (or, for a
+personal sync, each opted-in person's) current account of the connector and
+fails with a readable error in the run history when it can't use it.
+
 ## Scheduling a message in a chat
 
 Conversational scheduling defaults to the calling chat. The first-party
@@ -109,12 +114,20 @@ For exact complete message text, request `promptOffset: 0`, then follow
 pages preserve whitespace, Unicode and legacy text exactly. Restart the read if
 the task changes. Ordinary edits do not require recovering creation history.
 
-## Changing model defaults without replacing configuration
+## Changing model defaults or the agent without replacing configuration
 
 `scheduled_tasks_update`, the scheduled-task HTTP PATCH route and the SDK's
-`updateScheduledTask` accept `agentConfigPatch: { prompt?, model?, reasoningEffort? }`.
+`updateScheduledTask` accept `agentConfigPatch: { prompt?, model?, reasoningEffort?, agentId? }`.
 Supply at least one field. Omitted fields stay unchanged; null, unrelated fields,
 and combining the patch with a full `agentConfig` replacement are rejected.
+The exception is `agentId: null`, which runs the automation without an agent.
+A new `agentId` is checked like any change of agent: the owner must be able to
+use it, an Only me agent keeps the automation Only me, an existing-chat
+automation must post into one of that agent's chats (send `targetSessionId`
+with it to move), and an automation's own chat is replaced at its next run.
+The tool also takes `agentConfigPatch.agentName`, resolved like
+`scheduled_tasks_create`'s `agentConfig.agentName`. The automation form's
+agent picker sends the same change.
 The server merges against the complete stored configuration. Never reconstruct
 `agentConfig` from `scheduled_tasks_get`: that tool returns bounded text and
 previews, not a lossless replacement document.
@@ -131,6 +144,12 @@ the MCP receipt warns about that. Change that session separately when intended.
 Already-admitted occurrences retain their frozen execution settings. Text in a
 launcher prompt naming a child model is also unchanged; editing that instruction
 is a separate content change, not an effect of changing these defaults.
+
+Both scheduled and event-driven occurrences targeting a chat use that chat's
+effective model settings at admission. A saved settings change takes effect
+without waiting for another turn; an older queued turn starting later does not
+undo it. If the effective settings change while a fresh occurrence is being
+admitted, the database rejects the stale snapshot so the worker can read again.
 
 ## Who owns a schedule
 
@@ -183,6 +202,10 @@ organization allows Only me chats.
   Machine may be Only me or Workspace. See
   [Connected Machines](connected-machines.md) for how each run re-proves the
   owner's access to the machine.
+- A schedule an agent saves with the owner's Your GitHub repositories runs as
+  them only while those repositories stay in the owner's chosen list (or All my
+  repositories) and the account stays connected; it never falls back to the
+  workspace's GitHub app. See [Personal GitHub](personal-github.md).
 - Unless the organization turns it off under Security, workspace admins see
   other people's Only me schedules only as a summary:
   the owner, how often it runs, its status, when it last ran and what its runs
@@ -194,6 +217,16 @@ organization allows Only me chats.
   With admin visibility off the list is empty and admins cannot pause them,
   exactly like private chats. A deployment can require it to stay on with
   `OPENGENI_PRIVACY_ADMIN_SCHEDULE_SUMMARIES_REQUIRED=true`.
+- A workspace admin can pause and resume someone else's Workspace schedule, or
+  one locked to the app or key that created it
+  (`POST …/scheduled-tasks/:taskId/pause` and `…/resume`, and the
+  `scheduled_tasks_pause` and `scheduled_tasks_resume` tools), so turning it
+  off and on needs the same permission. Resuming changes nothing else: the
+  schedule runs as its owner again, exactly as before the pause, and its event
+  triggers are re-armed. This also turns on one its owner paused. Each admin
+  pause and resume is audited (`scheduled_task.admin_paused` and
+  `scheduled_task.admin_resumed`, with the owner). Changing or running it stays
+  with its owner.
 
 The audience is not execution configuration: like the name and status it is
 left out of the execution digest, so changing it never invalidates accepted
@@ -343,7 +376,7 @@ that list. An edit that does not name a `toolPolicy` keeps the one the
 schedule has, so replacing `agentConfig` (for example with the tools a read
 returned) never turns the defaults into a fixed list. Agents cannot set
 `toolPolicy`; they omit `tools` to follow the defaults or list them to fix
-them. Knowledge syncs never follow the defaults.
+them.
 
 Migration 0754 moved schedules whose list nobody chose to follow the defaults:
 those an agent or a service created, which start their own session. Their
@@ -431,6 +464,80 @@ in-app:
 
 A proactive channel (email or a Slack message from the bot) would need its own
 durable delivery outbox and is not part of this change.
+
+## Start pacing
+
+Schedules of one organization that are due at the same instant start one
+after another, 2 seconds apart, instead of all at once: each start of a
+clock schedule reserves the organization's next free slot in
+`scheduled_task_start_pacing` (one row per organization, FORCE RLS, holding
+only the next slot time) and waits for it. The first start after a quiet spell
+goes at once, so a single schedule is never delayed. No start waits more than
+60 seconds: once the queue reaches that bound (the 31st start at the defaults),
+further starts share the last slot and start together. An interval schedule
+never waits half its own period or more, so a paced start cannot run into the
+schedule's next occurrence and be skipped or buffered by the overlap policy.
+Later occurrences of each schedule keep their own times. Event triggers,
+manual runs and retries are not paced. Reserving is best effort: if it fails, the run
+starts at once. A paced start is logged as `scheduled task start paced`.
+
+Pacing is per organization. Schedules of different organizations that are due
+at the same instant are not paced against each other and still start together.
+
+The maximum delay can be lowered but never raised above 120 seconds
+(`SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS`): the configuration rejects larger
+values and the workflow clamps any wait to the same limit.
+
+Rolling back to a release without pacing is not replay-safe for starts that are
+still waiting for their slot (at most the maximum delay, 60 seconds by
+default): those workflow runs fail replay on the older worker. Roll back
+outside a busy minute, or set `OPENGENI_SCHEDULED_TASK_START_SPACING_MS=0` and
+wait out the delay first.
+
+Why: 30 or more runs starting in the same second each open fresh database
+connections and plan their first statements against cold caches, which made
+one minute a day use most of the production database's CPU. Spreading them
+keeps that minute's concurrency, and with it the connection and planning
+cost, to a fraction. Operators tune or disable it with
+`OPENGENI_SCHEDULED_TASK_START_SPACING_MS` and
+`OPENGENI_SCHEDULED_TASK_START_MAX_DELAY_MS` ([`deployment.md`](deployment.md)).
+
+## Missed and repeated fires
+
+Temporal starts every fire a schedule missed within its 24-hour catch-up
+window as soon as it can again, and it matches a calendar schedule's local
+time literally: twice on the night the clocks go back, never on the night they
+go forward. Clock schedules (interval and calendar) handle both:
+
+- **One catch-up run after downtime.** Before a fire runs it claims its task's
+  row in `scheduled_task_fire_state` (one row per task, FORCE RLS, holding only
+  times). A fire processed once the schedule's next fire was already due (an
+  interval schedule's `everySeconds` later; a calendar schedule's local time
+  on its next day, in its own time zone, where a day can be 22 to 26 hours
+  long) runs as the catch-up run and records when it ran. A fire whose
+  time is not after the last fire that ran, or not after a catch-up run
+  started, is merged into it and completes without a run. Six hours down on an
+  hourly schedule therefore gives one run, under every overlap policy and in
+  whatever order Temporal starts the missed fires; the next fire on time runs
+  as usual. A retry of the fire that ran runs again.
+- **Once when the clocks go back.** A calendar fire records its local time to
+  the minute; a second fire at the same local minute (02:30 occurring twice)
+  is merged into the first.
+- **At the next valid minute when the clocks go forward.** The API writes each
+  calendar schedule's Temporal spec with an extra fire for each coming day its
+  local time is skipped, at the first minute after the skip (02:30 in
+  Europe/Oslo runs at 03:00 on the last Sunday of March), three years ahead,
+  only on days the schedule runs. It records when it wrote the spec; a
+  calendar fire whose spec is a year old, or was written by a release without
+  these fires, queues a schedule reconciliation so the API writes it again.
+
+The nominal time is the one Temporal appends to the fire's workflow id. Fires
+of other producers (event, manual and retry runs) do not claim. A merged fire
+is logged as `scheduled task fire merged`.
+
+Rolling: migration `1894_scheduled_task_fire_state` adds the table, which the
+previous release never reads; it runs every fire as before. Existing schedules
+get their spring-forward fires on their next fire after the upgrade.
 
 ## Runs waiting on a person
 

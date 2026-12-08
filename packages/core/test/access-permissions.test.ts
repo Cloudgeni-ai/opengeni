@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  DEVELOPER_SETUP_API_KEY_PRESET,
   normalizePermission,
   Permission,
   signDelegatedAccessToken,
@@ -14,7 +15,9 @@ import {
   requireAccessContext,
   requireLiteralPermission,
   requirePermission,
+  requireAgentOrganizationPermissionsHeld,
   requireExplicitPermissionDelegation,
+  type AccessGrantAuthorization,
 } from "../src/access";
 import { connectSetupPermission } from "../src/application/connect-authority";
 import {
@@ -389,5 +392,81 @@ describe("missing permission refusals", () => {
       expect(message).not.toContain("missing permission");
       expect(message).not.toContain(permission);
     }
+  });
+});
+
+describe("Console agents' write permissions", () => {
+  test("only listed or a full organization key; workspace:admin alone never implies them", () => {
+    const full: Permission[] = [
+      "account:read",
+      "workspace:create",
+      "workspace:read",
+      "workspace:admin",
+      "api_keys:manage",
+    ];
+    const developerSetup: Permission[] = [...DEVELOPER_SETUP_API_KEY_PRESET.permissions];
+    for (const permission of ["agents:manage", "tool_credentials:write"] as const) {
+      expect(hasPermission(full, permission)).toBe(true);
+      // The account-scoped authority a full key carries (account-only ones dropped).
+      expect(
+        hasPermission(["workspace:read", "workspace:admin", "api_keys:manage"], permission),
+      ).toBe(true);
+      expect(hasPermission(["workspace:admin"], permission)).toBe(false);
+      expect(hasPermission(developerSetup, permission)).toBe(false);
+      expect(hasPermission([permission], permission)).toBe(true);
+      expect(hasPermission(full, permission, "explicit")).toBe(false);
+    }
+    // Reading stays implied as before.
+    expect(hasPermission(["workspace:admin"], "agents:read")).toBe(true);
+  });
+});
+
+describe("organization powers in a chat's agent permissions", () => {
+  const workspaceAdmin = grant(["workspace:admin"]);
+  const authorizationWith = (accountPermissions: AccessGrant["permissions"] | null) =>
+    ({
+      grant: workspaceAdmin,
+      accountGrant:
+        accountPermissions === null
+          ? null
+          : {
+              accountId: workspaceAdmin.accountId,
+              subjectId: workspaceAdmin.subjectId,
+              permissions: accountPermissions,
+            },
+    }) as unknown as AccessGrantAuthorization;
+  const refused = (
+    authorization: AccessGrantAuthorization | undefined,
+    permissions: Permission[],
+  ) => {
+    try {
+      requireAgentOrganizationPermissionsHeld(authorization, workspaceAdmin, permissions);
+      return null;
+    } catch (error) {
+      return (error as { status?: number; message?: string }).message ?? "refused";
+    }
+  };
+
+  test("a Workspace admin role never covers them", () => {
+    const member = authorizationWith(["account:read"]);
+    expect(hasPermission(workspaceAdmin.permissions, "account:admin")).toBe(true);
+    expect(refused(member, ["account:admin", "goals:manage"])).toContain("account:admin");
+    expect(refused(member, ["workspace:create"])).toContain("workspace:create");
+    expect(refused(member, ["billing:read"])).toContain("billing:read");
+    // Workspace powers, including workspace key administration, stay as they were.
+    expect(refused(member, ["account:read", "api_keys:manage", "goals:manage"])).toBeNull();
+    // Without the organization grant behind the request, none are given.
+    expect(refused(authorizationWith(null), ["account:read"])).toContain("account:read");
+    expect(refused(undefined, ["account:admin"])).toContain("account:admin");
+    expect(refused(undefined, ["goals:manage"])).toBeNull();
+  });
+
+  test("whoever holds them, or the owner's administration, may give them", () => {
+    expect(
+      refused(authorizationWith(["account:read", "billing:read"]), ["billing:read"]),
+    ).toBeNull();
+    expect(
+      refused(authorizationWith(["account:admin"]), ["account:admin", "billing:manage"]),
+    ).toBeNull();
   });
 });

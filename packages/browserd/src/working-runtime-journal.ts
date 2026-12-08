@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { InteractionOperationState } from "@opengeni/contracts";
 import { InteractionControllerError } from "@opengeni/interaction";
 import { SqliteInteractionOperationJournal } from "./operation-journal";
@@ -265,7 +265,10 @@ export class SqliteBrowserWorkingRuntimeJournal {
    * earlier receipt recorded) that a driver failure or controller restart cut
    * short leaves its launch receipt unsettled with no process recorded; its
    * `base` is that earlier receipt. A reinstatement of such a base that was
-   * itself cut short is returned as `reinstating`. Anything else is null. */
+   * itself cut short is returned as `reinstating`. A shutdown suspension cut
+   * short (its browser or controller was killed while the controller was
+   * stopping) is returned as `suspending` when it was begun from the latest
+   * completed launch of the same browser. Anything else is null. */
   interruptedRecovery(latest: BrowserWorkingRuntimeReceipt | null): InterruptedRecovery | null {
     if (!latest || (latest.state !== "prepared" && latest.state !== "dispatched")) return null;
     const pending: BrowserWorkingRuntimeReceipt = latest;
@@ -280,6 +283,13 @@ export class SqliteBrowserWorkingRuntimeJournal {
         : null;
     }
     if (pending.process === null) return null;
+    if (pending.intent === "suspend") {
+      if (!pending.directoryLaunchAllowed) return null;
+      const launch = this.journal.findLatest((receipt) => receipt.state === "completed")?.receipt;
+      return launch && suspensionOf(launch, pending)
+        ? { kind: "suspending", receipt: pending }
+        : null;
+    }
     const interrupted = this.journal.findLatest(
       (receipt) =>
         isInterruptedLaunchReceipt(receipt) &&
@@ -291,10 +301,10 @@ export class SqliteBrowserWorkingRuntimeJournal {
   /** Make the exact receipt an interrupted recovery started from the latest
    * again, so the browser it records can be recovered once more. The caller
    * must first prove that browser is still that live process, or that it
-   * exited and no process uses the profile. The interrupted launch stays as
-   * history and is never settled failed: a failed launch reads as abandoned.
-   * Each step is idempotent, so a crash between writes is finished by the
-   * next recovery. */
+   * exited and no process uses the profile (for a `suspending` recovery, only
+   * the latter). The interrupted launch stays as history and is never settled
+   * failed: a failed launch reads as abandoned. Each step is idempotent, so a
+   * crash between writes is finished by the next recovery. */
   reinstate(recovery: InterruptedRecovery): BrowserWorkingRuntimeReceipt {
     let receipt: BrowserWorkingRuntimeReceipt;
     if (recovery.kind === "interrupted") {
@@ -343,6 +353,47 @@ export async function assertDirectory(path: string): Promise<ProfileDirectoryIde
   const metadata = await lstat(path);
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) throw unavailable();
   return { device: metadata.dev, inode: metadata.ino };
+}
+
+const LINUX_PROCESS_BIRTH = /^([0-9a-f-]{36}):[0-9]+$/iu;
+let bootIdLookup: Promise<string | null> | undefined;
+
+/** This boot's id on Linux (the same id recorded in a Linux browser
+ * process's birth), or null where the platform has none. */
+export function currentBootId(): Promise<string | null> {
+  if (process.platform !== "linux") return Promise.resolve(null);
+  bootIdLookup ??= readFile("/proc/sys/kernel/random/boot_id", "utf8").then(
+    (value) => {
+      const id = value.trim();
+      return /^[0-9a-f-]{36}$/iu.test(id) ? id.toLowerCase() : null;
+    },
+    () => null,
+  );
+  return bootIdLookup;
+}
+
+/** Whether `profile`, found at `profileDirectory`, is the directory
+ * `receipt` recorded. A device number is assigned when its filesystem is
+ * mounted, and Linux numbers NVMe and other partitions dynamically, so the
+ * same untouched directory can come back with another device number after a
+ * reboot. Within the boot that recorded the receipt (or when that boot is
+ * unknown) the device and inode must both match. After a reboot the same
+ * inode at the exact recorded path is the same directory; a copy or restore
+ * still has another inode or another path. */
+export function sameRecordedProfile(
+  receipt: Pick<BrowserWorkingRuntimeReceipt, "profile" | "process">,
+  profile: ProfileDirectoryIdentity,
+  restart?: { profileDirectory: string; bootId: string | null },
+): boolean {
+  if (receipt.profile.inode !== profile.inode) return false;
+  if (receipt.profile.device === profile.device) return true;
+  if (!restart?.bootId || !receipt.process) return false;
+  const recordedBoot = LINUX_PROCESS_BIRTH.exec(receipt.process.birth)?.[1]?.toLowerCase();
+  return (
+    recordedBoot !== undefined &&
+    recordedBoot !== restart.bootId &&
+    receipt.process.profileDirectory === resolve(restart.profileDirectory)
+  );
 }
 
 /** True only when a launch receipt proves no browser can be adopted from it:
@@ -433,7 +484,28 @@ export type InterruptedRecovery =
       base: RecordedProcessReceipt;
       interrupted: BrowserWorkingRuntimeReceipt;
     }
-  | { kind: "reinstating"; receipt: BrowserWorkingRuntimeReceipt };
+  | { kind: "reinstating" | "suspending"; receipt: BrowserWorkingRuntimeReceipt };
+
+/** True when `suspend` is the shutdown suspension of exactly the browser the
+ * completed launch `launch` recorded: same process, profile, authority and
+ * launch configuration. */
+function suspensionOf(
+  launch: BrowserWorkingRuntimeReceipt,
+  suspend: BrowserWorkingRuntimeReceipt,
+): boolean {
+  return (
+    launch.intent === "launch" &&
+    recordedProcessReceipt(launch) &&
+    launch.directoryLaunchAllowed &&
+    suspend.process !== null &&
+    JSON.stringify(launch.process) === JSON.stringify(suspend.process) &&
+    launch.profile.device === suspend.profile.device &&
+    launch.profile.inode === suspend.profile.inode &&
+    JSON.stringify(launch.authority) === JSON.stringify(suspend.authority) &&
+    launch.launchDigest === suspend.launchDigest &&
+    launch.restoreAuthorityDigest === suspend.restoreAuthorityDigest
+  );
+}
 
 export function recordedProcessReceipt(
   receipt: BrowserWorkingRuntimeReceipt,
@@ -467,6 +539,7 @@ export function assertWorkingRuntimeReceipt(
   authority: BrowserWorkingRuntimeAuthority,
   launchDigest: string,
   profile: ProfileDirectoryIdentity,
+  restart?: { profileDirectory: string; bootId: string | null },
 ): asserts receipt is BrowserWorkingRuntimeReceipt & { process: OwnedManagedBrowserProcess } {
   if (!receipt) throw unavailable("receipt_not_adoptable");
   if (
@@ -481,7 +554,7 @@ export function assertWorkingRuntimeReceipt(
   if (JSON.stringify(receipt.authority) !== JSON.stringify(authority))
     throw unavailable("authority_changed");
   if (receipt.launchDigest !== launchDigest) throw unavailable("launch_configuration_changed");
-  if (receipt.profile.device !== profile.device || receipt.profile.inode !== profile.inode)
+  if (!sameRecordedProfile(receipt, profile, restart))
     throw unavailable("profile_identity_changed");
 }
 

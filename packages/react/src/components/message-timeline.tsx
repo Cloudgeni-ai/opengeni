@@ -1,5 +1,6 @@
 import { QUESTION_NAV_MARGIN_PX, questionNavTarget } from "../timeline/question-nav-model";
 import { timelineGroupIndexAtSequence } from "../timeline/focus-sequence";
+import { displayedUserMessageText } from "../timeline/file-only-message";
 import { RollingActivity } from "../timeline/rolling-activity";
 import {
   clusterIsSettled,
@@ -8,12 +9,17 @@ import {
   flattenActivityItems,
   isPreparingWork,
   timelineTurnsWithOutput,
+  timelineTurnsWithUnloadedSteps,
+  activityHasUnloadedSteps,
+  turnGroupHasUnloadedSteps,
   readableWorkDefaultOpen,
   readableWorkHasDetails,
+  readableWorkIsEmpty,
   readableWorkShowsPreview,
   readableWorkStatus,
 } from "../timeline/work-presentation";
 import { useErrorMessage } from "../lib/error-message";
+import { resolveAgentSignals, type AgentSignals } from "../session-agents-model";
 import { formatElapsed } from "../timeline/turn-summary";
 import { ActivityNoteTextContext } from "../timeline/activity-rail";
 import { TurnStepsAction, TurnStepsLoader } from "../timeline/turn-steps";
@@ -28,11 +34,7 @@ import { GenieLoadingOptionsContext, type GenieLoadingOptions } from "../timelin
 import { useTimelinePauses } from "../timeline/use-timeline-pauses";
 import { ChildSessionLink } from "./child-session-link";
 import { useStartupDetails } from "../timeline/startup-preference";
-import {
-  compactionFailureDetails,
-  compactionSkipSubtitle,
-  compactionSkipTitle,
-} from "../timeline/compaction-copy";
+import { compactionPresentation } from "../timeline/compaction-copy";
 import type {
   DraftTimelineAnnotation,
   MediaGenerationResult,
@@ -44,7 +46,9 @@ import {
   ArrowDownIcon,
   ArrowRightIcon,
   ArrowUpIcon,
+  AudioLinesIcon,
   BotIcon,
+  CalendarClockIcon,
   CheckCircle2Icon,
   CheckIcon,
   ChevronDownIcon,
@@ -60,6 +64,7 @@ import {
   Trash2Icon,
   TriangleAlertIcon,
   XCircleIcon,
+  ZapIcon,
 } from "lucide-react";
 import type { ComponentType, CSSProperties } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -96,6 +101,7 @@ import {
 } from "../older-history";
 import { InlineMarkdown, Markdown, type MarkdownProps } from "./markdown";
 import { OpenGeniLinkProvider, type OpenGeniLinkResolver } from "./open-geni-links";
+import type { ArtifactLinkScope } from "./artifact-link-scope";
 import {
   TimelineBeforeLayout,
   captureTimelineAnchor,
@@ -130,6 +136,7 @@ import {
 } from "./tip-follow";
 import {
   ActivityRail,
+  automationRunOutcomesOnly,
   buildTimeline,
   defaultToolRegistry,
   groupTimeline,
@@ -150,6 +157,7 @@ import {
   type RetainedScreenshotLoader,
   type VideoArtifactPlaybackLoader,
   type ToolRegistry,
+  type TurnSummaryFacetConfiguration,
   type TurnSummaryOptions,
   type TurnSummaryStatus,
   type UserMessageItem,
@@ -177,8 +185,10 @@ import {
   agentMemberSessionId,
   agentMemberText,
   agentMemberTitle,
+  automationRunLine,
   cleanMachineInputSummary,
   isAgentMember,
+  isAutomationRunBatch,
   machineInputBatchLabel,
   machineInputSummaryIsUseful,
   readableMachineInputSource,
@@ -189,15 +199,24 @@ import {
   useAgentIdentity,
   type ResolveSessionTitle,
 } from "../timeline/agent-identity";
-import { namedAgentTitle, type AgentTitleParts } from "../timeline/platform-activity-presentation";
+import type { AgentTitleParts } from "../timeline/platform-activity-presentation";
+import {
+  goalLandmarkText,
+  groupMachineInputMembers,
+  workerCompletionPresentation,
+  workerCompletionSections,
+} from "../timeline/landmark-model";
 import { SESSION_STATUS_META, StatusDot } from "./session-status";
 import { sessionStatusItemDisplayStatus } from "../session-status-model";
 import {
+  noticeApprovalAnswered,
   noticeDisplayText,
   noticeIsResolvedApproval,
   noticeTone,
 } from "../timeline/notice-presentation";
 import { TimelineComputeLabelProvider } from "../timeline/compute-label";
+import { TimelineSkillTitlesProvider } from "../timeline/skill-titles";
+import { knownSkillTitles } from "../timeline/tool-presentation";
 import { ProviderLogoProvider } from "../timeline/provider-logo";
 import { EntranceAnimationProvider, useEntranceAnimation } from "../timeline/entrance";
 import {
@@ -213,10 +232,12 @@ import { TimelineAnnotationCards } from "./timeline-annotations";
 import { TooltipProvider } from "./tooltip";
 import { ShimmerText } from "../timeline/shimmer-text";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import { isChunkLoadError } from "../lib/chunk-load-error";
 import { LazyPart } from "./lazy-part";
+import { MessageAttachments } from "./message-attachments";
 import { LoadFailureNotice } from "./load-failure-notice";
-import { AuthNeededRow } from "./auth-needed-row";
+import { AuthNeededRow, type AuthNeededRecoveryHandler } from "./auth-needed-row";
 
 const TimelineAnnotationSelection = lazy(() => import("./timeline-annotation-selection"));
 const TimelineAnnotationMarkers = lazy(() => import("./timeline-annotation-markers"));
@@ -292,7 +313,7 @@ export type MessageTimelineProps = {
    * Rejecting surfaces a calm inline error on the card; the library never draws
    * a Reconnect button without a handler to run it.
    */
-  onReconnect?: ((item: AuthNeededItem) => void | Promise<void>) | undefined;
+  onReconnect?: AuthNeededRecoveryHandler | undefined;
   /** Host-owned inline connection setup. Return undefined to use the default recovery card. */
   renderAuthNeeded?: ((item: AuthNeededItem) => ReactNode | undefined) | undefined;
   /**
@@ -334,6 +355,13 @@ export type MessageTimelineProps = {
    * sandbox downloads by default.
    */
   resolveLink?: OpenGeniLinkResolver | undefined;
+  /**
+   * Reads in the conversation's workspace: workspace-less `artifact:` links
+   * resolve through it, and the files sent with each user message load from
+   * it (`getFile` and `createFileDownloadUrl`), shown above the message the
+   * way they looked in the composer. `SessionConversation` supplies it.
+   */
+  artifactScope?: ArtifactLinkScope | undefined;
   /** Resolve opaque retained screenshot receipts through the authenticated host SDK. */
   loadRetainedScreenshot?: RetainedScreenshotLoader | undefined;
   /** Resolve permanent workspace image/file receipts through the authenticated host SDK. */
@@ -348,6 +376,15 @@ export type MessageTimelineProps = {
   /** Customize collapsed turn facets for this timeline instance. */
   genieLoading?: GenieLoadingOptions | undefined;
   turnSummary?: TurnSummaryOptions | undefined;
+  /**
+   * Show how the agent works on each turn row. Defaults to true. With `false`
+   * a row is only its plain status ("Working · 8s", "Worked for 8s"): no live
+   * step under it and no step facets (yours included). The steps stay behind
+   * the row for anyone who opens it. An object reads only its `turnDetail`
+   * switch. `SessionConversation` and `NativeSessionScreen` pass their own
+   * `agentSignals` here.
+   */
+  agentSignals?: AgentSignals | undefined;
   /** Follow new events when pinned to the bottom. Defaults to true. */
   autoFollow?: boolean | undefined;
   /** Capture a same-row text selection into the host's canonical composer draft. */
@@ -392,6 +429,12 @@ export type MessageTimelineProps = {
   onJumpToLatestQuestion?: (() => Promise<number | null>) | undefined;
   /** Host-owned content appended after timeline groups, such as startup progress. */
   trailingState?: ReactNode | undefined;
+  /**
+   * Session-failure event ids the host shows itself with their actions, such
+   * as a failed-session banner with Retry. Each failure is shown once: their
+   * turns keep a quiet "Failed" and the timeline does not repeat their text.
+   */
+  presentedFailureEventIds?: readonly string[] | undefined;
   emptyState?: ReactNode | undefined;
   className?: string | undefined;
 };
@@ -472,6 +515,11 @@ const LIVE_NOTE_GAP_PX = 20;
 const LIVE_NOTE_RESERVE_MS = 700;
 /** Lets a live work disclosure report whether it is open (see `reportLiveFold`). */
 const LiveNoteFoldContext = createContext<((workId: string, open: boolean) => void) | null>(null);
+/** False when the host hides agent signals: turn rows then show only their status. */
+const AgentSignalsContext = createContext(true);
+/** Turns whose steps are not all loaded, for `TurnSummaryContext.unloadedSteps`. */
+const UnloadedStepTurnsContext = createContext<ReadonlySet<string>>(new Set());
+const STATUS_ONLY_FACETS = { replace: [] } as const satisfies TurnSummaryFacetConfiguration;
 
 // State: 0 underfill retry, 1 prefetch pending, 2 compatibility-settled,
 // 3 explicit no-progress waiting to become an underfill retry.
@@ -655,6 +703,7 @@ function cssEscapeAttribute(value: string): string {
  */
 export function MessageTimeline({
   resolveLink,
+  artifactScope,
   renderInteractiveBlock,
   userMessageDisclosureLabels,
   searchTarget,
@@ -682,6 +731,7 @@ export function MessageTimeline({
   computeLabel = null,
   genieLoading,
   turnSummary,
+  agentSignals: agentSignalsProp,
   autoFollow = true,
   onAnnotate,
   questionNavMinViewportHeight = 0,
@@ -697,20 +747,26 @@ export function MessageTimeline({
   onLoadNewer,
   onJumpToLatest,
   trailingState,
+  presentedFailureEventIds,
   emptyState,
   className,
 }: MessageTimelineProps) {
   const t = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const formatError = useErrorMessage();
+  const agentSignals = resolveAgentSignals(agentSignalsProp).turnDetail;
   const resolvedItems = useMemo(() => {
-    const projectedItems = items ?? buildTimeline(t, events ?? []);
+    const builtItems = items ?? buildTimeline(t, events ?? [], { showPurchasePrompts });
+    // A person who never sees the agent's work reads an automation run as
+    // its line and its answer only.
+    const projectedItems = agentSignals ? builtItems : automationRunOutcomesOnly(builtItems);
     if (!shouldRenderAuthNeeded) {
       return projectedItems;
     }
     return projectedItems.filter(
       (item) => item.kind !== "auth-needed" || shouldRenderAuthNeeded(item),
     );
-  }, [items, events, shouldRenderAuthNeeded, t]);
+  }, [items, events, shouldRenderAuthNeeded, agentSignals, showPurchasePrompts, t]);
   const searchItem = searchTarget
     ? resolvedItems.find((item) => isTimelineSearchTarget(item, searchTarget))
     : undefined;
@@ -833,9 +889,16 @@ export function MessageTimeline({
   const [olderDemand, setOlderDemand] = useState(0);
   const readableTurns = turnSummary?.rolling === true;
   const pauses = useTimelinePauses(events, pause, readableTurns);
+  // By value: hosts may pass a fresh array on every render.
+  const presentedFailureKey = presentedFailureEventIds?.join("\n") ?? "";
   const projectedGroups = useMemo(
-    () => groupTimeline(t, resolvedItems, { readableTurns, pauses }),
-    [resolvedItems, readableTurns, pauses, t],
+    () =>
+      groupTimeline(t, resolvedItems, {
+        readableTurns,
+        pauses,
+        presentedFailureEventIds: presentedFailureKey ? presentedFailureKey.split("\n") : undefined,
+      }),
+    [resolvedItems, readableTurns, pauses, presentedFailureKey, t],
   );
   // A new timeline revision (including session/turn replacement) owns layout.
   // Never leave an old decorative transform running on its retained rows.
@@ -957,6 +1020,10 @@ export function MessageTimeline({
    * or explicit Jump to latest releases this fence.
    */
   const disclosureKeepsUnpinnedRef = useRef(false);
+  /** The in-place disclosure the reader last toggled while that fence holds. */
+  const disclosureToggleRef = useRef<Element | null>(null);
+  /** Distance from the end measured on the DOM right before this commit. */
+  const tipGapBeforeCommitRef = useRef<number | null>(null);
   /**
    * Unarmed scroll-away observed; waiting for scrollend (or rAF fallback).
    * Blocks layout tip-follow so a stream token cannot yank before leave settles.
@@ -1176,7 +1243,7 @@ export function MessageTimeline({
     previousBulkFirstKeyRef.current !== undefined &&
     previousBulkFirstKeyRef.current !== firstGroupKey;
   const bulkRender = allGroups.length > 0 && (bulkActive || firstKeyChangedForBulk);
-  const groups = useStableTimelineGroupKeys(allGroups, !bulkRender);
+  const groups = useStableTimelineGroupKeys(allGroups, !bulkRender, foldMemoryRef.current);
   // Each live progress note → whether its turn's work disclosure is open.
   const [liveNoteFolds, liveNoteIdsByWork] = useMemo(() => {
     const folds = new Map<string, boolean>();
@@ -1192,6 +1259,16 @@ export function MessageTimeline({
     liveNoteIdsByWorkRef.current = liveNoteIdsByWork;
   }, [liveNoteIdsByWork]);
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(resolvedItems), [resolvedItems]);
+  const skillTitles = useMemo(() => knownSkillTitles(resolvedItems), [resolvedItems]);
+  // By value, so a new timeline with the same unloaded turns re-renders no rows.
+  const unloadedStepTurnsKey = useMemo(
+    () => [...timelineTurnsWithUnloadedSteps(resolvedItems)].join("\n"),
+    [resolvedItems],
+  );
+  const unloadedStepTurns = useMemo(
+    () => new Set(unloadedStepTurnsKey ? unloadedStepTurnsKey.split("\n") : []),
+    [unloadedStepTurnsKey],
+  );
 
   const applyCanSkipTipCatchup = useCallback((value: boolean) => {
     if (canSkipTipCatchupRef.current !== value) {
@@ -1319,6 +1396,7 @@ export function MessageTimeline({
         stopSettlement();
         releasePinFromReader();
         disclosureKeepsUnpinnedRef.current = true;
+        disclosureToggleRef.current = null;
       }
     };
     node.ownerDocument.addEventListener("selectionchange", onSelection);
@@ -1869,6 +1947,84 @@ export function MessageTimeline({
   useEffect(() => stopFollow, [stopFollow]);
   useEffect(() => () => cancelLeaveFallback(), [cancelLeaveFallback]);
 
+  // Back to the live tip and following it: the Jump to latest pill, and the
+  // viewer's own new message.
+  const returnToTip = useCallback(() => {
+    // Returning to the tip explicitly releases reader-owned
+    // prose. Clear only this timeline's selection before the
+    // synchronous ownership check on the next commit.
+    const viewport = scrollRef.current;
+    const selection = viewport?.ownerDocument.getSelection();
+    if (
+      selection &&
+      !selection.isCollapsed &&
+      (viewport?.contains(selection.anchorNode) || viewport?.contains(selection.focusNode))
+    )
+      selection.removeAllRanges();
+    disclosureKeepsUnpinnedRef.current = false;
+    if (hasNewer) {
+      // Do not pin against the current history page — its bottom
+      // is not the tip. The pin + snap run when the tip window
+      // actually lands (`hasNewer` flips false).
+      wantPinRef.current = true;
+      const node = scrollRef.current;
+      if (onJumpToLatest) {
+        void Promise.resolve(onJumpToLatest()).then(
+          () => {
+            // Covers a host that flipped hasNewer before
+            // resolving; otherwise the tip-window commit
+            // consumes the flag.
+            const current = scrollRef.current;
+            if (current && wantPinRef.current && !hasNewerRef.current) {
+              wantPinRef.current = false;
+              applyPinned(true);
+              snapToBottom(current);
+            }
+          },
+          () => {
+            // The tip reload failed (ordinary network error):
+            // an armed latch would fire a surprise snap when
+            // the reader later pages to the tip themselves.
+            wantPinRef.current = false;
+          },
+        );
+      } else if (node) {
+        // No tip reload available: jump within the in-memory
+        // window so the newer sentinel can page forward; the
+        // latch pins if the tip window eventually lands.
+        snapToBottom(node);
+      }
+      return;
+    }
+    const node = scrollRef.current;
+    if (node) {
+      applyPinned(true);
+      snapToBottom(node);
+    }
+  }, [applyPinned, hasNewer, onJumpToLatest, snapToBottom]);
+
+  // The viewer's own new message (typed in the composer, or written by a card's
+  // action for them) takes them back to the live conversation, as in any chat:
+  // what they send, and the work it starts, appear at the tip and are followed
+  // there. Reading further up must not strand that turn out of view, where a
+  // working agent looks like it stopped. Only a message that appears while the
+  // timeline is mounted counts; one already there when it mounts does not.
+  const ownSendKeysRef = useRef<ReadonlySet<string> | null>(null);
+  useLayoutEffect(() => {
+    const keys = new Set<string>();
+    let sent = false;
+    for (const item of resolvedItems) {
+      if (item.kind !== "user-message" || !item.delivery || item.delivery.state === "failed") {
+        continue;
+      }
+      const key = item.reconciliationKey ?? item.id;
+      keys.add(key);
+      if (ownSendKeysRef.current && !ownSendKeysRef.current.has(key)) sent = true;
+    }
+    ownSendKeysRef.current = keys;
+    if (sent && autoFollow) returnToTip();
+  }, [autoFollow, resolvedItems, returnToTip]);
+
   // The single post-commit scroll authority. Runs after EVERY commit (no dep
   // list): any commit may change content height, and the decision is cheap.
   // Also the ONLY writer of the prepend-correction baselines
@@ -1897,6 +2053,8 @@ export function MessageTimeline({
     previousSourceIdsRef.current = new Set(sourceItems?.map((item) => item.id));
     const readingAnchor = readingAnchorRef.current;
     readingAnchorRef.current = null;
+    const tipGapBeforeCommit = tipGapBeforeCommitRef.current;
+    tipGapBeforeCommitRef.current = null;
     const settlement = settlementRef.current;
     settlementRef.current = null;
     const attempt = olderLoadAttemptRef.current;
@@ -2011,6 +2169,25 @@ export function MessageTimeline({
           applyPinned(false);
         }
       }
+    } else if (
+      autoFollow &&
+      !pinnedRef.current &&
+      !hasNewer &&
+      disclosureKeepsUnpinnedRef.current &&
+      tipGapBeforeCommit !== null &&
+      tipGapBeforeCommit <= 1 &&
+      disclosureToggleRef.current?.isConnected === true &&
+      disclosureToggleRef.current.getAttribute("aria-expanded") === "false" &&
+      !timelineHasSelection(node)
+    ) {
+      // A toggle keeps the view where the reader left it, but once the
+      // reader has closed it again and sits at the very end, nothing is open
+      // for them to read: new content follows like any reader at the tip,
+      // instead of growing out of view behind a Jump to latest.
+      disclosureKeepsUnpinnedRef.current = false;
+      disclosureToggleRef.current = null;
+      applyPinned(true);
+      snapToBottom(node);
     } else if (!pinnedRef.current && readingAnchor && readableTurns) {
       // A live work row moves behind newly streamed prose. Correct only the
       // residual movement native anchoring did not absorb, using the reader's
@@ -2718,14 +2895,15 @@ export function MessageTimeline({
                             const popup = target?.getAttribute("aria-haspopup");
                             if (target && (popup === null || popup === "false")) {
                               if (target.hasAttribute("data-og-work-header")) {
-                                releaseProgress(
-                                  target
-                                    .closest("[data-og-group-key]")
-                                    ?.getAttribute("data-og-group-key") ?? null,
-                                );
+                                const key = target
+                                  .closest("[data-og-group-key]")
+                                  ?.getAttribute("data-og-group-key");
+                                const work = groups.find((entry) => entry.key === key)?.group;
+                                releaseProgress(work?.kind === "activity" ? work.id : null);
                               }
                               releasePinFromReader();
                               disclosureKeepsUnpinnedRef.current = true;
+                              disclosureToggleRef.current = target;
                             }
                           }}
                           onFocusCapture={(event) => {
@@ -2767,6 +2945,9 @@ export function MessageTimeline({
                                 !pinnedRef.current && scrollRef.current
                                   ? captureTimelineAnchor(scrollRef.current)
                                   : null;
+                              tipGapBeforeCommitRef.current = scrollRef.current
+                                ? maxScrollOf(scrollRef.current) - scrollRef.current.scrollTop
+                                : null;
                               settlementRef.current =
                                 readableTurns &&
                                 autoFollow &&
@@ -3032,64 +3213,7 @@ export function MessageTimeline({
                                 type="button"
                                 data-og-jump-to-latest=""
                                 title={t("messageTimeline.jumpToLatest")}
-                                onClick={() => {
-                                  // Returning to the tip explicitly releases reader-owned
-                                  // prose. Clear only this timeline's selection before the
-                                  // synchronous ownership check on the next commit.
-                                  const viewport = scrollRef.current;
-                                  const selection = viewport?.ownerDocument.getSelection();
-                                  if (
-                                    selection &&
-                                    !selection.isCollapsed &&
-                                    (viewport?.contains(selection.anchorNode) ||
-                                      viewport?.contains(selection.focusNode))
-                                  )
-                                    selection.removeAllRanges();
-                                  disclosureKeepsUnpinnedRef.current = false;
-                                  if (hasNewer) {
-                                    // Do not pin against the current history page — its bottom
-                                    // is not the tip. The pin + snap run when the tip window
-                                    // actually lands (`hasNewer` flips false).
-                                    wantPinRef.current = true;
-                                    const node = scrollRef.current;
-                                    if (onJumpToLatest) {
-                                      void Promise.resolve(onJumpToLatest()).then(
-                                        () => {
-                                          // Covers a host that flipped hasNewer before
-                                          // resolving; otherwise the tip-window commit
-                                          // consumes the flag.
-                                          const current = scrollRef.current;
-                                          if (
-                                            current &&
-                                            wantPinRef.current &&
-                                            !hasNewerRef.current
-                                          ) {
-                                            wantPinRef.current = false;
-                                            applyPinned(true);
-                                            snapToBottom(current);
-                                          }
-                                        },
-                                        () => {
-                                          // The tip reload failed (ordinary network error):
-                                          // an armed latch would fire a surprise snap when
-                                          // the reader later pages to the tip themselves.
-                                          wantPinRef.current = false;
-                                        },
-                                      );
-                                    } else if (node) {
-                                      // No tip reload available: jump within the in-memory
-                                      // window so the newer sentinel can page forward; the
-                                      // latch pins if the tip window eventually lands.
-                                      snapToBottom(node);
-                                    }
-                                    return;
-                                  }
-                                  const node = scrollRef.current;
-                                  if (node) {
-                                    applyPinned(true);
-                                    snapToBottom(node);
-                                  }
-                                }}
+                                onClick={returnToTip}
                                 className={NAV_BUTTON_CLASS}
                               >
                                 <ArrowDownIcon aria-hidden className="size-4" />
@@ -3111,14 +3235,22 @@ export function MessageTimeline({
   );
   // Agent-authored object links resolve through the host, never the console.
   return (
-    <OpenGeniLinkProvider resolveLink={resolveLink}>
+    <OpenGeniLinkProvider resolveLink={resolveLink} artifactScope={artifactScope}>
       <MessageSenderContext.Provider value={renderMessageSender}>
         <AgentIdentityProvider
           items={resolvedItems}
           resolveSessionTitle={resolveSessionTitle}
           onOpenSession={onOpenSession}
         >
-          <ProviderLogoProvider value={resolveProviderLogo}>{timeline}</ProviderLogoProvider>
+          <ProviderLogoProvider value={resolveProviderLogo}>
+            <AgentSignalsContext.Provider value={agentSignals}>
+              <UnloadedStepTurnsContext.Provider value={unloadedStepTurns}>
+                <TimelineSkillTitlesProvider value={skillTitles}>
+                  {timeline}
+                </TimelineSkillTitlesProvider>
+              </UnloadedStepTurnsContext.Provider>
+            </AgentSignalsContext.Provider>
+          </ProviderLogoProvider>
         </AgentIdentityProvider>
       </MessageSenderContext.Provider>
     </OpenGeniLinkProvider>
@@ -3129,6 +3261,8 @@ type KeyedTimelineGroup = {
   group: TimelineGroup;
   key: string;
   entranceEnabled: boolean;
+  /** The key this row was mounted under before it changed place this commit. */
+  previousKey?: string;
 };
 
 function timelineGroupsRenderEqual(previous: TimelineGroup, next: TimelineGroup): boolean {
@@ -3153,6 +3287,7 @@ function timelineGroupsRenderEqual(previous: TimelineGroup, next: TimelineGroup)
 function useStableTimelineGroupKeys(
   allGroups: TimelineGroup[],
   entranceEnabled: boolean,
+  foldMemory: ReadonlyMap<string, FoldRestingState>,
 ): KeyedTimelineGroup[] {
   const previousRef = useRef<KeyedTimelineGroup[]>([]);
   const keyedGroups = useMemo(() => {
@@ -3167,10 +3302,22 @@ function useStableTimelineGroupKeys(
       }
     }
 
+    // A row with no items yet (a text-only turn's work row) can only be
+    // matched by its group id, so a key it took when it moved stays put.
+    const previousEmptyById = new Map<string, KeyedTimelineGroup>();
+    for (const previous of previousRef.current) {
+      if (previous.group.kind !== "item" && timelineGroupItemIds(previous.group).length === 0) {
+        previousEmptyById.set(timelineGroupKey(previous.group), previous);
+      }
+    }
+
     const usedKeys = new Set<string>();
-    return allGroups.map((group, index) => {
+    const keyed = allGroups.map((group, index) => {
       const itemIds = timelineGroupItemIds(group);
       let retainedGroup: KeyedTimelineGroup | undefined;
+      const sameRow =
+        itemIds.length === 0 ? previousEmptyById.get(timelineGroupKey(group)) : undefined;
+      if (sameRow?.group.kind === group.kind && !usedKeys.has(sameRow.key)) retainedGroup = sameRow;
       for (const itemId of itemIds) {
         const previous = previousByItemId.get(itemId);
         // Retain only same-kind matches. Activity → turn wrap must NOT keep the
@@ -3216,13 +3363,102 @@ function useStableTimelineGroupKeys(
         entranceEnabled: retainedGroup?.entranceEnabled ?? entranceEnabled,
       };
     });
-  }, [allGroups, entranceEnabled]);
+    // foldMemory is one mutable map for the timeline's life; it and the
+    // reader's focus and selection are read when the groups change, which is
+    // the commit that can relocate a row.
+    return remountRelocatedSummaries(keyed, previousRef.current, (entry) =>
+      summaryInUse(entry, foldMemory),
+    );
+  }, [allGroups, entranceEnabled, foldMemory]);
 
   useLayoutEffect(() => {
     previousRef.current = keyedGroups;
   }, [keyedGroups]);
 
   return keyedGroups;
+}
+
+/** The reader opened this row by hand, or their keyboard focus or selection is in it. */
+function summaryInUse(
+  entry: KeyedTimelineGroup,
+  foldMemory: ReadonlyMap<string, FoldRestingState>,
+): boolean {
+  if (entry.group.kind !== "item" && foldMemory.get(entry.group.id) === "open") return true;
+  if (typeof document === "undefined") return false;
+  const selection = document.getSelection();
+  const nodes = [
+    keyboardFocus(document.activeElement),
+    selection && !selection.isCollapsed ? selection.anchorNode : null,
+    selection && !selection.isCollapsed ? selection.focusNode : null,
+  ];
+  return nodes.some((node) => {
+    const element = node instanceof Element ? node : node?.parentElement;
+    return element?.closest("[data-og-group-key]")?.getAttribute("data-og-group-key") === entry.key;
+  });
+}
+
+/** Focus a keyboard reader placed; a mouse click on a header is not a place to keep. */
+function keyboardFocus(element: Element | null): Element | null {
+  try {
+    return element?.matches(":focus-visible") ? element : null;
+  } catch {
+    return element;
+  }
+}
+
+/**
+ * When a turn settles, its work row moves from after the turn's prose to
+ * before its answer. If the row kept its key, React would keep the row where
+ * it is and move every answer group past it instead: a moved iframe reloads
+ * with a new window, media pauses, and focus and selection are lost. A summary
+ * row (activity or turn) that changes place relative to the messages already
+ * on screen is therefore mounted afresh at its new place, and the messages
+ * never move. Its open/closed state lives in fold memory, keyed by group id.
+ * Only a row the reader is using keeps its node.
+ */
+function remountRelocatedSummaries(
+  keyed: KeyedTimelineGroup[],
+  previous: KeyedTimelineGroup[],
+  inUse: (entry: KeyedTimelineGroup) => boolean,
+): KeyedTimelineGroup[] {
+  // Streaming appends or updates rows in place: nothing changed place.
+  if (previous.every((entry, index) => keyed[index]?.key === entry.key)) return keyed;
+  const previousIndex = new Map(previous.map((entry, index) => [entry.key, index]));
+  // Previous positions of the messages that stay on screen, as running bounds:
+  // the latest one above each row and the earliest one below it.
+  const from = keyed.map((entry) => previousIndex.get(entry.key));
+  const isMessage = (index: number) => keyed[index]!.group.kind === "item";
+  const latestAbove: number[] = [];
+  let latest = -1;
+  for (let index = 0; index < keyed.length; index++) {
+    latestAbove.push(latest);
+    if (isMessage(index) && from[index] !== undefined) latest = Math.max(latest, from[index]!);
+  }
+  const earliestBelow: number[] = Array.from({ length: keyed.length });
+  let earliest = Number.POSITIVE_INFINITY;
+  for (let index = keyed.length - 1; index >= 0; index--) {
+    earliestBelow[index] = earliest;
+    if (isMessage(index) && from[index] !== undefined) earliest = Math.min(earliest, from[index]!);
+  }
+  let taken: Set<string> | undefined;
+  return keyed.map((entry, index) => {
+    const at = from[index];
+    if (
+      at === undefined ||
+      isMessage(index) ||
+      (latestAbove[index]! < at && earliestBelow[index]! > at) ||
+      inUse(entry)
+    ) {
+      return entry;
+    }
+    taken ??= new Set([...previous, ...keyed].map((other) => other.key));
+    const base = timelineGroupKey(entry.group);
+    let key = `${base}:moved`;
+    for (let generation = 1; taken.has(key); generation++) key = `${base}:moved:${generation}`;
+    taken.add(key);
+    // Not new content: no entrance animation where it already was on screen.
+    return { ...entry, key, previousKey: entry.key, entranceEnabled: false };
+  });
 }
 
 function requestFrame(callback: FrameRequestCallback): number {
@@ -3484,7 +3720,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
     | undefined;
   onOpenSession?: ((sessionId: string) => void) | undefined;
   onMemoryClick?: ((memoryId: string) => void) | undefined;
-  onReconnect?: ((item: AuthNeededItem) => void | Promise<void>) | undefined;
+  onReconnect?: AuthNeededRecoveryHandler | undefined;
   /** Host-owned inline connection setup. Return undefined to use the default recovery card. */
   renderAuthNeeded?: ((item: AuthNeededItem) => ReactNode | undefined) | undefined;
   resolveProviderLogo?: ((providerDomain: string) => string | null | undefined) | undefined;
@@ -3522,6 +3758,10 @@ const TimelineGroupView = memo(function TimelineGroupView({
   const startupDetails = useStartupDetails();
   const enter = useEntranceAnimation();
   const settleChrome = useTurnSettleOpen();
+  // Without agent signals a turn row is only its status ("Working · 8s").
+  const agentSignals = useContext(AgentSignalsContext);
+  const unloadedStepTurns = useContext(UnloadedStepTurnsContext);
+  const rowFacets = agentSignals ? turnSummary?.facets : STATUS_ONLY_FACETS;
   const previousSingleActivity = useRef<ActivityItem | undefined>(undefined);
   useLayoutEffect(() => {
     const work =
@@ -3566,6 +3806,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
   switch (group.kind) {
     case "activity":
       if (group.work) {
+        if (!agentSignals && readableWorkIsEmpty(group)) return null;
         const preparing = isPreparingWork(group, { startupDetails, startupDismissed });
         if (preparing) {
           // Preparation is primary, never hidden in an activity disclosure.
@@ -3588,13 +3829,14 @@ const TimelineGroupView = memo(function TimelineGroupView({
           workStatus.kind === "working"
             ? {
                 ...workStatus,
-                preview: readableWorkShowsPreview(group) ? (
-                  <RollingActivity
-                    items={group.items}
-                    toolRegistry={toolRegistry}
-                    showCount={false}
-                  />
-                ) : undefined,
+                preview:
+                  agentSignals && readableWorkShowsPreview(group) ? (
+                    <RollingActivity
+                      items={group.items}
+                      toolRegistry={toolRegistry}
+                      showCount={false}
+                    />
+                  ) : undefined,
               }
             : workStatus.kind === "waiting"
               ? {
@@ -3649,7 +3891,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
               foldKey={group.id}
               defaultOpen={readableWorkDefaultOpen(group)}
               unloadedSteps={!!group.work.steps && group.work.steps.state !== "complete"}
-              facets={turnSummary?.facets}
+              facets={rowFacets}
               renderLiveMark={turnSummary?.renderLiveMark}
               contextCompactionCount={compactedLandmarkCount(group.work.details)}
               onOpenStateChange={
@@ -3777,7 +4019,8 @@ const TimelineGroupView = memo(function TimelineGroupView({
             bare
             defaultOpen={settleChrome ? true : undefined}
             foldKey={group.id}
-            facets={turnSummary?.facets}
+            facets={rowFacets}
+            unloadedSteps={activityHasUnloadedSteps(group.items, unloadedStepTurns)}
             contextCompactionCount={contextCompactionCount}
           >
             <ActivityRail
@@ -3812,6 +4055,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
           }
           liveHeader={
             turnSummary?.rolling &&
+            agentSignals &&
             !containsPresentedImage &&
             !group.outcome &&
             !foldLiveCluster ? (
@@ -3823,8 +4067,9 @@ const TimelineGroupView = memo(function TimelineGroupView({
             ) : undefined
           }
           foldKey={group.id}
-          facets={turnSummary?.facets}
+          facets={rowFacets}
           settleFold={settleFold}
+          unloadedSteps={activityHasUnloadedSteps(group.items, unloadedStepTurns)}
           contextCompactionCount={contextCompactionCount}
         >
           <FoldBody>
@@ -3882,9 +4127,10 @@ const TimelineGroupView = memo(function TimelineGroupView({
           defaultOpen={turnDefaultOpen ? true : undefined}
           bare={insideTurn}
           foldKey={group.id}
-          facets={turnSummary?.facets}
+          facets={rowFacets}
           settleFold={settleFold}
           copyText={insideTurn ? undefined : turnCopyText}
+          unloadedSteps={turnGroupHasUnloadedSteps(group, unloadedStepTurns)}
           contextCompactionCount={contextCompactionCount ?? group.contextCompactionCount}
         >
           <FoldBody>
@@ -3922,7 +4168,7 @@ type FoldedGroupBehavior = {
     | undefined;
   onOpenSession?: ((sessionId: string) => void) | undefined;
   onMemoryClick?: ((memoryId: string) => void) | undefined;
-  onReconnect?: ((item: AuthNeededItem) => void | Promise<void>) | undefined;
+  onReconnect?: AuthNeededRecoveryHandler | undefined;
   renderAuthNeeded?: ((item: AuthNeededItem) => ReactNode | undefined) | undefined;
   resolveProviderLogo?: ((providerDomain: string) => string | null | undefined) | undefined;
   toolRegistry: ToolRegistry;
@@ -4240,7 +4486,7 @@ export function TimelineRow({
   renderMessageText?:
     | ((text: string, item: AgentMessageItem | UserMessageItem) => ReactNode)
     | undefined;
-  onReconnect?: ((item: AuthNeededItem) => void | Promise<void>) | undefined;
+  onReconnect?: AuthNeededRecoveryHandler | undefined;
   /** Host-owned inline connection setup. Return undefined to use the default recovery card. */
   renderAuthNeeded?: ((item: AuthNeededItem) => ReactNode | undefined) | undefined;
   resolveProviderLogo?: ((providerDomain: string) => string | null | undefined) | undefined;
@@ -4305,56 +4551,12 @@ export function TimelineRow({
   }
 }
 
-const COMPACTION_TRIGGER_LABEL = (
-  t: OpenGeniText,
-): Record<NonNullable<ContextCompactionItem["trigger"]>, string> => ({
-  auto: t("messageTimeline.auto"),
-  operator: t("messageTimeline.manual"),
-  proactive: t("messageTimeline.auto"),
-  overflow: t("messageTimeline.overflow"),
-});
-
 function CompactionRow({ item }: { item: ContextCompactionItem }) {
   const t = useOpenGeniText();
   const enter = useEntranceAnimation();
   const detailsId = useId();
   const [detailsOpen, setDetailsOpen] = useState(false);
-  // Switching a Codex chat to another model rebuilds its context once; say
-  // that plainly instead of describing an ordinary compaction.
-  const modelSwitch = item.implementation === "portable_model_switch";
-  const trigger =
-    item.trigger && item.phase !== "started" && !modelSwitch
-      ? COMPACTION_TRIGGER_LABEL(t)[item.trigger]
-      : null;
-  const before =
-    item.estimatedTokensBefore != null
-      ? Math.round(item.estimatedTokensBefore).toLocaleString(t.locale)
-      : null;
-  const after =
-    item.estimatedTokensAfter != null
-      ? Math.round(item.estimatedTokensAfter).toLocaleString(t.locale)
-      : null;
-  const title =
-    item.phase === "started"
-      ? modelSwitch
-        ? t("messageTimeline.summarizingEarlierMessagesForNewModel")
-        : t("messageTimeline.compactingConversationHistory")
-      : item.phase === "compacted"
-        ? modelSwitch
-          ? t("messageTimeline.earlierMessagesSummarizedForNewModel")
-          : before && after
-            ? t("messageTimeline.conversationHistoryCompactedBeforeAfter", { before, after })
-            : t("messageTimeline.conversationHistoryCompacted")
-        : compactionSkipTitle(t, item.skipReason);
-  const subtitle =
-    item.phase === "compacted" && !modelSwitch
-      ? t("messageTimeline.chatHistoryAboveIsUnchanged")
-      : item.phase === "skipped"
-        ? compactionSkipSubtitle(t, item.skipReason, item.providerRejection)
-        : null;
-  // Provider identifiers are diagnostics: one short line up front, the rest on demand.
-  const details = compactionFailureDetails(t, item);
-  const failed = item.phase === "skipped" && item.skipReason === "summarization_failed";
+  const { title, trigger, subtitle, details, failed, wraps } = compactionPresentation(t, item);
   const pill = failed
     ? "border-og-status-failed/35 bg-og-status-failed/10 text-og-status-failed"
     : item.phase === "started"
@@ -4367,7 +4569,7 @@ function CompactionRow({ item }: { item: ContextCompactionItem }) {
           "inline-flex min-w-0 max-w-full flex-col items-center gap-0.5 border px-3 py-1.5 text-og-sm",
           // A failure's recovery step may wrap on narrow screens; a full pill
           // radius would pinch its second line.
-          failed ? "rounded-og-lg" : "rounded-full",
+          wraps ? "rounded-og-lg" : "rounded-full",
           pill,
         )}
         role="status"
@@ -4383,13 +4585,13 @@ function CompactionRow({ item }: { item: ContextCompactionItem }) {
           <span
             className={cn(
               "min-w-0 max-w-full text-og-xs",
-              failed ? "text-balance text-center" : "inline-flex items-center gap-1",
+              wraps ? "text-balance text-center" : "inline-flex items-center gap-1",
             )}
           >
             {subtitle ? (
-              <span className={cn("opacity-80", !failed && "min-w-0 truncate")}>{subtitle}</span>
+              <span className={cn("opacity-80", !wraps && "min-w-0 truncate")}>{subtitle}</span>
             ) : null}
-            {subtitle && details && failed ? " " : null}
+            {subtitle && details && wraps ? " " : null}
             {details ? (
               <button
                 type="button"
@@ -4453,6 +4655,48 @@ function MessageFooterTime({ occurredAt }: { occurredAt: string }) {
   );
 }
 
+/**
+ * Marks a message the person spoke in a realtime voice call (or the call's
+ * closing handoff), so a reader can tell it apart from a typed one. It sits
+ * outside the message text, so a host's own text renderer keeps it.
+ */
+function UserMessageVoiceMarker({
+  kind,
+}: {
+  kind: NonNullable<UserMessageItem["presentation"]>["kind"];
+}) {
+  const t = useOpenGeniText();
+  return (
+    <div
+      data-og-user-message-voice={kind}
+      className="mb-1.5 inline-flex items-center gap-1 text-og-xs font-medium text-og-fg-muted"
+    >
+      <AudioLinesIcon aria-hidden="true" className="size-3.5" />
+      {kind === "realtime_voice_handoff"
+        ? t("messageTimeline.voiceHandoff")
+        : t("messageTimeline.voiceRequest")}
+    </div>
+  );
+}
+
+/** The full context a voice call sent with the message, closed until asked for. */
+function UserMessageVoiceContext({ context }: { context: string }) {
+  const t = useOpenGeniText();
+  return (
+    <details
+      data-og-user-message-voice-context=""
+      className="group mt-2 border-t border-og-border/60 pt-1.5 text-og-xs text-og-fg-muted"
+    >
+      <summary className="cursor-pointer select-none list-none hover:text-og-fg [&::-webkit-details-marker]:hidden">
+        {t("messageTimeline.voiceContextSent")}
+      </summary>
+      <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-og-sm bg-og-fg/5 p-2 font-mono text-og-xs leading-relaxed text-og-fg-muted">
+        {context}
+      </pre>
+    </details>
+  );
+}
+
 function UserMessageRow({
   item,
   renderMessageActions,
@@ -4467,13 +4711,20 @@ function UserMessageRow({
   const t = useOpenGeniText();
   const enter = useEntranceAnimation();
   const deliveryFailed = item.delivery?.state === "failed";
+  const resources = item.resources ?? [];
+  // A send with only attachments carries a stand-in for the agent; show none.
+  const text = displayedUserMessageText(t, item);
+  const hasBubble = Boolean(text || (item.annotations?.length ?? 0) > 0 || item.presentation);
   return (
     <div className={cn(enter && "animate-og-enter", "flex justify-end")}>
       <div className="flex max-w-[85%] min-w-0 flex-col items-end gap-1">
         <MessageSenderSlot item={item} />
+        {resources.some((resource) => resource.kind === "file") ? (
+          <MessageAttachments resources={resources} className="justify-end" />
+        ) : null}
         <CopyHoverFrame
           copyText={
-            item.text ||
+            text ||
             (item.annotations ?? [])
               .map((annotation) => `${annotationQuoteText(annotation)}\n${annotation.note}`)
               .join("\n\n")
@@ -4489,28 +4740,34 @@ function UserMessageRow({
             </>
           }
         >
-          <div className={MESSAGE_BUBBLE_CLASS}>
-            {item.text ? (
-              <div
-                data-og-search-item={item.id}
-                data-og-annotation-source-key={item.annotationSource?.eventId}
-              >
-                {renderMessageText ? (
-                  renderMessageText(item.text, item)
-                ) : (
-                  <UserMessageBody messageId={item.id} text={item.text}>
-                    <Markdown softLineBreaks>{item.text}</Markdown>
-                  </UserMessageBody>
-                )}
-              </div>
-            ) : null}
-            {(item.annotations?.length ?? 0) > 0 ? (
-              <TimelineAnnotationCards
-                annotations={item.annotations ?? []}
-                className={item.text ? "mt-2" : undefined}
-              />
-            ) : null}
-          </div>
+          {hasBubble ? (
+            <div className={MESSAGE_BUBBLE_CLASS}>
+              {item.presentation ? <UserMessageVoiceMarker kind={item.presentation.kind} /> : null}
+              {text ? (
+                <div
+                  data-og-search-item={item.id}
+                  data-og-annotation-source-key={item.annotationSource?.eventId}
+                >
+                  {renderMessageText ? (
+                    renderMessageText(text, item)
+                  ) : (
+                    <UserMessageBody messageId={item.id} text={text}>
+                      <Markdown softLineBreaks>{text}</Markdown>
+                    </UserMessageBody>
+                  )}
+                </div>
+              ) : null}
+              {(item.annotations?.length ?? 0) > 0 ? (
+                <TimelineAnnotationCards
+                  annotations={item.annotations ?? []}
+                  className={text ? "mt-2" : undefined}
+                />
+              ) : null}
+              {item.presentation ? (
+                <UserMessageVoiceContext context={item.presentation.context} />
+              ) : null}
+            </div>
+          ) : null}
         </CopyHoverFrame>
         {deliveryFailed ? (
           <div
@@ -4860,48 +5117,16 @@ function workerCompletionMeta(
   item: WorkerCompletionItem,
   name: string | null,
 ): WorkerCompletionMeta {
-  if (item.childStatus === "failed") {
-    return {
-      title: namedAgentTitle(
-        name,
-        (agent) => t("messageTimeline.nameFailed", { name: agent }),
-        t("messageTimeline.workerFailed"),
-      ),
-      icon: XCircleIcon,
-      failed: true,
-    };
-  }
-  if (item.goalStatus === "paused") {
-    return {
-      title: namedAgentTitle(
-        name,
-        (agent) => t("messageTimeline.namePaused", { name: agent }),
-        t("messageTimeline.workerPaused"),
-      ),
-      icon: PauseCircleIcon,
-      failed: false,
-    };
-  }
-  if (item.goalStatus === "completed") {
-    return {
-      title: namedAgentTitle(
-        name,
-        (agent) => t("messageTimeline.nameCompletedItsGoal", { name: agent }),
-        t("messageTimeline.workerCompleted"),
-      ),
-      icon: CheckCircle2Icon,
-      failed: false,
-    };
-  }
-  return {
-    title: namedAgentTitle(
-      name,
-      (agent) => t("messageTimeline.resultFromName", { name: agent }),
-      t("messageTimeline.workerReportedBack"),
-    ),
-    icon: BotIcon,
-    failed: false,
-  };
+  const { title, outcome } = workerCompletionPresentation(t, item, name);
+  const icon =
+    outcome === "failed"
+      ? XCircleIcon
+      : outcome === "paused"
+        ? PauseCircleIcon
+        : outcome === "completed"
+          ? CheckCircle2Icon
+          : BotIcon;
+  return { title, icon, failed: outcome === "failed" };
 }
 
 function WorkerCompletionRow({
@@ -4916,26 +5141,7 @@ function WorkerCompletionRow({
   const identity = useAgentIdentity();
   const meta = workerCompletionMeta(t, item, identity.titleFor(item.childSessionId));
   const Icon = meta.icon;
-  // "Paused because" only when the outcome actually IS a pause — completion
-  // payloads can carry a leftover pausedReason/rationale from earlier in the
-  // worker's life, and a completed row must not show a pause section.
-  const showPausedReason =
-    item.childStatus !== "failed" && item.goalStatus === "paused" && !!item.pausedReason?.trim();
-  const details: { label: string; value: string; muted?: boolean }[] = [
-    ...(item.text.trim() ? [{ label: t("messageTimeline.report"), value: item.text.trim() }] : []),
-    ...(item.evidence?.trim()
-      ? [{ label: t("messageTimeline.evidence"), value: item.evidence.trim(), muted: true }]
-      : []),
-    ...(showPausedReason
-      ? [
-          {
-            label: t("messageTimeline.pausedBecause"),
-            value: item.pausedReason!.trim(),
-            muted: true,
-          },
-        ]
-      : []),
-  ];
+  const details = workerCompletionSections(t, item);
   return (
     <div className={cn(enter && "animate-og-enter", "min-w-0")}>
       <AgentRow
@@ -5060,7 +5266,7 @@ function goalMeta(t: OpenGeniText, action: GoalItem["action"]): GoalMeta {
 function GoalRow({ item }: { item: GoalItem }) {
   const t = useOpenGeniText();
   const enter = useEntranceAnimation();
-  const { label, pill, icon: Icon } = goalMeta(t, item.action);
+  const { pill, icon: Icon } = goalMeta(t, item.action);
   return (
     <div className={cn(enter && "animate-og-enter", "flex justify-center")}>
       <span
@@ -5070,10 +5276,7 @@ function GoalRow({ item }: { item: GoalItem }) {
         )}
       >
         <Icon className="size-3.5 shrink-0" />
-        <span className="truncate">
-          {label}
-          {item.text ? `: ${truncate(item.text, 90)}` : ""}
-        </span>
+        <span className="truncate">{goalLandmarkText(t, item)}</span>
       </span>
     </div>
   );
@@ -5093,6 +5296,9 @@ function MachineInputBatchRow({
   const identity = useAgentIdentity();
   const label = machineInputBatchLabel(t, item.members, identity.titleFor);
   const single = item.members.length === 1 ? item.members[0]! : null;
+  if (isAutomationRunBatch(item.members)) {
+    return <AutomationRunRow item={item} />;
+  }
   if (single?.kind === "media_generation_result" && single.result) {
     return (
       <VideoGenerationResultRow
@@ -5165,38 +5371,39 @@ function MachineInputBatchRow({
   );
 }
 
-type MachineInputMemberGroup =
-  | { kind: "agent"; members: MachineInputBatchItem["members"] }
-  | { kind: "other"; member: MachineInputBatchItem["members"][number] };
-
 /**
- * Agent members get named rows; repeated progress notes from one agent fold
- * into its single row (latest note shown, earlier ones behind the disclosure).
+ * An automation acted in this chat: one quiet line saying what happened,
+ * above the agent's answer. Its instructions are the agent's business and
+ * never shown here.
  */
-function groupMachineInputMembers(
-  members: MachineInputBatchItem["members"],
-): MachineInputMemberGroup[] {
-  const groups: MachineInputMemberGroup[] = [];
-  const progressBySource = new Map<string, MachineInputBatchItem["members"]>();
-  for (const member of members) {
-    if (!isAgentMember(member)) {
-      groups.push({ kind: "other", member });
-      continue;
-    }
-    if (member.kind === "child_progress") {
-      const existing = progressBySource.get(member.sourceId);
-      if (existing) {
-        existing.push(member);
-        continue;
-      }
-      const bucket = [member];
-      progressBySource.set(member.sourceId, bucket);
-      groups.push({ kind: "agent", members: bucket });
-      continue;
-    }
-    groups.push({ kind: "agent", members: [member] });
-  }
-  return groups;
+function AutomationRunRow({ item }: { item: MachineInputBatchItem }) {
+  const t = useOpenGeniText();
+  const enter = useEntranceAnimation();
+  const line = automationRunLine(t, item.members);
+  const Icon = item.members.some((member) => (member.automation?.eventCount ?? 0) > 0)
+    ? ZapIcon
+    : CalendarClockIcon;
+  const received = t("messageTimeline.receivedClocktime", {
+    clockTime: formatClockTime(t, item.occurredAt),
+  });
+  return (
+    <div
+      className={cn(enter && "animate-og-enter", "flex justify-center px-3")}
+      data-og-automation-run=""
+    >
+      <p
+        className="inline-flex max-w-lg min-w-0 items-start gap-1.5 text-og-sm text-og-fg-muted"
+        title={`${line}\n${received}`}
+      >
+        <Icon aria-hidden className="mt-[0.2em] size-3.5 shrink-0 text-og-fg-subtle" />
+        <span className="line-clamp-2 text-center">{line}</span>
+        <span className="sr-only">
+          {" · "}
+          <time dateTime={item.occurredAt}>{received}</time>
+        </span>
+      </p>
+    </div>
+  );
 }
 
 function agentMemberIcon(member: MachineInputBatchItem["members"][number]): ReactNode {
@@ -5267,15 +5474,17 @@ function MachineInputRow({
     );
   }
   const source = readableMachineInputSource(member.sourceId);
-  const summary = cleanMachineInputSummary(member.summary);
+  // An automation run says what happened; its summary may be its instructions.
+  const automation = member.kind === "scheduled_occurrence";
+  const summary = automation ? "" : cleanMachineInputSummary(member.summary);
   return (
     <div className="flex min-w-0 items-start gap-2.5">
       <span className="mt-2 size-1.5 shrink-0 rounded-full bg-og-fg-subtle" aria-hidden />
       <div className="min-w-0 flex-1">
         <span className="text-og-control font-medium text-og-fg-muted">
-          {MACHINE_INPUT_META(t)[member.kind]}
+          {automation ? automationRunLine(t, [member]) : MACHINE_INPUT_META(t)[member.kind]}
         </span>
-        {source && (
+        {source && !automation && (
           <span className="ml-1.5 text-og-control text-og-fg-subtle">
             {t("messageTimeline.fromSource", { source })}
           </span>
@@ -5371,6 +5580,32 @@ function NoticeRow({ item }: { item: NoticeItem }) {
   if (item.allowance) return <AllowanceExhaustedRow refusal={item.allowance} />;
   if (item.sessionUsageLimit) return <SessionUsageLimitRow stop={item.sessionUsageLimit} />;
   if (item.learningRefusal) return <LearningRefusalRow refusal={item.learningRefusal} />;
+  if (item.retriedAttempt) {
+    // The turn's final outcome carries the failure that still matters; this
+    // retried attempt stays one quiet step, its recorded text a click away.
+    return (
+      <details className="group text-og-sm text-og-fg-muted" role="note" data-og-retried-attempt="">
+        <summary className="flex cursor-pointer list-none items-center gap-2 py-1 [&::-webkit-details-marker]:hidden">
+          <ChevronRightIcon
+            aria-hidden
+            className="size-3.5 transition-transform group-open:rotate-90"
+          />
+          <StatusDot status="failed" className="size-1" />
+          <span title={new Date(item.occurredAt).toLocaleString(t.locale)}>
+            {t("messageTimeline.attemptFailedRetried")}
+          </span>
+        </summary>
+        <div className="mt-1 pl-5">
+          <p className="whitespace-pre-wrap break-words">{noticeDisplayText(t, item)}</p>
+          {typeof item.details?.value === "string" ? (
+            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-og-sm bg-og-fg/5 p-2 font-mono text-og-control">
+              {item.details.value}
+            </pre>
+          ) : null}
+        </div>
+      </details>
+    );
+  }
   if (item.recordedOutcome) {
     return (
       <details
@@ -5393,6 +5628,7 @@ function NoticeRow({ item }: { item: NoticeItem }) {
   }
   const presentedTone = noticeTone(item);
   const resolvedApproval = noticeIsResolvedApproval(item);
+  const answeredApproval = noticeApprovalAnswered(item);
   const tone =
     presentedTone === "failed"
       ? "border-og-status-failed/35 bg-og-status-failed/10 text-og-status-failed"
@@ -5408,11 +5644,15 @@ function NoticeRow({ item }: { item: NoticeItem }) {
       )}
       role="status"
     >
-      {resolvedApproval ? (
+      {answeredApproval ? (
         <CheckIcon className="mt-0.5 size-4 shrink-0 opacity-70" aria-hidden="true" />
       ) : (
         <TriangleAlertIcon
-          className={cn("mt-0.5 size-4 shrink-0", item.tone === "cancelled" && "opacity-60")}
+          className={cn(
+            "mt-0.5 size-4 shrink-0",
+            (item.tone === "cancelled" || resolvedApproval) && "opacity-60",
+          )}
+          aria-hidden="true"
         />
       )}
       <div className="min-w-0 flex-1">

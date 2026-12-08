@@ -38,7 +38,12 @@ describe("persistent stock conversation controller", () => {
         timeoutMs: 60_000,
       },
     );
-    browser = await chromium.launch({ args: ["--disable-dev-shm-usage"] });
+    browser = await chromium.launch({
+      ...(process.env.CHROMIUM_EXECUTABLE_PATH
+        ? { executablePath: process.env.CHROMIUM_EXECUTABLE_PATH }
+        : {}),
+      args: ["--disable-dev-shm-usage"],
+    });
   }, 90_000);
 
   afterAll(async () => {
@@ -151,7 +156,76 @@ describe("persistent stock conversation controller", () => {
   const goalPill = (page: Page) => page.locator('[data-og-session-chrome-signal="goal"]');
   const queueChip = (page: Page) => page.locator('[data-og-session-chrome-signal="queue"]');
 
+  test("a legacy server offers all three save choices, the agent's request preselected", async () => {
+    await open(1440, "controller=1&scenario=secure-question&legacy=1", async (page) => {
+      const card = page.locator("[data-human-input-request]");
+      await card.waitFor();
+      const destination = card.getByRole("radiogroup", { name: "Save to", exact: true });
+      expect(
+        await destination
+          .getByRole("radio")
+          .evaluateAll((items) => items.map((item) => item.textContent?.trim())),
+      ).toEqual(["Only me", "This chat", "Workspace"]);
+      expect(await destination.getByRole("radio", { name: "Only me", exact: true }).count()).toBe(
+        1,
+      );
+      expect(
+        await destination
+          .getByRole("radio", { name: "Workspace", exact: true })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(await card.locator("[data-secret-save-to-requested]").textContent()).toBe("Suggested");
+      expect(await card.locator("select").count()).toBe(0);
+      const evidence = process.env.OPENGENI_CONVERSATION_EVIDENCE_DIR;
+      if (evidence) {
+        mkdirSync(evidence, { recursive: true });
+        await card.screenshot({ path: `${evidence}/secure-question-card-before.png` });
+      }
+    });
+  }, 60_000);
+
   for (const width of [1440, 390]) {
+    test(`secure question offers and submits only This chat at ${width}px`, async () => {
+      await open(width, "controller=1&scenario=secure-question", async (page) => {
+        const card = page.locator("[data-human-input-request]");
+        await card.waitFor();
+        const saveTo = card.locator("[data-secret-save-to-description]");
+        expect(await saveTo.isVisible()).toBe(true);
+        expect(await saveTo.textContent()).toStartWith("Save to: This chat · ");
+        expect(await card.locator("select").count()).toBe(0);
+        expect(
+          await card.getByText("Your login for example.com", { exact: true }).isVisible(),
+        ).toBe(true);
+        // The card never asks the browser for the app's own saved login.
+        const username = card.getByLabel("Username", { exact: true });
+        expect(await username.getAttribute("autocomplete")).toBe("off");
+        expect(await username.getAttribute("data-1p-ignore")).toBe("true");
+        const password = card.getByLabel("Password", { exact: true });
+        expect(await password.getAttribute("type")).toBe("password");
+        expect(await password.getAttribute("autocomplete")).toBe("new-password");
+        const evidence = process.env.OPENGENI_CONVERSATION_EVIDENCE_DIR;
+        if (evidence) {
+          mkdirSync(evidence, { recursive: true });
+          await page.screenshot({ path: `${evidence}/secure-question-${width}.png` });
+          if (width === 1440)
+            await card.screenshot({ path: `${evidence}/secure-question-card-after.png` });
+        }
+        await password.fill("browser-test-password");
+        await card.locator('button[type="submit"]').click();
+        await card.waitFor({ state: "detached" });
+        expect(
+          await page.evaluate(
+            () =>
+              (
+                window as unknown as {
+                  embeddedConversationHarness: { secretSaveTargets: string[] };
+                }
+              ).embeddedConversationHarness.secretSaveTargets,
+          ),
+        ).toEqual(["task"]);
+      });
+    }, 60_000);
+
     test(`by default the goal pill shows with its pause reason at ${width}px`, async () => {
       await open(width, "scenario=waiting&goal=paused", async (page) => {
         await goalPill(page).waitFor();
@@ -166,6 +240,28 @@ describe("persistent stock conversation controller", () => {
         expect(await queueChip(page).innerText()).toContain("2");
         expect(await goalPill(page).count()).toBe(0);
         expect(await page.getByRole("button", { name: "Session activity" }).count()).toBe(0);
+      });
+    }, 60_000);
+
+    test(`{ goal: false } hides only the goal pill, keeping queue and agents, at ${width}px`, async () => {
+      await open(width, "scenario=waiting&goal=paused&agents=1&signals=no-goal", async (page) => {
+        await queueChip(page).waitFor();
+        expect(await goalPill(page).count()).toBe(0);
+        expect(await queueChip(page).innerText()).toContain("2");
+        const agents = page.locator('[data-og-session-chrome-signal="agents"]');
+        const activity = page.getByRole("button", { name: "Session activity" });
+        // Narrow rows fold agents behind the Activity button.
+        expect((await agents.count()) + (await activity.count())).toBeGreaterThan(0);
+      });
+    }, 60_000);
+
+    test(`the session row lines up with the composer at ${width}px`, async () => {
+      await open(width, "scenario=waiting&goal=paused&agents=1", async (page) => {
+        await goalPill(page).waitFor();
+        const row = await page.locator("[data-og-session-chrome]").boundingBox();
+        const composer = await page.locator("[data-og-conversation-composer]").boundingBox();
+        expect(Math.abs(row!.x - composer!.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(row!.width - composer!.width)).toBeLessThanOrEqual(1);
       });
     }, 60_000);
 

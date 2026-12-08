@@ -3,8 +3,9 @@ import { defineSchema } from "./define-schema";
 import { z } from "zod";
 
 export const ManagedSignInProvider = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["google", "github"]),
+  z.enum(["google", "github", "apple", "microsoft"]),
 );
+export type ManagedSignInProvider = z.infer<typeof ManagedSignInProvider>;
 
 export {
   accountContactEmail,
@@ -74,6 +75,8 @@ export const ManagedPasskeySignUpRequest = /* @__PURE__ */ defineSchema(() =>
     .object({
       challengeId: z.string().min(16).max(128),
       response: ManagedPasskeyCredentialResponse,
+      /** Heedeo signup scoring token; ignored when not a string within bounds. */
+      heedeoToken: z.string().max(4096).optional().catch(undefined),
     })
     .strict(),
 );
@@ -84,6 +87,60 @@ export const ManagedPasskeySignInResponse = /* @__PURE__ */ defineSchema(() =>
     signedIn: primitives.boolean,
   }),
 );
+
+/**
+ * The error-details code of an admin change refused until the person confirms
+ * it's them with a passkey in this browser session. Details also carry
+ * `passkeyRegistered` (false: they need to add one first).
+ */
+export const ADMIN_PASSKEY_STEP_UP_REQUIRED_CODE = "ADMIN_PASSKEY_STEP_UP_REQUIRED";
+
+export const ManagedPasskeyStepUpResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** This browser session is confirmed until it ends. */
+    confirmed: primitives.boolean,
+    /**
+     * For a step-up handed over by an app: the one-time code the person types
+     * into the app to confirm the app's session too.
+     */
+    code: z
+      .string()
+      .regex(/^\d{6}$/u)
+      .optional(),
+  }),
+);
+
+/**
+ * The console page where a person confirms, in their own browser, a step-up
+ * started in an app that can't show passkey prompts itself (the desktop app).
+ * It carries the handoff id as `?handoff=`.
+ */
+export const PASSKEY_STEP_UP_HANDOFF_PATH = "/confirm-passkey";
+
+/** Starting a step-up; `handoffId` confirms the app session that handed it over too. */
+export const ManagedPasskeyStepUpOptionsRequest = /* @__PURE__ */ defineSchema(() =>
+  z.object({ handoffId: primitives.uuid.optional() }).strict(),
+);
+
+/**
+ * A step-up handed to the person's browser. Once they use their passkey there,
+ * the browser shows a one-time code; the app's session claims the handoff
+ * with it.
+ */
+export const ManagedPasskeyStepUpHandoff = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    handoffId: primitives.uuid,
+    expiresAt: z.string(),
+    /** How long it lasts, so a client with a wrong clock still knows. */
+    expiresInSeconds: z.number().int().positive(),
+  }),
+);
+export type ManagedPasskeyStepUpHandoff = z.infer<typeof ManagedPasskeyStepUpHandoff>;
+
+/** The app's session claiming its handoff with the code the browser showed. */
+export const ManagedPasskeyStepUpHandoffClaim = /* @__PURE__ */ defineSchema(() =>
+  z.object({ code: z.string().regex(/^\d{6}$/u) }).strict(),
+);
 export const ManagedSignInMethods = /* @__PURE__ */ defineSchema(() =>
   z.object({
     identityId: primitives.uuid,
@@ -93,7 +150,7 @@ export const ManagedSignInMethods = /* @__PURE__ */ defineSchema(() =>
     freshAuthenticationRequired: primitives.boolean,
     methods: z.array(
       z.object({
-        provider: z.enum(["credential", "google", "github"]),
+        provider: z.enum(["credential", "google", "github", "apple", "microsoft"]),
         connected: primitives.boolean,
         available: primitives.boolean,
         canDisconnect: primitives.boolean,

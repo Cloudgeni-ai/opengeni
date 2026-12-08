@@ -1,0 +1,13 @@
+diff --git a/.env.example b/.env.example
+index 23715ffab6..286a0ac58f 100644
+--- a/.env.example
++++ b/.env.example
+@@ -1304,0 +1305 @@ OPENGENI_HEEDEO_SECRET_KEY=
++# OPENGENI_EXAMPLE_REPLAY_FLAG=false
+diff --git a/packages/runtime/src/agent-instructions/modules/skills.ts b/packages/runtime/src/agent-instructions/modules/skills.ts
+index f9bc56b18c..a68a456030 100644
+--- a/packages/runtime/src/agent-instructions/modules/skills.ts
++++ b/packages/runtime/src/agent-instructions/modules/skills.ts
+@@ -16 +16 @@ export const skillsModule: AgentPromptModule = {
+-        "Read a selected skill before acting, once: while its text is still in your context, do not read it again. Read its referenced files only when needed, resolve them relative to its own directory, and reuse its scripts, assets, and templates when provided.",
++        "Read a selected skill before acting, once; while its text is still in your context, do not read it again. Read its referenced files only when needed, resolve them relative to its own directory, and reuse its scripts, assets, and templates when provided.",

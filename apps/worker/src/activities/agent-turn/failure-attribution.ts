@@ -1,0 +1,83 @@
+import type { ModelBillingAttributionV1 } from "@opengeni/contracts";
+import { failureOrigin, type FailureOrigin } from "@opengeni/observability";
+import type { TurnRecoveryCause } from "../../observability-metrics";
+
+/** The turn control fields that carry attribution from settlement to the terminal metric. */
+export interface TurnFailureOriginControl {
+  turnFailureOrigin?: FailureOrigin;
+  /**
+   * The failure settled for this attempt was a setup failure of a tool server
+   * the customer attached (isCustomerMcpServerFailure). Attribution only.
+   */
+  customerToolServerFailure?: boolean;
+}
+
+/**
+ * Attribute the settled turn and keep the origin on the turn control, where
+ * finalization reads it for `opengeni_turns_total`. A failure otherwise ours
+ * moves to `customer_tool_server` when a customer's tool server caused it;
+ * customer model provider and plan attribution keep precedence.
+ */
+export function recordSettledTurnFailureOrigin(
+  control: TurnFailureOriginControl,
+  billing: ModelBillingAttributionV1,
+  turnStatus: string,
+  events: readonly { type: string; payload?: unknown }[],
+): FailureOrigin {
+  const settled = settledTurnFailureOrigin(billing, turnStatus, events);
+  const origin =
+    settled === "platform" && control.customerToolServerFailure === true
+      ? "customer_tool_server"
+      : settled;
+  // One settlement's evidence; a later settlement in this attempt sets its own.
+  control.customerToolServerFailure = false;
+  control.turnFailureOrigin = origin;
+  return origin;
+}
+
+/** A tool retry because a customer's own tool server failed setup is theirs. */
+export function attributedTurnRecoveryCause(
+  cause: TurnRecoveryCause,
+  control: TurnFailureOriginControl,
+): TurnRecoveryCause {
+  return cause === "tool" && control.customerToolServerFailure === true
+    ? "customer_tool_server"
+    : cause;
+}
+
+/** The attribution finalization passes to the terminal turn metric. */
+export function turnFailureOriginMetricFields(control: TurnFailureOriginControl): {
+  failureOrigin?: FailureOrigin;
+} {
+  return control.turnFailureOrigin ? { failureOrigin: control.turnFailureOrigin } : {};
+}
+
+/** Called only after the exact attempt wins durable settlement. */
+export function settledTurnFailureOrigin(
+  billing: ModelBillingAttributionV1,
+  turnStatus: string,
+  events: readonly { type: string; payload?: unknown }[],
+): FailureOrigin {
+  const value = events.find((event) => event.type === "turn.failed")?.payload;
+  const payload =
+    value !== null && typeof value === "object"
+      ? (value as {
+          code?: unknown;
+          waitReason?: unknown;
+          refusal?: unknown;
+          providerAccountRefusal?: unknown;
+          quotaScope?: unknown;
+        })
+      : undefined;
+  return failureOrigin({
+    // External metering also covers deployment-owned free/anonymous routes.
+    // The accepted payer, not the price or metering mode, establishes ownership.
+    customerManaged: billing.upstreamPayer !== "deployment",
+    outcome: turnStatus === "failed" ? "failed" : "completed",
+    code: payload?.code,
+    waitReason: payload?.waitReason,
+    refusal: payload?.refusal,
+    providerAccountRefusal: payload?.providerAccountRefusal,
+    quotaScope: payload?.quotaScope,
+  });
+}

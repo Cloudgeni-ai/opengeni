@@ -29,6 +29,7 @@ import type {
   CreateRecordingUploadsResponse,
   FinalizeRecordingRequest,
   FinalizeRecordingResponse,
+  ImportRecordingTranscriptRequest,
   ListRecordingModelsResponse,
   ListRecordingLiveSegmentsResponse,
   ListRecordingNotesResponse,
@@ -41,6 +42,7 @@ import type {
   RecordingNoteKind,
   RecordingPerson,
   RecordingCapturePurpose,
+  RecordingClientTimings,
   RecordingCaptureSource,
   RecordingTrackAudio,
   RecordingTranscriptPage,
@@ -70,7 +72,21 @@ import {
   type LiveWebSocketConstructor,
 } from "./recording-live";
 import { errorMessage } from "@opengeni/contracts/values";
+import { OpenGeniApiError } from "./errors";
 import { ownerNameField } from "./recording-owner";
+import {
+  SILENT_MICROPHONE_AFTER_MS,
+  SILENT_MICROPHONE_LEVEL,
+  SILENT_MICROPHONE_REOPENS,
+} from "./recording-silence";
+
+export {
+  microphoneSilenceWatch,
+  SILENT_MICROPHONE_AFTER_MS,
+  SILENT_MICROPHONE_LEVEL,
+  SILENT_MICROPHONE_REOPENS,
+  type MicrophoneSilence,
+} from "./recording-silence";
 import { audioFileCreatedAt, audioFileDurationMilliseconds } from "./recording-audio-duration";
 
 export * from "./recording-live";
@@ -78,6 +94,46 @@ export { audioFileCreatedAt, audioFileDurationMilliseconds } from "./recording-a
 
 /** What {@link OpenGeniRecordingsClient} needs from the core client. */
 export type OpenGeniRecordingsTransport = Pick<OpenGeniClient, "requestJson">;
+
+/**
+ * A recordings list, checked only for the shape callers rely on: an array of
+ * recordings with ids. A success answer of any other shape (another route's
+ * body, `{ items }`, `{}`) is a typed `invalid_response` error, never a
+ * resolved value without `recordings`.
+ */
+function recordingsListOf(answer: unknown): ListRecordingsResponse {
+  const body =
+    answer && typeof answer === "object" && !Array.isArray(answer)
+      ? (answer as Record<string, unknown>)
+      : null;
+  const recordings = body?.recordings;
+  const listed =
+    Array.isArray(recordings) &&
+    recordings.every(
+      (recording: unknown) =>
+        recording !== null &&
+        typeof recording === "object" &&
+        typeof (recording as { id?: unknown }).id === "string",
+    );
+  if (!body || !listed) {
+    throw new OpenGeniApiError(200, "Invalid recordings list response.", {
+      code: "invalid_response",
+      retryable: false,
+      displayMessage: "The recordings list could not be read.",
+    });
+  }
+  const nextBefore = body.nextBefore;
+  return {
+    recordings: recordings as ListRecordingsResponse["recordings"],
+    nextBefore:
+      nextBefore &&
+      typeof nextBefore === "object" &&
+      typeof (nextBefore as { startedAt?: unknown }).startedAt === "string" &&
+      typeof (nextBefore as { id?: unknown }).id === "string"
+        ? (nextBefore as NonNullable<ListRecordingsResponse["nextBefore"]>)
+        : null,
+  };
+}
 
 /**
  * Typed client for the recordings API:
@@ -92,7 +148,12 @@ export class OpenGeniRecordingsClient {
   // idempotent, so a client resumes after a lost connection or a reload.
   // RecordingUploader below does all of that from a local-first store.
 
-  /** Recordings the caller can see, newest first. */
+  /**
+   * Recordings the caller can see, newest first. Rejects with an
+   * `OpenGeniApiError` (`code: "invalid_response"`) when a success answer is
+   * not a recordings list, such as a host proxy or test double answering this
+   * route with another route's body; it never resolves without `recordings`.
+   */
   async listRecordings(
     workspaceId: string,
     options: {
@@ -112,7 +173,7 @@ export class OpenGeniRecordingsClient {
       signal?: AbortSignal;
     } = {},
   ): Promise<ListRecordingsResponse> {
-    return await this.client.requestJson<ListRecordingsResponse>(
+    const answer = await this.client.requestJson<unknown>(
       "GET",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings`,
       undefined,
@@ -133,6 +194,7 @@ export class OpenGeniRecordingsClient {
       },
       options.signal ? { signal: options.signal } : {},
     );
+    return recordingsListOf(answer);
   }
 
   /**
@@ -160,6 +222,22 @@ export class OpenGeniRecordingsClient {
     return await this.client.requestJson<Recording>(
       "POST",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings`,
+      request,
+    );
+  }
+
+  /**
+   * Make a meeting from a transcript that already exists, such as one from
+   * another meeting tool. It is ready at once, has no audio and can't be
+   * transcribed again. Importing the same `recordingId` again returns it.
+   */
+  async importRecordingTranscript(
+    workspaceId: string,
+    request: ImportRecordingTranscriptRequest,
+  ): Promise<Recording> {
+    return await this.client.requestJson<Recording>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/import-transcript`,
       request,
     );
   }
@@ -219,11 +297,31 @@ export class OpenGeniRecordingsClient {
     workspaceId: string,
     recordingId: string,
     request: CompleteRecordingChunksRequest,
+    timings?: {
+      purpose: RecordingCapturePurpose;
+      puts: ReadonlyArray<readonly [chunkNumber: number, durationMs: number]>;
+    },
   ): Promise<CompleteRecordingChunksResponse> {
     return await this.client.requestJson<CompleteRecordingChunksResponse>(
       "POST",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/chunks/complete`,
       request,
+      // Older servers validated the JSON body strictly but ignore extra query
+      // keys. Upload observations must not affect whether audio is accepted.
+      timings ? { putTimings: JSON.stringify(timings) } : {},
+    );
+  }
+
+  /** Report completed client stages. Callers should not wait for this diagnostic write. */
+  async reportRecordingTimings(
+    workspaceId: string,
+    recordingId: string,
+    timings: RecordingClientTimings,
+  ): Promise<void> {
+    await this.client.requestJson<void>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/timings`,
+      timings,
     );
   }
 
@@ -506,7 +604,7 @@ export type RecordingTransport = Pick<
   | "deleteRecording"
 > &
   /** Needed to rename a recording once the server has it. */
-  Partial<Pick<OpenGeniRecordingsClient, "updateRecording">> &
+  Partial<Pick<OpenGeniRecordingsClient, "updateRecording" | "reportRecordingTimings">> &
   Partial<LiveTranscriptTransport>;
 
 /** One encoded piece of one track, as captured. */
@@ -531,6 +629,12 @@ export type StoredRecordingChunk = Omit<RecordingChunk, "bytes"> & {
 export type StoredRecording = {
   workspaceId: string;
   recordingId: string;
+  /**
+   * Who made it, as the app knows them (such as their sign-in email), so
+   * their recordings can be found and removed when they sign out. Absent
+   * when the app gave none; such a recording counts as anyone's.
+   */
+  ownerId?: string;
   create: CreateRecordingRequest;
   /** The server has the recording. */
   created: boolean;
@@ -585,6 +689,16 @@ export type RecordingUploadStatus = {
   uploading: boolean;
   /** The last transfer failed and will be retried; null once a retry succeeds. */
   retryingAfterError: string | null;
+  /**
+   * With `retryingAfterError`: whether that failure came while the device
+   * was demonstrably online. True when the server or storage answered with an
+   * HTTP error, or when storage could not be reached right after the API
+   * answered (as when storage refuses this page's cross-origin upload); false
+   * when nothing answered, as when the connection is down. Either way the
+   * audio stays on this device and the upload keeps retrying. Absent when not
+   * retrying.
+   */
+  retryingWhileOnline?: boolean;
   /** A failure retrying cannot fix, such as the recording being deleted elsewhere. */
   failed: { code: string; message: string } | null;
   finalized: boolean;
@@ -618,6 +732,8 @@ type Pump = {
   waiters: Array<() => void>;
   wake: (() => void) | null;
   backoff: number;
+  stoppedAtMs?: number;
+  lastPutAtMs?: number;
 };
 
 class PermanentRecordingError extends Error {
@@ -629,6 +745,28 @@ class PermanentRecordingError extends Error {
     super(message);
     this.name = "PermanentRecordingError";
   }
+}
+
+/**
+ * A presigned storage upload that failed after the API had just answered:
+ * storage refused it (an HTTP error) or couldn't be reached from this page.
+ * Retried like any other failure; the device is online.
+ */
+class StorageUploadError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | null,
+  ) {
+    super(message);
+    this.name = "StorageUploadError";
+  }
+}
+
+/** Whether a retried failure shows the device is online: something answered. */
+function failedWhileOnline(error: unknown): boolean {
+  if (error instanceof StorageUploadError) return true;
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" && status > 0;
 }
 
 /**
@@ -772,8 +910,11 @@ export class RecordingUploader {
    */
   async finish(
     recordingId: string,
-    options: { endedAt?: Date; signal?: AbortSignal } = {},
+    options: { endedAt?: Date; signal?: AbortSignal; stoppedAtMs?: number } = {},
   ): Promise<RecordingUploadStatus> {
+    const stoppedAtMs = options.stoppedAtMs ?? performance.now();
+    const pump = this.pumps.get(recordingId);
+    if (pump) pump.stoppedAtMs ??= stoppedAtMs;
     await this.mutate(recordingId, (recording) =>
       recording.phase === "capturing"
         ? {
@@ -784,7 +925,7 @@ export class RecordingUploader {
           }
         : null,
     );
-    return await this.settled(recordingId, options.signal);
+    return await this.settled(recordingId, options.signal, stoppedAtMs);
   }
 
   /** Throw a recording away: its local chunks and whatever the server already has. */
@@ -862,8 +1003,12 @@ export class RecordingUploader {
     return await recordingLockHeld(recordingId);
   }
 
-  private async settled(recordingId: string, signal?: AbortSignal): Promise<RecordingUploadStatus> {
-    const pump = this.kick(recordingId);
+  private async settled(
+    recordingId: string,
+    signal?: AbortSignal,
+    stoppedAtMs?: number,
+  ): Promise<RecordingUploadStatus> {
+    const pump = this.kick(recordingId, stoppedAtMs);
     for (;;) {
       signal?.throwIfAborted();
       if (pump.status.finalized || pump.status.discarded || pump.status.failed) {
@@ -880,7 +1025,7 @@ export class RecordingUploader {
     }
   }
 
-  private kick(recordingId: string): Pump {
+  private kick(recordingId: string, stoppedAtMs?: number): Pump {
     let pump = this.pumps.get(recordingId);
     if (!pump) {
       pump = {
@@ -903,6 +1048,7 @@ export class RecordingUploader {
       };
       this.pumps.set(recordingId, pump);
     }
+    if (stoppedAtMs !== undefined) pump.stoppedAtMs ??= stoppedAtMs;
     // A new pass is a new attempt: what failed before says nothing about it,
     // so whoever waits for this pass waits for its own result.
     if (pump.status.failed) this.update(pump, { failed: null });
@@ -935,7 +1081,11 @@ export class RecordingUploader {
       try {
         const done = await this.step(recordingId, pump);
         pump.backoff = MIN_BACKOFF_MS;
-        if (pump.status.retryingAfterError) this.update(pump, { retryingAfterError: null });
+        if (pump.status.retryingAfterError) {
+          const { retryingWhileOnline: _settled, ...rest } = pump.status;
+          pump.status = rest;
+          this.update(pump, { retryingAfterError: null });
+        }
         if (done) return;
       } catch (error) {
         if (error instanceof PermanentRecordingError) {
@@ -951,6 +1101,7 @@ export class RecordingUploader {
         this.update(pump, {
           uploading: false,
           retryingAfterError: errorMessage(error),
+          retryingWhileOnline: failedWhileOnline(error),
         });
         const delay = pump.backoff;
         pump.backoff = Math.min(pump.backoff * 2, MAX_BACKOFF_MS);
@@ -1079,7 +1230,7 @@ export class RecordingUploader {
         .filter((chunk) => chunk.trackNumber === trackNumber)
         .slice(0, UPLOAD_BATCH);
       try {
-        await this.uploadBatch(recording, batch);
+        await this.uploadBatch(recording, batch, pump);
       } catch (error) {
         // Another device or an earlier attempt already finalized it: the server has what it needs.
         if (error instanceof PermanentRecordingError && error.code === "not_capturing") {
@@ -1101,6 +1252,7 @@ export class RecordingUploader {
       await this.removeEmpty(recording, pump);
       return true;
     }
+    const finalizeStarted = performance.now();
     const finalized = await guarded(() =>
       client.finalizeRecording(recording!.workspaceId, recordingId, {
         ...(recording!.endedAt ? { endedAt: recording!.endedAt } : {}),
@@ -1120,7 +1272,23 @@ export class RecordingUploader {
       await this.removeEmpty(recording, pump);
       return true;
     }
-    if (finalized) this.finalized.set(recordingId, finalized);
+    if (finalized) {
+      this.finalized.set(recordingId, finalized);
+      const finalizeMs = performance.now() - finalizeStarted;
+      const stopToLastPutMs =
+        pump.stoppedAtMs === undefined
+          ? undefined
+          : Math.max(0, (pump.lastPutAtMs ?? pump.stoppedAtMs) - pump.stoppedAtMs);
+      void Promise.resolve()
+        .then(() =>
+          client.reportRecordingTimings?.(recording!.workspaceId, recordingId, {
+            purpose: recording!.create.purpose ?? "meeting",
+            stopToLastPutMs,
+            finalizeMs,
+          }),
+        )
+        .catch(() => undefined);
+    }
     await store.deleteRecording(recordingId);
     this.update(pump, { pendingChunks: 0, pendingBytes: 0, finalized: true });
     return true;
@@ -1145,6 +1313,7 @@ export class RecordingUploader {
   private async uploadBatch(
     recording: StoredRecording,
     batch: StoredRecordingChunk[],
+    pump: Pump,
   ): Promise<void> {
     const { client, store } = this.options;
     const trackNumber = batch[0]!.trackNumber;
@@ -1162,6 +1331,7 @@ export class RecordingUploader {
     );
     const byNumber = new Map(batch.map((chunk) => [chunk.chunkNumber, chunk]));
     const put: number[] = [];
+    const measured: Array<readonly [number, number]> = [];
     for (const upload of uploads) {
       const chunk = byNumber.get(upload.chunkNumber);
       if (!chunk) continue;
@@ -1172,23 +1342,41 @@ export class RecordingUploader {
       const bytes = await store.readChunk(recording.recordingId, trackNumber, chunk.chunkNumber);
       // Gone since the listing (another uploader confirmed it): the next pass lists again.
       if (!bytes) continue;
+      const putStarted = performance.now();
+      // The API answered just now, so a PUT that can't reach storage at all
+      // (a cross-origin refusal reads the same as a dropped connection here)
+      // is storage refusing this page, not this device being offline.
       const response = await this.fetchImpl(upload.url, {
         method: "PUT",
         headers: upload.headers,
         body: bytes as unknown as BodyInit,
+      }).catch((error: unknown) => {
+        throw new StorageUploadError(errorMessage(error), null);
       });
       if (!response.ok) {
         // An expired or refused URL: the next pass reserves again and gets a fresh one.
-        throw new Error(`Storage refused a chunk upload (HTTP ${response.status}).`);
+        throw new StorageUploadError(
+          `Storage refused a chunk upload (HTTP ${response.status}).`,
+          response.status,
+        );
       }
+      pump.lastPutAtMs = performance.now();
+      measured.push([upload.chunkNumber, Math.round(pump.lastPutAtMs - putStarted)]);
       put.push(upload.chunkNumber);
     }
     if (put.length === 0) return;
     const result = await guarded(() =>
-      client.completeRecordingChunks(recording.workspaceId, recording.recordingId, {
-        trackNumber,
-        chunkNumbers: put,
-      }),
+      client.completeRecordingChunks(
+        recording.workspaceId,
+        recording.recordingId,
+        {
+          trackNumber,
+          chunkNumbers: put,
+        },
+        measured.length
+          ? { purpose: recording.create.purpose ?? "meeting", puts: measured }
+          : undefined,
+      ),
     );
     if (result.uploaded.length > 0) {
       await store.deleteChunks(recording.recordingId, trackNumber, result.uploaded);
@@ -1239,6 +1427,8 @@ export const RECORDING_AUDIO_UPLOAD_PIECE_BYTES = 8 * 1024 * 1024;
 export type UploadRecordingAudioOptions = {
   uploader: RecordingUploader;
   workspaceId: string;
+  /** Who is sending it; see {@link StoredRecording.ownerId}. */
+  ownerId?: string;
   /** One encoded audio file, such as a recorder's WebM or a phone's AAC. */
   audio: Blob;
   /** Its type; the blob's own type by default. */
@@ -1298,6 +1488,7 @@ export async function uploadRecordingAudio(
   }
   await options.uploader.begin({
     workspaceId: options.workspaceId,
+    ...(options.ownerId ? { ownerId: options.ownerId } : {}),
     recordingId,
     create: {
       ...create,
@@ -1331,6 +1522,38 @@ export async function uploadRecordingAudio(
     endedAt: new Date(startedAtMilliseconds + duration),
     ...(options.signal ? { signal: options.signal } : {}),
   });
+}
+
+/**
+ * The recordings this device still holds for `ownerId` (theirs, and those
+ * with no owner), or for everyone when it is null: audio not on the server
+ * yet, or a capture still going. Empty means signing them out loses nothing.
+ */
+export async function localRecordingsOf(
+  store: RecordingChunkStore,
+  ownerId: string | null,
+): Promise<StoredRecording[]> {
+  const recordings = await store.listRecordings();
+  return ownerId === null
+    ? recordings
+    : recordings.filter((recording) => !recording.ownerId || recording.ownerId === ownerId);
+}
+
+/**
+ * Remove from this device what {@link localRecordingsOf} finds for
+ * `ownerId`: each recording and every chunk it still has. The server keeps
+ * what it already received. Returns the ids removed.
+ */
+export async function discardLocalRecordingsOf(
+  store: RecordingChunkStore,
+  ownerId: string | null,
+): Promise<string[]> {
+  const removed: string[] = [];
+  for (const recording of await localRecordingsOf(store, ownerId)) {
+    await store.deleteRecording(recording.recordingId);
+    removed.push(recording.recordingId);
+  }
+  return removed;
 }
 
 // --- Local stores -------------------------------------------------------------
@@ -1569,15 +1792,31 @@ export type RecorderSnapshot = {
   elapsedMilliseconds: number;
   /**
    * Why capture is paused: the person paused it, or the system took the
-   * microphone (a phone call, another app) or it went away (unplugged, a
-   * headset switching profile), in which case capture resumes by itself when
-   * it can. Null or absent while not paused.
+   * microphone (a phone call, another app), in which case capture resumes by
+   * itself when it can. Null or absent while not paused.
    */
   pauseReason?: "person" | "interruption" | null;
   tracks: Array<{
     trackNumber: number;
     source: RecordingCaptureSource;
     label: string;
+    /**
+     * Its device went away mid-recording, so nothing is recorded on it:
+     * `reconnecting` while a microphone that was unplugged or turned off waits
+     * for one to open (it records on by itself as soon as one does), `stopped`
+     * when it can't come back: the person stopped sharing tab or computer
+     * audio, or the browser no longer lets the page use the microphone.
+     * Absent while it records.
+     */
+    lost?: RecorderTrackLoss;
+    /**
+     * A microphone that has delivered nothing but digital silence for
+     * {@link SILENT_MICROPHONE_AFTER_MS} since it opened, even after the
+     * recorder opened it again by itself: it is muted, switched off by the
+     * system, or its connection never came up (a Bluetooth headset's
+     * microphone sometimes doesn't). Absent once it delivers any sound.
+     */
+    silent?: true;
   }>;
   upload: RecordingUploadStatus | null;
   error: {
@@ -1609,6 +1848,8 @@ export type RecorderErrorCode =
 export type RecorderOptions = {
   client: RecordingTransport;
   workspaceId: string;
+  /** Who records; see {@link StoredRecording.ownerId}. */
+  ownerId?: string;
   /**
    * meeting (the default), or dictation: speech recorded to type it, kept
    * private, transcribed with the workspace's voice input and never listed
@@ -1681,6 +1922,13 @@ export type Recorder = {
   rename(title: string): Promise<void>;
   /** Current input level per track, 0 to 1, for a meter. */
   levels(): Record<number, number>;
+  /**
+   * Open a stopped track's source again and record on in it, for a click:
+   * the browser asks again what to share, or for the microphone. Rejects with
+   * a {@link RecorderCaptureError} when it can't; the track stays stopped.
+   * Absent where tracks don't drop.
+   */
+  reconnect?(trackNumber: number): Promise<void>;
   /**
    * The live audio of one track while recording, for a waveform; null when
    * not recording, or on platforms that don't expose their capture.
@@ -1937,57 +2185,29 @@ type TrackCapture = {
   stream: MediaStream;
   /** Ends a capture that stopping its tracks alone doesn't (the desktop app's). */
   release?: () => void;
-  /**
-   * Opens the source again after it went away (a microphone unplugged, a
-   * headset switched, the system handing the input to another device). Only
-   * a microphone can; a shared tab or screen ends because the person
-   * stopped sharing it.
-   */
-  reopen?: () => Promise<MediaStream>;
+  /** Opens its source again after it went away. */
+  reopen?: () => Promise<ReopenedSource>;
+  /** Its device went away; see the snapshot's `lost`. */
+  lost?: RecorderTrackLoss;
+  /** When the silence watch first saw it recording (performance.now()), until it is heard. */
+  listeningSince?: number;
+  /** It has delivered sound since it opened. */
+  heard?: boolean;
+  /** See the snapshot's `silent`. */
+  silent?: true;
+  /** Settles once the recorder stopped when its device went away has saved its last chunk. */
+  stopped?: Promise<void>;
+  /** What feeds the level meter and the live transcript from `stream`. */
+  taps?: MediaStreamAudioSourceNode[];
   recorder: MediaRecorder;
   analyser: AnalyserNode | null;
   nextChunk: number;
   chunkStartedAt: number;
   writes: Promise<void>;
-  /** When the recorder last handed over audio, for noticing one that went quiet. */
-  lastDataAt: number;
-  /** The source went away and this track records nothing until it is opened again. */
-  lost: boolean;
   /** The live transcript of this track, while `liveTranscript` is on. */
   live?: LiveTranscriber;
   pcm?: AudioWorkletNode;
 };
-
-/** How often a lost microphone is tried again when no device change says it may be back. */
-const MICROPHONE_REOPEN_RETRY_MILLISECONDS = 3_000;
-/**
- * A microphone recorder that hands over no audio for this many timeslices has
- * stopped capturing even though nothing said so; it is opened again.
- */
-const CAPTURE_STALL_TIMESLICES = 6;
-/** A recorder that never says it stopped is given up on after this long. */
-const RECORDER_STOP_WAIT_MILLISECONDS = 2_000;
-
-type OpenedCapture = Omit<
-  TrackCapture,
-  "recorder" | "analyser" | "nextChunk" | "chunkStartedAt" | "writes" | "lastDataAt" | "lost"
->;
-
-/** Resolves once a recorder has stopped and handed over its last audio, or after a bound. */
-function recorderStopped(recorder: MediaRecorder): Promise<void> {
-  if (recorder.state === "inactive") return Promise.resolve();
-  return new Promise<void>((done) => {
-    const timer = setTimeout(done, RECORDER_STOP_WAIT_MILLISECONDS);
-    recorder.addEventListener(
-      "stop",
-      () => {
-        clearTimeout(timer);
-        done();
-      },
-      { once: true },
-    );
-  });
-}
 
 /**
  * An audio worklet that hands the main thread a tenth of a second of 16-bit
@@ -2096,167 +2316,6 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     });
   };
 
-  // --- A source that goes away mid-recording ---------------------------------
-  // A microphone can end at any time: unplugged, a Bluetooth headset switching
-  // profile when a call starts, the system moving the input to another device.
-  // Its recorder then stops for good. Without this, the page went on showing a
-  // running clock while nothing was recorded.
-  let recorderMimeType: string | undefined;
-  let reopenTimer: ReturnType<typeof setTimeout> | null = null;
-  let reopening = false;
-  /** A device changed while an attempt was under way: try again as soon as it ends. */
-  let reopenAgain = false;
-  const timeslice = () => options.timesliceMilliseconds ?? 5_000;
-  const capturingRecording = (recordingId: string) =>
-    snapshot.recordingId === recordingId &&
-    (snapshot.state === "recording" || snapshot.state === "paused");
-
-  /**
-   * Pause the clock while no track records anything (pauseReason
-   * "interruption"), and start it again when one does. A person's own pause
-   * stays theirs.
-   */
-  const syncInterruption = () => {
-    const anyCapturing = captures.some((capture) => !capture.lost);
-    if (!anyCapturing && snapshot.state === "recording") {
-      pausedAt = performance.now();
-      for (const capture of captures) capture.live?.setPaused(true);
-      emit({ state: "paused", pauseReason: "interruption", elapsedMilliseconds: elapsed() });
-    } else if (
-      anyCapturing &&
-      snapshot.state === "paused" &&
-      snapshot.pauseReason === "interruption"
-    ) {
-      if (pausedAt !== null) pausedTotal += performance.now() - pausedAt;
-      pausedAt = null;
-      for (const capture of captures) capture.live?.setPaused(false);
-      emit({ state: "recording", pauseReason: null });
-    }
-  };
-
-  const scheduleReopen = (delay: number) => {
-    if (reopenTimer) clearTimeout(reopenTimer);
-    reopenTimer = setTimeout(() => {
-      reopenTimer = null;
-      void reopenLost();
-    }, delay);
-  };
-
-  /** A track's source went away, or its recorder stopped or went quiet on its own. */
-  const captureLost = (capture: TrackCapture, recorder: MediaRecorder) => {
-    // A listener of a recorder this track has since replaced, or capture is ending.
-    if (capture.recorder !== recorder || capture.lost) return;
-    const recordingId = snapshot.recordingId;
-    if (!recordingId || !capturingRecording(recordingId)) return;
-    capture.lost = true;
-    // Stopping hands over the audio recorded so far as the session's last chunk.
-    if (recorder.state !== "inactive") recorder.stop();
-    syncInterruption();
-    if (capture.reopen) scheduleReopen(0);
-  };
-
-  /** Record a track on its current stream, continuing its chunk numbering. */
-  const beginCapture = (capture: TrackCapture, recordingId: string) => {
-    const recorder = capture.recorder;
-    capture.lastDataAt = performance.now();
-    recorder.ondataavailable = (event) => {
-      capture.lastDataAt = performance.now();
-      // Chain writes so chunks of a track are stored in order.
-      capture.writes = capture.writes
-        .then(() => saveChunk(capture, event.data, recordingId))
-        .catch((error: unknown) => fail("capture_failed", errorMessage(error)));
-    };
-    recorder.addEventListener("error", () => captureLost(capture, recorder));
-    for (const track of capture.stream.getAudioTracks()) {
-      track.addEventListener("ended", () => captureLost(capture, recorder), { once: true });
-    }
-    recorder.start(timeslice());
-  };
-
-  /**
-   * Open every lost microphone again and go on recording it on the same
-   * track. Each reopening starts a new container in the track's chunks, which
-   * the server places at its own start time. Tried again until it works or
-   * the recording ends.
-   */
-  const reopenLost = async () => {
-    const recordingId = snapshot.recordingId;
-    if (!recordingId || !capturingRecording(recordingId)) return;
-    if (reopening) {
-      reopenAgain = true;
-      return;
-    }
-    reopening = true;
-    reopenAgain = false;
-    try {
-      for (const capture of captures) {
-        if (!capture.lost || !capture.reopen) continue;
-        // The old recorder's last chunk is stored before the new one's first.
-        await recorderStopped(capture.recorder);
-        await capture.writes;
-        let stream: MediaStream;
-        try {
-          stream = await capture.reopen();
-        } catch {
-          continue;
-        }
-        if (!capturingRecording(recordingId) || !capture.lost) {
-          for (const track of stream.getTracks()) track.stop();
-          continue;
-        }
-        for (const track of capture.stream.getTracks()) track.stop();
-        capture.stream = stream;
-        capture.label = stream.getAudioTracks()[0]?.label || capture.label;
-        capture.recorder = new MediaRecorder(stream, {
-          ...(recorderMimeType ? { mimeType: recorderMimeType } : {}),
-          audioBitsPerSecond: 32_000,
-        });
-        if (audioContext) {
-          if (capture.analyser)
-            audioContext.createMediaStreamSource(stream).connect(capture.analyser);
-          if (capture.pcm) audioContext.createMediaStreamSource(stream).connect(capture.pcm);
-        }
-        capture.lost = false;
-        // The clock runs again before the new session's start is read from it.
-        syncInterruption();
-        capture.chunkStartedAt = elapsed();
-        beginCapture(capture, recordingId);
-        if (snapshot.state === "paused") capture.recorder.pause();
-      }
-    } finally {
-      reopening = false;
-      if (
-        capturingRecording(recordingId) &&
-        captures.some((capture) => capture.lost && capture.reopen)
-      ) {
-        scheduleReopen(reopenAgain ? 0 : MICROPHONE_REOPEN_RETRY_MILLISECONDS);
-      }
-      reopenAgain = false;
-    }
-  };
-
-  /** A device was plugged in or the default changed: try a lost microphone now. */
-  const onDeviceChange = () => {
-    if (captures.some((capture) => capture.lost && capture.reopen)) scheduleReopen(0);
-  };
-
-  /** A microphone recorder that hands over nothing is lost even when no event said so. */
-  const checkStalled = () => {
-    if (snapshot.state !== "recording") return;
-    const now = performance.now();
-    const stallAfter = timeslice() * CAPTURE_STALL_TIMESLICES;
-    for (const capture of captures) {
-      if (
-        capture.reopen &&
-        !capture.lost &&
-        capture.recorder.state === "recording" &&
-        now - capture.lastDataAt > stallAfter
-      ) {
-        captureLost(capture, capture.recorder);
-      }
-    }
-  };
-
   const liveSnapshot = () =>
     captures.flatMap((capture) => (capture.live ? [capture.live.snapshot] : []));
 
@@ -2312,10 +2371,10 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
         live.push(samples, context.sampleRate, clock);
         clock += duration;
       };
-      context.createMediaStreamSource(capture.stream).connect(node);
       // A node nobody listens to may not run; its output is silence.
       node.connect(context.destination);
       capture.pcm = node;
+      tapStream(capture);
     }
   };
 
@@ -2338,19 +2397,35 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     audioContext = null;
     if (ticker) clearInterval(ticker);
     ticker = null;
-    if (reopenTimer) clearTimeout(reopenTimer);
-    reopenTimer = null;
-    globalThis.navigator?.mediaDevices?.removeEventListener?.("devicechange", onDeviceChange);
     globalThis.document?.removeEventListener("visibilitychange", onHidden);
     void wakeLock?.release().catch(() => undefined);
     wakeLock = null;
   };
 
-  const openStreams = async (): Promise<OpenedCapture[]> => {
+  const openStreams = async (): Promise<
+    Array<Omit<TrackCapture, "recorder" | "analyser" | "nextChunk" | "chunkStartedAt" | "writes">>
+  > => {
     const media = globalThis.navigator?.mediaDevices;
     if (!media?.getUserMedia)
       throw new RecorderCaptureError("unsupported", "This browser cannot record audio.");
-    const opened: OpenedCapture[] = [];
+    const opened: Array<
+      Omit<TrackCapture, "recorder" | "analyser" | "nextChunk" | "chunkStartedAt" | "writes">
+    > = [];
+    const openMicrophone = async (constraints: MediaTrackConstraints): Promise<MediaStream> => {
+      try {
+        return await media.getUserMedia({ audio: constraints });
+      } catch (error) {
+        const name = (error as { name?: string }).name;
+        throw new RecorderCaptureError(
+          name === "NotAllowedError" || name === "SecurityError"
+            ? "microphone_denied"
+            : "microphone_unavailable",
+          name === "NotAllowedError" || name === "SecurityError"
+            ? "Microphone access was not allowed."
+            : "No microphone could be opened.",
+        );
+      }
+    };
     try {
       if (options.microphone !== false) {
         const constraints: MediaTrackConstraints =
@@ -2361,35 +2436,14 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
                 noiseSuppression: true,
                 autoGainControl: true,
               };
-        let stream: MediaStream;
-        try {
-          stream = await media.getUserMedia({ audio: constraints });
-        } catch (error) {
-          const name = (error as { name?: string }).name;
-          throw new RecorderCaptureError(
-            name === "NotAllowedError" || name === "SecurityError"
-              ? "microphone_denied"
-              : "microphone_unavailable",
-            name === "NotAllowedError" || name === "SecurityError"
-              ? "Microphone access was not allowed."
-              : "No microphone could be opened.",
-          );
-        }
+        const stream = await openMicrophone(constraints);
         opened.push({
           trackNumber: 0,
           source: "microphone",
           label: stream.getAudioTracks()[0]?.label || "Microphone",
           stream,
-          // The chosen microphone when it is back, else whichever is the default now.
-          reopen: async () => {
-            try {
-              return await media.getUserMedia({ audio: constraints });
-            } catch (error) {
-              if (constraints.deviceId === undefined) throw error;
-              const { deviceId: _gone, ...anyDevice } = constraints;
-              return await media.getUserMedia({ audio: anyDevice });
-            }
-          },
+          // Asked without the device's id, so it is whichever microphone is current.
+          reopen: async () => ({ stream: await openMicrophone(constraints) }),
         });
       }
       if (options.systemAudio && options.purpose !== "dictation") {
@@ -2402,6 +2456,11 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
           label: shared.label,
           stream: shared.stream,
           release: shared.stop,
+          // Only on a click: the browser asks what to share again.
+          reopen: async () => {
+            const again = await source.open();
+            return { stream: again.stream, label: again.label, release: again.stop };
+          },
         });
       }
     } catch (error) {
@@ -2415,6 +2474,186 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       throw new RecorderCaptureError("unsupported", "Choose at least one audio source to record.");
     }
     return opened;
+  };
+
+  /** The tracks as the snapshot shows them. */
+  const trackList = (): RecorderSnapshot["tracks"] =>
+    captures.map(({ trackNumber, source, label, lost, silent }) => ({
+      trackNumber,
+      source,
+      label,
+      ...(lost ? { lost } : {}),
+      ...(silent && !lost ? { silent } : {}),
+    }));
+
+  /** Whether `recordingId` is still being recorded here. */
+  const recording = (recordingId: string) =>
+    snapshot.recordingId === recordingId &&
+    (snapshot.state === "recording" || snapshot.state === "paused");
+
+  /** How many more times this recording opens a microphone again that sends only digital silence. */
+  let silentReopensLeft = SILENT_MICROPHONE_REOPENS;
+
+  /**
+   * A microphone that has sent nothing but digital silence since it opened
+   * is opened again, once per recording, with its old input let go first so
+   * the system sets the device up afresh: a Bluetooth headset whose
+   * microphone link never came up usually works on the next try. If it is
+   * still silent, the track says so (`silent`). Exact zeros never come from
+   * a working microphone, even in a quiet room, so a pause in speech never
+   * counts. Only judged while the audio graph runs: a suspended one reads
+   * as silence whatever the microphone sends.
+   */
+  const watchMicrophones = (recordingId: string) => {
+    const running = snapshot.state === "recording" && audioContext?.state === "running";
+    const now = performance.now();
+    for (const capture of captures) {
+      if (capture.source !== "microphone" || capture.heard || capture.lost || !capture.analyser) {
+        continue;
+      }
+      if (!running) {
+        delete capture.listeningSince;
+        continue;
+      }
+      capture.listeningSince ??= now;
+      if (analyserLevel(capture.analyser) > SILENT_MICROPHONE_LEVEL) {
+        capture.heard = true;
+        if (capture.silent) {
+          delete capture.silent;
+          emit({ tracks: trackList() });
+        }
+        continue;
+      }
+      if (capture.silent || now - capture.listeningSince < SILENT_MICROPHONE_AFTER_MS) continue;
+      if (capture.reopen && silentReopensLeft > 0) {
+        silentReopensLeft -= 1;
+        void lose(capture, recordingId, { letGo: true });
+      } else {
+        capture.silent = true;
+        emit({ tracks: trackList() });
+      }
+    }
+  };
+
+  /** Feed the level meter and the live transcript, while it runs, from the capture's stream. */
+  const tapStream = (capture: TrackCapture) => {
+    for (const tap of capture.taps ?? []) tap.disconnect();
+    capture.taps = [];
+    if (!audioContext) return;
+    for (const node of [capture.analyser, capture.pcm]) {
+      if (!node) continue;
+      const tap = audioContext.createMediaStreamSource(capture.stream);
+      tap.connect(node);
+      capture.taps.push(tap);
+    }
+  };
+
+  /** Save the capture's chunks in order, and notice when its device goes away. */
+  const record = (capture: TrackCapture, recordingId: string) => {
+    capture.recorder.ondataavailable = (event) => {
+      // Chain writes so chunks of a track are stored in order.
+      capture.writes = capture.writes
+        .then(() => saveChunk(capture, event.data, recordingId))
+        .catch((error: unknown) => fail("capture_failed", errorMessage(error)));
+    };
+    for (const track of capture.stream.getAudioTracks()) {
+      track.addEventListener("ended", () => void lose(capture, recordingId), { once: true });
+    }
+    capture.recorder.start(options.timesliceMilliseconds ?? 5_000);
+  };
+
+  /**
+   * The device behind a track went away: the microphone was unplugged or
+   * turned off, or the person stopped sharing tab or screen audio. The other
+   * tracks record on, and so does the meeting. The microphone is opened again
+   * as soon as there is one and records on in the same track: its new
+   * recorder's chunks start a new run, which the server places on the
+   * recording's timeline where it began. Shared audio can't come back
+   * without the person, so that track stays stopped until `reconnect`.
+   * `letGo` stops its input too, for a source that is still there but sends
+   * nothing, so it is set up afresh when opened again.
+   */
+  const lose = async (capture: TrackCapture, recordingId: string, { letGo = false } = {}) => {
+    if (capture.lost || !recording(recordingId)) return;
+    const waits = capture.source === "microphone" && Boolean(capture.reopen);
+    capture.lost = waits ? "reconnecting" : "stopped";
+    emit({ tracks: trackList() });
+    const recorder = capture.recorder;
+    if (recorder.state !== "inactive") {
+      // Its last chunk is saved before it reports stopped.
+      capture.stopped = new Promise<void>((done) => {
+        recorder.addEventListener("stop", () => done(), { once: true });
+        recorder.stop();
+      });
+      await capture.stopped;
+    }
+    if (letGo) {
+      // The live transcript holds a copy of the input too; the device is
+      // only free once that copy stops as well.
+      capture.live?.replaceTrack(null);
+      for (const tap of capture.taps ?? []) tap.disconnect();
+      capture.taps = [];
+      for (const track of capture.stream.getTracks()) track.stop();
+      capture.release?.();
+      delete capture.release;
+    }
+    if (waits && recording(recordingId)) await waitForMicrophone(capture, recordingId);
+  };
+
+  /** Open the microphone again, trying whenever devices change and every few seconds. */
+  const waitForMicrophone = async (capture: TrackCapture, recordingId: string) => {
+    let wait = MICROPHONE_RETRY_FIRST_MILLISECONDS;
+    while (recording(recordingId) && capture.reopen && capture.lost === "reconnecting") {
+      let source: ReopenedSource | null = null;
+      try {
+        source = await capture.reopen();
+      } catch (error) {
+        // Refused, the browser would only refuse again (or ask the person
+        // again and again): the track stays stopped.
+        if (error instanceof RecorderCaptureError && error.code === "microphone_denied") {
+          capture.lost = "stopped";
+          if (recording(recordingId)) emit({ tracks: trackList() });
+          return;
+        }
+      }
+      if (source) {
+        if (!recording(recordingId) || capture.lost !== "reconnecting") {
+          closeSource(source);
+          return;
+        }
+        recordOn(capture, source, recordingId);
+        return;
+      }
+      await deviceChangeOr(wait);
+      wait = Math.min(wait * 2, MICROPHONE_RETRY_MAX_MILLISECONDS);
+    }
+  };
+
+  /** Record the track on from its reopened source, with a recorder of its own. */
+  const recordOn = (capture: TrackCapture, source: ReopenedSource, recordingId: string) => {
+    const { stream } = source;
+    const mimeType = capture.recorder.mimeType;
+    for (const track of capture.stream.getTracks()) track.stop();
+    capture.release?.();
+    capture.stream = stream;
+    if (source.release) capture.release = source.release;
+    else delete capture.release;
+    capture.label = source.label || stream.getAudioTracks()[0]?.label || capture.label;
+    capture.recorder = new MediaRecorder(stream, {
+      ...(mimeType ? { mimeType } : {}),
+      audioBitsPerSecond: 32_000,
+    });
+    tapStream(capture);
+    capture.live?.replaceTrack(stream.getAudioTracks()[0] ?? null);
+    capture.chunkStartedAt = elapsed();
+    delete capture.lost;
+    // A new input is watched afresh.
+    delete capture.listeningSince;
+    delete capture.heard;
+    delete capture.silent;
+    record(capture, recordingId);
+    if (snapshot.state === "paused") capture.recorder.pause();
+    emit({ tracks: trackList() });
   };
 
   const saveChunk = async (capture: TrackCapture, data: Blob, recordingId: string) => {
@@ -2483,25 +2722,24 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
         if (audioContext) {
           analyser = audioContext.createAnalyser();
           analyser.fftSize = 512;
-          audioContext.createMediaStreamSource(item.stream).connect(analyser);
         }
-        captures.push({
+        const capture: TrackCapture = {
           ...item,
           recorder,
           analyser,
           nextChunk: 0,
           chunkStartedAt: 0,
           writes: Promise.resolve(),
-          lastDataAt: 0,
-          lost: false,
-        });
+        };
+        tapStream(capture);
+        captures.push(capture);
       }
-      recorderMimeType = mimeType;
       const recordedType = captures[0]!.recorder.mimeType || mimeType || "audio/webm";
       watchUploads();
       emit({ recordingId, title: options.title ?? null });
       await uploader.begin({
         workspaceId: options.workspaceId,
+        ...(options.ownerId ? { ownerId: options.ownerId } : {}),
         recordingId,
         create: {
           recordingId,
@@ -2526,8 +2764,8 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       startedAt = performance.now();
       pausedAt = null;
       pausedTotal = 0;
-      for (const capture of captures) beginCapture(capture, recordingId);
-      globalThis.navigator?.mediaDevices?.addEventListener?.("devicechange", onDeviceChange);
+      silentReopensLeft = SILENT_MICROPHONE_REOPENS;
+      for (const capture of captures) record(capture, recordingId);
       globalThis.document?.addEventListener("visibilitychange", onHidden);
       if (options.keepAwake !== false) {
         const wake = (
@@ -2545,28 +2783,14 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
           .catch(() => undefined);
       }
       ticker = setInterval(() => {
-        checkStalled();
+        watchMicrophones(recordingId);
         emit({ elapsedMilliseconds: elapsed() });
       }, 250);
-      emit({
-        state: "recording",
-        recordingId,
-        tracks: captures.map(({ trackNumber, source, label }) => ({
-          trackNumber,
-          source,
-          label,
-        })),
-      });
+      emit({ state: "recording", recordingId, tracks: trackList() });
       void startLive(recordingId).catch(() => undefined);
     },
 
     pause() {
-      // Lost audio already stopped the clock; the person's pause now holds it
-      // even when the microphone comes back.
-      if (snapshot.state === "paused" && snapshot.pauseReason === "interruption") {
-        emit({ pauseReason: "person" });
-        return;
-      }
       if (snapshot.state !== "recording") return;
       for (const capture of captures)
         if (capture.recorder.state === "recording") capture.recorder.pause();
@@ -2581,22 +2805,28 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
 
     resume() {
       if (snapshot.state !== "paused") return;
-      if (snapshot.pauseReason === "interruption") {
-        // Nothing can record yet; try the microphone again now.
-        onDeviceChange();
-        return;
-      }
       if (pausedAt !== null) pausedTotal += performance.now() - pausedAt;
       pausedAt = null;
-      const now = performance.now();
-      for (const capture of captures) {
+      for (const capture of captures)
         if (capture.recorder.state === "paused") capture.recorder.resume();
-        capture.lastDataAt = now;
-      }
       for (const capture of captures) capture.live?.setPaused(false);
+      // Silence is timed afresh from here: a pause isn't the microphone's silence.
+      for (const capture of captures) delete capture.listeningSince;
       emit({ state: "recording", pauseReason: null });
-      // Every source went away while paused: the clock stops again until one is back.
-      syncInterruption();
+    },
+
+    async reconnect(trackNumber) {
+      const recordingId = snapshot.recordingId;
+      const capture = captures.find((item) => item.trackNumber === trackNumber);
+      if (!recordingId || !capture?.lost || !capture.reopen || !recording(recordingId)) return;
+      // A dropped recorder hands over its last chunk before a new one starts.
+      await capture.stopped;
+      const source = await capture.reopen();
+      if (!recording(recordingId) || !capture.lost) {
+        closeSource(source);
+        return;
+      }
+      recordOn(capture, source, recordingId);
     },
 
     async stop(stopOptions = {}) {
@@ -2604,12 +2834,17 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       if (!recordingId || (snapshot.state !== "recording" && snapshot.state !== "paused")) {
         return snapshot.upload;
       }
+      const stoppedAtMs = performance.now();
       emit({ state: "stopping", elapsedMilliseconds: elapsed() });
       await Promise.all(
         captures.map(
           (capture) =>
             new Promise<void>((done) => {
-              if (capture.recorder.state === "inactive") return done();
+              // A recorder its lost device stopped may still be handing over its last chunk.
+              if (capture.recorder.state === "inactive") {
+                void (capture.stopped ?? Promise.resolve()).then(done);
+                return;
+              }
               capture.recorder.addEventListener("stop", () => done(), {
                 once: true,
               });
@@ -2627,6 +2862,7 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       const status = await uploader.finish(recordingId, {
         ...stopOptions,
         endedAt: new Date(),
+        stoppedAtMs,
       });
       await liveClosed.catch(() => undefined);
       emit({
@@ -2682,17 +2918,50 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       const levels: Record<number, number> = {};
       for (const capture of captures) {
         if (!capture.analyser) continue;
-        const samples = new Float32Array(capture.analyser.fftSize);
-        capture.analyser.getFloatTimeDomainData(samples);
-        let sum = 0;
-        for (const sample of samples) sum += sample * sample;
-        // RMS mapped onto a perceptual-ish 0..1 scale.
-        levels[capture.trackNumber] = Math.min(1, Math.sqrt(sum / samples.length) * 4);
+        levels[capture.trackNumber] = analyserLevel(capture.analyser);
       }
       return levels;
     },
   };
 }
+
+/** An analyser's level now: RMS mapped onto a perceptual-ish 0..1 scale (x 4). */
+function analyserLevel(analyser: AnalyserNode): number {
+  const samples = new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(samples);
+  let sum = 0;
+  for (const sample of samples) sum += sample * sample;
+  return Math.min(1, Math.sqrt(sum / samples.length) * 4);
+}
+
+/** How soon a microphone that went away is looked for again, doubling up to the most. */
+const MICROPHONE_RETRY_FIRST_MILLISECONDS = 500;
+const MICROPHONE_RETRY_MAX_MILLISECONDS = 8_000;
+
+/** Wait until the devices change (one was plugged in) or `milliseconds` pass. */
+function deviceChangeOr(milliseconds: number): Promise<void> {
+  const media = globalThis.navigator?.mediaDevices;
+  return new Promise((done) => {
+    const finish = () => {
+      clearTimeout(timer);
+      media?.removeEventListener?.("devicechange", finish);
+      done();
+    };
+    const timer = setTimeout(finish, milliseconds);
+    media?.addEventListener?.("devicechange", finish);
+  });
+}
+
+/** A track's source opened again: its stream, and how to end a capture stopping it doesn't. */
+type ReopenedSource = { stream: MediaStream; label?: string; release?: () => void };
+
+function closeSource(source: ReopenedSource): void {
+  for (const track of source.stream.getTracks()) track.stop();
+  source.release?.();
+}
+
+/** Why a track records nothing right now; see `RecorderSnapshot`'s tracks. */
+export type RecorderTrackLoss = "reconnecting" | "stopped";
 
 /** Why a recorder couldn't open one of its audio sources. */
 export class RecorderCaptureError extends Error {

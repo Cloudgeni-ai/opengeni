@@ -54,6 +54,7 @@ import {
   agentErrorToControlError,
   commandOutcomeUnknownAfterReplacementAgentError,
   isAgentNotAnswered,
+  AGENT_UNRESPONSIVE_DETAIL_KEY,
   NEVER_SENT_DETAIL_KEY,
   SelfhostedControlError,
   timeoutAgentError,
@@ -83,10 +84,20 @@ export const OP_STREAM_SILENCE_TIMEOUT_MS = 30_000;
  *  the client fails it typed (PROTOCOL liveness rule: hold ≤120s, then only a
  *  definitive answer fails the op). */
 export const OP_STREAM_RECONNECT_HOLD_MS = 120_000;
-/** A detached background consumer grants the runner the complete uint64 credit
- * range. Retention remains bounded by the runner's ring/spool quotas, so a noisy
- * command reaches the existing typed OP_OVERFLOW terminal instead of stalling
- * forever merely because the turn that launched it finished. */
+/** How long a command's start may go without any answer from the agent
+ *  before the client stops waiting for it and fails it typed
+ *  (`AGENT_UNRESPONSIVE_DETAIL_KEY`). Every answer, a DRAINING refusal included,
+ *  starts the wait again, so a busy agent is never cut off. It covers a compute
+ *  host's 120 s hold of a request to a waking or restarting sandbox, plus a
+ *  reply-recovery round, and stops the start's retries long before their
+ *  15-minute resend horizon. */
+export const OP_START_UNANSWERED_MS = 180_000;
+/** A consumer that stops following a retained op detaches it (`OpAck.detach`):
+ * the runner stops sending frames nobody receives and keeps draining the child
+ * into retention, bounded by its ring/spool quotas, so a noisy command reaches
+ * the existing typed OP_OVERFLOW terminal instead of stalling forever merely
+ * because the turn that launched it finished. Runners without the field read
+ * this complete uint64 credit range instead and keep draining by streaming. */
 const OP_STREAM_BACKGROUND_CREDIT_BYTES = "18446744073709551615";
 /** The out-of-order stash is a disposable replay optimization, never retained
  *  command output. Bound it in bytes to two live-flow windows per op: a gap that
@@ -148,6 +159,8 @@ export interface OpStreamExecClientDeps {
   ackIntervalMs?: number;
   silenceTimeoutMs?: number;
   reconnectHoldMs?: number;
+  /** See `OP_START_UNANSWERED_MS`; overridable for tests. 0 turns it off. */
+  startUnansweredMs?: number;
   /** Per-connection policy snapshot attached only to OpStart. Lifecycle controls
    * identify an already-admitted operation and must not imply a policy change. */
   resourcePolicy?: OperationResourcePolicy;
@@ -226,6 +239,10 @@ export type OpStreamYieldOptions = {
    * attached; returning a running result is forbidden until this resolves. */
   onYield: () => void | Promise<void>;
   captureOutput?: (frames: OpStreamOutputFrame[]) => Promise<void>;
+  /** Also yield as soon as every frame the runner had retained when this
+   * consumer attached has been applied: a look at a running command returns
+   * the output produced so far, however long it is, and no more. */
+  untilCaughtUp?: boolean;
 };
 
 export type OpStreamOutputFrame = { sequence: string; stream: "stdout" | "stderr"; chunk: string };
@@ -486,12 +503,19 @@ export class OpStreamExecClient {
         const result = await consumer.run(exec, deadlineMs, wallMs, yieldOptions);
         if (result.status === "completed") {
           this.acknowledgedOps.delete(opId);
-          this.settled.push({
+          const settled: SettledOp = {
             opId,
             exitSeq: result.exitSeq,
             generation: consumer.generation,
             toolCallId,
-          });
+          };
+          this.settled.push(settled);
+          // An op no tool call owns has a random id that nothing can name
+          // again: a re-dispatch mints a new one, and its caller holds the
+          // whole result in memory now. Retaining it serves no reader, so it
+          // is released at once instead of waiting for a durability hook its
+          // caller may never reach.
+          if (toolCallId === null) this.releaseUnowned(settled);
           return { status: "completed", outcome: result.outcome };
         }
         return result;
@@ -506,11 +530,14 @@ export class OpStreamExecClient {
   /** Observe an already-adopted operation. Never issues OpStart, cancellation,
    * final ACK, or terminal model-observation acknowledgment. Output is delivered
    * through captureOutput, not accumulated in response stdout/stderr. Successful
-   * running reads reuse local integrity state; a new client replays from zero. */
+   * running reads reuse local integrity state; a new client replays from zero.
+   * `untilCaughtUp` ends a running read once it holds everything the runner had
+   * retained when it attached, rather than only at `yieldMs`. */
   async readExisting(
     opId: string,
     yieldMs: number,
     captureOutput: (frames: OpStreamOutputFrame[]) => Promise<void>,
+    options: { untilCaughtUp?: boolean } = {},
   ): Promise<
     OpStreamExecResult & { replaySequence: string; outputReceipt?: OpStreamOutputReceipt }
   > {
@@ -531,6 +558,7 @@ export class OpStreamExecClient {
           yieldMs: Math.max(1, yieldMs),
           onYield: () => {},
           captureOutput,
+          ...(options.untilCaughtUp ? { untilCaughtUp: true } : {}),
         });
       } catch (error) {
         // The runner's own terminal record: the op was cancelled before it
@@ -637,6 +665,7 @@ export class OpStreamExecClient {
         creditBytes: "0",
         final: true,
         attachGeneration: generation,
+        detach: false,
       }).finish(),
     );
     return "published";
@@ -659,11 +688,21 @@ export class OpStreamExecClient {
     const eligible = this.settled.filter(
       (op) => selected === null || (op.toolCallId !== null && selected.has(op.toolCallId)),
     );
+    await this.queueFinalization(eligible);
+  }
+
+  /** Release one completed op that no tool result owns, in the background of
+   *  its caller. A failure keeps it settled for the next durability hook. */
+  private releaseUnowned(op: SettledOp): void {
+    this.queueFinalization([op]).catch(() => undefined);
+  }
+
+  private queueFinalization(eligible: readonly SettledOp[]): Promise<void> {
     const finalization = this.finalization.then(() => this.finalizeOps(eligible));
     // Serialize overlapping durability hooks without letting one failed
     // journal poison later attempts to finalize the same retained frontier.
     this.finalization = finalization.catch(() => undefined);
-    await finalization;
+    return finalization;
   }
 
   private async finalizeOps(eligible: readonly SettledOp[]): Promise<void> {
@@ -676,7 +715,9 @@ export class OpStreamExecClient {
     for (const op of eligible) {
       // A preceding queued hook may already have acknowledged this object.
       if (!this.settled.includes(op)) continue;
-      await this.deps.journal?.persistSettled(op.opId, op.exitSeq);
+      // The journal records frontiers a re-dispatched turn can resume by
+      // their durable ids; an unowned op's random id is never resumed.
+      if (op.toolCallId !== null) await this.deps.journal?.persistSettled(op.opId, op.exitSeq);
       if (this.deps.outputReleaseSupported === true) {
         // One answered exchange: the runner drops the op and confirms it.
         releasing.push(this.releaseSettled(op));
@@ -688,6 +729,7 @@ export class OpStreamExecClient {
         creditBytes: "0",
         final: true,
         attachGeneration: op.generation,
+        detach: false,
       }).finish();
       try {
         await this.deps.transport.publish(ackSubject, ack);
@@ -759,10 +801,14 @@ class OpConsumer {
   private creditAtLastAck = 0n;
   private exit: OpExit | undefined;
   private exitSeq: bigint | undefined;
+  /** The last seq the runner had retained when this consumer attached. */
+  private attachFrontier: bigint | undefined;
+  private caughtUpResolve: (() => void) | undefined;
   private heals = 0;
   private lastFrameAt: number;
   private silenceSince: number | undefined;
   private attachInFlight = false;
+  private attachHealRequested = false;
   private subscription: OpStreamSubscription | undefined;
   private ackTimer: ReturnType<typeof setInterval> | undefined;
   private settleResolve: (() => void) | undefined;
@@ -779,6 +825,10 @@ class OpConsumer {
   /** An agent acknowledged this op: it accepted the start or reported the
    *  op's status, through this consumer or an earlier one of its client. */
   private startConfirmed: boolean;
+  /** When the agent last answered this run's start, or refused it as
+   *  DRAINING (or the run began): the start's unanswered wait counts from
+   *  here. */
+  private lastStartAnswerAt = Date.now();
   private readonly acknowledgement: OpAcknowledgement | undefined;
 
   constructor(
@@ -823,6 +873,24 @@ class OpConsumer {
     });
   }
 
+  /** The error of a start the agent left unanswered for `waitedMs`: the agent
+   *  is offline. Never-sent only when no OpStart can have reached an agent. */
+  private startUnansweredError(waitedMs: number): SelfhostedControlError {
+    const neverSent = !(this.startInFlight || this.startMaybeDelivered);
+    return new SelfhostedControlError({
+      message: `the agent did not answer for ${Math.round(waitedMs / 1000)}s`,
+      code: ErrorCode.ERROR_CODE_AGENT_OFFLINE,
+      reason: "agent_offline",
+      retryable: false,
+      agentOffline: true,
+      neverSent,
+      detail: {
+        [AGENT_UNRESPONSIVE_DETAIL_KEY]: String(waitedMs),
+        ...(neverSent ? { [NEVER_SENT_DETAIL_KEY]: "1" } : {}),
+      },
+    });
+  }
+
   readCheckpoint(): OpReadCheckpoint {
     return {
       lastApplied: this.lastApplied,
@@ -840,6 +908,9 @@ class OpConsumer {
   }
   private get reconnectHoldMs(): number {
     return this.deps.reconnectHoldMs ?? OP_STREAM_RECONNECT_HOLD_MS;
+  }
+  private get startUnansweredMs(): number {
+    return this.deps.startUnansweredMs ?? OP_START_UNANSWERED_MS;
   }
 
   teardown(): void {
@@ -875,6 +946,10 @@ class OpConsumer {
       this.settleResolve = resolve;
       this.settleReject = reject;
     });
+    // Replay frames can trigger a gap-heal attach before the initial attach
+    // answers. Observe an early rejection now, while keeping it on the same
+    // promise for the caller's settlement race once startup completes.
+    void settled.catch(() => undefined);
 
     // The op's one absolute deadline and its wall start here, before
     // subscription setup, so no setup time extends either. The wall covers the
@@ -882,11 +957,19 @@ class OpConsumer {
     // timeout, never after it.
     const runStartedAt = Date.now();
     const deadlineAt = deadlineMs > 0 ? runStartedAt + deadlineMs : 0;
-    const startWall = this.startWall(wallMs);
+    // A new command's start, and its first attach, also end once its agent has
+    // answered nothing for the unanswered bound since the start's last answer,
+    // however long its own wall (none by default). Attach answers do not reset
+    // it: an agent that accepts a start and then answers nothing for the bound
+    // is unresponsive.
+    this.lastStartAnswerAt = runStartedAt;
+    const startWall = this.startWall(wallMs, exec === null ? 0 : this.startUnansweredMs);
     let startRetries: number;
     try {
       // Subscription BEFORE OpStart (protocol invariant): no frame can be
       // published before the consumer exists on a healthy path.
+      let attached = false;
+      let readyDuringStart = false;
       const subscribing = this.deps.transport.subscribe(
         opFrameSubject(
           this.deps.workspaceId,
@@ -895,6 +978,10 @@ class OpConsumer {
           this.deps.connectionInstanceId,
         ),
         (payload) => this.onFramePayload(payload),
+        () => {
+          if (attached) this.requestAttachHeal();
+          else readyDuringStart = true;
+        },
       );
       try {
         this.subscription = await startWall.race(subscribing);
@@ -911,9 +998,17 @@ class OpConsumer {
       // initial window — for a FRESH op that is seq 0 (replay nothing, start live
       // flow); for a KNOWN op (re-dispatch) it replays everything we do not hold.
       // The op exists from here on, so no failure may say it did not run.
-      await startWall.race(this.attach(this.windowBytes)).catch((error: unknown) => {
-        throw startedOpError(error, this.startConfirmed);
-      });
+      const attachedStatus = await startWall
+        .race(this.attach(this.windowBytes))
+        .catch((error: unknown) => {
+          throw startedOpError(error, this.startConfirmed);
+        });
+      if (/^[0-9]+$/.test(attachedStatus.nextSeq)) {
+        const nextSeq = BigInt(attachedStatus.nextSeq);
+        this.attachFrontier = nextSeq > 0n ? nextSeq - 1n : 0n;
+      }
+      attached = true;
+      if (readyDuringStart) this.requestAttachHeal();
     } finally {
       startWall.clear();
     }
@@ -931,6 +1026,14 @@ class OpConsumer {
         const phase = await Promise.race([
           settled.then(() => "settled" as const),
           liveness.wall,
+          ...(yieldOptions.untilCaughtUp && this.attachFrontier !== undefined
+            ? [
+                new Promise<"yield">((resolve) => {
+                  this.caughtUpResolve = () => resolve("yield");
+                  this.maybeCaughtUp();
+                }),
+              ]
+            : []),
           new Promise<"yield">((resolve) => {
             yieldTimer = setTimeout(() => resolve("yield"), yieldOptions.yieldMs);
             // An early yield takes the same path as the window ending. It waits
@@ -974,7 +1077,7 @@ class OpConsumer {
             // The runner retains later output; do not accumulate it while the
             // database is slow. Foreground/adoption receipt behavior is unchanged.
             if (this.captureOnly) this.teardown();
-            await this.sendBackgroundCredit();
+            await this.sendDetach();
             const partial = this.snapshotOutput();
             await yieldOptions.captureOutput?.(this.outputFrames.splice(0));
             return {
@@ -1086,13 +1189,18 @@ class OpConsumer {
     }
   }
 
-  private async sendBackgroundCredit(): Promise<void> {
+  /** Leave the op retained without a follower: nothing is listening on its
+   * frame subject once this consumer returns, so the runner must not spend the
+   * machine's shared bulk connection replaying or streaming output to nobody
+   * (that backlog delays every other command's frames and completion). */
+  private async sendDetach(): Promise<void> {
     const ack = OpAck.encode({
       opId: this.opId,
       ackedSeq: "0",
       creditBytes: OP_STREAM_BACKGROUND_CREDIT_BYTES,
       final: false,
       attachGeneration: this.generation,
+      detach: true,
     }).finish();
     try {
       await this.deps.transport.publish(
@@ -1183,6 +1291,7 @@ class OpConsumer {
         );
         this.startInFlight = false;
         this.startMaybeDelivered = true;
+        this.lastStartAnswerAt = Date.now();
         if (result.$case !== "opStart") {
           throw protocolError(`op-stream start: unexpected result ${result.$case}`);
         }
@@ -1230,6 +1339,8 @@ class OpConsumer {
             : agentReplacedOutcomeUnknownError(this.startConfirmed);
         }
         const blip = error.reason === "agent_reconnecting" || error.neverSent;
+        // A DRAINING refusal is the agent's answer: it is there, only busy.
+        if (error.draining) this.lastStartAnswerAt = Date.now();
         if (error.draining && drainingRetries < OP_START_DRAINING_MAX_RETRIES) {
           await this.deps.retryClock.sleep(
             selfhostedRetryBackoffMs(drainingRetries, this.deps.retryClock.jitter()),
@@ -1336,7 +1447,11 @@ class OpConsumer {
    *  as a heal (the observer's `healed` breadcrumb). Failures are left to the
    *  liveness watcher — a dead link fails typed there, not here. */
   private requestAttachHeal(): void {
-    if (this.attachInFlight || this.torn) {
+    if (this.torn) {
+      return;
+    }
+    if (this.attachInFlight) {
+      this.attachHealRequested = true;
       return;
     }
     this.attachInFlight = true;
@@ -1357,6 +1472,10 @@ class OpConsumer {
       })
       .finally(() => {
         this.attachInFlight = false;
+        if (this.attachHealRequested) {
+          this.attachHealRequested = false;
+          this.requestAttachHeal();
+        }
       });
   }
 
@@ -1408,6 +1527,7 @@ class OpConsumer {
       this.applyFrame(stashed.frame);
     }
     this.maybeSettle();
+    this.maybeCaughtUp();
     this.maybeGrantCredit();
   }
 
@@ -1454,6 +1574,12 @@ class OpConsumer {
     }
   }
 
+  private maybeCaughtUp(): void {
+    if (this.attachFrontier !== undefined && this.lastApplied >= this.attachFrontier) {
+      this.caughtUpResolve?.();
+    }
+  }
+
   /** Prompt credit replenishment: the periodic ack alone would stall a fast
    *  child for up to the ack interval each window; grant as soon as half the
    *  window has been consumed since the last grant. */
@@ -1477,6 +1603,7 @@ class OpConsumer {
       creditBytes: (this.receivedPayloadBytes + BigInt(this.windowBytes)).toString(),
       final: false,
       attachGeneration: this.generation,
+      detach: false,
     }).finish();
     try {
       await this.deps.transport.publish(
@@ -1548,23 +1675,47 @@ class OpConsumer {
     };
   }
 
-  /** The op's wall while its start and first attach are in flight. */
-  private startWall(wallMs: number): {
+  /** The op's wall while its start and first attach are in flight, and the
+   *  start's unanswered bound (`unansweredMs`, 0: none): once the agent has
+   *  answered nothing for that long, the start is abandoned as the wall
+   *  abandons it, and the call fails with the agent offline. */
+  private startWall(
+    wallMs: number,
+    unansweredMs: number,
+  ): {
     race: <T>(work: Promise<T>) => Promise<T>;
     clear: () => void;
   } {
-    if (wallMs <= 0) return { race: (work) => work, clear: () => {} };
+    if (wallMs <= 0 && unansweredMs <= 0) return { race: (work) => work, clear: () => {} };
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let unansweredTimer: ReturnType<typeof setTimeout> | undefined;
     const wall = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        this.startAbandoned = true;
-        reject(this.startTimeoutError());
-      }, wallMs);
+      if (wallMs > 0) {
+        timer = setTimeout(() => {
+          this.startAbandoned = true;
+          reject(this.startTimeoutError());
+        }, wallMs);
+      }
+      if (unansweredMs > 0) {
+        const check = () => {
+          const waitedMs = Date.now() - this.lastStartAnswerAt;
+          if (waitedMs < unansweredMs) {
+            unansweredTimer = setTimeout(check, unansweredMs - waitedMs);
+            return;
+          }
+          this.startAbandoned = true;
+          reject(this.startUnansweredError(waitedMs));
+        };
+        unansweredTimer = setTimeout(check, unansweredMs);
+      }
     });
     void wall.catch(() => {});
     return {
       race: async (work) => await Promise.race([work, wall]),
-      clear: () => clearTimeout(timer),
+      clear: () => {
+        clearTimeout(timer);
+        clearTimeout(unansweredTimer);
+      },
     };
   }
 
@@ -1701,6 +1852,16 @@ function lostToControlError(status: Pick<OpStatus, "lostReason">): SelfhostedCon
     retryable: false,
     detail: { lost_reason: String(status.lostReason) },
   });
+}
+
+/** Whether a read failed only because Opengeni already released the op's
+ *  output. A runner releases output only after Opengeni durably stored all of
+ *  it, so the stored command record holds the result, not the runner. */
+export function isReleasedOpError(error: unknown): boolean {
+  return (
+    error instanceof SelfhostedControlError &&
+    error.detail.lost_reason === String(OpLostReason.OP_LOST_REASON_RELEASED)
+  );
 }
 
 /** The runner's answer for op `opId` cancelled before it ever began (its

@@ -1,14 +1,24 @@
 import type { z } from "zod";
 import { parseRequestBody } from "../http/request-body";
-import { attachedBrowserViewer } from "../attached-browser-viewer";
+import { attachedBrowserUnavailableError, attachedBrowserViewer } from "../attached-browser-viewer";
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { computerCursorIdentity } from "./computer-cursor-identity";
 import {
+  agentCallerSessionId,
+  connectedInteractionRouteSession,
+} from "../connected-interaction-route";
+import {
+  sandboxComputePolicy,
   resolveFirstPartyDelegationSecret,
   resolveStreamTokenSecret,
   sandboxWarmRateMicrosPerSecond,
 } from "@opengeni/config";
+import {
+  sandboxActingPerson,
+  sandboxComputeRefusal,
+  sandboxComputeStandingFallbackObserver,
+} from "../sandbox/compute-bounds";
 import {
   BROWSER_CONTROL_WEBSOCKET_BEARER_PREFIX,
   BROWSER_CONTROL_PORT,
@@ -61,7 +71,6 @@ import {
   readLease,
   recordLeaseControllerDataPlaneUrl,
   readActiveSandbox,
-  terminalizeStaleConnectedInteractionPlacement,
   touchComputerSessionController,
   type ComputerSessionControlRecord,
   type EnrollmentRecord,
@@ -135,6 +144,7 @@ import {
 } from "../interaction-agent-access";
 import { withInteractionHolderHeartbeat } from "../interaction-holder-heartbeat";
 import { validateInteractionRequestOrigin } from "../http/cors";
+import { requireInteractionAttachmentAccess } from "../http/interaction-attachment";
 import { withoutRequestIdleTimeout } from "../http/request-idle-timeout";
 import { ApiHttpError } from "../http/api-error";
 import {
@@ -151,6 +161,7 @@ import {
 import {
   observeComputerActionResult,
   observeComputerFrameEvidenceMismatch,
+  observeLifecycleControllerFailure,
   observeLifecycleResult,
 } from "../interaction-metrics";
 import {
@@ -277,7 +288,7 @@ export function computerScreenshotResponse(
 ): Response {
   // Copy exactly the image bytes: a Node Buffer view may share a larger
   // backing allocation, which `.slice().buffer` would expose whole.
-  return new Response(Uint8Array.from(frame.data).buffer, {
+  return new Response(new Uint8Array(frame.data).buffer, {
     status: 200,
     headers: {
       "cache-control": "no-store",
@@ -301,12 +312,16 @@ export function registerComputerSessionRoutes(
     db: deps.db,
     settings: deps.settings,
     bus: deps.bus,
+    objectStorage: deps.objectStorage,
     observability: deps.observability,
   };
 
   app.get("/v1/workspaces/:workspaceId/computer-sessions", async (context) => {
     const workspaceId = context.req.param("workspaceId") ?? "";
     const grant = await requireAccessGrant(context, deps, workspaceId, "sessions:read");
+    // Reading a list changes nothing. A Desktop, and a browser that shares its
+    // controller, on a machine its chat has moved away from keeps running
+    // there, so the chat can move back and continue; only its End retires it.
     const listed = await listComputerSessions(deps.db, {
       accountId: grant.accountId,
       workspaceId,
@@ -507,6 +522,7 @@ export function registerComputerSessionRoutes(
               ).catch(() => undefined);
             }
             if (rethrowAfterFailure) throw error;
+            observeLifecycleControllerFailure(deps.observability, "computer.create", error);
             return failed;
           }
           // These facts come from the physical adapter after its native helper
@@ -857,8 +873,11 @@ export function registerComputerSessionRoutes(
   app.post(
     "/v1/workspaces/:workspaceId/computer-sessions/:computerSessionId/attachments",
     async (context) => {
-      const { workspaceId, grant, computerSessionId } = await routePreamble(context, "stream:view");
-      const origin = requestOrigin(context, deps.settings);
+      const { workspaceId, grant, origin } = await requireInteractionAttachmentAccess(
+        context,
+        deps,
+      );
+      const computerSessionId = requireUuidParam(context, "computerSessionId");
       const request = await parseJsonBody(context, ComputerSessionAttachmentRequest);
       const result = await withActiveComputerController(
         context,
@@ -1367,11 +1386,11 @@ export function registerComputerSessionRoutes(
         deviceWorkspaceId: expectedDeviceWorkspaceId,
       });
       if (device.state !== "connected") {
-        throw new ComputerSessionStateError("Attached browser machine is disconnected");
+        throw attachedBrowserUnavailableError("disconnected");
       }
       const enrollment = await getLiveEnrollmentConnection(deps.db, viewer, device.enrollmentId);
       if (!enrollment || enrollment.status !== "active" || !enrollment.connectionInstanceId) {
-        throw new ComputerSessionStateError("Attached browser machine is unavailable");
+        throw attachedBrowserUnavailableError("machine_unavailable");
       }
       if (!enrollment.workspaceRoot) {
         throw new ComputerSessionStateError(
@@ -1408,9 +1427,7 @@ export function registerComputerSessionRoutes(
           enrollment.agentCapabilities.transactionalFsWriteMachine === true,
         browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
         runAsSupported: enrollment.agentCapabilities.runAs === true,
-        ...(deps.settings.agentOpStreamEnabled === true &&
-        enrollment.opStream === true &&
-        deps.bus.getOpStreamConnection
+        ...(enrollment.opStream === true && deps.bus.getOpStreamConnection
           ? {
               opStream: {
                 transport: new NatsOpStreamTransport(
@@ -1454,6 +1471,7 @@ export function registerComputerSessionRoutes(
           operation,
           retryControllerTransport:
             operation === "computer.read" || operation === "computer.action",
+          ...(expectedPlacement?.kind === "sandbox_group" ? { managedHome: true } : {}),
           ...(expectedPlacementInstanceId && expectedPlacement?.kind === "sandbox_group"
             ? { retainedInstanceId: expectedPlacementInstanceId }
             : {}),
@@ -1488,9 +1506,8 @@ export function registerComputerSessionRoutes(
                   message: wrongInteractionPlacementMessage(expectedPlacement.sandboxId),
                 });
               }
-              return await throwComputerSourcePlacementChanged(
-                grant,
-                sourceSession.id,
+              throw sourcePlacementElsewhereApiError(
+                "computer_session",
                 expectedPlacement.sandboxId,
               );
             }
@@ -1781,12 +1798,27 @@ export function registerComputerSessionRoutes(
       if (sourceRead.status === "rejected") throw sourceRead.reason;
       let sourceSession: Session | null = sourceRead.value;
       if (record.session.placement?.kind === "connected_machine") {
-        if (sourceSession?.activeSandboxId !== record.session.placement.sandboxId) {
-          return await throwComputerSourcePlacementChanged(
-            grant,
-            record.sourceSessionId,
+        const machineId = record.session.placement.sandboxId;
+        // Another agent chat that now works on the Desktop's machine (a
+        // child given the Desktop by its parent, say) reaches it by its own
+        // route when the chat that opened it has moved elsewhere.
+        const callerId = agentCallerSessionId(grant);
+        const caller =
+          sourceSession?.activeSandboxId !== machineId &&
+          callerId !== null &&
+          callerId !== record.sourceSessionId
+            ? await requireSourceSession(deps, workspaceId, callerId)
+            : null;
+        const routed = connectedInteractionRouteSession(machineId, sourceSession, caller);
+        if (!routed) {
+          throw sourcePlacementElsewhereApiError(
+            "computer_session",
             record.session.placement.sandboxId,
           );
+        }
+        if (routed !== sourceSession) {
+          await authorizeSourceSession(deps, grant, routed.id, authorizationOperation);
+          sourceSession = routed;
         }
       }
       if (record.session.lifecycle !== "active" || !record.session.controller) {
@@ -1897,33 +1929,6 @@ export function registerComputerSessionRoutes(
     }
   }
 
-  async function throwComputerSourcePlacementChanged(
-    grant: AccessGrant,
-    sourceSessionId: string,
-    connectedSandboxId: string,
-  ): Promise<never> {
-    const reconciliation = await terminalizeStaleConnectedInteractionPlacement(deps.db, {
-      accountId: grant.accountId,
-      workspaceId: grant.workspaceId,
-      sourceSessionId,
-      connectedSandboxId,
-    });
-    if (reconciliation.sourcePlacementChanged) {
-      // End what the move left running on its former machines without making
-      // this request wait for it. Earlier failed retirements of this task's
-      // resources are retried too; a failure leaves the binding for later.
-      void retireSourceFormerPlacements(channelServices, {
-        grant,
-        sourceSessionId,
-        origin: null,
-      });
-      throw sourcePlacementChangedApiError("computer_session");
-    }
-    throw new ComputerSessionStateError(
-      "ComputerSession source placement changed during the request; retry",
-    );
-  }
-
   async function ensureInteractionHolder(
     grant: AccessGrant,
     sourceSession: Session,
@@ -1959,7 +1964,14 @@ export function registerComputerSessionRoutes(
       rigVersionId: sourceSession.rigVersionId,
       leaseTtlMs: deps.settings.sandboxLeaseTtlMs,
       expectedEpoch: placement.lease.leaseEpoch,
+      // The plan's compute bounds apply to a computer session's box like any
+      // other holder's (a held or denied organization, a spent daily budget).
+      computePolicy: sandboxComputePolicy(deps.settings),
+      actingSubjectId: sandboxActingPerson(grant.subjectId),
+      onComputeStandingFallback: sandboxComputeStandingFallbackObserver(deps.observability),
       waitSignal,
+    }).catch((error: unknown) => {
+      throw sandboxComputeRefusal(error) ?? error;
     });
     if (acquired.role === "blocked" || acquired.role === "fenced") {
       throw new ComputerSessionStateError("ComputerSession placement is transitioning; retry");
@@ -2112,17 +2124,19 @@ export function registerComputerSessionRoutes(
   }
 }
 
-function sourcePlacementChangedApiError(interactionResource: "computer_session"): ApiHttpError {
+function sourcePlacementElsewhereApiError(
+  interactionResource: "computer_session",
+  connectedSandboxId: string,
+): ApiHttpError {
   return new ApiHttpError(409, {
     code: "conflict",
-    message:
-      "This Desktop belonged to a previous task placement and was retired. Open a new Desktop.",
+    message: `This Desktop runs on Connected Machine ${connectedSandboxId}, and this task now runs on another machine. It is kept running there: move this task back to that machine to use it, or open a Desktop here.`,
     retryable: false,
     outcomeUnknown: false,
     details: {
       interactionResource,
-      interactionFailureCode: "source_placement_changed",
-      interactionLifecycle: "lost",
+      interactionFailureCode: "source_placement_elsewhere",
+      connectedSandboxId,
     },
   });
 }
@@ -2360,7 +2374,7 @@ async function assertConnectedMachineComputerAccess(
   const error = connectedMachineComputerAccessError(enrollment, requiresControl, name);
   if (!error) return;
   if (error.status === 403) {
-    throw new HTTPException(403, { message: error.message });
+    throw new HTTPException(403, { message: error.message, cause: error });
   }
   throw new ComputerSessionStateError(error.message);
 }

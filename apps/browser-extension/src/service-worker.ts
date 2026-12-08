@@ -2,13 +2,13 @@ import { BRAND } from "./brand";
 import { HANDSHAKE_TIMEOUT_ERROR, agentStatus } from "./agent-status";
 import {
   BRIDGE_PROTOCOL_VERSION,
-  NATIVE_HOST_NAME,
   attachedTab,
   browserProduct,
   extensionArchitecture,
   extensionPlatform,
   isAgentUnavailable,
   isAllowedDebuggerMethod,
+  nativeHostName,
   parseAgentUnavailable,
   parseExtensionCommand,
   parseExtensionReady,
@@ -31,6 +31,8 @@ import {
   sitePermissionsState,
   turnOffSitePermissions,
 } from "./site-permissions";
+import { TabGroup, parseTabGroupState } from "./tab-group";
+import { TabIcon, parseTabIconState } from "./tab-icon";
 
 const EXTENSION_VERSION = chrome.runtime.getManifest().version;
 const RECONNECT_MAX_MS = 30_000;
@@ -60,6 +62,12 @@ const FRAME_REMOVAL_WINDOW_MS = 30_000;
 // A removal still running after this long (a page whose renderer hangs) is
 // given up, as one Chrome refused, so it holds nothing up.
 const FRAME_REMOVAL_TIMEOUT_MS = 3_000;
+// The removal's scripts only walk the page's elements, so they run at once in
+// every frame: by default Chrome holds a script back until every frame of the
+// tab has finished loading, and on a page with a frame that keeps loading (an
+// ad or tracker that never answers, say) the removal would time out with the
+// password manager's frame still in place.
+const FRAME_REMOVAL_INJECTION = { world: "ISOLATED", injectImmediately: true } as const;
 // Extensions known to add such frames, named in the error when one keeps doing it.
 const FRAME_EXTENSION_NAMES: Readonly<Record<string, string>> = {
   aeblfdkhhhdcdjpifhhbdiojplfjncoa: "1Password",
@@ -98,6 +106,20 @@ const MAX_STATE_RESUMPTIONS = 20;
 // A debugger command that reads and changes nothing, and that Chrome refuses
 // unless this extension is attached to the tab.
 const ATTACHMENT_PROBE_METHOD = "Target.getTargetInfo";
+// How long a tab stays marked as controlled after control ends, in case it
+// starts again (see TabGroup and TabIcon).
+const CONTROLLED_TAB_RELEASE_MS = 2_000;
+// The controlled tabs' groups and icons, in chrome.storage.local: unlike
+// session storage it outlives an update or reload of the extension, which ends
+// every control, so the next run puts those tabs back as they were.
+const TAB_GROUP_KEY = "tabGroup";
+const TAB_ICON_KEY = "tabIcon";
+const TAB_GROUPS_PERMISSION: chrome.permissions.Permissions = { permissions: ["tabGroups"] };
+// The agent's cursor as a tab icon. Pages load it from the extension because
+// many sites' Content-Security-Policy refuses data: images as icons. Its URL
+// is dynamic (manifest), so a site cannot probe for the extension; a page it
+// is shown in can see it, and so that the tab is controlled.
+const AGENT_CURSOR_PATH = "icons/agent-cursor.png";
 
 let nativePort: chrome.runtime.Port | null = null;
 let connectionGeneration: string | null = null;
@@ -123,6 +145,28 @@ const debuggerEvents: BridgeDebuggerEvent[] = [];
 const attachedDebuggerTabs = new Map<number, number>();
 // Tabs an agent opened that are still open.
 const agentCreatedTabs = new Set<number>();
+// The tabs an agent controls sit in a grey tab group named after the product,
+// neutral like the ink cursor they show as their icon. Chromium browsers
+// without tab groups go without the group.
+//
+// Only while the person allows it: `tabGroups` is an optional permission.
+// Chrome warns about it, and an update that adds a required permission Chrome
+// warns about turns the extension off for everyone who has it until they
+// accept, so the group must never be what keeps the extension from working.
+// The person turns it on in the extension menu.
+let tabGroup: TabGroup | null = null;
+// Set once this run carried on with the controlled tabs: until then the
+// group's record is not read, so a tab group allowed meanwhile waits for it.
+let controlledTabsResumed = false;
+let tabGroupPermission: Promise<void> = Promise.resolve();
+const tabIcon = chrome.scripting
+  ? new TabIcon(chrome as never, {
+      icon: async () => chrome.runtime.getURL(AGENT_CURSOR_PATH),
+      releaseDelayMs: CONTROLLED_TAB_RELEASE_MS,
+      onChange: (state) => recordControlledTabs(TAB_ICON_KEY, state),
+    })
+  : null;
+let controlledTabsWrite: Promise<void> = Promise.resolve();
 // Starts at a random number, so a number from before this worker restarted
 // does not name one of its attachments.
 let lastAttachment = Math.floor(Math.random() * 2 ** 40);
@@ -169,10 +213,14 @@ async function resumeLiveState(): Promise<string> {
   } catch {
     // Without session storage this worker's state is all there is.
     currentStateGeneration = crypto.randomUUID();
+    resumeControlledTabs();
     return currentStateGeneration;
   }
   if (!stored) {
     currentStateGeneration = crypto.randomUUID();
+    // The extension reloaded or updated (or Chrome restarted): no tab an
+    // earlier run marked is controlled now, unless attached since.
+    resumeControlledTabs();
     await recordLiveState();
     return currentStateGeneration;
   }
@@ -196,6 +244,7 @@ async function resumeLiveState(): Promise<string> {
   }
   // Only now: until then nothing records the attachments or applies an update.
   currentStateGeneration = stored.stateGeneration;
+  resumeControlledTabs();
   await recordLiveState();
   await recordResumption({ attachmentsKept: kept, attachmentsEnded: detached, tabsClosed: closed });
   maybeApplyUpdate();
@@ -240,6 +289,66 @@ function recordLiveState(): Promise<void> {
     .then(async () => await chrome.storage.session.set({ [LIVE_STATE_KEY]: state }))
     .catch(() => undefined);
   return liveStateWrite;
+}
+
+/** A new run carries on with the controlled tabs' groups and icons: tabs
+ * attached by the time the record is read keep them, the others get their
+ * place and icon back. */
+function resumeControlledTabs(): void {
+  controlledTabsResumed = true;
+  void followTabGroupPermission();
+  void tabIcon?.resume(recordedControlledTabs(TAB_ICON_KEY).then(parseTabIconState), () =>
+    attachedDebuggerTabs.keys(),
+  );
+}
+
+async function recordedControlledTabs(key: string): Promise<unknown> {
+  return (await chrome.storage.local.get(key))[key];
+}
+
+/** Use the tab group while the person allows it. Once allowed, it carries on
+ * from its record, so the controlled tabs join it right away. */
+function followTabGroupPermission(): Promise<void> {
+  tabGroupPermission = tabGroupPermission.then(async () => {
+    const allowed = await tabGroupsAllowed();
+    if (!allowed) {
+      // Turned off: its tabs go back as when control ends. (Turned off while
+      // no run was there to see it, the group's record waits for the next
+      // run allowed to check which groups are its own.)
+      const old = tabGroup;
+      tabGroup = null;
+      await old?.dispose();
+      return;
+    }
+    // Allowed again: Chrome may hand out a new tabGroups object.
+    followTabGroups();
+    if (tabGroup || !chrome.tabGroups || typeof chrome.tabs.group !== "function") return;
+    tabGroup = new TabGroup(chrome as never, {
+      title: BRAND.product,
+      color: "grey",
+      releaseDelayMs: CONTROLLED_TAB_RELEASE_MS,
+      onChange: (state) => recordControlledTabs(TAB_GROUP_KEY, state),
+    });
+    void tabGroup.resume(recordedControlledTabs(TAB_GROUP_KEY).then(parseTabGroupState), () =>
+      attachedDebuggerTabs.keys(),
+    );
+  });
+  return tabGroupPermission;
+}
+
+async function tabGroupsAllowed(): Promise<boolean> {
+  try {
+    return (await chrome.permissions?.contains(TAB_GROUPS_PERMISSION)) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Record the controlled tabs' groups or icons for the next run, in order. */
+function recordControlledTabs(key: string, state: object): void {
+  controlledTabsWrite = controlledTabsWrite
+    .then(async () => await chrome.storage.local.set({ [key]: state }))
+    .catch(() => undefined);
 }
 
 async function recordResumption(result: {
@@ -365,7 +474,7 @@ async function connect(): Promise<void> {
   const generation = crypto.randomUUID();
   let port: chrome.runtime.Port | null = null;
   try {
-    port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+    port = chrome.runtime.connectNative(nativeHostName(chrome.runtime.id));
     const connectingPort = port;
     nativePort = port;
     connectionGeneration = generation;
@@ -575,6 +684,12 @@ async function executeBridgeCommand(command: BridgeCommand): Promise<unknown> {
       const tabId = numericTabId(command.tabId);
       await keepProfileOpenWithout(tabId);
       if (attachedDebuggerTabs.has(tabId)) await detachDebugger(tabId);
+      // Out of the group first: Chrome keeps a group closed with its window
+      // among the person's saved groups.
+      await Promise.race([
+        tabGroup?.releaseNow(tabId),
+        new Promise((resolve) => setTimeout(resolve, CONTROLLED_TAB_RELEASE_MS)),
+      ]);
       await chrome.tabs.remove(tabId);
       scheduleInventory();
       return { tabs: await tabs() };
@@ -586,6 +701,8 @@ async function executeBridgeCommand(command: BridgeCommand): Promise<unknown> {
       await frameRemovals.get(tabId);
       await requireControllableTab(tabId);
       if (!attachedDebuggerTabs.has(tabId)) await attachDebugger(tabId);
+      void tabGroup?.show(tabId);
+      void tabIcon?.show(tabId);
       return { attached: true, attachment: attachedDebuggerTabs.get(tabId) };
     }
     case "debugger.detach": {
@@ -761,6 +878,8 @@ async function requireControllableTab(tabId: number): Promise<void> {
 
 async function detachDebugger(tabId: number): Promise<void> {
   if (attachedDebuggerTabs.delete(tabId)) void recordLiveState();
+  tabGroup?.release(tabId);
+  tabIcon?.release(tabId);
   // Also an attachment an earlier worker left without recording it.
   try {
     await chrome.debugger.detach({ tabId });
@@ -903,24 +1022,19 @@ async function removeOtherExtensionFrames(tabId: number): Promise<readonly strin
   const run = (target: chrome.scripting.InjectionTarget) =>
     chrome.scripting.executeScript({
       target,
-      world: "ISOLATED",
+      ...FRAME_REMOVAL_INJECTION,
       func: removeFramesOfOtherExtensions,
       args: [chrome.runtime.id],
     });
-  let blankCreated: BlankCreatedFrames | null = null;
-  try {
-    blankCreated = await blankCreatedExtensionFrames(tabId);
-  } catch (error) {
-    // A page that does not answer is not asked again.
-    if (error instanceof FrameRemovalTimeout) return [];
-  }
   let results: Awaited<ReturnType<typeof run>>;
+  // Whether every frame Chrome lets this extension script ran the removal.
+  let everyFrame = true;
   try {
     results = await withinFrameRemovalTimeout(run({ tabId, allFrames: true }));
   } catch (error) {
     // A page that does not answer is not asked again.
     if (error instanceof FrameRemovalTimeout) return [];
-    blankCreated = null;
+    everyFrame = false;
     try {
       results = await withinFrameRemovalTimeout(run({ tabId }));
     } catch {
@@ -938,12 +1052,22 @@ async function removeOtherExtensionFrames(tabId: number): Promise<readonly strin
       ),
     ),
   ];
+  // Only a page whose other extensions' frames were not found by their
+  // address is searched for ones created blank.
+  let blankCreated: BlankCreatedFrames | null = null;
+  if (removed.length === 0 && everyFrame) {
+    try {
+      blankCreated = await blankCreatedExtensionFrames(tabId);
+    } catch {
+      // A page that does not answer, or went away meanwhile.
+    }
+  }
   if (blankCreated !== null) {
     try {
       const removals = await withinFrameRemovalTimeout(
         chrome.scripting.executeScript({
           target: { tabId, frameIds: blankCreated.parentFrameIds },
-          world: "ISOLATED",
+          ...FRAME_REMOVAL_INJECTION,
           func: removeUnseenFrames,
           args: [blankCreated.token],
         }),
@@ -986,8 +1110,10 @@ async function withinFrameRemovalTimeout<T>(script: Promise<T>): Promise<T> {
 
 /** Runs in a page frame, in this extension's isolated world: removes elements
  * showing another extension's page, also inside closed shadow roots (where
- * password managers put their inline menus), and returns those extensions'
- * ids. Self-contained, since Chrome runs it from its source. */
+ * password managers put their inline menus), and returns their addresses'
+ * hosts: the extension's id, or a random one for a page served at a dynamic
+ * address (use_dynamic_url, as Bitwarden's menu is). Self-contained, since
+ * Chrome runs it from its source. */
 function removeFramesOfOtherExtensions(ownId: string): string[] {
   const removed = new Set<string>();
   const shadowRootOf = (element: Element): ShadowRoot | null => {
@@ -1007,7 +1133,7 @@ function removeFramesOfOtherExtensions(ownId: string): string[] {
           : element instanceof HTMLObjectElement
             ? element.data
             : "";
-      const id = /^chrome-extension:\/\/([a-p]{32})\//i.exec(source)?.[1]?.toLowerCase();
+      const id = /^chrome-extension:\/\/([^/?#]+)\//i.exec(source)?.[1]?.toLowerCase();
       if (id && id !== ownId) {
         removed.add(id);
         element.remove();
@@ -1060,7 +1186,7 @@ async function blankCreatedExtensionFrames(tabId: number): Promise<BlankCreatedF
   const ownId = chrome.runtime.id;
   const extensionFrames = (await withinFrameRemovalTimeout(chrome.debugger.getTargets())).flatMap(
     (target) => {
-      const id = /^chrome-extension:\/\/([a-p]{32})\//i.exec(target.url)?.[1]?.toLowerCase();
+      const id = /^chrome-extension:\/\/([^/?#]+)\//i.exec(target.url)?.[1]?.toLowerCase();
       return target.type === "other" && id && id !== ownId ? [id] : [];
     },
   );
@@ -1075,7 +1201,7 @@ async function blankCreatedExtensionFrames(tabId: number): Promise<BlankCreatedF
     withinFrameRemovalTimeout(
       chrome.scripting.executeScript({
         target: { tabId, allFrames: true },
-        world: "ISOLATED",
+        ...FRAME_REMOVAL_INJECTION,
         func,
         args,
       }),
@@ -1196,7 +1322,7 @@ async function unseenFrames(token: string): Promise<UnseenFrames | null> {
           : element instanceof HTMLObjectElement
             ? element.data
             : "";
-      const id = /^chrome-extension:\/\/([a-p]{32})\//i.exec(source)?.[1]?.toLowerCase();
+      const id = /^chrome-extension:\/\/([^/?#]+)\//i.exec(source)?.[1]?.toLowerCase();
       if (id && id !== chrome.runtime.id) addressed += 1;
       if (
         (element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement) &&
@@ -1379,6 +1505,8 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   if (attachment === undefined) return;
   attachedDebuggerTabs.delete(source.tabId);
   void recordLiveState();
+  tabGroup?.release(source.tabId);
+  tabIcon?.release(source.tabId);
   appendDebuggerEvent({
     tabId: String(source.tabId),
     sessionId: null,
@@ -1394,6 +1522,8 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (agentCreatedTabs.delete(tabId)) void recordLiveState();
+  void tabGroup?.closed(tabId);
+  tabIcon?.closed(tabId);
   frameRemovalTimes.delete(tabId);
   frameRemovals.delete(tabId);
   finishedFrameRemovals.delete(tabId);
@@ -1405,6 +1535,44 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     params: { targetId: String(tabId) },
   });
 });
+
+// A new page in a controlled tab gets the cursor again.
+chrome.webNavigation?.onCommitted?.addListener(({ tabId, frameId, transitionQualifiers }) => {
+  if (frameId === 0) void tabIcon?.navigated(tabId, transitionQualifiers.includes("forward_back"));
+});
+
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  // A tab the person takes out of the group stays out until control ends.
+  if (change.groupId !== undefined) void tabGroup?.groupChanged(tabId);
+  // A page Chrome showed without a new commit (a prerendered one) gets the
+  // cursor too; marking a marked page changes nothing.
+  if (change.status === "complete") void tabIcon?.navigated(tabId);
+});
+
+// Chrome puts a tab opened from a controlled tab in the group.
+chrome.tabs.onCreated.addListener((tab) => {
+  if (tab.id !== undefined) tabGroup?.opened(tab.id);
+});
+
+// A group Chrome opens again (restoring a session, or the person opening it
+// from their saved groups) that holds no controlled tab is dissolved. Chrome
+// exposes tabGroups only while the person allows it, and a new object each
+// time they allow it again, so this listens on each one it gets.
+const groupAppeared = (group: chrome.tabGroups.TabGroup) => tabGroup?.appeared(group);
+function followTabGroups(): void {
+  const groups = chrome.tabGroups;
+  if (!groups?.onCreated || groups.onCreated.hasListener?.(groupAppeared)) return;
+  groups.onCreated.addListener(groupAppeared);
+  groups.onUpdated?.addListener(groupAppeared);
+}
+followTabGroups();
+
+// The person allowed or removed tab groups, in the menu or on chrome://extensions.
+const followTabGroupChange = () => {
+  if (controlledTabsResumed) void followTabGroupPermission();
+};
+chrome.permissions?.onAdded?.addListener(followTabGroupChange);
+chrome.permissions?.onRemoved?.addListener(followTabGroupChange);
 
 function appendDebuggerEvent(event: Omit<BridgeDebuggerEvent, "sequence">): void {
   debuggerSequence = debuggerSequence >= Number.MAX_SAFE_INTEGER ? 1 : debuggerSequence + 1;

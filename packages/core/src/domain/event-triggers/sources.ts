@@ -34,6 +34,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { scheduledTaskAccess, type ScheduledTaskViewer } from "../scheduled-task-audience";
 import {
+  bodyDigestDedupe,
   readDelivery,
   retainedSourceHeaders,
   sha256Hex,
@@ -46,6 +47,7 @@ import {
   githubSourceEventTypes,
   type GitHubAppWebhookPort,
 } from "./github-source";
+import { githubReadEventTypeCatalog } from "./github-events";
 import { gmailDeliveryEvents, gmailEventTypeCatalog } from "./gmail-events";
 import { createGmailEventSource } from "./gmail-source";
 import { eventMatchesTrigger } from "./matching";
@@ -55,6 +57,7 @@ import { createSlackEventSource } from "./slack-source";
 import { redactableSecret, webhookAdapterFor, withoutSecretHeaders } from "./webhook-adapters";
 import { workspaceDeliveryEvents, workspaceEventTypeCatalog } from "./workspace-events";
 import { createWorkspaceEventSource } from "./workspace-source";
+import { createGitHubPersonalEventSource } from "./github-personal-source";
 import {
   withMcpEventSourceClient,
   mcpServerDisplayName,
@@ -140,7 +143,10 @@ export async function requireEventSource(
   return source;
 }
 
-export function eventSourceForClient(source: EventSourceRecord, baseUrl: string): EventSource {
+export function eventSourceForClient(
+  source: EventSourceRecord & { triggersBlocked?: true },
+  baseUrl: string,
+): EventSource {
   return {
     id: source.id,
     workspaceId: source.workspaceId,
@@ -154,6 +160,7 @@ export function eventSourceForClient(source: EventSourceRecord, baseUrl: string)
     statusReason: source.statusReason,
     statusReasonCode: source.statusReasonCode,
     statusReasonDetail: source.statusReasonDetail,
+    ...(source.triggersBlocked ? { triggersBlocked: true as const } : {}),
     webhookUrl:
       source.kind === "webhook" && source.routeId
         ? eventSourceWebhookUrl(baseUrl, source.routeId)
@@ -235,6 +242,14 @@ export async function createEventSourceForViewer(
   }
   if (request.kind === "workspace") {
     const source = await createWorkspaceEventSource({
+      ...input,
+      ownerSubjectId: input.viewer.subjectId,
+      name: request.name,
+    });
+    return { source: eventSourceForClient(source, input.baseUrl) };
+  }
+  if (request.kind === "github_personal") {
+    const source = await createGitHubPersonalEventSource({
       ...input,
       ownerSubjectId: input.viewer.subjectId,
       name: request.name,
@@ -495,15 +510,20 @@ export async function updateEventSourceForViewer(input: {
   }
   if (
     request.visibility === "workspace" &&
-    (source.kind === "mcp" || source.kind === "gmail" || source.kind === "workspace")
+    (source.kind === "mcp" ||
+      source.kind === "gmail" ||
+      source.kind === "workspace" ||
+      source.kind === "github_personal")
   ) {
     throw new HTTPException(422, {
       message:
         source.kind === "gmail"
           ? "A Gmail source reads your own mailbox, so it stays private to you"
-          : source.kind === "workspace"
-            ? "This source shows what you may see in the workspace, so it stays private to you"
-            : "An MCP source listens with your own sign-in, so it stays private to you",
+          : source.kind === "github_personal"
+            ? "This source reads with your own GitHub connection, so it stays private to you"
+            : source.kind === "workspace"
+              ? "This source shows what you may see in the workspace, so it stays private to you"
+              : "An MCP source listens with your own sign-in, so it stays private to you",
     });
   }
   if (
@@ -706,10 +726,9 @@ export async function receiveEventWebhook(input: {
     ...base,
     ...keptBody,
     ...outcome,
-    dedupeKey:
-      verification.deliveryKey && !(secret && verification.deliveryKey.includes(secret))
-        ? verification.deliveryKey
-        : `sha256:${keptBody.bodySha256 ?? bodySha256}`,
+    ...(verification.deliveryKey && !(secret && verification.deliveryKey.includes(secret))
+      ? { dedupeKey: verification.deliveryKey }
+      : bodyDigestDedupe(keptBody.bodySha256 ?? bodySha256)),
     body,
     headers: retainedSourceHeaders(source, headers),
     // The secret and its holder come from the same row: a delivery verified
@@ -939,6 +958,7 @@ export async function listEventSourceTypes(
   if (input.source.kind === "slack") return slackEventTypeCatalog();
   if (input.source.kind === "gmail") return gmailEventTypeCatalog();
   if (input.source.kind === "workspace") return workspaceEventTypeCatalog();
+  if (input.source.kind === "github_personal") return githubReadEventTypeCatalog();
   if (input.source.kind === "webhook") {
     return webhookEventTypeCatalog(input.source, recent);
   }

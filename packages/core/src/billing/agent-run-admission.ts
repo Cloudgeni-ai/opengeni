@@ -12,6 +12,7 @@ import {
 import {
   byokPaidCreditRefusalMessage,
   byokPlatformFeeActive,
+  connectedSubscriptionsRefusedForOrigin,
   ownSubscriptionPlanAllows,
   ownModelFunding,
 } from "./byok-platform-fee";
@@ -25,8 +26,11 @@ import {
   sumUsageQuantity,
   type Database,
 } from "@opengeni/db";
+import { isAccountDenied } from "@opengeni/db/account-denial";
 
 export type AgentRunAdmissionDenial =
+  /** The organization is denied after a review: no agent work until reversed. */
+  | "account_denied"
   | "insufficient_credits"
   /** API work found no credits: plan credit never pays for it. */
   | "api_credits_required"
@@ -59,11 +63,16 @@ export async function agentRunAdmissionDenial(
     billingOrigin?: BillingOrigin | null | (() => Promise<BillingOrigin | null>);
   },
 ): Promise<AgentRunAdmissionDenial | null> {
+  if (await isAccountDenied(services.db, input.accountId)) return "account_denied";
   const billingOrigin = chargeBillingOrigin(
     typeof input.billingOrigin === "function" ? await input.billingOrigin() : input.billingOrigin,
   );
+  const subscriptionsRefused = connectedSubscriptionsRefusedForOrigin(
+    services.settings,
+    billingOrigin,
+  );
   if (
-    billingOrigin === "api" &&
+    subscriptionsRefused &&
     ownModelFunding(resolveModelProviderForTurn(services.settings, input.model)?.model) ===
       "subscription"
   ) {
@@ -91,7 +100,7 @@ export async function agentRunAdmissionDenial(
     }),
   );
   const externallyBilled = funding.fundedWithoutCredits;
-  if (funding.ownSubscription && billingOrigin === "api") return "subscription_api_unavailable";
+  if (funding.ownSubscription && subscriptionsRefused) return "subscription_api_unavailable";
   // The person's own subscription pays no fee; it needs a paid plan.
   if (
     funding.ownSubscription &&

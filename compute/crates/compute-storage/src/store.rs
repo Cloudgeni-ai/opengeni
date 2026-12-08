@@ -30,9 +30,11 @@ use object_store::{ClientOptions, ObjectStore, PutMode, PutOptions, path::Path};
 
 use crate::{
     Error, Result,
+    builders::{build_gcs_with_credentials, configured, gcs_builder},
     chunk::{ChunkRef, EncodedChunk, MAX_PACK, decode},
     fresh::{Clock, period_of},
     manifest::{DiskManifest, MAX_MANIFEST_BYTES},
+    pace::{self, Pace},
     pack::Packer,
     pointer_store::{ObjectPointers, PointerStore},
     upload::{Created, Gcs, md5_hex, tag_is_md5},
@@ -95,6 +97,11 @@ pub trait QuarantineWatch: Send + Sync + std::fmt::Debug {
 #[derive(Clone, Debug)]
 pub struct ChunkStore {
     backend: Arc<dyn ObjectStore>,
+    /// The same store, for uploads: its requests may take longer
+    /// ([`UPLOAD_TIMEOUT`]).
+    uploads: Arc<dyn ObjectStore>,
+    /// The slots uploads take, shared by every clone ([`crate::pace`]).
+    pace: Arc<Pace>,
     prefix: Path,
     uploader: Uploader,
     pointers: Arc<dyn PointerStore>,
@@ -122,6 +129,14 @@ pub struct ChunkStore {
 /// was away while the write landed until that node has caught up, minutes
 /// after it is back.
 pub const SETTLE: Duration = Duration::from_secs(5 * 60);
+
+/// How long one upload request may take, sending its bytes included. The
+/// client's usual 30 s covers the whole request, and a store busy with
+/// other writers has been seen taking three minutes to read one pack
+/// ([`crate::pack::PACK_BYTES`]) that it then stored; a create that ran
+/// out of time is not sent again by the client. Other requests keep the
+/// client's usual deadline.
+pub const UPLOAD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// The longest wait between two reads while one settles.
 const SETTLE_DELAY_MAX: Duration = Duration::from_secs(10);
@@ -217,6 +232,8 @@ impl ChunkStore {
     pub fn new(backend: Arc<dyn ObjectStore>, prefix: Path) -> Self {
         Self {
             pointers: Arc::new(ObjectPointers::new(backend.clone(), prefix.clone())),
+            uploads: backend.clone(),
+            pace: Arc::new(Pace::new()),
             backend,
             prefix,
             uploader: Uploader::ReadBack,
@@ -318,6 +335,8 @@ impl ChunkStore {
         let backend: Arc<dyn ObjectStore> = Arc::new(crate::fake::Bucket(fake.clone()));
         Self {
             pointers: Arc::new(ObjectPointers::new(backend.clone(), Path::from(prefix))),
+            uploads: backend.clone(),
+            pace: Arc::new(Pace::new()),
             backend,
             prefix: Path::from(prefix),
             uploader: Uploader::Gcs(crate::fake::gcs(fake)),
@@ -346,7 +365,7 @@ impl ChunkStore {
     /// `az://container/prefix` with the provider's usual credential chain;
     /// `None` when `url` is not a store URL.
     pub fn from_url(url: &str) -> Result<Option<Self>> {
-        Self::open(url, None)
+        Self::open(url, None, None)
     }
 
     /// Opens a store as [`Self::from_url`] does, configured by `settings`
@@ -361,44 +380,69 @@ impl ChunkStore {
     ///
     /// When a setting of the store's provider is not one it takes.
     pub fn from_url_with(url: &str, settings: &[(String, String)]) -> Result<Option<Self>> {
-        Self::open(url, Some(settings))
+        Self::open(url, Some(settings), None)
     }
 
-    fn open(url: &str, settings: Option<&[(String, String)]>) -> Result<Option<Self>> {
-        use object_store::aws::{AmazonS3Builder, Checksum};
-        use object_store::azure::MicrosoftAzureBuilder;
+    /// Opens a store as [`Self::from_url`] does, a Cloud Storage one
+    /// (`gs://`) with access tokens from `tokens` alone, configured by the
+    /// URL and not the environment: for credentials the provider's own
+    /// chain cannot read, such as workload identity federation's, whose
+    /// `GOOGLE_APPLICATION_CREDENTIALS` file it refuses. Other stores open
+    /// as [`Self::from_url`] opens them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_url`].
+    pub fn from_url_with_gcp_tokens(
+        url: &str,
+        tokens: Arc<dyn crate::gcp_tokens::GcpTokens>,
+    ) -> Result<Option<Self>> {
+        Self::open(url, None, Some(tokens))
+    }
+
+    fn open(
+        url: &str,
+        settings: Option<&[(String, String)]>,
+        tokens: Option<Arc<dyn crate::gcp_tokens::GcpTokens>>,
+    ) -> Result<Option<Self>> {
+        use object_store::ClientConfigKey;
+        use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey, Checksum};
+        use object_store::azure::{AzureConfigKey, MicrosoftAzureBuilder};
         use object_store::client::{HttpConnector as _, ReqwestConnector};
-        use object_store::gcp::GoogleCloudStorageBuilder;
 
         let Some((scheme, rest)) = url.split_once("://") else {
             return Ok(None);
         };
         let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
         let prefix = Path::from(prefix.trim_end_matches('/'));
-        let (backend, uploader): (Arc<dyn ObjectStore>, _) = match scheme {
-            "gs" => {
-                let builder = match settings {
-                    None => GoogleCloudStorageBuilder::from_env(),
-                    Some(settings) => configured(
-                        GoogleCloudStorageBuilder::new(),
-                        settings,
-                        "GOOGLE_",
-                        GoogleCloudStorageBuilder::with_config,
-                    )?,
-                };
-                let store = builder.with_bucket_name(bucket).build()?;
-                let client = ReqwestConnector::default().connect(&ClientOptions::new())?;
-                let gcs = Gcs::new(
-                    client,
-                    store.credentials().clone(),
-                    "https://storage.googleapis.com",
-                    bucket,
-                );
-                (Arc::new(store), Uploader::Gcs(gcs))
-            }
-            "s3" => (
-                Arc::new(
-                    match settings {
+        // Uploads go through a client of their own with a longer deadline:
+        // a request's deadline covers sending its body, which for a pack is
+        // megabytes.
+        let upload_timeout = format!("{}s", UPLOAD_TIMEOUT.as_secs());
+        let (backend, uploads, uploader): (Arc<dyn ObjectStore>, Arc<dyn ObjectStore>, _) =
+            match scheme {
+                "gs" => {
+                    let given = tokens.is_some();
+                    let builder = gcs_builder(settings, tokens)?.with_bucket_name(bucket);
+                    let store = if given {
+                        build_gcs_with_credentials(builder, std::env::var_os("HOME").as_deref())?
+                    } else {
+                        builder.build()?
+                    };
+                    let client = ReqwestConnector::default()
+                        .connect(&ClientOptions::new().with_timeout(UPLOAD_TIMEOUT))?;
+                    let gcs = Gcs::new(
+                        client,
+                        store.credentials().clone(),
+                        "https://storage.googleapis.com",
+                        bucket,
+                    );
+                    // Cloud Storage uploads go through `gcs`, not the store.
+                    let store: Arc<dyn ObjectStore> = Arc::new(store);
+                    (store.clone(), store, Uploader::Gcs(gcs))
+                }
+                "s3" => {
+                    let builder = match settings {
                         None => AmazonS3Builder::from_env(),
                         Some(settings) => configured(
                             AmazonS3Builder::new(),
@@ -408,14 +452,22 @@ impl ChunkStore {
                         )?,
                     }
                     .with_bucket_name(bucket)
-                    .with_checksum_algorithm(Checksum::SHA256)
-                    .build()?,
-                ),
-                Uploader::StoreVerified,
-            ),
-            "az" => (
-                Arc::new(
-                    match settings {
+                    .with_checksum_algorithm(Checksum::SHA256);
+                    let uploads = builder
+                        .clone()
+                        .with_config(
+                            AmazonS3ConfigKey::Client(ClientConfigKey::Timeout),
+                            &upload_timeout,
+                        )
+                        .build()?;
+                    (
+                        Arc::new(builder.build()?),
+                        Arc::new(uploads),
+                        Uploader::StoreVerified,
+                    )
+                }
+                "az" => {
+                    let builder = match settings {
                         None => MicrosoftAzureBuilder::from_env(),
                         Some(settings) => configured(
                             MicrosoftAzureBuilder::new(),
@@ -424,16 +476,27 @@ impl ChunkStore {
                             MicrosoftAzureBuilder::with_config,
                         )?,
                     }
-                    .with_container_name(bucket)
-                    .build()?,
-                ),
-                Uploader::ReadBack,
-            ),
-            _ => return Err(Error::Invalid("unknown store; use gs://, az:// or s3://")),
-        };
+                    .with_container_name(bucket);
+                    let uploads = builder
+                        .clone()
+                        .with_config(
+                            AzureConfigKey::Client(ClientConfigKey::Timeout),
+                            &upload_timeout,
+                        )
+                        .build()?;
+                    (
+                        Arc::new(builder.build()?),
+                        Arc::new(uploads),
+                        Uploader::ReadBack,
+                    )
+                }
+                _ => return Err(Error::Invalid("unknown store; use gs://, az:// or s3://")),
+            };
         Ok(Some(Self {
             pointers: Arc::new(ObjectPointers::new(backend.clone(), prefix.clone())),
             backend,
+            uploads,
+            pace: Arc::new(Pace::new()),
             prefix,
             uploader,
             clock: Clock::system(),
@@ -626,7 +689,36 @@ impl ChunkStore {
 
     /// Writes `bytes` under `key`, a name that allows no other bytes,
     /// unless they are stored there already; whether this call wrote them.
+    ///
+    /// It waits for a slot among the store's uploads, and an upload that
+    /// fails as a busy store's do is sent again after a pause, up to
+    /// [`pace::TRIES`] times ([`crate::pace`]).
     async fn put_immutable(&self, key: &str, bytes: Bytes) -> Result<bool> {
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let slot = self.pace.slot().await;
+            match self.put_immutable_once(key, &bytes).await {
+                Ok(new) => {
+                    slot.stored();
+                    return Ok(new);
+                }
+                Err(error) if pace::crowded(&error) => {
+                    slot.crowded();
+                    if tries >= pace::TRIES {
+                        return Err(error);
+                    }
+                    tracing::debug!(key, tries, %error, "upload failed: sending it again");
+                    tokio::time::sleep(pace::pause(tries)).await;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// One try of [`Self::put_immutable`].
+    async fn put_immutable_once(&self, key: &str, bytes: &Bytes) -> Result<bool> {
+        let bytes = bytes.clone();
         let path = self.path(key);
         if self.create(&path, &bytes).await? == Created::New {
             return Ok(true);
@@ -661,7 +753,7 @@ impl ChunkStore {
             mode: PutMode::Overwrite,
             ..Default::default()
         };
-        self.backend
+        self.uploads
             .put_opts(path, bytes.clone().into(), options)
             .await?;
         Ok(())
@@ -678,7 +770,7 @@ impl ChunkStore {
             ..Default::default()
         };
         match self
-            .backend
+            .uploads
             .put_opts(path, bytes.clone().into(), options)
             .await
         {
@@ -1176,27 +1268,6 @@ pub enum Written {
     /// In the old layout, named by its content alone: its listing tells
     /// when it was last stored.
     Legacy,
-}
-
-/// `builder` given `settings` as its `from_env` takes the environment:
-/// each named with `prefix`, the provider's, by its lowercase name. Others
-/// are another provider's, and left out.
-fn configured<B, K: std::str::FromStr>(
-    builder: B,
-    settings: &[(String, String)],
-    prefix: &str,
-    with: impl Fn(B, K, String) -> B,
-) -> Result<B> {
-    settings
-        .iter()
-        .filter(|(name, _)| name.starts_with(prefix))
-        .try_fold(builder, |builder, (name, value)| {
-            let key = name
-                .to_ascii_lowercase()
-                .parse()
-                .map_err(|_| Error::Invalid("a store setting its provider does not take"))?;
-            Ok(with(builder, key, value.clone()))
-        })
 }
 
 /// The settings `text` holds, one `NAME=value` a line, as an environment

@@ -144,6 +144,9 @@ impl<S: Store> Service<S> {
             match archive.get_pointer(&image.pointer()).await {
                 Ok(Some(_)) => {
                     tracing::info!(sandbox = %id, template = %template.id, %image, length, "captured a sandbox as a template");
+                    // Every live host fetches it now, over the image the
+                    // sandbox started from (ADR 41).
+                    self.settings.images.spread(image, row.spec.config.image);
                     return Ok(template);
                 }
                 Ok(None) => {
@@ -284,7 +287,7 @@ impl<S: Store> Service<S> {
         team: &str,
         spec: &mut Spec,
     ) -> Result<Option<ImageId>, Failure> {
-        if let Some(image) = self.settings.image_named(&spec.image) {
+        if let Some(image) = self.image_ready(&spec.image).await? {
             return Ok(image);
         }
         if let Some(key) = spec.image.strip_prefix(TEMPLATE_PREFIX) {
@@ -299,12 +302,46 @@ impl<S: Store> Service<S> {
         Err(Failure::Invalid(format!("no such image: {}", spec.image)))
     }
 
-    /// Forgets the captured images nothing has used for [`UNUSED_FOR`]:
-    /// claims each, after which no use of it is recorded, empties its
-    /// pointer in object storage, which a sweep then frees the chunks of,
-    /// and deletes its record. One whose collector's claim lapsed, as it
-    /// stopped, is taken over and finished. Answers how many were
-    /// forgotten.
+    /// The fleet's image named `name` (`Some(None)` for the hosts' base
+    /// image), once there is one: while a new fleet's image of that name
+    /// is being built for the first time, as soon as it is, waiting up to
+    /// [`crate::service::Settings::build_within`] rather than refuse a
+    /// name the fleet will know in minutes. `None` for a name that is not
+    /// the fleet's, such as a template's.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Unavailable`], tried again, when the build outlasts the
+    /// wait.
+    pub async fn image_ready(&self, name: &str) -> Result<Option<Option<ImageId>>, Failure> {
+        if let Some(image) = self.settings.image_named(name) {
+            return Ok(Some(image));
+        }
+        if !self.settings.images.building(name) {
+            // Read again: the first build may have been published, and its
+            // marker cleared, between the lookup above and this check.
+            return Ok(self.settings.image_named(name));
+        }
+        tracing::info!(image = %name, "a create waits for its image's first build");
+        match self
+            .settings
+            .images
+            .built(name, self.settings.build_within)
+            .await
+        {
+            Some(image) => Ok(Some(image)),
+            None => Err(Failure::Unavailable(format!(
+                "the image {name} is still being built for this release"
+            ))),
+        }
+    }
+
+    /// Forgets the captured and built images nothing has used for
+    /// [`UNUSED_FOR`]: claims each, after which no use of it is recorded,
+    /// empties its pointer in object storage, which a sweep then frees the
+    /// chunks of, and deletes its record, with the record of the builds
+    /// that made it. One whose collector's claim lapsed, as it stopped, is
+    /// taken over and finished. Answers how many were forgotten.
     ///
     /// # Errors
     ///
@@ -338,13 +375,13 @@ impl<S: Store> Service<S> {
                 continue;
             }
             self.store.collected(image, &collector.id).await?;
-            tracing::info!(%image, "forgot a captured image nothing uses");
+            tracing::info!(%image, "forgot a stored image nothing uses");
             forgotten += 1;
         }
         Ok(forgotten)
     }
 
-    /// Empties captured image `image`'s pointer for the collector
+    /// Empties stored image `image`'s pointer for the collector
     /// `collector` (its id), on the version it read after checking that it
     /// still holds its claim: a later store of the image, as for a capture
     /// recorded after another collector took over and finished, changes

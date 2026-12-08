@@ -1,5 +1,308 @@
 # @opengeni/jev
 
+## 6.47.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.46.1
+
+## 6.46.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.46.0
+
+## 6.45.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.45.0
+
+## 6.44.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.44.0
+
+## 6.43.0
+
+### Patch Changes
+
+- Updated dependencies [2d054b6]
+  - @opengeni/decisions@6.43.0
+
+## 6.42.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.42.1
+
+## 6.42.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.42.0
+
+## 6.41.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.41.0
+
+## 6.40.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.40.0
+
+## 6.39.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.39.0
+
+## 6.38.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.38.0
+
+## 6.37.3
+
+### Patch Changes
+
+- @opengeni/decisions@6.37.3
+
+## 6.37.2
+
+### Patch Changes
+
+- @opengeni/decisions@6.37.2
+
+## 6.37.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.37.1
+
+## 6.37.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.37.0
+
+## 6.36.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.36.0
+
+## 6.35.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.35.0
+
+## 6.34.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.34.0
+
+## 6.33.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.33.0
+
+## 6.32.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.32.0
+
+## 6.31.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.31.1
+
+## 6.31.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.31.0
+
+## 6.30.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.30.1
+
+## 6.30.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.30.0
+
+## 6.29.2
+
+### Patch Changes
+
+- @opengeni/decisions@6.29.2
+
+## 6.29.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.29.1
+
+## 6.29.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.29.0
+
+## 6.28.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.28.0
+
+## 6.27.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.27.1
+
+## 6.27.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.27.0
+
+## 6.26.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.26.0
+
+## 6.25.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.25.0
+
+## 6.24.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.24.1
+
+## 6.24.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.24.0
+
+## 6.23.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.23.0
+
+## 6.22.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.22.0
+
+## 6.21.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.21.0
+
+## 6.20.1
+
+### Patch Changes
+
+- @opengeni/decisions@6.20.1
+
+## 6.20.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.20.0
+
+## 6.19.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.19.0
+
+## 6.18.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.18.0
+
+## 6.17.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.17.0
+
+## 6.16.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.16.0
+
+## 6.15.0
+
+### Patch Changes
+
+- db28286: `code_search` lets a second passage of a file compete without the file-diversity penalty, so a large file with several strong regions is no longer cut down to one or two passages in favour of weaker passages from other files. Results now end with `(engine scout-0.4.1)`.
+  - @opengeni/decisions@6.15.0
+
+## 6.14.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.14.0
+
+## 6.13.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.13.0
+
+## 6.12.0
+
+### Patch Changes
+
+- Updated dependencies [c0b9f88]
+  - @opengeni/decisions@6.12.0
+
+## 6.11.0
+
+### Patch Changes
+
+- @opengeni/decisions@6.11.0
+
 ## 6.10.0
 
 ### Patch Changes

@@ -14,7 +14,12 @@ import {
 import OpenAI from "openai";
 import { testSettings } from "@opengeni/testing";
 import { createHttpDecisionModel } from "@opengeni/decisions";
-import { ToolSearchIndex } from "../src/tool-discovery-ranking";
+import { MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION } from "@opengeni/capabilities";
+import {
+  descriptionPreview,
+  ToolSearchIndex,
+  withAccountLine,
+} from "../src/tool-discovery-ranking";
 import { toolDescriptor } from "../src/tool-discovery-catalog";
 import { rankToolPool } from "../src/codex-tool-search";
 import {
@@ -41,7 +46,7 @@ import {
   type ConnectedToolAccount,
 } from "../src/lazy-tool-transport";
 import { baseModelInputFilterForSettings } from "../src/model-input";
-import { prefixedMcpToolName } from "../src/mcp-model-tool-name";
+import { mcpServerNamespace, mcpWireToolNames } from "../src/mcp-model-tool-name";
 import { projectHistoryForProvider, TOOL_DISCLOSURE_KEY } from "../src/provider-history-adapter";
 import {
   createToolSelector,
@@ -193,6 +198,56 @@ describe("tool discovery ranking", () => {
     // The run-together name itself still finds its tool.
     expect(index.rank("me_createmessages", 1)).toEqual([draft]);
   });
+  test("the reviewed Outlook Mail draft tools rank by what each drafts", () => {
+    // Reviewed descriptions as shipped, under the names the compiler gives them.
+    const reviewed = MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.source;
+    const operations = reviewed.kind === "openapi" ? (reviewed.operationAllowlist ?? []) : [];
+    const reviewedTool = (name: string, method: string, path: string) => {
+      const entry = operations.find(
+        (operation) =>
+          typeof operation === "object" && operation.method === method && operation.path === path,
+      );
+      if (!entry || typeof entry !== "object" || !entry.description)
+        throw new Error(`${method} ${path} is not a reviewed Outlook Mail operation`);
+      return candidate(
+        `mcp_x__${name}`,
+        `${entry.description} POST ${path}. Changes external state. Your tool permissions determine whether review is needed.`,
+      );
+    };
+    const draft = reviewedTool("me_createmessages", "post", "/me/messages");
+    const reply = reviewedTool(
+      "me_messages_message_createreply",
+      "post",
+      "/me/messages/{message-id}/createReply",
+    );
+    const forward = reviewedTool(
+      "me_messages_message_createforward",
+      "post",
+      "/me/messages/{message-id}/createForward",
+    );
+    const pool = [
+      forward,
+      reply,
+      reviewedTool(
+        "me_messages_message_createreplyall",
+        "post",
+        "/me/messages/{message-id}/createReplyAll",
+      ),
+      reviewedTool("me_sendmail", "post", "/me/sendMail"),
+      reviewedTool("me_messages_message_send", "post", "/me/messages/{message-id}/send"),
+      draft,
+    ];
+    const index = new ToolSearchIndex(pool);
+    for (const query of [
+      "create outlook draft email",
+      "draft an email",
+      "create an email draft",
+      "save an email as a draft without sending",
+    ])
+      expect([query, index.rank(query, 1)[0]?.name]).toEqual([query, draft.name]);
+    expect(index.rank("draft a reply", 1)).toEqual([reply]);
+    expect(index.rank("forward this email as a draft", 1)).toEqual([forward]);
+  });
   test("run-together names win in a realistic catalog without moving ordinary names", () => {
     const extra = [
       candidate("mcp__crm__addresses_list", "List every postal address saved for a contact."),
@@ -213,6 +268,35 @@ describe("tool discovery ranking", () => {
     // A leading verb comes off only when the tool uses the rest of the word.
     expect(best("list repository webhooks")).toBe("mcp__hooks__repos_listwebhooks");
   });
+  test("plain session messaging searches find Queue before any mail send in a realistic catalog", () => {
+    const index = new ToolSearchIndex(CONNECTED_TOOL_CATALOG.map(catalogTool));
+    const position = (query: string, name: string) => names(index.rank(query, 20)).indexOf(name);
+    const mailSends = (query: string) =>
+      names(index.rank(query, 20)).filter(
+        (name) => !name.startsWith("opengeni__") && /send_?message|sendmail/.test(name),
+      );
+    for (const query of [
+      "send message to another session",
+      "send message to parent session",
+      "message a worker I spawned",
+      "tell my worker",
+      "message the parent session",
+      "queue a message for a session",
+    ]) {
+      const queue = position(query, "opengeni__session_queue_message");
+      expect(queue).toBeGreaterThanOrEqual(0);
+      for (const mail of mailSends(query)) expect(queue).toBeLessThan(position(query, mail));
+    }
+    for (const query of [
+      "send message to another session",
+      "send message to parent session",
+      "message the parent session",
+    ])
+      expect(names(index.rank(query, 1))).toEqual(["opengeni__session_queue_message"]);
+    // Steer reads as changing what a session is doing now.
+    expect(position("change what my worker is doing", "opengeni__session_steer")).toBeLessThan(3);
+    expect(position("steer a worker", "opengeni__session_steer")).toBeLessThan(3);
+  });
   test("a name word is split only with evidence from the tool's own words", () => {
     const settings = candidate("mcp_x__list_settings", "Lists the mail filters and forwarding.");
     const changeset = candidate("mcp_x__changeset_get", "Get one changeset by ID.");
@@ -224,6 +308,36 @@ describe("tool discovery ranking", () => {
     // A word the tool uses whole is never split.
     expect(index.rank("calendar", 3)).toEqual([]);
   });
+  test("an account line says which of a connector's accounts is the default for writes", () => {
+    const own = "Calendar — Iris · Yours";
+    const ownAccount = "Iris · Yours";
+    const shared = "Calendar — team@example.com · Shared";
+    const guidance =
+      "Use only this account. When the request does not say which account to write to, use the default; ask only if there is none.";
+    expect(withAccountLine({ model: own, defaultAccount: own }, "Create an event.")).toBe(
+      `Account: ${own} (the default: the person's own account). ${guidance}\nCreate an event.`,
+    );
+    expect(withAccountLine({ model: shared, defaultAccount: own }, "Create an event.")).toBe(
+      `Account: ${shared} (not the default; the default is the person's own account, ${ownAccount}). ${guidance}\nCreate an event.`,
+    );
+    // No clear default: the account alone, and the guidance says to ask.
+    expect(withAccountLine({ model: shared }, "Create an event.")).toBe(
+      `Account: ${shared}. ${guidance}\nCreate an event.`,
+    );
+    // A connector's only account: the line names it and keeps to it.
+    expect(withAccountLine({ model: own, only: true }, "Create an event.")).toBe(
+      `Account: ${own}. Use only this account.\nCreate an event.`,
+    );
+    expect(descriptionPreview(withAccountLine({ model: own, only: true }, "Create."), 500)).toBe(
+      `Account: ${own}. Create.`,
+    );
+    // A preview keeps the account and its default, then the tool's own text.
+    expect(
+      descriptionPreview(withAccountLine({ model: shared, defaultAccount: own }, "Create."), 500),
+    ).toBe(
+      `Account: ${shared} (not the default; the default is the person's own account, ${ownAccount}). Create.`,
+    );
+  });
   test("ranks a connected account's tools past their account line", () => {
     // With several accounts of one connector every description starts with
     // the same account line; it must not stand in for the capability sentence.
@@ -232,7 +346,7 @@ describe("tool discovery ranking", () => {
       t.source === "mcp__gmail" ? withAccount([t], t.source, "Gmail (a@example.com)")[0]! : t,
     ).map(catalogTool);
     expect((lined[0] as { description: string }).description).toStartWith(
-      "Account: Gmail (a@example.com). Use only this account;",
+      "Account: Gmail (a@example.com). Use only this account.",
     );
     for (const query of [
       "Search and read user's email inbox recent unread emails",
@@ -243,8 +357,26 @@ describe("tool discovery ranking", () => {
       expect(names(new ToolSearchIndex(lined).rank(query, 8))).toEqual(
         names(new ToolSearchIndex(plain).rank(query, 8)),
       );
-      expect(names(new ToolSearchIndex(lined).bestMatches(query))).toEqual(
-        names(new ToolSearchIndex(plain).bestMatches(query)),
+      expect(names(new ToolSearchIndex(lined).strongestMatches(query, 3))).toEqual(
+        names(new ToolSearchIndex(plain).strongestMatches(query, 3)),
+      );
+      // A connector's only account carries the shorter line, also read past.
+      const only = CONNECTED_TOOL_CATALOG.map((t) =>
+        t.source === "mcp__gmail"
+          ? {
+              ...t,
+              description: withAccountLine(
+                { model: "Gmail — a@example.com · Yours", only: true },
+                t.description,
+              ),
+            }
+          : t,
+      ).map(catalogTool);
+      expect(names(new ToolSearchIndex(only).rank(query, 8))).toEqual(
+        names(new ToolSearchIndex(plain).rank(query, 8)),
+      );
+      expect(names(new ToolSearchIndex(only).strongestMatches(query, 3))).toEqual(
+        names(new ToolSearchIndex(plain).strongestMatches(query, 3)),
       );
     }
   });
@@ -505,21 +637,126 @@ describe("decision selection", () => {
     // A clear choice shows no alternatives.
     expect(JSON.parse(result.output).suggestions).toBeUndefined();
   });
-  test("the no-model default loads the strongest match, or the top-ranked one on a tie", async () => {
+  test("the no-model default loads the strongest matches: a clear winner alone, close ones together", async () => {
     const runtime = new LazyToolRuntime("generic_dispatch", new Set());
-    runtime.refresh([candidate("tasks__get", "Get task"), candidate("tasks__read", "Read task")]);
+    runtime.refresh([
+      candidate("tasks__get", "Get task"),
+      candidate("tasks__read", "Read task"),
+      candidate("tasks__archive", "Archive task"),
+      candidate("tasks__list", "List tasks"),
+      candidate("projects__get", "Get project"),
+    ]);
     expect((await runtime.prepareSearch({ query: "get task" })).tools?.map((t) => t.name)).toEqual([
       "tasks__get",
     ]);
-    // A tie or a clause without resource words never comes back empty: the
-    // top-ranked candidate loads and the others stay visible.
+    // Keyword rank cannot tell close matches apart, so the strongest three
+    // load together and the rest stay visible as suggestions.
     const tie = await runtime.prepareSearch({ query: "task" });
-    expect(tie.tools).toHaveLength(1);
-    expect(JSON.parse(tie.output)).toMatchObject({
-      schemasLoaded: true,
-      tools: [{ name: "tasks__get" }],
-      suggestions: [{ name: "tasks__read" }],
-    });
+    expect(tie.tools).toHaveLength(3);
+    const output = JSON.parse(tie.output);
+    expect(output.schemasLoaded).toBe(true);
+    expect(output.tools[0].name).toBe("tasks__get");
+    expect(output.suggestions.map((t: { name: string }) => t.name)).toContain("tasks__list");
+    expect(output.tools.map((t: { name: string }) => t.name)).not.toContain("projects__get");
+    // Every request of a multi-request search gets its own strongest matches.
+    expect(
+      (await runtime.prepareSearch({ query: "archive a task; get a project" })).tools?.map(
+        (t) => t.name,
+      ),
+    ).toEqual(["tasks__archive", "projects__get"]);
+  });
+  test("one search loads a workflow's sibling tools, but not another account's copy of a tool", () => {
+    const sessions = [
+      candidate(
+        "workspace__session_create",
+        "Spawn a new agent session (a worker) for a concrete, bounded subtask that can run independently.",
+      ),
+      candidate(
+        "workspace__session_queue_message",
+        "Send a message to another session or agent: send messages to a worker you spawned, your parent or a peer session. To continue related work, queue a follow-up to a worker you already spawned instead of spawning a new one.",
+      ),
+      candidate(
+        "workspace__session_message_status",
+        "Follow the exact update ID returned by session_queue_message. Returns delivery state and the consuming turn.",
+      ),
+      candidate("workspace__sessions_list", "Discover sessions in this workspace."),
+      candidate("calendar__create_event", "Create a calendar event."),
+    ];
+    const index = new ToolSearchIndex(sessions);
+    const loaded = names(
+      index.strongestMatches(
+        "Create a separate worker session, then queue a follow-up message to that same session",
+        3,
+      ),
+    );
+    expect(loaded).toContain("workspace__session_create");
+    expect(loaded).toContain("workspace__session_queue_message");
+    expect(loaded).not.toContain("calendar__create_event");
+    const accounts = new ToolSearchIndex([
+      candidate("mail_home__search_messages", "Search email messages in the mailbox."),
+      candidate("mail_work__search_messages", "Search email messages in the mailbox."),
+      candidate("mail_home__read_message", "Read one email message from the mailbox."),
+    ]);
+    expect(
+      names(accounts.strongestMatches("search and read email messages in the mailbox", 3)),
+    ).toEqual(["mail_home__read_message", "mail_home__search_messages"]);
+  });
+  test("a close match from another integration is a rival reading, not a sibling", () => {
+    const index = new ToolSearchIndex([
+      candidate("workspace__sessions_list", "List sessions (chats) in this workspace."),
+      candidate("workspace__session_get", "Get one session (chat) in this workspace."),
+      candidate("messenger__list_chats", "List my chats and their sessions in the messenger."),
+    ]);
+    // The messenger tool scores almost as high and covers the request, but it
+    // is another reading of "my chats": it stays a named candidate.
+    expect(names(index.strongestMatches("list my chats and sessions", 3))).toEqual([
+      "workspace__sessions_list",
+    ]);
+  });
+  test("a request its best match does not fully cover loads only that match", () => {
+    const index = new ToolSearchIndex([
+      candidate("vault__secret_search", "Search saved secrets and logins by name."),
+      candidate("vault__secret_save", "Save a secret login."),
+      candidate("reports__run_report", "Run a basic report."),
+      candidate("lists__update_entry", "Update an entry in a list."),
+      candidate("issues__user_reports", "Get the user reports of an issue."),
+    ]);
+    // The agent set off a remark with a semicolon; it is its own request, but
+    // a vague one, so it does not bring a batch of tools.
+    const loaded = names(
+      index.strongestMatches(
+        "search saved logins for the console; report whether an entry exists",
+        3,
+      ),
+    );
+    expect(loaded[0]).toBe("vault__secret_search");
+    expect(loaded).toHaveLength(2);
+  });
+  test("a notification ranks a tool that notifies", () => {
+    const index = new ToolSearchIndex([
+      candidate("workspace__notify_user", "Notify the person in their inbox and on their phone."),
+      candidate("mail__send_email", "Send an email message."),
+    ]);
+    expect(names(index.rank("phone notification for the person", 1))).toEqual([
+      "workspace__notify_user",
+    ]);
+    expect(names(index.rank("the person was notified", 1))).toEqual(["workspace__notify_user"]);
+    // Sending a notification is the tool's own operation, so a messaging
+    // tool's "send" does not outrank it.
+    const messaging = new ToolSearchIndex([
+      candidate("workspace__notify_user", "Notify the person in their inbox and on their phone."),
+      candidate(
+        "messenger__send_message",
+        "Send a message as the person to one of their chats, on the chat's network.",
+      ),
+      candidate("mail__send_email", "Send an email message."),
+      candidate("chat__post_message", "Post a message in a channel."),
+      candidate("sms__send_text", "Send a text message to a phone number."),
+      candidate("mail__read_message", "Read one email message."),
+    ]);
+    expect(names(messaging.rank("send the user a notification message", 1))).toEqual([
+      "workspace__notify_user",
+    ]);
   });
   test("selects only authorized candidates, returns a compact receipt and freezes selected schemas", async () => {
     let calls = 0;
@@ -561,7 +798,7 @@ describe("decision selection", () => {
       schemasLoaded: true,
       fallback: "decision_model_unavailable",
     });
-    expect(fallback.tools).toHaveLength(1);
+    expect(fallback.tools).toHaveLength(2);
     expect(fallback.output).not.toContain("secret");
     // Unknown names, missing candidates, out-of-range or duplicate judgments
     // are all invalid: nothing the selector named is trusted.
@@ -597,7 +834,7 @@ describe("decision selection", () => {
     ]);
     const result = await runtime.prepareSearch({ query: "get task" });
     expect(calls).toBe(1);
-    expect(result.tools?.map((t) => t.name)).toEqual(["tasks__get"]);
+    expect(result.tools?.map((t) => t.name)).toEqual(["tasks__get", "tasks__get_details"]);
     expect(JSON.parse(result.output)).toMatchObject({
       fallback: "decision_model_unavailable",
       schemasLoaded: true,
@@ -620,7 +857,7 @@ describe("decision selection", () => {
         candidate("tasks__get_details", "Get task"),
       ]);
       const result = await hanging.prepareSearch({ query: "get task" });
-      expect(result.tools?.map((t) => t.name)).toEqual(["tasks__get"]);
+      expect(result.tools?.map((t) => t.name)).toEqual(["tasks__get", "tasks__get_details"]);
       expect(JSON.parse(result.output).fallback).toBe("decision_model_unavailable");
       const turn = new AbortController();
       const cancelled = hanging.prepareSearch({ query: "get task" }, turn.signal);
@@ -672,7 +909,7 @@ describe("decision selection", () => {
       load: ["t0"],
       clear: false,
     });
-    // Several needs load every tool judged requested, bounded only by the page size.
+    // Several needs load every tool judged needed; the search's limit is not a cap.
     expect(selectFromJudgments(j(0.9, 0.8, 0.7, 0.6, 0.55, 0.3)).load).toEqual([
       "t0",
       "t1",
@@ -680,9 +917,29 @@ describe("decision selection", () => {
       "t3",
       "t4",
     ]);
-    expect(selectFromJudgments(j(0.9, 0.8), 1).load).toEqual(["t0"]);
     // Ties keep candidate (ranking) order.
     expect(selectFromJudgments(j(0.1, 0.1)).load).toEqual(["t0"]);
+    // A model's own threshold replaces the default for what loads.
+    expect(selectFromJudgments(j(0.9, 0.8, 0.6, 0.1)).load).toEqual(["t0", "t1", "t2"]);
+    expect(selectFromJudgments(j(0.9, 0.8, 0.6, 0.1), 0.7).load).toEqual(["t0", "t1"]);
+    expect(selectFromJudgments(j(0.6, 0.1), 0.7)).toMatchObject({ load: ["t0"], clear: false });
+  });
+  test("a selector's load threshold decides what a search loads", async () => {
+    const tools = [
+      candidate("tasks__get", "Get task details"),
+      candidate("tasks__history", "What changed on a task"),
+      candidate("tasks__list", "List tasks"),
+    ];
+    const table = { tasks__get: 0.9, tasks__history: 0.6, tasks__list: 0.05 };
+    const loaded = async (selector: ToolSelector) => {
+      const runtime = decisionRuntime(selector);
+      runtime.refresh(tools);
+      return (await runtime.prepareSearch({ query: "get task details" })).tools?.map((t) => t.name);
+    };
+    expect(await loaded(judge(table))).toEqual(["tasks__get", "tasks__history"]);
+    expect(await loaded(Object.assign(judge(table), { loadThreshold: 0.7 }))).toEqual([
+      "tasks__get",
+    ]);
   });
   test("a candidate the model declined to judge is shown first, never silently dropped", () => {
     const judgments = [
@@ -823,6 +1080,120 @@ describe("decision selection", () => {
     // The selector context for the first search carried no memory field at all.
     expect(toolSelectionRequest(seen[0]!).input).not.toHaveProperty("loadedEarlier");
     expect(toolSelectionRequest(seen[1]!).input).toHaveProperty("loadedEarlier", ["a__events"]);
+  });
+  describe("a streamed client search", () => {
+    const nativeDecisionRuntime = (decision: ToolSelector) => {
+      const runtime = new LazyToolRuntime(
+        "codex_native",
+        new Set(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        decision,
+      );
+      runtime.refresh([
+        candidate("a__events", "List events"),
+        candidate("b__events", "List events"),
+      ]);
+      return runtime;
+    };
+    const rawSearch = {
+      id: "tsc_1",
+      type: "tool_search_call",
+      status: "completed",
+      arguments: { query: "events" },
+      call_id: "search-1",
+      execution: "client",
+    };
+    // The SDK's converted form of the same call in the terminal response.
+    const convertedSearch = {
+      type: "tool_search_call",
+      id: "tsc_1",
+      status: "completed",
+      arguments: { query: "events" },
+      providerData: { call_id: "search-1", execution: "client" },
+    };
+    const request = {
+      input: [{ role: "user", content: "show events" }],
+      tools: [],
+      handoffs: [],
+      modelSettings: {},
+      outputType: "text",
+      tracing: false,
+    } as unknown as ModelRequest;
+
+    test("is decided while the provider is still finishing the response", async () => {
+      const seen: ToolDecisionInput[] = [];
+      const runtime = nativeDecisionRuntime(judge({ a__events: 0.9 }, seen));
+      let decidedBeforeTerminal = false;
+      const inner = {
+        async getResponse(): Promise<ModelResponse> {
+          throw new Error("streaming only");
+        },
+        async *getStreamedResponse(): AsyncIterable<StreamEvent> {
+          yield {
+            type: "model",
+            event: { type: "response.output_item.done", output_index: 0, item: rawSearch },
+          } as StreamEvent;
+          // The provider's terminal event follows well after the call is done.
+          for (let i = 0; i < 50 && seen.length === 0; i++) await Bun.sleep(2);
+          decidedBeforeTerminal = seen.length === 1;
+          yield {
+            type: "response_done",
+            response: {
+              id: "resp_1",
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              output: [convertedSearch],
+            },
+          } as StreamEvent;
+        },
+      } as unknown as Model;
+      const events: StreamEvent[] = [];
+      for await (const event of runtime.wrapModel(inner).getStreamedResponse(request))
+        events.push(event);
+      expect(decidedBeforeTerminal).toBe(true);
+      // Decided once, and the call carries that decision.
+      expect(seen).toHaveLength(1);
+      const terminal = events.at(-1) as Extract<StreamEvent, { type: "response_done" }>;
+      const marker = (terminal.response.output[0] as { providerData: Record<string, unknown> })
+        .providerData["opengeni.lazy_search.v1"] as { tools?: { name: string }[] };
+      expect(marker.tools?.map((t) => t.name)).toEqual(["a__events"]);
+      // Recorded when accepted: a later search knows what this one loaded.
+      await runtime.prepareSearch({ query: "list the events" });
+      expect(seen[1]!.loadedEarlier).toEqual(["a__events"]);
+    });
+
+    test("a response that never completes leaves no record of its search", async () => {
+      const seen: ToolDecisionInput[] = [];
+      const runtime = nativeDecisionRuntime(judge({ a__events: 0.9 }, seen));
+      const inner = {
+        async getResponse(): Promise<ModelResponse> {
+          throw new Error("streaming only");
+        },
+        async *getStreamedResponse(): AsyncIterable<StreamEvent> {
+          yield {
+            type: "model",
+            event: { type: "response.output_item.done", output_index: 0, item: rawSearch },
+          } as StreamEvent;
+          for (let i = 0; i < 50 && seen.length === 0; i++) await Bun.sleep(2);
+          throw new Error("stream reset");
+        },
+      } as unknown as Model;
+      const consume = async () => {
+        for await (const _event of runtime.wrapModel(inner).getStreamedResponse(request))
+          void _event;
+      };
+      await expect(consume()).rejects.toThrow("stream reset");
+      expect(seen).toHaveLength(1);
+      await runtime.prepareSearch({ query: "list the events" });
+      expect(seen[1]!.loadedEarlier).toBeUndefined();
+    });
   });
   test("a query naming a tool and asking for more loads the named tool plus the selector's pick", async () => {
     const seen: ToolDecisionInput[] = [];
@@ -1051,12 +1422,17 @@ test.each(["codex_native", "openai_native", "generic_dispatch"] as const)(
         return "read";
       },
     }) as Tool;
-    // The tie loads the top-ranked guess (tasks__get); the exact load then
-    // brings the tool the model actually wants.
+    // The tie loads the three top-ranked guesses; the exact load then brings
+    // the fourth, the tool the model actually wants.
     const agent = new Agent({
       name: "discovery",
       model: "scripted",
-      tools: [candidate("tasks__get", "Read a task"), target],
+      tools: [
+        candidate("tasks__get", "Read a task"),
+        candidate("tasks__fetch", "Read a task"),
+        candidate("tasks__show", "Read a task"),
+        target,
+      ],
     });
     const runtime = installLazyToolRuntime(agent, transport, new Set());
     const model = new ScriptedModel([
@@ -1082,7 +1458,7 @@ test.each(["codex_native", "openai_native", "generic_dispatch"] as const)(
     expect(approvals).toBe(1);
     expect(executions).toBe(1);
     expect(JSON.stringify(model.requests[1]!.input)).not.toContain('"required"');
-    // The tie loads one guess; on native routes the other tool follows the
+    // The tie loads three guesses; on native routes the other tool follows the
     // result as a candidate, so the exact load is one call away.
     if (transport !== "generic_dispatch")
       expect(model.requests[1]!.input).toContainEqual({
@@ -1328,7 +1704,7 @@ describe("searches that name an integration the person can connect", () => {
   const loaded = (result: { tools?: { name?: unknown }[] }) =>
     result.tools?.map((t) => t.name) ?? [];
   const GMAIL_NOTICE =
-    'Not connected yet: Gmail (capabilityId "api:gmail"). If the task needs it, call capability_authorization_request with that capabilityId and a short rationale to show the person its Connect card.';
+    'Not connected yet: Gmail (capabilityId "api:gmail"). If the task needs it, call capability_authorization_request with that capabilityId and a short rationale to show the person its Connect card. No card is shown until you do.';
 
   test("names only whole integration names the query contains", () => {
     const matches = CATALOG_ENTRIES.map(({ capabilityId, name }) => ({ capabilityId, name }));
@@ -1369,6 +1745,15 @@ describe("searches that name an integration the person can connect", () => {
           approximate: true,
           setup: { nextAction: { toolName: "capability_authorization_request" } },
         },
+        // A setup the catalog reports unavailable never yields a card.
+        {
+          capabilityId: "registry:calendar",
+          name: "Google Calendar",
+          setup: {
+            status: "unavailable",
+            nextAction: { toolName: "capability_authorization_request" },
+          },
+        },
       ],
     });
     const content = [{ type: "text", text }];
@@ -1406,6 +1791,37 @@ describe("searches that name an integration the person can connect", () => {
   });
 
   for (const transport of ["generic_dispatch", "openai_native", "codex_native"] as const) {
+    test(`${transport}: a connector omitted from this chat is not reported as disconnected`, async () => {
+      const lookup = catalogConnectableIntegrationLookup({
+        callTool: async () => [
+          {
+            type: "text",
+            text: JSON.stringify({
+              matches: [
+                {
+                  capabilityId: "mcp:slack",
+                  name: "Slack",
+                  setup: {
+                    status: "unavailable",
+                    action: null,
+                    nextAction: null,
+                    detail:
+                      "This integration is enabled, but this chat's tool selection leaves it out.",
+                  },
+                },
+              ],
+            }),
+          },
+        ],
+      });
+      const result = await runtimeWith(transport, lookup).prepareSearch({
+        query: "Search Slack discussions",
+      });
+      expect(JSON.parse(result.output).notConnected).toBeUndefined();
+      expect(result.notice ?? "").not.toContain("Not connected");
+      expect(loaded(result)).not.toContain(CARD);
+    });
+
     test(`${transport}: a search naming an unconnected integration loads the card tool and names it`, async () => {
       const { queries, lookup } = fakeLookup();
       const result = await runtimeWith(transport, lookup).prepareSearch({
@@ -1539,7 +1955,7 @@ describe("searches that name an integration the person can connect", () => {
       const result = await runtime.prepareSearch({ query: "check the box" });
       expect(loaded(result)).toContain(CARD);
       expect(JSON.parse(result.output).notConnected).toBe(
-        'Not connected yet: Box (capabilityId "registry:box"). If the task needs it, call capability_authorization_request with that capabilityId and a short rationale to show the person its Connect card.',
+        'Not connected yet: Box (capabilityId "registry:box"). If the task needs it, call capability_authorization_request with that capabilityId and a short rationale to show the person its Connect card. No card is shown until you do.',
       );
     }
   });
@@ -1572,7 +1988,7 @@ describe("searches that name an integration the person can connect", () => {
       { capabilityId: "registry:weather", name: "Weather" },
     ]);
     expect(connectableIntegrationNotice([GMAIL, CALENDAR])).toBe(
-      'Not connected yet: Gmail (capabilityId "api:gmail"), Google Calendar (capabilityId "api:google-calendar"). If the task needs one, call capability_authorization_request with its capabilityId and a short rationale to show the person its Connect card.',
+      'Not connected yet: Gmail (capabilityId "api:gmail"), Google Calendar (capabilityId "api:google-calendar"). If the task needs one, call capability_authorization_request with its capabilityId and a short rationale to show the person its Connect card. No card is shown until you do.',
     );
   });
 
@@ -1795,7 +2211,7 @@ describe("searches that name an integration their strong matches do not belong t
   // Not in the production catalog; a workspace adds it as a custom MCP.
   const WISPR_FLOW = { capabilityId: "mcp:wispr-flow", name: "Wispr Flow" };
   const notice = (integration: { capabilityId: string; name: string }) =>
-    `Not connected yet: ${integration.name} (capabilityId ${JSON.stringify(integration.capabilityId)}). If the task needs it, call capability_authorization_request with that capabilityId and a short rationale to show the person its Connect card.`;
+    `Not connected yet: ${integration.name} (capabilityId ${JSON.stringify(integration.capabilityId)}). If the task needs it, call capability_authorization_request with that capabilityId and a short rationale to show the person its Connect card. No card is shown until you do.`;
   const pool = (withLinear: boolean, extra: readonly ReturnType<typeof candidate>[] = []) => [
     candidate(
       SLACK_BOT,
@@ -2556,9 +2972,9 @@ describe("searches that reach one of several connected accounts", () => {
 });
 
 describe("plain tool names and unloaded candidates on every route", () => {
-  // A hyphenated registry ID and dotted tool names make every model name a
-  // digest alias, as for a large API integration.
-  const REGISTRY = "records-api-0a1b2c";
+  // A connected account's route ID and dotted tool names, as for a large API
+  // integration bound to one account.
+  const REGISTRY = `account-0a1b2c${"9".repeat(58)}`;
   const RECORDS: [string, string][] = [
     ["projects.search", "Search projects by name or project number."],
     ["projects.list", "List projects in the organization, one page at a time."],
@@ -2572,8 +2988,29 @@ describe("plain tool names and unloaded candidates on every route", () => {
     ["billing_plans.update_payment_schedule_series", "Rename a payment schedule series."],
     ["billing_plans.update_payment_schedule_terms", "Change the terms of a payment schedule."],
   ];
-  const model = (original: string) => prefixedMcpToolName(REGISTRY, original);
-  const runtimeWith = (transport: "generic_dispatch" | "openai_native" | "codex_native") => {
+  const NAMESPACE = mcpServerNamespace(REGISTRY, "Records API");
+  const WIRE = mcpWireToolNames(
+    REGISTRY,
+    NAMESPACE.namespace,
+    RECORDS.map(([original]) => original),
+  );
+  const model = (original: string) => WIRE.get(original)!;
+  const references = new Map(
+    RECORDS.map(([original]) => [
+      model(original),
+      {
+        wireName: model(original),
+        namespace: NAMESPACE.namespace,
+        namespaceBase: NAMESPACE.base,
+        registryId: REGISTRY,
+        toolName: original,
+      },
+    ]),
+  );
+  const runtimeWith = (
+    transport: "generic_dispatch" | "openai_native" | "codex_native",
+    decisionModel?: ToolSelector,
+  ) => {
     const tools = RECORDS.map(([original, description]) => candidate(model(original), description));
     const mapping = new Map(tools.map((t) => [(t as Tool & { name: string }).name, REGISTRY]));
     const runtime = new LazyToolRuntime(
@@ -2583,6 +3020,17 @@ describe("plain tool names and unloaded candidates on every route", () => {
       new Set([REGISTRY]),
       new Set(),
       () => mapping,
+      false,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      decisionModel,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => references,
     );
     runtime.refresh([
       ...tools,
@@ -2593,13 +3041,14 @@ describe("plain tool names and unloaded candidates on every route", () => {
   const loaded = (result: { tools?: { name?: unknown }[] }) =>
     result.tools?.map((t) => t.name) ?? [];
 
-  test("names are digest aliases whose part is sanitized and shortened", () => {
-    expect(model("projects.search")).toMatch(/^mcp_[0-9a-f]{24}__projects_search$/);
-    expect(model("billing_plans.update_payment_schedule_terms")).toEndWith(
-      "__billing_plans_update_payment_sched",
+  test("names share one readable prefix per account, without a per-tool hash", () => {
+    expect(NAMESPACE).toEqual({ namespace: "records_api_0a1b2c", base: "records_api" });
+    expect(model("projects.search")).toBe("records_api_0a1b2c__projects_search");
+    expect(model("billing_plans.update_payment_schedule_terms")).toBe(
+      "records_api_0a1b2c__billing_plans_update_payment_schedule_terms",
     );
-    expect(model("billing_plans.update_payment_schedule_series")).toEndWith(
-      "__billing_plans_update_payment_sched",
+    expect(model("billing_plans.update_payment_schedule_series")).toBe(
+      "records_api_0a1b2c__billing_plans_update_payment_schedule_series",
     );
   });
 
@@ -2610,8 +3059,10 @@ describe("plain tool names and unloaded candidates on every route", () => {
         ["projects.search", model("projects.search")],
         ["projects_search", model("projects.search")],
         ["projects-search", model("projects.search")],
+        ["records_api.projects.search", model("projects.search")],
+        ["records_api__projects_search", model("projects.search")],
+        [`${REGISTRY}.projects.search`, model("projects.search")],
         ["opengeni.goal_complete", "opengeni__goal_complete"],
-        // The shortened parts are equal; the exact published name decides.
         [
           "billing_plans.update_payment_schedule_terms",
           model("billing_plans.update_payment_schedule_terms"),
@@ -2622,7 +3073,7 @@ describe("plain tool names and unloaded candidates on every route", () => {
         ],
       ] as const) {
         const result = await runtime.prepareSearch({ query: "", names: [name] });
-        expect(loaded(result)).toEqual([expected]);
+        expect({ name, loaded: loaded(result) }).toEqual({ name, loaded: [expected] });
         expect(JSON.parse(result.output).unavailable).toEqual([]);
         expect(result.notice).toBeUndefined();
       }
@@ -2636,6 +3087,20 @@ describe("plain tool names and unloaded candidates on every route", () => {
       expect(loaded(result)).toEqual([model("projects.list"), model("projects.list_history")]);
       expect(result.notice).toBeUndefined();
     });
+
+    test(`${transport}: every tool a search names is loaded, whatever its limit`, async () => {
+      const named = ["projects.list", "organizations.get", "incidents.get_events"];
+      const expected = named.map(model);
+      for (const args of [
+        { query: "", names: named, limit: 1 },
+        { query: named.join(", "), limit: 2 },
+        { query: `use ${named.map((name) => `records_api.${name}`).join(" and ")}`, limit: 1 },
+      ]) {
+        expect(new Set(loaded(await runtimeWith(transport).prepareSearch(args)))).toEqual(
+          new Set(expected),
+        );
+      }
+    });
   }
 
   test("a dotted token that names nothing as a whole still names its underscored part", async () => {
@@ -2644,86 +3109,28 @@ describe("plain tool names and unloaded candidates on every route", () => {
     expect(loaded(result)).toEqual(["opengeni__goal_complete"]);
   });
 
-  test("a shortened name resolves by the spelling the agent used, never to its look-alikes", async () => {
-    const terms = model("billing_plans.update_payment_schedule_terms");
-    const series = model("billing_plans.update_payment_schedule_series");
-    for (const transport of ["generic_dispatch", "codex_native"] as const) {
-      // The server spells it with a dot; agents also write it with underscores.
-      for (const name of [
-        "billing_plans_update_payment_schedule_terms",
-        "billing_plans-update_payment_schedule_terms",
-      ]) {
-        expect(loaded(await runtimeWith(transport).prepareSearch({ query: name }))).toEqual([
-          terms,
-        ]);
-        expect(
-          loaded(await runtimeWith(transport).prepareSearch({ query: "", names: [name] })),
-        ).toEqual([terms]);
-      }
-      // A name both shortened tools begin, but neither is, picks neither by name.
-      const ambiguous = await runtimeWith(transport).prepareSearch({
-        query: "billing_plans_update_payment_schedule",
-      });
-      expect(loaded(ambiguous)).not.toEqual([series, terms]);
-      expect(loaded(ambiguous)).not.toEqual([terms, series]);
-    }
-
-    // The server spells it with underscores; agents also write a dot.
-    const REQUESTS = "requests-api-3c4d5e";
-    const forms = ["ticket", "order", "quote"].map((kind) =>
-      prefixedMcpToolName(REQUESTS, `customer_request_drafts_convert_to_${kind}`),
+  test("a names load that misses suggests the closest tools", async () => {
+    const result = await runtimeWith("generic_dispatch").prepareSearch({
+      query: "",
+      names: ["records_api.projects_find"],
+    });
+    const output = JSON.parse(result.output);
+    expect(loaded(result)).toEqual([]);
+    expect(output.unavailable).toEqual(["records_api.projects_find"]);
+    expect(output.suggestions.map((t: { name: string }) => t.name)).toContain(
+      model("projects.search"),
     );
-    expect(new Set(forms.map((name) => name.split("__")[1])).size).toBe(1);
-    const runtime = new LazyToolRuntime(
-      "codex_native",
-      new Set([REQUESTS]),
-      undefined,
-      new Set([REQUESTS]),
-      new Set(),
-      () => new Map(forms.map((name) => [name, REQUESTS])),
-    );
-    runtime.refresh(forms.map((name) => candidate(name, "Convert a customer request draft.")));
-    for (const query of [
-      "customer_request_drafts.convert_to_ticket",
-      "customer_request_drafts_convert_to_ticket",
-    ])
-      expect(loaded(await runtime.prepareSearch({ query }))).toEqual([forms[0]!]);
+  });
 
-    // The decision model reads each shortened sibling's full published name.
+  test("the decision model reads a tool's published name beside its wire name", async () => {
     const seen: ToolDecisionInput[] = [];
-    const published = new Map(
-      ["ticket", "order", "quote"].map(
-        (kind, i) => [forms[i]!, `customer_request_drafts_convert_to_${kind}`] as const,
-      ),
-    );
-    const deciding = new LazyToolRuntime(
+    const runtime = runtimeWith(
       "codex_native",
-      new Set([REQUESTS]),
-      undefined,
-      new Set([REQUESTS]),
-      new Set(),
-      () => new Map(forms.map((name) => [name, REQUESTS])),
-      false,
-      false,
-      undefined,
-      undefined,
-      undefined,
-      judge({ [forms[1]!]: 0.9 }, seen),
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      () => published,
+      judge({ [model("organizations.list_activity")]: 0.9 }, seen),
     );
-    deciding.refresh(forms.map((name) => candidate(name, "Convert a customer request draft.")));
-    expect(
-      loaded(
-        await deciding.prepareSearch({ query: "turn the customer request draft into an order" }),
-      ),
-    ).toEqual([forms[1]!]);
-    expect(Object.fromEntries(seen[0]!.candidates.map((c) => [c.name, c.fullName]))).toEqual(
-      Object.fromEntries(published),
-    );
+    await runtime.prepareSearch({ query: "what changed across the company recently" });
+    const fullNames = Object.fromEntries(seen[0]!.candidates.map((c) => [c.name, c.fullName]));
+    expect(fullNames[model("organizations.list_activity")]).toBe("organizations.list_activity");
   });
 
   test("native routes say which close candidates an uncertain search did not load", async () => {
@@ -2740,7 +3147,7 @@ describe("plain tool names and unloaded candidates on every route", () => {
     for (const transport of ["openai_native", "codex_native"] as const) {
       const native = await runtimeWith(transport).prepareSearch({ query });
       const shown = loaded(native);
-      expect(shown.length).toBeLessThanOrEqual(1);
+      expect(shown.length).toBeLessThanOrEqual(3);
       expect(native.notice).toStartWith(
         shown.length
           ? "Close candidates this search did not load:\n- "
@@ -2778,7 +3185,7 @@ describe("plain tool names and unloaded candidates on every route", () => {
     expect(result.notice).toBeUndefined();
   });
 
-  test("tool_list prefixes match the published name part, listed alphabetically", async () => {
+  test("tool_list prefixes match the published name part and the server, listed alphabetically", async () => {
     const runtime = runtimeWith("generic_dispatch");
     const list = runtime.controlTools.find((t) => t.type === "function" && t.name === "tool_list");
     if (!list || list.type !== "function") throw new Error("missing list");
@@ -2794,21 +3201,12 @@ describe("plain tool names and unloaded candidates on every route", () => {
         expected,
       );
     const all = (await invoke({ limit: 40 })).tools.map((t: { name: string }) => t.name);
-    // The two billing tools share one shortened name part, so their order is open.
-    expect(new Set(all.slice(0, 2))).toEqual(
-      new Set([
-        model("billing_plans.update_payment_schedule_series"),
-        model("billing_plans.update_payment_schedule_terms"),
-      ]),
+    expect(all).toEqual([...all].sort());
+    expect(new Set(all)).toEqual(
+      new Set([...RECORDS.map(([original]) => model(original)), "opengeni__goal_complete"]),
     );
-    expect(all.slice(2, 8)).toEqual([
-      model("incidents.get_events"),
-      model("organizations.get"),
-      model("organizations.list_activity"),
-      ...expected,
-    ]);
-    expect(all.at(-1)).toBe("opengeni__goal_complete");
-    expect((await invoke({ namePrefix: "mcp_" })).total).toBe(RECORDS.length);
+    for (const namePrefix of ["records_api.", "records_api__"])
+      expect((await invoke({ namePrefix })).total).toBe(RECORDS.length);
   });
 
   test.each(["codex_native", "openai_native"] as const)(

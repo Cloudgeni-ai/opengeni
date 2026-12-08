@@ -21,6 +21,9 @@ const ME = "user:ingrid";
 const SALES_WORKSPACE = "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e";
 /** The viewer's own Only me meeting stored in the Sales workspace. */
 export const ELSEWHERE_RECORDING_ID = "3e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b";
+/** With `sharedFromPersonal`: a teammate whose Personal workspace stores the ready meeting. */
+export const TEAMMATE_SUBJECT_ID = "user:lea";
+const TEAMMATE_PERSONAL_WORKSPACE = "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f7a";
 const NOW = Date.now();
 const minutes = (count: number) => count * 60_000;
 const iso = (offset: number) => new Date(NOW - offset).toISOString();
@@ -80,6 +83,7 @@ function recording(
     workspaceId: WORKSPACE,
     ownerSubjectId: ME,
     visibility: "private",
+    sharedWorkspaceId: null,
     title,
     purpose: "meeting",
     state: "ready",
@@ -100,6 +104,7 @@ function recording(
         chunkCount: 12,
         totalBytes: 2_400_000,
         durationMilliseconds,
+        unrecorded: [],
         playable: true,
         video: null,
         live: null,
@@ -112,6 +117,7 @@ function recording(
         chunkCount: 12,
         totalBytes: 2_400_000,
         durationMilliseconds,
+        unrecorded: [],
         playable: true,
         video: null,
         live: null,
@@ -258,6 +264,23 @@ export function createMeetingsFixture(
     creditsOnly?: boolean;
     /** The organization's ChatGPT subscription also transcribes meetings, at no credit cost. */
     subscription?: boolean;
+    /**
+     * The ready meeting was recorded in a teammate's Personal workspace and
+     * shared with this one: open it as `TEAMMATE_SUBJECT_ID` sees it, or as
+     * anyone else in this workspace, read only.
+     */
+    sharedFromPersonal?: boolean;
+    /**
+     * The ready meeting was imported as a text transcript: no tracks or
+     * audio, a version marked `import`/`text`, and each speaker named as the
+     * transcript gave it (`imported:1`, `imported:2`, …).
+     */
+    imported?: boolean;
+    /**
+     * Nothing was said in the ready meeting: its transcript is complete with
+     * no segments, so no notes were written.
+     */
+    silent?: boolean;
   } = {},
 ): MeetingsFixture {
   const readyId = "5f2d1c4b-0a9e-4d8c-b7f6-e5d4c3b2a190";
@@ -308,6 +331,7 @@ export function createMeetingsFixture(
       edited: false,
     };
   });
+  if (options.silent) segments = [];
   const readyDuration = 152_000;
   const ready = recording(readyId, "Weekly product sync", minutes(55), readyDuration, {
     visibility: "workspace",
@@ -316,6 +340,45 @@ export function createMeetingsFixture(
       segmentCount: segments.length,
     }),
   });
+  // An imported transcript's speakers are labelled in order of first
+  // appearance and named as the transcript gave them.
+  const importedLabels = new Map([
+    ["track-0", "imported:1"],
+    ["speaker_0", "imported:2"],
+    ["speaker_1", "imported:3"],
+    ["speaker_2", "imported:4"],
+  ]);
+  const importedNames = ["Ingrid Solberg", "Tomas Eriksen", "Sam Okafor", "Lea Haugen"];
+  let notesBody = SUMMARY_NOTES;
+  if (options.imported) {
+    speakers = importedNames.map((name, index) => ({
+      label: `imported:${index + 1}`,
+      name,
+      personId: null,
+      source: "confirmed",
+      confidence: null,
+    }));
+    segments = segments.map((segment) => ({
+      ...segment,
+      trackNumber: null,
+      speakerLabel: importedLabels.get(segment.speakerLabel ?? "") ?? null,
+    }));
+    for (const [label, imported] of importedLabels) {
+      notesBody = notesBody.replaceAll(`(speaker:${label})`, `(speaker:${imported})`);
+    }
+    Object.assign(ready, {
+      tracks: [],
+      transcript: version(readyId, 1, "complete", {
+        providerId: "import",
+        model: "text",
+        options: { language: "en" },
+        diarized: false,
+        diarization: "none",
+        audioMilliseconds: readyDuration,
+        segmentCount: segments.length,
+      }),
+    } satisfies Partial<Recording>);
+  }
   const reruns = new Map<string, RecordingTranscriptVersion[]>();
   let recordings: Recording[] =
     options.state === "empty"
@@ -333,6 +396,7 @@ export function createMeetingsFixture(
               chunkCount: 4,
               totalBytes: 800_000,
               durationMilliseconds: 0,
+              unrecorded: [],
               playable: false,
               video: null,
               live: {
@@ -563,7 +627,7 @@ export function createMeetingsFixture(
         },
         {
           kind: "notes",
-          body: SUMMARY_NOTES,
+          body: notesBody,
           revision: 1,
           updatedAt: iso(minutes(36)),
           updatedBy: { subjectId: ME, sessionId: "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f" },
@@ -571,6 +635,20 @@ export function createMeetingsFixture(
       ],
     ],
   ]);
+  if (options.silent) notes.set(readyId, []);
+  if (options.sharedFromPersonal) {
+    recordings = recordings.map((entry) =>
+      entry.id === readyId
+        ? {
+            ...entry,
+            workspaceId: TEAMMATE_PERSONAL_WORKSPACE,
+            ownerSubjectId: TEAMMATE_SUBJECT_ID,
+            visibility: "workspace",
+            sharedWorkspaceId: WORKSPACE,
+          }
+        : entry,
+    );
+  }
   // The viewer's own Only me meetings stored in another workspace of the
   // organization appear in this workspace's list, labelled with where they live.
   if (options.otherWorkspaces && options.state !== "empty") {
@@ -611,7 +689,18 @@ export function createMeetingsFixture(
       }),
     getRecording: async (_workspaceId: string, id: string) => await delay(find(id)),
     updateRecording: async (_workspaceId: string, id: string, request: Partial<Recording>) => {
-      recordings = recordings.map((entry) => (entry.id === id ? { ...entry, ...request } : entry));
+      // Sharing names the workspace; Only me, or sharing where it is stored, names none.
+      const sharing =
+        request.visibility === undefined && request.sharedWorkspaceId === undefined
+          ? {}
+          : {
+              visibility: request.sharedWorkspaceId ? "workspace" : request.visibility,
+              sharedWorkspaceId:
+                request.visibility === "private" ? null : (request.sharedWorkspaceId ?? null),
+            };
+      recordings = recordings.map((entry) =>
+        entry.id === id ? ({ ...entry, ...request, ...sharing } as Recording) : entry,
+      );
       return await delay(find(id));
     },
     deleteRecording: async (_workspaceId: string, id: string) => {
@@ -738,7 +827,8 @@ export function createMeetingsFixture(
     },
     listRecordingModels: async () => await delay(models),
     listRecordingNotes: async (_workspaceId: string, id: string) =>
-      await delay({ notes: notes.get(id) ?? [] }),
+      // Notes are written automatically; the fixture's notes are already written, so no chat runs.
+      await delay({ notes: notes.get(id) ?? [], summary: { automatic: true, chat: null } }),
     saveRecordingNote: async (
       _workspaceId: string,
       id: string,

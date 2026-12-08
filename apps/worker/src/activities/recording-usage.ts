@@ -1,6 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
-import type { Attributes, Observability } from "@opengeni/observability";
+import {
+  recordingTimingContext,
+  type Attributes,
+  type Observability,
+} from "@opengeni/observability";
 
 /**
  * What a recording's processing costs this deployment, stage by stage:
@@ -287,6 +291,10 @@ export type RecordingProcessingReport = RecordingUsageLabels & {
     scoredWords: number;
     scoreSum: number;
   } | null;
+  /** Lines in the completed transcript; null until one is saved. */
+  segments: number | null;
+  /** Characters in those lines (never the words themselves). */
+  characters: number | null;
   stages: ReadonlyMap<RecordingUsageStage, Readonly<RecordingStageUsage>>;
 };
 
@@ -418,6 +426,13 @@ export function reportRecordingProcessing(
         });
       }
     }
+    if (report.outcome === "complete" && report.segments === 0) {
+      observability.incrementCounter({
+        name: "opengeni_recording_empty_transcripts_total",
+        help: "Completed transcript versions with no words in them, by purpose and provider.",
+        labels: { purpose: report.purpose, provider: report.provider },
+      });
+    }
     if (report.outcome === "complete" && report.alignment && report.alignment.words > 0) {
       const { words, anchoredWords, spreadWords, untimedWords } = report.alignment;
       for (const [placement, count] of [
@@ -466,20 +481,29 @@ export function reportRecordingProcessing(
       stages[`${stage}CpuSeconds`] = round(usage.cpuSeconds);
       stages[`${stage}PeakMemoryMegabytes`] = round(usage.peakMemoryBytes / 1024 / 1024);
     }
+    // `errorCode` would make the observability boundary read this line as an
+    // operational error and keep only its class, so the code is its `reason`.
     observability.info("recording processed", {
       ...context,
-      purpose: report.purpose,
-      providerId: report.provider,
+      ...(typeof context.recordingId === "string"
+        ? recordingTimingContext(context.recordingId, report.purpose)
+        : {}),
+      ...(typeof context.versionId === "string" ? { correlationId: context.versionId } : {}),
+      recordingPurpose: report.purpose,
+      provider: report.provider,
       model: report.model,
       funding: report.funding,
       outcome: report.outcome,
-      ...(report.errorCode ? { errorCode: report.errorCode } : {}),
+      ...(report.errorCode ? { reason: report.errorCode } : {}),
+      durationMs: Math.round(report.wallSeconds * 1_000),
       audioSeconds: round(report.audioSeconds),
       ...(report.sentAudioSeconds !== null
         ? { sentAudioSeconds: round(report.sentAudioSeconds) }
         : {}),
       wallSeconds: round(report.wallSeconds),
       ...(report.queueSeconds !== null ? { queueSeconds: round(report.queueSeconds) } : {}),
+      ...(report.segments !== null ? { transcriptSegments: report.segments } : {}),
+      ...(report.characters !== null ? { transcriptCharacters: report.characters } : {}),
       ...stages,
     });
   } catch {

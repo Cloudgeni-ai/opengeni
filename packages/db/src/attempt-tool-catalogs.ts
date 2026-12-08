@@ -94,17 +94,21 @@ export async function persistAttemptToolCatalog(
           .returning({
             generation: schema.sessionAttemptToolCatalogs.generation,
             digest: schema.sessionAttemptToolCatalogs.digest,
-            catalog: schema.sessionAttemptToolCatalogs.catalog,
-            contentRefs: schema.sessionAttemptToolCatalogs.contentRefs,
           });
 
-        // RETURNING is the persisted representation, not the caller's value.
-        // A fresh insert needs no second header read. A conflicting replay must
+        // A fresh insert stored exactly this verified catalog: its header came
+        // from it and every entry blob is content-addressed by the canonical
+        // digest of that entry, so a blob the session already held is the same
+        // value. Reading all entries back and re-verifying the digest only
+        // repeated work on the turn's startup path. A conflicting replay must
         // still load the original row (including its original createdAt), and
-        // both paths hydrate and verify all stored content below.
-        const stored =
-          inserted ??
-          (await attemptToolCatalogByAttemptTx(tx, catalog.workspaceId, catalog.attemptId));
+        // hydrate and verify all of its stored content.
+        if (inserted) return catalog;
+        const stored = await attemptToolCatalogByAttemptTx(
+          tx,
+          catalog.workspaceId,
+          catalog.attemptId,
+        );
         if (!stored) throw new Error("Failed to persist attempt tool catalog");
         if (stored.digest !== catalog.digest || stored.generation !== catalog.generation) {
           throw new AttemptToolCatalogConflictError();

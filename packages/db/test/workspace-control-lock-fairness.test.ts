@@ -3,6 +3,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { sql } from "drizzle-orm";
 import postgres from "postgres";
 import {
+  acquireLease,
   appendSessionEvents,
   bootstrapWorkspace,
   createDb,
@@ -222,7 +223,182 @@ async function settledWithin<T>(promise: Promise<T>, ms: number): Promise<boolea
   return outcome !== pending;
 }
 
+async function waitForBlockedDelete(blocker: number) {
+  for (let attempts = 0; attempts < 500; attempts += 1) {
+    const [waiter] = await admin<{ pid: number }[]>`
+      select pid from pg_stat_activity
+      where ${blocker} = any(pg_blocking_pids(pid)) and query like 'delete from "sessions"%'
+    `;
+    if (waiter) return waiter.pid;
+    await Bun.sleep(20);
+  }
+  throw new Error("Tree DELETE did not reach the cascade gate");
+}
+
+async function waitForTreeAdmissionWaiters(deletingPid: number) {
+  for (let attempts = 0; attempts < 500; attempts += 1) {
+    const [waiters] = await admin<{ count: number }[]>`
+      select count(*)::int as count from pg_stat_activity
+      where ${deletingPid} = any(pg_blocking_pids(pid))
+    `;
+    if (waiters?.count === 3) return;
+    await Bun.sleep(20);
+  }
+  throw new Error("The descendant, peer and lease did not all wait on the deleting tree");
+}
+
+async function addTreeSession(
+  grant: Grant,
+  options: { parentSessionId?: string; sandboxGroupId?: string; requestedSessionId?: string },
+) {
+  return await createSession(client.db, {
+    ...grant,
+    ...options,
+    initialMessage: "",
+    resources: [],
+    metadata: {},
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+}
+
+// A related row simulates a slow FK cascade without timing the machine or
+// changing production triggers. Wait for PostgreSQL to confirm the DELETE has
+// reached it, not merely for the application to start the request.
+async function holdTreeCascade(grant: Grant, sessionId: string) {
+  await appendSessionEvents(client.db, grant.workspaceId, sessionId, [
+    { type: "session.title_set", payload: { title: "Cascade gate" } },
+  ]);
+  const reserved = await admin.reserve();
+  try {
+    await reserved`begin`;
+    const [locked] = await reserved<{ pid: number }[]>`
+      select pg_backend_pid() as pid from session_events
+      where workspace_id = ${grant.workspaceId} and session_id = ${sessionId}
+      for update`;
+    if (!locked) throw new Error("No event row to hold during the cascade");
+    return {
+      pid: locked.pid,
+      release: async () => {
+        try {
+          await reserved`rollback`;
+        } finally {
+          reserved.release();
+        }
+      },
+    };
+  } catch (error) {
+    try {
+      await reserved`rollback`;
+    } finally {
+      reserved.release();
+    }
+    throw error;
+  }
+}
+
 describe("workspace control lock fairness", () => {
+  test("an unrelated Send commits while a quiescent tree's event cascade is blocked", async () => {
+    const {
+      grant,
+      sessions: [root, unrelated],
+    } = await fixture(2);
+    const child = await addTreeSession(grant, { parentSessionId: root!, sandboxGroupId: root! });
+    const gate = await holdTreeCascade(grant, child.id);
+    const deletion = deleteSessionTreeIfQuiescent(client.db, { ...grant, sessionId: root! });
+    try {
+      await waitForBlockedDelete(gate.pid);
+      await expect(
+        send(grant, unrelated!, "while another tree deletes", {
+          controlLockTimeoutMs: 500,
+        }),
+      ).resolves.toMatchObject({ routing: "accepted_for_execution" });
+      const [visible] = await admin<{ sessions: number }[]>`
+        select count(*)::int as sessions from sessions where root_session_id = ${root!}`;
+      expect(visible?.sessions).toBe(2);
+    } finally {
+      await gate.release();
+      await deletion;
+    }
+    expect(await deletion).toEqual({ status: "deleted", deletedSessionCount: 2 });
+  });
+
+  test("a descendant and an independent sandbox peer cannot join a deleting tree", async () => {
+    const {
+      grant,
+      sessions: [root],
+    } = await fixture();
+    const child = await addTreeSession(grant, { parentSessionId: root! });
+    const gate = await holdTreeCascade(grant, child.id);
+    const deletion = deleteSessionTreeIfQuiescent(client.db, { ...grant, sessionId: root! });
+    const createOps: Array<Promise<unknown>> = [];
+    const peerId = crypto.randomUUID();
+    try {
+      const deletingPid = await waitForBlockedDelete(gate.pid);
+      createOps.push(
+        addTreeSession(grant, { parentSessionId: child.id }),
+        addTreeSession(grant, { sandboxGroupId: child.sandboxGroupId, requestedSessionId: peerId }),
+        acquireLease(client.db, {
+          ...grant,
+          sandboxGroupId: child.sandboxGroupId,
+          kind: "direct",
+          holderId: crypto.randomUUID(),
+          backend: "modal",
+          leaseTtlMs: 30_000,
+          computePolicy: "unbounded_test_fixture",
+        }),
+      );
+      // Attach rejection handlers immediately so one may fail before the gate is released.
+      for (const op of createOps) void op.catch(() => undefined);
+      await waitForTreeAdmissionWaiters(deletingPid);
+    } finally {
+      await gate.release();
+      await deletion;
+    }
+    expect(await deletion).toEqual({ status: "deleted", deletedSessionCount: 2 });
+    const outcomes = await Promise.allSettled(createOps);
+    expect(outcomes.map(({ status }) => status)).toEqual(["rejected", "rejected", "rejected"]);
+    const [reused] = await admin<{ sessions: number; leases: number }[]>`
+      select (select count(*)::int from sessions where workspace_id = ${grant.workspaceId}
+               and (id = ${peerId} or sandbox_group_id = ${child.sandboxGroupId})) as sessions,
+             (select count(*)::int from sandbox_leases where workspace_id = ${grant.workspaceId}
+               and sandbox_group_id = ${child.sandboxGroupId}) as leases`;
+    expect(reused).toEqual({ sessions: 0, leases: 0 });
+  });
+
+  test("cancelling a stalled cascade rolls back deletion evidence and permits a retry", async () => {
+    const {
+      grant,
+      sessions: [root],
+    } = await fixture();
+    const child = await addTreeSession(grant, { parentSessionId: root! });
+    const gate = await holdTreeCascade(grant, child.id);
+    const deletion = deleteSessionTreeIfQuiescent(client.db, { ...grant, sessionId: root! });
+    void deletion.catch(() => undefined);
+    try {
+      const pid = await waitForBlockedDelete(gate.pid);
+      await admin`select pg_cancel_backend(${pid})`;
+      await expect(deletion).rejects.toThrow();
+    } finally {
+      await gate.release();
+    }
+    const [counts] = await admin<{ live: number; receipts: number; retired_groups: number }[]>`
+      select (select count(*)::int from sessions where root_session_id = ${root!}) as live,
+             (select count(*)::int from deleted_sessions where root_session_id = ${root!}) as receipts,
+             (select count(*)::int from retired_session_sandbox_groups
+               where workspace_id = ${grant.workspaceId}) as retired_groups`;
+    expect(counts).toEqual({ live: 2, receipts: 0, retired_groups: 0 });
+    expect(await deleteSessionTreeIfQuiescent(client.db, { ...grant, sessionId: root! })).toEqual({
+      status: "deleted",
+      deletedSessionCount: 2,
+    });
+    expect(await deleteSessionTreeIfQuiescent(client.db, { ...grant, sessionId: root! })).toEqual({
+      status: "not_found",
+    });
+  });
+
   test("a Send on an active session holds the control prefix shared, not exclusive", async () => {
     const { grant, sessions } = await fixture();
     const admitted = deferred();
@@ -429,7 +605,7 @@ describe("workspace control lock fairness", () => {
     await reserved`select 1 from workspace_inference_controls where workspace_id = ${grant.workspaceId} for update`;
     try {
       const started = Date.now();
-      // Exclusive takers: settings narrowing and quiescent tree deletion.
+      // Exclusive settings changes and a tree deletion both honor the prefix budget.
       await expect(
         updateWorkspaceSettings(
           client.db,

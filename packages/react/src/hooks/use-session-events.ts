@@ -1,3 +1,4 @@
+import type { ChatClient } from "@opengeni/sdk";
 import {
   isPresentedSessionToolCall,
   isRetryableStreamError,
@@ -33,12 +34,13 @@ import { deniesRetainedView, useRetainedSessionView } from "./session-view-cache
 import { markTurnlessOutputGap } from "./turnless-output-gaps";
 import type { LatestQuestionOptions } from "./latest-question";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { useShowPurchasePrompts } from "../lib/purchase-presentation";
 import { isToolOutputPreviewEvent, useToolOutputReads } from "./tool-output-reads";
 import { errorMessage } from "@opengeni/contracts/values";
 
 export type SessionEventsConnectionState = StreamConnectionState | "idle" | "ended" | "error";
 
-export type UseSessionEventsOptions = EmbeddedSessionClientOverride & {
+export type UseSessionEventsOptions = EmbeddedSessionClientOverride<ChatClient> & {
   /** Resume after this sequence (exclusive). Nonzero keeps full replay/resume semantics. */
   after?: number | undefined;
   /** Load a bounded tail by default, or opt back into full replay from `after`. */
@@ -116,11 +118,13 @@ export type UseSessionEventsResult = {
   error: Error | null;
 };
 
-// First paint stays inside the server's single-query page (255 rows plus its
-// one-row continuation lookahead). A larger request is read in sequential
-// 256-row database batches, and on a long conversation whose rows are no
-// longer cached that walk took tens of seconds before anything rendered.
-const SESSION_FIRST_WINDOW_PAGE_SIZE = 255;
+// Opening at the tip only needs the newest exchange and some scrollback.
+// The server can return 255 rows in one query, but that can give React many
+// screens of formatted answers to lay out before it can show the bottom.
+const SESSION_FIRST_WINDOW_PAGE_SIZE = 32;
+// If those rows all belong to one dense turn, look further back in one
+// server query for the prompt that owns them, rather than dropping the turn.
+const SESSION_FIRST_WINDOW_BOUNDARY_PAGE_SIZE = 255;
 // Pages the reader asks for by scrolling or catching up are larger and may
 // span a few database batches; they never block the first paint.
 const SESSION_HISTORY_PAGE_SIZE = 1000;
@@ -190,6 +194,7 @@ export function useSessionEvents(
   options: UseSessionEventsOptions = {},
 ): UseSessionEventsResult {
   const t = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const { client, workspaceId, reconcileSession } = useEmbeddedSession(options);
   const enabled = options.enabled ?? true;
   const pageLive = usePageLiveActivity();
@@ -218,7 +223,7 @@ export function useSessionEvents(
   const [eventWindow, setEventWindow] = useState<BrowserSessionEventWindow>(EMPTY_EVENT_WINDOW);
   // One navigation witness, not a second history cache. Raw events stay contiguous.
   const [questionEvidence, setQuestionEvidence] = useState<{
-    client: EmbeddedSessionClientLike;
+    client: EmbeddedSessionClientLike<ChatClient>;
     streamKey: string;
     anchor: number;
     events: SessionEvent[];
@@ -960,6 +965,7 @@ export function useSessionEvents(
         targetGroups: Number.POSITIVE_INFINITY,
         maxFetches: INITIAL_FETCH_CAP,
         boundaryPageCap: BOUNDARY_PAGE_CAP,
+        boundaryPageSize: SESSION_FIRST_WINDOW_BOUNDARY_PAGE_SIZE,
         signal: scope.signal,
         ...(scope.progress ? { progress: scope.progress } : {}),
         filter: CONVERSATION_FILTER,
@@ -2023,6 +2029,7 @@ export function useSessionEvents(
         : EMPTY_EVENTS;
     const timelineOptions = {
       partialStart: visibleHasOlder || visibleTruncated || after > 0,
+      showPurchasePrompts,
       ...(turnSteps ? { turnSteps } : {}),
       ...(liveSteps ? { toolOutputs: toolOutputs.reader } : {}),
     };
@@ -2045,6 +2052,7 @@ export function useSessionEvents(
     turnSteps,
     liveSteps,
     toolOutputs.reader,
+    showPurchasePrompts,
     t,
   ]);
 
@@ -2256,7 +2264,7 @@ function observeSessionStatus(
  * Steps are not replayed: a turn's steps load when a reader opens it.
  */
 async function loadConversationCatchup(
-  client: EmbeddedSessionClientLike,
+  client: EmbeddedSessionClientLike<ChatClient>,
   workspaceId: string,
   sessionId: string,
   cursor: number,
@@ -2308,7 +2316,7 @@ type LoadedForwardEventWindow = {
 
 async function loadEventWindow(
   t: OpenGeniText,
-  client: EmbeddedSessionClientLike,
+  client: EmbeddedSessionClientLike<ChatClient>,
   workspaceId: string,
   sessionId: string,
   options: {
@@ -2317,6 +2325,8 @@ async function loadEventWindow(
     targetGroups: number;
     maxFetches: number;
     boundaryPageCap?: number;
+    /** Read further to find an owning prompt when the first page is mid-turn. */
+    boundaryPageSize?: number;
     /** Pages kept nothing of that do not count against the caps. */
     filteredPageCap?: number;
     signal?: AbortSignal;
@@ -2378,7 +2388,7 @@ async function loadEventWindow(
     snapPages < (options.boundaryPageCap ?? 0)
   ) {
     const page = await loadPreviousPage(client, workspaceId, sessionId, cursor, {
-      pageSize: options.pageSize,
+      pageSize: options.boundaryPageSize ?? options.pageSize,
       filter: options.filter,
       ...(options.signal ? { signal: options.signal } : {}),
     });
@@ -2448,7 +2458,7 @@ function isTurnBoundary(event: SessionEvent): boolean {
  */
 async function loadForwardEventWindow(
   t: OpenGeniText,
-  client: EmbeddedSessionClientLike,
+  client: EmbeddedSessionClientLike<ChatClient>,
   workspaceId: string,
   sessionId: string,
   options: {
@@ -2581,7 +2591,7 @@ function historyPage(
 }
 
 async function loadPreviousPage(
-  client: EmbeddedSessionClientLike,
+  client: EmbeddedSessionClientLike<ChatClient>,
   workspaceId: string,
   sessionId: string,
   before: number,
@@ -2618,7 +2628,7 @@ async function loadPreviousPage(
 }
 
 async function loadNextPage(
-  client: EmbeddedSessionClientLike,
+  client: EmbeddedSessionClientLike<ChatClient>,
   workspaceId: string,
   sessionId: string,
   after: number,
@@ -2992,8 +3002,13 @@ const CONVERSATION_READS: Record<ConversationFilterMode, ConversationRead> = {
  * @internal How the next conversation read of `client` filters. A client
  * without `listEventPage` cannot see the server's announcement.
  */
-export function conversationFilterMode(client: EmbeddedSessionClientLike): ConversationFilterMode {
-  if (typeof (client as EmbeddedSessionClientLike & EventPageClient).listEventPage !== "function") {
+export function conversationFilterMode(
+  client: EmbeddedSessionClientLike<ChatClient>,
+): ConversationFilterMode {
+  if (
+    typeof (client as EmbeddedSessionClientLike<ChatClient> & EventPageClient).listEventPage !==
+    "function"
+  ) {
     return "compat";
   }
   return conversationFilterModes.get(client) ?? "v2";
@@ -3001,7 +3016,7 @@ export function conversationFilterMode(client: EmbeddedSessionClientLike): Conve
 
 /** One conversation page, read the way the server supports. */
 async function readConversationPage(
-  client: EmbeddedSessionClientLike,
+  client: EmbeddedSessionClientLike<ChatClient>,
   workspaceId: string,
   sessionId: string,
   options: ConversationReadOptions,
@@ -3301,7 +3316,7 @@ function boundStepStores(
  * call's turn settlement (parallel calls can put many outputs before it).
  */
 async function findPresentedOutput(
-  client: EmbeddedSessionClientLike,
+  client: EmbeddedSessionClientLike<ChatClient>,
   workspaceId: string,
   sessionId: string,
   callId: string,
@@ -3349,12 +3364,12 @@ type EventPageClient = {
  * reports whether more rows remain; a compact page's length cannot.
  */
 async function readEventPage(
-  client: EmbeddedSessionClientLike,
+  client: EmbeddedSessionClientLike<ChatClient>,
   workspaceId: string,
   sessionId: string,
   options: SessionEventListOptions,
 ): Promise<StepPage> {
-  const pageClient = client as EmbeddedSessionClientLike & EventPageClient;
+  const pageClient = client as EmbeddedSessionClientLike<ChatClient> & EventPageClient;
   if (typeof pageClient.listEventPage === "function") {
     const page = await pageClient.listEventPage(workspaceId, sessionId, options);
     return {

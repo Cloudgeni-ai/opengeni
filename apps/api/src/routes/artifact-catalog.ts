@@ -1,9 +1,10 @@
-import { resolveFirstPartyDelegationSecret } from "@opengeni/config";
+import { resolveFirstPartyDelegationVerificationSecrets } from "@opengeni/config";
 import {
   ArtifactCatalogItem,
   ArtifactCatalogKind,
   ArtifactCatalogListQuery,
   ArtifactCatalogListResponse,
+  ArtifactLinkResolution,
   ArtifactPinResponse,
   UpdateArtifactPinRequest,
   retainedArtifactReferenceFromFile,
@@ -21,6 +22,7 @@ import {
   requireAccessGrantAuthorization,
   requireLiveAgentAttemptAuthorization,
   requireSessionAuthorizations,
+  readSessionAttachmentFiles,
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
   siteViewerForGrant,
@@ -52,6 +54,7 @@ import {
 } from "../editable-artifact-audience";
 import {
   editableArtifactActorForGrant,
+  editableArtifactExportFormats,
   editableArtifactHttpError,
   isInvisibleListCandidate,
   type EditableArtifactRouteDependencies,
@@ -74,6 +77,58 @@ const position = (row: ArtifactCatalogCandidate): ArtifactCatalogPosition => ({
 });
 
 export function registerArtifactCatalogRoutes(app: Hono, deps: Dependencies): void {
+  app.get("/v1/workspaces/:workspaceId/artifact-catalog/:artifactId/resolve", async (context) => {
+    const workspaceId = context.req.param("workspaceId");
+    const authorization = await requireAccessGrantAuthorization(context, deps, workspaceId);
+    const grant = authorization.grant;
+    const id = z.string().uuid().safeParse(context.req.param("artifactId"));
+    const query = parseRequestQuery(
+      z.object({ sessionId: z.string().uuid().optional() }).strict(),
+      context.req.query(),
+      { status: 422, message: "Invalid artifact link query" },
+    );
+    if (!id.success) throw new HTTPException(422, { message: "Invalid artifact ID" });
+    const artifactId = id.data.toLowerCase();
+    const filesAllowed = hasPermission(grant.permissions, "files:read");
+    const sitesAllowed = hasPermission(grant.permissions, "artifacts:read");
+    if (!filesAllowed && !sitesAllowed)
+      throw new HTTPException(403, { message: "Artifact read access required" });
+    const actor = filesAllowed
+      ? await fileOwnerContextForAccess(deps, authorization, "files:read")
+      : { subjectId: grant.subjectId, privateFileOwnerSubjectId: null };
+    context.header("cache-control", "private, no-store");
+    return withSessionRlsActorContext(actor, async () => {
+      const [files, siteVisible] = await Promise.all([
+        !filesAllowed
+          ? []
+          : query.sessionId
+            ? readSessionAttachmentFiles(deps, grant, query.sessionId, [artifactId])
+            : getFilesForSubject(deps.db, {
+                accountId: grant.accountId,
+                workspaceId,
+                subjectId: await fileAuthoritySubjectIdForGrant(deps, grant),
+                fileIds: [artifactId],
+              }),
+        sitesAllowed
+          ? isWorkspaceArtifactVisible(
+              deps.db,
+              workspaceId,
+              await siteViewerForGrant(deps.db, grant),
+              artifactId,
+            )
+          : false,
+      ]);
+      // UUIDs are independent across domains. Historical artifact:UUID links
+      // meant files, so a readable file wins even if a Site has the same ID.
+      const kind = files.some((file) => file.status === "ready")
+        ? "file"
+        : siteVisible
+          ? "site"
+          : null;
+      if (!kind) throw new HTTPException(404, { message: "Artifact not found" });
+      return context.json(ArtifactLinkResolution.parse({ artifactId, kind }));
+    });
+  });
   app.put("/v1/workspaces/:workspaceId/artifact-catalog/:kind/:artifactId/pin", async (context) => {
     const workspaceId = context.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(
@@ -192,7 +247,8 @@ export function registerArtifactCatalogRoutes(app: Hono, deps: Dependencies): vo
     let kinds = ArtifactCatalogKind.options.filter(
       (kind) =>
         (kind === "image" || kind === "file" ? filesAllowed : artifactsAllowed) &&
-        (!query.kind || kind === query.kind),
+        (!query.kind || kind === query.kind) &&
+        kind !== query.excludeKind,
     );
     if (!deps.editableArtifacts) {
       if (query.kind && editableKinds.has(query.kind) && artifactsAllowed)
@@ -276,12 +332,12 @@ export function registerArtifactCatalogRoutes(app: Hono, deps: Dependencies): vo
         const readable = await Promise.all(tree.map(canReadSession));
         sourceSessionIds = tree.filter((_id, index) => readable[index]);
       }
-      const secret = resolveFirstPartyDelegationSecret(deps.settings);
-      if (!secret)
+      const secrets = resolveFirstPartyDelegationVerificationSecrets(deps.settings);
+      if (secrets.length === 0)
         throw new HTTPException(503, { message: "Artifact catalog cursor signing is unavailable" });
       const filters = { ...query, cursor: undefined };
       const codec = artifactCatalogCursorCodec(
-        secret,
+        secrets,
         JSON.stringify({
           accountId: grant.accountId,
           workspaceId,
@@ -515,6 +571,7 @@ async function projectCandidate(
         artifact.modality !== row.kind
       )
         throw new Error("Artifact application returned mismatched catalog metadata");
+      const exportFormats = editableArtifactExportFormats(deps, artifact);
       return {
         ...item,
         title: artifact.title,
@@ -529,6 +586,7 @@ async function projectCandidate(
           },
           editableArtifactAudienceViewer(grant),
         ),
+        ...(exportFormats ? { exportFormats: [...exportFormats] } : {}),
       };
     } catch (error) {
       if (isInvisibleListCandidate(error)) return null;

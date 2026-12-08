@@ -23,6 +23,7 @@ test("bundled selection uses configured names, not prepared schemas or optional 
     "opengeni-client",
     "visualize",
     "document-parsing",
+    "code-review",
     "skill-management",
     "documents",
     "spreadsheets",
@@ -41,6 +42,7 @@ test("Sites, video and artifact defaults have independent inclusion conditions",
     "opengeni-client",
     "visualize",
     "document-parsing",
+    "code-review",
     "skill-management",
   ]);
   expect(
@@ -50,6 +52,7 @@ test("Sites, video and artifact defaults have independent inclusion conditions",
     "opengeni-client",
     "visualize",
     "document-parsing",
+    "code-review",
     "skill-management",
     "video-generation",
   ]);
@@ -63,6 +66,7 @@ test("Sites, video and artifact defaults have independent inclusion conditions",
     "opengeni-client",
     "visualize",
     "document-parsing",
+    "code-review",
     "skill-management",
     "sites",
   ]);
@@ -76,6 +80,7 @@ test("Sites, video and artifact defaults have independent inclusion conditions",
     "opengeni-client",
     "visualize",
     "document-parsing",
+    "code-review",
     "skill-management",
   ]);
 });
@@ -262,4 +267,18 @@ test("empty or unavailable bundled selections do not read bundled files", () => 
   } finally {
     reads.mockRestore();
   }
+});
+
+test("agent creation guidance appears only where the chat can save an agent", () => {
+  const context = { firstPartyTools: ["bot_template_save"], videoGenerationEnabled: false };
+  expect(configuredBundledSkillNames(context)).toContain("agents");
+  expect(loadConfiguredBundledSkills(context).map((entry) => entry.id)).toContain("builtin:agents");
+  expect(
+    configuredBundledSkillNames({ firstPartyTools: [], videoGenerationEnabled: false }),
+  ).not.toContain("agents");
+  expect(
+    loadConfiguredBundledSkills({ ...context, bundledSkillIds: ["builtin:schedules"] }).map(
+      (entry) => entry.id,
+    ),
+  ).not.toContain("builtin:agents");
 });

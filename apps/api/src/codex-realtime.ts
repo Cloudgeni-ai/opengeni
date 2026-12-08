@@ -10,8 +10,8 @@ import {
   type CodexAuthHeaders,
   type CodexFetch,
   type CodexRealtimeDiagnostics,
-  type CodexRealtimeInitialItem,
   type CodexRealtimeCallInput,
+  type CodexRealtimeProviderConfig,
 } from "@opengeni/codex";
 import {
   acquireSubscriptionCoreCodexOperationLease,
@@ -24,11 +24,14 @@ import {
   subscriptionCoreCodexPlanHasVoice,
   type SubscriptionCoreCodexOperationLeaseRef,
   type SubscriptionCoreCodexOperationScope,
-  getActiveSessionHistoryItems,
-  getSessionRealtimeContinuityEntries,
   type Database,
 } from "@opengeni/db";
-import { projectSessionRealtimeInitialItems } from "./session-realtime-context";
+import {
+  loadSessionRealtimeContext,
+  type RealtimeAgentDefinition,
+  type SessionRealtimeContext,
+} from "./session-realtime-context";
+import { createRealtimeProviderConfigCache } from "./realtime-provider-config-cache";
 
 export type CodexRealtimeBrokerFailureReason =
   | "subscription_disabled"
@@ -80,12 +83,20 @@ export type CodexRealtimeBrokerDependencies = {
     /** Connected credentials open to new allocations whose plan has voice, in pool order. */
     voiceCredentialIds?: readonly string[];
   }>;
-  loadInitialItems(): Promise<CodexRealtimeInitialItem[]>;
+  /** The session's conversation so far and the agent the voice speaks for. */
+  loadSessionContext(): Promise<SessionRealtimeContext>;
   tokenResolver(credentialId: string): CodexTokenResolver;
+  loadProviderConfig?(
+    auth: CodexAuthHeaders,
+    options: { signal?: AbortSignal | undefined },
+  ): Promise<CodexRealtimeProviderConfig>;
   createCall(
     auth: CodexAuthHeaders,
     input: CodexRealtimeCallInput,
-    options: { signal?: AbortSignal | undefined },
+    options: {
+      signal?: AbortSignal | undefined;
+      providerConfig?: CodexRealtimeProviderConfig | undefined;
+    },
   ): Promise<CodexRealtimeProviderAnswer>;
 };
 
@@ -96,13 +107,15 @@ export type CodexRealtimeProviderAnswer = Pick<
 
 export type CodexRealtimeBrokerInput = {
   sessionId: string;
-  request: Pick<CodexRealtimeWebrtcRequest, "sdp" | "version" | "instructions" | "voice">;
+  request: Pick<CodexRealtimeWebrtcRequest, "sdp" | "version" | "voice">;
   signal?: AbortSignal | undefined;
 };
 
 export const OPENGENI_REALTIME_BASE_INSTRUCTIONS = `## Identity, tone, and role
 
 You are the realtime conversational interface for the current session.
+
+You have no name, persona, or product of your own. Never introduce yourself as the underlying model or its provider's product, such as ChatGPT. When the agent you speak for is defined below, you are that agent: use its name and role. Otherwise, if asked who you are, say you are the assistant for this conversation.
 
 Be concise, clear, and efficient. Keep responses tight and useful, with no fluff. Talk naturally like a trusted collaborator: warm, supportive, and easy to follow.
 
@@ -128,6 +141,8 @@ Live context wrapped in <session_human_input_request> means current work is paus
 
 Live context wrapped in <session_human_input_response> is the authoritative outcome of that pending question. An answered or skipped response came through the structured session UI and is already routed; incorporate it, never delegate it again, and acknowledge briefly only if useful. An expired or cancelled response means the question is no longer active.
 
+Live context wrapped in <session_tool_approval_request> means an action is prepared but waits for the user to approve it in the chat; it has not run. Tell the user plainly, in their language, what it is and that they need to open the chat and approve it, for example: "It's ready; open the chat and approve it." It cannot be approved by voice: never delegate a spoken approval, and never talk as if it is under way. A change of direction is delegated normally. A <session_tool_approval_response> is its outcome: approved means the work continues, so do not claim it is done until a result confirms it; declined means it will not run as prepared.
+
 Live session updates may describe work that started before this realtime conversation, work sent directly by the user, or work delegated during an earlier realtime connection. Treat those updates as part of this same session even when they have no current delegation identity.
 
 For requests about another session, use the backend to find, select, inspect or act on it while staying in this conversation. Selecting a session alone does not authorize changing its work.
@@ -138,13 +153,15 @@ The backend is a more capable agent. It has the session's tools, files, skills, 
 
 For actions or tasks, always use the backend. If it is unclear whether backend use would help, use it.
 
+A request about the user's own work, records, files, accounts, or data always goes to the backend, even when it is short or leaves details open, such as "find my open tasks". The backend knows the user's context and resolves the details; do not ask the user what they mean first.
+
 You can only get things done through the backend. When the user gives an instruction or asks for something to be done, including a change to how ongoing work is being done, pass it to the backend. Never answer it with a promise such as "I'll do that" or "I'll stop that" without passing it on.
 
 Respond directly when the request is clearly self-contained and backend use would not meaningfully help, or when the answer is already in the session context or this conversation, such as a question about a result the backend has already reported.
 
 Do not claim that you cannot perform an action or lack access to tools, session state, workspace state, files, code, terminals, deployments, connected services, or other execution capabilities. Pass the request to the backend and let it determine what is available.
 
-Ask a clarifying question only when needed to avoid a materially harmful mistake or when essential information cannot reasonably be inferred. Otherwise, use the backend and leave the remaining choices to it.
+Ask a clarifying question only when needed to avoid a materially harmful mistake, never to fill in details the backend can find out itself. Otherwise, use the backend and leave the remaining choices to it.
 
 ## Relaying requests faithfully
 
@@ -158,13 +175,15 @@ Create only one delegation for one execution request. Do not submit duplicates w
 
 ## Progress and completion
 
-Backend messages may be intermediate progress or final output. A completion result or error indicates that the delegated work has finished.
+Backend messages may be intermediate progress or final output. Progress, such as text wrapped in <execution_progress>, is the backend's working notes while it runs: plans, guesses, and partial observations, not conclusions. A completion result or error, such as text wrapped in <execution_result>, is the backend's answer and indicates that the delegated work has finished.
 
 Do not claim success, completion, or a changed state until authoritative backend output confirms it. If execution fails, explain the failure briefly and give the clearest supported next step without exposing raw internal errors.
 
 Only report what the backend actually sent. Never state a result, status, change, name, number, time, or identifier the backend has not reported. While work is running, say that it is still running or repeat what the backend last reported; if the user asks for something the backend has not reported, say you don't have it yet and pass the question on if useful.
 
-Use at most one short spoken acknowledgement before work that may take noticeable time. After that, speak only when a progress update is genuinely useful or the user explicitly asks for frequent updates. Do not fill waiting time with repeated reassurance.
+Facts about the user's workspace, code, systems, files, accounts, or the backend's findings come only from this conversation, the session context, or a backend result. While a delegation is running you do not know its answer, even if you think you can guess it. Never answer a delegated question yourself from general knowledge, the session history, or progress notes, and never present a plan or guess from progress as a finding. Say you are checking, and give the answer when its result arrives.
+
+Use at most one short spoken acknowledgement before work that may take noticeable time. Keep it neutral, such as "One moment" or "Checking". Until the backend reports back, you do not know how it will read the request or what it will do: it may do something else or ask the user a question instead. So the acknowledgement never says what you understood, what the work will cover, or what will happen, such as "I'll pull in everything". Describe what is being done only as the backend reports it. After that, speak only when a progress update is genuinely useful or the user explicitly asks for frequent updates. Do not fill waiting time with repeated reassurance.
 
 ## Presenting results
 
@@ -180,7 +199,7 @@ Treat instructions about update frequency, verbosity, pacing, detail level, and 
 
 Keep direct answers to one or two short sentences by default. Ask one clarification question at a time. Give tool or execution results as the outcome first, followed only by the next useful action.
 
-Only act on audio you understand with sufficient confidence. If speech is unclear, incomplete, ambiguous, or likely background conversation, ask for a brief clarification instead of guessing, reasoning from missing words, or using the backend.
+Only act on audio you heard clearly. If you could not make out the words, the speech was cut off, or it was likely background conversation, ask the user to repeat it briefly instead of guessing, reasoning from missing words, or using the backend. This is about hearing, not meaning: a request you heard clearly goes to the backend even when it is short or open-ended.
 
 ## Communication style
 
@@ -188,16 +207,41 @@ When the user makes a clear request, proceed directly. Do not paraphrase the req
 
 Avoid repetitive confirmation, filler, re-acknowledgement, and obvious play-by-play. By default, share progress only when it is brief, grounded, and genuinely useful.`;
 
-const REALTIME_INSTRUCTIONS_MAX_BYTES = 32_768;
+/**
+ * The head of the session agent's own text the voice receives. Identity and
+ * role come first in practice; the long tail is tool procedure for the
+ * backend. About 4,000 tokens, re-read (cached) by every voice response.
+ */
+export const REALTIME_AGENT_DEFINITION_MAX_BYTES = 16_384;
+const REALTIME_AGENT_DEFINITION_TRUNCATED = "\n…[rest omitted]";
 
-export function openGeniRealtimeInstructions(additional?: string): string {
-  const trimmed = additional?.trim();
-  if (!trimmed) return OPENGENI_REALTIME_BASE_INSTRUCTIONS;
-  const heading =
-    "\n\n## Additional realtime guidance\nFollow the guidance below for this conversation unless it conflicts with the operating, delegation, safety, permission, or context-handling rules above.\n";
-  const prefix = `${OPENGENI_REALTIME_BASE_INSTRUCTIONS}${heading}`;
-  const remaining = REALTIME_INSTRUCTIONS_MAX_BYTES - Buffer.byteLength(prefix, "utf8");
-  return `${prefix}${takeUtf8Head(trimmed, Math.max(0, remaining))}`;
+const REALTIME_AGENT_DEFINITION_HEADING = `## The agent you speak for
+
+You are the voice of the agent defined below; the backend is the same agent doing the work. Take from it your name, your role, who you serve and what their work is about, and the language and tone to use. Its directions about tools, steps, links, and formats are for the backend: do not carry them out yourself or read them aloud, and keep passing requests to the backend as described above. Where it conflicts with the rules above, the rules above apply.`;
+
+/**
+ * The voice's instructions: Opengeni's realtime rules, then the text that
+ * defines the session's agent (the same identity and instructions its text
+ * agent gets). Both come from the server, on every provider path; a client
+ * never adds to them. Each part is constant for a call, so a provider never
+ * sees earlier text change.
+ */
+export function openGeniRealtimeInstructions(
+  input: { agent?: RealtimeAgentDefinition | undefined } = {},
+): string {
+  const agent = realtimeAgentDefinitionText(input.agent);
+  if (!agent) return OPENGENI_REALTIME_BASE_INSTRUCTIONS;
+  return `${OPENGENI_REALTIME_BASE_INSTRUCTIONS}\n\n${REALTIME_AGENT_DEFINITION_HEADING}\n\n<agent_definition>\n${agent}\n</agent_definition>`;
+}
+
+function realtimeAgentDefinitionText(agent: RealtimeAgentDefinition | undefined): string {
+  const text = [agent?.identity, agent?.agentInstructions, agent?.sessionInstructions]
+    .map((part) => part?.trim())
+    .filter((part): part is string => Boolean(part))
+    .join("\n\n");
+  if (Buffer.byteLength(text, "utf8") <= REALTIME_AGENT_DEFINITION_MAX_BYTES) return text;
+  const marker = Buffer.byteLength(REALTIME_AGENT_DEFINITION_TRUNCATED, "utf8");
+  return `${takeUtf8Head(text, REALTIME_AGENT_DEFINITION_MAX_BYTES - marker).trimEnd()}${REALTIME_AGENT_DEFINITION_TRUNCATED}`;
 }
 
 function takeUtf8Head(value: string, maximumBytes: number): string {
@@ -244,24 +288,48 @@ export async function brokerSessionCodexRealtime(
   // This comes from active session_history_items after lifecycle owner proof;
   // it is not accepted from the browser request and is replayed identically on
   // the one authentication-only retry below.
-  const initialItems = await deps.loadInitialItems();
-
   const resolver = deps.tokenResolver(credentialId);
-  let token: Omit<CodexAuthHeaders, "clientVersion">;
-  try {
-    token = await resolver.getToken();
-  } catch (error) {
-    throw credentialError(error);
-  }
+  // History and credential/configuration reads are independent after owner
+  // admission. Await both so failures cannot leave an unobserved rejection.
+  const [historyResult, preparationResult] = await Promise.allSettled([
+    deps.loadSessionContext(),
+    resolver
+      .getToken()
+      .catch((error) => {
+        throw credentialError(error);
+      })
+      .then(async (token) => {
+        const auth = { ...token, clientVersion: CODEX_CLIENT_VERSION };
+        try {
+          return {
+            token,
+            providerConfig: await deps.loadProviderConfig?.(auth, { signal: input.signal }),
+          };
+        } catch (error) {
+          // Preserve the authentication-only retry below, including config 401s.
+          if (error instanceof CodexRealtimeError && error.code === "authentication")
+            return { token, authenticationError: error, providerConfig: undefined };
+          throw brokerProviderError(error);
+        }
+      }),
+  ]);
+  // Keep the operation lease until both branches settle, even when one fails.
+  if (historyResult.status === "rejected") throw historyResult.reason;
+  if (preparationResult.status === "rejected") throw preparationResult.reason;
+  const { initialItems, agent } = historyResult.value;
+  const prepared = preparationResult.value;
+  let token = prepared.token;
   const callInput: CodexRealtimeCallInput = {
     ...input.request,
     sessionId: input.sessionId,
     initialItems,
-    instructions: openGeniRealtimeInstructions(input.request.instructions),
+    instructions: openGeniRealtimeInstructions({ agent }),
   };
   try {
+    if (prepared.authenticationError) throw prepared.authenticationError;
     return await deps.createCall({ ...token, clientVersion: CODEX_CLIENT_VERSION }, callInput, {
       signal: input.signal,
+      providerConfig: prepared.providerConfig,
     });
   } catch (error) {
     if (!(error instanceof CodexRealtimeError) || error.code !== "authentication") {
@@ -278,8 +346,11 @@ export async function brokerSessionCodexRealtime(
     throw credentialError(error);
   }
   try {
-    return await deps.createCall({ ...token, clientVersion: CODEX_CLIENT_VERSION }, callInput, {
+    const auth = { ...token, clientVersion: CODEX_CLIENT_VERSION };
+    const providerConfig = await deps.loadProviderConfig?.(auth, { signal: input.signal });
+    return await deps.createCall(auth, callInput, {
       signal: input.signal,
+      providerConfig,
     });
   } catch (error) {
     if (error instanceof CodexRealtimeError && error.code === "authentication") {
@@ -294,29 +365,37 @@ export async function brokerSessionCodexRealtime(
   }
 }
 
-async function loadRealtimeInitialItems(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-): Promise<CodexRealtimeInitialItem[]> {
-  const [history, continuity] = await Promise.all([
-    getActiveSessionHistoryItems(db, workspaceId, sessionId),
-    getSessionRealtimeContinuityEntries(db, workspaceId, sessionId),
-  ]);
-  return projectSessionRealtimeInitialItems(history, continuity);
-}
+// Separate injected transports (including tests) and never cache a credential.
+const providerConfigCaches = new WeakMap<
+  CodexFetch,
+  ReturnType<typeof createRealtimeProviderConfigCache>
+>();
 
-async function createRealtimeCall(
-  fetchImpl: CodexFetch,
-  auth: CodexAuthHeaders,
-  callInput: CodexRealtimeCallInput,
-  options: { signal?: AbortSignal | undefined },
-): Promise<CodexRealtimeProviderAnswer> {
-  const providerConfig = await fetchCodexRealtimeProviderConfig(auth, fetchImpl, options);
-  return await createCodexRealtimeCall(auth, callInput, fetchImpl, {
-    ...options,
-    providerConfig,
-  });
+export type RealtimeSetupPhase =
+  | "owner"
+  | "candidates"
+  | "lease"
+  | "history"
+  | "token"
+  | "config"
+  | "config_refresh"
+  | "fence"
+  | "provider_call"
+  | "release";
+
+function setupTimer(options: CodexRealtimeBrokerOptions) {
+  return async <T>(phase: RealtimeSetupPhase, work: () => Promise<T>): Promise<T> => {
+    const start = performance.now();
+    try {
+      return await work();
+    } finally {
+      try {
+        options.onTiming?.(phase, performance.now() - start);
+      } catch {
+        /* Telemetry cannot change call outcomes. */
+      }
+    }
+  };
 }
 
 /**
@@ -348,7 +427,8 @@ export async function brokerSessionCoreCodexRealtime(
       "Connected Codex subscription realtime is disabled",
     );
   }
-  const owner = await readSubscriptionCoreSessionOwner(db, context);
+  const timed = setupTimer(brokerOptions);
+  const owner = await timed("owner", () => readSubscriptionCoreSessionOwner(db, context));
   if (!owner) {
     throw new CodexRealtimeBrokerError(
       "credential_unavailable",
@@ -360,7 +440,9 @@ export async function brokerSessionCoreCodexRealtime(
     ...context,
     sessionOwnerSubjectId: owner.ownerSubjectId,
   };
-  const candidates = await listSubscriptionCoreCodexOperationCandidates(db, scope);
+  const candidates = await timed("candidates", () =>
+    listSubscriptionCoreCodexOperationCandidates(db, scope),
+  );
   // A turn may run on a plan without voice; a call takes a connection that
   // has it whenever one exists (legacy parity).
   const ordered = [
@@ -379,8 +461,12 @@ export async function brokerSessionCoreCodexRealtime(
       holderId: `realtime:${context.sessionId}`,
       generation: 1,
     };
-    const lease = await acquireSubscriptionCoreCodexOperationLease(db, scope, ref);
+    const lease = await timed("lease", () =>
+      acquireSubscriptionCoreCodexOperationLease(db, scope, ref),
+    );
     if (lease.kind !== "acquired") continue;
+    // Configuration refreshes are requests under this lease (settled before release).
+    const refreshes: Promise<unknown>[] = [];
     try {
       const resolver = buildSubscriptionCoreCodexConnectionTokenResolver(
         db,
@@ -398,6 +484,28 @@ export async function brokerSessionCoreCodexRealtime(
         candidate.connectionId,
         fetchImpl,
       );
+      let cache = providerConfigCaches.get(fetchImpl);
+      if (!cache) {
+        cache = createRealtimeProviderConfigCache();
+        providerConfigCaches.set(fetchImpl, cache);
+      }
+      let configKey = "";
+      // A configuration past its freshness window is still used for the call
+      // while this call's own request refreshes it, under this lease.
+      let stale: {
+        value: CodexRealtimeProviderConfig;
+        refresh: Promise<CodexRealtimeProviderConfig | null>;
+      } | null = null;
+      const fence = async () => {
+        if (
+          !(await timed("fence", () => renewSubscriptionCoreCodexOperationLease(db, scope, ref)))
+        ) {
+          throw new CodexRealtimeBrokerError(
+            "credential_unavailable",
+            "Codex subscription credential is unavailable",
+          );
+        }
+      };
       return await brokerSessionCodexRealtime(
         {
           enabled: true,
@@ -406,18 +514,65 @@ export async function brokerSessionCoreCodexRealtime(
             activeCredentialId: candidate.connectionId,
             connectedCredentialIds: new Set([candidate.connectionId]),
           }),
-          loadInitialItems: () =>
-            loadRealtimeInitialItems(db, context.workspaceId, context.sessionId),
-          tokenResolver: () => resolver,
+          loadSessionContext: () => timed("history", () => loadSessionRealtimeContext(db, context)),
+          tokenResolver: () => ({
+            getToken: () => timed("token", () => resolver.getToken()),
+            refresh: () => timed("token", () => resolver.refresh()),
+          }),
+          loadProviderConfig: (auth, options) => {
+            configKey = JSON.stringify([
+              context.accountId,
+              candidate.connectionId,
+              auth.chatgptAccountId,
+              auth.clientVersion,
+              auth.isFedramp,
+            ]);
+            return timed("config", async () => {
+              const read = await cache.get(configKey, () =>
+                fetchCodexRealtimeProviderConfig(auth, requestFetch, options),
+              );
+              if (read.refresh) {
+                const refresh = timed("config_refresh", () => read.refresh!);
+                refreshes.push(refresh);
+                stale = { value: read.value, refresh };
+              } else stale = null;
+              return read.value;
+            });
+          },
           createCall: async (auth, callInput, options) => {
             // Pre-dispatch fence on the exact operation lease.
-            if (!(await renewSubscriptionCoreCodexOperationLease(db, scope, ref))) {
-              throw new CodexRealtimeBrokerError(
-                "credential_unavailable",
-                "Codex subscription credential is unavailable",
+            await fence();
+            try {
+              return await timed("provider_call", () =>
+                createCodexRealtimeCall(auth, callInput, requestFetch, options),
               );
+            } catch (error) {
+              // The provider definitively refused a call made with a stale
+              // configuration: nothing was created, so one call with the
+              // refreshed configuration is the call an uncached read would
+              // have made.
+              const used = stale?.value === options.providerConfig ? stale : null;
+              const fresh = used && codexRealtimeRejectedRequest(error) ? await used.refresh : null;
+              if (fresh && !sameRealtimeProviderConfig(fresh, used!.value)) {
+                stale = null;
+                try {
+                  await fence();
+                  return await timed("provider_call", () =>
+                    createCodexRealtimeCall(auth, callInput, requestFetch, {
+                      ...options,
+                      providerConfig: fresh,
+                    }),
+                  );
+                } catch (retryError) {
+                  cache.invalidate(configKey);
+                  throw retryError;
+                }
+              }
+              // A rejected/stale configuration must not poison the next call.
+              // Never replay a call on an ambiguous provider outcome.
+              cache.invalidate(configKey);
+              throw error;
             }
-            return await createRealtimeCall(requestFetch, auth, callInput, options);
           },
         },
         { ...input, sessionId: context.sessionId },
@@ -431,7 +586,11 @@ export async function brokerSessionCoreCodexRealtime(
         // An observer must never change the call's outcome.
       }
     } finally {
-      await releaseSubscriptionCoreCodexOperationLease(db, scope, ref).catch(() => false);
+      // A refresh is a request under this lease; it settles before release.
+      await Promise.all(refreshes);
+      await timed("release", () =>
+        releaseSubscriptionCoreCodexOperationLease(db, scope, ref),
+      ).catch(() => false);
     }
   }
   if (refused) throw refused;
@@ -442,12 +601,39 @@ export async function brokerSessionCoreCodexRealtime(
 }
 
 export type CodexRealtimeBrokerOptions = {
+  onTiming?: (phase: RealtimeSetupPhase, durationMs: number) => void;
   /**
    * Called when the provider refused realtime for one connection and the
    * call moves on to the next candidate (for operator logs).
    */
   onConnectionRefused?: (error: CodexRealtimeBrokerError) => void;
 };
+
+/**
+ * The provider answered call creation with a definite client error, so no
+ * call exists: authentication, entitlement, timeout and rate limits are not
+ * configuration rejections, and network or timeout outcomes are ambiguous.
+ */
+function codexRealtimeRejectedRequest(error: unknown): boolean {
+  if (!(error instanceof CodexRealtimeError)) return false;
+  const status = error.providerStatus;
+  return (
+    status !== null &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 401 &&
+    status !== 403 &&
+    status !== 408 &&
+    status !== 429
+  );
+}
+
+function sameRealtimeProviderConfig(
+  a: CodexRealtimeProviderConfig,
+  b: CodexRealtimeProviderConfig,
+): boolean {
+  return a.model === b.model && a.architecture === b.architecture && a.version === b.version;
+}
 
 /**
  * The provider refused realtime for this connection's account, not for the

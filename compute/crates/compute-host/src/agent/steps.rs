@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use compute_core::{
     Action, BalloonRequest, DiskSpace, Durability, Failure, Input, Level, Notice, OpId, Outcome,
-    ShrinkCause, ShrinkRequest, State, Step,
+    Resource, ShrinkCause, ShrinkRequest, State, Step,
 };
 use compute_engine::{CancellationToken, Engine, VmSpec};
 use tokio::time::Instant;
@@ -89,6 +89,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 step,
                 stays,
             } => self.asked(id, op, step, stays),
+            Event::ImageKept { image, before } => self.image_kept(image, before),
             Event::TemplateChecked { shape, result } => {
                 self.template_checked(shape, *result);
                 self.refill();
@@ -109,6 +110,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             Event::ImageSized { image, length } => self.image_sized(image, length),
             Event::ImageFetched { image, result } => self.fetch_ended(image, &result),
             Event::ReliefMeasured(measured) => self.relief_measured(*measured),
+            Event::DisksMeasured(measured) => self.disks_measured(*measured),
             Event::CacheGone { cache, removed } => self.cache_gone(cache, removed),
             Event::Claimed {
                 id,
@@ -336,6 +338,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 cause,
             } => self.shrink(Id(sandbox), free, keep, request, cause),
             Action::EndForMemory { sandbox, cause } => self.end_for_memory(Id(sandbox), cause),
+            Action::EndForRestart { sandbox } => self.end_for_restart(Id(sandbox)),
             Action::Bound { sandbox, low, high } => {
                 if let Some(live) = self.slots.get(&sandbox).and_then(|slot| slot.vm.as_ref())
                     && let Err(error) = self.engine.bound_memory(&live.vm, low, high)
@@ -670,6 +673,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 | Step::Compress
                 | Step::Save
                 | Step::Drop
+                | Step::End
                 | Step::Archive
                 | Step::Checkpoint
         );
@@ -863,8 +867,19 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             && self.records.get(id).is_some_and(|record| record.handed_off);
         let remove = dropped.then_some(Input::Remove { sandbox: id.0 });
         let step = finished_step.as_ref().map(|running| running.step);
+        // A pause whose guest did not say it wrote its files out: the core
+        // hears of it with the pause, before it picks the next step.
+        let unsynced = step == Some(Step::Pause)
+            && outcome == Outcome::Done
+            && self.records.get(id).is_some_and(|record| record.unsynced);
+        let unsynced = unsynced.then_some(Input::Unsynced { sandbox: id.0 });
         let gave_up = self.gave_up_copy(id.0, step, outcome);
-        self.inputs(std::iter::once(finished).chain(activity).chain(remove));
+        self.inputs(
+            std::iter::once(finished)
+                .chain(unsynced)
+                .chain(activity)
+                .chain(remove),
+        );
         if let Some(relieved) = gave_up {
             self.copy_freed(id.0, relieved);
         }
@@ -917,6 +932,17 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 free,
             } => {
                 tracing::warn!(%id, %resource, needed, free, "wake refused: host full");
+                // Requests on its agent link that asked to be told hear it
+                // now, rather than waiting for a wake that does not come:
+                // their senders wake it through the fleet, which moves it
+                // to a host with room. Not for processor time: it comes back
+                // as other sandboxes sleep, and the held wake then goes
+                // through here, with the sandbox's programs kept.
+                if resource != Resource::Cpu
+                    && let Some(hub) = &self.link
+                {
+                    hub.full(&id.to_string());
+                }
                 // Those waiting give up their holds when answered, so the
                 // refusal ends unless something else keeps it held.
                 if let Some(slot) = self.slots.get_mut(&id.0) {

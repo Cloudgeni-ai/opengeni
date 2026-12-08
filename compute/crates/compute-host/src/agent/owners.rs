@@ -8,12 +8,16 @@
 //! it in the task that acts on the request, so no adopt, drop or new owner
 //! can come between the check and the act.
 //!
-//! A hand-off keeps nothing on disk until its last step: while it runs the
-//! sandbox takes no wake, and once its latest state is archived and its VM
-//! gone, one record write begins a removal that keeps the store's copy,
-//! which a restarted agent finishes. An agent that restarts before that
-//! write has handed nothing off: the sandbox is still this host's, wakes
-//! as before, and the service, which has had no answer, asks again.
+//! A hand-off keeps nothing on disk until its last step: for a while (see
+//! [`HostConfig::hand_off_unwakeable`]) the sandbox takes no wake, and
+//! once its latest state is archived and its VM gone, one record write
+//! begins a removal that keeps the store's copy, which a restarted agent
+//! finishes. An agent that restarts before that write has handed nothing
+//! off: the sandbox is still this host's, wakes as before, and the
+//! service, which has had no answer, asks again. A wake that comes later
+//! than that while, as on a slow store, its copy is still on its way,
+//! cancels the hand-off the same way: the sandbox stays here and runs
+//! again from its local copy, its newest.
 //!
 //! An adopt after the last owner was lost takes up the store's copy from
 //! its files alone: it deletes the copy's memory image as it claims it, so
@@ -24,11 +28,13 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
-use compute_core::{Durability, Host, Input, Level, SandboxId};
-use compute_engine::Engine;
+use compute_core::{Host, Input, Level, SandboxId};
+use compute_engine::{Engine, Readable};
 use compute_protocol::fleet::{Ruling, Verdict};
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use crate::layout::{Images, Paths, sync_parent};
 use crate::observe::{Alarm, Observer, alarm_event};
@@ -36,6 +42,8 @@ use crate::protocol::{Id, SandboxConfig};
 use crate::state::{Change, Disk, Record};
 use crate::store::{Claimed, MadeAt, Owned, OwnerEpoch, Stamp, Store};
 
+#[cfg(doc)]
+use super::HostConfig;
 use super::disk::{AfterReading, Room, unwanted};
 use super::remove::unmake;
 use super::{Command, Event, HostAgent, HostError, Reply};
@@ -57,7 +65,37 @@ pub(super) struct Then {
 }
 
 /// Hand-offs under way, with who waits for each.
-pub(super) type HandOffs = HashMap<SandboxId, Vec<Reply<()>>>;
+pub(super) type HandOffs = HashMap<SandboxId, HandOff>;
+
+/// One hand-off under way: since when, and who waits for it.
+#[derive(Debug, Default)]
+pub(super) struct HandOff {
+    /// When it began; `None` only for one taken out of the map empty.
+    since: Option<Instant>,
+    waiters: Vec<Reply<()>>,
+}
+
+impl HandOff {
+    fn new(reply: Reply<()>) -> Self {
+        Self {
+            since: Some(Instant::now()),
+            waiters: vec![reply],
+        }
+    }
+
+    fn push(&mut self, reply: Reply<()>) {
+        self.waiters.push(reply);
+    }
+}
+
+impl IntoIterator for HandOff {
+    type Item = Reply<()>;
+    type IntoIter = std::vec::IntoIter<Reply<()>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.waiters.into_iter()
+    }
+}
 
 /// Adopts waiting for an earlier ownership's copy to go.
 pub(super) type Adopts = HashMap<SandboxId, Then>;
@@ -70,6 +108,7 @@ impl Command {
             | Self::Remove { id, .. }
             | Self::Touch { id, .. }
             | Self::Sleep { id, .. }
+            | Self::Restart { id, .. }
             | Self::Capture { id, .. }
             | Self::Hold { id, .. }
             | Self::Unhold { id, .. }
@@ -78,6 +117,7 @@ impl Command {
             Self::Traced(_, command) => command.sandbox(),
             Self::Release { .. }
             | Self::Status { .. }
+            | Self::Keep { .. }
             | Self::Inventory { .. }
             | Self::Adopt { .. }
             | Self::HandOff { .. }
@@ -93,10 +133,12 @@ impl Command {
             Self::Create { reply, .. }
             | Self::Remove { reply, .. }
             | Self::Sleep { reply, .. }
+            | Self::Restart { reply, .. }
             | Self::Unhold { reply, .. }
             | Self::Check { reply, .. }
             | Self::Adopt { reply, .. }
             | Self::HandOff { reply, .. }
+            | Self::Keep { reply, .. }
             | Self::Reconcile { reply, .. } => {
                 let _ = reply.send(Err(error));
             }
@@ -141,8 +183,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 id,
                 owner,
                 awake,
+                keep_memory,
                 reply,
-            } => self.hand_off(id, owner, awake, reply),
+            } => self.hand_off(id, owner, (awake, keep_memory), reply),
             Command::Reconcile { rulings, reply } => self.reconcile(rulings, reply),
             Command::Owned {
                 owner,
@@ -425,6 +468,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         let store = Arc::clone(&self.store);
         let events = self.events_tx.clone();
         let observer = self.observer.clone();
+        let engine = Arc::clone(&self.engine);
         tokio::spawn(async move {
             let claimed = match store.claim(id, owner).await {
                 Err(error) => Err(HostError::Io(error.to_string())),
@@ -435,7 +479,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 }),
                 Ok(Owned::Done(None)) => Err(HostError::NoCopy(id)),
                 Ok(Owned::Done(Some(claimed))) => {
-                    let why = FilesOnly::of(&claimed, &record.config, from_files);
+                    let why = FilesOnly::of(&claimed, &record.config, from_files, |made_under| {
+                        engine.reads(made_under)
+                    });
                     files_only(&*store, &observer, id, owner, claimed, why).await
                 }
             };
@@ -536,10 +582,21 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     /// Handed off awake, every hold on it ends at once: from then on the
     /// hand-off refuses new ones, as it refuses wakes, so the streams that
     /// held it end at their next write, and nothing keeps it from being
-    /// paused, saved and archived with its memory. Holds named in its
+    /// paused, saved and archived with its memory. An idle one goes as its
+    /// rules say: with a memory image if a copy holds one or its memory
+    /// is kept, and otherwise with its files alone. Holds named in its
     /// record stay recorded: one renewed after a hand-off that did not
     /// finish holds it again.
-    pub(super) fn hand_off(&mut self, id: Id, owner: OwnerEpoch, awake: bool, reply: Reply<()>) {
+    ///
+    /// With `keep_memory`, an idle one goes with its programs too, decided
+    /// by how it is now.
+    pub(super) fn hand_off(
+        &mut self,
+        id: Id,
+        owner: OwnerEpoch,
+        (awake, keep_memory): (bool, bool),
+        reply: Reply<()>,
+    ) {
         if self.blocked.contains_key(&id.0) {
             let _ = reply.send(Err(self.blocked_error(id)));
             return;
@@ -601,6 +658,12 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             waiting.push(reply);
             return;
         }
+        // A restart under way ends its programs where it is; it is handed
+        // off once that is done.
+        if self.restarting.contains_key(&id.0) {
+            let _ = reply.send(Err(HostError::Busy(id)));
+            return;
+        }
         let Some(view) = self.core.sandbox(id.0) else {
             let _ = reply.send(Err(HostError::Awake(id)));
             return;
@@ -612,13 +675,21 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             let _ = reply.send(Err(HostError::Awake(id)));
             return;
         }
-        match self.request_sleep(id, Level::Archived) {
+        // One in use goes with its programs, which wake on the host it
+        // goes to. An idle one goes as its rules say: one whose memory is
+        // not kept has its VM ended, and its files alone go.
+        match self.request_sleep(id, Level::Archived, keep_memory || wanted || view.runs()) {
             Ok(Room::Now) => {}
             Ok(Room::AfterReading) => {
                 // Only the next disk reading can tell whether its save
                 // fits: nothing of it has changed, and the hand-off is
                 // asked again then.
-                self.after_reading(AfterReading::HandOff(id, owner, awake, reply));
+                self.after_reading(AfterReading::HandOff(
+                    id,
+                    owner,
+                    (awake, keep_memory),
+                    reply,
+                ));
                 return;
             }
             Err(error) => {
@@ -636,17 +707,43 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             }
             self.input(Input::LetGo { sandbox: id.0 });
         }
-        self.handing_off.insert(id.0, vec![reply]);
+        self.handing_off.insert(id.0, HandOff::new(reply));
+        self.tell_link(id);
         self.continue_hand_off(id);
     }
 
-    /// Refuses to wake sandbox `id` while it is being handed off.
+    /// Refuses sandbox `id` while it is being handed off, as a capture is.
     pub(super) fn not_handing_off(&self, id: Id) -> Result<(), HostError> {
         if self.handing_off.contains_key(&id.0) {
             Err(HostError::HandingOff(id))
         } else {
             Ok(())
         }
+    }
+
+    /// Lets a wake of sandbox `id` through a hand-off under way: refused
+    /// while the hand-off is younger than
+    /// [`HostConfig::hand_off_unwakeable`], and later cancelling it, as an
+    /// agent restart before its last step does. Its waiters hear why; the
+    /// wake that follows cancels any archive under way, and the sandbox
+    /// runs again here from its local copy.
+    pub(super) fn wake_past_hand_off(&mut self, id: Id) -> Result<(), HostError> {
+        let Some(hand_off) = self.handing_off.get(&id.0) else {
+            return Ok(());
+        };
+        let ran = hand_off
+            .since
+            .map_or(Duration::ZERO, |since| since.elapsed());
+        if ran < self.hand_off_unwakeable {
+            return Err(HostError::HandingOff(id));
+        }
+        tracing::warn!(
+            %id,
+            ran_s = ran.as_secs(),
+            "a wake cancels a hand-off that is still storing the sandbox's copy"
+        );
+        self.fail_hand_off(id, &HostError::HandOffCancelled(id));
+        Ok(())
     }
 
     /// Moves a hand-off of sandbox `id` on once its latest state is in the
@@ -664,8 +761,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             self.fail_hand_off(id, &HostError::Broken(id));
             return;
         }
-        if view.is_some_and(|view| view.unsavable && view.state.durability == Durability::Volatile)
-        {
+        if view.is_some_and(|view| view.unsavable && !view.state.memory_saved) {
             self.fail_hand_off(id, &super::requests::cannot_save(id));
             return;
         }
@@ -685,9 +781,13 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
 
     /// Ends any hand-off of sandbox `id` with `error`, as when it broke.
     pub(super) fn fail_hand_off(&mut self, id: Id, error: &HostError) {
-        for waiter in self.handing_off.remove(&id.0).unwrap_or_default() {
+        let Some(hand_off) = self.handing_off.remove(&id.0) else {
+            return;
+        };
+        for waiter in hand_off {
             let _ = waiter.send(Err(error.clone()));
         }
+        self.tell_link(id);
     }
 
     /// Drops this host's copy of sandbox `id`, keeping the store's, then
@@ -714,6 +814,26 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 let _ = then.reply.send(Err(HostError::Busy(id)));
             }
         }
+    }
+
+    /// Removes `record`'s sandbox as a ruling to drop it says, keeping this
+    /// host's copy aside if `aside`; `done` is answered once it is gone.
+    /// Returns whether there was anything here to remove.
+    fn drop_ruled(&mut self, record: &Record, aside: bool, frozen: bool, done: Reply<()>) -> bool {
+        let id = record.id;
+        if let Some(removers) = self.destroying.get_mut(&id.0) {
+            // A removal already under way goes on as it began.
+            removers.push(done);
+        } else if let Some(slot) = self.slots.get_mut(&id.0) {
+            slot.removers.push(done);
+            slot.set_aside |= aside;
+            self.drop_copy(id, None);
+        } else if frozen {
+            self.hand_away_frozen(record, vec![done], aside);
+        } else {
+            return false;
+        }
+        true
     }
 
     /// A removal of sandbox `id` ended: an adopt that waited for it goes
@@ -808,15 +928,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                     );
                     self.take_owner(id, Change::new().owner(owner).link(link), done);
                 }
-                Verdict::Drop => {
-                    if let Some(removers) = self.destroying.get_mut(&id.0) {
-                        removers.push(done);
-                    } else if let Some(slot) = self.slots.get_mut(&id.0) {
-                        slot.removers.push(done);
-                        self.drop_copy(id, None);
-                    } else if frozen {
-                        self.hand_away_frozen(&record, vec![done]);
-                    } else {
+                verdict @ (Verdict::Drop | Verdict::SetAside) => {
+                    let aside = verdict == Verdict::SetAside;
+                    if !self.drop_ruled(&record, aside, frozen, done) {
                         continue;
                     }
                 }
@@ -833,7 +947,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                     if frozen {
                         // The adopt goes on once its VM is gone.
                         self.then_adopt.insert(id.0, then);
-                        self.hand_away_frozen(&record, Vec::new());
+                        self.hand_away_frozen(&record, Vec::new(), false);
                     } else {
                         self.drop_copy(id, Some(then));
                     }
@@ -902,18 +1016,43 @@ enum FilesOnly {
     /// the sandbox is given now (it was resized), which a restore would
     /// bring back instead.
     Reshaped,
+    /// Its memory image was made on another kind of host (another
+    /// processor model or host kernel), or in a format no VMM here reads.
+    /// Its saved processor state belongs to that host, and Firecracker
+    /// promises no restore across them: one may be refused, or load and
+    /// leave programs using instructions this processor lacks. The control
+    /// service sends such an adopt to a host of the image's kind when one
+    /// has room; here the sandbox wakes from its files, as any sandbox
+    /// whose memory was not kept does.
+    MadeElsewhere,
 }
 
 impl FilesOnly {
     /// Why `claimed`, adopted for a sandbox of `config`, is taken up from
-    /// its files alone, with `from_files` as the adopt asked.
-    fn of(claimed: &Claimed, config: &SandboxConfig, from_files: bool) -> Self {
-        if !claimed.memory {
-            Self::No
-        } else if claimed.made_at.differs(config) {
+    /// its files alone, with `from_files` as the adopt asked and `reads`
+    /// telling whether this host's VMMs read an image made under a runtime.
+    fn of(
+        claimed: &Claimed,
+        config: &SandboxConfig,
+        from_files: bool,
+        reads: impl Fn(&str) -> Readable,
+    ) -> Self {
+        if claimed.memory && claimed.made_at.differs(config) {
             Self::Reshaped
         } else if from_files {
+            // Also when the copy names no memory image, as a checkpoint's
+            // does: whatever ran in the sandbox on its lost owner is gone.
             Self::Stale
+        } else if claimed.memory
+            && claimed
+                .made_at
+                .runtime
+                .as_deref()
+                .is_some_and(|made_under| {
+                    matches!(reads(made_under), Readable::Elsewhere(_) | Readable::No(_))
+                })
+        {
+            Self::MadeElsewhere
         } else {
             Self::No
         }
@@ -927,7 +1066,11 @@ impl FilesOnly {
 /// copy without the image and leaves it be. The sandbox boots fresh from
 /// its disk, and whatever ran in it is gone: for a stale image that raises
 /// [`Alarm::ProgramsLost`], as a VM that died does, while a resize, which
-/// asked for it, is only logged.
+/// asked for it, and an image made on another kind of host, which this
+/// host was never going to wake, are only logged: the sandbox wakes fresh
+/// from its files, as one whose memory is not kept always does. A stale copy that names no memory image,
+/// such as a checkpoint's, needs no change in the store, but raises the
+/// alarm all the same.
 async fn files_only<S: Store>(
     store: &S,
     observer: &Observer,
@@ -937,6 +1080,15 @@ async fn files_only<S: Store>(
     why: FilesOnly,
 ) -> Result<Claimed, HostError> {
     if why == FilesOnly::No {
+        return Ok(claimed);
+    }
+    if !claimed.memory {
+        tracing::info!(%id, "adopted from its files: its last owner was lost, and the copy holds no memory");
+        let what = "running programs lost: adopted from its files after its last owner was lost";
+        observer.alarm(
+            Alarm::ProgramsLost,
+            alarm_event(what).with("compute.sandbox.id", id.to_string()),
+        );
         return Ok(claimed);
     }
     let change = Stamp {
@@ -954,6 +1106,8 @@ async fn files_only<S: Store>(
         Ok(Owned::Done(Some(receipt))) => {
             if why == FilesOnly::Reshaped {
                 tracing::info!(%id, made_at = ?claimed.made_at, "adopted from its files: it was resized, and its memory image restores the machine it was saved from");
+            } else if why == FilesOnly::MadeElsewhere {
+                tracing::info!(%id, made_under = claimed.made_at.runtime.as_deref().unwrap_or(""), "adopted from its files: its memory image was made on another kind of host");
             } else {
                 tracing::info!(%id, "adopted from its files: its last owner was lost, so its memory image may be stale");
                 let what =

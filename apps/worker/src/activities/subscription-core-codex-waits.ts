@@ -12,17 +12,20 @@
  */
 import {
   abandonSubscriptionCapacityWakeDelivery,
+  armSubscriptionCoreCapacityWait,
   armSubscriptionCoreCodexCapacityWait,
   claimSubscriptionCapacityWakeDeliveries,
   evaluateSubscriptionCoreCodexPlacement,
   evaluateSubscriptionCorePlacementWithFailover,
   getSession,
   getSessionTurn,
+  getSubscriptionCoreCapacityWaitById,
   getSubscriptionCoreCodexCapacityWaitById,
   markSubscriptionCapacityWakeDelivered,
   readSubscriptionCoreCodexTurnModel,
   readSubscriptionCoreTurnIdentity,
   reconcileSubscriptionCoreCodexCapacityWait,
+  reconcileSubscriptionCoreCapacityWait,
   recoverSubscriptionCoreCodexConnectionHealth,
   retrySubscriptionCapacityWakeDelivery,
   subscriptionCoreCodexCapacityWaitRef,
@@ -40,7 +43,9 @@ import {
 } from "@opengeni/db";
 import { publishDurableSessionEvents, type EventBus } from "@opengeni/events";
 import type { Settings } from "@opengeni/config";
+import type { Observability } from "@opengeni/observability";
 import { readTurnExecutionPolicyV1 } from "@opengeni/contracts";
+import { refreshCoreCodexModelEntitlements } from "@opengeni/core";
 import { servingCatalogForBlockedTurn } from "./agent-turn/subscription-serving-catalog";
 import { refreshExhaustedCodexCoreQuota } from "./subscription-core-codex-quota";
 import { subscriptionCoreWaitBindings } from "./subscription-core-wait-bindings";
@@ -65,13 +70,17 @@ export type CoreCodexWakeServices = {
 };
 
 /** One provider's database entry points for its core waiters. */
-export type CoreWaitBinding = {
-  provider: SubscriptionCoreWaiterProvider;
+type CapacityWaitStore = {
   arm: typeof armSubscriptionCoreCodexCapacityWait;
   getWaiterById: (
     db: Database,
     input: { workspaceId: string; sessionId: string; waiterId: string },
   ) => Promise<SubscriptionCoreCodexCapacityWait | null>;
+  reconcileWaiter: typeof reconcileSubscriptionCoreCodexCapacityWait;
+};
+
+export type CoreWaitBinding = CapacityWaitStore & {
+  provider: SubscriptionCoreWaiterProvider;
   readTurnModel: typeof readSubscriptionCoreCodexTurnModel;
   recoverHealth: (db: Database, identity: SubscriptionCoreTurnIdentity) => Promise<number>;
   evaluatePlacement: (
@@ -86,19 +95,34 @@ export type CoreWaitBinding = {
     db: Database,
     input: { accountId: string; reason: string; workspaceIds?: readonly string[] },
   ) => Promise<SubscriptionCoreCodexWakeScope[]>;
-  reconcileWaiter: typeof reconcileSubscriptionCoreCodexCapacityWait;
   /**
    * Re-read the provider's usage before a timed or woken reconcile evaluates
    * placement, for a provider whose usage read can end an exhaustion before
    * its stored reset (its waiters then recheck on a bounded backoff), under
    * the parked turn's exact accepted identity (the same read placement
-   * evaluation uses; never called without one). Best effort: a failure
-   * leaves the stored state, and placement decides.
+   * evaluation uses; never called without one), and refresh any other
+   * placement input the resumed turn refreshes before it places, so the
+   * reconcile resumes the turn only when the turn's own placement would run.
+   * Best effort: a failure leaves the stored state, and placement decides.
    */
   refreshBeforeReconcile?: (
     services: { db: Database; settings: Settings },
     turn: SubscriptionCoreTurnIdentity,
   ) => Promise<void>;
+};
+
+export type CapacityWaitBinding = CoreWaitBinding | (CapacityWaitStore & { provider: "api_key" });
+
+/** API-key billing refusals use the same waiter, workflow timer and release path. */
+export const API_KEY_CAPACITY_WAIT_BINDING: CapacityWaitBinding = {
+  provider: "api_key",
+  arm: (db, input) => armSubscriptionCoreCapacityWait(db, "api_key", input),
+  getWaiterById: async (db, input) => {
+    const waiter = await getSubscriptionCoreCapacityWaitById(db, input);
+    return waiter?.provider === "api_key" ? waiter : null;
+  },
+  reconcileWaiter: (db, input) =>
+    reconcileSubscriptionCoreCapacityWait(db, { ...input, provider: "api_key" }),
 };
 
 /** Codex's binding (each call resolves the Codex-named entry point at call time). */
@@ -113,15 +137,27 @@ export const CODEX_CORE_WAIT_BINDING: CoreWaitBinding = {
   reconcileWaiter: (db, input) => reconcileSubscriptionCoreCodexCapacityWait(db, input),
   // OpenAI can reset a Codex limit before the reset it reported, so a parked
   // turn re-reads `/wham/usage` (rate-limited per connection) at each bounded
-  // recheck instead of sleeping until a stale reset.
-  refreshBeforeReconcile: ({ db, settings }, turn) =>
-    refreshExhaustedCodexCoreQuota({
+  // recheck instead of sleeping until a stale reset. It then reads the
+  // accounts' live model lists exactly as the resumed turn will before it
+  // places (`beforePlacement`): placement reads an expired list as "may
+  // serve this model", so without this read the reconcile would judge a
+  // different pool than the turn. It would resume the turn onto an account
+  // whose list lacks the model (the turn parks again at once) and quote the
+  // reset of an account that cannot serve the model at all.
+  refreshBeforeReconcile: async ({ db, settings }, turn) => {
+    await refreshExhaustedCodexCoreQuota({
       db,
       settings,
       accountId: turn.accountId,
       workspaceId: turn.workspaceId,
       personalTurn: turn,
-    }),
+    }).catch(() => undefined);
+    await refreshCoreCodexModelEntitlements(db, settings, {
+      accountId: turn.accountId,
+      workspaceId: turn.workspaceId,
+      subjectId: turn.initiatingHumanSubjectId,
+    });
+  },
 };
 
 export type CoreCodexWakeDeliveryResult = {
@@ -269,6 +305,7 @@ export async function evaluateCoreBlockedTurn(
       return {
         kind: "wait",
         waitReason: evaluation.reason,
+        ...(evaluation.waitAccount ? { waitAccount: evaluation.waitAccount } : {}),
         earliestResetAt: evaluation.earliestResetAt,
         healthRetryAt: evaluation.healthRetryAt,
       };
@@ -354,6 +391,7 @@ async function evaluateFailoverBlockedTurn(
       return {
         kind: "wait",
         waitReason: evaluation.reason,
+        ...(evaluation.waitAccount ? { waitAccount: evaluation.waitAccount } : {}),
         earliestResetAt: evaluation.earliestResetAt,
         healthRetryAt: evaluation.healthRetryAt,
         candidateProviders: evaluation.candidateProviders ?? [],
@@ -417,14 +455,17 @@ export async function reconcileCoreCapacityWait(
     bus: EventBus;
     /** Present on the workflow's reconcile; the in-turn arm has just placed. */
     settings?: Settings;
+    /** Logs the end of a wait this reconcile settles. */
+    observability?: Observability;
   },
-  binding: CoreWaitBinding,
+  binding: CapacityWaitBinding,
   input: {
     accountId: string;
     workspaceId: string;
     sessionId: string;
     waiterId: string;
     generation: number;
+    now?: Date;
   },
 ): Promise<CoreCodexReconcileResult | null> {
   let waiter = await binding.getWaiterById(services.db, input);
@@ -437,7 +478,26 @@ export async function reconcileCoreCapacityWait(
   if (waiter.accountId !== input.accountId || waiter.generation !== input.generation) {
     return { action: "stale" };
   }
-  if (binding.refreshBeforeReconcile && services.settings && waiter.blockedTurnLive !== false) {
+  if (
+    binding.provider === "api_key" &&
+    waiter.blockedTurnLive !== false &&
+    waiter.nextCheckAt.getTime() > (input.now?.getTime() ?? Date.now())
+  ) {
+    // Generic API keys have no common balance endpoint. Only the due timer
+    // releases the exact blocked turn to try its request again. An ordinary
+    // input wake neither sends a request nor pushes that timer farther out.
+    return {
+      action: "waiting",
+      ...subscriptionCoreCodexCapacityWaitRef(waiter),
+      nextCheckAt: waiter.nextCheckAt.toISOString(),
+    };
+  }
+  if (
+    binding.provider !== "api_key" &&
+    binding.refreshBeforeReconcile &&
+    services.settings &&
+    waiter.blockedTurnLive !== false
+  ) {
     const turn = await readSubscriptionCoreTurnIdentity(services.db, {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
@@ -460,12 +520,14 @@ export async function reconcileCoreCapacityWait(
   const evaluation: SubscriptionCoreCodexWaitEvaluation =
     waiter.blockedTurnLive === false
       ? { kind: "paused" }
-      : await evaluateCoreBlockedTurn(services, binding, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: waiter.blockedTurnId,
-        });
+      : binding.provider === "api_key"
+        ? { kind: "run" }
+        : await evaluateCoreBlockedTurn(services, binding, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: waiter.blockedTurnId,
+          });
   const result = await binding.reconcileWaiter(services.db, {
     ...input,
     evaluatedWakeRevision: waiter.wakeRevision,
@@ -477,6 +539,27 @@ export async function reconcileCoreCapacityWait(
     input.sessionId,
     result.events,
   );
+  if (result.action === "resumed" || (result.action === "superseded" && result.reason)) {
+    // Pairs with "Turn started waiting for subscription capacity" (the arm).
+    // A Steer or Cancel that ends a wait deletes the waiter in its own
+    // commit and is logged by neither line.
+    const parkedAt = result.parkedAt ?? null;
+    services.observability?.info("Turn stopped waiting for subscription capacity", {
+      provider: waiter.provider,
+      outcome: result.action,
+      reason: result.action === "superseded" ? result.reason : "capacity_available",
+      waitReason: waiter.waitReason,
+      waitedSeconds: parkedAt
+        ? Math.max(0, Math.round((Date.now() - parkedAt.getTime()) / 1000))
+        : null,
+      waiterId: waiter.waiterId,
+      generation: waiter.generation,
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: waiter.blockedTurnId,
+    });
+  }
   if (result.action === "waiting") {
     return { action: "waiting", ...subscriptionCoreCodexCapacityWaitRef(result.waiter) };
   }

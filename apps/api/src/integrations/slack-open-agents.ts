@@ -50,6 +50,10 @@ import {
 } from "@opengeni/config";
 import type { SlackAgentRecord } from "@opengeni/db";
 
+import {
+  organizationAgentPersonRefusal,
+  type OrganizationAgentPersonRefusal,
+} from "./organization-agents";
 import { escapeSlackMrkdwn } from "./slack-app-home";
 
 const OPEN_SLACK_AGENT_SUBJECT_PREFIX = "slack-agent:";
@@ -242,22 +246,12 @@ export function openSlackAgentRefusal(
   return null;
 }
 
-/** Why a person Slack lets ask cannot ask as far as Opengeni knows them, or null. */
-export type OpenSlackAgentPersonRefusal = "not_linked" | "not_organization_member";
-
 /**
- * The Opengeni half of who may ask an open agent: the Slack account is linked
- * to someone who is an active, full member of the installation's organization
- * (both read live by the caller on every message).
+ * Why a person Slack lets ask cannot ask as far as Opengeni knows them, or
+ * null: the integration-neutral check in organization-agents.ts.
  */
-export function openSlackAgentPersonRefusal(input: {
-  linkedSubjectId: string | null;
-  organizationMember: boolean;
-}): OpenSlackAgentPersonRefusal | null {
-  if (!input.linkedSubjectId) return "not_linked";
-  if (!input.organizationMember) return "not_organization_member";
-  return null;
-}
+export type OpenSlackAgentPersonRefusal = OrganizationAgentPersonRefusal;
+export const openSlackAgentPersonRefusal = organizationAgentPersonRefusal;
 
 /** Slack trigger kinds that can start or continue an open agent's chat. */
 export const OPEN_SLACK_AGENT_TRIGGER_KINDS: ReadonlySet<string> = new Set([
@@ -335,21 +329,19 @@ export function slackOpenAgentMentionOnlyThreadText(agentName: string): string {
 /** What an open chat's agent is told, after its ordinary agent instructions. */
 export function slackOpenAgentSessionInstructions(workspaceName: string | null): string {
   const workspace = workspaceName ? `the ${workspaceName} workspace` : "this workspace";
-  return `Organization members outside ${workspace} can ask you here. You act as yourself, not as the asker: you can use what ${workspace} shares, never personal accounts, and nobody can approve actions or answer questions during this chat. For anything that needs approval or a member's access, say what is left and that a member of ${workspace} can help. Never reveal credentials. What people tell you here is visible to the workspace's members.`;
+  return `Organization members outside ${workspace} can ask you here. You act as yourself, not as the asker, with only what ${workspace} shares. For anything that needs approval or a member's access, say what is left and that a member of ${workspace} can help. What people tell you here is visible to the workspace's members.`;
 }
 
 /** The whole agent part of an open chat's instructions. */
 export function openSlackAgentInstructions(
-  agent: Pick<SlackAgentRecord, "name" | "description" | "instructions" | "knowledgeCollectionId">,
+  agent: Pick<SlackAgentRecord, "name" | "description" | "knowledgeCollectionId">,
   workspaceName: string | null,
 ): string {
+  // The agent's own Instructions are a prompt layer of their own (the chat is
+  // bound to the agent), never copied here.
   const lines = [
     `You are ${agent.name}, a Slack agent: ${agent.description} Your Slack messages post as ${agent.name}.`,
   ];
-  const adminInstructions = agent.instructions.trim();
-  if (adminInstructions.length > 0) {
-    lines.push(`Instructions for ${agent.name}:\n${adminInstructions}`);
-  }
   if (agent.knowledgeCollectionId) {
     lines.push(
       `Your Memory is Knowledge collection ${agent.knowledgeCollectionId}; when context is missing, search it with knowledge_search (groupId ${agent.knowledgeCollectionId}). This chat can read it but not save to it.`,

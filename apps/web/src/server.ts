@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { extname, relative, resolve, sep } from "node:path";
 
 import {
@@ -8,6 +7,22 @@ import {
   opengeniOfficeManifest,
 } from "./office-manifest";
 import { SETUP_ACCOUNT_PATH, SETUP_ACCOUNT_RESPONSE_HEADERS } from "./setup-account-token";
+import {
+  OFFICE_FRAME_ANCESTORS,
+  OFFICE_PANE_DOCUMENT,
+  SAME_ORIGIN_HTML_FRAME_HOST_PATH,
+  STYLE_NONCE_PLACEHOLDER,
+  buildContentSecurityPolicy,
+  contentHostingFor,
+  createStyleNonce,
+  inlineScriptHashes,
+  loadContentSecuritySources,
+  sameOriginHtmlFrameHostResponse,
+  withContentHosting,
+  withStyleNonceBootstrap,
+  type ConsoleContentSecuritySources,
+  type PageKind,
+} from "./csp";
 
 /**
  * A chat share link's page: its address is the key to the conversation, so
@@ -25,40 +40,35 @@ const SHUTDOWN_GRACE_MS = 10_000;
 const IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 const REVALIDATE_CACHE_CONTROL = "no-cache";
 const SHORT_CACHE_CONTROL = "public, max-age=3600";
-const DEMO_API_PREFIX = "/demo-api";
 // Content-hashed build output. A tab opened on another web build (an older
 // one after a deploy, or a newer one mid-rollout) still requests these names,
 // so a local miss under one of them may be answered from a previous build.
-const HASHED_ASSET_DIRECTORIES = ["assets", "office/assets", "react-demo/assets"] as const;
+const HASHED_ASSET_DIRECTORIES = ["assets", "office/assets"] as const;
 const PREVIOUS_ASSET_ROOTS_ENV = "OPENGENI_WEB_PREVIOUS_ASSET_ROOTS";
-// Baseline hardening for every response the shell itself serves. Framing and
-// CSP stay unset on purpose: the console supports embedding (docs/embedding.md).
-// A route-specific value, such as the setup page's no-referrer, wins.
+const NOINDEX_ENV = "OPENGENI_WEB_NOINDEX";
+const NOINDEX_ROBOTS_TAG = "noindex, nofollow";
+// Baseline hardening for every response the shell itself serves. A
+// route-specific value, such as the setup page's no-referrer, wins.
 const SHELL_SECURITY_HEADERS = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "strict-origin-when-cross-origin",
 } as const;
-const HOP_BY_HOP_HEADERS = [
-  "connection",
-  "keep-alive",
-  "proxy-authenticate",
-  "proxy-authorization",
-  "te",
-  "trailer",
-  "transfer-encoding",
-  "upgrade",
-] as const;
-const HTTP_FIELD_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-
-export type DemoApiProxyOptions = {
-  targetBaseUrl: string;
-  /** Server-owned authority headers; never serialized into the demo bundle. */
-  credentialHeaders?: HeadersInit | undefined;
-  fetch?: ((input: string | URL | Request, init?: RequestInit) => Promise<Response>) | undefined;
-};
-
+// Clickjacking defence for responses that are not HTML pages (HTML pages get
+// the full policy from ./csp.ts, with the same framing rules). Products embed
+// Opengeni through SDK components and the desktop app loads the console
+// top-level, so only the console itself may frame its pages.
+const CONSOLE_FRAMING_HEADERS = {
+  "content-security-policy": "frame-ancestors 'self'",
+  "x-frame-options": "SAMEORIGIN",
+} as const;
+// The Excel add-in's pages under /office/ run inside Office on the web's
+// third-party frames, nested in Microsoft's hosts. X-Frame-Options cannot name
+// other origins, so these pages carry only the CSP list.
+const OFFICE_FRAMING_HEADERS = {
+  "content-security-policy": `frame-ancestors ${OFFICE_FRAME_ANCESTORS.join(" ")}`,
+} as const;
+const OFFICE_PAGE_PATH = /^\/office(?:\/|$)/u;
 export type WebHandlerOptions = {
-  demoApiProxy?: DemoApiProxyOptions | undefined;
   /**
    * Public browser origin of this console. Link-preview crawlers require an
    * absolute og:image URL, and a static shell cannot know where it is served,
@@ -77,9 +87,32 @@ export type WebHandlerOptions = {
    * never served from them. Missing roots are ignored.
    */
   previousAssetRoots?: readonly string[] | undefined;
+  /**
+   * Ask search engines not to index this deployment, for example a staging
+   * console: every response the handler serves carries
+   * `X-Robots-Tag: noindex, nofollow`. Off by default.
+   */
+  noindex?: boolean | undefined;
+  /**
+   * The deployment's external origins for the Content-Security-Policy (from
+   * the API, see ./csp.ts). Without it pages get the base policy, and
+   * agent-authored HTML uses the same-origin frame host.
+   */
+  contentSecurity?:
+    | {
+        current: () => ConsoleContentSecuritySources | null;
+        generation: () => number;
+        ready?: Promise<void>;
+      }
+    | undefined;
 };
 
-type RenderedShell = { html: Uint8Array<ArrayBuffer>; gzip: Uint8Array<ArrayBuffer> };
+type RenderedPage = {
+  /** The page, with `STYLE_NONCE_PLACEHOLDER` where each response's nonce goes. */
+  text: string;
+  policy: string;
+  generation: number;
+};
 
 // Root-relative content URLs in the link-preview tags a crawler dereferences.
 const LINK_PREVIEW_URL_META =
@@ -103,15 +136,43 @@ export function createWebHandler(
   if (options.publicOrigin !== undefined && !publicOrigin) {
     throw new Error("publicOrigin must be an absolute http(s) URL");
   }
-  let renderedShell: Promise<RenderedShell> | null = null;
+  const renderedPages = new Map<string, Promise<RenderedPage>>();
+  const contentSecurity = options.contentSecurity;
+  const currentSources = () => contentSecurity?.current() ?? null;
+  // The frame host's own policy must leave agent HTML unrestricted (only
+  // `sandbox` and `frame-ancestors`), so the console origin serves it only
+  // when no Sites frame host exists. With one, this path is the SPA shell under
+  // the strict policy; a tab opened before a Sites domain was configured
+  // needs a reload to use it.
+  const sameOriginFrameHost = () => !currentSources()?.htmlFrameHost;
 
   return async function webHandler(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    if (url.pathname === DEMO_API_PREFIX || url.pathname.startsWith(`${DEMO_API_PREFIX}/`)) {
-      return proxyDemoApi(request, url, options.demoApiProxy);
-    }
-    return withShellSecurityHeaders(await serveShell(request, url));
+    const response = await routeRequest(request);
+    if (options.noindex) response.headers.set("x-robots-tag", NOINDEX_ROBOTS_TAG);
+    return response;
   };
+
+  async function routeRequest(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    // The first page waits for the deployment's sources (bounded by the
+    // loader's own timeout), so it gets the deployment's policy.
+    if (contentSecurity?.ready) await contentSecurity.ready;
+    if (
+      url.pathname === SAME_ORIGIN_HTML_FRAME_HOST_PATH &&
+      (request.method === "GET" || request.method === "HEAD") &&
+      sameOriginFrameHost()
+    ) {
+      const frame = withShellSecurityHeaders(
+        url.pathname,
+        sameOriginHtmlFrameHostResponse(request.method),
+      );
+      // Office frames the console, so X-Frame-Options (which cannot name
+      // Office's hosts) would block it there; frame-ancestors governs.
+      frame.headers.delete("x-frame-options");
+      return frame;
+    }
+    return withShellSecurityHeaders(url.pathname, await serveShell(request, url));
+  }
 
   async function serveShell(request: Request, url: URL): Promise<Response> {
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -141,8 +202,11 @@ export function createWebHandler(
         },
       });
     }
-    if (pathname === "/react-demo") {
-      return Response.redirect(new URL("/react-demo/", url), 308);
+    // The public React demo is no longer part of the console image (it was
+    // 33 MB of it); its old addresses, and those of the API proxy it used,
+    // answer 404 rather than the app shell.
+    if (pathname === "/react-demo" || pathname === "/demo-api") {
+      return new Response("Not Found", { status: 404 });
     }
     const staticPath = pathname.endsWith("/") ? `${pathname}index.html` : pathname;
     const requestedPath = safePath(distRoot, staticPath);
@@ -155,6 +219,9 @@ export function createWebHandler(
     }
     const requestedFile = Bun.file(requestedPath);
     if (await requestedFile.exists()) {
+      if (extname(requestedPath) === ".html") {
+        return servePage(request, requestedPath, cacheControlFor(staticPath));
+      }
       return serveFile(request, requestedPath, cacheControlFor(staticPath));
     }
     const previousAsset = await findPreviousAsset(requestedPath);
@@ -164,6 +231,7 @@ export function createWebHandler(
     if (
       pathname.startsWith("/assets/") ||
       pathname.startsWith("/react-demo/") ||
+      pathname.startsWith("/demo-api/") ||
       pathname.startsWith("/office/") ||
       // Discovery documents (OAuth, OpenID, security.txt...) are machine-read:
       // the SPA shell with 200 makes MCP clients such as Claude give up on
@@ -207,24 +275,44 @@ export function createWebHandler(
     cacheControl: string,
     extraHeaders?: HeadersInit,
   ): Promise<Response> {
-    if (!publicOrigin) return serveFile(request, indexPath, cacheControl, extraHeaders);
-    if (!(await Bun.file(indexPath).exists())) {
+    return servePage(request, indexPath, cacheControl, extraHeaders);
+  }
+
+  /**
+   * An HTML page from the build: rendered once per policy generation with
+   * its content hosting and link-preview URLs, and sent with its policy,
+   * whose script hashes come from these exact bytes.
+   */
+  async function servePage(
+    request: Request,
+    path: string,
+    cacheControl: string,
+    extraHeaders?: HeadersInit,
+  ): Promise<Response> {
+    if (!(await Bun.file(path).exists())) {
       return new Response("Not Found", { status: 404 });
     }
-    // The built shell is immutable for the life of the process: render it once.
-    renderedShell ??= renderShell(indexPath, publicOrigin).catch((error: unknown) => {
-      renderedShell = null;
-      throw error;
-    });
-    const shell = await renderedShell;
+    const generation = contentSecurity?.generation() ?? 0;
+    let pending = renderedPages.get(path);
+    const cached = pending ? await pending.catch(() => null) : null;
+    if (!pending || !cached || cached.generation !== generation) {
+      pending = renderPage(path, generation);
+      renderedPages.set(path, pending);
+      pending.catch(() => renderedPages.delete(path));
+    }
+    const page = await pending;
+    // Every response gets its own style nonce, in the page and its policy.
+    const nonce = createStyleNonce();
+    const html = new TextEncoder().encode(page.text.replaceAll(STYLE_NONCE_PLACEHOLDER, nonce));
     const gzip =
       !request.headers.has("range") &&
       acceptsEncoding(request.headers.get("accept-encoding"), "gzip");
-    const body = gzip ? shell.gzip : shell.html;
+    const body = gzip ? Bun.gzipSync(html, { level: 6 }) : html;
     const headers = new Headers({
       ...Object.fromEntries(new Headers(extraHeaders)),
       "cache-control": cacheControl,
       "content-type": "text/html;charset=utf-8",
+      "content-security-policy": page.policy.replaceAll(STYLE_NONCE_PLACEHOLDER, nonce),
       vary: "Accept-Encoding",
     });
     if (gzip) headers.set("content-encoding", "gzip");
@@ -234,13 +322,31 @@ export function createWebHandler(
     }
     return new Response(body, { headers });
   }
-}
 
-async function renderShell(indexPath: string, origin: string): Promise<RenderedShell> {
-  const html = new TextEncoder().encode(
-    withAbsoluteLinkPreviewUrls(await Bun.file(indexPath).text(), origin),
-  );
-  return { html, gzip: Bun.gzipSync(html, { level: 9 }) };
+  async function renderPage(path: string, generation: number): Promise<RenderedPage> {
+    const pathname = `/${relative(distRoot, path).split(sep).join("/")}`;
+    const kind: PageKind = OFFICE_PAGE_PATH.test(pathname) ? "office" : "console";
+    const sources = currentSources();
+    let text = await Bun.file(path).text();
+    // The two app documents read their content hosting at boot.
+    if (path === indexPath || pathname === OFFICE_PANE_DOCUMENT) {
+      text = withContentHosting(text, contentHostingFor(sources, publicOrigin));
+    }
+    if (path === indexPath && publicOrigin) text = withAbsoluteLinkPreviewUrls(text, publicOrigin);
+    text = withStyleNonceBootstrap(text);
+    return {
+      text,
+      policy: buildContentSecurityPolicy({
+        kind,
+        officePane: pathname === OFFICE_PANE_DOCUMENT,
+        publicOrigin,
+        sources,
+        scriptHashes: inlineScriptHashes(text),
+        styleNonce: STYLE_NONCE_PLACEHOLDER,
+      }),
+      generation,
+    };
+  }
 }
 
 /** Resolves root-relative link-preview URLs in the app shell against `origin`. */
@@ -283,148 +389,41 @@ export function previousAssetRootsFromEnvironment(
     .filter(Boolean);
 }
 
-function withShellSecurityHeaders(response: Response): Response {
-  for (const [name, value] of Object.entries(SHELL_SECURITY_HEADERS)) {
+/**
+ * Whether `OPENGENI_WEB_NOINDEX` asks search engines not to index this
+ * deployment (`true` or `1`, case-insensitive). Anything else leaves indexing
+ * to the defaults.
+ */
+export function noindexFromEnvironment(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const value = env[NOINDEX_ENV]?.trim().toLowerCase();
+  return value === "true" || value === "1";
+}
+
+/**
+ * Where the web server reads the policy's external origins: the deployment's
+ * own API (the Helm chart sets OPENGENI_WEB_CONTENT_SECURITY_API_URL to the
+ * API service), or the public API origin.
+ */
+export function contentSecurityApiUrlFromEnvironment(
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const value =
+    env.OPENGENI_WEB_CONTENT_SECURITY_API_URL?.trim() || env.OPENGENI_PUBLIC_BASE_URL?.trim();
+  if (!value || !URL.canParse(value)) return undefined;
+  const url = new URL(value);
+  return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : undefined;
+}
+
+function withShellSecurityHeaders(pathname: string, response: Response): Response {
+  const framing = OFFICE_PAGE_PATH.test(pathname)
+    ? OFFICE_FRAMING_HEADERS
+    : CONSOLE_FRAMING_HEADERS;
+  for (const [name, value] of Object.entries({ ...SHELL_SECURITY_HEADERS, ...framing })) {
     if (!response.headers.has(name)) response.headers.set(name, value);
   }
   return response;
-}
-
-async function proxyDemoApi(
-  request: Request,
-  incomingUrl: URL,
-  options: DemoApiProxyOptions | undefined,
-): Promise<Response> {
-  if (!options) return new Response("Demo API proxy is not configured", { status: 404 });
-  const suffix = incomingUrl.pathname.slice(DEMO_API_PREFIX.length);
-  if (suffix !== "/healthz" && !suffix.startsWith("/v1/")) {
-    return new Response("Not Found", { status: 404 });
-  }
-  // Opengeni API route segments never require percent encoding. Reject it so
-  // a second URL parser cannot turn a double-encoded dot segment into a path
-  // outside the admitted /v1 or /healthz surface.
-  if (suffix.includes("%")) {
-    return new Response("Bad Request", { status: 400 });
-  }
-  const origin = request.headers.get("origin");
-  if (origin && origin !== incomingUrl.origin) {
-    return new Response("Forbidden", { status: 403 });
-  }
-
-  const target = new URL(
-    `${suffix}${incomingUrl.search}`,
-    normalizedBaseUrl(options.targetBaseUrl),
-  );
-  const headers = new Headers(request.headers);
-  stripHopByHopHeaders(headers);
-  for (const name of [
-    "authorization",
-    "content-length",
-    "forwarded",
-    "host",
-    "x-forwarded-for",
-    "x-forwarded-host",
-    "x-forwarded-port",
-    "x-forwarded-proto",
-    "x-opengeni-access-key",
-    "x-real-ip",
-  ]) {
-    headers.delete(name);
-  }
-  for (const [name, value] of new Headers(options.credentialHeaders)) {
-    headers.set(name, value);
-  }
-  // Bun's fetch transparently decodes compressed upstream responses. Ask for
-  // the identity representation so the streamed body and response metadata
-  // agree even before the defensive response-header normalization below.
-  headers.set("accept-encoding", "identity");
-  headers.set("x-forwarded-host", incomingUrl.host);
-  headers.set("x-forwarded-proto", incomingUrl.protocol.slice(0, -1));
-
-  const body = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
-  try {
-    const upstream = await (options.fetch ?? fetch)(target, {
-      method: request.method,
-      headers,
-      ...(body ? { body } : {}),
-      redirect: "manual",
-      signal: request.signal,
-    });
-    const responseHeaders = new Headers(upstream.headers);
-    stripHopByHopHeaders(responseHeaders);
-    // A fetch implementation may retain the upstream representation headers
-    // after transparently decoding its body. Forwarding those stale headers
-    // makes browsers attempt a second decompression and fail before the SDK can
-    // read even an ordinary JSON error response.
-    if (request.method !== "HEAD") {
-      responseHeaders.delete("content-encoding");
-      responseHeaders.delete("content-length");
-    }
-    responseHeaders.set("cache-control", "no-store");
-    return new Response(request.method === "HEAD" ? null : upstream.body, {
-      status: upstream.status,
-      statusText: upstream.statusText,
-      headers: responseHeaders,
-    });
-  } catch {
-    return new Response("Demo API upstream unavailable", { status: 502 });
-  }
-}
-
-function stripHopByHopHeaders(headers: Headers): void {
-  for (const name of headers.get("connection")?.split(",") ?? []) {
-    const normalized = name.trim();
-    if (HTTP_FIELD_NAME_PATTERN.test(normalized)) headers.delete(normalized);
-  }
-  for (const name of HOP_BY_HOP_HEADERS) headers.delete(name);
-}
-
-function normalizedBaseUrl(value: string): string {
-  const normalized = value.endsWith("/") ? value : `${value}/`;
-  const url = new URL(normalized);
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("OPENGENI_DEMO_API_URL must use http or https");
-  }
-  return url.toString();
-}
-
-export function demoApiProxyFromEnvironment(
-  env: Record<string, string | undefined> = process.env,
-  readCredentialFile: (path: string) => string | undefined = readDemoCredentialFile,
-): DemoApiProxyOptions | undefined {
-  const targetBaseUrl = env.OPENGENI_DEMO_API_URL?.trim();
-  if (!targetBaseUrl) return undefined;
-  // Validate eagerly so a malformed deployment value fails at process startup
-  // instead of turning each demo request into an unhandled URL exception.
-  normalizedBaseUrl(targetBaseUrl);
-  const credentialHeaders = new Headers();
-  const apiKeyName = ["OPENGENI", "DEMO", "API", "KEY"].join("_");
-  const accessKeyName = ["OPENGENI", "DEMO", "ACCESS", "KEY"].join("_");
-  const credentialsDirectory = env.OPENGENI_DEMO_CREDENTIALS_DIR?.trim();
-  const bearerValue =
-    env[apiKeyName]?.trim() ||
-    (credentialsDirectory
-      ? readCredentialFile(resolve(credentialsDirectory, "api-key"))
-      : undefined);
-  const accessValue =
-    env[accessKeyName]?.trim() ||
-    (credentialsDirectory
-      ? readCredentialFile(resolve(credentialsDirectory, "access-key"))
-      : undefined);
-  if (bearerValue) credentialHeaders.set("authorization", ["Bearer", bearerValue].join(" "));
-  if (accessValue) credentialHeaders.set("x-opengeni-access-key", accessValue);
-  return {
-    targetBaseUrl,
-    ...(bearerValue || accessValue ? { credentialHeaders } : {}),
-  };
-}
-
-function readDemoCredentialFile(path: string): string | undefined {
-  try {
-    return readFileSync(path, "utf8").trim() || undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function safePath(root: string, pathname: string): string | null {
@@ -490,10 +489,13 @@ if (import.meta.main) {
     hostname,
     port,
     fetch: createWebHandler(undefined, {
-      demoApiProxy: demoApiProxyFromEnvironment(),
       publicOrigin: publicWebOriginFromEnvironment(),
       officePublisher: officeManifestPublisherFromEnvironment(),
       previousAssetRoots: previousAssetRootsFromEnvironment(),
+      noindex: noindexFromEnvironment(),
+      contentSecurity: loadContentSecuritySources({
+        apiBaseUrl: contentSecurityApiUrlFromEnvironment(),
+      }),
     }),
   });
   // As a container's PID 1 the process gets no default SIGTERM action, so stop

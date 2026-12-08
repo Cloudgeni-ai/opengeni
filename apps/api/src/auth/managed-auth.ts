@@ -1,12 +1,37 @@
+import { betterAuthLogArguments, betterAuthLogText } from "./better-auth-log";
+import {
+  MANAGED_AUTH_NEW_PASSWORD_FIELDS,
+  ManagedAuthPasswordCompromisedError,
+  managedAuthBreachedPasswordCheckEnabled,
+  managedAuthPasswordBreached,
+  type PasswordBreachLookup,
+} from "./password-breach";
+import { heedeoSignupAdmission, recordHeedeoSignupAfterCreate } from "./heedeo-signup";
 import { requireSignupChallenge } from "./signup-challenge";
-import { canonicalPublicOrigin, managedUserEmailAllowed, type Settings } from "@opengeni/config";
+import {
+  createDatabaseFirstAccountSetupGate,
+  firstAccountSetupCodeMatches,
+  ManagedAuthSetupCodeRequiredError,
+  type FirstAccountSetupGate,
+} from "./first-account-setup";
+import {
+  canonicalPublicOrigin,
+  managedUserEmailAdmission,
+  managedUserEmailAllowed,
+  managedUserEmailDomainAllowed,
+  type Settings,
+} from "@opengeni/config";
 import {
   MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE,
   MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE,
   MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE,
+  MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY_CODE,
 } from "@opengeni/contracts";
+import { ManagedSignInProvider } from "@opengeni/contracts/managed-sign-in-methods";
+import { isConsoleHostname } from "@opengeni/contracts/console-sign-in";
 import {
   configureManagedUserAdmission,
+  configureManagedUserDomainAdmission,
   recordManagedAuthLoggedFailure,
   type ManagedAuth,
   type ManagedEmailMessage,
@@ -21,6 +46,7 @@ import type {
 import {
   databasePasswordFileOptions,
   ensureManagedAccessForUser,
+  isEntraSsoDomain,
   logDatabaseCredentialEvent,
   observeDatabaseCredentialEvents,
   rotatingDatabasePasswordFor,
@@ -49,10 +75,28 @@ import {
   MANAGED_AUTH_BETTER_AUTH_RATE_LIMIT_RULES,
 } from "./managed-auth-rate-limits";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
+import { managedAuthSecretOptions } from "./managed-auth-secret-rotation";
+import { managedAppleProviderOptions } from "./apple-sign-in";
+import { managedMicrosoftProviderOptions } from "./microsoft-sign-in";
+import {
+  admitEntraSsoSession,
+  admitMicrosoftLink,
+  completeEntraSsoSignIn,
+} from "./entra-sso-sign-in";
 import {
   createManagedAuthNewSignupsGate,
   type ManagedAuthNewSignupsGate,
 } from "./new-signups-gate";
+import {
+  currentManagedSignUpPasswordHash,
+  invalidManagedVerificationLink,
+  managedSignUpOfVerificationRequest,
+  managedSignUpRequestFields,
+  managedSignUpVerificationClaims,
+  refuseChangeEmailVerificationLink,
+  replaceManagedSignUpPassword,
+  verifyManagedSignUpEmail,
+} from "./managed-sign-up-verification";
 import { createSignupFunnelMetrics } from "./signup-funnel-metrics";
 import {
   currentManagedAuthProviderId,
@@ -137,14 +181,99 @@ export class ManagedAuthSignupEmailNotAllowedError extends APIError {
 
 /** True when the user-create hook refuses only because the address isn't on the allowed list. */
 export function managedAuthSignupEmailNotAllowed(
-  settings: Pick<Settings, "allowedUserEmails"> &
+  settings: Pick<Settings, "allowedUserEmails" | "allowedUserEmailDomains"> &
     Partial<Pick<Settings, "managedAuthNewSignupsEnabled">>,
   email: unknown,
 ): boolean {
   return (
     settings.managedAuthNewSignupsEnabled !== false &&
-    !managedUserEmailAllowed(settings.allowedUserEmails, email)
+    managedUserEmailAdmission(settings, email) === false
   );
+}
+
+/**
+ * Thrown when a deployment that creates new accounts only with Microsoft
+ * sign-in (`OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY`) is asked to create one
+ * another way. Better Auth returns it as `403 { code: "SIGNUP_MICROSOFT_ONLY" }`;
+ * an OAuth callback redirects with `error=signup_microsoft_only`.
+ */
+export class ManagedAuthSignupMicrosoftOnlyError extends APIError {
+  constructor() {
+    super("FORBIDDEN", {
+      code: MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY_CODE,
+      message: "signup microsoft only",
+    });
+  }
+}
+
+/**
+ * The deployment's sign-up rules for one new account, beyond the address list.
+ *
+ * - The first account, made with the setup code (`firstAccountSetup` with
+ *   email sign-up), is the person who installed it: the rules below don't
+ *   apply to it.
+ * - With Microsoft-only sign-up, any other method is refused.
+ * - An address admitted only by its domain needs proof from the domain's own
+ *   identity provider that whoever signs up owns it: Microsoft or Google with
+ *   a verified email, or email sign-up with email verification on. GitHub,
+ *   Apple and passkey never admit a domain match: an address verified there
+ *   once stays verified after its owner leaves the company. Where Microsoft
+ *   is set up, the refusal says to use it. While no account exists, only the
+ *   setup code or a listed address can make the first one.
+ */
+export function managedAuthSignupRuleRefusal(
+  settings: Pick<Settings, "allowedUserEmails" | "environment"> &
+    Partial<
+      Pick<
+        Settings,
+        | "allowedUserEmailDomains"
+        | "managedAuthSignUpMicrosoftOnly"
+        | "managedAuthRequireEmailVerification"
+        | "managedAuthMicrosoftClientId"
+      >
+    >,
+  input: {
+    email: unknown;
+    providerId: string;
+    firstAccountSetup: boolean;
+    emailVerified?: boolean;
+  },
+): "email_not_allowed" | "microsoft_only" | undefined {
+  const admission = managedUserEmailAdmission(settings, input.email);
+  if (admission === false) return "email_not_allowed";
+  const setupCodeAccount = input.firstAccountSetup && input.providerId === "credential";
+  if (setupCodeAccount) return undefined;
+  if (settings.managedAuthSignUpMicrosoftOnly && input.providerId !== "microsoft") {
+    return "microsoft_only";
+  }
+  if (admission !== "domain") return undefined;
+  if (input.firstAccountSetup) return "email_not_allowed";
+  if (input.providerId === "microsoft" || input.providerId === "google") {
+    return input.emailVerified === false ? "email_not_allowed" : undefined;
+  }
+  if (input.providerId === "credential" && managedAuthRequiresEmailVerification(settings)) {
+    return undefined;
+  }
+  return settings.managedAuthMicrosoftClientId ? "microsoft_only" : "email_not_allowed";
+}
+
+/**
+ * Whether Google vouches for the address. One the deployment admits only by
+ * its domain needs a Google Workspace account (`hd`, the Workspace's primary
+ * domain, so it may differ for an address on a secondary domain; a Workspace
+ * address is always on a domain its organization verified). A consumer Google
+ * account made with a company address stays verified after its owner leaves.
+ */
+export function managedGoogleEmailVerified(
+  settings: {
+    allowedUserEmails?: readonly string[] | undefined;
+    allowedUserEmailDomains?: readonly string[] | undefined;
+  },
+  profile: { email?: unknown; email_verified?: unknown; hd?: unknown },
+): boolean {
+  if (profile.email_verified !== true) return false;
+  if (managedUserEmailAdmission(settings, profile.email) !== "domain") return true;
+  return typeof profile.hd === "string" && profile.hd.trim() !== "";
 }
 
 /**
@@ -172,14 +301,14 @@ export class ManagedAuthSignInEmailNotAllowedError extends APIError {
  * back whether the password was right, wrong, or the account doesn't exist.
  */
 export function managedAuthSignInEmailNotAllowed(
-  settings: Pick<Settings, "allowedUserEmails">,
+  settings: Pick<Settings, "allowedUserEmails" | "allowedUserEmailDomains">,
   email: unknown,
 ): boolean {
   return (
     settings.allowedUserEmails !== undefined &&
     typeof email === "string" &&
     email.trim() !== "" &&
-    !managedUserEmailAllowed(settings.allowedUserEmails, email)
+    managedUserEmailAdmission(settings, email) === false
   );
 }
 
@@ -199,16 +328,57 @@ export function managedAuthOAuthCallbackRefusal(error: unknown, path: string | u
   return new APIError(error.status, { code: message.split(" ").join("_"), message });
 }
 
+/**
+ * The Microsoft OAuth callback itself, where Microsoft has just signed the
+ * person in. Console and app handoffs run under the original session's
+ * provider but never on this path.
+ */
+export function isMicrosoftOAuthCallback(
+  context: { path?: string | undefined; params?: unknown } | null | undefined,
+): boolean {
+  const params = context?.params as { id?: unknown } | undefined;
+  return (
+    currentManagedAuthProviderId() === "microsoft" &&
+    Boolean(context?.path?.startsWith("/callback/")) &&
+    params?.id === "microsoft"
+  );
+}
+
 export function managedAuthUserCreateAdmission(
   settings: Pick<Settings, "environment" | "allowedUserEmails"> &
-    Partial<Pick<Settings, "managedAuthNewSignupsEnabled" | "managedAuthRequireEmailVerification">>,
+    Partial<
+      Pick<
+        Settings,
+        | "managedAuthNewSignupsEnabled"
+        | "managedAuthRequireEmailVerification"
+        | "allowedUserEmailDomains"
+        | "managedAuthSignUpMicrosoftOnly"
+        | "managedAuthMicrosoftClientId"
+      >
+    >,
   user: { emailVerified: boolean } & Record<string, unknown>,
   providerId: string,
+  firstAccountSetup = false,
 ): { data: typeof user } | false | undefined {
   // Backstop for every Better Auth user-create path. Invited-user account
   // setup does not create users through Better Auth, so it is unaffected.
   if (settings.managedAuthNewSignupsEnabled === false) return false;
-  if (!managedUserEmailAllowed(settings.allowedUserEmails, user.email)) return false;
+  if (
+    !managedUserEmailAllowed(settings.allowedUserEmails, user.email) &&
+    !managedUserEmailDomainAllowed(settings.allowedUserEmailDomains, user.email)
+  ) {
+    return false;
+  }
+  if (
+    managedAuthSignupRuleRefusal(settings, {
+      email: user.email,
+      providerId,
+      firstAccountSetup,
+      emailVerified: user.emailVerified,
+    })
+  ) {
+    return false;
+  }
   // `.invalid` addresses (RFC 2606) reach no one. Only passkey sign-up stores
   // one, as the placeholder of an account without an email address; an
   // account created any other way with such an address would pass for one.
@@ -256,20 +426,23 @@ export async function verifyManagedAuthPassword(password: string, hash: string):
 type ManagedAuthPoolObservability = Pick<Observability, "warn" | "incrementCounter">;
 
 /**
- * Better Auth's default console output, plus handing logged failures to the
+ * Better Auth's console output with every argument projected through
+ * `betterAuthLogArguments`, so request bodies, tokens, links and addresses
+ * never reach the log. The raw failures still go, in process only, to the
  * session-lookup boundary so a lost database connection behind its generic
  * INTERNAL_SERVER_ERROR stays recognizable (see `withManagedAuthSessionLookup`).
  */
-function logBetterAuthMessage(
+export function logBetterAuthMessage(
   level: "debug" | "info" | "warn" | "error",
   message: string,
   ...args: unknown[]
 ): void {
   if (level === "error") recordManagedAuthLoggedFailure(args);
-  const line = `${new Date().toISOString()} ${level.toUpperCase()} [Better Auth]: ${message}`;
-  if (level === "error") console.error(line, ...args);
-  else if (level === "warn") console.warn(line, ...args);
-  else console.log(line, ...args);
+  const line = `${new Date().toISOString()} ${level.toUpperCase()} [Better Auth]: ${betterAuthLogText(String(message))}`;
+  const logged = betterAuthLogArguments(args);
+  if (level === "error") console.error(line, ...logged);
+  else if (level === "warn") console.warn(line, ...logged);
+  else console.log(line, ...logged);
 }
 
 /**
@@ -287,6 +460,40 @@ export const MANAGED_AUTH_DATABASE_POOL_OPTIONS = {
   maxLifetimeSeconds: 1_800,
   keepAlive: true,
 } as const satisfies PoolConfig;
+
+// libpq's encrypt-without-verifying modes, which plain `pg` reads as
+// verify-full. Every other mode keeps `pg`'s reading: `verify-ca` without a URL
+// CA would throw under libpq compatibility, and a URL CA keeps full
+// verification as before.
+const UNVERIFIED_LIBPQ_SSL_MODES = new Set(["prefer", "require"]);
+
+/**
+ * The connection fields of OPENGENI_DATABASE_URL for Better Auth's `pg` pool,
+ * reading `sslmode=require` and `prefer` as libpq and the application's own
+ * database pools do: encrypt without verifying the server certificate. Plain
+ * `pg` would verify them, so a URL the rest of Opengeni connects with would
+ * fail sign-in against a private CA such as Amazon RDS's. `verify-ca` and
+ * `verify-full` still verify (trust a private CA with NODE_EXTRA_CA_CERTS). A
+ * URL that sets `uselibpqcompat` or `sslrootcert`, or uses `pg`'s own
+ * `sslmode=no-verify`, keeps `pg`'s reading.
+ */
+export function managedAuthConnectionConfig(databaseUrl: string): PoolConfig {
+  let query: URLSearchParams | null = null;
+  try {
+    query = new URL(databaseUrl).searchParams;
+  } catch {
+    // Not a URL `pg-connection-string` reads with query parameters.
+  }
+  const libpq =
+    query !== null &&
+    !query.has("uselibpqcompat") &&
+    !query.has("sslrootcert") &&
+    UNVERIFIED_LIBPQ_SSL_MODES.has(query.get("sslmode") ?? "");
+  return parseConnectionString(
+    databaseUrl,
+    libpq ? { useLibpqCompat: true } : undefined,
+  ) as unknown as PoolConfig;
+}
 
 /**
  * Better Auth's `pg` pool. When the server closes a connection (a restart,
@@ -318,11 +525,11 @@ export function createManagedAuthDatabasePool(
           // function, so pass the parsed fields instead, merged the way `pg`
           // merges them, with the file-backed password read on every new
           // connection.
-          ...(parseConnectionString(databaseUrl) as unknown as PoolConfig),
+          ...managedAuthConnectionConfig(databaseUrl),
           password: () => credential.password(),
           Client: rotatingPasswordClient(credential) as unknown as PoolConfig["Client"],
         }
-      : { connectionString: databaseUrl, ...MANAGED_AUTH_DATABASE_POOL_OPTIONS },
+      : { ...managedAuthConnectionConfig(databaseUrl), ...MANAGED_AUTH_DATABASE_POOL_OPTIONS },
   );
   if (credential) retryConnectAfterAuthenticationFailure(pool, credential);
   const checkedOut = new WeakSet<object>();
@@ -444,6 +651,11 @@ export function createManagedAuth(
   options: {
     observability?: ManagedAuthPoolObservability;
     newSignupsGate?: ManagedAuthNewSignupsGate;
+    firstAccountSetupGate?: FirstAccountSetupGate;
+    /** Breached-password lookup; Have I Been Pwned unless a test replaces it. */
+    passwordBreachLookup?: PasswordBreachLookup;
+    /** Heedeo signup scoring's HTTP client; fetch unless a test replaces it. */
+    heedeoFetcher?: typeof fetch;
   } = {},
 ): ManagedAuth | null {
   if (settings.productAccessMode !== "managed") {
@@ -463,14 +675,21 @@ export function createManagedAuth(
   // The deployment ceiling is static Better Auth configuration; the runtime
   // switch is checked per user create in the hook below.
   const newSignupsSocialProviderOptions = managedAuthSocialSignupOptions(settings);
+  const apple = managedAppleProviderOptions(settings, newSignupsSocialProviderOptions);
+  const microsoft = managedMicrosoftProviderOptions(settings, newSignupsSocialProviderOptions, {
+    ssoDomain: (email) => isEntraSsoDomain(db, email),
+    domainAdmissionOnly: (email) => managedUserEmailAdmission(settings, email) === "domain",
+  });
   const newSignupsGate =
     options.newSignupsGate ??
     createManagedAuthNewSignupsGate({ db, settings, observability: options.observability });
+  const firstAccountSetupGate =
+    options.firstAccountSetupGate ?? createDatabaseFirstAccountSetupGate(db, settings);
   const auth = betterAuth({
     appName: "Opengeni",
     baseURL: betterAuthBaseUrl(settings),
     basePath: "/v1/auth",
-    secret: settings.betterAuthSecret,
+    ...managedAuthSecretOptions(settings),
     database: {
       dialect: new PostgresDialect({ pool }),
       type: "postgres",
@@ -488,7 +707,31 @@ export function createManagedAuth(
       before: createManagedAuthEmailThrottleHook(
         db,
         settings.betterAuthSecret ?? MANAGED_AUTH_EMAIL_THROTTLE_FALLBACK_KEY,
-        async ({ path, body }) => {
+        async ({ path, body, query }) => {
+          if (path === "/verify-email") {
+            refuseChangeEmailVerificationLink((query as { token?: unknown } | undefined)?.token);
+            return;
+          }
+          // A new password found in a breach is refused before Better Auth
+          // hashes it (sign-up, including a repeated unverified sign-up, and
+          // password reset).
+          const newPasswordField = Object.hasOwn(MANAGED_AUTH_NEW_PASSWORD_FIELDS, path)
+            ? MANAGED_AUTH_NEW_PASSWORD_FIELDS[path]!
+            : null;
+          const newPassword = newPasswordField
+            ? (body as Record<string, unknown> | undefined)?.[newPasswordField]
+            : undefined;
+          if (
+            typeof newPassword === "string" &&
+            (await managedAuthPasswordBreached(newPassword, {
+              enabled: managedAuthBreachedPasswordCheckEnabled(settings),
+              ...(options.passwordBreachLookup ? { lookup: options.passwordBreachLookup } : {}),
+              onUnavailable: (reason) =>
+                options.observability?.warn("Breached-password lookup unavailable", { reason }),
+            }))
+          ) {
+            throw new ManagedAuthPasswordCompromisedError();
+          }
           // An address the deployment doesn't allow can never get a session,
           // so email sign-in says so before the password is checked: the
           // answer is the same for a right or wrong password. The session
@@ -512,6 +755,20 @@ export function createManagedAuth(
           if (typeof email === "string" && managedAuthSignupEmailNotAllowed(settings, email)) {
             throw new ManagedAuthSignupEmailNotAllowedError();
           }
+          const firstAccountSetup = await firstAccountSetupGate.required();
+          if (
+            firstAccountSetup &&
+            !firstAccountSetupCodeMatches(settings, (body as { setupCode?: unknown })?.setupCode)
+          ) {
+            throw new ManagedAuthSetupCodeRequiredError();
+          }
+          const refusal = managedAuthSignupRuleRefusal(settings, {
+            email,
+            providerId: "credential",
+            firstAccountSetup,
+          });
+          if (refusal === "microsoft_only") throw new ManagedAuthSignupMicrosoftOnlyError();
+          if (refusal === "email_not_allowed") throw new ManagedAuthSignupEmailNotAllowedError();
           if (!(await newSignupsGate.signupsOpen())) throw new ManagedAuthNewSignupsPausedError();
         },
       ),
@@ -534,6 +791,8 @@ export function createManagedAuth(
       ...(splitCsv(settings.betterAuthAllowedHosts).length > 0
         ? { trustedProxyHeaders: true }
         : {}),
+      // Unset keeps Better Auth's own cookie names, so existing sessions stay valid.
+      ...(settings.betterAuthCookiePrefix ? { cookiePrefix: settings.betterAuthCookiePrefix } : {}),
       ...(settings.betterAuthCookieDomain
         ? {
             crossSubDomainCookies: {
@@ -580,6 +839,12 @@ export function createManagedAuth(
         updatedAt: "updated_at",
       },
       additionalFields: {
+        nativeAppPlatform: {
+          type: "string",
+          fieldName: "native_app_platform",
+          input: false,
+          required: false,
+        },
         identityId: {
           type: "string",
           fieldName: "identity_id",
@@ -619,6 +884,13 @@ export function createManagedAuth(
           input: false,
           returned: false,
         },
+        microsoftTenantId: {
+          type: "string",
+          fieldName: "microsoft_tenant_id",
+          input: false,
+          returned: false,
+          required: false,
+        },
       },
     },
     account: {
@@ -653,12 +925,19 @@ export function createManagedAuth(
       storeStateStrategy: "database",
     },
     socialProviders: {
+      ...(apple ? { apple } : {}),
+      ...(microsoft ? { microsoft } : {}),
       ...(settings.managedAuthGoogleClientId && settings.managedAuthGoogleClientSecret
         ? {
             google: {
               clientId: settings.managedAuthGoogleClientId,
               clientSecret: settings.managedAuthGoogleClientSecret,
               prompt: "select_account" as const,
+              mapProfileToUser: (profile: {
+                email?: unknown;
+                email_verified?: unknown;
+                hd?: unknown;
+              }) => ({ emailVerified: managedGoogleEmailVerified(settings, profile) }),
               ...newSignupsSocialProviderOptions,
             },
           }
@@ -692,9 +971,29 @@ export function createManagedAuth(
       // Non-local deployments require verification unless explicitly overridden.
       requireEmailVerification,
       revokeSessionsOnPasswordReset: true,
-      onExistingUserSignUp: async ({ user }) => {
+      onExistingUserSignUp: async ({ user }, request) => {
         if (requireEmailVerification && !user.emailVerified) {
-          const url = await verificationUrl(settings, user.email);
+          // The newest sign-up for an unverified address replaces its
+          // password, and only its link verifies the address (see
+          // managed-sign-up-verification.ts).
+          const { password, callbackURL } = await managedSignUpRequestFields(request);
+          const context = await auth.$context;
+          const passwordHash =
+            password === null
+              ? await currentManagedSignUpPasswordHash(pool, user.id)
+              : await replaceManagedSignUpPassword(pool, {
+                  userId: user.id,
+                  passwordHash: await context.password.hash(password),
+                });
+          // No password to activate: no link could verify this account.
+          if (passwordHash === "verified" || passwordHash === null) return;
+          const url = await verificationUrl(
+            settings,
+            request,
+            user.email,
+            managedSignUpVerificationClaims(context.secret, user.id, passwordHash),
+            callbackURL ?? "/",
+          );
           await sendManagedAuthEmail(
             managedEmailTransport,
             emailVerificationMessage(user.email, url),
@@ -718,11 +1017,40 @@ export function createManagedAuth(
       // bind sign-in to an isolated browser transaction, and the provider
       // session this would create is discarded there by design.
       autoSignInAfterVerification: settings.managedAuthSessionSetMode === "legacy",
-      sendVerificationEmail: async ({ user, url }) => {
+      // A link Better Auth builds (sign-up, resend) keeps its address and
+      // callback, with a token bound to the password the account holds now,
+      // like a repeated sign-up's.
+      sendVerificationEmail: async ({ user, url: providerUrl }) => {
+        const { secret } = await auth.$context;
+        const passwordHash = await currentManagedSignUpPasswordHash(pool, user.id);
+        // No password to activate: no link could verify this account.
+        if (!passwordHash) return;
+        const url = new URL(providerUrl);
+        url.searchParams.set(
+          "token",
+          await createEmailVerificationToken(
+            secret,
+            user.email,
+            undefined,
+            undefined,
+            managedSignUpVerificationClaims(secret, user.id, passwordHash),
+          ),
+        );
         await sendManagedAuthEmail(
           managedEmailTransport,
-          emailVerificationMessage(user.email, url),
+          emailVerificationMessage(user.email, url.toString()),
         );
+      },
+      // Only the newest sign-up's link verifies the address, keeping that
+      // sign-up's password; an earlier link, or any link for an account
+      // without a password, is refused like an invalid one.
+      beforeEmailVerification: async (user, request) => {
+        const outcome = await verifyManagedSignUpEmail(pool, {
+          secret: (await auth.$context).secret,
+          userId: user.id,
+          signUp: managedSignUpOfVerificationRequest(request),
+        });
+        if (outcome === "refused") throw invalidManagedVerificationLink(request);
       },
       afterEmailVerification: async (user) => {
         funnel?.recordEmailVerified();
@@ -738,17 +1066,29 @@ export function createManagedAuth(
     databaseHooks: {
       account: {
         create: {
-          before: async (account) => ({
-            data: {
-              ...account,
-              ...(currentManagedSignInConnectIntent()
-                ? { managedLinkIntentId: currentManagedSignInConnectIntent() }
-                : {}),
-            },
-          }),
+          before: async (account, context) => {
+            if (account.providerId === "microsoft" && typeof account.userId === "string") {
+              try {
+                await admitMicrosoftLink(db, {
+                  authUserId: account.userId,
+                  microsoftAccountId: String(account.accountId),
+                });
+              } catch (error) {
+                throw managedAuthOAuthCallbackRefusal(error, context?.path);
+              }
+            }
+            return {
+              data: {
+                ...account,
+                ...(currentManagedSignInConnectIntent()
+                  ? { managedLinkIntentId: currentManagedSignInConnectIntent() }
+                  : {}),
+              },
+            };
+          },
           after: async (account) => {
             if (
-              !["google", "github"].includes(account.providerId) ||
+              !ManagedSignInProvider.safeParse(account.providerId).success ||
               currentManagedSignInConnectIntent()
             )
               return;
@@ -767,7 +1107,11 @@ export function createManagedAuth(
               const user = result.rows[0];
               // opengeni-ops proves staging candidates by these exact checks
               // (release/staging-admission-source.ts); keep their wording.
-              if (user && !managedUserEmailAllowed(settings.allowedUserEmails, user.email)) {
+              if (
+                user &&
+                !managedUserEmailAllowed(settings.allowedUserEmails, user.email) &&
+                !managedUserEmailDomainAllowed(settings.allowedUserEmailDomains, user.email)
+              ) {
                 throw managedAuthOAuthCallbackRefusal(
                   new ManagedAuthSignInEmailNotAllowedError(),
                   context?.path,
@@ -776,6 +1120,23 @@ export function createManagedAuth(
               if (!user?.email_verified) return false;
             }
             const providerId = currentManagedAuthProviderId();
+            // Entra SSO: Require SSO and a paused person (docs/entra-sso.md).
+            // A discarded provider session never becomes a sign-in.
+            let sso: { microsoftTenantId?: string } = {};
+            if (!shouldDiscardCurrentManagedAuthProviderSession()) {
+              try {
+                const admitted = await admitEntraSsoSession(db, {
+                  authUserId: session.userId,
+                  providerId,
+                  freshMicrosoftSignIn: isMicrosoftOAuthCallback(context),
+                });
+                if (admitted.microsoftTenantId) {
+                  sso = { microsoftTenantId: admitted.microsoftTenantId };
+                }
+              } catch (error) {
+                throw managedAuthOAuthCallbackRefusal(error, context?.path);
+              }
+            }
             await ensureCanonicalHumanIdentityForAuthUser(db, session.userId);
             const preflightProjection = await getCanonicalHumanIdentityProjection(
               db,
@@ -821,6 +1182,7 @@ export function createManagedAuth(
                   loginBindingId: recoveryBinding!.id,
                   loginBindingRevision: recoveryBinding!.revision,
                   managedAuthLoginTransactionId: currentManagedAuthAttemptId(),
+                  ...sso,
                 },
               };
             }
@@ -861,13 +1223,23 @@ export function createManagedAuth(
                 loginBindingId: exactBinding.id,
                 loginBindingRevision: exactBinding.revision,
                 managedAuthLoginTransactionId: currentManagedAuthAttemptId(),
+                ...sso,
               },
             };
           },
-          after: async (session) => {
+          after: async (session, context) => {
             funnel?.recordSignIn();
             recordCurrentManagedAuthSession(session.id);
-            if (!shouldDiscardCurrentManagedAuthProviderSession()) return;
+            if (!shouldDiscardCurrentManagedAuthProviderSession()) {
+              if (isMicrosoftOAuthCallback(context)) {
+                await completeEntraSsoSignIn(
+                  db,
+                  { authUserId: session.userId, name: null },
+                  (message, attributes) => options.observability?.warn(message, attributes),
+                );
+              }
+              return;
+            }
             await db.execute(sql`delete from auth_sessions where id = ${session.id}`);
           },
         },
@@ -876,14 +1248,28 @@ export function createManagedAuth(
         create: {
           before: async (user, context) => {
             try {
+              const providerId = currentManagedAuthProviderId();
+              const firstAccountSetup = await firstAccountSetupGate.required();
               const admission = managedAuthUserCreateAdmission(
                 settings,
                 user,
-                currentManagedAuthProviderId(),
+                providerId,
+                firstAccountSetup,
               );
               if (admission === false) {
-                if (managedAuthSignupEmailNotAllowed(settings, user.email)) {
-                  throw new ManagedAuthSignupEmailNotAllowedError();
+                if (settings.managedAuthNewSignupsEnabled !== false) {
+                  const refusal = managedAuthSignupRuleRefusal(settings, {
+                    email: user.email,
+                    providerId,
+                    firstAccountSetup,
+                    emailVerified: user.emailVerified,
+                  });
+                  if (refusal === "email_not_allowed") {
+                    throw new ManagedAuthSignupEmailNotAllowedError();
+                  }
+                  if (refusal === "microsoft_only") {
+                    throw new ManagedAuthSignupMicrosoftOnlyError();
+                  }
                 }
                 return false;
               }
@@ -893,12 +1279,29 @@ export function createManagedAuth(
               // After the refusals a retry can't fix, so a social click that
               // skipped the challenge while sign-ups are paused says so.
               requireSignupChallenge(settings);
+              // Heedeo scoring last, just before the account exists. Fails
+              // open; only enforce mode refuses, with the generic refusal.
+              if (
+                (await heedeoSignupAdmission({
+                  settings,
+                  db,
+                  user,
+                  providerId,
+                  ...(options.heedeoFetcher ? { fetcher: options.heedeoFetcher } : {}),
+                  warn: (message, attributes) => options.observability?.warn(message, attributes),
+                })) === "refuse"
+              ) {
+                return false;
+              }
               return admission;
             } catch (error) {
               throw managedAuthOAuthCallbackRefusal(error, context?.path);
             }
           },
           after: async (user, context) => {
+            recordHeedeoSignupAfterCreate(db, user.id, (message, attributes) =>
+              options.observability?.warn(message, attributes),
+            );
             await funnel?.recordSignUp(context);
             if (!user.emailVerified) return;
             await ensureManagedAccessForUser(db, {
@@ -914,16 +1317,19 @@ export function createManagedAuth(
     },
   }) as ManagedAuth;
   configureManagedUserAdmission(auth, settings.allowedUserEmails);
+  configureManagedUserDomainAdmission(auth, settings.allowedUserEmailDomains);
   return auth;
 }
 
 export type ManagedAuthOAuthAttempt = {
   transactionId: string;
-  provider: "google" | "github";
+  provider: ManagedSignInProvider;
   authorityHash: string;
   transactionSecretHash: string;
   expectedGeneration: string;
   expectedActorEpoch: string;
+  /** The public origin sign-in started from and returns to (the app's or Console's). */
+  returnOrigin: string;
 };
 
 /**
@@ -951,11 +1357,16 @@ export async function findManagedAuthOAuthState(
 export async function resolveManagedAuthOAuthAttempt(
   auth: ManagedAuth,
   request: Request,
-  provider: "google" | "github",
-  publicBaseUrl: string,
+  provider: ManagedSignInProvider,
+  /** The public base URL, or every public origin sign-in may start from. */
+  publicOrigins: string | readonly string[],
 ): Promise<ManagedAuthOAuthAttempt | null> {
-  const expectedOrigin = canonicalPublicOrigin(publicBaseUrl);
-  if (!expectedOrigin) return null;
+  const expectedOrigins = new Set(
+    (typeof publicOrigins === "string" ? [publicOrigins] : publicOrigins).flatMap(
+      (candidate) => canonicalPublicOrigin(candidate) ?? [],
+    ),
+  );
+  if (expectedOrigins.size === 0) return null;
   const state = new URL(request.url).searchParams.get("state");
   if (!state) return null;
   const verification = await findManagedAuthOAuthState(auth, state);
@@ -991,9 +1402,13 @@ export async function resolveManagedAuthOAuthAttempt(
   }
   const callbackURL = typeof stateData.callbackURL === "string" ? stateData.callbackURL : null;
   const errorURL = typeof stateData.errorURL === "string" ? stateData.errorURL : null;
+  // Both returns go back to the one origin the sign-in started from.
+  const expectedOrigin =
+    callbackURL && URL.canParse(callbackURL) ? new URL(callbackURL).origin : "";
   if (
     !callbackURL ||
     !errorURL ||
+    !expectedOrigins.has(expectedOrigin) ||
     !managedAuthOAuthReturnMatches(callbackURL, expectedOrigin, value.transactionId, "complete") ||
     !managedAuthOAuthReturnMatches(errorURL, expectedOrigin, value.transactionId, "error")
   ) {
@@ -1006,6 +1421,7 @@ export async function resolveManagedAuthOAuthAttempt(
     transactionSecretHash: value.transactionSecretHash,
     expectedGeneration: value.expectedGeneration,
     expectedActorEpoch: value.expectedActorEpoch,
+    returnOrigin: expectedOrigin,
   };
 }
 
@@ -1066,6 +1482,90 @@ function betterAuthBaseUrl(settings: Settings) {
   };
 }
 
+/**
+ * The public base URL a browser request reached: its forwarded host when that
+ * host is one of OPENGENI_BETTER_AUTH_ALLOWED_HOSTS (the app's and Opengeni
+ * Console's hosts), otherwise OPENGENI_PUBLIC_BASE_URL. Links in emails sent
+ * for the request use it, so they open on the host the person used.
+ */
+export function managedAuthRequestBaseUrl(
+  settings: Pick<Settings, "publicBaseUrl" | "betterAuthAllowedHosts">,
+  request: Request | undefined,
+): string {
+  const fallback = settings.publicBaseUrl!;
+  if (!request) return fallback;
+  const allowed = new Set(splitCsv(settings.betterAuthAllowedHosts).map((h) => h.toLowerCase()));
+  if (allowed.size === 0) return fallback;
+  const forwarded =
+    request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ??
+    request.headers.get("host")?.trim();
+  const host = forwarded?.toLowerCase();
+  if (!host || !allowed.has(host)) return fallback;
+  const protocol = new URL(fallback).protocol;
+  return `${protocol}//${host}`;
+}
+
+/**
+ * Every public base URL links may open on, the request's own first: the
+ * request's allowed host, OPENGENI_PUBLIC_BASE_URL, then the other allowed hosts.
+ */
+export function managedAuthPublicBaseUrls(
+  settings: Pick<Settings, "publicBaseUrl" | "betterAuthAllowedHosts">,
+  request: Request | undefined,
+): string[] {
+  if (!settings.publicBaseUrl) return [];
+  const protocol = new URL(settings.publicBaseUrl).protocol;
+  return [
+    ...new Set([
+      managedAuthRequestBaseUrl(settings, request),
+      settings.publicBaseUrl,
+      ...splitCsv(settings.betterAuthAllowedHosts).map(
+        (host) => `${protocol}//${host.toLowerCase()}`,
+      ),
+    ]),
+  ];
+}
+
+/** Every browser origin the deployment's sign-in pages are served from. */
+/**
+ * Origins a sign-in may return to: the trusted origins and every allowed
+ * public host (such as Opengeni Console's), so a Google or GitHub sign-in
+ * started on the Console host comes back there.
+ */
+export function managedAuthPublicOrigins(settings: Settings): string[] {
+  const origins = new Set(betterAuthTrustedOrigins(settings));
+  for (const base of managedAuthPublicBaseUrls(settings, undefined)) {
+    origins.add(new URL(base).origin);
+  }
+  return [...origins];
+}
+
+/**
+ * Opengeni Console's own origins: every trusted origin and allowed public host
+ * whose host is a Console host (`console.*` or `*.console.*`), never the app's
+ * own origin. The Console sign-in handoff only ever returns to one of these.
+ */
+export function managedAuthConsoleOrigins(settings: Settings): string[] {
+  if (!settings.publicBaseUrl) return [];
+  const appOrigin = new URL(settings.publicBaseUrl).origin;
+  const appIsHttps = new URL(settings.publicBaseUrl).protocol === "https:";
+  const origins = new Set<string>();
+  for (const candidate of managedAuthPublicOrigins(settings)) {
+    let url: URL;
+    try {
+      url = new URL(candidate);
+    } catch {
+      continue;
+    }
+    if (url.protocol !== "https:" && url.protocol !== "http:") continue;
+    // Handoff codes never travel over plain http from an https deployment.
+    if (appIsHttps && url.protocol !== "https:") continue;
+    if (url.origin === appOrigin || !isConsoleHostname(url.hostname)) continue;
+    origins.add(url.origin);
+  }
+  return [...origins];
+}
+
 function betterAuthTrustedOrigins(settings: Settings): string[] {
   const origins = new Set<string>();
   if (settings.publicBaseUrl) {
@@ -1085,7 +1585,11 @@ export async function sendManagedAuthEmail(
   // account created with only a passkey, can never receive mail.
   if (input.to.toLowerCase().endsWith(".invalid")) return;
   const result = await transport.send({ ...input, from: transport.sender });
-  if (result.status !== "sent") throw new Error(`managed email ${result.status}`);
+  // The transport logs the provider's answer; the bounded errorClass here lets
+  // Better Auth's own error line say which failure it was.
+  if (result.status !== "sent") {
+    throw new Error(`managed email ${result.status}: ${result.errorClass}`);
+  }
 }
 
 // Verification can sign the clicker in (autoSignInAfterVerification), so an
@@ -1101,7 +1605,13 @@ function emailVerificationMessage(to: string, url: string): Omit<ManagedEmailMes
   };
 }
 
-async function verificationUrl(settings: Settings, email: string): Promise<string> {
+async function verificationUrl(
+  settings: Settings,
+  request: Request | undefined,
+  email: string,
+  claims: Record<string, string>,
+  callbackURL: string,
+): Promise<string> {
   if (!settings.betterAuthSecret) {
     throw new Error(
       "OPENGENI_BETTER_AUTH_SECRET is required to send managed auth verification email",
@@ -1110,10 +1620,18 @@ async function verificationUrl(settings: Settings, email: string): Promise<strin
   if (!settings.publicBaseUrl) {
     throw new Error("OPENGENI_PUBLIC_BASE_URL is required to send managed auth verification email");
   }
-  const token = await createEmailVerificationToken(settings.betterAuthSecret, email);
-  const url = new URL("/v1/auth/verify-email", settings.publicBaseUrl);
+  const token = await createEmailVerificationToken(
+    settings.betterAuthSecret,
+    email,
+    undefined,
+    undefined,
+    claims,
+  );
+  // The link opens on the allowed public host the sign-up came from (the app,
+  // or Opengeni Console), so verifying lands where the person started.
+  const url = new URL("/v1/auth/verify-email", managedAuthRequestBaseUrl(settings, request));
   url.searchParams.set("token", token);
-  url.searchParams.set("callbackURL", "/");
+  url.searchParams.set("callbackURL", callbackURL);
   return url.toString();
 }
 

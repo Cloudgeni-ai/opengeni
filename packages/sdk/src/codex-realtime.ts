@@ -1,8 +1,10 @@
+import { domException } from "./dom-compat";
 import type {
   CodexRealtimeVoice,
   CodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse,
 } from "./types";
+import type { PreparedRealtimeWebrtc } from "./realtime-webrtc-preparation";
 
 export type CodexRealtimeNegotiator = (
   request: CodexRealtimeWebrtcRequest,
@@ -36,6 +38,8 @@ export type AcquireCodexRealtimeMicrophoneOptions = {
 };
 
 export type StartCodexRealtimeWebrtcOptions = {
+  /** A caller-owned local offer, consumed once; microphone capture still starts at admission. */
+  prepared?: PreparedRealtimeWebrtc | undefined;
   negotiate: CodexRealtimeNegotiator;
   /** Exact configured provider model expected from the server broker. */
   expectedModel?: CodexRealtimeWebrtcResponse["model"];
@@ -47,6 +51,11 @@ export type StartCodexRealtimeWebrtcOptions = {
   expectedConnectionEpoch: number;
   rotate: boolean;
   signal?: AbortSignal | undefined;
+  /**
+   * @deprecated Ignored and no longer sent. The voice gets the session
+   * agent's own identity and instructions from the server; put voice guidance
+   * in the session or agent instructions instead.
+   */
   instructions?: string | undefined;
   voice?: CodexRealtimeVoice | undefined;
   /** Injectable browser seams make complete SDP negotiation deterministic in tests. */
@@ -56,10 +65,16 @@ export type StartCodexRealtimeWebrtcOptions = {
   onEventsCreated?: ((events: RTCDataChannel) => void) | undefined;
   /** Reuse a caller-owned microphone across transparent connection rotations. */
   media?: MediaStream | undefined;
-  /** Caller-owned audio element for the provider's remote WebRTC track. */
+  /**
+   * Audio element that plays the provider's remote WebRTC track. Without one,
+   * this low-level transport leaves the track to the caller; the realtime
+   * controllers always supply one (see `defaultRealtimeRemoteAudio`).
+   */
   remoteAudio?: HTMLAudioElement | undefined;
   /** Replacement transports defer taking over the shared audio element until promotion. */
   activateRemoteAudio?: boolean | undefined;
+  /** Consume muted incoming-call audio before acceptance to keep playout current. */
+  primeRemoteAudio?: boolean | undefined;
   onAudibleOutputState?: ((state: CodexRealtimeAudibleOutputState) => void) | undefined;
   onMicrophoneEnded?: (() => void) | undefined;
   onConnectionHealth?: ((health: CodexRealtimeConnectionHealth) => void) | undefined;
@@ -81,6 +96,12 @@ export type CodexRealtimeWebrtcSession = {
   retryAudibleOutput(): Promise<boolean>;
   /** Gracefully finish provider output before sealing the durable ledger. */
   drain?(): Promise<void>;
+  /**
+   * Whether reply audio the transport buffered itself is still playing. Only
+   * transports that play buffered audio after the provider finished a turn
+   * implement it; a planned rotation waits until it is false.
+   */
+  outputPlaying?(): boolean;
   /** Idempotently close media, data channel, and peer transport. */
   stop(): void;
 };
@@ -95,8 +116,10 @@ export async function startCodexRealtimeWebrtc(
   options: StartCodexRealtimeWebrtcOptions,
 ): Promise<CodexRealtimeWebrtcSession> {
   throwIfAborted(options.signal);
-  const peerConnection = (options.createPeerConnection ?? defaultPeerConnection)();
-  const events = peerConnection.createDataChannel("oai-events");
+  const prepared = options.prepared?.claim();
+  const peerConnection =
+    prepared?.peerConnection ?? (options.createPeerConnection ?? defaultPeerConnection)();
+  const events = prepared?.events ?? peerConnection.createDataChannel("oai-events");
   try {
     options.onEventsCreated?.(events);
   } catch (error) {
@@ -111,6 +134,7 @@ export async function startCodexRealtimeWebrtc(
   let ownsMedia = false;
   let stopped = false;
   let remoteStream: MediaStream | null = null;
+  const remoteTracks = new Set<MediaStreamTrack>();
   let remoteAudioActive = options.activateRemoteAudio ?? true;
   let outputMuted = false;
   let audibleOutput: CodexRealtimeAudibleOutputState = "inactive";
@@ -128,7 +152,7 @@ export async function startCodexRealtimeWebrtc(
     if (stopped || !remoteAudioActive || !remoteAudio || !stream) return false;
     remoteAudio.autoplay = true;
     remoteAudio.muted = outputMuted;
-    remoteAudio.srcObject = stream;
+    if (remoteAudio.srcObject !== stream) remoteAudio.srcObject = stream;
     const attempt = ++audioAttempt;
     publishAudibleOutput("pending");
     try {
@@ -146,10 +170,25 @@ export async function startCodexRealtimeWebrtc(
 
   const onRemoteTrack = (event: RTCTrackEvent): void => {
     if (stopped || event.track.kind !== "audio") return;
+    remoteTracks.add(event.track);
+    event.track.enabled = remoteAudioActive && !outputMuted;
     const stream = event.streams[0];
     if (!stream) return;
     remoteStream = stream;
     if (remoteAudioActive) void playRemoteAudio();
+    else if (
+      options.primeRemoteAudio &&
+      options.remoteAudio &&
+      options.remoteAudio.srcObject === null
+    ) {
+      // Consume incoming silence while ringing instead of accumulating it in
+      // the receiver's playout buffer. The track and sink both remain muted.
+      // A staged replacement must never take the live connection's sink.
+      options.remoteAudio.autoplay = true;
+      options.remoteAudio.muted = true;
+      options.remoteAudio.srcObject = stream;
+      void options.remoteAudio.play().catch(() => undefined);
+    }
   };
   if (options.remoteAudio) peerConnection.addEventListener("track", onRemoteTrack);
   const onConnectionState = (): void => {
@@ -236,16 +275,23 @@ export async function startCodexRealtimeWebrtc(
     }
     for (const track of audioTracks) {
       track.addEventListener?.("ended", onMicrophoneEnded);
-      peerConnection.addTrack(track, media);
+      if (!prepared?.sender) peerConnection.addTrack(track, media!);
     }
-
-    const offer = await peerConnection.createOffer();
-    if (offer.type !== "offer" || !offer.sdp) {
-      throw new Error("Browser did not create a WebRTC SDP offer");
+    let localSdp: string;
+    if (prepared?.sender && prepared.sdp) {
+      // The sendrecv audio section already exists; replacing its null track
+      // does not renegotiate SDP or open the microphone before Answer.
+      await prepared.sender.replaceTrack(audioTracks[0]!);
+      localSdp = peerConnection.localDescription?.sdp ?? prepared.sdp;
+    } else {
+      const offer = await peerConnection.createOffer();
+      if (offer.type !== "offer" || !offer.sdp) {
+        throw new Error("Browser did not create a WebRTC SDP offer");
+      }
+      await peerConnection.setLocalDescription(offer);
+      localSdp = peerConnection.localDescription?.sdp ?? offer.sdp;
     }
-    await peerConnection.setLocalDescription(offer);
     throwIfAborted(options.signal);
-    const localSdp = peerConnection.localDescription?.sdp ?? offer.sdp;
     const answer = await options.negotiate(
       {
         realtimeId: options.realtimeId,
@@ -258,7 +304,6 @@ export async function startCodexRealtimeWebrtc(
         browserActivation: "required",
         sdp: localSdp,
         version: "v3",
-        ...(options.instructions === undefined ? {} : { instructions: options.instructions }),
         ...(options.voice === undefined ? {} : { voice: options.voice }),
       },
       { signal: options.signal },
@@ -289,11 +334,17 @@ export async function startCodexRealtimeWebrtc(
       audibleOutputState: () => audibleOutput,
       setOutputMuted: (muted) => {
         outputMuted = muted;
-        if (options.remoteAudio) options.remoteAudio.muted = muted;
+        remoteTracks.forEach((track) => {
+          track.enabled = remoteAudioActive && !muted;
+        });
+        if (options.remoteAudio) options.remoteAudio.muted = !remoteAudioActive || muted;
       },
       activateRemoteAudio: () => {
         if (stopped || remoteAudioActive) return;
         remoteAudioActive = true;
+        remoteTracks.forEach((track) => {
+          track.enabled = !outputMuted;
+        });
         if (remoteStream) void playRemoteAudio();
       },
       retryAudibleOutput: playRemoteAudio,
@@ -343,12 +394,10 @@ function microphoneTracksHealthy(tracks: readonly MediaStreamTrack[]): boolean {
 
 function microphoneAcquisitionError(error: unknown, signal: AbortSignal | undefined): Error {
   if (signal?.aborted) {
-    return signal.reason instanceof Error
-      ? signal.reason
-      : new DOMException("Aborted", "AbortError");
+    return signal.reason instanceof Error ? signal.reason : domException("Aborted", "AbortError");
   }
-  const name = error instanceof Error ? error.name : "";
-  if (name === "NotAllowedError" || name === "SecurityError") {
+  const name = mediaErrorName(error);
+  if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError") {
     return new CodexRealtimeMicrophoneError(
       "permission_denied",
       "Microphone permission was denied",
@@ -369,11 +418,37 @@ function microphoneAcquisitionError(error: unknown, signal: AbortSignal | undefi
   );
 }
 
+/**
+ * The capture error's name. Browsers reject with a DOMException; React Native
+ * WebRTC rejects with a plain `MediaStreamError` object (`{ name, message }`,
+ * not an Error), for example `SecurityError` when microphone permission is
+ * denied, so the name is read from any object.
+ */
+function mediaErrorName(error: unknown): string {
+  if (error === null || typeof error !== "object") return "";
+  const name = (error as { name?: unknown }).name;
+  return typeof name === "string" ? name : "";
+}
+
 function defaultPeerConnection(): RTCPeerConnection {
   if (typeof RTCPeerConnection === "undefined") {
     throw new Error("WebRTC is not available in this environment");
   }
   return new RTCPeerConnection();
+}
+
+/**
+ * The element a realtime controller plays replies through when its host
+ * supplies none. It stays detached from the document: a media element plays a
+ * WebRTC stream the same way without being rendered, and owning it here means
+ * replies never depend on when, or whether, a host mounts an element. Undefined
+ * outside browsers; native hosts pass their own.
+ */
+export function defaultRealtimeRemoteAudio(): HTMLAudioElement | undefined {
+  if (typeof Audio === "undefined") return undefined;
+  const element = new Audio();
+  element.autoplay = true;
+  return element;
 }
 
 async function defaultGetUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream> {
@@ -385,7 +460,7 @@ async function defaultGetUserMedia(constraints: MediaStreamConstraints): Promise
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
-    throw signal.reason ?? new DOMException("Aborted", "AbortError");
+    throw signal.reason ?? domException("Aborted", "AbortError");
   }
 }
 
@@ -400,7 +475,7 @@ async function abortableMedia(
     rejectAbort = reject;
   });
   const onAbort = (): void => {
-    rejectAbort?.(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    rejectAbort?.(signal.reason ?? domException("Aborted", "AbortError"));
   };
   signal.addEventListener("abort", onAbort, { once: true });
   // If permission resolves after cancellation won the race, stop the newly

@@ -13,11 +13,13 @@ pub mod confined;
 mod error;
 pub mod firecracker;
 mod profile;
+pub mod repair;
 mod spec;
 pub mod vsock;
 pub mod watchdog;
 
 use std::future::Future;
+use std::ops::Range;
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
@@ -25,7 +27,8 @@ pub use cgroup::{MemoryStats, Writes};
 pub use error::{EngineError, ErrorKind};
 pub use profile::{MemoryProfile, PageSize, ProfileError, SaveMode};
 pub use spec::{
-    Drive, MemorySource, Network, PagerSpec, RestoreFiles, SnapshotFiles, SnapshotKind, VmSpec,
+    Drive, GuestMemory, MemorySource, Network, PagerSpec, Region, RestoreFiles, SnapshotFiles,
+    SnapshotKind, VMM_OVERHEAD, VmSpec, memory_ceiling,
 };
 pub use tokio_util::sync::CancellationToken;
 
@@ -203,6 +206,25 @@ pub trait Engine: Send + Sync + 'static {
         files: &SnapshotFiles,
         kind: SnapshotKind,
     ) -> impl Future<Output = Result<(), EngineError>> + Send;
+
+    /// What of a paused VM's memory its guest gave back to the host and
+    /// reads as zeros now, as byte ranges of the memory image the VM was
+    /// restored from, whose bytes `memory` says where the VMM holds:
+    /// sorted, apart and whole pages. A [`SnapshotKind::Diff`] leaves such pages
+    /// out, since the guest wrote none of them, so an image merged from one
+    /// holds them as zeros only if they are taken from here. Asked after
+    /// the snapshot, before the VM resumes. Only ranges that certainly read
+    /// as zeros are named; memory the engine cannot account for, such as a
+    /// VM not mapping the file `memory` names, gives none. The future does
+    /// not borrow the VM.
+    fn freed_memory(
+        &self,
+        vm: &Self::Vm,
+        memory: &GuestMemory,
+    ) -> impl Future<Output = Result<Vec<Range<u64>>, EngineError>> + Send + 'static {
+        let _ = (vm, memory);
+        std::future::ready(Ok(Vec::new()))
+    }
 
     /// Ends the VM process and releases its host resources. Its disks and
     /// any snapshot stay on disk. Resolves only once the process has ended,
@@ -391,8 +413,9 @@ pub trait Engine: Send + Sync + 'static {
     }
 
     /// Sets the most host memory the VM may hold from now on, as
-    /// [`VmSpec::memory_limit`] sets it for a new one, or lifts the limit
-    /// for `None`. Engines that cannot change it report an error.
+    /// [`VmSpec::memory_limit`] sets it for a new one, or for `None` lifts
+    /// it to the VM's [`VmSpec::memory_ceiling`], which no limit exceeds.
+    /// Engines that cannot change it report an error.
     fn set_memory_limit(&self, vm: &Self::Vm, bytes: Option<u64>) -> Result<(), EngineError> {
         let _ = (vm, bytes);
         Err(EngineError::new(

@@ -1,9 +1,12 @@
 import type { Settings } from "@opengeni/config";
 import {
-  assertRuntimeDatabasePosture,
+  checkRuntimeDatabaseReadiness,
+  createRuntimeDatabaseReadinessState,
   dbSql,
   type Database,
+  type RuntimeDatabaseDegradedListener,
   type RuntimeDatabasePostureOptions,
+  type RuntimeDatabaseReadinessCacheOptions,
 } from "@opengeni/db";
 import { requireSessionEventDurableFanoutCapability, type EventBus } from "@opengeni/events";
 import { githubAppBotIdentityWarnings } from "@opengeni/github";
@@ -121,8 +124,14 @@ export function dbReadyCheck(
   db: Database,
   posture?: RuntimeDatabasePostureOptions,
   afterDatabaseReady?: () => Promise<void>,
+  onDegraded?: RuntimeDatabaseDegradedListener,
+  cache?: RuntimeDatabaseReadinessCacheOptions,
 ): () => Promise<void> {
   let inFlight: Promise<void> | undefined;
+  // A passing posture stands for RUNTIME_DATABASE_READINESS_TTL_MS (see its
+  // freshness rule: any failed probe inspects in full again); full
+  // inspections re-read the catalogs only when they changed.
+  const state = createRuntimeDatabaseReadinessState();
   return () => {
     // The HTTP timeout cannot cancel a driver query. Reuse an outstanding
     // attempt so repeated kubelet probes cannot queue an unbounded tail behind
@@ -130,7 +139,7 @@ export function dbReadyCheck(
     if (inFlight) return inFlight;
     inFlight = (async () => {
       if (posture) {
-        await assertRuntimeDatabasePosture(db, posture);
+        await checkRuntimeDatabaseReadiness(db, posture, state, onDegraded, cache);
       } else {
         await db.execute(dbSql`select 1`);
       }

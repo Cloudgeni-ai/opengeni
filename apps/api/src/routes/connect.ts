@@ -1,3 +1,5 @@
+import { requireConnectReturnUrl } from "../integrations/connect-return-url";
+import { oauthBrowserBindingForStart } from "../integrations/oauth-browser-binding";
 import { integrationAvailable } from "../integrations/teams-rollout";
 import { GOOGLE_CONNECTOR_SETUP_UNAVAILABLE } from "../integrations/google-connector-availability";
 import { createHash, createHmac, randomUUID } from "node:crypto";
@@ -10,9 +12,14 @@ import {
   ConnectOperationRequest,
   ConnectProvider,
   ConnectAccount,
+  CONNECT_CONNECTION_LABEL_FIELD,
   connectProviderAcceptsRequestedScopes,
   preparedMcpHeaders,
 } from "@opengeni/contracts/connect";
+import {
+  connectionAccountLabel,
+  normalizeConnectionLabel,
+} from "@opengeni/contracts/connection-account-label";
 import {
   API_INTEGRATION_OAUTH_CREDENTIAL_ROLE,
   InstallApiIntegrationRequest,
@@ -21,6 +28,10 @@ import {
   stableJson,
   assertOrganizationIntegrationAllowed,
   OPENGENI_PERSONAL_SLACK_MCP_URL,
+  connectorProviderDomain,
+  credentialHeaderReferences,
+  credentialHeadersHaveSecretReferences,
+  VAULT_CREDENTIAL_SOURCE,
 } from "@opengeni/contracts";
 import {
   CORE_INTEGRATION_DEFINITIONS,
@@ -59,30 +70,35 @@ import {
   MissingPermissionRefusal,
   WORKSPACE_SETTINGS_REFUSAL,
   workspaceSettingsAuthorized,
+  nangoBackendsFor,
+  projectConnectionsForBackends,
+  resolveServiceConnectionHeaders,
+  ServiceConnectionCredentialError,
   type AccessGrantAuthorization,
   type ApiRouteDeps,
 } from "@opengeni/core";
+import { vaultProviderRegistryFor } from "./vault-providers";
 import { isPersonalConnectionOwnerPrincipal } from "../connection-ownership";
 import { connectSetupPermission, requireConnectOwnerAuthority } from "@opengeni/core";
 import { prepareFikenTokenInstall, startFikenOAuth } from "../integrations/fiken";
-import { startAtlassianOAuth } from "../integrations/atlassian";
 import { startSlackBotInstall } from "../integrations/slack-install";
-import { startPersonalGitHubOAuth } from "../integrations/personal-github";
+import {
+  personalGitHubBrowserBinding,
+  startPersonalGitHubOAuth,
+} from "../integrations/personal-github";
 import { socialOAuthClientFor, startSocialOAuth } from "../integrations/social-oauth";
 import {
   githubAppConnectNavigation,
+  githubAppRepairNavigation,
   prepareGitHubAppConnectAction,
 } from "../integrations/github-app-connect";
 import { githubAppMissingSettings } from "@opengeni/github";
 import { isPersonalGitHubConnection } from "@opengeni/contracts/personal-github";
-import { startGoogleDriveOAuth } from "../integrations/google-drive";
-import {
-  GOOGLE_DRIVE_CREDENTIAL_ROLE,
-  googleDriveScopesAllowCapability,
-} from "@opengeni/contracts/google-drive";
-import { ATLASSIAN_NATIVE_RETIRED_MESSAGE } from "@opengeni/contracts/atlassian-native-retirement";
+import { GOOGLE_DRIVE_CREDENTIAL_ROLE } from "@opengeni/contracts/google-drive";
+import { KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE } from "@opengeni/contracts/knowledge-source-sync-retirement";
 import {
   curatedOAuthReadiness,
+  microsoftOrganizationApprovalUrlForWorkspace,
   startApiIntegrationProviderOAuth,
 } from "../integrations/provider-oauth";
 import { resolveForRoute, validatedIntegrationInstallInput } from "./api-integrations";
@@ -101,6 +117,7 @@ import {
   googleDriveOAuthClientConfigured,
   googleCalendarOAuthClientConfigured,
 } from "../integrations/oauth-client";
+import { nangoIntegrationForConnectTarget } from "../integrations/nango-connect";
 import { CONNECT_FINISHED_PATH, connectFinishedPage } from "../integrations/connect-finished-page";
 import {
   OFFICIAL_GMAIL_MCP_URL,
@@ -112,6 +129,7 @@ import {
   WORKSPACE_OPENROUTER_CONNECTION_DOMAIN,
   WORKSPACE_OPPER_CONNECTION_DOMAIN,
   VERCEL_AI_GATEWAY_CONNECTION_DOMAIN,
+  parseConnectResultPageTextJson,
 } from "@opengeni/config";
 import { parseRequestJson } from "../http/request-body";
 import { connectRequestActor, assertAgentPreparedConnect } from "../prepared-mcp-actor";
@@ -510,8 +528,13 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/connect/accounts", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const { grant } = await requireAccessGrantAuthorization(c, deps, workspaceId, "workspace:read");
+    // Read as the inventory does while an integration's backend is switched:
+    // a native account of a Nango-backed connector needs its Nango account.
     const connections = hasPermission(grant.permissions, "connections:read")
-      ? await listConnectionsMetadata(deps.db, workspaceId, grant.subjectId)
+      ? projectConnectionsForBackends(
+          await listConnectionsMetadata(deps.db, workspaceId, grant.subjectId),
+          await nangoBackendsFor(deps.db, deps.settings),
+        )
       : [];
     const githubInstallations =
       hasPermission(grant.permissions, "github:use") ||
@@ -584,28 +607,8 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                     : "auth_needed",
             }),
           ];
-        if (connection.metadata.credentialRole === GOOGLE_DRIVE_CREDENTIAL_ROLE)
-          return [
-            ConnectAccount.parse({
-              id: connection.id,
-              version: connection.version,
-              providerId: googleDriveScopesAllowCapability(connection.grantedScopes, "publish_file")
-                ? "google-drive-publish"
-                : "google-drive-knowledge",
-              label: String(
-                connection.metadata.googleEmail ??
-                  connection.metadata.googleDisplayName ??
-                  "Google Drive",
-              ),
-              ownership: "personal",
-              status:
-                connection.status === "revoked"
-                  ? "disabled"
-                  : connection.status === "active"
-                    ? "connected"
-                    : "auth_needed",
-            }),
-          ];
+        // Retired native Google Drive source connections are not offered.
+        if (connection.metadata.credentialRole === GOOGLE_DRIVE_CREDENTIAL_ROLE) return [];
         if (isFikenConnection(connection))
           return [
             ConnectAccount.parse({
@@ -631,7 +634,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
               id: connection.id,
               version: connection.version,
               providerId: connection.metadata.connectAdapter,
-              label: connection.providerDomain,
+              label: connectionAccountLabel(connection, connection.providerDomain).slice(0, 256),
               ownership: connection.subjectId === null ? "workspace" : "personal",
               status:
                 connection.status === "revoked"
@@ -641,15 +644,20 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                     : "auth_needed",
             }),
           ];
+        // A Nango connection serves its connector's MCP endpoint like a
+        // discovered OAuth sign-in does, but is signed in again through its
+        // connector's own Connect: marked, so no native reconnect starts.
+        const nango = connection.metadata.integrationBackend === "nango";
         if (
           connection.kind === "oauth2" &&
-          connection.metadata.oauthDiscovery &&
+          (connection.metadata.oauthDiscovery || nango) &&
           typeof connection.metadata.mcpUrl === "string"
         )
           return [
             ConnectAccount.parse({
               id: connection.id,
               version: connection.version,
+              ...(nango ? { backend: "nango" as const } : {}),
               providerId:
                 connection.metadata.mcpUrl === OPENGENI_PERSONAL_SLACK_MCP_URL
                   ? "slack-personal"
@@ -660,16 +668,25 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                       : connection.metadata.mcpUrl === OFFICIAL_GOOGLE_CALENDAR_MCP_URL
                         ? "google-calendar"
                         : "mcp-oauth",
-              label: connection.providerDomain,
+              // A Nango row is named by the connector it serves, not the
+              // integration platform's domain.
+              label: connectionAccountLabel(
+                connection,
+                connectorProviderDomain(connection.providerDomain),
+              ).slice(0, 256),
               ownership: connection.subjectId === null ? "workspace" : "personal",
               status:
                 connection.status === "revoked"
                   ? "disabled"
-                  : [
+                  : // A native shared Google sign-in is not supported; a
+                    // shared Nango account is.
+                    !nango &&
+                      [
                         OFFICIAL_GMAIL_MCP_URL,
                         OFFICIAL_DRIVE_MCP_URL,
                         OFFICIAL_GOOGLE_CALENDAR_MCP_URL,
-                      ].includes(connection.metadata.mcpUrl) && connection.subjectId === null
+                      ].includes(connection.metadata.mcpUrl) &&
+                      connection.subjectId === null
                     ? "auth_needed"
                     : connection.status === "active"
                       ? "connected"
@@ -848,6 +865,8 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
           expectedRevision: input.expectedRevision,
           operationId: input.idempotencyKey,
           inputDigest: createHash("sha256").update(stableJson(input)).digest("hex"),
+          // Resolving the source only reads it; the preview is saved in commit.
+          releaseClaimOnFailure: true,
           authorize: (tx, _attempt, origin) =>
             requireConnectOwnerAuthority(tx, scope, "connections:write", origin),
           execute: async (attempt) => {
@@ -983,12 +1002,16 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (["mcp-bearer", "mcp-headers"].includes(before.providerId)) {
       if (action.type !== "credentials")
         throw new HTTPException(422, { message: "MCP credentials required" });
+      // The optional name is not a credential: take it out before the
+      // credential values are checked, and keep the current name when blank.
+      const { [CONNECT_CONNECTION_LABEL_FIELD]: labelValue, ...credentialValues } = action.values;
+      const label = normalizeConnectionLabel(labelValue);
       let values: { mcpUrl: string; headers: string } | { mcpUrl: string; token: string };
       if (before.mcpSetup) {
         try {
           values = {
             mcpUrl: before.mcpSetup.endpointUrl,
-            headers: JSON.stringify(preparedMcpHeaders(before.mcpSetup, action.values)),
+            headers: JSON.stringify(preparedMcpHeaders(before.mcpSetup, credentialValues)),
           };
         } catch {
           throw new HTTPException(422, { message: "Supply exactly the requested secret fields" });
@@ -1002,7 +1025,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                   headers: z.string().min(2).max(65_536),
                 })
                 .strict()
-                .parse(action.values)
+                .parse(credentialValues)
             : z
                 .object({
                   mcpUrl: z.string().url().max(4096),
@@ -1013,7 +1036,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                     .regex(/^[^\u0000-\u0020\u007f]+$/),
                 })
                 .strict()
-                .parse(action.values);
+                .parse(credentialValues);
       }
       let credentialHeaders: Record<string, string>;
       try {
@@ -1050,12 +1073,75 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
         });
       const encryptionKey = requireEnvironmentEncryption(deps.settings);
       const mcpUrl = destination.toString();
+      // A shared service connection: header values that are vault references
+      // are stored as the references, and the server reads the values only
+      // when it calls the tool. Only a connection shared with the workspace
+      // may hold one; it resolves with the workspace's own vault reach.
+      const vaultReferences = credentialHeadersHaveSecretReferences(credentialHeaders);
+      let references: string[] = [];
+      let requestHeaders = credentialHeaders;
+      if (vaultReferences) {
+        // An agent's prepared setup chooses the endpoint itself, so it never
+        // binds a vault key: the connection's reach is wider than the agent's.
+        if (actor.preparedOnly)
+          throw new HTTPException(403, {
+            message: "Only a workspace admin can add a shared key from a vault.",
+          });
+        if (before.ownership !== "workspace")
+          throw new HTTPException(422, {
+            message:
+              "A key from a vault is for a connection shared with the workspace. Share the connection, or enter the key itself.",
+          });
+        if (
+          !hasIntegrationAdminPermission(actor.grant) ||
+          !hasPermission(actor.grant.permissions, "secrets:use", actor.grant.permissionMode)
+        )
+          throw new HTTPException(403, {
+            message: "Only a workspace admin can add a shared key from a vault.",
+          });
+        try {
+          references = credentialHeaderReferences(credentialHeaders);
+        } catch {
+          throw new HTTPException(422, { message: "Fix the vault reference in the headers." });
+        }
+        try {
+          // Checked now as the connection will read it, so a key in someone's
+          // Only me vault or a missing item fails here, not on first use.
+          requestHeaders = await resolveServiceConnectionHeaders(
+            {
+              db: deps.db,
+              settings: deps.settings,
+              providers: (vaultWorkspaceId) =>
+                vaultProviderRegistryFor(deps, { workspaceId: vaultWorkspaceId, subjectId: null }),
+            },
+            {
+              connection: {
+                id: null,
+                accountId: actor.grant.accountId,
+                workspaceId,
+                providerDomain: destination.hostname,
+              },
+              headers: credentialHeaders,
+              serverId: "connection_setup",
+              toolName: "connection_setup",
+              destinationUrl: mcpUrl,
+            },
+          );
+        } catch (error) {
+          throw new HTTPException(422, {
+            message:
+              error instanceof ServiceConnectionCredentialError
+                ? error.message
+                : "Couldn't read the key from the vault.",
+          });
+        }
+      }
       // An Opengeni API key reads its organization: EU-only content stays in
       // EU-only workspaces.
       await assertMcpCredentialContentFlowAllowed(deps.db, {
         target: { accountId: actor.grant.accountId, workspaceId: actor.grant.workspaceId },
         url: mcpUrl,
-        headers: credentialHeaders,
+        headers: requestHeaders,
       });
       return c.json(
         await executeConnectOperation({
@@ -1082,7 +1168,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                   settings: deps.settings,
                   setup: attempt.mcpSetup,
                   ownership: attempt.ownership,
-                  headers: credentialHeaders,
+                  headers: requestHeaders,
                   ...(deps.mcpCapabilityProbe ? { probe: deps.mcpCapabilityProbe } : {}),
                   logoStorage: deps.objectStorage,
                 });
@@ -1128,7 +1214,18 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                   throw new HTTPException(409, {
                     message: "MCP account changed; reload before replacing credentials",
                   });
-                const metadata = { connectAdapter: current.providerId, mcpUrl, resource: mcpUrl };
+                const metadata = {
+                  connectAdapter: current.providerId,
+                  mcpUrl,
+                  resource: mcpUrl,
+                  // References only, never a value: shown to admins as the key it uses.
+                  ...(vaultReferences
+                    ? {
+                        credentialSource: VAULT_CREDENTIAL_SOURCE,
+                        credentialReferences: references,
+                      }
+                    : {}),
+                };
                 const subjectId = current.ownership === "personal" ? scope.subjectId : null;
                 const connection = existing
                   ? await updateConnection(tx, {
@@ -1144,6 +1241,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                       grantedScopes: [],
                       expiresAt: null,
                       metadata,
+                      ...(label ? { label } : {}),
                       updatedBySubjectId: scope.subjectId,
                     })
                   : await createConnection(tx, {
@@ -1156,6 +1254,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                       grantedScopes: [],
                       expiresAt: null,
                       metadata,
+                      ...(label ? { label } : {}),
                       createdBySubjectId: scope.subjectId,
                     });
                 if (!connection) throw new HTTPException(409, { message: "MCP account changed" });
@@ -1178,7 +1277,10 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                     id: connection.id,
                     version: connection.version,
                     providerId: current.providerId,
-                    label: connection.providerDomain,
+                    label: connectionAccountLabel(connection, connection.providerDomain).slice(
+                      0,
+                      256,
+                    ),
                     ownership: current.ownership,
                     status: "connected",
                   },
@@ -1235,6 +1337,9 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
               ...(continuation ? { externalContinuation: continuation } : {}),
               connectAttemptId: attempt.id,
               personalOwnershipAllowed: isPersonalConnectionOwnerPrincipal(authorization),
+              browserBinding: oauthBrowserBindingForStart(c, deps.settings, authorization, {
+                externalContinuation: continuation,
+              }),
               requestUrl: c.req.url,
               payload: {
                 requestedScopes: attempt.requestedScopes ? [...attempt.requestedScopes] : [],
@@ -1296,6 +1401,12 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
         expectedRevision: input.expectedRevision,
         operationId: input.idempotencyKey,
         inputDigest: createHash("sha256").update(stableJson(input)).digest("hex"),
+        // Preview and install have no non-repeatable remote effects (they read
+        // the source and may refresh the saved account's token); the install
+        // is written in commit's one transaction. A failure (for example the
+        // install refused by the database) leaves the attempt ready to advance
+        // again rather than refused as in flight.
+        releaseClaimOnFailure: true,
         authorize: (tx, _attempt, origin) =>
           requireConnectOwnerAuthority(tx, scope, advancePermission, origin),
         execute: async (attempt) => {
@@ -1467,7 +1578,9 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
     );
   });
   // Public and content-free: the sign-in popup's last page (finishInPopup).
-  app.get(CONNECT_FINISHED_PATH, () => connectFinishedPage());
+  app.get(CONNECT_FINISHED_PATH, () =>
+    connectFinishedPage(parseConnectResultPageTextJson(deps.settings.connectResultPageTextJson)),
+  );
   app.post("/v1/workspaces/:workspaceId/connect/attempts", async (c) => {
     if (!deps.settings.integrationsEnabled)
       throw new HTTPException(403, { message: "integrations disabled" });
@@ -1511,8 +1624,11 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
       throw new HTTPException(403, {
         message: "Verified Connect authority required",
       });
-    if (input.providerId === "atlassian")
-      throw new HTTPException(410, { message: ATLASSIAN_NATIVE_RETIRED_MESSAGE });
+    // The native Atlassian and Google Drive source connectors were removed with
+    // Integration Knowledge sync; their provider ids stay accepted until the
+    // next SDK major. Atlassian and Google Drive connect through MCP.
+    if (["atlassian", "google-drive-knowledge", "google-drive-publish"].includes(input.providerId))
+      throw new HTTPException(410, { message: KNOWLEDGE_SOURCE_SYNC_RETIRED_MESSAGE });
     if (
       ["gmail", "google-drive", "google-calendar"].includes(input.providerId) &&
       input.ownership !== "personal"
@@ -1537,6 +1653,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
       /[\u0000-\u0020\u007f]/.test(input.returnUrl)
     )
       throw new HTTPException(400, { message: "invalid return URL" });
+    requireConnectReturnUrl(c, deps.settings, authorization, target);
     const actor = await connectRequestActor(deps, authorization);
     const scope = actor.scope;
     assertAgentPreparedConnect(actor, input);
@@ -1740,16 +1857,18 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
           });
         }
         if (input.providerId === "github-app") {
-          if (
-            input.ownership !== "workspace" ||
-            input.installationTarget ||
-            input.reconnectAccountId
-          )
+          if (input.ownership !== "workspace" || input.installationTarget)
             throw new HTTPException(422, {
               message:
                 "GitHub App setup requires workspace ownership and explicit installation selection",
             });
-          const navigation = githubAppConnectNavigation(deps, scope, id, c.req.url, "discover");
+          // Repairing a linked installation goes straight to its fix.
+          const navigation = input.reconnectAccountId
+            ? await githubAppRepairNavigation(deps, scope, id, c.req.url, input.reconnectAccountId)
+            : {
+                ...githubAppConnectNavigation(deps, scope, id, c.req.url, "discover"),
+                account: undefined,
+              };
           return beginConnectAttempt(tx, scope, {
             ...(continuation ? { externalContinuation: continuation } : {}),
             idempotencyKey: input.idempotencyKey,
@@ -1765,6 +1884,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
               credentialsCommitted: false,
               integrationInstalled: false,
               completionRequirement: "provider_setup",
+              ...(navigation.account ? { account: navigation.account } : {}),
               nextAction: { type: "authorize", url: navigation.authorizationUrl },
               expiresAt: navigation.expiresAt,
             },
@@ -1849,9 +1969,6 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
             "mcp-headers",
             "fiken-token",
             "fiken-oauth",
-            "atlassian",
-            "google-drive-knowledge",
-            "google-drive-publish",
             "slack-bot",
             "github-personal",
           ].includes(input.providerId)
@@ -1888,6 +2005,18 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                 scope.subjectId,
               )
             : null;
+          // A Nango row reconnects only while its integration is still served
+          // through Nango; after a switch back to native it is not this
+          // connector's account any more.
+          const nangoBacked =
+            existing?.metadata.integrationBackend === "nango" &&
+            typeof existing.metadata.mcpUrl === "string" &&
+            (
+              await nangoIntegrationForConnectTarget(
+                { db: deps.db, settings: deps.settings },
+                existing.metadata.mcpUrl,
+              )
+            )?.integrationKey === existing.metadata.nangoIntegrationKey;
           if (
             input.reconnectAccountId &&
             (!existing ||
@@ -1901,7 +2030,9 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                       "google-calendar",
                     ].includes(input.providerId)
                   ? existing.kind !== "oauth2" ||
-                    !existing.metadata.oauthDiscovery ||
+                    // A Nango-backed account has no OAuth discovery of its own;
+                    // startMcpOAuth reconnects it through Nango Connect.
+                    (!existing.metadata.oauthDiscovery && !nangoBacked) ||
                     (input.providerId === "slack-personal" &&
                       existing.metadata.mcpUrl !== OPENGENI_PERSONAL_SLACK_MCP_URL) ||
                     (input.providerId === "gmail" &&
@@ -1940,7 +2071,10 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                       id: existing.id,
                       version: existing.version,
                       providerId: input.providerId,
-                      label: existing.providerDomain,
+                      label: connectionAccountLabel(existing, existing.providerDomain).slice(
+                        0,
+                        256,
+                      ),
                       ownership: input.ownership,
                       status: "auth_needed" as const,
                     },
@@ -1948,59 +2082,76 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                 : {}),
               nextAction: {
                 type: "credentials",
-                fields: input.mcpSetup
-                  ? input.mcpSetup.secretFields.map((field) => ({
-                      name: field.id,
-                      label: field.label,
-                      required: true,
-                      secret: true,
-                    }))
-                  : ["slack-personal", "gmail", "google-drive", "google-calendar"].includes(
-                        input.providerId,
-                      )
-                    ? []
-                    : input.providerId === "fiken-token"
-                      ? [
-                          {
-                            name: "apiToken",
-                            label: "Fiken API token",
-                            required: true,
-                            secret: true,
-                          },
-                          {
-                            name: "defaultCompanySlug",
-                            label: "Default company slug (optional)",
-                            required: false,
-                            secret: false,
-                          },
-                        ]
-                      : [
-                          {
-                            name: "mcpUrl",
-                            label: "MCP server URL",
-                            required: true,
-                            secret: false,
-                          },
-                          ...(input.providerId === "mcp-bearer"
-                            ? [
-                                {
-                                  name: "token",
-                                  label: "Bearer credential",
-                                  required: true,
-                                  secret: true,
-                                },
-                              ]
-                            : input.providerId === "mcp-headers"
+                fields: [
+                  ...(input.mcpSetup
+                    ? input.mcpSetup.secretFields.map((field) => ({
+                        name: field.id,
+                        label: field.label,
+                        required: true,
+                        secret: true,
+                      }))
+                    : ["slack-personal", "gmail", "google-drive", "google-calendar"].includes(
+                          input.providerId,
+                        )
+                      ? []
+                      : input.providerId === "fiken-token"
+                        ? [
+                            {
+                              name: "apiToken",
+                              label: "Fiken API token",
+                              required: true,
+                              secret: true,
+                            },
+                            {
+                              name: "defaultCompanySlug",
+                              label: "Default company slug (optional)",
+                              required: false,
+                              secret: false,
+                            },
+                          ]
+                        : [
+                            {
+                              name: "mcpUrl",
+                              label: "MCP server URL",
+                              required: true,
+                              secret: false,
+                            },
+                            ...(input.providerId === "mcp-bearer"
                               ? [
                                   {
-                                    name: "headers",
-                                    label: "Credential headers (JSON)",
+                                    name: "token",
+                                    label: "Bearer credential",
                                     required: true,
                                     secret: true,
                                   },
                                 ]
-                              : []),
-                        ],
+                              : input.providerId === "mcp-headers"
+                                ? [
+                                    {
+                                      name: "headers",
+                                      label: "Credential headers (JSON)",
+                                      required: true,
+                                      secret: true,
+                                    },
+                                  ]
+                                : []),
+                          ]),
+                  // A key tells nobody which account it is, so the person
+                  // may name it: people and agents then tell it apart from
+                  // another key for the same server.
+                  ...(["mcp-bearer", "mcp-headers"].includes(input.providerId)
+                    ? [
+                        {
+                          name: CONNECT_CONNECTION_LABEL_FIELD,
+                          label: existing
+                            ? "Name (optional, keeps the current one)"
+                            : "Name (optional)",
+                          required: false,
+                          secret: false,
+                        },
+                      ]
+                    : []),
+                ],
               },
               expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
             },
@@ -2012,12 +2163,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
         )
           throw new HTTPException(422, { message: "This connector is workspace-owned" });
         if (
-          [
-            "atlassian",
-            "google-drive-knowledge",
-            "google-drive-publish",
-            "github-personal",
-          ].includes(input.providerId) &&
+          ["github-personal"].includes(input.providerId) &&
           (input.ownership !== "personal" || !isPersonalConnectionOwnerPrincipal(authorization))
         )
           throw new HTTPException(422, { message: "This connector requires personal ownership" });
@@ -2030,6 +2176,7 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                   workspaceId,
                   connectAttemptId: id,
                   ...(input.reconnectAccountId ? { connectionId: input.reconnectAccountId } : {}),
+                  browserBinding: personalGitHubBrowserBinding(c, deps.settings, authorization),
                 },
               )
             : input.providerId === "slack-bot"
@@ -2043,80 +2190,65 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                     ...(input.reconnectAccountId ? { connectionId: input.reconnectAccountId } : {}),
                   },
                 )
-              : ["google-drive-knowledge", "google-drive-publish"].includes(input.providerId)
-                ? await startGoogleDriveOAuth(
+              : input.providerId === "fiken-oauth"
+                ? await startFikenOAuth(
                     { ...deps, db: tx },
                     {
                       ...scope,
+                      personalOwnershipAllowed: isPersonalConnectionOwnerPrincipal(authorization),
                       requestUrl: c.req.url,
                       connectAttemptId: id,
+                      payload: input.reconnectAccountId
+                        ? { connectionId: input.reconnectAccountId }
+                        : {},
+                    },
+                  )
+                : await startApiIntegrationProviderOAuth(
+                    { ...deps, db: tx },
+                    {
+                      ...scope,
+                      personalOwnershipAllowed: isPersonalConnectionOwnerPrincipal(authorization),
+                      browserBinding: oauthBrowserBindingForStart(c, deps.settings, authorization, {
+                        externalContinuation: continuation,
+                      }),
+                      ...(continuation ? { externalContinuation: continuation } : {}),
+                      connectAttemptId: id,
+                      // Lets the callback finish setup with exactly this request's rights.
+                      finishPermissions: curatedConnectFinishPermissions((permission) =>
+                        permission === "capabilities:manage"
+                          ? hasIntegrationAdminPermission(authorization.grant)
+                          : hasPermission(
+                              authorization.grant.permissions,
+                              permission,
+                              authorization.grant.permissionMode,
+                            ),
+                      ),
+                      requestUrl: c.req.url,
                       payload: {
-                        capability:
-                          input.providerId === "google-drive-publish" ? "publish" : "source_read",
+                        definitionId: input.providerId,
+                        ownership: input.ownership,
                         ...(input.reconnectAccountId
                           ? { connectionId: input.reconnectAccountId }
                           : {}),
                       },
                     },
-                  )
-                : input.providerId === "atlassian"
-                  ? await startAtlassianOAuth(
-                      { ...deps, db: tx },
-                      {
-                        ...scope,
-                        requestUrl: c.req.url,
-                        connectAttemptId: id,
-                        payload: input.reconnectAccountId
-                          ? { connectionId: input.reconnectAccountId }
-                          : {},
-                      },
-                    )
-                  : input.providerId === "fiken-oauth"
-                    ? await startFikenOAuth(
-                        { ...deps, db: tx },
-                        {
-                          ...scope,
-                          personalOwnershipAllowed:
-                            isPersonalConnectionOwnerPrincipal(authorization),
-                          requestUrl: c.req.url,
-                          connectAttemptId: id,
-                          payload: input.reconnectAccountId
-                            ? { connectionId: input.reconnectAccountId }
-                            : {},
-                        },
-                      )
-                    : await startApiIntegrationProviderOAuth(
-                        { ...deps, db: tx },
-                        {
-                          ...scope,
-                          personalOwnershipAllowed:
-                            isPersonalConnectionOwnerPrincipal(authorization),
-                          ...(continuation ? { externalContinuation: continuation } : {}),
-                          connectAttemptId: id,
-                          // Lets the callback finish setup with exactly this request's rights.
-                          finishPermissions: curatedConnectFinishPermissions((permission) =>
-                            permission === "capabilities:manage"
-                              ? hasIntegrationAdminPermission(authorization.grant)
-                              : hasPermission(
-                                  authorization.grant.permissions,
-                                  permission,
-                                  authorization.grant.permissionMode,
-                                ),
-                          ),
-                          requestUrl: c.req.url,
-                          payload: {
-                            definitionId: input.providerId,
-                            ownership: input.ownership,
-                            ...(input.reconnectAccountId
-                              ? { connectionId: input.reconnectAccountId }
-                              : {}),
-                          },
-                        },
-                      );
+                  );
         if (!started.authorizationUrl)
           throw new HTTPException(502, { message: "provider did not return an authorization URL" });
         const reconnect = input.reconnectAccountId
           ? await getConnectionMetadata(tx, workspaceId, input.reconnectAccountId, scope.subjectId)
+          : null;
+        // One organization approval for every Microsoft service this workspace offers.
+        const definition = CORE_INTEGRATION_DEFINITIONS.find(
+          (candidate) => candidate.id === input.providerId,
+        );
+        const organizationApprovalUrl = definition
+          ? await microsoftOrganizationApprovalUrlForWorkspace(
+              deps,
+              { accountId: scope.accountId, workspaceId },
+              definition,
+              integrationBaseUrl(deps.settings.publicBaseUrl, c.req.url),
+            )
           : null;
         return beginConnectAttempt(tx, scope, {
           ...(continuation ? { externalContinuation: continuation } : {}),
@@ -2132,32 +2264,17 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
             state: "requires_user_action",
             credentialsCommitted: false,
             integrationInstalled: false,
-            completionRequirement: [
-              "github-personal",
-              "slack-bot",
-              "fiken-oauth",
-              "atlassian",
-              "google-drive-knowledge",
-              "google-drive-publish",
-            ].includes(input.providerId)
+            completionRequirement: ["github-personal", "slack-bot", "fiken-oauth"].includes(
+              input.providerId,
+            )
               ? "connection"
               : "integration",
-            ...([
-              "github-personal",
-              "slack-bot",
-              "fiken-oauth",
-              "atlassian",
-              "google-drive-knowledge",
-              "google-drive-publish",
-            ].includes(input.providerId)
+            ...(["github-personal", "slack-bot", "fiken-oauth"].includes(input.providerId)
               ? {}
               : {
                   installationTarget: input.installationTarget ?? {
                     instanceKey: `account-${id}`,
-                    displayName:
-                      CORE_INTEGRATION_DEFINITIONS.find(
-                        (definition) => definition.id === input.providerId,
-                      )?.name ?? input.providerId,
+                    displayName: definition?.name ?? input.providerId,
                   },
                 }),
             ...(reconnect
@@ -2166,13 +2283,17 @@ export function registerConnectRoutes(app: Hono, deps: ApiRouteDeps): void {
                     id: reconnect.id,
                     version: reconnect.version,
                     providerId: input.providerId,
-                    label: reconnect.providerDomain,
+                    label: connectionAccountLabel(reconnect, reconnect.providerDomain),
                     ownership: input.ownership,
                     status: "auth_needed" as const,
                   },
                 }
               : {}),
-            nextAction: { type: "authorize", url: started.authorizationUrl },
+            nextAction: {
+              type: "authorize",
+              url: started.authorizationUrl,
+              ...(organizationApprovalUrl ? { organizationApprovalUrl } : {}),
+            },
             expiresAt: started.expiresAt,
           },
         });

@@ -85,6 +85,21 @@ export const scheduledTaskActivity = proxyActivities<
   },
 });
 
+/** Keep retrying the idempotent receipt even if Postgres outlasts the dispatch
+ * retry window. This activity never re-dispatches the run. */
+export const scheduledTaskFailureActivity = proxyActivities<
+  Pick<typeof activities, "recordScheduledTaskDispatchFailure">
+>({ startToCloseTimeout: "2 minutes" });
+
+/** Start pacing is best effort: the activity itself never throws, and a
+ * timeout just starts the run now. */
+export const scheduledTaskPacingActivity = proxyActivities<
+  Pick<typeof activities, "reserveScheduledTaskStartSlot">
+>({
+  startToCloseTimeout: "10 seconds",
+  retry: { initialInterval: "1 second", maximumAttempts: 2 },
+});
+
 /** Goal continuation evaluates a durable Postgres obligation at an idle
  * boundary. A transient failure gets a short retry window, then records an
  * explicit delayed outbox wake instead of relying on an unrelated mutation or
@@ -150,6 +165,9 @@ const DIAGNOSABLE_TURN_FAILURE_TYPES = new Set([
   "TurnExecutionPolicyDefinitionMismatchError",
   // The chat's model was retired or removed from the catalog after it was chosen.
   "TurnExecutionPolicyModelUnavailableError",
+  // A fixed admission refusal: a connected subscription used for API work, no
+  // credits, no paid plan, or a monthly limit reached.
+  "TurnAdmissionRefusedError",
 ]);
 
 export function workflowFailureMessage(error: unknown): string {

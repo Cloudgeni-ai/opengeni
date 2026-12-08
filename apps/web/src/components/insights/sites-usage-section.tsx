@@ -1,4 +1,5 @@
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
+import type { ChatClient } from "@opengeni/sdk";
 import type { InsightsSiteUsageQuery } from "@opengeni/contracts/insights-usage";
 
 import { Section } from "@opengeni/react/ui/section";
@@ -16,7 +17,10 @@ export function SitesUsageSection({
   workspaceId,
   range,
 }: {
-  client: Pick<OpenGeniBrowserClient, "getWorkspaceInsightsSiteUsage" | "getSitePlatformUsage">;
+  client: Pick<
+    ChatClient<OpenGeniBrowserClient>,
+    "getWorkspaceInsightsSiteUsage" | "getSitePlatformUsage"
+  >;
   workspaceId: string;
   /** `null` for a custom range, which model costs by Site can't follow. */
   range: InsightsSiteUsageQuery["range"] | null;
@@ -28,16 +32,16 @@ export function SitesUsageSection({
   if (!showModels && !showPlatform) return null;
   return (
     // `open` even inside the settings shell, whose default `group` would box it.
-    <Section title="Sites" variant="open" contentClassName="gap-6">
+    <Section title="Apps" variant="open" contentClassName="gap-6">
       {models.state === "ready" ? (
         <SiteAiUsageTable usage={models.usage} />
       ) : models.state === "failed" ? (
-        <p className="text-sm text-fg-muted">Couldn't load Site model costs.</p>
+        <p className="text-sm text-fg-muted">Couldn't load app model costs.</p>
       ) : null}
       {platform.state === "ready" ? (
         <SitePlatformUsageView usage={platform.usage} />
       ) : platform.state === "failed" ? (
-        <p className="text-sm text-fg-muted">Couldn't load Site platform activity.</p>
+        <p className="text-sm text-fg-muted">Couldn't load app platform activity.</p>
       ) : null}
     </Section>
   );

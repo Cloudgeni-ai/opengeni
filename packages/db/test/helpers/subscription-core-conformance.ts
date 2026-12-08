@@ -79,11 +79,7 @@ import {
   setSubjectRlsContext,
   withWorkspaceSubjectSessionActivityRls,
 } from "../../src/database";
-import {
-  CODEX_CAPACITY_FALSE_RESUMPTION_LIMIT,
-  CODEX_CAPACITY_RECOVERY_KEY,
-  SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES,
-} from "../../src/codex-capacity-recovery";
+import { CODEX_CAPACITY_RECOVERY_KEY } from "../../src/codex-capacity-recovery";
 import { encryptEnvironmentValue } from "../../src/environment-crypto";
 import {
   subscriptionAuthorityV2ForAcceptanceInTransaction,
@@ -123,6 +119,7 @@ import { listSubscriptionCoreServingConnections } from "../../src/subscription-c
 import { subscriptionCoreRequests } from "../../src/subscription-core/requests";
 import { subscriptionCoreSettlement } from "../../src/subscription-core/settlement";
 import { wakeSubscriptionCoreCapacityWaiters } from "../../src/subscription-core/waiters";
+import { projectSubscriptionCoreWait } from "../../src/subscription-core/wait-reason";
 import {
   subscriptionCoreConnectionKind,
   type SubscriptionCoreProvider,
@@ -384,10 +381,6 @@ export function describeSubscriptionCoreConformance<Credential>(
         account_id, organization_membership_id, personal_fallback_opt_in
       ) values (${accountId}::uuid, ${membership!.id}::uuid, true)
       on conflict do nothing`;
-    await admin()`
-      insert into subscription_provider_cutovers (account_id, provider, enabled)
-      values (${accountId}::uuid, ${providerId}, true)
-      on conflict (account_id, provider) do update set enabled = true`;
     // Another provider's connections in the same organization and pool: the
     // quarantined one recovers sooner and is exhausted until sooner than
     // anything this suite creates, so any read that lost its provider filter
@@ -987,6 +980,14 @@ export function describeSubscriptionCoreConformance<Credential>(
     if (result.status !== "completed") throw new Error("placement world was not visible");
     const world = result.value;
     const binding = world.session.binding;
+    const providerConnections = world.connections.filter(
+      (connection) => connection.provider === providerId,
+    );
+    const catalogDecides =
+      upstreamModelId !== null &&
+      providerConnections.some(
+        (connection) => connection.observedModelSlugs?.includes(upstreamModelId) === true,
+      );
     return {
       ...world,
       session: {
@@ -1000,18 +1001,17 @@ export function describeSubscriptionCoreConformance<Credential>(
         }),
       },
       settings: { ...world.settings, crossProviderFailover: false, fallbackOrder: {} },
-      connections: world.connections
-        .filter((connection) => connection.provider === providerId)
-        .map((connection) =>
-          upstreamModelId !== null && connection.observedModelSlugs != null
-            ? {
-                ...connection,
-                entitledModelIds: connection.observedModelSlugs.includes(upstreamModelId)
-                  ? [turn.productModelId]
-                  : [],
-              }
-            : connection,
-        ),
+      connections: providerConnections.map((connection) =>
+        // A fresh catalog decides only when some account lists the model.
+        catalogDecides && connection.observedModelSlugs != null
+          ? {
+              ...connection,
+              entitledModelIds: connection.observedModelSlugs.includes(upstreamModelId!)
+                ? [turn.productModelId]
+                : [],
+            }
+          : connection,
+      ),
     } satisfies PlacementInput;
   }
 
@@ -1019,20 +1019,20 @@ export function describeSubscriptionCoreConformance<Credential>(
    * The pure decision on the core's own world, checked against the
    * independent reference model; the caller compares it with the core's.
    */
-  async function referenceDecision(
-    turn: Turn,
-    now: Date,
-    upstreamModelId: string | null = null,
-  ): Promise<PlacementDecision> {
+  async function referencePlacement(turn: Turn, now: Date, upstreamModelId: string | null = null) {
     const input = await strictWorld(turn, now, upstreamModelId);
     const decision = decidePlacement(input);
     expect(checkPlacementDecision(input, decision)).toEqual([]);
-    return decision;
+    return { input, decision };
+  }
+
+  async function referenceDecision(turn: Turn, now: Date): Promise<PlacementDecision> {
+    return (await referencePlacement(turn, now)).decision;
   }
 
   /** Place, and require the core to agree with the pure policy and the reference model. */
   async function placeChecked(turn: Turn, now = new Date(), upstreamModelId: string | null = null) {
-    const expected = await referenceDecision(turn, now, upstreamModelId);
+    const { input, decision: expected } = await referencePlacement(turn, now, upstreamModelId);
     const placed = await place(turn, { now });
     if (expected.kind === "run") {
       expect(placed).toMatchObject({
@@ -1042,14 +1042,16 @@ export function describeSubscriptionCoreConformance<Credential>(
         personal: expected.personal,
       });
     } else {
-      expect(placed).toMatchObject({ kind: "wait", reason: expected.reason });
-      expect(instantOf(placed, "earliestResetAt")).toBe(expected.earliestResetAt);
+      expect(placed).toMatchObject({
+        kind: "wait",
+        ...projectSubscriptionCoreWait(input, expected, provider),
+      });
     }
     return placed;
   }
 
   async function evaluateChecked(turn: Turn, now: Date) {
-    const expected = await referenceDecision(turn, now);
+    const { input, decision: expected } = await referencePlacement(turn, now);
     const evaluated = await runtime().evaluateSubscriptionCorePlacement(db(), {
       identity: turn.identity,
       productModelId: turn.productModelId,
@@ -1059,8 +1061,10 @@ export function describeSubscriptionCoreConformance<Credential>(
     if (expected.kind === "run")
       expect(evaluated).toMatchObject({ kind: "run", connectionId: expected.connectionId });
     else {
-      expect(evaluated).toMatchObject({ kind: "wait", reason: expected.reason });
-      expect(instantOf(evaluated, "earliestResetAt")).toBe(expected.earliestResetAt);
+      expect(evaluated).toMatchObject({
+        kind: "wait",
+        ...projectSubscriptionCoreWait(input, expected, provider),
+      });
     }
     return evaluated;
   }
@@ -3378,6 +3382,26 @@ export function describeSubscriptionCoreConformance<Credential>(
       ).toEqual({ kind: "unavailable" });
     });
 
+    test("a disconnected source lends its live lease no credential", async () => {
+      const org = await organization();
+      const connectionId = await sharedConnection(org, `disconnected-${crypto.randomUUID()}`);
+      const turn = await runningTurn(org);
+      expect(await placeChecked(turn)).toMatchObject({ kind: "run", connectionId });
+      const lease = leaseOf(turn, connectionId);
+      expect(
+        await runtime().loadSubscriptionCoreCredential(db(), settings, turn.identity, lease),
+      ).toMatchObject({ kind: "loaded" });
+      // A disconnected row is disabled and scrubbed (a table check), so the
+      // read itself refuses it: a turn needs no separate source read first.
+      await admin()`update subscription_connections set disconnected_at = clock_timestamp(),
+          status = 'disabled', credential_encrypted = '', provider_account_id = null,
+          allocator_enabled = false
+        where id = ${connectionId}::uuid`;
+      expect(
+        await runtime().loadSubscriptionCoreCredential(db(), settings, turn.identity, lease),
+      ).toEqual({ kind: "unavailable" });
+    });
+
     test("each request is reserved and settled; an unknown outcome is never replayed", async () => {
       const org = await organization();
       const connectionId = await sharedConnection(org, `request-${crypto.randomUUID()}`);
@@ -4443,7 +4467,7 @@ export function describeSubscriptionCoreConformance<Credential>(
       await expectForeignUntouched(org);
     });
 
-    test("a forbidden connection is quarantined, excluded, and recovers when its retry time passes", async () => {
+    test("a forbidden connection stays excluded according to the adapter's recovery policy", async () => {
       const org = await organization();
       const a = await sharedConnection(org, `a-${crypto.randomUUID()}`);
       const b = await sharedConnection(org, `b-${crypto.randomUUID()}`);
@@ -4457,8 +4481,18 @@ export function describeSubscriptionCoreConformance<Credential>(
       });
       const quarantined = await connectionRow(refused);
       expect(quarantined.status).toBe("error");
+      const quarantineMs = provider.adapter.health.forbiddenQuarantineMs;
+      if (quarantineMs === null) {
+        expect(quarantined.health_retry_at).toBeNull();
+        expect(await runtime().recoverSubscriptionCoreConnectionHealth(db(), turn.identity)).toBe(
+          0,
+        );
+        expect(await placeChecked(turn)).toMatchObject({ kind: "run", connectionId: other });
+        await expectForeignUntouched(org);
+        return;
+      }
       // Quarantined for the adapter's forbidden quarantine, not longer or shorter.
-      const quarantineEnd = refusedAt + provider.adapter.health.forbiddenQuarantineMs;
+      const quarantineEnd = refusedAt + quarantineMs;
       expect(
         Math.abs(new Date(quarantined.health_retry_at!).getTime() - quarantineEnd),
       ).toBeLessThan(5_000);
@@ -4713,7 +4747,8 @@ export function describeSubscriptionCoreConformance<Credential>(
         ),
       ).toEqual({ kind: "rate_limited", retryAfterMs: 600_000, modelId: m0.productModelId });
       // The limited model waits for its own end; another model still runs here.
-      expect(await placeChecked(limited, new Date(now))).toMatchObject({ kind: "wait" });
+      const waiting = await placeChecked(limited, new Date(now));
+      expect(waiting).toMatchObject({ kind: "wait", earliestResetAt: new Date(now + 600_000) });
       expect(
         await placeChecked(await runningTurn(org, { model: m1 }), new Date(now)),
       ).toMatchObject({ kind: "run", connectionId });
@@ -4801,16 +4836,61 @@ export function describeSubscriptionCoreConformance<Credential>(
       };
       await catalog(broad, [m0.upstreamModelId, m1.upstreamModelId]);
       await catalog(single, [m1.upstreamModelId]);
-      // No connection lists the third vendor's model: the turn waits.
-      const unserved = await runningTurn(org, { model: m2, frozenUpstreamModel: true });
-      expect(await placeChecked(unserved, new Date(), m2.upstreamModelId)).toMatchObject({
-        kind: "wait",
-      });
       // Only the connection whose catalog lists the model serves it.
       const served = await runningTurn(org, { model: m0, frozenUpstreamModel: true });
       expect(await placeChecked(served, new Date(), m0.upstreamModelId)).toMatchObject({
         kind: "run",
         connectionId: broad,
+      });
+    });
+
+    test("a model no fresh catalog lists runs on capacity and the provider's answer decides", async () => {
+      // A provider can hide a model from every account at once, for example
+      // when it gates the model above the client version this deployment
+      // presents. The catalog then cannot choose an account; the turn must
+      // not wait behind another account's unrelated reset.
+      const org = await organization();
+      const healthy = await sharedConnection(org, `healthy-${crypto.randomUUID()}`);
+      const exhausted = await sharedConnection(org, `exhausted-${crypto.randomUUID()}`);
+      const operations = subscriptionCoreOperations(provider);
+      const scope = {
+        kind: "workspace" as const,
+        accountId: org.accountId,
+        workspaceId: org.sharedWorkspaceId,
+        subjectId: org.ownerSubjectId,
+      };
+      const [row] = await admin()<{ refresh_generation: string }[]>`
+        select refresh_generation::text as refresh_generation from subscription_connections
+        where id = ${healthy}::uuid`;
+      // The healthy account's fresh catalog lists other models, not this one.
+      expect(
+        await operations.recordSubscriptionCoreModelCatalog(db(), scope, healthy, {
+          slugs: [m1.upstreamModelId],
+          refreshGeneration: Number(row!.refresh_generation),
+          observedAt: Date.now() - 1_000,
+        }),
+      ).toBe(true);
+      // The other account has no fresh catalog and is exhausted for days.
+      const resetAt = Date.now() + 4 * 24 * 60 * 60 * 1000;
+      await admin()`
+        insert into subscription_connection_quota (
+          account_id, connection_id, quota, observed_refresh_generation, revision, updated_at
+        ) values (
+          ${org.accountId}::uuid, ${exhausted}::uuid, ${admin().json({
+            windows: [
+              { id: "fixture_weekly", usedPercent: 100, resetsAt: resetAt, status: "exhausted" },
+            ],
+            modelCooldowns: {},
+            exhaustedUntil: resetAt,
+            exhaustedKind: "quota",
+            source: "refusal",
+          })}::jsonb, 1, 1, clock_timestamp()
+        )
+        on conflict (connection_id) do update set quota = excluded.quota`;
+      const hidden = await runningTurn(org, { model: m0, frozenUpstreamModel: true });
+      expect(await placeChecked(hidden, new Date(), m0.upstreamModelId)).toMatchObject({
+        kind: "run",
+        connectionId: healthy,
       });
     });
 
@@ -5621,9 +5701,6 @@ export function describeSubscriptionCoreConformance<Credential>(
         await closeBindingRollingWindow();
         const org = await organization();
         const own = await sharedConnection(org, `two-choices-${crypto.randomUUID()}`);
-        await admin()`insert into subscription_provider_cutovers (account_id, provider, enabled)
-          values (${org.accountId}::uuid, ${subject.foreignProvider}, true)
-          on conflict (account_id, provider) do update set enabled = true`;
         const turn = await runningTurn(org);
         const input = { ...turn.identity, subjectId: org.ownerSubjectId };
         const both = [provider, choicePeer!];
@@ -5941,7 +6018,7 @@ export function describeSubscriptionCoreConformance<Credential>(
       );
     }
     test.skipIf(!sessionWaits)(
-      "a false resumption counts toward the shared breaker; at its limit the turn stops with this provider's code",
+      "a false resumption backs the next resume off but never ends the turn; progress resets it",
       async () => {
         const waits = sessionWaits!;
         const org = await organization();
@@ -6005,22 +6082,28 @@ export function describeSubscriptionCoreConformance<Credential>(
         expect(counted.turn.metadata[CODEX_CAPACITY_RECOVERY_KEY]).toMatchObject({
           falseResumptions: 4,
         });
-        const productive = await arm(CODEX_CAPACITY_FALSE_RESUMPTION_LIMIT - 1, true);
+        const productive = await arm(9, true);
         expect(productive.armed.action).toBe("waiting");
         expect(productive.turn.metadata[CODEX_CAPACITY_RECOVERY_KEY]).toMatchObject({
           falseResumptions: 0,
           retryNotBefore: null,
         });
-        const stopped = await arm(CODEX_CAPACITY_FALSE_RESUMPTION_LIMIT - 1);
-        expect(stopped.armed.action).toBe("stopped");
-        expect(stopped.turn.status).toBe("failed");
-        expect(stopped.armed.events[0]).toMatchObject({
-          type: "turn.failed",
-          payload: {
-            code: SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES[waits.provider],
-            recoveryExhausted: true,
-          },
-        });
+        // The tenth, and any later, false resumption keeps the message
+        // queued for capacity: the turn waits on, with the capped backoff.
+        for (const before of [9, 40]) {
+          const kept = await arm(before);
+          expect(kept.armed.action).toBe("waiting");
+          expect(kept.turn.status).toBe("waiting_capacity");
+          expect(kept.armed.events.map((event) => event.type)).not.toContain("turn.failed");
+          const recovery = kept.turn.metadata[CODEX_CAPACITY_RECOVERY_KEY] as {
+            falseResumptions: number;
+            retryNotBefore: string;
+          };
+          expect(recovery.falseResumptions).toBe(before + 1);
+          const delay = Date.parse(recovery.retryNotBefore) - Date.now();
+          expect(delay).toBeGreaterThan(0);
+          expect(delay).toBeLessThanOrEqual(15 * 60_000);
+        }
       },
     );
 

@@ -41,6 +41,7 @@ import {
   MODEL_CONTEXT_LABEL,
   SESSION_GOAL_CONTEXT_LABEL,
   SCHEDULED_OCCURRENCE_BLOCKER_GUIDANCE,
+  SCHEDULED_OCCURRENCE_QUIET_GUIDANCE,
   SCHEDULED_OCCURRENCE_TASK_LABEL,
   EVENTS_GET_MODEL_TOOL_NAME,
   type ScheduledOccurrenceEvents,
@@ -91,6 +92,7 @@ import {
   SessionEvent,
   compactSessionEventResult,
   ToolAuthNeededPayload,
+  toolScopeShortfallReason,
   CredentialAuthNeededPayload,
   defaultRepositoryMountPath,
   CodexCredentialPolicySnapshotV1,
@@ -795,6 +797,25 @@ describe("contracts", () => {
     ).toBe("host:cloud:7");
   });
 
+  test("a fixed-access account's notice pairs its account reason with the legacy-safe reason", () => {
+    const notice = {
+      serverId: "gmail",
+      toolName: "create_draft",
+      providerDomain: "gmailmcp.googleapis.com",
+      connectionId: "conn-nango",
+      ...toolScopeShortfallReason(true),
+      scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+    };
+    expect(ToolAuthNeededPayload.parse(notice)).toMatchObject({
+      reason: "unsupported_auth",
+      accountReason: "account_scope_fixed",
+    });
+    expect(toolScopeShortfallReason(false)).toEqual({ reason: "insufficient_scope" });
+    expect(
+      ToolAuthNeededPayload.safeParse({ ...notice, reason: "insufficient_scope" }).success,
+    ).toBe(false);
+  });
+
   test("auth-needed events keep capability recommendations secret-free and bounded", () => {
     expect(
       ToolAuthNeededPayload.parse({
@@ -1018,6 +1039,39 @@ describe("contracts", () => {
             },
           },
         ],
+      }).success,
+    ).toBe(false);
+  });
+
+  test("a voice start keeps the person's account picks and Your GitHub repository", () => {
+    // The composer adds the github:personal pick whenever a Your GitHub
+    // repository is selected; a voice start from it must not be refused.
+    const parsed = CreateSessionRequest.parse({
+      startMode: "realtime",
+      resources: [
+        {
+          kind: "repository",
+          uri: "https://github.com/Cloudgeni-ai/opengeni",
+          ref: "main",
+          provider: "github",
+          connectionType: "github_personal",
+          credentialBindingId: "00000000-0000-4000-8000-000000000010",
+          repositoryId: "9007199254740993",
+          access: "write",
+        },
+      ],
+      connectionAccounts: [
+        { serverId: "github:personal", connectionId: "00000000-0000-4000-8000-000000000001" },
+      ],
+    });
+    expect(parsed.connectionAccounts).toEqual([
+      { serverId: "github:personal", connectionId: "00000000-0000-4000-8000-000000000001" },
+    ]);
+    // A personal-resource attachment still needs a typed first turn.
+    expect(
+      CreateSessionRequest.safeParse({
+        startMode: "realtime",
+        personalResourceAttachment: { mode: "session", sharedOutputWarningVersion: 1 },
       }).success,
     ).toBe(false);
   });
@@ -1750,6 +1804,11 @@ describe("contracts", () => {
     expect(scheduled.content).toContain(SCHEDULED_OCCURRENCE_BLOCKER_GUIDANCE);
     expect(SCHEDULED_OCCURRENCE_BLOCKER_GUIDANCE).toContain("schedule-<scheduled task ID>");
     expect(SCHEDULED_OCCURRENCE_BLOCKER_GUIDANCE).toContain("pause this schedule");
+    // A run with nothing for the person ends with the no-reply token and stays
+    // out of their chat; blockers and questions never do.
+    expect(scheduled.content).toContain(SCHEDULED_OCCURRENCE_QUIET_GUIDANCE);
+    expect(SCHEDULED_OCCURRENCE_QUIET_GUIDANCE).toContain("exactly NO_REPLY");
+    expect(SCHEDULED_OCCURRENCE_QUIET_GUIDANCE).toContain("Never answer NO_REPLY for a blocker");
     expect(scheduled.content).not.toContain("[Opengeni internal updates]");
     expect(scheduled.content).not.toContain("They are not human prompts");
     expect(scheduled.content).not.toContain("Unavailable in this occurrence");

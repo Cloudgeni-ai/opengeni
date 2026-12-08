@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 
 import { useAppContext } from "../../app-context";
 import { Button } from "../../../ui/button";
-import { Input } from "../../../ui/input";
+import { Toolbar, ToolbarSearch } from "../../../ui/toolbar";
 import { ListRow, ListRowSkeleton, RowList } from "../../../ui/list-row";
 import { LogoTile } from "../../../ui/logo-tile";
 import { Notice } from "../../../ui/notice";
@@ -145,8 +145,8 @@ export function SessionGitHubCapabilityCard({
   }, [awaitingChange, canSyncGitHub, canUseGitHub, refreshGitHub, repoBusy, workspaceId]);
 
   useEffect(() => {
-    const onPageShow = (event: PageTransitionEvent) => {
-      if (!event.persisted || !inFlight.current) return;
+    const onPageShow = (event?: Partial<PageTransitionEvent>) => {
+      if (event?.persisted !== true || !inFlight.current) return;
       // A cancelled authorization can restore this exact React tree from the
       // back/forward cache. Its prior request must not navigate or settle a
       // newer attempt after the card becomes usable again.
@@ -262,7 +262,8 @@ export function SessionGitHubCapabilityCard({
         chooser.statusLabel ??
         (personal ? "Connected to your Personal workspace" : "Connected to this workspace")
       }
-      actionLabel={busy ? "Opening GitHub…" : `Connect ${catalogItem?.name ?? recommendation.name}`}
+      actionLabel={busy ? "Opening GitHub…" : "Connect"}
+      actionAriaLabel={busy ? undefined : `Connect ${catalogItem?.name ?? recommendation.name}`}
       actionUnavailable={unavailable}
       opensDialog={false}
       note={
@@ -657,17 +658,17 @@ function GitHubRepositoryPanel({
             </span>
           </div>
           {total >= GITHUB_CARD_SEARCH_THRESHOLD ? (
-            <Input
-              type="search"
-              aria-label="Search repositories"
-              placeholder="Search repositories…"
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setVisible(GITHUB_CARD_PAGE_SIZE);
-              }}
-              className="my-2 h-8 text-xs"
-            />
+            <Toolbar className="my-2">
+              <ToolbarSearch
+                aria-label="Search repositories"
+                placeholder="Search repositories…"
+                value={query}
+                onValueChange={(next) => {
+                  setQuery(next);
+                  setVisible(GITHUB_CARD_PAGE_SIZE);
+                }}
+              />
+            </Toolbar>
           ) : null}
           {chooser.attachError ? (
             <Notice tone="failed" live="assertive" className="my-2 text-xs">

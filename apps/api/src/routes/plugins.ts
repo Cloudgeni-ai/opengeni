@@ -353,7 +353,7 @@ export function registerPluginRoutes(
         errorCode: pluginFailureCode(error),
       }).catch(() => undefined);
       if (error instanceof SkillSourceRemovalAuthorityError)
-        throw new HTTPException(403, { message: error.message });
+        throw new HTTPException(403, { message: error.message, cause: error });
       if (error instanceof IntegrationChangeRequiresAdminError)
         throw new MissingPermissionRefusal("capabilities:manage", {
           message: `Plugin component ${activeComponentKey} would change an integration that is already set up. Only an admin can install this plugin.`,
@@ -571,6 +571,9 @@ async function resolvePluginPackage(input: {
         source,
         connection: connectionDescriptor(connection),
         transport: input.transport,
+        ...(input.deps.apiIntegrationDefinitionLookup
+          ? { definitionLookup: input.deps.apiIntegrationDefinitionLookup }
+          : {}),
         authority: {
           accountId: input.accountId,
           workspaceId: input.workspaceId,
@@ -977,7 +980,7 @@ function pluginDiff(
 
 function pluginMutationHttpError(error: unknown): HTTPException {
   if (error instanceof SkillSourceRemovalAuthorityError)
-    return new HTTPException(403, { message: error.message });
+    return new HTTPException(403, { message: error.message, cause: error });
   if (error instanceof PluginOperationIdempotencyError) {
     return new HTTPException(409, { message: "Plugin idempotency key was already used" });
   }

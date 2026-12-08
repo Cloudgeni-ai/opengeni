@@ -1,228 +1,630 @@
 import { useRouterState } from "@tanstack/react-router";
-import { ChevronDownIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronDownIcon, EllipsisIcon } from "lucide-react";
+import { Fragment, useRef, useState } from "react";
+import { toast } from "sonner";
+import type { NewSidebarItem, SidebarLayoutChange } from "@opengeni/sdk";
+import { sidebarNavItemId, sidebarNavItemKey } from "@opengeni/contracts/sidebar-layout";
+import {
+  readSiteRowDragPayload,
+  SITE_DRAG_TYPE,
+} from "@opengeni/react/app/components/rail/site-session-group-heading";
 
+import {
+  navEntryKey,
+  removableNavEntry,
+  useHiddenNavEntries,
+  useRemoveNavEntry,
+} from "./hidden-nav-entries";
+import {
+  arrangeNav,
+  itemIdsIn,
+  itemsInOrderOf,
+  keepSavedElsewhere,
+  layoutPlacement,
+  moveNavEntry,
+  NAV_GROUP_KEY,
+  placeSidebarItems,
+  stepNavEntry,
+  storedNavOrder,
+  type NavArrangement,
+} from "./nav-order";
+import { SidebarEntryMenu } from "./sidebar-entry-menu";
+import { useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
+import {
+  ITEM_DRAG_TYPE,
+  readDraggedItem,
+  useSidebarLayoutRows,
+  type DraggedItem,
+} from "@/components/sidebar-layout/sidebar-layout-section";
+import { RailNewSessionLink } from "@opengeni/react/app/components/rail/rail-sections";
+import { userErrorText } from "@opengeni/react/ui/api-error";
 import { useKnowledgeReviewIndicator } from "./use-knowledge-review-indicator";
 import { useScheduledTaskAttentionIndicator } from "./use-scheduled-task-attention";
 import { useMeetingRecorderState } from "@opengeni/react/meetings";
 import { InboxLink } from "@/components/rail/inbox-link";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
 import { WorkspaceConfigLink } from "@/components/rail/workspace-config-link";
-import { isConfigItemActive, PRIMARY_WORKSPACE_ITEMS } from "@/components/rail/workspace-nav-data";
+import {
+  groupedWorkspaceItems,
+  isNavItemActive,
+  navItemKey,
+  PRIMARY_WORKSPACE_ITEMS,
+  primaryWorkspaceItems,
+  type WorkspaceConfigItem,
+} from "@/components/rail/workspace-nav-data";
+import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { Button } from "@opengeni/react/ui/button";
 import { cn } from "@opengeni/react/app/lib/utils";
 
-const WORKSPACE_SHORTCUTS_EXPANDED_KEY = "opengeni.rail.nav";
+/**
+ * Whether the rail's group is open, kept per interface: "Advanced" and "More"
+ * (still stored under its first name, setup, so saved choices carry over).
+ */
+const GROUP_EXPANDED_KEYS = {
+  simplified: "opengeni.rail.advanced",
+  full: "opengeni.rail.setup",
+} as const;
 
-function initialWorkspaceShortcutsExpanded(): boolean {
-  if (typeof window === "undefined") return true;
+function initialGroupExpanded(key: string): boolean {
+  if (typeof window === "undefined") return false;
   try {
-    const raw = window.localStorage.getItem(WORKSPACE_SHORTCUTS_EXPANDED_KEY);
-    return raw === "true";
+    return window.localStorage.getItem(key) === "true";
   } catch {
-    return true;
+    return false;
   }
+}
+
+const MEETINGS = "/workspaces/$workspaceId/meetings";
+
+/** The current page, as the rail's entries tell theirs apart (Apps is Artifacts' Apps tab). */
+function useNavLocation(): { pathname: string; kind: string | undefined } {
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const kind = useRouterState({
+    select: (state) => {
+      const value = (state.location.search as { kind?: unknown } | undefined)?.kind;
+      return typeof value === "string" ? value : undefined;
+    },
+  });
+  return { pathname, kind };
 }
 
 export function WorkspaceShortcutLinks({
   className,
   pending,
   scheduleAttention,
+  entries,
+  layout = false,
+  routes = true,
 }: {
   className?: string;
   pending?: boolean;
   scheduleAttention?: boolean;
+  /** Entries placed among the shortcuts in the person's order: "New session" and Inbox. */
+  entries?: Readonly<Record<string, React.ReactNode>>;
+  /** The sidebar's own items (apps, links, groups), placed among the entries in the person's order. */
+  layout?: boolean;
+  /** False on the phone's Sessions tab: only `entries` and the sidebar's items show. */
+  routes?: boolean;
 }) {
   const rail = useRail();
-  const fetchedPending = useKnowledgeReviewIndicator(rail.workspaceId, pending === undefined);
+  const fetchedPending = useKnowledgeReviewIndicator(
+    rail.workspaceId,
+    routes && pending === undefined,
+  );
   const pendingKnowledge = pending ?? fetchedPending;
   const fetchedAttention = useScheduledTaskAttentionIndicator(
     rail.workspaceId,
-    scheduleAttention === undefined,
+    routes && scheduleAttention === undefined,
   );
   const schedulesNeedAttention = scheduleAttention ?? fetchedAttention;
   const recorderState = useMeetingRecorderState();
   const recording = recorderState === "recording" || recorderState === "paused";
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
-
-  return (
-    <div className={cn("grid gap-0.5", className)}>
-      {PRIMARY_WORKSPACE_ITEMS.map((item) => (
-        <WorkspaceConfigLink
-          key={item.to}
-          item={item}
-          needsReview={item.to === "/workspaces/$workspaceId/state" && pendingKnowledge}
-          needsAttention={
-            item.to === "/workspaces/$workspaceId/automations" && schedulesNeedAttention
+  const location = useNavLocation();
+  const { simplified } = useSimplifiedInterface();
+  const hiddenEntries = useHiddenNavEntries(rail.workspaceId);
+  const removeEntry = useRemoveNavEntry(rail.workspaceId);
+  const rows = useSidebarLayoutRows();
+  // Items are always arranged, so a move where they don't show (the phone's
+  // Workspace tab) keeps their places; only `layout` shows them.
+  const itemKeys = rows.keys;
+  const order = useNavOrder(rail.workspaceId);
+  const front = primaryWorkspaceItems(simplified);
+  const group = groupedWorkspaceItems(simplified);
+  const groupKey = GROUP_EXPANDED_KEYS[simplified ? "simplified" : "full"];
+  const [expandedByKey, setExpandedByKey] = useState<Record<string, boolean>>({});
+  const groupExpanded = expandedByKey[groupKey] ?? initialGroupExpanded(groupKey);
+  const setGroupExpanded = (next: boolean) => {
+    setExpandedByKey((current) => ({ ...current, [groupKey]: next }));
+    try {
+      window.localStorage.setItem(groupKey, String(next));
+    } catch {
+      // Keep the in-memory choice when storage is unavailable.
+    }
+  };
+  const active = (item: WorkspaceConfigItem) => isNavItemActive(location, rail.workspaceId, item);
+  const needsReview = (item: WorkspaceConfigItem) =>
+    item.to === "/workspaces/$workspaceId/state" && pendingKnowledge;
+  const needsAttention = (item: WorkspaceConfigItem) =>
+    item.to === "/workspaces/$workspaceId/automations" && schedulesNeedAttention;
+  const recordingHere = (item: WorkspaceConfigItem) => recording && item.to === MEETINGS;
+  // An entry this person hid still shows while it's the page they're on or
+  // something waits for them there.
+  const shown = (item: WorkspaceConfigItem) =>
+    !hiddenEntries.targets.has(navItemKey(item)) ||
+    active(item) ||
+    needsReview(item) ||
+    needsAttention(item) ||
+    recordingHere(item);
+  // A meeting being recorded keeps its link even where the interface leaves
+  // Meetings out, so the recording can always be reached and stopped.
+  const unlistedRecording =
+    routes && recording && ![...front, ...group.items].some((item) => item.to === MEETINGS)
+      ? PRIMARY_WORKSPACE_ITEMS.filter((item) => item.to === MEETINGS)
+      : [];
+  const link = (item: WorkspaceConfigItem) => (
+    <WorkspaceConfigLink
+      key={navItemKey(item)}
+      item={item}
+      needsReview={needsReview(item)}
+      needsAttention={needsAttention(item)}
+      recording={recordingHere(item)}
+      workspaceId={rail.workspaceId}
+      variant="rail"
+      collapsed={rail.collapsed}
+      active={active(item)}
+      onNavigate={() => rail.setDrawerOpen(false)}
+    />
+  );
+  // The person's order: the extra entries first, as the rail always had them,
+  // then the shortcuts and the group, with the sidebar's items among them.
+  const items = new Map<string, WorkspaceConfigItem>();
+  for (const item of [...front, ...group.items]) items.set(navEntryKey(navItemKey(item)), item);
+  const extraKeys = Object.keys(entries ?? {});
+  const arrangement = order.arrange(
+    {
+      top: [...extraKeys, ...front.map((item) => navEntryKey(navItemKey(item))), NAV_GROUP_KEY],
+      group: group.items.map((item) => navEntryKey(navItemKey(item))),
+    },
+    itemKeys,
+  );
+  const isItem = (key: string) => sidebarNavItemId(key) !== null;
+  const visible = (key: string) =>
+    isItem(key)
+      ? layout && rows.shown(key) !== null
+      : key in (entries ?? {}) || (routes && items.has(key) && shown(items.get(key)!));
+  const grouped = routes ? arrangement.group.filter(visible) : [];
+  const surfacedKeys = grouped.filter((key) => {
+    const item = items.get(key);
+    return (
+      !!item && (active(item) || needsReview(item) || needsAttention(item) || recordingHere(item))
+    );
+  });
+  // The group opens and closes only when asked. Closed, it still shows the
+  // page you are on and anything waiting for you, so nothing is folded away.
+  const groupOpen = groupExpanded;
+  const canMove = order.canChange && !rail.collapsed;
+  // What the rail shows right now, so a keyboard move always moves past
+  // something you can see.
+  const onScreen = (key: string) =>
+    key === NAV_GROUP_KEY
+      ? grouped.length > 0
+      : arrangement.group.includes(key)
+        ? groupOpen
+          ? visible(key)
+          : surfacedKeys.includes(key)
+        : key === "inbox" && hiddenEntries.inbox
+          ? // A hidden Inbox shows only while something waits there.
+            Boolean(document.querySelector('[data-sidebar-entry="inbox"] a'))
+          : visible(key);
+  const [moved, setMoved] = useState("");
+  // An empty group keeps its name while an entry is dragged, to drop it back in.
+  const [dragging, setDragging] = useState(false);
+  const labelOf = (key: string) =>
+    key === NAV_GROUP_KEY
+      ? group.label
+      : (rows.shown(key)?.label ??
+        items.get(key)?.label ??
+        EXTRA_ENTRY_LABELS[key] ??
+        key.replace(/_/g, " "));
+  /**
+   * Save a new arrangement. A sidebar item that moved also takes its place
+   * in the layout's own order (what the Sidebar page lists), in the same
+   * change; `extra` brings an item in from a group or the Sessions list.
+   */
+  const commit = (
+    next: NavArrangement | null,
+    key: string,
+    extra?: { fromGroup: true } | { add: NewSidebarItem },
+  ) => {
+    if (!next) return;
+    const id = sidebarNavItemId(key);
+    const changes: SidebarLayoutChange[] = [];
+    if (id !== null) {
+      const place = layoutPlacement(next.top, itemIdsIn(arrangement.top), id);
+      if (extra && "add" in extra) changes.push({ op: "add", item: extra.add, ...place });
+      else if (place)
+        changes.push({
+          op: "move",
+          itemId: id,
+          ...(extra && "fromGroup" in extra ? { groupId: null } : {}),
+          ...place,
+        });
+    }
+    order.save(next, changes);
+  };
+  const step = (key: string, direction: -1 | 1) => {
+    const next = stepNavEntry(arrangement, key, direction, groupOpen, onScreen);
+    if (!next) return;
+    commit(next, key);
+    // A changed text each time, so the same move twice is announced twice.
+    const text = `Moved ${labelOf(key)} ${direction < 0 ? "up" : "down"}.`;
+    setMoved((current) => (current === text ? `${text}\u200b` : text));
+  };
+  const moves = (key: string) =>
+    canMove
+      ? {
+          up: stepNavEntry(arrangement, key, -1, groupOpen, onScreen)
+            ? () => step(key, -1)
+            : undefined,
+          down: stepNavEntry(arrangement, key, 1, groupOpen, onScreen)
+            ? () => step(key, 1)
+            : undefined,
+        }
+      : undefined;
+  /** A drop on `target`: an entry, an item of the sidebar or one of its groups, or an app from the Sessions list. */
+  const drop = (target: string, data: DataTransfer, at: "before" | "after" | "into") => {
+    const dragged = data.getData(NAV_DRAG_TYPE);
+    if (at === "into" && isItem(target)) {
+      // Into one of the sidebar's groups: its own rules (items, apps; not entries).
+      const change = rows.dropInto(target, data);
+      if (change) order.change([change]);
+      return;
+    }
+    if (dragged) return commit(moveNavEntry(arrangement, dragged, target, at), dragged);
+    if (at === "into") return;
+    const withKey = (key: string) => ({ top: [...arrangement.top, key], group: arrangement.group });
+    const child = readDraggedItem(data.getData(ITEM_DRAG_TYPE));
+    if (child) {
+      // Out of a group to the top: only a person's own items change group.
+      if (child.origin !== "personal" || child.type === "group") return;
+      const key = sidebarNavItemKey(child.id);
+      return commit(moveNavEntry(withKey(key), key, target, at), key, { fromGroup: true });
+    }
+    const site = readSiteRowDragPayload(data.getData(SITE_DRAG_TYPE));
+    if (site) {
+      // Its id is chosen here, so its place among the entries saves with it.
+      const id = `my-app-${randomItemSuffix()}`;
+      const key = sidebarNavItemKey(id);
+      commit(moveNavEntry(withKey(key), key, target, at), key, {
+        add: { id, type: "app", appId: site.siteId },
+      });
+    }
+  };
+  const entry = (key: string) => {
+    if (isItem(key)) {
+      const item = rows.shown(key);
+      if (!item) return null;
+      return (
+        <Fragment key={key}>
+          {rows.render(key, {
+            mobile: rail.isMobile,
+            moves: moves(key),
+            renderWrap: (row) => (
+              <NavDragRow
+                entryKey={key}
+                canMove={canMove}
+                group={item.type === "group"}
+                item={{ id: item.id, parentId: null, origin: item.origin, type: item.type }}
+                onDrop={(data, at) => drop(key, data, at)}
+                onStep={(direction) => step(key, direction)}
+                onDragging={setDragging}
+              >
+                {row}
+              </NavDragRow>
+            ),
+          })}
+        </Fragment>
+      );
+    }
+    const content = entries?.[key] ?? (items.has(key) ? link(items.get(key)!) : null);
+    if (!content) return null;
+    const entryMoves = moves(key);
+    return (
+      <NavDragRow
+        key={key}
+        entryKey={key}
+        canMove={canMove}
+        onDrop={(data, at) => drop(key, data, at)}
+        onStep={(direction) => step(key, direction)}
+        onDragging={setDragging}
+      >
+        <SidebarEntryMenu
+          entry={key}
+          onRemove={
+            removeEntry && removableNavEntry(key) ? () => removeEntry(key, labelOf(key)) : undefined
           }
-          recording={item.to === "/workspaces/$workspaceId/meetings" && recording}
-          workspaceId={rail.workspaceId}
-          variant="rail"
-          collapsed={rail.collapsed}
-          active={isConfigItemActive(pathname, rail.workspaceId, item.to)}
-          onNavigate={() => rail.setDrawerOpen(false)}
+          onMoveUp={entryMoves?.up}
+          onMoveDown={entryMoves?.down}
+        >
+          {content}
+        </SidebarEntryMenu>
+      </NavDragRow>
+    );
+  };
+  const groupMoves = moves(NAV_GROUP_KEY);
+  const groupBlock =
+    grouped.length === 0 && !(canMove && dragging && routes) ? null : rail.collapsed ? (
+      // The icon rail has no room for a group: its pages keep their icons.
+      <Fragment key={NAV_GROUP_KEY}>{grouped.map(entry)}</Fragment>
+    ) : (
+      <Fragment key={NAV_GROUP_KEY}>
+        <NavDragRow
+          entryKey={NAV_GROUP_KEY}
+          canMove={canMove}
+          group
+          onDrop={(data, at) => drop(NAV_GROUP_KEY, data, at)}
+          onStep={(direction) => step(NAV_GROUP_KEY, direction)}
+          onDragging={setDragging}
+        >
+          <SidebarEntryMenu
+            entry={NAV_GROUP_KEY}
+            onMoveUp={groupMoves?.up}
+            onMoveDown={groupMoves?.down}
+          >
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-expanded={groupOpen}
+              onClick={() => setGroupExpanded(!groupOpen)}
+              className="h-8 w-full justify-start gap-2.5 rounded-md px-2.5 font-normal text-fg-label hover:text-fg pointer-coarse:h-10"
+            >
+              <EllipsisIcon aria-hidden="true" className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate text-left">{group.label}</span>
+              <ChevronDownIcon
+                aria-hidden="true"
+                className={cn("size-3.5 shrink-0 transition-transform", groupOpen && "rotate-180")}
+              />
+            </Button>
+          </SidebarEntryMenu>
+        </NavDragRow>
+        {groupOpen || surfacedKeys.length > 0 ? (
+          <div className="grid gap-0.5 pl-3">{(groupOpen ? grouped : surfacedKeys).map(entry)}</div>
+        ) : null}
+      </Fragment>
+    );
+  const place = (key: string) =>
+    key === NAV_GROUP_KEY ? groupBlock : visible(key) ? entry(key) : null;
+  const List = layout ? "nav" : "div";
+  // Items after the last entry come after everything the rail has, as the
+  // sidebar's items always did, and so does Customize.
+  let lastEntry = arrangement.top.length - 1;
+  while (lastEntry >= 0 && isItem(arrangement.top[lastEntry]!)) lastEntry -= 1;
+  return (
+    <List
+      // With the sidebar's own links it is the rail's links landmark, as their section was.
+      {...(layout ? { "aria-label": "Workspace links" } : {})}
+      className={cn("grid gap-0.5", layout && "group/layout", className)}
+    >
+      {arrangement.top.slice(0, lastEntry + 1).map(place)}
+      {unlistedRecording.map(link)}
+      {arrangement.top.slice(lastEntry + 1).map(place)}
+      {layout ? rows.customize : null}
+      {canMove ? (
+        <span aria-live="polite" className="sr-only">
+          {moved}
+        </span>
+      ) : null}
+    </List>
+  );
+}
+
+/** A short random id part for an item added here (`my-app-…`). */
+function randomItemSuffix(): string {
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  return [...bytes]
+    .map((byte) => byte.toString(36).padStart(2, "0"))
+    .join("")
+    .slice(0, 10);
+}
+
+const EXTRA_ENTRY_LABELS: Readonly<Record<string, string>> = {
+  new_session: "New session",
+  inbox: "Inbox",
+};
+
+const NAV_DRAG_TYPE = "application/x-opengeni-rail-entry";
+
+/**
+ * One rail entry the person can drag to another place (onto the group's name
+ * to put it inside), or move with Alt+ArrowUp and Alt+ArrowDown. A sidebar
+ * item's row is one too, and also carries the item, so a group of the
+ * sidebar can take it; rows take apps dragged from the Sessions list.
+ */
+function NavDragRow({
+  entryKey,
+  canMove,
+  group,
+  item,
+  onDrop,
+  onStep,
+  onDragging,
+  children,
+}: {
+  entryKey: string;
+  canMove: boolean;
+  /** A group's name: the middle of it drops into the group. */
+  group?: boolean;
+  /** The sidebar item this row is, if it is one. */
+  item?: DraggedItem;
+  onDrop: (data: DataTransfer, at: "before" | "after" | "into") => void;
+  onStep: (direction: -1 | 1) => void;
+  onDragging: (dragging: boolean) => void;
+  children: React.ReactNode;
+}) {
+  const [over, setOver] = useState<"before" | "after" | "into" | null>(null);
+  if (!canMove) return <>{children}</>;
+  const zone = (event: React.DragEvent<HTMLDivElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    const y = (event.clientY - box.top) / Math.max(box.height, 1);
+    if (group && y > 0.25 && y < 0.75) return "into" as const;
+    return y < 0.5 ? ("before" as const) : ("after" as const);
+  };
+  const accepts = (event: React.DragEvent<HTMLDivElement>) =>
+    [NAV_DRAG_TYPE, ITEM_DRAG_TYPE, SITE_DRAG_TYPE].some((type) =>
+      event.dataTransfer.types.includes(type),
+    );
+  return (
+    <div
+      className="relative"
+      data-nav-entry={entryKey}
+      draggable
+      onDragStart={(event) => {
+        event.stopPropagation();
+        event.dataTransfer.setData(NAV_DRAG_TYPE, entryKey);
+        if (item) event.dataTransfer.setData(ITEM_DRAG_TYPE, JSON.stringify(item));
+        event.dataTransfer.effectAllowed = "move";
+        onDragging(true);
+      }}
+      onDragEnd={() => onDragging(false)}
+      onDragOver={(event) => {
+        if (!accepts(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setOver(zone(event));
+      }}
+      onDragLeave={(event) => {
+        // Moving onto the row's own link or icon isn't leaving it.
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(null);
+      }}
+      onDrop={(event) => {
+        if (!accepts(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setOver(null);
+        // The dragged row may move to another parent and never see its dragend.
+        onDragging(false);
+        onDrop(event.dataTransfer, zone(event));
+      }}
+      onKeyDown={(event) => {
+        if (!event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+        event.preventDefault();
+        const focused = event.currentTarget;
+        onStep(event.key === "ArrowUp" ? -1 : 1);
+        // Keep the moved entry focused once it renders in its new place.
+        requestAnimationFrame(() =>
+          focused.ownerDocument
+            .querySelector<HTMLElement>(
+              `[data-nav-entry="${entryKey}"] a, [data-nav-entry="${entryKey}"] button`,
+            )
+            ?.focus(),
+        );
+      }}
+      data-drop={over ?? undefined}
+    >
+      {over === "before" || over === "after" ? (
+        <span
+          aria-hidden="true"
+          className={cn(
+            "pointer-events-none absolute inset-x-2 z-10 h-0.5 rounded-full bg-brand",
+            over === "before" ? "-top-px" : "-bottom-px",
+          )}
         />
-      ))}
+      ) : null}
+      {over === "into" ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 rounded-md ring-2 ring-brand"
+        />
+      ) : null}
+      {children}
     </div>
   );
 }
 
 /**
- * The web app's primary navigation after the shared "New session" link: the
- * inbox and the workspace shortcuts, kept separate from workspace administration.
+ * The person's own order of the rail's entries and the sidebar's items: the
+ * saved one (or the default's), and while a change saves, that change, so a
+ * drop shows at once.
+ */
+function useNavOrder(workspaceId: string) {
+  const { layout, options, update } = useSidebarLayout(workspaceId);
+  const [pending, setPending] = useState<NavArrangement | null>(null);
+  // One save at a time, so quick moves land in the order they were made.
+  const saving = useRef<Promise<unknown>>(Promise.resolve());
+  const savedOrder = options?.navOrder ?? null;
+  const savedGroup = options?.navSetup ?? null;
+  const queue = (changes: SidebarLayoutChange[]) => {
+    const request = saving.current
+      .catch(() => undefined)
+      .then(() => update({ scope: "personal", changes }));
+    saving.current = request;
+    return request.catch((error: unknown) => {
+      toast.error("Couldn't change the sidebar", { description: userErrorText(error) });
+    });
+  };
+  return {
+    canChange: layout?.personal.available === true,
+    /** The arrangement: the entries in order, the sidebar's items (`items`, in their order) placed among them. */
+    arrange: (defaults: NavArrangement, items: readonly string[]): NavArrangement => {
+      const order = pending?.top ?? savedOrder;
+      const entries = arrangeNav(defaults, order, pending?.group ?? savedGroup);
+      return {
+        top: placeSidebarItems(
+          entries.top,
+          order,
+          pending ? itemsInOrderOf(items, pending.top) : items,
+        ),
+        group: entries.group,
+      };
+    },
+    /** Save `moved`, with `changes` to the items (their own order) in the same request. */
+    save: (moved: NavArrangement, changes: SidebarLayoutChange[] = []) => {
+      // Entries this interface doesn't show, and items it doesn't (hidden,
+      // or ones the person can't open now), keep their saved places; the
+      // server drops keys of items that are gone.
+      const next = keepSavedElsewhere(
+        moved,
+        pending?.top ?? savedOrder,
+        pending?.group ?? savedGroup,
+      );
+      setPending(next);
+      void queue([
+        ...changes,
+        { op: "options", navOrder: storedNavOrder(next.top), navSetup: next.group },
+      ]).finally(() => setPending((current) => (current === next ? null : current)));
+    },
+    /** A change to the items alone (into a group). */
+    change: (changes: SidebarLayoutChange[]) => void queue(changes),
+  };
+}
+
+/**
+ * The web app's primary navigation: "New session", the inbox and the
+ * workspace shortcuts in the person's order, kept separate from workspace
+ * administration.
  */
 export function PrimaryNavExtras() {
   const rail = useRail();
   const pendingKnowledge = useKnowledgeReviewIndicator(rail.workspaceId);
   const schedulesNeedAttention = useScheduledTaskAttentionIndicator(rail.workspaceId);
-  const recorderState = useMeetingRecorderState();
-  const recordingMeeting = recorderState === "recording" || recorderState === "paused";
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const activeWorkspaceItem = PRIMARY_WORKSPACE_ITEMS.find((item) =>
-    isConfigItemActive(pathname, rail.workspaceId, item.to),
-  );
-  const activeWorkspaceSection = activeWorkspaceItem?.label;
-  const [shortcutsExpanded, setShortcutsExpandedState] = useState(
-    initialWorkspaceShortcutsExpanded,
-  );
-  const [shortViewport, setShortViewport] = useState(
-    () => typeof window !== "undefined" && window.innerHeight < 720,
-  );
-  useEffect(() => {
-    const query = window.matchMedia("(max-height: 719px)");
-    const update = () => setShortViewport(query.matches);
-    update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
-  const showShortcuts = !shortViewport || shortcutsExpanded;
-  const setShortcutsExpanded = (next: boolean) => {
-    setShortcutsExpandedState(next);
-    try {
-      window.localStorage.setItem(WORKSPACE_SHORTCUTS_EXPANDED_KEY, String(next));
-    } catch {
-      // Keep the in-memory choice when storage is unavailable.
-    }
+  const hiddenEntries = useHiddenNavEntries(rail.workspaceId);
+  const entries = {
+    new_session: <RailNewSessionLink />,
+    inbox: <InboxLink hiddenUnlessNeeded={hiddenEntries.inbox} />,
   };
-
+  // A few entries up front and the rest under More, so no short-screen fold,
+  // with the sidebar's own items among them. Phones list the rest of the
+  // entries on their Workspace tab.
   return (
-    <>
-      <InboxLink />
-
-      {rail.isMobile ? null : rail.collapsed ? (
-        <WorkspaceShortcutLinks
-          pending={pendingKnowledge}
-          scheduleAttention={schedulesNeedAttention}
-        />
-      ) : (
-        <div className="grid gap-0.5">
-          {showShortcuts ? (
-            <>
-              <WorkspaceShortcutLinks
-                pending={pendingKnowledge}
-                scheduleAttention={schedulesNeedAttention}
-              />
-              {shortViewport ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-expanded="true"
-                  onClick={() => setShortcutsExpanded(false)}
-                  className="h-6 w-full justify-start gap-1.5 px-2.5 text-2xs font-normal text-fg-muted hover:text-fg"
-                >
-                  <ChevronDownIcon aria-hidden="true" className="size-3 rotate-180" />
-                  Less
-                </Button>
-              ) : null}
-            </>
-          ) : (
-            <>
-              {pendingKnowledge ? (
-                <WorkspaceConfigLink
-                  item={
-                    PRIMARY_WORKSPACE_ITEMS.find(
-                      (item) => item.to === "/workspaces/$workspaceId/state",
-                    )!
-                  }
-                  workspaceId={rail.workspaceId}
-                  variant="rail"
-                  needsReview
-                  active={isConfigItemActive(
-                    pathname,
-                    rail.workspaceId,
-                    "/workspaces/$workspaceId/state",
-                  )}
-                  onNavigate={() => rail.setDrawerOpen(false)}
-                />
-              ) : null}
-              {schedulesNeedAttention ? (
-                <WorkspaceConfigLink
-                  item={
-                    PRIMARY_WORKSPACE_ITEMS.find(
-                      (item) => item.to === "/workspaces/$workspaceId/automations",
-                    )!
-                  }
-                  workspaceId={rail.workspaceId}
-                  variant="rail"
-                  needsAttention
-                  active={isConfigItemActive(
-                    pathname,
-                    rail.workspaceId,
-                    "/workspaces/$workspaceId/automations",
-                  )}
-                  onNavigate={() => rail.setDrawerOpen(false)}
-                />
-              ) : null}
-              {recordingMeeting ? (
-                <WorkspaceConfigLink
-                  item={
-                    PRIMARY_WORKSPACE_ITEMS.find(
-                      (item) => item.to === "/workspaces/$workspaceId/meetings",
-                    )!
-                  }
-                  workspaceId={rail.workspaceId}
-                  variant="rail"
-                  recording
-                  active={isConfigItemActive(
-                    pathname,
-                    rail.workspaceId,
-                    "/workspaces/$workspaceId/meetings",
-                  )}
-                  onNavigate={() => rail.setDrawerOpen(false)}
-                />
-              ) : null}
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-expanded="false"
-                aria-label={
-                  activeWorkspaceSection
-                    ? `More, current section ${activeWorkspaceSection}`
-                    : undefined
-                }
-                data-active={activeWorkspaceSection ? "true" : undefined}
-                onClick={() => setShortcutsExpanded(true)}
-                className={cn(
-                  "group relative w-full justify-start gap-2.5 px-2.5 font-normal text-fg-label pointer-coarse:h-10",
-                  activeWorkspaceSection && "bg-selection text-fg hover:bg-selection",
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-brand transition-opacity",
-                    activeWorkspaceSection ? "opacity-100" : "opacity-0",
-                  )}
-                />
-                <span className="min-w-0 flex-1 truncate text-left">More</span>
-                <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0" />
-              </Button>
-            </>
-          )}
-        </div>
-      )}
-    </>
+    <WorkspaceShortcutLinks
+      pending={pendingKnowledge}
+      scheduleAttention={schedulesNeedAttention}
+      entries={entries}
+      layout
+      routes={!rail.isMobile}
+    />
   );
 }

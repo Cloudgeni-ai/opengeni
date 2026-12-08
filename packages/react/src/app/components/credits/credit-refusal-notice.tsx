@@ -8,9 +8,12 @@ import { apiErrorFacts } from "../../../ui/api-error";
 import { modelListSummary } from "../../lib/credit-coverage";
 import type { FreeCreditGap } from "../../lib/free-credit-gap";
 import type { PaymentRefusalCode } from "../../lib/model-access";
-import { isUpgradeRefusal } from "../../../lib/format";
+import { creditRefusalStatus, isUpgradeRefusal } from "../../../lib/format";
 import { useAppContext } from "../../app-context";
+import { useSimplifiedInterface } from "../../lib/simplified-interface";
 import { useCreditBalance } from "./use-credit-balance";
+import { useShowPurchasePrompts } from "../../lib/purchase-presentation";
+import { useOpenGeniText } from "../../../messages/runtime";
 
 /**
  * The API refused a Send or a new chat because no credit pays for its model.
@@ -28,7 +31,7 @@ export function CreditRefusalNotice({
   refusalCode,
   workspaceId,
   accountId,
-  canBuyCredits,
+  canBuyCredits: hasBillingPermission,
   canReadBilling = false,
   canConnectModel,
   continuing = false,
@@ -55,13 +58,19 @@ export function CreditRefusalNotice({
   onAddCredits?: (() => void) | undefined;
   onDismiss?: (() => void) | undefined;
 }) {
+  const t = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts();
+  const canBuyCredits = showPurchasePrompts && hasBillingPermission;
   const switchTo = !gap.selectionUsable && onChooseModel ? gap.covered[0] : undefined;
   const coverage = gap.selectionUsable
     ? "Send again to use the selected model."
     : gap.covered.length > 0
       ? `Your credits cover ${modelListSummary(gap.covered.map((model) => model.label))}.`
       : null;
-  const connect = canConnectModel && gap.covered.length === 0 && !gap.selectionUsable;
+  // The simplified interface runs on credits only, so it never offers a provider account.
+  const { simplified, productName } = useSimplifiedInterface();
+  const connect =
+    !simplified && canConnectModel && gap.covered.length === 0 && !gap.selectionUsable;
   // Nothing left to switch to, so the server's advice to pick a model covered
   // by promotional credit doesn't apply. The balance says why: no credit at
   // all, or credit this model can't use.
@@ -75,6 +84,16 @@ export function CreditRefusalNotice({
   // Wait for the balance rather than show words it would contradict.
   if (uncovered && !settled) return null;
   if (refusalCode) {
+    if (!showPurchasePrompts) {
+      return (
+        <Notice
+          tone="waiting"
+          live="assertive"
+          title={creditRefusalStatus(t, refusalCode)}
+          {...(onDismiss ? { onDismiss } : {})}
+        />
+      );
+    }
     // One action fixes this, whichever model is chosen.
     const upgrade = isUpgradeRefusal(refusalCode);
     const askOwner = canBuyCredits
@@ -96,11 +115,12 @@ export function CreditRefusalNotice({
                 : "API usage uses credits, not your plan credit"
         }
         {...(onDismiss ? { onDismiss } : {})}
-      >
-        <div data-testid="credit-refusal-notice">
-          {askOwner ? <span>{askOwner}</span> : null}
-          {canBuyCredits ? (
-            <div className="mt-2 flex flex-wrap gap-2">
+        data-testid="credit-refusal-notice"
+        // The one fix sits centred on the title line, and under it on narrow screens.
+        actionLayout="responsive"
+        action={
+          canBuyCredits ? (
+            <span className="flex @md/notice:-my-1.5">
               {upgrade ? (
                 <UpgradeButton workspaceId={workspaceId} />
               ) : (
@@ -110,27 +130,36 @@ export function CreditRefusalNotice({
                   {...(onAddCredits ? { onAddCredits } : {})}
                 />
               )}
-            </div>
-          ) : null}
-        </div>
+            </span>
+          ) : undefined
+        }
+      >
+        {askOwner ? <span>{askOwner}</span> : null}
       </Notice>
     );
   }
   const credit = !uncovered ? null : !balance ? "unknown" : balance.someCredit ? "some" : "none";
   // The server's sentence, without the SDK's "API 402:" prefix or the reference.
-  const reason =
-    credit === "none"
+  const reason = !showPurchasePrompts
+    ? credit === "none"
+      ? `This organization is out of ${productName} credits.`
+      : credit === "some"
+        ? `This model can't use the ${productName} credits available right now.`
+        : credit === "unknown"
+          ? creditRefusalStatus(t)
+          : undefined
+    : credit === "none"
       ? canBuyCredits
-        ? "Chats here are paid with Opengeni credits, and you don't have any right now."
-        : "Chats here are paid with Opengeni credits, and there are none left. Ask an organization owner to add some."
+        ? `Chats here are paid with ${productName} credits, and you don't have any right now.`
+        : `Chats here are paid with ${productName} credits, and there are none left. Ask an organization owner to add some.`
       : credit === "some"
         ? canBuyCredits
-          ? "This model can't use the Opengeni credits you have right now. Add credits, or choose another model."
-          : "This model can't use your organization's Opengeni credits right now. Choose another model, or ask an organization owner to add credits."
+          ? `This model can't use the ${productName} credits you have right now. Add credits, or choose another model.`
+          : `This model can't use your organization's ${productName} credits right now. Choose another model, or ask an organization owner to add credits.`
         : credit === "unknown"
           ? canBuyCredits
-            ? "This model needs Opengeni credits. Add credits, or choose another model."
-            : "This model needs Opengeni credits. Choose another model, or ask an organization owner to add credits."
+            ? `This model needs ${productName} credits. Add credits, or choose another model.`
+            : `This model needs ${productName} credits. Choose another model, or ask an organization owner to add credits.`
           : message
             ? apiErrorFacts(message).serverMessage
             : undefined;

@@ -7,6 +7,7 @@ import {
   SessionUsageLimitUnavailableError,
   sumUsageQuantity,
 } from "@opengeni/db";
+import { ACCOUNT_DENIED_MESSAGE, isAccountDenied } from "@opengeni/db/account-denial";
 import {
   configuredStaticUsageLimits,
   resolveTurnExecutionPolicyV1,
@@ -18,6 +19,7 @@ import {
   byokPlatformFeeActive,
   directPersonalConnectionSubjectId,
   ownModelFunding,
+  connectedSubscriptionsRefusedForOrigin,
   ownSubscriptionPlanAllows,
 } from "@opengeni/core";
 import type { TurnActivityServices as ActivityServices } from "../types";
@@ -38,6 +40,38 @@ import { createHash } from "node:crypto";
 import { startOfUtcMonth } from "./model-usage";
 import { flushHeldSessionUsageReceipts } from "./session-usage-custody";
 import { errorMessage } from "@opengeni/contracts/values";
+
+/**
+ * A turn refused at admission with a fixed, secret-free message that tells the
+ * person what to change (choose a credit-billed model, add credits, upgrade,
+ * wait for a monthly limit). Its name reaches Temporal as the failure type, so
+ * `turn.failed` can show the message instead of the generic activity failure.
+ * `stopsAsBudgetLimit` marks the refusals that adding credit or a paid plan
+ * fixes, which clients name from a `budget_exhausted` stop's detail: a claimed
+ * turn stops on those like a mid-turn credit stop instead of failing.
+ */
+export class TurnAdmissionRefusedError extends Error {
+  readonly stopsAsBudgetLimit: boolean;
+
+  constructor(message: string, options: { stopsAsBudgetLimit?: boolean } = {}) {
+    super(message);
+    this.name = "TurnAdmissionRefusedError";
+    this.stopsAsBudgetLimit = options.stopsAsBudgetLimit ?? false;
+  }
+}
+
+/**
+ * The host's entitlements port refused the run. Its reason is the host's free
+ * text, so it is not used as a `turn.failed` message. A claimed turn stops on
+ * it like a credits stop, as it does between model calls, and the reason is
+ * the stop's `detail` either way.
+ */
+export class HostEntitlementDeniedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "HostEntitlementDeniedError";
+  }
+}
 
 export class WorkspaceHumanInputDisabledError extends Error {
   constructor(kind: "resume" | "interruption") {
@@ -103,6 +137,56 @@ export function shouldPublishToolAuthNeededForTurn(
   }
   const text = (trigger.payload as { text?: unknown }).text;
   return typeof text === "string" && /\bslack\b/i.test(text);
+}
+
+/**
+ * Remembers which connection cards a turn already posted. A tool that hits
+ * the same missing or lapsed access again in the same turn (the agent
+ * retried, or ran several calls that need it) reuses the card already in the
+ * chat instead of posting an identical one. Agent capability requests and
+ * host cards are never folded together. A repeat waits for the first card;
+ * when that one failed to post, the repeat posts it.
+ */
+export function createToolAuthNeededCardLedger(): {
+  post(payload: ToolAuthNeededPayload, publish: () => Promise<void>): Promise<void>;
+} {
+  const posted = new Map<string, Promise<void>>();
+  return {
+    async post(payload, publish) {
+      // Agent requests are their own cards; a host's card carries a freshly
+      // minted sign-in link, so each one is posted.
+      if (payload.capability || payload.setupRequest || payload.authoritySource === "host") {
+        return await publish();
+      }
+      const key = JSON.stringify([
+        payload.serverId,
+        payload.providerDomain.trim().toLowerCase(),
+        payload.connectionId ?? null,
+        payload.reason,
+        [...new Set(payload.scopes ?? [])].sort(),
+        payload.resource ?? null,
+      ]);
+      // After a failed post, a concurrent repeat may already be posting it
+      // again: wait for that one rather than posting another copy.
+      for (let earlier = posted.get(key); earlier; earlier = posted.get(key)) {
+        try {
+          await earlier;
+          return;
+        } catch {
+          // That card never posted: unless another ask took over, this one posts it.
+          if (posted.get(key) === earlier) posted.delete(key);
+        }
+      }
+      const current = publish();
+      posted.set(key, current);
+      try {
+        await current;
+      } catch (error) {
+        if (posted.get(key) === current) posted.delete(key);
+        throw error;
+      }
+    },
+  };
 }
 
 /**
@@ -318,19 +402,33 @@ export async function ensureSessionUsageLimitAllows(
   db: ActivityServices["db"],
   input: { accountId: string; workspaceId: string; sessionId: string },
 ): Promise<void> {
+  await flushHeldSessionUsageReceiptsBeforeAdmission(db, input.sessionId);
+  await checkSessionUsageLimitAllows(db, input);
+}
+
+async function flushHeldSessionUsageReceiptsBeforeAdmission(
+  db: ActivityServices["db"],
+  sessionId: string,
+): Promise<void> {
   // Receipts this process holds (a settlement write failed) are made durable
   // before the next request is admitted; a still-failing write throws a
   // database error and blocks the request without replaying provider work.
   // It is an unreadable usage state (never a credit or limit stop); the
   // database cause keeps it in the attempt's DB-only recovery lane.
   try {
-    await flushHeldSessionUsageReceipts(db, input.sessionId);
+    await flushHeldSessionUsageReceipts(db, sessionId);
   } catch (error) {
     throw new SessionUsageLimitUnavailableError(
       "Recorded task usage could not be saved before the next model request",
       { cause: error },
     );
   }
+}
+
+async function checkSessionUsageLimitAllows(
+  db: ActivityServices["db"],
+  input: { accountId: string; workspaceId: string; sessionId: string },
+): Promise<void> {
   const admission = await checkSessionUsageLimitAdmission(db, { ...input, runtime: true });
   if (!admission.allowed) throw new SessionUsageLimitReachedError(admission.refusal);
 }
@@ -443,13 +541,75 @@ export async function ensureRunAllowed(
   byok = false,
   ownSubscription = false,
 ): Promise<number | undefined> {
-  let creditPolicyRevision: number | undefined;
-  if (ownSubscription && billingOrigin === "api") {
-    throw new Error(SUBSCRIPTION_API_UNAVAILABLE_MESSAGE);
+  if (ownSubscription && connectedSubscriptionsRefusedForOrigin(settings, billingOrigin)) {
+    throw new TurnAdmissionRefusedError(SUBSCRIPTION_API_UNAVAILABLE_MESSAGE);
   }
-  // Per-task usage limit: independent of funding, so it applies to
-  // credit, subscription, workspace-key and free paths alike.
-  if (sessionId) await ensureSessionUsageLimitAllows(db, { accountId, workspaceId, sessionId });
+  // A denied organization runs no agent work, whatever started the turn and
+  // whoever pays for it. The read fails open and is cached briefly.
+  const denied = isAccountDenied(db, accountId);
+  // Receipts this process still holds are written before any admission read.
+  if (sessionId) await flushHeldSessionUsageReceiptsBeforeAdmission(db, sessionId);
+  // The checks below are independent reads, each in its own transaction, and
+  // this runs before every model request. They run together; all of them
+  // settle before any outcome is reported, and a failure surfaces in the
+  // original order (task usage limit, funding, allowance, static limits), so
+  // a refusal is the same one the sequential checks would have produced.
+  const [sessionLimit, funding, allowance, staticLimits] = await Promise.allSettled([
+    sessionId
+      ? checkSessionUsageLimitAllows(db, { accountId, workspaceId, sessionId })
+      : Promise.resolve(),
+    ensureRunFunding(settings, db, {
+      accountId,
+      workspaceId,
+      entitlements,
+      chargesOpenGeniCredits,
+      modelId,
+      billingOrigin,
+      byok,
+      ownSubscription,
+    }),
+    checkWorkspaceAllowance(db, {
+      accountId,
+      workspaceId,
+      subjectId: initiatingHumanSubjectId,
+      ...(chargesOpenGeniCredits ? {} : { fundedWithoutCredits: true }),
+    }),
+    ensureStaticUsageLimits(settings, db, workspaceId, countsTowardTokenCap),
+  ]);
+  if (await denied) throw new TurnAdmissionRefusedError(ACCOUNT_DENIED_MESSAGE);
+  if (sessionLimit.status === "rejected") throw sessionLimit.reason;
+  if (funding.status === "rejected") throw funding.reason;
+  if (allowance.status === "rejected") throw allowance.reason;
+  if (allowance.value) throw new AllowanceExhaustedError(allowance.value);
+  if (staticLimits.status === "rejected") throw staticLimits.reason;
+  return funding.value;
+}
+
+async function ensureRunFunding(
+  settings: Settings,
+  db: ActivityServices["db"],
+  input: {
+    accountId: string;
+    workspaceId: string;
+    entitlements: ActivityServices["entitlements"] | undefined;
+    chargesOpenGeniCredits: boolean;
+    modelId: string | undefined;
+    billingOrigin: BillingOrigin;
+    byok: boolean;
+    ownSubscription: boolean;
+  },
+): Promise<number | undefined> {
+  const {
+    accountId,
+    workspaceId,
+    entitlements,
+    chargesOpenGeniCredits,
+    modelId,
+    billingOrigin,
+    byok,
+    ownSubscription,
+  } = input;
+  let creditPolicyRevision: number | undefined;
   // Upstream settlement and workspace-facing cost are independent. External
   // metering skips the token cap; free/subscription/workspace cost skips the
   // Opengeni credit gate. The agent-run COUNT cap below is a volume/fairness
@@ -458,10 +618,14 @@ export async function ensureRunAllowed(
   // §7.5 P3 — host-entitlements DELEGATION (the worker half of the same seam the
   // API edge exposes). For a non-codex turn, when the host binds `entitlements`, its
   // `admitRun` decision REPLACES the local credit-balance read below: a host that owns
-  // its ledger/meter is the funding authority. A deny throws the SAME Error the local
-  // read throws, so the mid-stream budget-valve at :727 wraps it in a
-  // `BudgetExhaustedError` and pauses identically — the valve never learns whether the
-  // deny came from the local ledger or the host meter.
+  // its ledger/meter is the funding authority. A deny throws an Error like the local
+  // read does, so the mid-stream budget valve (`ensureRunAllowedBetweenModelCalls`)
+  // wraps it in a `BudgetExhaustedError` and pauses identically — the valve never
+  // learns whether the deny came from the local ledger or the host meter. The host's
+  // reason is free text, so it is a `HostEntitlementDeniedError`, not used as a
+  // `turn.failed` message (a claimed turn stops on it like a credits stop, with
+  // the reason as `detail`); the local fixed refusals throw
+  // `TurnAdmissionRefusedError`.
   //
   // This is an admission READ only; it records NO usage (metering stays the sole,
   // idempotency-keyed writer at recordModelUsageAndDebitCredits), so a PULL host meter
@@ -478,7 +642,7 @@ export async function ensureRunAllowed(
       quantity: 1,
     });
     if (!decision.allowed) {
-      throw new Error(decision.reason || "insufficient workspace credits");
+      throw new HostEntitlementDeniedError(decision.reason || "insufficient workspace credits");
     }
   } else if (
     chargesOpenGeniCredits &&
@@ -495,29 +659,37 @@ export async function ensureRunAllowed(
     creditPolicyRevision = balance.creditPolicyRevision;
     if (balance.balanceMicros <= 0) {
       // Plan credit never pays for API work: say which balance is empty.
-      throw new Error(
+      throw new TurnAdmissionRefusedError(
         billingOrigin === "api" ? API_CREDITS_REQUIRED_MESSAGE : "insufficient workspace credits",
+        { stopsAsBudgetLimit: true },
       );
     }
   } else if (!chargesOpenGeniCredits && ownSubscription) {
     // The person's own subscription pays no fee; it needs a paid plan.
     if (!(await ownSubscriptionPlanAllows(db, settings, accountId))) {
-      throw new Error(SUBSCRIPTION_PLAN_REQUIRED_MESSAGE);
+      throw new TurnAdmissionRefusedError(SUBSCRIPTION_PLAN_REQUIRED_MESSAGE, {
+        stopsAsBudgetLimit: true,
+      });
     }
   } else if (!chargesOpenGeniCredits && byok && byokPlatformFeeActive(settings, accountId)) {
     // The person's own API key pays a platform fee, payable only from paid credit.
     const balance = await getByokFeeSpendableBalance(db, accountId, billingOrigin);
     if (balance.balanceMicros <= 0) {
-      throw new Error(byokPaidCreditRefusalMessage(balance, chargeBillingOrigin(billingOrigin)));
+      throw new TurnAdmissionRefusedError(
+        byokPaidCreditRefusalMessage(balance, chargeBillingOrigin(billingOrigin)),
+        { stopsAsBudgetLimit: true },
+      );
     }
   }
-  const refusal = await checkWorkspaceAllowance(db, {
-    accountId,
-    workspaceId,
-    subjectId: initiatingHumanSubjectId,
-    ...(chargesOpenGeniCredits ? {} : { fundedWithoutCredits: true }),
-  });
-  if (refusal) throw new AllowanceExhaustedError(refusal);
+  return creditPolicyRevision;
+}
+
+async function ensureStaticUsageLimits(
+  settings: Settings,
+  db: ActivityServices["db"],
+  workspaceId: string,
+  countsTowardTokenCap: boolean,
+): Promise<void> {
   if (settings.usageLimitsMode === "static" || settings.usageLimitsMode === "managed") {
     const limits = configuredStaticUsageLimits(settings);
     if (limits.maxMonthlyAgentRunsPerWorkspace) {
@@ -530,7 +702,7 @@ export async function ensureRunAllowed(
       // Equality means this accepted turn is exactly at the cap; greater-than is
       // the race/backstop case where another admission already exceeded the cap.
       if (used > limits.maxMonthlyAgentRunsPerWorkspace) {
-        throw new Error(
+        throw new TurnAdmissionRefusedError(
           `monthly agent run limit reached (${limits.maxMonthlyAgentRunsPerWorkspace})`,
         );
       }
@@ -542,9 +714,10 @@ export async function ensureRunAllowed(
         since: startOfUtcMonth(),
       });
       if (used >= limits.maxMonthlyTokensPerWorkspace) {
-        throw new Error(`monthly token limit reached (${limits.maxMonthlyTokensPerWorkspace})`);
+        throw new TurnAdmissionRefusedError(
+          `monthly token limit reached (${limits.maxMonthlyTokensPerWorkspace})`,
+        );
       }
     }
   }
-  return creditPolicyRevision;
 }

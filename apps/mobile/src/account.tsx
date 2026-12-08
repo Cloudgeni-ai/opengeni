@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import type { ChatClient } from "@opengeni/sdk";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import {
   organizationLandingWorkspaceId,
@@ -18,6 +19,8 @@ import {
   type OpenGeniReactNativeAdapters,
 } from "@opengeni/react-native";
 import { createExpoOpenGeniAdapters, expoStreamingFetch } from "@opengeni/react-native/expo";
+import { forgetAccountRecordings, prepareAccountRecordingsForSignOut } from "@/sign-out-recordings";
+import { forgetArtifactPreviews } from "@/site-preview-store";
 import {
   createContext,
   type ReactNode,
@@ -41,8 +44,10 @@ import {
   writeAccountToken,
 } from "@/account-store";
 import { planAccountPick, wayBackWhenLeaving } from "@/account-switching";
+import { noteAiConsentRefused, watchAiConsentRefusals } from "@/ai-consent-gate";
 import { openLinkFromApp } from "@/app-link-registry";
 import { recordingRequests } from "@/feedback/recent-errors";
+import { forgetVoiceCommands } from "@/voice-commands";
 import { signInThroughWeb, type WebSignInResult } from "@/web-sign-in";
 
 /** The deployment a new account signs in to unless the person names another. */
@@ -55,7 +60,7 @@ interface AccountState {
   accounts: StoredAccount[];
   /** The account in use; null while signed out. */
   account: StoredAccount | null;
-  client: OpenGeniClient;
+  client: ChatClient<OpenGeniClient>;
   adapters: OpenGeniReactNativeAdapters;
   accessContext: AccessContext | null;
   workspaces: Workspace[];
@@ -92,18 +97,27 @@ interface AccountState {
    * in use ("ready"); a missing one marks it signed out ("signIn").
    */
   retrySignIn(id: string): Promise<"ready" | "signIn" | "unreadable">;
-  signOut(id: string): Promise<void>;
+  /**
+   * Sign an account out of this device. Recordings it has not uploaded yet are
+   * asked about first (`askAboutRecordings`, on by default): false when the
+   * person chose to wait for the upload, so the account stays signed in.
+   */
+  signOut(id: string, options?: { askAboutRecordings?: boolean }): Promise<boolean>;
 }
 
 const AccountContext = createContext<AccountState | null>(null);
 
-function newClient(baseUrl: string, token?: string | null): OpenGeniClient {
+function newClient(baseUrl: string, token?: string | null): ChatClient<OpenGeniClient> {
   return new OpenGeniClient({
     baseUrl,
-    // The latest requests are remembered (in memory) so a feedback report can show them.
-    fetch: recordingRequests(expoStreamingFetch),
+    // The latest requests are remembered (in memory) so a feedback report can
+    // show them, and a request the server refuses for want of the person's AI
+    // provider permission asks for it again (see ai-consent.tsx).
+    fetch: watchAiConsentRefusals(recordingRequests(expoStreamingFetch), () =>
+      noteAiConsentRefused(baseUrl),
+    ),
     ...(token ? { apiKey: token } : {}),
-  });
+  }).withSessionResponse("chat");
 }
 
 function unauthorized(caught: unknown): boolean {
@@ -468,10 +482,15 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   );
 
   const signOut = useCallback(
-    async (id: string) => {
+    async (id: string, options: { askAboutRecordings?: boolean } = {}) => {
+      if (!snapshotRef.current?.accounts.some((each) => each.id === id)) return true;
+      // Recordings still uploading: wait for them, or discard them first.
+      if (!(await prepareAccountRecordingsForSignOut(id, options.askAboutRecordings !== false))) {
+        return false;
+      }
       const current = snapshotRef.current;
       const target = current?.accounts.find((each) => each.id === id);
-      if (!current || !target) return;
+      if (!current || !target) return true;
       const stored = await readAccountToken(id);
       if (stored) {
         // Revoke on the server first; the device forgets the account either way.
@@ -484,6 +503,8 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         console.warn("Native sign-out: no stored credential for the account");
       }
       await forgetAccountToken(id);
+      // Its voice commands leave Siri and the launcher with it.
+      await forgetVoiceCommands(id);
       supersedeReads(id);
       noteRead(id, false);
       // Other writers (the launch check) may have saved meanwhile.
@@ -493,6 +514,11 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         accounts,
         activeId: latest.activeId === id ? (accounts[0]?.id ?? null) : latest.activeId,
       });
+      // Nothing of theirs stays here, not even what a capture half-wrote.
+      forgetAccountRecordings(id);
+      // Nor pictures of its apps.
+      forgetArtifactPreviews();
+      return true;
     },
     [noteRead, persist, supersedeReads],
   );
@@ -572,6 +598,23 @@ export function useAccount(): AccountState {
   const value = useContext(AccountContext);
   if (!value) throw new Error("useAccount must be used inside AccountProvider");
   return value;
+}
+
+/**
+ * Labs only: the screens below see these fields in place of the real
+ * account's, so a screen that needs a signed-in account can be drawn with
+ * example data. Nothing is signed in or saved.
+ */
+export function AccountLabOverride({
+  patch,
+  children,
+}: {
+  patch: Partial<AccountState>;
+  children: ReactNode;
+}) {
+  const real = useAccount();
+  const value = useMemo(() => ({ ...real, ...patch }), [real, patch]);
+  return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
 }
 
 /**

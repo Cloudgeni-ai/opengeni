@@ -112,7 +112,7 @@ wakes the agent once more; the deadline bounds that cost.
 `sessionInputWaitDecidingTurnSql` in `packages/db/src/index.ts` is the single
 predicate for this rule. Worker peek and settlement, wake and claim admission,
 public `inputWait`, and waiting-descendant counts all read it.
-The operational instructions still tell the agent to answer and then call
+The `wait_for_input` tool description still tells the agent to answer and then call
 `wait_for_input` again while the awaited work is still in flight, reusing the
 earlier reason and only the time left before the earlier deadline, because
 each turn's wait sets a fresh deadline from its timeout.
@@ -255,7 +255,11 @@ dedupe-keyed `background_command_result` input with an output locator, appends
 `system.update.pending`, and registers the workflow wake when idle and
 runnable. A failed or cancelled session cannot claim another turn: its terminal
 control transition already drained pending input, so command settlement keeps
-the exact event but does not reopen model work. A duplicate or stale proof
+the exact event but does not reopen model work. An archived (or archiving) or
+imported session settles the same way, and its closed turns get no
+quiescence or provider-settled wake: the database refuses model input and
+wakes for a read-only chat, and refusing them would keep the reaper from ever
+settling the process or draining its box. A duplicate or stale proof
 changes nothing and cannot create a second input. NATS publication happens only
 after commit and is a replaceable short-wait hint; PostgreSQL remains
 authoritative.
@@ -355,10 +359,14 @@ final answer from `session_wait` (`contentComplete`) or `session_events` (a
 whole `results`/debug item) has consumed it. Only a direct model call counts:
 the worker's tool gateway marks each first-party call with the attempt surface
 that issued it (`_meta.opengeniCaller`, `FIRST_PARTY_MCP_CALLER_META_KEY`), and
-a Codemode script, which may return only a summary to the model, or an
-unmarked call from an older worker proves nothing. The read records each such
+an unmarked call from an older worker proves nothing. A Codemode read (for
+example `ogtool call` in a shell command) proves nothing by itself either,
+since the script may return only a summary to the model; see below for when
+it counts. The read records each such
 answer on the reading turn as `metadata.consumedChildAnswers` entries
-(`childSessionId`, `sequence`, `attemptId`; the newest 64 are kept) in a
+(`childSessionId`, `sequence`, `attemptId`, and the model's `callId` for the
+read when the worker sent it as `_meta.opengeniModelCallId`; the newest 64 are
+kept) in a
 separate best-effort transaction that locks only that turn row (a bounded wait;
 a busy row skips it) and re-proves that the attempt is still live and the
 session's current one and that each sequence is the child's result-bearing
@@ -369,6 +377,18 @@ completes its turn. `session_wait` reports own pending input less each idle
 result whose every part (the answer, each goal continuation, and each omitted
 part) this attempt or a completed turn received, so the parent is neither woken
 by nor told to end its turn for an answer it already has.
+
+A Codemode read of a complete answer by the same exact live attempt is recorded
+apart, as `metadata.codemodeChildAnswerReads` entries (`childSessionId`,
+`sequence`, `attemptId`, no call id), so readers that predate the key never
+take it for a model read. Such an entry counts as received only when a
+`function_call_result` in the same turn's durable history holds the child's
+whole answer as a JSON string value, escaped once (the read's own JSON, for
+example after `jq -r '.content[0].text'`) or twice (the tool result as
+`ogtool call` prints it). That stored tool result is what the model saw.
+A script that printed only a summary, text that merely contains the answer, or
+an answer printed some other way proves nothing, and the result is delivered
+normally. Otherwise such an entry is treated like a model read below.
 
 The attempt's successful completion settlement
 (`applySessionTurnSettlement` with `completed`) then marks each still-pending
@@ -385,8 +405,12 @@ attempt that completed it: the row is inserted `superseded`, keeps its
 with `reason: consumed_by_parent_read`, with no goal auto-resume, wake, or
 queued status. The insert and the completion both hold the parent session lock,
 so they serialize. A read by an attempt that fails, is interrupted, or is
-replaced, even after the read, suppresses nothing: that result is delivered
-normally, as is a result reporting any part the parent did not read, such as an
+replaced, even after the read, suppresses nothing unless the same turn's
+durable history holds that read's own tool result (`function_call_result` with
+the recorded `callId`): a recovered attempt of the turn resumes from that
+history, so the turn's completion counts the read as if that attempt had made
+it. Otherwise that result is delivered normally, as is a result reporting any
+part the parent did not read, such as an
 older answer skipped by a later cursor. The record only ever suppresses a
 duplicate: an older writer or a lost record delivers the result as before, and
 older workers ignore the metadata key. A parent that reads an answer and then
@@ -444,6 +468,29 @@ separate `unreadFailedDescendants` count so an acknowledged historical failure
 does not color every ancestor forever. The fence is monotone: a human who has
 already read further, or a racing claim that observed a later sequence, is
 never regressed.
+
+A failure the parent agent took is that agent's to follow up, so it never asks
+a person through an ancestor. A failed session is `failureHandled` when it is
+bound to the failure episode the parent saw: the newest `child_terminal_result`
+outbox row the child wrote for its parent (committed with the failure) is a
+failure, the parent's copy of that same notice (same dedupe key) is
+`delivered`, meaning claimed into a parent turn (if that turn later fails, the
+parent's own failure surfaces instead), and the child has finished no other
+turn since. Such a session is left out of every ancestor's
+`unreadFailedDescendants` and `unreadDescendants`, project and Site totals, and
+the flat child list in Needs you, even when it logs a late event such as a
+workspace capture after the acknowledgment. Its own row, when expanded, shows
+as unread rather than failed. The rule is viewer-independent: it holds for
+members whose personal state the claim never acknowledged. The one exception
+fails safe: a viewer who can see the child but not its parent cannot read the
+notices between them, so the failure stays unhandled for that viewer.
+
+Everything else stays unhandled and keeps its red marker: a root session; a
+failure whose notice has not been delivered yet, is still pending (its parent
+paused or not yet run), was dropped because the parent was cancelled or
+archived, or was settled without the parent seeing it (`superseded`,
+`cancelled` or `failed`); and a child that ran another turn afterwards, such as
+a retried child that fails again, until its parent takes that failure too.
 
 Monotonicity has one consequence worth stating plainly: an explicit mark-unread
 is **not** sticky against a later consumption. Marking a child unread, then
@@ -553,6 +600,30 @@ timeline, including when they arrive alongside other updates. A delivered input
 does not necessarily start a new turn. Command-result summaries include the
 bounded command preview; an unavailable exit result is described as unavailable
 rather than asserting that execution failed.
+
+An automation occurrence (`scheduled_occurrence`) keeps its instructions as
+the update's summary, which only the agent reads. Its pending and delivered
+session events instead carry the automation's current name as their summary,
+and the delivered member carries `automation: {name, eventSummaries,
+eventCount}` (at most three event summaries of 200 bytes each). The chat draws
+the run as one line: the name and what the first event says. Events written
+before Opengeni recorded the name carry no `automation` and read "Automation
+run". Each new occurrence also tells the agent to answer
+exactly `NO_REPLY` when it leaves nothing for the person; the timeline then
+omits the run's line, work and answer, unless the run asked the person
+something or holds another item that waits on them.
+
+Since migration 1289 an agent message whose text is the no-reply token, and a
+`turn.completed` whose `output` is (without a recorded `reply`), is not
+attention: the event cursor trigger leaves `last_meaningful_sequence` where it
+was, so a quiet turn sets no unread mark. Its turn opens no inbox reply item
+and sends no `reply_ready` push. The `reply_ready` push of any other finished
+turn carries the turn's answer (its newest non-commentary agent message, up to
+1000 characters) instead of "The agent replied."; a turn with no answer sends
+none. `opengeni_private.no_reply_text_v1` and `noReplyTextSql`
+(`packages/db/src/session-meaningful-events.ts`) apply the same normalization
+as `isNoReplyText`. The partial attention index keeps its 0774 predicate;
+attention queries add the exclusion as a filter on top of it.
 
 The Goal segment keeps pause/resume and clear visible beside its label. The
 Queue segment exposes Steer for its first authoritative queued message. These shortcuts stay visible for every pointer type; read-only views omit mutation

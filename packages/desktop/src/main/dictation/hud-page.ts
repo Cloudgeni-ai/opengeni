@@ -31,6 +31,7 @@ body {
 .bars i { width: 3px; height: 3px; border-radius: 2px; background: #f4f4f5; transition: height 90ms linear; }
 .time { font-variant-numeric: tabular-nums; min-width: 32px; }
 .label { color: #a1a1aa; }
+.warning { color: #fbbf24; max-width: 300px; overflow: hidden; text-overflow: ellipsis; }
 .message { max-width: 380px; overflow: hidden; text-overflow: ellipsis; }
 .actions { display: inline-flex; gap: 4px; }
 button {
@@ -72,10 +73,11 @@ const ICONS = {
   error: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 4.8v3.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.2" r="0.95" fill="currentColor"/></svg>',
   info: '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 7.4v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="4.9" r="0.95" fill="currentColor"/></svg>',
 };
-const BUTTONS = ["retry", "allow", "open"];
+const BUTTONS = ["retry", "allow", "open", "settings"];
 // Set by every render, in the app's language.
 let words = {};
 let kind = null;
+let warning = null;
 let ticking = null;
 let startedAt = 0;
 function act(name) { location.hash = name + "/" + Date.now(); }
@@ -113,12 +115,13 @@ function width() { return Math.ceil(pill.getBoundingClientRect().width) + 24; }
 function render(state, labels) {
   if (labels) words = labels;
   // A level update while recording changes only the bars.
-  if (state.kind === "recording" && kind === "recording") {
+  if (state.kind === "recording" && kind === "recording" && (state.warning || null) === warning) {
     startedAt = state.startedAt;
     setLevel(state.level);
     return width();
   }
   kind = state.kind;
+  warning = state.kind === "recording" ? state.warning || null : null;
   clearInterval(ticking);
   ticking = null;
   pill.textContent = "";
@@ -133,7 +136,11 @@ function render(state, labels) {
     for (let index = 0; index < SHAPES.length; index += 1) bars.append(el("i"));
     const time = el("span", "time", elapsed());
     pill.append(el("span", "dot live"), bars, time);
-    if (state.label) pill.append(el("span", "label", state.label));
+    if (warning) {
+      const note = el("span", "warning", warning);
+      note.title = warning;
+      pill.append(note);
+    } else if (state.label) pill.append(el("span", "label", state.label));
     const actions = el("span", "actions");
     if (!state.hold) actions.append(iconButton("stop", "stop", words.finish));
     actions.append(iconButton("cancel", "close", words.cancel));

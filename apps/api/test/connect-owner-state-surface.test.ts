@@ -40,9 +40,9 @@ const EXEMPT_STATES: Record<string, number> = {
   // only the external-continuation lane reaches requireConnectOwnerAuthority,
   // which never reads the claim there.
   "src/routes/supergrok.ts": 2,
-  // The provider-facing MCP OAuth reference: an id pointer to the full state,
-  // which is itself minted through the helper and stored encrypted.
-  "src/integrations/oauth-client.ts": 1,
+  // The provider-facing OAuth state reference: an id pointer to the full
+  // state, which is itself minted through the helper and stored encrypted.
+  "src/integrations/oauth-state-reference.ts": 1,
   // Legacy GitHub App installation, discovery, selection and OAuth states:
   // workspace-scoped (no subject), and every callback re-checks the live
   // Better Auth session through requireGitHubManageGrant.
@@ -58,7 +58,7 @@ const EXEMPT_STATES: Record<string, number> = {
  */
 const KINDLESS_OWNER_STATES: Record<string, number> = {
   // The full MCP OAuth state never reaches the browser: it is stored
-  // encrypted and the provider only sees the `mcp_oauth_reference` pointer.
+  // encrypted and the provider only sees its `mcp_oauth_reference` pointer.
   "src/integrations/oauth-client.ts": 1,
 };
 
@@ -107,7 +107,7 @@ describe("owner-bound Connect state", () => {
     expect(exempt).toEqual(EXEMPT_STATES);
     expect(kindless).toEqual(KINDLESS_OWNER_STATES);
     // Guards the scan itself: the known owner-bound starters are still found.
-    expect(ownerBound).toBeGreaterThanOrEqual(9);
+    expect(ownerBound).toBeGreaterThanOrEqual(7);
   });
 
   test("owner-bound callbacks re-check through requireConnectOwnerAuthority, never a bare membership lookup", async () => {

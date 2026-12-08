@@ -14,9 +14,12 @@ import {
   type RecordingTranscriptVersion,
 } from "@opengeni/contracts";
 import type { RecorderSnapshot, RecordingUploadStatus } from "@opengeni/sdk/recordings";
-import { createOpenGeniText, type OpenGeniText } from "./messages/runtime";
+import { createOpenGeniText, type OpenGeniMessageKey, type OpenGeniText } from "./messages/runtime";
 
 const defaultText = createOpenGeniText();
+
+/** Whether a version is a transcript imported as text: the meeting has no audio. */
+export { recordingTranscriptImported } from "@opengeni/contracts";
 
 /** "4:07", "1:02:09". Never negative; rounds down to the second. */
 export function formatClock(milliseconds: number): string {
@@ -83,6 +86,9 @@ export function meetingPhase(recording: Recording): MeetingPhase {
  * another page) is finished in the background from the audio kept here: it is
  * `uploading` until the server has it all, then `transcribing`, and
  * `upload_failed` when the server refused it, keeping the audio here for a retry.
+ * `waiting_for_connection` means the audio waits here, uploading again by
+ * itself: {@link uploadWait} says whether the device is offline or online but
+ * can't upload for now.
  */
 export type MeetingHereStatus =
   | "recording"
@@ -91,6 +97,32 @@ export type MeetingHereStatus =
   | "transcribing"
   | "waiting_for_connection"
   | "upload_failed";
+
+/**
+ * Why audio kept on this device isn't uploading right now, or null while it
+ * uploads normally or is done. `offline`: the browser says it is offline, or
+ * the last attempt reached nothing at all. `blocked`: the device is online,
+ * but the server or storage refused the upload or storage couldn't be
+ * reached, as when storage turns this page's upload away. In both cases the
+ * audio stays here and the upload keeps retrying, so only `offline` may say
+ * the connection is the problem. `online` is the browser's own word
+ * (`navigator.onLine`); a phone without one passes true.
+ */
+export function uploadWait(
+  upload:
+    | Pick<
+        RecordingUploadStatus,
+        "retryingAfterError" | "retryingWhileOnline" | "failed" | "finalized" | "discarded"
+      >
+    | null
+    | undefined,
+  online = true,
+): "offline" | "blocked" | null {
+  if (upload?.failed || upload?.finalized || upload?.discarded) return null;
+  if (!online) return "offline";
+  if (!upload?.retryingAfterError) return null;
+  return upload.retryingWhileOnline === false ? "offline" : "blocked";
+}
 
 export function meetingHereStatus(
   recorder:
@@ -260,10 +292,15 @@ export function transcriptErrorText(
     funding?: string | undefined;
     pinned?: boolean | undefined;
   } | null,
+  showPurchasePrompts = true,
 ): string {
   switch (code) {
     case "subscription_plan_required":
-      return msg("lib.format.subscriptionUpgradeRequiredHeadline");
+      return msg(
+        showPurchasePrompts
+          ? "lib.format.subscriptionUpgradeRequiredHeadline"
+          : "lib.format.subscriptionUnavailableOnPlan",
+      );
     case "subscription_api_unavailable":
       return msg("meetings.recordings.errorSubscriptionApiUnavailable");
     case "missing_provider_key": {
@@ -296,6 +333,7 @@ export function transcriptErrorText(
     case "region_restricted":
       return msg("inferenceRegion.notSupportedInEu");
     case "insufficient_credits":
+      if (!showPurchasePrompts) return msg("lib.format.modelCreditsUnavailable");
       return model
         ? msg("meetings.recordings.errorInsufficientCreditsFor", { modelName: model.modelName })
         : msg("meetings.recordings.errorInsufficientCredits");
@@ -307,6 +345,10 @@ export function transcriptErrorText(
       return msg("meetings.recordings.errorPolicyBlocked");
     case "timed_out":
       return msg("meetings.recordings.errorTimedOut");
+    case "worker_stopped":
+      return msg("meetings.recordings.errorWorkerStopped");
+    case "superseded":
+      return msg("meetings.recordings.errorSuperseded");
     default:
       return msg("meetings.recordings.errorUnknown");
   }
@@ -406,6 +448,8 @@ export type TranscriptTurn = {
 export function groupTranscriptTurns(
   segments: readonly RecordingTranscriptSegment[],
   maxGapMilliseconds = 30_000,
+  /** Times no turn runs across, such as where audio went missing. */
+  breaks: readonly number[] = [],
 ): TranscriptTurn[] {
   const turns: TranscriptTurn[] = [];
   for (const segment of segments) {
@@ -413,7 +457,8 @@ export function groupTranscriptTurns(
     if (
       last &&
       last.speakerLabel === segment.speakerLabel &&
-      segment.startMilliseconds - last.endMilliseconds <= maxGapMilliseconds
+      segment.startMilliseconds - last.endMilliseconds <= maxGapMilliseconds &&
+      !breaks.some((at) => at > last.startMilliseconds && at <= segment.startMilliseconds)
     ) {
       last.segments.push(segment);
       last.endMilliseconds = Math.max(last.endMilliseconds, segment.endMilliseconds);
@@ -428,6 +473,193 @@ export function groupTranscriptTurns(
     });
   }
   return turns;
+}
+
+/** The shortest stretch without audio the transcript marks, as the server keeps them. */
+const UNRECORDED_MIN_MILLISECONDS = 2_000;
+
+/**
+ * Where a meeting has no audio, as the transcript marks it: one track
+ * (`trackNumber`), or every track at once (`trackNumber` null), which is all
+ * of a single-track meeting's stretches.
+ */
+export type TranscriptUnrecordedMark = {
+  key: string;
+  trackNumber: number | null;
+  source: RecordingTrack["source"] | null;
+  startMilliseconds: number;
+  endMilliseconds: number;
+  /** Every other audio track recorded for all of this one track's stretch. */
+  othersRecorded: boolean;
+};
+
+type Stretch = { start: number; end: number };
+
+/** `from` without any part of `cut`, keeping only pieces long enough to mark. */
+function withoutStretches(from: readonly Stretch[], cut: readonly Stretch[]): Stretch[] {
+  let pieces = [...from];
+  for (const part of cut) {
+    pieces = pieces.flatMap((piece) =>
+      part.end <= piece.start || part.start >= piece.end
+        ? [piece]
+        : [
+            { start: piece.start, end: part.start },
+            { start: part.end, end: piece.end },
+          ],
+    );
+  }
+  return pieces.filter((piece) => piece.end - piece.start >= UNRECORDED_MIN_MILLISECONDS);
+}
+
+/** Where every list has a stretch at once. */
+function overlapOfAll(lists: readonly Stretch[][]): Stretch[] {
+  let shared = lists[0] ?? [];
+  for (const list of lists.slice(1)) {
+    shared = shared.flatMap((left) =>
+      list.flatMap((right) => {
+        const start = Math.max(left.start, right.start);
+        const end = Math.min(left.end, right.end);
+        return end - start >= UNRECORDED_MIN_MILLISECONDS ? [{ start, end }] : [];
+      }),
+    );
+  }
+  return shared;
+}
+
+/**
+ * The stretches of a meeting with no audio, in order on its timeline: where
+ * every track was silent at once (all of a single-track meeting's), then
+ * what each track missed on its own. A stretch running to the end ends at
+ * `durationMilliseconds`, the meeting's length.
+ */
+export function transcriptUnrecordedMarks(
+  tracks: readonly RecordingTrack[],
+  durationMilliseconds: number,
+): TranscriptUnrecordedMark[] {
+  const audio = tracks
+    .filter((track) => track.kind === "audio")
+    .map((track) => ({
+      track,
+      // A server from before tracks said where they have no audio sends none.
+      stretches: (track.unrecorded ?? [])
+        .map((stretch) => ({
+          start: stretch.startMilliseconds,
+          end: Math.max(stretch.startMilliseconds, stretch.endMilliseconds ?? durationMilliseconds),
+        }))
+        .filter((stretch) => stretch.end - stretch.start >= UNRECORDED_MIN_MILLISECONDS),
+    }));
+  const silent = overlapOfAll(audio.map((entry) => entry.stretches));
+  const marks: TranscriptUnrecordedMark[] = silent.map((stretch) => ({
+    key: `all:${stretch.start}`,
+    trackNumber: null,
+    source: null,
+    startMilliseconds: stretch.start,
+    endMilliseconds: stretch.end,
+    othersRecorded: false,
+  }));
+  if (audio.length > 1) {
+    for (const { track, stretches } of audio) {
+      const others = audio
+        .filter((entry) => entry.track !== track)
+        .flatMap((entry) => entry.stretches);
+      for (const stretch of withoutStretches(stretches, silent)) {
+        marks.push({
+          key: `${track.trackNumber}:${stretch.start}`,
+          trackNumber: track.trackNumber,
+          source: track.source,
+          startMilliseconds: stretch.start,
+          endMilliseconds: stretch.end,
+          othersRecorded: others.every(
+            (other) => other.end <= stretch.start || other.start >= stretch.end,
+          ),
+        });
+      }
+    }
+  }
+  return marks.sort(
+    (left, right) =>
+      left.startMilliseconds - right.startMilliseconds ||
+      (left.trackNumber ?? -1) - (right.trackNumber ?? -1),
+  );
+}
+
+export type TranscriptItem =
+  | { kind: "turn"; turn: TranscriptTurn }
+  | { kind: "unrecorded"; mark: TranscriptUnrecordedMark };
+
+/**
+ * The transcript in reading order: each mark goes before the first turn that
+ * starts where its stretch does or later, and after the last turn when none
+ * does. Group the turns with the marks' starts as breaks, so no turn runs
+ * across one.
+ */
+export function interleaveUnrecordedMarks(
+  turns: readonly TranscriptTurn[],
+  marks: readonly TranscriptUnrecordedMark[],
+): TranscriptItem[] {
+  const items: TranscriptItem[] = [];
+  let next = 0;
+  for (const turn of turns) {
+    while (next < marks.length && marks[next]!.startMilliseconds <= turn.startMilliseconds) {
+      items.push({ kind: "unrecorded", mark: marks[next]! });
+      next += 1;
+    }
+    items.push({ kind: "turn", turn });
+  }
+  for (; next < marks.length; next += 1) items.push({ kind: "unrecorded", mark: marks[next]! });
+  return items;
+}
+
+/**
+ * The person a track's audio is, when the transcript hears exactly one
+ * voice on it and someone named it ("Ingrid Solberg"); otherwise null. A
+ * name only suggested from the voice doesn't count until someone confirms it.
+ */
+export function trackSpeakerName(
+  trackNumber: number,
+  segments: readonly RecordingTranscriptSegment[],
+  speakers: readonly RecordingSpeaker[],
+): string | null {
+  const labels = new Set<string>();
+  for (const segment of segments) {
+    if (segment.trackNumber === trackNumber && segment.speakerLabel) {
+      labels.add(segment.speakerLabel);
+    }
+  }
+  const [label, ...others] = [...labels];
+  if (!label || others.length > 0 || !speakerIsNamed(label, speakers)) return null;
+  const speaker = speakers.find((candidate) => candidate.label === label);
+  if (!speaker || speaker.source === "suggested") return null;
+  return speaker.name.trim() || null;
+}
+
+/**
+ * "Ingrid Solberg's microphone wasn't recording from 17:39 to 45:35", in
+ * `msg`'s language. `speakerName` names the microphone's one voice
+ * (`trackSpeakerName`); computer or tab audio is the other people.
+ */
+export function unrecordedMarkText(
+  mark: TranscriptUnrecordedMark,
+  msg: OpenGeniText = defaultText,
+  speakerName: string | null = null,
+): string {
+  const from = formatClock(mark.startMilliseconds);
+  const to = formatClock(mark.endMilliseconds);
+  if (mark.source === "microphone") {
+    if (speakerName) {
+      const values = { name: speakerName, from, to };
+      return mark.othersRecorded
+        ? msg("meetings.transcript.nameSMicrophoneWasnTRecordingFromToEveryoneElse", values)
+        : msg("meetings.transcript.nameSMicrophoneWasnTRecordingFromTo", values);
+    }
+    return mark.othersRecorded
+      ? msg("meetings.transcript.theMicrophoneWasnTRecordingFromToOtherPeople", { from, to })
+      : msg("meetings.transcript.theMicrophoneWasnTRecordingFromTo", { from, to });
+  }
+  if (mark.source === "system" || mark.source === "browser_tab") {
+    return msg("meetings.transcript.otherPeopleWerenTRecordedFromTo", { from, to });
+  }
+  return msg("meetings.transcript.nothingWasRecordedFromTo", { from, to });
 }
 
 /** The segment playing at `milliseconds`, or the last one that started before it. */
@@ -456,47 +688,54 @@ export function versionSummary(
   version: RecordingTranscriptVersion,
   modelName: string | null,
   locale?: string,
+  msg?: OpenGeniText,
 ): string[] {
   const parts = [modelName ?? version.model];
-  const languages = version.languages.map((code) => languageName(code, locale)).filter(Boolean);
+  const languages = version.languages
+    .map((code) => languageName(code, locale, msg))
+    .filter(Boolean);
   if (languages.length > 0) parts.push(languages.join(", "));
   return parts;
 }
 
-/** English names for common languages, for runtimes without Intl.DisplayNames (Hermes). */
-const LANGUAGE_NAMES: Record<string, string> = {
-  ar: "Arabic",
-  cs: "Czech",
-  da: "Danish",
-  de: "German",
-  el: "Greek",
-  en: "English",
-  es: "Spanish",
-  fi: "Finnish",
-  fr: "French",
-  he: "Hebrew",
-  hi: "Hindi",
-  hu: "Hungarian",
-  id: "Indonesian",
-  is: "Icelandic",
-  it: "Italian",
-  ja: "Japanese",
-  ko: "Korean",
-  nb: "Norwegian Bokmål",
-  nl: "Dutch",
-  nn: "Norwegian Nynorsk",
-  no: "Norwegian",
-  pl: "Polish",
-  pt: "Portuguese",
-  ro: "Romanian",
-  ru: "Russian",
-  sv: "Swedish",
-  th: "Thai",
-  tr: "Turkish",
-  uk: "Ukrainian",
-  vi: "Vietnamese",
-  zh: "Chinese",
-};
+/**
+ * Languages with a name in the message catalog, for runtimes without
+ * Intl.DisplayNames (Hermes, the phone's JavaScript engine): the host's
+ * catalog names them in its own language.
+ */
+const CATALOG_LANGUAGES = {
+  ar: "recordingsModel.language.ar",
+  cs: "recordingsModel.language.cs",
+  da: "recordingsModel.language.da",
+  de: "recordingsModel.language.de",
+  el: "recordingsModel.language.el",
+  en: "recordingsModel.language.en",
+  es: "recordingsModel.language.es",
+  fi: "recordingsModel.language.fi",
+  fr: "recordingsModel.language.fr",
+  he: "recordingsModel.language.he",
+  hi: "recordingsModel.language.hi",
+  hu: "recordingsModel.language.hu",
+  id: "recordingsModel.language.id",
+  is: "recordingsModel.language.is",
+  it: "recordingsModel.language.it",
+  ja: "recordingsModel.language.ja",
+  ko: "recordingsModel.language.ko",
+  nb: "recordingsModel.language.nb",
+  nl: "recordingsModel.language.nl",
+  nn: "recordingsModel.language.nn",
+  no: "recordingsModel.language.no",
+  pl: "recordingsModel.language.pl",
+  pt: "recordingsModel.language.pt",
+  ro: "recordingsModel.language.ro",
+  ru: "recordingsModel.language.ru",
+  sv: "recordingsModel.language.sv",
+  th: "recordingsModel.language.th",
+  tr: "recordingsModel.language.tr",
+  uk: "recordingsModel.language.uk",
+  vi: "recordingsModel.language.vi",
+  zh: "recordingsModel.language.zh",
+} as const satisfies Record<string, OpenGeniMessageKey>;
 
 // Providers may report ISO 639-2 codes ("eng"). Hermes, the phone's
 // JavaScript engine, does not canonicalize them to "en", so map them here.
@@ -546,7 +785,7 @@ const THREE_LETTER_LANGUAGES: Record<string, string> = {
  * "English" for "en" or a provider's "eng", named in `locale` ("engelsk" in Norwegian);
  * the code itself when no name is known.
  */
-export function languageName(code: string, locale?: string): string {
+export function languageName(code: string, locale?: string, msg?: OpenGeniText): string {
   let tag = code;
   try {
     tag = Intl.getCanonicalLocales(code)[0] ?? code;
@@ -565,7 +804,10 @@ export function languageName(code: string, locale?: string): string {
   } catch {
     // No Intl.DisplayNames here.
   }
-  return LANGUAGE_NAMES[tag] ?? LANGUAGE_NAMES[tag.split("-")[0]!] ?? tag;
+  const known = [tag, tag.split("-")[0]!].find((candidate) =>
+    Object.hasOwn(CATALOG_LANGUAGES, candidate),
+  ) as keyof typeof CATALOG_LANGUAGES | undefined;
+  return known ? (msg ?? defaultText)(CATALOG_LANGUAGES[known]) : tag;
 }
 
 const MONTH_KEYS = [
@@ -737,3 +979,11 @@ export function tidyLiveText(pieces: readonly string[]): string {
 export function tidyPartialText(text: string): string {
   return tidyLiveText([text]).replace(/\s*(?:…|\.{3})$/, "");
 }
+
+// The silence rule lives with the recorder, which acts on it too.
+export {
+  microphoneSilenceWatch,
+  SILENT_MICROPHONE_AFTER_MS,
+  SILENT_MICROPHONE_LEVEL,
+  type MicrophoneSilence,
+} from "@opengeni/sdk/recording-silence";

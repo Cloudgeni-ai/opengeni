@@ -1,4 +1,5 @@
 import { rememberPreparedModelRequest } from "./prepared-compaction-request";
+import { agentToolView } from "./agent-tool-view";
 import {
   tool as agentTool,
   toolSearchTool,
@@ -29,6 +30,7 @@ import {
   shortNameAlternatives,
   toolsWithExactName,
   unresolvedToolNames,
+  MAX_SEARCH_LIMIT,
 } from "./codex-tool-search";
 import { hasSearchTerms, isOperationWord, ToolSearchIndex } from "./tool-discovery-ranking";
 import {
@@ -46,7 +48,15 @@ import { toolDescriptor, toolGroup, toolGroups } from "./tool-discovery-catalog"
 import { toolDisclosureItem } from "./provider-history-adapter";
 import { isProviderToolName, providerValidCallName } from "./provider-tool-names";
 import { restoreDeferredToolArgumentTypes } from "./deferred-tool-arguments";
-import { isAliasedMcpToolName, prefixedMcpToolName } from "./mcp-model-tool-name";
+import {
+  firstPartyAliasModelToolName,
+  isFormerMcpToolName,
+  looseToolName,
+  mcpToolReferenceAliases,
+  mcpToolReferenceMatches,
+  wireNamePart,
+  type McpToolReference,
+} from "./mcp-model-tool-name";
 import {
   beforeModelRequest,
   modelResponseSettlement,
@@ -54,6 +64,11 @@ import {
   streamPreemptibleModelRequest,
 } from "./model-request-capture";
 import { isRecord } from "@opengeni/contracts/values";
+import {
+  isRarelyUsedRuntimeToolName,
+  TOOL_DISCOVERY_CARD_META_KEY,
+  TOOL_RESULT_READ_TOOL_NAME,
+} from "@opengeni/contracts";
 import {
   integrationMentionsIn,
   integrationNameWords,
@@ -72,6 +87,12 @@ const TOOL_LIST_NAME = "tool_list";
 const TOOL_INVOKE_NAME = "tool_invoke";
 /** How deep each keyword ranking reaches when it is fused with a meaning ranking. */
 const FUSION_DEPTH = 300;
+/**
+ * The most tools a search loads for one request without a decision model. One
+ * search then usually brings what a task needs next, instead of one model
+ * round trip per tool.
+ */
+const STRONGEST_PER_REQUEST = 3;
 
 /** A search's independent requests: semicolon- or line-separated clauses with search words. */
 function searchClauses(query: string): string[] {
@@ -99,16 +120,29 @@ function interleave(rankings: readonly (readonly string[])[]): string[] {
     for (const ranking of rankings) if (ranking[rank] !== undefined) out.add(ranking[rank]!);
   return [...out];
 }
-/** A tool's name after its server prefix, lowercased: `projects_search` for `mcp_<id>__projects_search`. */
+/** A tool's name after its server prefix, lowercased: `projects_search` for `records__projects_search`. */
 const shortToolName = (name: string) => {
   const separator = name.indexOf("__");
   return (separator >= 0 ? name.slice(separator + 2) : name).toLowerCase();
 };
 /**
+ * The words of a tool name, for ranking tools near it: separators become
+ * spaces and digests drop out (`mcp_<digest>__orders_swap_item` is
+ * "orders swap item").
+ */
+function toolNameWords(name: string): string {
+  return name
+    .split(/[^A-Za-z0-9]+/)
+    .filter((word) => word && word !== "mcp" && !/^[0-9a-f]{6,}$/i.test(word))
+    .join(" ");
+}
+/**
  * Base runtime tools that stay in the first request on every transport. These
  * have no MCP connection to prepare, so "eager" here means schema visibility
  * only, not a first-request preparation barrier. Literal rather than
  * HUMAN_INPUT_TOOL_NAME: run-events imports this module.
+ * `list_models` and `privacy_facts` are not here: a session's frozen
+ * first-request tools revision decides theirs (see RARELY_USED_RUNTIME_TOOL_NAMES).
  */
 const ALWAYS_VISIBLE_BASE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "exec_command",
@@ -121,9 +155,6 @@ const ALWAYS_VISIBLE_BASE_TOOL_NAMES: ReadonlySet<string> = new Set([
   // Repository descriptors route to the live sandbox reader.
   "repository_skill_read",
   "request_human_input",
-  "list_models",
-  // Answers privacy and data questions from server facts, never guesses.
-  "privacy_facts",
   // Jev-backed code search. Present only when the deployment and workspace
   // enable it; hiding it behind search would spend a model round trip to find
   // the tool that exists to save round trips.
@@ -166,7 +197,7 @@ export function isOpeningToolLoadResponse(value: unknown): boolean {
 const INTERNAL_DISPATCH_REGISTRATION_CALL_PREFIX = "opengeni:lazy-dispatch:register:";
 
 const SEARCH_DESCRIPTION =
-  "Find currently authorized tools by capability. Describe the action and resource you need; separate independent tasks with semicolons and include useful context. Loads the strongest match and returns compact alternatives; ranking is not certainty, so check the match. If a decision model is configured, it can select tools for ambiguous searches. With schemasLoaded:true, only tools have loaded schemas; suggestions are unloaded alternatives. With schemasLoaded:false, load chosen exact names with query:'' before invoking. Known exact names bypass ranking and inference. Call loaded tools by name or through tool_invoke. Search is not exhaustive: tool_list view:'groups' shows available groups. Discovery never grants access.";
+  "Find currently authorized tools by capability. Describe the action and resource you need; separate independent tasks with semicolons and include useful context. Loads the strongest few matches and returns compact alternatives; ranking is not certainty, so check the match. If a decision model is configured, it can select tools for ambiguous searches. With schemasLoaded:true, only tools have loaded schemas; suggestions are unloaded alternatives. With schemasLoaded:false, load chosen exact names with query:'' before invoking. Known exact names bypass ranking and inference. Call loaded tools by name or through tool_invoke. Search is not exhaustive: tool_list view:'groups' shows available groups. Discovery never grants access.";
 const NATIVE_SEARCH_DESCRIPTION =
   "Find currently authorized tools by capability. Describe the action and resource you need; separate independent tasks with semicolons and include useful context. Loads complete schemas for the strongest matches; ranking is not certainty, so check the match. If a decision model is configured, it can select tools for ambiguous searches. Call loaded functions directly. For compact alternatives or an empty result, use tool_list view:'groups' and browse a group, then load chosen exact names with query:''. Known exact names bypass ranking and inference. Discovery never grants access.";
 const INVOKE_DESCRIPTION =
@@ -239,14 +270,99 @@ type GenericSearchMarker = {
   notice?: string;
 };
 
+/** A search decided but not yet recorded in the turn's search state. */
+type SearchDecision = {
+  result: GenericSearchMarker;
+  query: string;
+  names: readonly string[] | undefined;
+  /**
+   * Integrations the search names that the person can connect. Their notice
+   * is added once the call is accepted, after any Connect card is shown.
+   */
+  connectable?: ConnectableIntegrations;
+};
+
+/**
+ * The integrations a search names that the person can connect, and the one it
+ * clearly names when it names exactly one distinctively (see
+ * isDistinctiveIntegrationMention): only that one gets its Connect card from
+ * the search itself.
+ */
+type ConnectableIntegrations = {
+  named: ConnectableIntegration[];
+  clearlyNamed?: ConnectableIntegration;
+  /**
+   * Why no card is shown for an integration the request may name: several
+   * named, a name read as an ordinary word, or a catalog read that did not
+   * finish. `considered` names the integrations it concerns.
+   */
+  skipped?: DiscoveryCardSkipReason;
+  considered?: ConnectableIntegration[];
+};
+
+/** Why tool discovery showed no Connect card for an integration a request may name. */
+export type DiscoveryCardSkipReason =
+  | "several_named"
+  | "not_distinctive"
+  | "connected_alternative"
+  | "lookup_timed_out"
+  | "lookup_failed"
+  | "no_card_tool";
+
+/**
+ * What became of a Connect card tool discovery could have shown, when none
+ * was newly shown: skipped (and why), already in the chat, not shown by the
+ * card tool (setup not permitted or unavailable), or a failed card call.
+ * Recorded as a `tool.discovery_card` session event.
+ */
+export type DiscoveryCardEvent = {
+  source: "tool_search" | "tool_list";
+  outcome: "skipped" | "already_shown" | "not_shown" | "failed";
+  reason?: DiscoveryCardSkipReason | "timeout" | "error";
+  query: string;
+  integrations: { capabilityId: string; name: string }[];
+};
+
+export type DiscoveryCardSink = (event: DiscoveryCardEvent) => void | Promise<void>;
+
+/**
+ * A Connect card in the chat after a search showed it: shown now, or already
+ * shown since the person's latest message.
+ */
+export type ConnectCardReceipt = {
+  eventId: string;
+  alreadyShown: boolean;
+  /** What the card tool said about it, for the model. */
+  message?: string;
+};
+
+/**
+ * Whether a search's Connect card is in the chat: a receipt, null when the
+ * card tool answered without one, or "unknown" when the call failed or timed
+ * out and the card may or may not have been posted.
+ */
+export type ConnectCardOutcome = ConnectCardReceipt | null | "unknown";
+
+/**
+ * Shows an integration's Connect card in this chat, as a call of the card tool
+ * would, not again until the person writes. Null when the tool answered that
+ * no card is in the chat.
+ */
+export type ConnectCardRequest = (
+  integration: ConnectableIntegration,
+  signal?: AbortSignal,
+) => Promise<ConnectCardReceipt | null>;
+
 /**
  * A catalog integration the person can connect from a card in this chat, and
- * its vendor domain when the catalog names one.
+ * its vendor domain and catalog category (the kind of need it serves) when
+ * the catalog names them.
  */
 export type ConnectableIntegration = {
   capabilityId: string;
   name: string;
   providerDomain?: string;
+  category?: string;
 };
 
 /**
@@ -273,11 +389,42 @@ function integrationNamedIn(
 ): boolean {
   if (isOperationWord(integration.name)) return false;
   const vendorWord = integrationVendorWord(integration.providerDomain);
-  return integrationMentionsIn(query, integration, sharedDomains ? { sharedDomains } : {}).some(
+  const mentions = integrationMentionsIn(
+    query,
+    integration,
+    sharedDomains ? { sharedDomains } : {},
+  ).filter(
     (mention) =>
-      !(mention.kind === "domain" && vendorWord && isOperationWord(vendorWord)) &&
-      (!distinctive || isDistinctiveIntegrationMention(mention, integration.name)),
+      !(
+        (mention.kind === "domain" || mention.kind === "product_word") &&
+        vendorWord &&
+        isOperationWord(vendorWord)
+      ),
   );
+  return (
+    mentions.length > 0 &&
+    (!distinctive ||
+      mentions.some((mention) => isDistinctiveIntegrationMention(mention, integration.name)) ||
+      opensRequestAsLabel(query, integration.name))
+  );
+}
+
+/**
+ * Whether a request opens with the integration's one-word name, capitalised,
+ * as the label of what follows: directly before an operation word, with or
+ * without a colon ("Airtable list records", "Linear: create an issue"). A sentence-opening
+ * capital alone is no evidence ("Linear regression"), but a name read as the
+ * subject of an operation is.
+ */
+function opensRequestAsLabel(query: string, name: string): boolean {
+  const nameWords = integrationNameWords(name);
+  if (nameWords.length !== 1) return false;
+  for (const request of query.normalize("NFKC").split(/[.!?;\n]+/)) {
+    const opening = /^\s*(\p{Lu}[\p{L}\p{N}]*)\s*:?\s+(\p{L}+)/u.exec(request);
+    if (!opening || integrationNameWords(opening[1]!).join("") !== nameWords[0]) continue;
+    if (isOperationWord(opening[2]!)) return true;
+  }
+  return false;
 }
 
 /**
@@ -343,9 +490,13 @@ export function connectableIntegrationsNamedIn(
   return named;
 }
 
-/** The plain sentence a search result carries for connectable integrations. */
+/**
+ * The plain sentence a search result carries for connectable integrations,
+ * saying whether the search itself already put a Connect card in the chat.
+ */
 export function connectableIntegrationNotice(
   integrations: readonly ConnectableIntegration[],
+  card?: ConnectCardOutcome,
 ): string {
   const listed = integrations
     .map(
@@ -353,9 +504,40 @@ export function connectableIntegrationNotice(
         `${integration.name} (capabilityId ${JSON.stringify(integration.capabilityId)})`,
     )
     .join(", ");
+  if (card && card !== "unknown") {
+    // The card tool's own message says what the card does, and for a card
+    // already in the chat that it was not posted again.
+    const said = card.alreadyShown
+      ? (card.message ?? "Its Connect card is already in this chat.")
+      : `Its Connect card is now shown in this chat.${card.message ? ` ${card.message}` : ""}`;
+    return `Not connected yet: ${listed}. ${said}`;
+  }
+  // Whether a card was posted is unknown after a failed call, so the notice
+  // then says nothing about it.
+  const none = card === "unknown" ? "" : " No card is shown until you do.";
   return integrations.length === 1
-    ? `Not connected yet: ${listed}. If the task needs it, call capability_authorization_request with that capabilityId and a short rationale to show the person its Connect card.`
-    : `Not connected yet: ${listed}. If the task needs one, call capability_authorization_request with its capabilityId and a short rationale to show the person its Connect card.`;
+    ? `Not connected yet: ${listed}. If the task needs it, call capability_authorization_request with that capabilityId and a short rationale to show the person its Connect card.${none}`
+    : `Not connected yet: ${listed}. If the task needs one, call capability_authorization_request with its capabilityId and a short rationale to show the person its Connect card.${none}`;
+}
+
+/**
+ * The structured counterpart of connectableIntegrationNotice: whether a
+ * Connect card is in the chat, and which event shows it. A reply can rely on
+ * it instead of assuming a card was shown. Undefined when that is unknown.
+ */
+export function connectCardField(
+  integration: ConnectableIntegration | undefined,
+  card: ConnectCardOutcome | undefined,
+): Record<string, unknown> | undefined {
+  if (card === "unknown") return undefined;
+  return card && integration
+    ? {
+        shown: true,
+        capabilityId: integration.capabilityId,
+        eventId: card.eventId,
+        ...(card.alreadyShown ? { alreadyShown: true } : {}),
+      }
+    : { shown: false };
 }
 
 /**
@@ -371,6 +553,11 @@ export type ConnectedToolAccount = {
   kind?: string;
   /** The connector's vendor domain, when known. */
   providerDomain?: string;
+  /**
+   * Whether this is its connector's default account for writes, when the
+   * connector has one among several accounts; absent when it has none.
+   */
+  isDefault?: boolean;
 };
 
 /** At most this many other accounts are named; the rest are counted. */
@@ -459,13 +646,18 @@ export function connectableIntegrationsFromCatalogResult(
       const setup = isRecord(match.setup) ? match.setup : null;
       const next = setup && isRecord(setup.nextAction) ? setup.nextAction : null;
       if (next?.toolName !== "capability_authorization_request") continue;
-      if (setup!.action === "enable") continue;
+      // A setup the catalog reports unavailable (this deployment cannot
+      // connect it) has no card the person could finish.
+      if (setup!.action === "enable" || setup!.status === "unavailable") continue;
       if (typeof match.capabilityId !== "string" || typeof match.name !== "string") continue;
       found.push({
         capabilityId: match.capabilityId,
         name: match.name,
         ...(typeof match.providerDomain === "string" && match.providerDomain
           ? { providerDomain: match.providerDomain }
+          : {}),
+        ...(typeof match.category === "string" && match.category
+          ? { category: match.category }
           : {}),
       });
     }
@@ -476,6 +668,11 @@ export function connectableIntegrationsFromCatalogResult(
 /** Bounded so a slow catalog read never holds a search result back for long. */
 const CONNECTABLE_LOOKUP_TIMEOUT_MS = 2_000;
 /**
+ * Catalog categories that name no particular need (see connectedAccountKind
+ * in core): a connected account of one is no alternative to anything.
+ */
+const GENERIC_CATALOG_CATEGORIES: ReadonlySet<string> = new Set(["integrations", "custom"]);
+/**
  * How long a search that strongly matched installed tools waits for the
  * catalog: above a typical read (about half a second on staging, rarely over
  * a second), below the general bound. Such a search reads the catalog only
@@ -483,6 +680,23 @@ const CONNECTABLE_LOOKUP_TIMEOUT_MS = 2_000;
  * installed (see mayNameUninstalledIntegration).
  */
 const BESIDE_STRONG_MATCHES_LOOKUP_TIMEOUT_MS = 1_500;
+
+/**
+ * The words a tool_list filter writes, for finding an integration it names:
+ * the name prefix and group with digests, `mcp_` and `connection/` keys and
+ * separators removed ("clickup" from namePrefix "clickup_"). Empty for a
+ * filter of digests or punctuation alone.
+ */
+function listingFilterText(namePrefix: string, group: string): string {
+  const text = [namePrefix, group]
+    .join(" ")
+    .replace(/\bmcp_[0-9a-f]*_*/gi, " ")
+    .replace(/\bconnection\/[0-9a-f]*/gi, " ")
+    .replace(/\b[0-9a-f]{12,}\b/gi, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  return hasSearchTerms(text) && text.split(" ").length <= 6 ? text : "";
+}
 
 /** The promise's result, or a rejection once the signal aborts, whichever comes first. */
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -544,6 +758,84 @@ export function catalogConnectableIntegrationLookup(server: {
 }
 
 /**
+ * How long an accepted search waits for its Connect card: posting it reads the
+ * catalog and writes the card, so it gets longer than the catalog read alone.
+ */
+const CONNECT_CARD_TIMEOUT_MS = 10_000;
+
+/** The person-facing reason on a Connect card a search shows. */
+function discoveryCardRationale(integration: ConnectableIntegration): string {
+  return `Connect ${integration.name} so the agent can use it for this task.`;
+}
+
+/**
+ * Shows a Connect card with the harness control server's card tool, through
+ * the same authorized call path, policy and card as a model call of that tool.
+ * The call says it comes from tool discovery, so the card is shown at most
+ * once per chat. A result without a card (ready, unavailable, input needed)
+ * or a failed call shows nothing.
+ */
+export function catalogConnectCardRequest(server: {
+  callTool(
+    toolName: string,
+    args: Record<string, unknown> | null,
+    meta?: Record<string, unknown> | null,
+    options?: { signal?: AbortSignal },
+  ): Promise<unknown>;
+  callToolResult?(
+    toolName: string,
+    args: Record<string, unknown> | null,
+    meta?: Record<string, unknown> | null,
+    options?: { signal?: AbortSignal },
+  ): Promise<unknown>;
+}): ConnectCardRequest {
+  return async (integration, signal) => {
+    const timeout = AbortSignal.timeout(CONNECT_CARD_TIMEOUT_MS);
+    const options = { signal: signal ? AbortSignal.any([signal, timeout]) : timeout };
+    const args = {
+      capabilityId: integration.capabilityId,
+      rationale: discoveryCardRationale(integration),
+    };
+    const meta = { [TOOL_DISCOVERY_CARD_META_KEY]: true };
+    const result = server.callToolResult
+      ? await server.callToolResult(INTEGRATION_CARD_TOOL_NAME, args, meta, options)
+      : await server.callTool(INTEGRATION_CARD_TOOL_NAME, args, meta, options);
+    return connectCardReceiptFromResult(result);
+  };
+}
+
+/**
+ * The card a capability_authorization_request result says is in the chat:
+ * only an explicit `cardShown: true` with the event that shows it counts.
+ * Accepts the MCP content array or a full result.
+ */
+export function connectCardReceiptFromResult(result: unknown): ConnectCardReceipt | null {
+  if (isRecord(result) && result.isError === true) return null;
+  const content = Array.isArray(result)
+    ? result
+    : isRecord(result) && Array.isArray(result.content)
+      ? result.content
+      : [];
+  for (const block of content) {
+    if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(block.text);
+    } catch {
+      continue;
+    }
+    if (!isRecord(parsed) || parsed.cardShown !== true) continue;
+    if (typeof parsed.eventId !== "string" || !parsed.eventId) continue;
+    return {
+      eventId: parsed.eventId,
+      alreadyShown: parsed.alreadyShown === true,
+      ...(typeof parsed.message === "string" && parsed.message ? { message: parsed.message } : {}),
+    };
+  }
+  return null;
+}
+
+/**
  * Written once when the model calls an interaction entry tool (browser_open,
  * computer_open). The schemas are frozen at that moment so the disclosure the
  * provider sees after the step's results never changes on later requests,
@@ -598,15 +890,21 @@ function modelVisibleToolDefinition(tool: Tool): Record<string, unknown> | null 
   };
 }
 
-function unavailableToolResult(input: unknown): string {
+function unavailableToolResult(
+  input: unknown,
+  currentName?: (name: string) => string | undefined,
+): string {
   const name = isRecord(input) && typeof input.name === "string" ? input.name : null;
+  const renamed = name ? currentName?.(name) : undefined;
   return JSON.stringify({
     ok: false,
     error: {
-      code: name ? "tool_unavailable" : "invalid_tool_invoke",
-      message: name
-        ? `Tool ${JSON.stringify(name)} is not currently authorized or available. Search again before retrying.`
-        : "tool_invoke requires an exact tool name and a nested arguments object.",
+      code: renamed ? "tool_renamed" : name ? "tool_unavailable" : "invalid_tool_invoke",
+      message: renamed
+        ? `Nothing ran: ${JSON.stringify(name)} is this tool's former name. Call it as ${JSON.stringify(renamed)}.`
+        : name
+          ? `Tool ${JSON.stringify(name)} is not currently authorized or available. Search again before retrying.`
+          : "tool_invoke requires an exact tool name and a nested arguments object.",
     },
   });
 }
@@ -616,7 +914,17 @@ export class LazyToolRuntime {
   readonly wrappedAgents = new WeakSet<object>();
   readonly wrappedModels = new WeakMap<Model, Model>();
   private currentTools: Tool[] = [];
+  /**
+   * The disclosure hook of a tool whose model call makes other tools
+   * available (AttemptToolDefinition.discloses, such as a Skill read loading
+   * the tools the Skill declares). Set by the agent builder.
+   */
+  callDisclosure?: (
+    toolName: string,
+  ) => ((args: Record<string, unknown>) => Promise<readonly string[]>) | undefined;
   private readonly functionTools = new Map<string, Tool>();
+  /** Function tools the current response's native tool search returned, by name. */
+  private readonly issuedTools = new Map<string, Tool>();
   private readonly searchableToolNames = new Set<string>();
   private readonly originalToolLoaders = new WeakMap<
     object,
@@ -628,6 +936,8 @@ export class LazyToolRuntime {
   private activeRunContext: unknown;
   readonly controlTools: Tool[];
   private routerWasExposed: boolean;
+  /** `list_models` and `privacy_facts` are searchable rather than in every request. */
+  private readonly rarelyUsedToolsSearchable: boolean;
   private searchIndex: ToolSearchIndex | undefined;
   /** Ranks the tools every request already carries, for alreadyAvailableNotice. */
   private visibleIndex: ToolSearchIndex | undefined;
@@ -670,19 +980,40 @@ export class LazyToolRuntime {
     /** Ranks tools by meaning alongside keywords; absent means keywords alone. */
     private readonly meaningRanker?: ToolMeaningRanker,
     /**
-     * Each MCP tool's name as its server publishes it, by model tool name.
-     * A shortened model name (`mcp_<digest>__…`) can hide which of several
-     * siblings a tool is; the decision model reads the full name instead.
+     * Each MCP tool's server, namespace and name as its server publishes it,
+     * by model tool name: what a reference name (`server.tool`) resolves by.
      */
-    private readonly mcpToolNames: () => ReadonlyMap<string, string> = () => new Map(),
+    private readonly mcpToolReferences: () => ReadonlyMap<string, McpToolReference> = () =>
+      new Map(),
     /**
      * False when the host proved nothing this attempt attaches is deferred: a
      * pending preparation then exposes no router on its own. Tools that turn
      * out searchable once prepared still expose it.
      */
     private readonly pendingPreparationDefers = true,
+    /**
+     * Shows the Connect card of an integration a search clearly names;
+     * absent means searches only name it.
+     */
+    private readonly connectCardRequest?: ConnectCardRequest,
+    /**
+     * The session's frozen first-request tools revision lets `list_models`
+     * and `privacy_facts` be found through search. They are, only while the
+     * host expects the router for other tools (pendingPreparationDefers), so
+     * they never bring the router on their own. False keeps them in every
+     * request, as before.
+     */
+    searchableRarelyUsedTools = false,
+    /**
+     * The session's frozen first-request tools revision puts
+     * `tool_result_read` in every request (revision 2 and later), so the note
+     * on a cut result names a call the model can make at once. False keeps it
+     * searchable, as earlier sessions' tool lists never carried it.
+     */
+    private readonly toolResultReaderListed = false,
   ) {
     this.routerWasExposed = routerInHistory;
+    this.rarelyUsedToolsSearchable = searchableRarelyUsedTools && pendingPreparationDefers;
     this.controlTools =
       transport !== "generic_dispatch"
         ? [this.buildNativeSearchTool(), this.buildListTool()]
@@ -708,6 +1039,92 @@ export class LazyToolRuntime {
 
   hasPendingPreparation(): boolean {
     return !this.preparationSettled;
+  }
+
+  private discoveryCardSink: DiscoveryCardSink | undefined;
+
+  /** Catalog lookup failures already recorded for the current sink. */
+  private recordedLookupFailures = new Set<string>();
+
+  /** Where skipped and failed discovery cards are recorded; absent records nothing. */
+  setDiscoveryCardSink(sink: DiscoveryCardSink | undefined): void {
+    this.discoveryCardSink = sink;
+    this.recordedLookupFailures = new Set();
+  }
+
+  /** Stops recording into the given sink, unless a later run replaced it. */
+  releaseDiscoveryCardSink(sink: DiscoveryCardSink | undefined): void {
+    if (this.discoveryCardSink === sink) this.setDiscoveryCardSink(undefined);
+  }
+
+  /** Best effort: recording never delays or fails discovery. */
+  private recordDiscoveryCard(event: DiscoveryCardEvent): void {
+    const sink = this.discoveryCardSink;
+    if (!sink) return;
+    // A catalog that cannot be read fails every search alike: record it once
+    // per run and source, not once per search.
+    if (event.reason === "lookup_failed" || event.reason === "lookup_timed_out") {
+      const key = `${event.source}:${event.reason}`;
+      if (this.recordedLookupFailures.has(key)) return;
+      this.recordedLookupFailures.add(key);
+    }
+    void Promise.resolve()
+      .then(() => sink(event))
+      .catch(() => undefined);
+  }
+
+  /**
+   * Shows the Connect card of the integration a search or listing clearly
+   * names, through the card tool, and records why none was newly shown.
+   * Undefined when no card was requested.
+   */
+  private async discoveryCard(
+    connectable: ConnectableIntegrations,
+    source: DiscoveryCardEvent["source"],
+    query: string,
+    signal?: AbortSignal,
+  ): Promise<ConnectCardOutcome | undefined> {
+    const record = (
+      outcome: DiscoveryCardEvent["outcome"],
+      integrations: readonly ConnectableIntegration[],
+      reason?: DiscoveryCardEvent["reason"],
+    ) =>
+      this.recordDiscoveryCard({
+        source,
+        outcome,
+        ...(reason ? { reason } : {}),
+        query: Array.from(query).slice(0, 500).join(""),
+        integrations: integrations.map(({ capabilityId, name }) => ({ capabilityId, name })),
+      });
+    const integration = connectable.clearlyNamed;
+    if (!integration) {
+      if (connectable.skipped)
+        record("skipped", connectable.considered ?? connectable.named, connectable.skipped);
+      return undefined;
+    }
+    if (!this.connectCardRequest) {
+      record("skipped", [integration], "no_card_tool");
+      return undefined;
+    }
+    let card: ConnectCardOutcome;
+    try {
+      card = await this.connectCardRequest(integration, signal);
+    } catch (error) {
+      // Cancellation belongs to the owning turn. Any other failure (no card
+      // tool this attempt, a policy refusal, a timeout) leaves the result
+      // naming the integration as before, without saying whether a card was
+      // posted.
+      signal?.throwIfAborted();
+      record(
+        "failed",
+        [integration],
+        error instanceof Error && error.name === "TimeoutError" ? "timeout" : "error",
+      );
+      return "unknown";
+    }
+    if (card === null) record("not_shown", [integration]);
+    else if (card.alreadyShown) record("already_shown", [integration]);
+    return card;
   }
 
   async prepareConditionalRouter(): Promise<void> {
@@ -784,6 +1201,8 @@ export class LazyToolRuntime {
       throw new Error("Lazy tool search lost the agent's exact tool loader");
     }
     const preparedTools = await loader(runContext);
+    this.refresh(preparedTools);
+    this.preparedToolsLoaded = true;
     const availableFunctionsByName = new Map(
       availableTools.filter(isFunctionTool).map((tool) => [tool.name, tool] as const),
     );
@@ -791,12 +1210,39 @@ export class LazyToolRuntime {
     // tools that did not exist when the first request began. Returning a newly
     // materialized duplicate for an existing routing key is correctly rejected
     // by the SDK as an authority/identity collision.
-    const tools = preparedTools.map((tool) =>
-      isFunctionTool(tool) ? (availableFunctionsByName.get(tool.name) ?? tool) : tool,
-    );
-    this.refresh(tools);
-    this.preparedToolsLoaded = true;
-    return tools;
+    // A new tool is the agent's own view of it (agentToolView): the object
+    // getAllTools would list and the missing-tool resolver binds, so it runs
+    // with the agent's tool wrappers and a call to it in the same response
+    // resolves to this same object.
+    return preparedTools.map((tool) => {
+      if (!isFunctionTool(tool)) return tool;
+      const issued = availableFunctionsByName.get(tool.name) ?? agentToolView(agent, tool);
+      this.issuedTools.set(tool.name, issued);
+      return issued;
+    });
+  }
+
+  /** A new model response starts: earlier search results no longer bind calls. */
+  beginModelResponse(): void {
+    this.issuedTools.clear();
+  }
+
+  /**
+   * The object this response's tool search already handed the runner for the
+   * tool's name, when it differs from the one a call resolved to. The runner
+   * stops the turn when one name maps to two objects in a step; both come from
+   * the same authorized catalog, so the search result is kept and the name
+   * is logged.
+   */
+  issuedToolFor<T extends Tool>(tool: T): T {
+    if (!isFunctionTool(tool)) return tool;
+    const issued = this.issuedTools.get(tool.name);
+    if (!issued || issued === tool) return tool;
+    console.warn("[tool-search] a call and a tool search resolved one tool to two objects", {
+      event: "tool_search_identity_conflict",
+      toolName: tool.name.slice(0, 256),
+    });
+    return issued as T;
   }
 
   refresh(tools: Tool[]): void {
@@ -823,6 +1269,8 @@ export class LazyToolRuntime {
       if (!isFunctionTool(tool)) continue;
       this.functionTools.set(tool.name, tool);
       if (ALWAYS_VISIBLE_BASE_TOOL_NAMES.has(tool.name)) continue;
+      if (!this.rarelyUsedToolsSearchable && isRarelyUsedRuntimeToolName(tool.name)) continue;
+      if (this.toolResultReaderListed && tool.name === TOOL_RESULT_READ_TOOL_NAME) continue;
       if (this.preparationIndependentToolNames.has(tool.name)) continue;
       // Exact first-party harness control tools (goal lifecycle, command
       // polling, wait_for_input) stay visible on every transport when the
@@ -979,10 +1427,11 @@ export class LazyToolRuntime {
     const offered = new Set(
       request.tools.flatMap((tool) => (tool.type === "function" ? [tool.name] : [])),
     );
+    const resolve = this.referenceResolver();
     const names = [
       ...new Set(
-        this.openingToolNames.flatMap((name) =>
-          toolsWithExactName(pool, name).map((tool) => tool.name),
+        this.openingToolNames.flatMap(
+          (name) => resolve(name) ?? toolsWithExactName(pool, name).map((tool) => tool.name),
         ),
       ),
     ].filter((name) => !offered.has(name));
@@ -1020,8 +1469,21 @@ export class LazyToolRuntime {
     return wrapped;
   }
 
+  /**
+   * The tools search ranks, with the copies a connector's other accounts have
+   * after the rest. Identical tools of several accounts tie in ranking and the
+   * first listed wins, so a tie goes to the connector's default account
+   * whatever order its accounts' servers were listed in.
+   */
   private searchableTools(tools: readonly Tool[]): Tool[] {
-    return tools.filter((tool) => isFunctionTool(tool) && this.searchableToolNames.has(tool.name));
+    const searchable = tools.filter(
+      (tool) => isFunctionTool(tool) && this.searchableToolNames.has(tool.name),
+    );
+    const accounts = this.connectedAccounts?.();
+    if (!accounts?.size) return searchable;
+    const notDefault = (tool: Tool) =>
+      isFunctionTool(tool) && accounts.get(tool.name)?.isDefault === false;
+    return [...searchable.filter((tool) => !notDefault(tool)), ...searchable.filter(notDefault)];
   }
 
   /**
@@ -1099,12 +1561,39 @@ export class LazyToolRuntime {
       .filter((definition): definition is Record<string, unknown> => definition !== null);
   }
 
-  /** Model-visible schemas an entry-tool call discloses, or [] for any other tool. */
-  familyDisclosure(toolName: string): Record<string, unknown>[] {
-    if (!isInteractionEntryToolName(toolName)) return [];
-    return interactionEntryCompanions(toolName, this.searchableTools(this.currentTools))
-      .map((tool) => modelVisibleToolDefinition(tool))
-      .filter((definition): definition is Record<string, unknown> => definition !== null);
+  /**
+   * Model-visible schemas a call discloses: an entry tool's companions, or
+   * the tools a call's own disclosure hook names (see callDisclosure),
+   * loaded as a names search loads them. [] for any other call.
+   */
+  async familyDisclosure(
+    toolName: string,
+    rawArguments?: unknown,
+  ): Promise<Record<string, unknown>[]> {
+    if (isInteractionEntryToolName(toolName)) {
+      return interactionEntryCompanions(toolName, this.searchableTools(this.currentTools))
+        .map((tool) => modelVisibleToolDefinition(tool))
+        .filter((definition): definition is Record<string, unknown> => definition !== null);
+    }
+    const discloses = this.callDisclosure?.(toolName);
+    if (!discloses) return [];
+    const args =
+      typeof rawArguments === "string"
+        ? parseJsonObject(rawArguments)
+        : isRecord(rawArguments)
+          ? rawArguments
+          : null;
+    if (!args) return [];
+    // A disclosure only adds tools: if it cannot be read, the call runs
+    // without one.
+    const names = await discloses(args).catch(() => [] as readonly string[]);
+    if (names.length === 0) return [];
+    await this.ensurePrepared();
+    const resolve = this.referenceResolver();
+    return this.searchDisclosure({
+      query: "",
+      names: [...new Set(names.flatMap((name) => resolve(name) ?? [name]))],
+    });
   }
 
   genericSearchOutput(rawArguments: unknown): string {
@@ -1126,9 +1615,11 @@ export class LazyToolRuntime {
         ...(names ?? [])
           .flatMap((name) => shortNameAlternatives(pool, name))
           .filter((tool) => !tools.includes(tool)),
-        ...(unavailable.length
-          ? this.matches({ query: unavailable.join(" "), limit }).filter(isFunctionTool)
-          : []),
+        // The closest tools to each missing name, by its words: a guessed
+        // or outdated name still finds the tool it meant.
+        ...unavailable.flatMap((name) =>
+          this.matches({ query: toolNameWords(name), limit }).filter(isFunctionTool),
+        ),
       ]),
     ];
     return JSON.stringify({
@@ -1141,7 +1632,57 @@ export class LazyToolRuntime {
   }
 
   /** One decision and one detached receipt per call; never recompute historical output. */
-  async prepareSearch(rawArguments: unknown, signal?: AbortSignal): Promise<GenericSearchMarker> {
+  async prepareSearch(
+    rawArguments: unknown,
+    signal?: AbortSignal,
+    decided?: Promise<SearchDecision>,
+  ): Promise<GenericSearchMarker> {
+    const decision = await (decided ?? this.decideSearch(rawArguments, signal));
+    return this.commitSearch(await this.withConnectableNotice(decision, signal));
+  }
+
+  /**
+   * Names the integrations an accepted search found that the person can
+   * connect. One the search clearly names gets its Connect card now, through
+   * the card tool (once per chat), so the card never depends on a second
+   * call; the result then says the card is shown. Showing it waits for the
+   * accepted call because an early decision may be dropped. Without a card in
+   * the chat, the result says none is shown.
+   */
+  private async withConnectableNotice(
+    decision: SearchDecision,
+    signal?: AbortSignal,
+  ): Promise<SearchDecision> {
+    const connectable = decision.connectable;
+    if (!connectable) return decision;
+    const integration = connectable.clearlyNamed;
+    const card =
+      (await this.discoveryCard(connectable, "tool_search", decision.query, signal)) ?? null;
+    if (!connectable.named.length) return decision;
+    const notice = this.withNotice(
+      decision.result,
+      "notConnected",
+      connectableIntegrationNotice(connectable.named, card),
+    );
+    const field = connectCardField(integration, card);
+    return {
+      ...decision,
+      result: field
+        ? {
+            ...notice,
+            output: JSON.stringify({ ...JSON.parse(notice.output), connectCard: field }),
+          }
+        : notice,
+    };
+  }
+
+  /**
+   * The slow part of a search: ranking, the decision model and the catalog
+   * lookup. It reads this turn's search state but never writes it, so a
+   * stream may start it as soon as the call is complete and drop it if the
+   * response never finishes; only {@link commitSearch} records the search.
+   */
+  async decideSearch(rawArguments: unknown, signal?: AbortSignal): Promise<SearchDecision> {
     signal?.throwIfAborted();
     // The decision is replayed verbatim when the call executes, so it must
     // read the prepared catalog. Preparation can settle while the model is
@@ -1152,24 +1693,17 @@ export class LazyToolRuntime {
     const parsed = parseSearchArgs(rawArguments);
     const { query, limit } = parsed;
     if (parsed.names !== undefined) {
-      const resolve = this.exactMcpNameResolver();
-      const exact = { ...parsed, names: parsed.names.map((name) => resolve(name) ?? name) };
-      const loaded = this.withCandidatesNotice({
+      const resolve = this.referenceResolver();
+      const exact = {
+        ...parsed,
+        names: [...new Set(parsed.names.flatMap((name) => resolve(name) ?? [name]))],
+      };
+      const result = this.withCandidatesNotice({
         version: 2,
         output: this.genericSearchOutput(exact),
         tools: structuredClone(this.searchDisclosure(exact)),
       });
-      // Loading one account's tools by exact name (after browsing a group,
-      // say) names the person's other accounts once per turn, as a ranked
-      // search reaching that account does.
-      const accounts = this.connectedAccountsNotice(loaded);
-      return this.remembered(
-        this.withAlreadyAvailable(
-          accounts ? this.withNotice(loaded, "connectedAccounts", accounts) : loaded,
-          query,
-          parsed.names,
-        ),
-      );
+      return { result, query, names: parsed.names };
     }
     const pool = this.searchableTools(this.currentTools);
     this.searchIndex ??= new ToolSearchIndex(pool);
@@ -1179,7 +1713,7 @@ export class LazyToolRuntime {
       .filter(isFunctionTool)
       .map((t) => t.name);
     const strongest = this.searchIndex
-      .bestMatches(query)
+      .strongestMatches(query, STRONGEST_PER_REQUEST)
       .filter(isFunctionTool)
       .map((t) => t.name);
     // Either integration setup tool brings the other. A search that names an
@@ -1194,19 +1728,24 @@ export class LazyToolRuntime {
     // companions wait for it.
     const setup = integrationSetupToolNames(pool);
     const owners = this.integrationOwners(strong);
-    const lookup: Promise<ConnectableIntegration[]> =
+    const lookup: Promise<ConnectableIntegrations> =
       named.length ||
       setup.length < 2 ||
       owners.some((owner) => integrationNamedIn(query, owner)) ||
       (strong.length > 0 && !mayNameUninstalledIntegration(query, this.searchIndex))
-        ? Promise.resolve([])
-        : this.connectableIntegrations(query, owners, strong.length > 0, signal);
+        ? Promise.resolve({ named: [] })
+        : this.connectableIntegrations(
+            query,
+            owners,
+            { besideStrongMatches: strong.length > 0 },
+            signal,
+          );
     // Rejects only on cancellation, which the search itself observes.
     lookup.catch(() => undefined);
     const setupFor = async (chosen: readonly string[]) =>
       (chosen.some(isIntegrationSetupToolName)
         ? setup
-        : (await lookup).length
+        : (await lookup).named.length
           ? [INTEGRATION_CARD_TOOL_NAME]
           : []
       ).filter((name) => !chosen.includes(name));
@@ -1229,17 +1768,28 @@ export class LazyToolRuntime {
         ? ranked
         : this.withCandidatesNotice(ranked);
     const connectable = await lookup;
-    const withConnectable = connectable.length
-      ? this.withNotice(result, "notConnected", connectableIntegrationNotice(connectable))
-      : result;
-    const accounts = this.connectedAccountsNotice(withConnectable);
+    return {
+      result,
+      query,
+      names: undefined,
+      ...(connectable.named.length || connectable.skipped ? { connectable } : {}),
+    };
+  }
+
+  /**
+   * Finish a decided search when its call is accepted: name the person's
+   * other connected accounts (once per turn), note tools every request
+   * already carries, and record what it loaded and showed for later searches.
+   * Loading one account's tools by exact name (after browsing a group, say)
+   * names the other accounts too, as a ranked search reaching that account does.
+   */
+  private commitSearch({ result, query, names }: SearchDecision): GenericSearchMarker {
+    const accounts = this.connectedAccountsNotice(result);
     return this.remembered(
       this.withAlreadyAvailable(
-        accounts
-          ? this.withNotice(withConnectable, "connectedAccounts", accounts)
-          : withConnectable,
+        accounts ? this.withNotice(result, "connectedAccounts", accounts) : result,
         query,
-        undefined,
+        names,
       ),
     );
   }
@@ -1269,10 +1819,10 @@ export class LazyToolRuntime {
     pool: (Tool & { name: string })[],
     query: string,
   ): { named: string[]; near: string[]; onlyNames: boolean } {
-    const resolve = this.exactMcpNameResolver();
+    const resolve = this.referenceResolver();
     const lookup = (token: string) => {
       const exact = resolve(token);
-      if (exact) return [exact];
+      if (exact) return exact;
       const matches = toolsNamedInQuery(pool, token).map((tool) => tool.name);
       // Shortened tool names (`…__request_drafts_convert_to` for convert_to_ticket
       // and convert_to_order alike) can each begin the longer name a query
@@ -1337,7 +1887,7 @@ export class LazyToolRuntime {
     candidates: readonly Tool[],
     max: number,
   ): Tool[] {
-    const resolve = this.exactMcpNameResolver();
+    const resolve = this.referenceResolver();
     const present = new Set(candidates.map((tool) => (tool as { name: string }).name));
     const byName = new Map(pool.map((tool) => [tool.name, tool]));
     const added: Tool[] = [];
@@ -1347,8 +1897,7 @@ export class LazyToolRuntime {
       for (const raw of description.split(/[^A-Za-z0-9_.\-/:]+/)) {
         const token = raw.replace(/^[_.\-/:]+|[_.\-/:]+$/g, "");
         if (!/[_.]/.test(token) || !/[a-z]/i.test(token)) continue;
-        const exact = resolve(token);
-        const names = exact ? [exact] : toolsWithExactName(pool, token).map((tool) => tool.name);
+        const names = resolve(token) ?? toolsWithExactName(pool, token).map((tool) => tool.name);
         for (const name of names) {
           const tool = byName.get(name);
           if (!tool || present.has(name) || added.length >= max) continue;
@@ -1410,33 +1959,105 @@ export class LazyToolRuntime {
   private async connectableIntegrations(
     query: string,
     owners: readonly IntegrationOwner[],
-    besideStrongMatches: boolean,
+    {
+      besideStrongMatches = false,
+      literal = false,
+    }: {
+      besideStrongMatches?: boolean;
+      /**
+       * The query is a listing filter (a tool-name prefix or group), not
+       * prose: an integration it names is named on purpose.
+       */
+      literal?: boolean;
+    },
     signal?: AbortSignal,
-  ): Promise<ConnectableIntegration[]> {
-    if (!this.connectableLookup) return [];
-    // A search that strongly matched installed tools is otherwise ready at
-    // once, so it waits for the catalog only briefly, whether or not the
-    // lookup observes its signal.
-    const bounded = besideStrongMatches
-      ? signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(BESIDE_STRONG_MATCHES_LOOKUP_TIMEOUT_MS)])
-        : AbortSignal.timeout(BESIDE_STRONG_MATCHES_LOOKUP_TIMEOUT_MS)
-      : signal;
+  ): Promise<ConnectableIntegrations> {
+    if (!this.connectableLookup) return { named: [] };
+    // A search that strongly matched installed tools, or a listing, is
+    // otherwise ready at once, so it waits for the catalog only briefly,
+    // whether or not the lookup observes its signal.
+    const bounded =
+      besideStrongMatches || literal
+        ? signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(BESIDE_STRONG_MATCHES_LOOKUP_TIMEOUT_MS)])
+          : AbortSignal.timeout(BESIDE_STRONG_MATCHES_LOOKUP_TIMEOUT_MS)
+        : signal;
     try {
       const lookup = this.connectableLookup(query, bounded);
       const matches =
         bounded && bounded !== signal ? await untilAborted(lookup, bounded) : await lookup;
       // Named among every match, so an installed sibling still shows that
       // its vendor domain is shared, then without the strong matches' own.
-      return connectableIntegrationsNamedIn(query, matches, besideStrongMatches).filter(
-        (integration) => !owners.some((owner) => ownsIntegration(owner, integration)),
+      const notOwned = (integration: ConnectableIntegration) =>
+        !owners.some((owner) => ownsIntegration(owner, integration));
+      const anyNamed = connectableIntegrationsNamedIn(query, matches, besideStrongMatches).filter(
+        notOwned,
       );
-    } catch {
+      const distinctive = besideStrongMatches
+        ? anyNamed
+        : connectableIntegrationsNamedIn(query, matches, true).filter(notOwned);
+      // A name written distinctively outweighs names that are only ordinary
+      // words of the same request ("Dynamics 365 ... close date" names
+      // Microsoft Dynamics, not Close). A listing filter names on purpose.
+      const named = !literal && distinctive.length ? distinctive : anyNamed;
+      // Clearly named: the only one named, and named distinctively (which
+      // beside strong matches every named integration already is) or in a
+      // listing filter.
+      const clearlyNamed =
+        named.length === 1 &&
+        (besideStrongMatches ||
+          literal ||
+          distinctive.some((integration) => integration.capabilityId === named[0]!.capabilityId))
+          ? named[0]
+          : undefined;
+      // A search names an integration in the model's words, not necessarily
+      // the person's. When the person already has a connected account of the
+      // same kind in this turn, its tools may do the task, so the search does
+      // not show the card by itself; the result still names the integration
+      // and the model can request its card. A listing filter names it on
+      // purpose and keeps its card.
+      if (clearlyNamed && !literal && this.connectedAlternativeTo(clearlyNamed))
+        return { named, skipped: "connected_alternative" };
+      if (clearlyNamed) return { named, clearlyNamed };
+      if (named.length) {
+        const skipped = named.length > 1 ? "several_named" : "not_distinctive";
+        return { named, skipped };
+      }
+      // Beside strong matches only distinctive mentions are named; a plain
+      // one is still worth recording as skipped.
+      const plain = besideStrongMatches
+        ? connectableIntegrationsNamedIn(query, matches).filter(notOwned)
+        : [];
+      return plain.length ? { named, skipped: "not_distinctive", considered: plain } : { named };
+    } catch (error) {
       // Cancellation belongs to the owning turn; any other failure only means
       // this result names no connectable integration.
       signal?.throwIfAborted();
-      return [];
+      const timedOut =
+        (bounded !== undefined && bounded !== signal && bounded.aborted) ||
+        (error instanceof Error && error.name === "TimeoutError");
+      return { named: [], skipped: timedOut ? "lookup_timed_out" : "lookup_failed" };
     }
+  }
+
+  /**
+   * Whether this turn has a connected account of another integration that
+   * serves the same kind of need as the given one (the same specific catalog
+   * category, such as "communication"): Outlook Mail beside an unconnected
+   * Gmail. Generic categories say nothing about the need and never count.
+   */
+  private connectedAlternativeTo(integration: ConnectableIntegration): boolean {
+    const kind = integration.category;
+    if (!kind || GENERIC_CATALOG_CATEGORIES.has(kind)) return false;
+    for (const account of this.connectedAccounts?.().values() ?? []) {
+      if (account.kind !== kind) continue;
+      const owner: IntegrationOwner = {
+        name: account.connector,
+        ...(account.providerDomain ? { providerDomain: account.providerDomain } : {}),
+      };
+      if (!ownsIntegration(owner, integration)) return true;
+    }
+    return false;
   }
 
   /**
@@ -1513,30 +2134,31 @@ export class LazyToolRuntime {
   }
 
   /**
-   * Resolves a name to the model name of the tool an MCP server publishes
-   * under exactly that name (`projects.search`), when its model name is a
-   * digest alias that a lookup by plain name cannot otherwise tell apart from
-   * a similar, shortened one. Undefined for any other name.
+   * Resolves a reference name (mcpToolReferenceMatches) to the model names of
+   * the searchable MCP tools it refers to: `server.tool`, `server__tool` or
+   * the published tool name, whatever the tool's model name is. A server
+   * shared by several accounts refers to each account's tool; a plain tool
+   * name several servers publish is left to toolsWithExactName, which loads
+   * one and names the others. Undefined for a model name itself and for a
+   * name no tool answers to.
    */
-  private exactMcpNameResolver(): (name: string) => string | undefined {
-    const pool = new Set(this.searchableTools(this.currentTools).map((tool) => tool.name));
-    const registries = [...new Set(this.modelMcpServerIds().values())];
+  private referenceResolver(): (name: string) => string[] | undefined {
+    const pool = new Set(
+      this.searchableTools(this.currentTools)
+        .filter(isFunctionTool)
+        .map((tool) => tool.name),
+    );
+    const references = [...this.mcpToolReferences()]
+      .filter(([model]) => pool.has(model))
+      .map(([, reference]) => reference);
     return (name) => {
-      if (!name || name.includes("__") || pool.has(name)) return undefined;
-      // A shortened alias encodes the server's own spelling, and agents write
-      // `projects.search`, `projects_search` and `projects-search` alike: the
-      // name as written, all underscores, and each single underscore as the
-      // server's dot are tried.
-      const plain = name.replace(/[.-]/g, "_");
-      const spellings = new Set([name, plain]);
-      for (let at = plain.indexOf("_"); at > 0; at = plain.indexOf("_", at + 1))
-        spellings.add(`${plain.slice(0, at)}.${plain.slice(at + 1)}`);
-      for (const spelling of spellings)
-        for (const registryId of registries) {
-          const model = prefixedMcpToolName(registryId, spelling);
-          if (isAliasedMcpToolName(model) && pool.has(model)) return model;
-        }
-      return undefined;
+      if (!name || pool.has(name)) return undefined;
+      const matches = references.filter((reference) => mcpToolReferenceMatches(reference, name));
+      if (matches.length === 0) return undefined;
+      const plain = matches.every(
+        (reference) => looseToolName(name) === looseToolName(reference.toolName),
+      );
+      return plain && matches.length > 1 ? undefined : matches.map((match) => match.wireName);
     };
   }
 
@@ -1610,10 +2232,11 @@ export class LazyToolRuntime {
             : keywordRanking(unit.text, depth),
         ),
       );
-    // Without a selector, the best match for each request is loaded: the top
-    // of its fused ranking, else the best keyword match. When keyword ranking
-    // cannot tell (a tie, or a clause without resource words) the top-ranked
-    // candidate still is, since an empty result hides candidates that fit.
+    // Without a selector, each request loads the top of its fused ranking,
+    // else its best keyword match and the close ones from the same
+    // integration (a fused ranking has no scores to tell close from far).
+    // When nothing ranks, the top-ranked candidate still loads, since an
+    // empty result hides candidates that fit.
     const lexical = () =>
       named.length
         ? named
@@ -1630,11 +2253,20 @@ export class LazyToolRuntime {
             .filter((name) => !chosen.includes(name))
             .slice(0, limit)
         : true;
+    // Every tool the query names loads: `limit` bounds ranked results and
+    // suggestions, not the tools a search asked for by name.
+    const namedLimit = named.length ? MAX_SEARCH_LIMIT : undefined;
     if (onlyNames || !this.decisionModel) {
       const chosen = lexical();
       const companions = await setupFor(chosen);
       return chosen.length || companions.length
-        ? this.selectedSearch(chosen, rawArguments, onlyNames || unselected(chosen), companions)
+        ? this.selectedSearch(
+            chosen,
+            rawArguments,
+            onlyNames || unselected(chosen),
+            companions,
+            namedLimit,
+          )
         : {
             version: 2,
             output: this.genericSearchOutput(rawArguments),
@@ -1677,16 +2309,17 @@ export class LazyToolRuntime {
       // A selection that has not answered by the deadline falls back to keywords
       // like any other selector failure; the turn's own cancellation still wins.
       const deadline = AbortSignal.timeout(TOOL_SELECTION_POLICY.deadlineMs);
-      const published = this.mcpToolNames();
+      const references = this.mcpToolReferences();
+      // The decision model reads a tool's published name where its model
+      // name spells it differently (`server__tool`, punctuation, shortened).
+      const published = (name: string) => {
+        const toolName = references.get(name)?.toolName;
+        return toolName !== undefined && toolName !== name ? toolName : undefined;
+      };
       const judgments = await this.decisionModel({
         query,
         ...(units.length > 1 ? { requests: units.map((unit) => unit.text.trim()) } : {}),
-        candidates: candidates.map((tool) =>
-          decisionCandidate(
-            tool,
-            isAliasedMcpToolName(String(tool.name)) ? published.get(String(tool.name)) : undefined,
-          ),
-        ),
+        candidates: candidates.map((tool) => decisionCandidate(tool, published(String(tool.name)))),
         ...(this.loadedThisTurn.size ? { loadedEarlier: [...this.loadedThisTurn] } : {}),
         signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
       });
@@ -1704,7 +2337,7 @@ export class LazyToolRuntime {
         new Set(judgments.map((judgment) => judgment.name)).size !== judgments.length
       )
         throw new Error("Invalid decision model selection");
-      const selection = selectFromJudgments(judgments, limit);
+      const selection = selectFromJudgments(judgments, this.decisionModel.loadThreshold);
       // Named tools are loaded whatever the judgments say; the selector
       // covers the query's other needs.
       chosen = [...new Set([...named, ...selection.load])];
@@ -1725,6 +2358,7 @@ export class LazyToolRuntime {
               rawArguments,
               unselected(fallbackChosen),
               companions,
+              namedLimit,
             )
           : {
               version: 2 as const,
@@ -1740,7 +2374,15 @@ export class LazyToolRuntime {
       };
     }
     signal?.throwIfAborted();
-    return this.selectedSearch(chosen, rawArguments, alternatives, await setupFor(chosen));
+    // Everything the selector judged needed loads: `limit` bounds keyword
+    // results and suggestions, not the tools a search asked for.
+    return this.selectedSearch(
+      chosen,
+      rawArguments,
+      alternatives,
+      await setupFor(chosen),
+      MAX_SEARCH_LIMIT,
+    );
   }
 
   private selectedSearch(
@@ -1749,6 +2391,8 @@ export class LazyToolRuntime {
     /** true: the keyword matches; a list: exactly these; false: none. */
     alternatives: boolean | readonly string[],
     companions: readonly string[] = [],
+    /** The most chosen tools that load; the search's own limit unless a selector chose them. */
+    loadLimit?: number,
   ): GenericSearchMarker {
     const { limit } = parseSearchArgs(rawArguments);
     // Resolve again after inference: revoked identities cannot be disclosed.
@@ -1760,7 +2404,7 @@ export class LazyToolRuntime {
       isFunctionTool,
     );
     const selected = [
-      ...resolved.filter((t) => chosen.includes(t.name)).slice(0, limit),
+      ...resolved.filter((t) => chosen.includes(t.name)).slice(0, loadLimit ?? limit),
       ...resolved.filter((t) => companions.includes(t.name) && !chosen.includes(t.name)),
     ];
     const isSelected = (tool: Tool) =>
@@ -1849,139 +2493,201 @@ export class LazyToolRuntime {
         additionalProperties: false,
       } as never,
       strict: false,
-      execute: async (input: unknown) => {
-        await this.ensurePrepared();
-        const args = isRecord(input) ? input : {};
-        const prefix = typeof args.namePrefix === "string" ? args.namePrefix : "";
-        const group = typeof args.group === "string" ? args.group : undefined;
-        const serverIds = this.modelMcpServerIds();
-        const cursor = typeof args.cursor === "string" ? args.cursor : undefined;
-        const limit =
-          typeof args.limit === "number" && Number.isFinite(args.limit)
-            ? Math.max(1, Math.min(40, Math.floor(args.limit)))
-            : 20;
-        // Digest aliases sort by their readable name part, so one connection's
-        // tools page alphabetically rather than in digest order.
-        const sortKey = (name: string) =>
-          isAliasedMcpToolName(name)
-            ? `mcp__${name.slice(name.indexOf("__") + 2)}\u0000${name}`
-            : name;
-        const authorizedTools = [...new Set(this.searchableTools(this.currentTools))]
-          .filter(isFunctionTool)
-          .map((tool) => ({ tool, key: sortKey(tool.name) }))
-          .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-          .map(({ tool }) => tool);
-        // A prefix also matches the name after the server separator, in the
-        // form a server publishes it (`projects.` or `projects_`).
-        const shortPrefix = prefix.includes("__") ? null : prefix.replace(/[^A-Za-z0-9_]/g, "_");
-        const hasPrefix = (name: string) =>
-          name.startsWith(prefix) ||
-          (shortPrefix !== null &&
-            name.includes("__") &&
-            name.slice(name.lastIndexOf("__") + 2).startsWith(shortPrefix));
-        const tools = authorizedTools.filter(
-          (tool) =>
-            hasPrefix(tool.name) &&
-            (group === undefined || toolGroup(tool.name, serverIds) === group),
-        );
-        if (args.view === "groups") {
-          const groups = toolGroups(tools, serverIds);
-          const cursorIndex =
-            cursor === undefined ? -1 : groups.findIndex((entry) => entry.group === cursor);
-          if (cursor !== undefined && cursorIndex === -1)
-            return JSON.stringify({
-              error: "invalid_cursor",
-              message: "Restart listing without a cursor in the current authorized catalog.",
-            });
-          const page: typeof groups = [];
-          let index = cursorIndex + 1;
-          for (; index < groups.length && page.length < limit; index++) {
-            const entry = groups[index]!;
-            if (
-              Buffer.byteLength(
-                JSON.stringify({
-                  groups: [...page, entry],
-                  total: groups.length,
-                  nextCursor: entry.group,
-                }),
-              ) >
-              16 * 1024
-            ) {
-              if (!page.length)
-                return JSON.stringify({
-                  error: "descriptor_too_large",
-                  message: "A tool group exceeds the listing budget.",
-                });
-              break;
-            }
-            page.push(entry);
-          }
-          return JSON.stringify({
-            groups: page,
-            total: groups.length,
-            nextCursor: index < groups.length ? page.at(-1)!.group : null,
-            ...(cursor === undefined ? this.unavailableSources() : {}),
-          });
-        }
-        const cursorIndex =
-          cursor === undefined ? -1 : tools.findIndex((tool) => tool.name === cursor);
-        if (cursor !== undefined && cursorIndex === -1) {
-          return JSON.stringify({
-            error: "invalid_cursor",
-            message: "Restart listing without a cursor in the current authorized catalog.",
-          });
-        }
-        const descriptors: { name: string; description: string }[] = [];
-        let index = cursorIndex + 1;
-        for (; index < tools.length && descriptors.length < limit; index++) {
-          const tool = tools[index]!;
-          const descriptor = toolDescriptor(tool);
-          const candidate = {
-            tools: [...descriptors, descriptor],
-            total: tools.length,
-            nextCursor: tool.name,
-          };
-          if (Buffer.byteLength(JSON.stringify(candidate)) > 16 * 1024) {
-            if (descriptors.length === 0) {
-              return JSON.stringify({
-                error: "descriptor_too_large",
-                message: "A tool name exceeds the listing budget.",
-              });
-            }
-            break;
-          }
-          descriptors.push(descriptor);
-        }
-        const result = {
-          tools: descriptors,
-          total: tools.length,
-          nextCursor: index < tools.length ? descriptors.at(-1)!.name : null,
-          ...(cursor === undefined ? this.unavailableSources() : {}),
-        };
-        if (!prefix || tools.length > 0 || group !== undefined) return JSON.stringify(result);
-
-        // Preserve literal-prefix pagination. Recovery hints are descriptors
-        // from the same authorized deferred pool, never schemas or new grants.
-        const recovery = {
-          ...result,
-          message:
-            "No tool names match this literal prefix. This does not establish capability absence. Load any suggested exact names with tool_search, or retry tool_list without namePrefix to browse the authorized catalog.",
-          suggestions: [] as { name: string; description: string }[],
-        };
-        for (const candidate of authorizedTools) {
-          if (!candidate.name.includes(prefix)) continue;
-          const suggestion = {
-            name: candidate.name,
-            description: Array.from(candidate.description).slice(0, 160).join(""),
-          };
-          const next = { ...recovery, suggestions: [...recovery.suggestions, suggestion] };
-          if (Buffer.byteLength(JSON.stringify(next)) > 16 * 1024) continue;
-          recovery.suggestions.push(suggestion);
-          if (recovery.suggestions.length >= Math.min(limit, 8)) break;
-        }
-        return JSON.stringify(recovery);
-      },
+      execute: async (input: unknown, _context: unknown, details) =>
+        await this.withListingConnectCard(
+          await this.listToolsOutput(input),
+          input,
+          details?.signal,
+        ),
     }) as unknown as Tool;
+  }
+
+  /**
+   * A first listing page that a name filter left empty, when the filter names
+   * an integration the person has not installed but can connect: the listing
+   * names it, as a search would, and shows its Connect card when it names
+   * that one integration. A listing without such a filter is unchanged.
+   */
+  private async withListingConnectCard(
+    output: string,
+    input: unknown,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const args = isRecord(input) ? input : {};
+    if (args.cursor !== undefined) return output;
+    const filter = listingFilterText(
+      typeof args.namePrefix === "string" ? args.namePrefix : "",
+      typeof args.group === "string" ? args.group : "",
+    );
+    if (!filter) return output;
+    const listed = JSON.parse(output) as Record<string, unknown>;
+    if (listed.total !== 0) return output;
+    const pool = this.searchableTools(this.currentTools).filter(isFunctionTool);
+    const connectable = await this.connectableIntegrations(
+      filter,
+      this.integrationOwners(pool.map((tool) => tool.name)),
+      { literal: true },
+      signal,
+    );
+    const card = await this.discoveryCard(connectable, "tool_list", filter, signal);
+    if (!connectable.named.length) return output;
+    const field = connectCardField(connectable.clearlyNamed, card ?? null);
+    return JSON.stringify({
+      ...listed,
+      notConnected: connectableIntegrationNotice(connectable.named, card ?? null),
+      ...(field ? { connectCard: field } : {}),
+    });
+  }
+
+  /** One tool_list page as its JSON output. */
+  private async listToolsOutput(input: unknown): Promise<string> {
+    await this.ensurePrepared();
+    const args = isRecord(input) ? input : {};
+    const prefix = typeof args.namePrefix === "string" ? args.namePrefix : "";
+    const group = typeof args.group === "string" ? args.group : undefined;
+    const references = this.mcpToolReferences();
+    // Groups are keyed by each MCP tool's readable server namespace.
+    const serverIds = new Map(
+      [...this.modelMcpServerIds()].map(([name, serverId]) => [
+        name,
+        references.get(name)?.namespace ?? serverId,
+      ]),
+    );
+    const cursor = typeof args.cursor === "string" ? args.cursor : undefined;
+    const limit =
+      typeof args.limit === "number" && Number.isFinite(args.limit)
+        ? Math.max(1, Math.min(40, Math.floor(args.limit)))
+        : 20;
+    const authorizedTools = [...new Set(this.searchableTools(this.currentTools))]
+      .filter(isFunctionTool)
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    // A prefix also matches the name after the server separator and the
+    // name a server publishes (`projects.` or `projects_`), and a server
+    // with its separator (`slack.` or `slack__`) matches that server's tools.
+    const shortPrefix = prefix.includes("__") ? null : prefix.replace(/[^A-Za-z0-9_-]/g, "_");
+    const serverPrefix = /^(.+?)(?:\.|__)$/.exec(prefix)?.[1];
+    const hasPrefix = (name: string) => {
+      if (name.startsWith(prefix)) return true;
+      const reference = references.get(name);
+      if (
+        serverPrefix !== undefined &&
+        reference &&
+        [reference.namespace, reference.namespaceBase, reference.registryId].includes(serverPrefix)
+      ) {
+        return true;
+      }
+      if (shortPrefix === null) return false;
+      const own = name.includes("__") ? name.slice(name.lastIndexOf("__") + 2) : name;
+      if (
+        own.startsWith(shortPrefix) ||
+        (reference !== undefined && wireNamePart(reference.toolName).startsWith(shortPrefix))
+      ) {
+        return true;
+      }
+      // A tool's hidden alias (its former name) finds the current tool.
+      return (
+        reference !== undefined &&
+        mcpToolReferenceAliases(reference).some((alias) => alias.startsWith(shortPrefix))
+      );
+    };
+    const inGroup = (tool: Tool & { name: string }) =>
+      group === undefined || toolGroup(tool.name, serverIds) === group;
+    const tools = authorizedTools.filter((tool) => hasPrefix(tool.name) && inGroup(tool));
+    if (args.view === "groups") {
+      const groups = toolGroups(tools, serverIds);
+      const cursorIndex =
+        cursor === undefined ? -1 : groups.findIndex((entry) => entry.group === cursor);
+      if (cursor !== undefined && cursorIndex === -1)
+        return JSON.stringify({
+          error: "invalid_cursor",
+          message: "Restart listing without a cursor in the current authorized catalog.",
+        });
+      const page: typeof groups = [];
+      let index = cursorIndex + 1;
+      for (; index < groups.length && page.length < limit; index++) {
+        const entry = groups[index]!;
+        if (
+          Buffer.byteLength(
+            JSON.stringify({
+              groups: [...page, entry],
+              total: groups.length,
+              nextCursor: entry.group,
+            }),
+          ) >
+          16 * 1024
+        ) {
+          if (!page.length)
+            return JSON.stringify({
+              error: "descriptor_too_large",
+              message: "A tool group exceeds the listing budget.",
+            });
+          break;
+        }
+        page.push(entry);
+      }
+      return JSON.stringify({
+        groups: page,
+        total: groups.length,
+        nextCursor: index < groups.length ? page.at(-1)!.group : null,
+        ...(cursor === undefined ? this.unavailableSources() : {}),
+      });
+    }
+    const cursorIndex = cursor === undefined ? -1 : tools.findIndex((tool) => tool.name === cursor);
+    if (cursor !== undefined && cursorIndex === -1) {
+      return JSON.stringify({
+        error: "invalid_cursor",
+        message: "Restart listing without a cursor in the current authorized catalog.",
+      });
+    }
+    const descriptors: { name: string; description: string }[] = [];
+    let index = cursorIndex + 1;
+    for (; index < tools.length && descriptors.length < limit; index++) {
+      const tool = tools[index]!;
+      const descriptor = toolDescriptor(tool);
+      const candidate = {
+        tools: [...descriptors, descriptor],
+        total: tools.length,
+        nextCursor: tool.name,
+      };
+      if (Buffer.byteLength(JSON.stringify(candidate)) > 16 * 1024) {
+        if (descriptors.length === 0) {
+          return JSON.stringify({
+            error: "descriptor_too_large",
+            message: "A tool name exceeds the listing budget.",
+          });
+        }
+        break;
+      }
+      descriptors.push(descriptor);
+    }
+    const result = {
+      tools: descriptors,
+      total: tools.length,
+      nextCursor: index < tools.length ? descriptors.at(-1)!.name : null,
+      ...(cursor === undefined ? this.unavailableSources() : {}),
+    };
+    if (!prefix || tools.length > 0 || group !== undefined) return JSON.stringify(result);
+
+    // Preserve literal-prefix pagination. Recovery hints are descriptors
+    // from the same authorized deferred pool, never schemas or new grants.
+    const recovery = {
+      ...result,
+      message:
+        "No tool names match this literal prefix. This does not establish capability absence. Load any suggested exact names with tool_search, or retry tool_list without namePrefix to browse the authorized catalog.",
+      suggestions: [] as { name: string; description: string }[],
+    };
+    for (const candidate of authorizedTools) {
+      if (!candidate.name.includes(prefix)) continue;
+      const suggestion = {
+        name: candidate.name,
+        description: Array.from(candidate.description).slice(0, 160).join(""),
+      };
+      const next = { ...recovery, suggestions: [...recovery.suggestions, suggestion] };
+      if (Buffer.byteLength(JSON.stringify(next)) > 16 * 1024) continue;
+      recovery.suggestions.push(suggestion);
+      if (recovery.suggestions.length >= Math.min(limit, 8)) break;
+    }
+    return JSON.stringify(recovery);
   }
 
   private buildGenericSearchTool(): Tool {
@@ -2052,8 +2758,24 @@ export class LazyToolRuntime {
       // Reaching this executor therefore means the requested tool is absent or
       // the dispatcher arguments were malformed; never bypass approval/guardrails
       // by invoking a real tool from inside this control tool.
-      execute: (input: unknown) => unavailableToolResult(input),
+      execute: (input: unknown) =>
+        unavailableToolResult(input, (name) => this.currentNameOfFormerTool(name)),
     }) as unknown as Tool;
+  }
+
+  /**
+   * The model name of the authorized MCP tool whose former name
+   * (isFormerMcpToolName) is `name`, when exactly one had it.
+   */
+  currentNameOfFormerTool(name: string): string | undefined {
+    if (this.functionTools.has(name)) return undefined;
+    const matches = [...this.mcpToolReferences().values()].filter(
+      (reference) =>
+        reference.wireName !== name &&
+        this.functionTools.has(reference.wireName) &&
+        isFormerMcpToolName(reference.registryId, reference.toolName, name),
+    );
+    return matches.length === 1 ? matches[0]!.wireName : undefined;
   }
 }
 
@@ -2107,8 +2829,11 @@ export function installLazyToolRuntime(
   connectableLookup?: ConnectableIntegrationLookup,
   connectedAccounts?: () => ReadonlyMap<string, ConnectedToolAccount>,
   meaningRanker?: ToolMeaningRanker,
-  mcpToolNames?: () => ReadonlyMap<string, string>,
+  mcpToolReferences?: () => ReadonlyMap<string, McpToolReference>,
   pendingPreparationDefers = true,
+  connectCardRequest?: ConnectCardRequest,
+  searchableRarelyUsedTools = false,
+  toolResultReaderListed = false,
 ): LazyToolRuntime {
   const runtime = new LazyToolRuntime(
     transport,
@@ -2127,8 +2852,11 @@ export function installLazyToolRuntime(
     connectableLookup,
     connectedAccounts,
     meaningRanker,
-    mcpToolNames,
+    mcpToolReferences,
     pendingPreparationDefers,
+    connectCardRequest,
+    searchableRarelyUsedTools,
+    toolResultReaderListed,
   );
   installLazyToolRuntimeOnAgent(agent, runtime);
   return runtime;
@@ -2321,7 +3049,13 @@ function transformGenericDispatchCall(
     return [restoreDirectDeferredCallArgumentTypes(candidate, runtime)];
   }
   const dispatch = parseJsonObject(candidate.arguments);
-  const name = dispatch && typeof dispatch.name === "string" ? dispatch.name : null;
+  const requestedName = dispatch && typeof dispatch.name === "string" ? dispatch.name : null;
+  // A first-party tool's hidden alias (its former name) dispatches the current tool.
+  const aliasName =
+    requestedName !== null && !runtime.resolveFunctionTool(requestedName)
+      ? firstPartyAliasModelToolName(requestedName)
+      : undefined;
+  const name = aliasName ?? requestedName;
   const args = dispatch?.arguments;
   const originalCallId = callId(candidate);
   if (!name || !isRecord(args) || !runtime.resolveFunctionTool(name) || !originalCallId) {
@@ -2383,6 +3117,7 @@ async function transformResponseItem(
   received: unknown,
   runtime: LazyToolRuntime,
   signal?: AbortSignal,
+  decided?: EarlySearchDecisions,
 ): Promise<unknown[]> {
   const item = await withProviderValidCallName(received, runtime);
   if (isRecord(item) && item.type === "tool_search_call") {
@@ -2396,7 +3131,11 @@ async function transformResponseItem(
           ...item,
           providerData: {
             ...providerData,
-            [SEARCH_MARKER_KEY]: await runtime.prepareSearch(item.arguments, signal),
+            [SEARCH_MARKER_KEY]: await runtime.prepareSearch(
+              item.arguments,
+              signal,
+              decided?.take(item),
+            ),
           },
         },
       ];
@@ -2404,7 +3143,7 @@ async function transformResponseItem(
   }
   if (runtime.transport !== "generic_dispatch") {
     return [
-      withFamilyDisclosure(
+      await withFamilyDisclosure(
         isRecord(item) && item.type === "function_call"
           ? restoreDirectDeferredCallArgumentTypes(item, runtime)
           : item,
@@ -2420,9 +3159,9 @@ async function transformResponseItem(
   const items = transformGenericDispatchCall(
     item,
     runtime,
-    search ? await runtime.prepareSearch(item.arguments, signal) : undefined,
+    search ? await runtime.prepareSearch(item.arguments, signal, decided?.take(item)) : undefined,
   );
-  return items.map((candidate) => withFamilyDisclosure(candidate, runtime));
+  return Promise.all(items.map((candidate) => withFamilyDisclosure(candidate, runtime)));
 }
 
 /**
@@ -2455,9 +3194,10 @@ async function transformResponseOutput(
   output: ModelResponse["output"],
   runtime: LazyToolRuntime,
   signal?: AbortSignal,
+  decided?: EarlySearchDecisions,
 ): Promise<ModelResponse["output"]> {
   const transformed = (
-    await Promise.all(output.map((item) => transformResponseItem(item, runtime, signal)))
+    await Promise.all(output.map((item) => transformResponseItem(item, runtime, signal, decided)))
   ).flat();
   const unchanged =
     transformed.length === output.length &&
@@ -2466,19 +3206,82 @@ async function transformResponseOutput(
 }
 
 /**
+ * Searches one streamed response started deciding while the provider was
+ * still finishing it. A client search call is complete at its
+ * `response.output_item.done`; the response's terminal event can follow
+ * hundreds of milliseconds later, and ranking or the decision model would
+ * otherwise only begin then, delaying the response's settlement and the next
+ * request by the whole search. Each decision is recorded in the turn's
+ * search state only when its call is transformed, and one the response never
+ * completes is dropped unrecorded.
+ */
+class EarlySearchDecisions {
+  private readonly pending = new Map<string, Promise<SearchDecision>>();
+
+  constructor(
+    private readonly runtime: LazyToolRuntime,
+    private readonly signal: AbortSignal | undefined,
+  ) {}
+
+  /** Start deciding the search a raw Responses stream event completes, if any. */
+  observe(event: StreamEvent): void {
+    if (event.type !== "model") return;
+    const raw = (event as { event?: unknown }).event;
+    if (!isRecord(raw) || raw.type !== "response.output_item.done") return;
+    const item = raw.item;
+    if (!isRecord(item)) return;
+    const isClientSearch = item.type === "tool_search_call" && item.execution === "client";
+    const isGenericSearch =
+      this.runtime.transport === "generic_dispatch" &&
+      item.type === "function_call" &&
+      item.name === TOOL_SEARCH_NAME &&
+      typeof item.arguments === "string";
+    if (!isClientSearch && !isGenericSearch) return;
+    const key = earlySearchKey(item);
+    if (key === null || this.pending.has(key)) return;
+    const decision = this.runtime.decideSearch(item.arguments, this.signal);
+    // Observed when the call is transformed; a dropped response leaves it unobserved.
+    decision.catch(() => undefined);
+    this.pending.set(key, decision);
+  }
+
+  /** The decision started for this call, once; undefined decides it now. */
+  take(item: Record<string, unknown>): Promise<SearchDecision> | undefined {
+    const key = earlySearchKey(item);
+    if (key === null) return undefined;
+    const decision = this.pending.get(key);
+    this.pending.delete(key);
+    return decision;
+  }
+}
+
+/** The same call in the raw stream and in the SDK's converted output. */
+function earlySearchKey(item: Record<string, unknown>): string | null {
+  const id = callId(item);
+  if (!id) return null;
+  return `${String(item.type)}\u0000${id}\u0000${JSON.stringify(item.arguments ?? null)}`;
+}
+
+/**
  * Freeze the family an entry-tool call discloses onto the call. The provider
  * sees the disclosure after that step's results (see
  * expandInteractionFamilyDisclosures), so the model's next step can observe
  * and act without first searching for the tools.
  */
-function withFamilyDisclosure(candidate: unknown, runtime: LazyToolRuntime): unknown {
+async function withFamilyDisclosure(
+  candidate: unknown,
+  runtime: LazyToolRuntime,
+): Promise<unknown> {
   if (!isRecord(candidate) || candidate.type !== "function_call") return candidate;
-  if (typeof candidate.name !== "string" || !isInteractionEntryToolName(candidate.name)) {
+  if (
+    typeof candidate.name !== "string" ||
+    !(isInteractionEntryToolName(candidate.name) || runtime.callDisclosure?.(candidate.name))
+  ) {
     return candidate;
   }
   const providerData = isRecord(candidate.providerData) ? candidate.providerData : {};
   if (FAMILY_DISCLOSURE_MARKER_KEY in providerData) return candidate;
-  const tools = runtime.familyDisclosure(candidate.name);
+  const tools = await runtime.familyDisclosure(candidate.name, candidate.arguments);
   if (tools.length === 0) return candidate;
   return {
     ...candidate,
@@ -2701,6 +3504,7 @@ class LazyToolModel implements Model {
   ) {}
 
   async getResponse(request: ModelRequest): Promise<ModelResponse> {
+    this.runtime.beginModelResponse();
     const opening = await this.openingToolLoad(request);
     if (opening) return opening;
     await beforeModelRequest("model_entry");
@@ -2719,6 +3523,7 @@ class LazyToolModel implements Model {
   }
 
   async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
+    this.runtime.beginModelResponse();
     const opening = await this.openingToolLoad(request);
     if (opening) {
       yield {
@@ -2737,6 +3542,7 @@ class LazyToolModel implements Model {
     rememberPreparedModelRequest(prepared);
     void notifyModelRequestCapture(prepared);
     let responseStartedPreparation = false;
+    const decided = new EarlySearchDecisions(this.runtime, request.signal);
     for await (const event of streamPreemptibleModelRequest(prepared, (preemptible) =>
       this.inner.getStreamedResponse(preemptible),
     )) {
@@ -2746,6 +3552,7 @@ class LazyToolModel implements Model {
         responseStartedPreparation = true;
         this.runtime.startPreparation();
       }
+      decided.observe(event);
       if (event.type === "response_done") {
         if (responseRequiresToolPreparation(event.response, this.runtime)) {
           await this.runtime.ensurePrepared();
@@ -2761,6 +3568,7 @@ class LazyToolModel implements Model {
                   event.response.output as ModelResponse["output"],
                   this.runtime,
                   request.signal,
+                  decided,
                 )) as typeof event.response.output,
               },
             } as StreamEvent)

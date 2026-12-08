@@ -1,4 +1,9 @@
-import type { ClientVoiceInputConfig, RecordingTranscriptVersion } from "@opengeni/contracts";
+import type {
+  ClientVoiceInputConfig,
+  RecordingClientTimings,
+  RecordingTranscriptVersion,
+} from "@opengeni/contracts";
+import type { ChatClient } from "@opengeni/sdk";
 import type { OpenGeniClient } from "@opengeni/sdk";
 import {
   OpenGeniRecordingsClient,
@@ -39,7 +44,8 @@ export type VoiceInputRecordingsClient = Pick<
   | "listRecordingTranscriptVersions"
   | "getRecordingTranscript"
   | "createRecordingTranscript"
->;
+> &
+  Partial<Pick<OpenGeniRecordingsClient, "reportRecordingTimings">>;
 
 export type UseVoiceInputOptions = {
   /**
@@ -106,8 +112,8 @@ export type UseVoiceInputOptions = {
   automaticRetryDelayMilliseconds?: number | undefined;
 };
 
-type VoiceInputClient = Pick<OpenGeniClient, "transcribeAudio"> &
-  Partial<Pick<OpenGeniClient, "requestJson">>;
+type VoiceInputClient = Pick<ChatClient<OpenGeniClient>, "transcribeAudio"> &
+  Partial<Pick<ChatClient<OpenGeniClient>, "requestJson">>;
 
 /** A dictation's speech, as recorded. */
 export type VoiceInputAudio = {
@@ -141,6 +147,14 @@ export type UseVoiceInputResult = {
   savedTranscript: string | null;
   /** The microphone's level from 0 to 1 while recording, when the recorder meters it. */
   level: () => number | null;
+  /**
+   * While recording: the microphone has sent no sound at all, even after the
+   * recorder opened it again (muted, switched off, or a headset whose
+   * microphone link never came up). Its name is `microphoneLabel`.
+   */
+  microphoneSilent: boolean;
+  /** The microphone being recorded, as the device names it; null when unknown. */
+  microphoneLabel: string | null;
   start: () => Promise<boolean>;
   /** Stop capture, then transcribe into the draft. */
   stop: () => void;
@@ -178,7 +192,8 @@ export type UseVoiceInputResult = {
   transcribe: (audio: Blob, options?: { durationMilliseconds?: number }) => Promise<boolean>;
 };
 
-export const VOICE_RECORDING_TIMESLICE_MILLISECONDS = 1_000;
+/** A dictation is uploaded in pieces this long, like a meeting. */
+export const VOICE_RECORDING_TIMESLICE_MILLISECONDS = 5_000;
 /** @deprecated Dictations no longer use owner heartbeats. */
 export const VOICE_RECORDING_OWNER_HEARTBEAT_MILLISECONDS = 5_000;
 /** @deprecated Dictations no longer use owner heartbeats. */
@@ -243,7 +258,27 @@ type Dictation = {
   /** Dictated here and now, not one an earlier page left: Cancel deletes it. */
   fresh: boolean;
   text: string | null;
+  /** Only for a Stop observed on this page, never a recovered recording. */
+  stoppedAtMs?: number;
+  /** The microphone sent no sound at all up to Stop. */
+  noSound?: boolean;
 };
+
+async function reportDictationTimings(
+  client: VoiceInputRecordingsClient | null | undefined,
+  workspaceId: string,
+  recordingId: string,
+  timings: Omit<RecordingClientTimings, "purpose">,
+): Promise<void> {
+  try {
+    await client?.reportRecordingTimings?.(workspaceId, recordingId, {
+      purpose: "dictation",
+      ...timings,
+    });
+  } catch {
+    // Diagnostics must not hold the composer or fail a dictation.
+  }
+}
 
 /**
  * Dictation for a composer: record the microphone, transcribe it with the
@@ -275,6 +310,9 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   const [recordingStartedAt, setRecordingStartedAt] = useState<number | null>(null);
   const [savedTranscript, setSavedTranscript] = useState<string | null>(null);
   const [held, setHeld] = useState(false);
+  const [microphoneSilent, setMicrophoneSilent] = useState(false);
+  const [microphoneLabel, setMicrophoneLabel] = useState<string | null>(null);
+  const microphoneSilentRef = useRef(false);
   const errorRef = useRef<string | null>(null);
   errorRef.current = error;
 
@@ -338,6 +376,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       createRecordingUploads: (...args) => current().createRecordingUploads(...args),
       completeRecordingChunks: (...args) => current().completeRecordingChunks(...args),
       finalizeRecording: (...args) => current().finalizeRecording(...args),
+      reportRecordingTimings: async (...args) => current().reportRecordingTimings?.(...args),
       deleteRecording: (...args) => current().deleteRecording(...args),
     };
   }, []);
@@ -376,6 +415,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     setRecordingStartedAt(null);
     setSavedTranscript(null);
     setHeld(false);
+    microphoneSilentRef.current = false;
+    setMicrophoneSilent(false);
   }, []);
 
   /**
@@ -417,7 +458,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
   }, []);
 
   /** Look for a dictation an earlier page, tab or device left with this workspace. */
-  const loadSaved = useCallback(
+  const offerSaved = useCallback(
     async (generation: number): Promise<void> => {
       const client = latest.current.recordings;
       const workspace = latest.current.workspaceId;
@@ -436,10 +477,17 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       } catch {
         return;
       }
+      // A host's own recordings client, or a proxy answering this route with
+      // something else, may resolve without a list: there is nothing to offer.
+      const saved: unknown = listed?.recordings;
+      if (!Array.isArray(saved)) return;
       if (generation !== generationRef.current || dictationRef.current) return;
       const taken = readTaken();
-      const listedIds = new Set(listed.recordings.map((recording) => recording.id));
-      for (const recording of listed.recordings) {
+      const offered = (saved as typeof listed.recordings).filter(
+        (recording) => recording !== null && typeof recording?.id === "string",
+      );
+      const listedIds = new Set(offered.map((recording) => recording.id));
+      for (const recording of offered) {
         if (taken.has(recording.id)) {
           // Its text went into a draft while the delete couldn't reach the server.
           void client.deleteRecording(workspace, recording.id).then(
@@ -502,11 +550,25 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     },
     [hold, settleIdle, uploader],
   );
+  /**
+   * `offerSaved`, quietly: recovery runs in the background, so whatever goes
+   * wrong leaves the composer as it is, and any saved dictation stays on the
+   * server for the next composer to offer.
+   */
+  const loadSaved = useCallback(
+    (generation: number): Promise<void> => offerSaved(generation).catch(() => undefined),
+    [offerSaved],
+  );
   loadSavedRef.current = loadSaved;
 
   /** Take the text: delete the dictation, then insert it once. */
   const take = useCallback(
-    async (dictation: Dictation, text: string, generation: number): Promise<void> => {
+    async (
+      dictation: Dictation,
+      text: string,
+      generation: number,
+      timing?: { stoppedAtMs: number; transcriptWaitMs: number; stopToTranscriptMs: number },
+    ): Promise<void> => {
       const client = latest.current.recordings;
       const workspace = latest.current.workspaceId;
       let insert = true;
@@ -527,8 +589,26 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
         if (insert && text.trim()) rememberTaken(dictation.recordingId);
         return;
       }
-      if (insert && text.trim()) insertText(text);
+      const heard = text.trim().length > 0;
+      if (insert && heard) insertText(text);
+      if (timing) {
+        const stopToComposerMs =
+          insert && heard ? performance.now() - timing.stoppedAtMs : undefined;
+        void reportDictationTimings(client, workspace, dictation.recordingId, {
+          transcriptWaitMs: timing.transcriptWaitMs,
+          stopToTranscriptMs: timing.stopToTranscriptMs,
+          stopToComposerMs,
+          ...(dictation.noSound !== undefined ? { microphoneSilent: dictation.noSound } : {}),
+        });
+      }
       settleIdle();
+      if (insert && !heard && dictation.stoppedAtMs !== undefined) {
+        // Said plainly rather than nothing happening: the microphone sent no
+        // sound, or it did and no words were in it.
+        setStatus("error");
+        setError(dictation.noSound ? "no_sound" : "no_speech");
+        return;
+      }
       void loadSaved(generation);
     },
     [insertText, loadSaved, settleIdle],
@@ -540,6 +620,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       const client = latest.current.recordings;
       const workspace = latest.current.workspaceId;
       if (!client) return;
+      const waitingStarted = performance.now();
       let delay = latest.current.pollIntervalMilliseconds ?? DEFAULT_POLL_MILLISECONDS;
       for (;;) {
         if (generation !== generationRef.current) return;
@@ -574,14 +655,29 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
           if (text === null) {
             delay = Math.min(MAX_POLL_MILLISECONDS, delay * 2);
           } else {
+            const ready = performance.now();
+            const timing =
+              dictation.stoppedAtMs === undefined
+                ? undefined
+                : {
+                    stoppedAtMs: dictation.stoppedAtMs,
+                    transcriptWaitMs: ready - waitingStarted,
+                    stopToTranscriptMs: ready - dictation.stoppedAtMs,
+                  };
             const current = dictationRef.current;
             const automatic =
               current?.recordingId === dictation.recordingId &&
               current.autoInsert &&
               !latest.current.disabled;
             if (automatic) {
-              await take(dictation, text, generation);
+              await take(dictation, text, generation, timing);
             } else {
+              if (timing) {
+                void reportDictationTimings(client, workspace, dictation.recordingId, {
+                  transcriptWaitMs: timing.transcriptWaitMs,
+                  stopToTranscriptMs: timing.stopToTranscriptMs,
+                });
+              }
               // Set aside, recovered, or a send holds the composer: keep it,
               // and insert it once the send is done unless it was set aside.
               const waitingForSend =
@@ -656,6 +752,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
 
   const finishCapture = useCallback(
     async (autoInsert: boolean) => {
+      const stoppedAtMs = performance.now();
+      const silentAtStop = microphoneSilentRef.current;
       const generation = generationRef.current;
       clearStopTimer();
       const oneShot = oneShotRef.current;
@@ -709,7 +807,7 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
       const versionId = uploader().finalized.get(id)?.transcript.id ?? null;
       if (dictation.autoInsert) setStatus("transcribing");
       else hold(dictation, "recovered");
-      await watch(dictation, versionId, generation);
+      await watch({ ...dictation, stoppedAtMs, noSound: silentAtStop }, versionId, generation);
     },
     [finishOneShot, giveAudio, hold, settleIdle, uploader, watch],
   );
@@ -808,6 +906,18 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
           audioCopies.current.set(snapshot.recordingId, { mimeType: null, parts: [] });
         }
         setDurationSeconds(snapshot.elapsedMilliseconds / 1_000);
+        const microphone = snapshot.tracks.find((track) => track.source === "microphone");
+        const silent = snapshot.state === "recording" && Boolean(microphone?.silent);
+        if (silent !== microphoneSilentRef.current) {
+          microphoneSilentRef.current = silent;
+          setMicrophoneSilent(silent);
+        }
+        setMicrophoneLabel(microphone?.label || null);
+        // The recorder may have opened the microphone again by itself; the
+        // waveform follows the input it records from now.
+        if (snapshot.state === "recording" && statusRef.current === "recording" && microphone) {
+          setStream(recorder.inputStream?.(microphone.trackNumber) ?? null);
+        }
         // The server refused the dictation (voice input turned off, no credits).
         if (snapshot.state === "recording" && snapshot.upload?.failed) {
           const code = voiceInputCode(snapshot.upload.failed.code);
@@ -1132,6 +1242,8 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     hasRecoverableRecording: held && status !== "recording",
     savedTranscript,
     level,
+    microphoneSilent: status === "recording" && microphoneSilent,
+    microphoneLabel,
     start,
     stop,
     retry,
@@ -1309,6 +1421,8 @@ function chooseMimeType(accepted: string[]): string | undefined {
 function voiceInputCode(code: string | null): string {
   if (!code) return "unknown";
   if (code.startsWith("voice_")) return voiceInputCode(code.slice("voice_".length));
+  // An account out of credit needs someone to top it up, not a retry.
+  if (code === "provider_quota_exceeded") return code;
   if (code.startsWith("provider_")) return "provider";
   switch (code) {
     case "insufficient_credits":

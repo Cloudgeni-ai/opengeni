@@ -7,13 +7,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use compute_fleet::{HostEpoch, HostId, HostState, Stamp};
-use compute_protocol::fleet::{Register, Renew, Report, Ruling};
+use compute_protocol::fleet::{Held, Register, Renew, Report, Ruling, Verdict as Wire};
 use compute_protocol::host::{Id, ImageId};
 
 use super::{
-    Admission, Admits, Collector, Counted, Found, HostRow, Import, Imported, Inserted,
-    LifecycleRow, Linked, PointerRow, RequestRow, Result, SandboxRow, Store, TemplateRow, Write,
-    admits, rule,
+    Admission, Admits, Collector, Counted, Forsaken, Found, Gone, HostRow, Import, Imported,
+    Inserted, Left, LifecycleRow, Linked, LostCopy, PointerRow, RequestRow, Result, SandboxRow,
+    Store, TemplateRow, Write, admits, rule,
 };
 
 mod pointers;
@@ -36,6 +36,8 @@ struct Inner {
     hosts: BTreeMap<HostId, Host>,
     by_name: HashMap<String, HostId>,
     sandboxes: BTreeMap<Id, SandboxRow>,
+    /// Who last left each sandbox without an owner ([`Left`]).
+    left: HashMap<Id, Left>,
     keys: HashMap<String, String>,
     lifecycles: BTreeMap<Id, LifecycleRow>,
     /// By team, then request id.
@@ -60,6 +62,46 @@ impl Inner {
         self.changes
     }
 
+    /// Each sandbox host `id` owns that its registration does not hold
+    /// (`held`) goes on from the store; the host, named `name`, left it.
+    fn lose_unheld(&mut self, id: HostId, name: &str, held: &[Held]) {
+        for sandbox in self.sandboxes.values_mut() {
+            if sandbox.ownership.owner == Some(id) && !held.iter().any(|kept| kept.id == sandbox.id)
+            {
+                let change = sandbox.ownership.lose();
+                if let Some(left) = Left::of(change.expect, change.set, |_| Some(name.to_owned())) {
+                    self.left.insert(sandbox.id, left);
+                }
+                sandbox.ownership = change.set;
+                sandbox.version += 1;
+            }
+        }
+    }
+
+    /// Notes who left sandbox `id`, if a change of its ownership from
+    /// `before` to `after` takes it from an owner to none.
+    fn note_left(
+        &mut self,
+        id: Id,
+        before: compute_fleet::Ownership,
+        after: compute_fleet::Ownership,
+    ) {
+        let hosts = &self.hosts;
+        let name = |host: HostId| hosts.get(&host).map(|host| host.row.info.name.clone());
+        if let Some(left) = Left::of(before, after, name) {
+            self.left.insert(id, left);
+        }
+    }
+
+    /// Sandbox `id`'s row as a registration rules on it.
+    fn ruled(
+        &self,
+        id: Id,
+    ) -> Option<(compute_fleet::Ownership, Option<&LostCopy>, Option<&Left>)> {
+        let row = self.sandboxes.get(&id)?;
+        Some((row.ownership, row.lost.as_ref(), self.left.get(&id)))
+    }
+
     /// The live or draining host `id` named one of `names`, under `epoch`.
     fn current(&mut self, id: u64, epoch: u64, names: &[String]) -> Option<&mut HostRow> {
         let host = self.hosts.get_mut(&HostId(id))?;
@@ -71,12 +113,20 @@ impl Inner {
     }
 
     /// Whether `row` names as owner a host given up on, or one this store
-    /// does not have.
+    /// does not have, or a draining host that does not own it as stored.
     fn owner_lost(&self, row: &SandboxRow) -> bool {
+        let stored = self
+            .sandboxes
+            .get(&row.id)
+            .and_then(|stored| stored.ownership.owner);
         row.ownership.owner.is_some_and(|owner| {
             self.hosts
                 .get(&owner)
-                .is_none_or(|host| host.row.state == HostState::Lost)
+                .is_none_or(|host| match host.row.state {
+                    HostState::Live => false,
+                    HostState::Draining => stored != Some(owner),
+                    HostState::Lost => true,
+                })
         })
     }
 
@@ -200,40 +250,66 @@ impl MemoryStore {
         inner.next_host_epoch += 1;
         let epoch = HostEpoch(inner.next_host_epoch);
         let mut rulings = Vec::with_capacity(register.held.len());
+        let (name, sets_aside) = (&register.info.name, register.capacity.sets_aside);
         for held in &register.held {
-            let row = inner.sandboxes.get(&held.id).map(|row| row.ownership);
-            let (ruling, change) = rule(id, *held, row);
-            if let Some(change) = change {
-                let sandbox = inner.sandboxes.get_mut(&held.id).expect("ruled on a row");
-                sandbox.ownership = change.set;
-                sandbox.version += 1;
+            let (ruling, change) = rule(id, name, *held, inner.ruled(held.id), sets_aside);
+            if let Some(sandbox) = inner.sandboxes.get_mut(&held.id) {
+                match (change, ruling.verdict) {
+                    // A reclaim: nobody took it since, so nothing was lost.
+                    (Some(change), _) => {
+                        sandbox.ownership = change.set;
+                        sandbox.lost = None;
+                        sandbox.version += 1;
+                    }
+                    (None, Wire::SetAside) => {
+                        if let Some(lost) = &mut sandbox.lost {
+                            lost.set_aside_ms.get_or_insert(crate::service::now_ms());
+                        }
+                        sandbox.version += 1;
+                    }
+                    // Kept as it waited, under the same epoch: raised all
+                    // the same, so a write read before this is refused.
+                    _ if sandbox.ownership.owner == Some(id) => sandbox.version += 1,
+                    _ => {}
+                }
             }
             rulings.push(ruling);
         }
-        let (renewals, drained) = inner
-            .hosts
-            .get(&id)
-            .map_or((0, false), |host| (host.row.renewals, host.drained));
-        let renewals = renewals + 1;
+        // What waited for it that it no longer has goes on from the store.
+        inner.lose_unheld(id, &register.info.name, &register.held);
+        let known = inner.hosts.get(&id);
+        let renewals = known.map_or(0, |host| host.row.renewals) + 1;
+        let run = known.and_then(|host| host.row.run);
+        let restarts = known.map_or(0, |host| host.row.restarts);
+        let drained = known.is_some_and(|host| host.drained);
+        let leader_drained_ms = known.and_then(|host| host.row.leader_drained_ms);
+        let taken_back_ms = known.and_then(|host| host.row.taken_back_ms);
         let changed = inner.change();
         inner.by_name.insert(register.info.name.clone(), id);
+        let mut row = HostRow {
+            id,
+            info: register.info.clone(),
+            epoch,
+            state: if drained {
+                HostState::Draining
+            } else {
+                HostState::Live
+            },
+            renewals,
+            seq: 0,
+            capacity: register.capacity.split().0,
+            run,
+            restarts,
+            changed,
+            leader_drained_ms,
+            taken_back_ms,
+        };
+        // A host registering afresh after a reboot runs its agent again.
+        row.ran(register.capacity.run, register.capacity.after_asked_stop);
         inner.hosts.insert(
             id,
             Host {
-                row: HostRow {
-                    id,
-                    info: register.info.clone(),
-                    epoch,
-                    state: if drained {
-                        HostState::Draining
-                    } else {
-                        HostState::Live
-                    },
-                    renewals,
-                    seq: 0,
-                    capacity: register.capacity.split().0,
-                    changed,
-                },
+                row,
                 attempt: register.attempt,
                 answer: rulings.clone(),
                 gone_ms: None,
@@ -295,7 +371,15 @@ impl MemoryStore {
             .hosts
             .values()
             .filter(|host| host.row.changed > after)
-            .map(|host| host.row.clone())
+            .map(|host| HostRow {
+                // Kept while given up on, as its drain is; told while it
+                // drains.
+                leader_drained_ms: host
+                    .row
+                    .leader_drained_ms
+                    .filter(|_| host.row.state == HostState::Draining),
+                ..host.row.clone()
+            })
             .collect();
         rows.sort_by_key(|row| row.changed);
         rows
@@ -326,30 +410,82 @@ impl MemoryStore {
         entry.row.changed = changed;
         entry.gone_ms = Some(at_ms);
         inner.changes = changed;
-        let mut cleared = 0;
-        for sandbox in inner.sandboxes.values_mut() {
-            if sandbox.ownership.owner == Some(host) {
-                sandbox.ownership = sandbox.ownership.lose().set;
-                sandbox.version += 1;
-                cleared += 1;
-            }
+        // Its sandboxes wait for it.
+        Some(
+            inner
+                .sandboxes
+                .values()
+                .filter(|sandbox| sandbox.ownership.owner == Some(host))
+                .count(),
+        )
+    }
+
+    fn declare_gone_now(&self, host: HostId, why: Gone, at_ms: u64) -> Option<Vec<Forsaken>> {
+        let mut inner = self.lock();
+        let entry = inner.hosts.get(&host)?;
+        if entry.row.state != HostState::Lost {
+            return None;
         }
-        Some(cleared)
+        let name = entry.row.info.name.clone();
+        let owned: Vec<Id> = inner
+            .sandboxes
+            .values()
+            .filter(|sandbox| sandbox.ownership.owner == Some(host))
+            .map(|sandbox| sandbox.id)
+            .collect();
+        let mut forsaken = Vec::with_capacity(owned.len());
+        for id in owned {
+            let saved_ms = inner.saved_ms(&id.to_string());
+            let sandbox = inner.sandboxes.get_mut(&id).expect("listed above");
+            let change = sandbox.ownership.lose();
+            sandbox.ownership = change.set;
+            sandbox.lost = Some(LostCopy {
+                host: name.clone(),
+                why,
+                at_ms,
+                epoch: sandbox.ownership.epoch.0,
+                saved_ms,
+                set_aside_ms: None,
+            });
+            sandbox.version += 1;
+            if let Some(left) = Left::of(change.expect, change.set, |_| Some(name.clone())) {
+                inner.left.insert(id, left);
+            }
+            forsaken.push(Forsaken { id, saved_ms });
+        }
+        Some(forsaken)
     }
 
     fn prune_hosts_now(&self, before_ms: u64) -> u64 {
         let mut inner = self.lock();
         let inner = &mut *inner;
         let before = inner.hosts.len();
-        inner
-            .hosts
-            .retain(|_, host| host.gone_ms.is_none_or(|at| at >= before_ms));
+        let sandboxes = &inner.sandboxes;
+        // One a sandbox still waits for is kept.
+        inner.hosts.retain(|id, host| {
+            host.gone_ms.is_none_or(|at| at >= before_ms)
+                || sandboxes
+                    .values()
+                    .any(|sandbox| sandbox.ownership.owner == Some(*id))
+        });
         let hosts = &inner.hosts;
         inner.by_name.retain(|_, id| hosts.contains_key(id));
         u64::try_from(before - inner.hosts.len()).unwrap_or(u64::MAX)
     }
 
     fn set_state_now(&self, host: HostId, from: HostState, to: HostState) -> bool {
+        self.set_state_marked(host, from, to, None)
+    }
+
+    /// Moves a host as [`Store::set_state`] does, leaving the take-back
+    /// mark at `taken_back_ms` if given, and none otherwise.
+    fn set_state_marked(
+        &self,
+        host: HostId,
+        from: HostState,
+        to: HostState,
+        taken_back_ms: Option<u64>,
+    ) -> bool {
         let mut inner = self.lock();
         let changed = inner.changes + 1;
         let Some(entry) = inner.hosts.get_mut(&host) else {
@@ -359,7 +495,10 @@ impl MemoryStore {
             && entry.drained
             && from == HostState::Draining
             && to == HostState::Live;
-        let marked_apart = entry.row.state == to && entry.drained != (to == HostState::Draining);
+        let marked_apart = entry.row.state == to
+            && (entry.drained != (to == HostState::Draining)
+                || entry.row.leader_drained_ms.is_some()
+                || entry.row.taken_back_ms.is_some() != taken_back_ms.is_some());
         if entry.row.state != from && !undrained_while_lost && !marked_apart {
             return false;
         }
@@ -367,6 +506,28 @@ impl MemoryStore {
             entry.row.state = to;
         }
         entry.drained = to == HostState::Draining;
+        entry.row.leader_drained_ms = None;
+        entry.row.taken_back_ms = taken_back_ms;
+        entry.row.changed = changed;
+        inner.changes = changed;
+        true
+    }
+
+    fn drain_to_remove_now(&self, host: HostId, at_ms: u64) -> bool {
+        let mut inner = self.lock();
+        let changed = inner.changes + 1;
+        let Some(entry) = inner.hosts.get_mut(&host) else {
+            return false;
+        };
+        match entry.row.state {
+            HostState::Live => {}
+            HostState::Draining => return entry.row.leader_drained_ms.is_some(),
+            HostState::Lost => return false,
+        }
+        entry.row.state = HostState::Draining;
+        entry.drained = true;
+        entry.row.leader_drained_ms = Some(at_ms);
+        entry.row.taken_back_ms = None;
         entry.row.changed = changed;
         inner.changes = changed;
         true
@@ -409,8 +570,12 @@ impl MemoryStore {
         if stored.version != row.version {
             return Write::Conflict;
         }
+        let before = stored.ownership;
+        let lost = stored.lost.take();
         *stored = row.clone();
+        stored.lost = lost;
         stored.version += 1;
+        inner.note_left(row.id, before, row.ownership);
         Write::Done
     }
 
@@ -441,6 +606,7 @@ impl MemoryStore {
         }
         let team = row.team.clone();
         inner.sandboxes.remove(&id);
+        inner.left.remove(&id);
         if let Some(at) = retire_at {
             for request in inner.requests.values_mut() {
                 if request.id == id && request.team == team && request.gone_ms.is_none() {
@@ -624,6 +790,15 @@ impl Store for MemoryStore {
         ready(Ok(self.give_up_now(host, renewals, at_ms)))
     }
 
+    fn declare_gone(
+        &self,
+        host: HostId,
+        why: Gone,
+        at_ms: u64,
+    ) -> impl Future<Output = Result<Option<Vec<Forsaken>>>> + Send {
+        ready(Ok(self.declare_gone_now(host, why, at_ms)))
+    }
+
     fn prune_hosts(&self, before_ms: u64) -> impl Future<Output = Result<u64>> + Send {
         ready(Ok(self.prune_hosts_now(before_ms)))
     }
@@ -635,6 +810,27 @@ impl Store for MemoryStore {
         to: HostState,
     ) -> impl Future<Output = Result<bool>> + Send {
         ready(Ok(self.set_state_now(host, from, to)))
+    }
+
+    fn drain_to_remove(
+        &self,
+        host: HostId,
+        at_ms: u64,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        ready(Ok(self.drain_to_remove_now(host, at_ms)))
+    }
+
+    fn take_back_slow(
+        &self,
+        host: HostId,
+        at_ms: u64,
+    ) -> impl Future<Output = Result<bool>> + Send {
+        ready(Ok(self.set_state_marked(
+            host,
+            HostState::Draining,
+            HostState::Live,
+            Some(at_ms),
+        )))
     }
 
     fn try_lead(&self) -> impl Future<Output = Result<Option<MemoryLead>>> + Send {
@@ -778,7 +974,7 @@ impl Store for MemoryStore {
     }
 
     fn image_built(&self, source: &str) -> impl Future<Output = Result<Option<ImageId>>> + Send {
-        ready(Ok(self.lock().built.get(source).copied()))
+        ready(Ok(self.lock().image_built(source)))
     }
 
     fn record_built(
@@ -787,14 +983,8 @@ impl Store for MemoryStore {
         name: &str,
         image: ImageId,
         _at_ms: u64,
-    ) -> impl Future<Output = Result<ImageId>> + Send {
-        let mut inner = self.lock();
-        let recorded = *inner.built.entry(source.to_owned()).or_insert(image);
-        inner
-            .image_uses
-            .retain(|(named, used)| named != name || used != source);
-        inner.image_uses.push((name.to_owned(), source.to_owned()));
-        ready(Ok(recorded))
+    ) -> impl Future<Output = Result<Option<ImageId>>> + Send {
+        ready(Ok(self.lock().record_built(source, name, image)))
     }
 
     fn latest_built(&self, name: &str) -> impl Future<Output = Result<Option<ImageId>>> + Send {
@@ -866,24 +1056,30 @@ impl Store for MemoryStore {
         &self,
         epoch: u64,
         names: &[String],
-    ) -> impl Future<Output = Result<bool>> + Send {
+    ) -> impl Future<Output = Result<Option<HostId>>> + Send {
         let inner = self.lock();
-        ready(Ok(inner.hosts.values().any(|host| {
-            host.row.epoch == HostEpoch(epoch)
-                && host.row.state != HostState::Lost
-                && names.contains(&host.row.info.name)
-        })))
+        ready(Ok(inner
+            .hosts
+            .values()
+            .find(|host| {
+                host.row.epoch == HostEpoch(epoch)
+                    && host.row.state != HostState::Lost
+                    && names.contains(&host.row.info.name)
+            })
+            .map(|host| host.row.id)))
     }
 
     fn pointer(&self, name: &str) -> impl Future<Output = Result<Option<PointerRow>>> + Send {
-        *self
-            .calls
-            .pointer_reads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(name.to_owned())
-            .or_default() += 1;
+        self.read_pointer(name);
         ready(Ok(self.lock().pointer(name)))
+    }
+
+    fn sandbox_pointer(
+        &self,
+        id: Id,
+    ) -> impl Future<Output = Result<Option<(Option<HostId>, Option<PointerRow>)>>> + Send {
+        self.read_pointer(&id.to_string());
+        ready(Ok(self.lock().sandbox_pointer(id)))
     }
 
     fn write_pointer(
@@ -894,6 +1090,19 @@ impl Store for MemoryStore {
         on: Option<i64>,
     ) -> impl Future<Output = Result<Option<i64>>> + Send {
         ready(Ok(self.lock().write_pointer(name, owner, pointer, on)))
+    }
+
+    fn write_held_pointer(
+        &self,
+        name: &str,
+        host: HostId,
+        owner: Stamp,
+        pointer: &[u8],
+        on: Option<i64>,
+    ) -> impl Future<Output = Result<Option<i64>>> + Send {
+        ready(Ok(self
+            .lock()
+            .write_held_pointer(name, host, owner, pointer, on)))
     }
 
     fn pointer_names(&self) -> impl Future<Output = Result<Vec<String>>> + Send {

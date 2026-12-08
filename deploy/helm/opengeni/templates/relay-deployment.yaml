@@ -25,6 +25,9 @@ spec:
       labels:
         {{- include "opengeni.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: relay
+        {{- with .Values.relay.podLabels }}
+        {{- include "opengeni.podLabels" . | nindent 8 }}
+        {{- end }}
       annotations:
         {{- if .Values.secret.create }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}

@@ -3,6 +3,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import {
   asRecordingTranscriptionError,
   asTranscriptionServiceError,
+  coreTranscriptionResult,
   createSpeechToTextDeployment,
   createTranscriptionService,
   dictationChoiceOf,
@@ -385,6 +386,61 @@ describe("the model a workspace's meetings run", () => {
     expect(await meetingModelWithoutCreditsFor(pinned, scope)).toBe(null);
   });
 
+  test("a usable model that times its own words comes before a text-only one paid the same way", async () => {
+    // Placing a text-only model's words runs on the worker's CPU at about half
+    // the audio's length, so an hour-long meeting took over half an hour.
+    const billed = { ...azure, usageLimitsMode: "managed" as const };
+    const timedProvider = (
+      id: string,
+      funding: RecordingTranscriptionProvider["funding"],
+    ): RecordingTranscriptionProvider => {
+      const base = fakeTextProvider(id, funding, async () => {
+        throw new Error("not called");
+      });
+      return {
+        ...base,
+        available: async () => true,
+        models: base.models.map((spec) => ({
+          ...spec,
+          creditPricing: { microsPerMinute: 100 },
+          capabilities: { ...spec.capabilities, wordTimestamps: true },
+        })),
+      };
+    };
+    // Another subscription the workspace has that times its words comes
+    // before its text-only one, when the default can't run.
+    const keyed = deploymentWith({
+      signedIn: ["w"],
+      settings: billed,
+      providers: [timedProvider("own", "workspace_subscription")],
+    });
+    expect(keyed.order.indexOf("subscription")).toBeLessThan(keyed.order.indexOf("own"));
+    expect(await meetingModelFor(keyed, null, scope)).toEqual({
+      providerId: "own",
+      model: "own-model",
+    });
+    expect(await meetingModelWithoutCreditsFor(keyed, scope)).toEqual({
+      providerId: "own",
+      model: "own-model",
+    });
+    // A timed model paid in credits never takes over from the subscription
+    // the workspace already pays for.
+    const credits = deploymentWith({
+      signedIn: ["w"],
+      settings: billed,
+      providers: [timedProvider("timed", "deployment")],
+    });
+    expect(credits.order.indexOf("subscription")).toBeLessThan(credits.order.indexOf("timed"));
+    expect(await meetingModelFor(credits, null, scope)).toEqual({
+      providerId: "subscription",
+      model: "subscription-model",
+    });
+    // A text-only subscription still runs when nothing timed can.
+    expect(
+      await meetingModelFor(deploymentWith({ signedIn: ["w"], settings: billed }), null, scope),
+    ).toEqual({ providerId: "subscription", model: "subscription-model" });
+  });
+
   test("while credits are billed an unpriced deployment model isn't chosen, except for a legacy billing account", async () => {
     // The deployment's Azure Speech account is the default and has no credit price.
     const billed = { ...azure, usageLimitsMode: "managed" as const };
@@ -590,6 +646,34 @@ describe("dictation over the shared providers", () => {
     expect(result).toMatchObject({ text: "Hello, there", providerId: "second" });
   });
 
+  test("client readiness projects providers, models and preferences from one live read", async () => {
+    const settings = testSettings({ voiceInputProviderOrder: "openai" });
+    let checks = 0;
+    let ready = true;
+    const deployment = createSpeechToTextDeployment({ settings }, { isEuOnly: async () => false });
+    deployment.available = async () => {
+      checks++;
+      return ready;
+    };
+    const service = createTranscriptionService({ settings, db: {} as never, deployment });
+    const context = { workspaceId: "w", preferredProvider: "openai", fallbackEnabled: false };
+    const snapshot = await service.availability!(context);
+    const snapshotChecks = checks;
+    expect(snapshot.providers).toEqual(await service.availableProviderIds!(context));
+    expect(checks - snapshotChecks).toBe(snapshotChecks);
+    expect(snapshot.models).toEqual(await service.availableModels!(context));
+    expect(snapshot.available).toBe(await service.available(context));
+    expect(
+      (await service.availability!({ ...context, preferredProvider: "missing" })).available,
+    ).toBe(false);
+    ready = false;
+    expect(await service.availability!(context)).toEqual({
+      available: false,
+      providers: [],
+      models: [],
+    });
+  });
+
   test("a pinned deployment never sends dictation elsewhere", async () => {
     const settings = testSettings({
       ...azure,
@@ -601,6 +685,13 @@ describe("dictation over the shared providers", () => {
       deployment: createSpeechToTextDeployment({ settings }, { isEuOnly: async () => false }),
     });
     expect(await service.availableProviderIds?.({ workspaceId: "w" })).toEqual(["azure-speech"]);
+    expect(
+      await service.availability?.({
+        workspaceId: "w",
+        preferredProvider: "openai",
+        fallbackEnabled: false,
+      }),
+    ).toMatchObject({ available: true, providers: ["azure-speech"] });
     expect(await service.selectProvider?.({ workspaceId: "w", preferredProvider: "openai" })).toBe(
       "azure-speech",
     );
@@ -732,7 +823,7 @@ describe("a provider out of credit", () => {
       const meeting = asRecordingTranscriptionError(voice) as RecordingTranscriptionError;
       expect([meeting.code, meeting.retryable]).toEqual([code, code === "rate_limited"]);
     }
-    // A subscription keeps it too, though nothing falls back from it.
+    // A subscription keeps it too, though only out of credit falls back from it.
     const pinned = withoutFallback(responseError(402, { error: { code: "insufficient_quota" } }));
     expect(pinned.fallbackSafe).toBe(false);
     expect((asRecordingTranscriptionError(pinned) as RecordingTranscriptionError).code).toBe(
@@ -770,6 +861,82 @@ describe("a provider out of credit", () => {
     const service = createTranscriptionService({ settings, db: {} as never, deployment });
     const result = await service.transcribe({ ...request, preferredProvider: "first" });
     expect(result).toMatchObject({ text: "Hello", providerId: "second" });
+  });
+
+  test("SUB-FAIL-10: a subscription out of credit may fall back; any other refusal stays final", async () => {
+    const refusal = (status: number, body: unknown) =>
+      coreTranscriptionResult(Response.json(body, { status })).then(
+        () => null,
+        (error: TranscriptionServiceError) => error,
+      );
+    const spent = await refusal(402, { error: { code: "insufficient_quota" } });
+    expect([spent?.fallbackSafe, spent?.providerCode]).toEqual([true, "quota_exceeded"]);
+    const broken = await refusal(500, { error: { message: "boom" } });
+    expect(broken?.fallbackSafe).toBe(false);
+    const refused = await refusal(401, { error: { code: "invalid_api_key" } });
+    expect(refused?.fallbackSafe).toBe(false);
+  });
+
+  test("SUB-FAIL-10: a provider out of credit is tried last for a while, and still tried when alone", async () => {
+    const settings = testSettings({ voiceInputProviderOrder: "openai" });
+    let clock = Date.parse("2026-11-10T08:00:00Z");
+    const calls: string[] = [];
+    let firstHasCredit = false;
+    const heard = (id: string) => async () => {
+      calls.push(id);
+      if (id === "first" && !firstHasCredit) {
+        throw new RecordingTranscriptionError("no credit", "quota_exceeded", false);
+      }
+      return {
+        languages: [],
+        audioMilliseconds: null,
+        diarized: false,
+        words: [
+          { text: id, startMilliseconds: 0, endMilliseconds: 1, speaker: null, spaceBefore: false },
+        ],
+      };
+    };
+    const serviceWith = (ids: string[]) =>
+      createTranscriptionService({
+        settings,
+        db: {} as never,
+        now: () => new Date(clock),
+        deployment: createSpeechToTextDeployment(
+          { settings },
+          {
+            isEuOnly: async () => false,
+            providers: ids.map((id) => fakeTextProvider(id, "workspace_subscription", heard(id))),
+          },
+        ),
+      });
+    const service = serviceWith(["first", "second"]);
+    const dictate = () => service.transcribe({ ...request, preferredProvider: "first" });
+    expect(await dictate()).toMatchObject({ providerId: "second" });
+    // The next dictation doesn't wait on the refusal first.
+    expect(await dictate()).toMatchObject({ providerId: "second" });
+    expect(calls).toEqual(["first", "second", "second"]);
+    // Another workspace still asks it first.
+    calls.length = 0;
+    await service.transcribe({ ...request, workspaceId: "other", preferredProvider: "first" });
+    expect(calls).toEqual(["first", "second"]);
+    // After a while it's asked first again, and once it hears, it stays first.
+    clock += 16 * 60_000;
+    firstHasCredit = true;
+    calls.length = 0;
+    expect(await dictate()).toMatchObject({ providerId: "first" });
+    expect(calls).toEqual(["first"]);
+
+    // When it's the only choice, it's still asked, so the person learns why.
+    firstHasCredit = false;
+    const alone = serviceWith(["first"]);
+    calls.length = 0;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const error = await alone
+        .transcribe({ ...request, preferredProvider: "first" })
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(TranscriptionServiceError);
+    }
+    expect(calls).toEqual(["first", "first"]);
   });
 });
 

@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
 import { CREDIT_EXHAUSTION_MESSAGE } from "../src/lib/format";
 import {
+  COMPACTION_TRIMMED_SUBTITLE,
+  COMPACTION_TRIMMED_TITLE,
   compactionFailureDetails,
   compactionSkipSubtitle,
   compactionSkipTitle,
+  isTrimmedCompaction,
   presentTurnFailureText,
 } from "../src/timeline/compaction-copy";
 import { readableWorkStatus } from "../src/timeline/work-presentation";
@@ -333,33 +336,60 @@ describe("buildTimeline", () => {
       },
     ],
     [{ waitReason: "compaction_provider_locked", error: "Provider has no capacity." }],
-  ] as const)("a capacity wait for %j reads as a short limit-reached state", (payload) => {
+  ] as const)("a capacity wait for %j reads as a short waiting-for-capacity state", (payload) => {
     reset();
     const [item] = buildTimeline(englishText, [event("codex.capacity.waiting", payload)]);
     expect(item).toMatchObject({
       kind: "notice",
       tone: "waiting",
-      text: "Usage limit reached. Try again after your quota resets, or switch to another model or provider.",
+      text: "Waiting for capacity. Your message will be answered as soon as there is room. To continue sooner, switch to another model.",
       capacityWait: {
         turnId: "turn-1",
-        label: "Usage limit reached",
-        detail: "Try again after your quota resets, or switch to another model or provider.",
+        label: "Waiting for capacity",
+        detail:
+          "Your message will be answered as soon as there is room. To continue sooner, switch to another model.",
       },
     });
   });
 
-  test("a wait that needs a person keeps its recorded, actionable reason", () => {
+  test("a wait that needs a person shows its actionable reason in the host's words", () => {
     reset();
     const error =
       "The Codex account chosen for this session can no longer serve this work. This turn continues once another account is chosen or the session is switched back to automatic.";
+    const worded =
+      "The account chosen for this session can no longer serve this work. This turn continues once another account is chosen or the session is switched back to automatic.";
     const [item] = buildTimeline(englishText, [
       event("codex.capacity.waiting", { waitReason: "pinned_account_ineligible", error }),
     ]);
     expect(item).toMatchObject({
       kind: "notice",
-      text: error,
-      capacityWait: { label: "Waiting", detail: error },
+      text: worded,
+      capacityWait: { label: "Waiting", detail: worded },
     });
+    const norwegian = createOpenGeniText({
+      locale: "nb",
+      messages: {
+        "lib.subscriptionFailure.waitPinnedAccountIneligible": "Kontoen kan ikke brukes lenger.",
+      },
+    });
+    const [translated] = buildTimeline(norwegian, [
+      event("codex.capacity.waiting", { waitReason: "pinned_account_ineligible", error }),
+    ]);
+    expect(translated).toMatchObject({ text: "Kontoen kan ikke brukes lenger." });
+  });
+
+  test("a wait reason this client does not know keeps the recorded reason", () => {
+    reset();
+    const error = "A newer server explains this wait in its own words.";
+    const [item] = buildTimeline(englishText, [
+      event("codex.capacity.waiting", {
+        waitReason: "some_future_reason",
+        actionRequired: true,
+        code: "codex_relogin_required",
+        error,
+      }),
+    ]);
+    expect(item).toMatchObject({ text: error, capacityWait: { detail: error } });
   });
 
   test.each([
@@ -402,8 +432,23 @@ describe("buildTimeline", () => {
       }),
     ]);
     expect(item).toMatchObject({
-      text: "Usage limit reached. Try again after your quota resets, or switch to another model or provider.",
-      capacityWait: { label: "Usage limit reached" },
+      text: "Waiting for capacity. Your message will be answered as soon as there is room. To continue sooner, switch to another model.",
+      capacityWait: { label: "Waiting for capacity" },
+    });
+  });
+
+  test("an API-key credit wait names why the chat cannot run", () => {
+    reset();
+    const error =
+      "The model provider is out of API credits. This chat will continue automatically when credits are available again or when you change its model.";
+    const [item] = buildTimeline(englishText, [
+      event("turn.capacity_waiting", { waitReason: "api_key_credits_exhausted", error }),
+    ]);
+    expect(item).toMatchObject({
+      kind: "notice",
+      tone: "waiting",
+      text: error,
+      capacityWait: { label: "Waiting", detail: error },
     });
   });
 
@@ -411,6 +456,8 @@ describe("buildTimeline", () => {
     reset();
     const error =
       "The account pinned to this chat is turned off. Turn it back on or choose another account.";
+    const worded =
+      "The account pinned to this chat is turned off. Turn it back on, choose another account, or switch the chat to automatic. Waiting alone won’t fix this.";
     const [item] = buildTimeline(englishText, [
       event("codex.capacity.waiting", {
         waitReason: "pinned_account_disabled",
@@ -419,27 +466,82 @@ describe("buildTimeline", () => {
       }),
     ]);
     expect(item).toMatchObject({
-      text: error,
-      capacityWait: { label: "Needs you", detail: error },
+      text: worded,
+      capacityWait: { label: "Needs you", detail: worded },
     });
     expect(JSON.stringify(item)).not.toMatch(/limit reached|automatically/i);
   });
 
   test.each([
+    [
+      "codex_relogin_required",
+      "The Codex account “Primary” needs a new sign-in. An admin must reconnect it.",
+      "The Codex account needs a new sign-in. It must be reconnected.",
+    ],
+    [
+      "codex_plan_no_capacity",
+      "The ChatGPT plans available to this chat don’t provide Codex capacity for this model.",
+      "The ChatGPT plans available to this chat don’t provide Codex capacity for this model. Connect an account with access or switch to another model.",
+    ],
+    [
+      "codex_rate_limited",
+      "Codex is rate-limited. This turn continues automatically when an account has capacity again.",
+      "Codex is rate-limited. This turn continues automatically when an account has capacity again.",
+    ],
+  ])("a %s wait reads its reason in the host's words", (waitReason, error, worded) => {
+    reset();
+    const [item] = buildTimeline(englishText, [
+      event("codex.capacity.waiting", { waitReason, error }),
+    ]);
+    expect(item).toMatchObject({ text: worded, capacityWait: { detail: worded } });
+  });
+
+  test.each([
     [{ waitReason: "no_eligible_capacity" }],
-    [{ waitReason: "pinned_account_unavailable" }],
     [{ waitReason: "compaction_provider_locked" }],
     [{ code: "claude_account_rate_limited", provider: "claude" }],
-  ] as const)("a limit wait for %j never promises to continue by itself", (payload) => {
+  ] as const)(
+    "a capacity wait for %j says the message is answered when there is room",
+    (payload) => {
+      reset();
+      for (const type of ["codex.capacity.waiting", "turn.capacity_waiting"]) {
+        const [item] = buildTimeline(englishText, [event(type, payload)]);
+        expect(item).toMatchObject({
+          text: "Waiting for capacity. Your message will be answered as soon as there is room. To continue sooner, switch to another model.",
+          capacityWait: { label: "Waiting for capacity" },
+        });
+        expect(JSON.stringify(item)).not.toMatch(/automatic|continues/i);
+      }
+    },
+  );
+
+  test("a wait on the chat's pinned account explains the pin, not the model-switch line", () => {
     reset();
-    for (const type of ["codex.capacity.waiting", "turn.capacity_waiting"]) {
-      const [item] = buildTimeline(englishText, [event(type, payload)]);
-      expect(item).toMatchObject({
-        text: "Usage limit reached. Try again after your quota resets, or switch to another model or provider.",
-        capacityWait: { label: "Usage limit reached" },
-      });
-      expect(JSON.stringify(item)).not.toMatch(/automatic|continues/i);
-    }
+    const explanation =
+      "This chat is pinned to the Claude account “Team”, which has no capacity right now. It continues by itself when that account has room again, or sooner on another account once the chat is switched back to automatic account choice.";
+    const worded =
+      "This chat is pinned to an account that has no capacity right now. It continues by itself when that account has room again, or sooner on another account once the chat is switched back to automatic account choice.";
+    const [claude] = buildTimeline(englishText, [
+      event("turn.capacity_waiting", {
+        provider: "claude-subscription",
+        waitReason: "pinned_account_unavailable",
+        error: explanation,
+        detail: "internal note",
+      }),
+    ]);
+    expect(claude).toMatchObject({
+      text: worded,
+      capacityWait: { label: "Waiting", detail: worded },
+    });
+    expect(JSON.stringify(claude)).not.toContain("another model");
+    // Codex records its readable sentence as `detail`.
+    const [codex] = buildTimeline(englishText, [
+      event("codex.capacity.waiting", {
+        waitReason: "pinned_account_unavailable",
+        detail: explanation,
+      }),
+    ]);
+    expect(codex).toMatchObject({ text: worded });
   });
 
   test("a capacity wait row has no clock; approval and agent waits keep theirs", () => {
@@ -507,7 +609,7 @@ describe("buildTimeline", () => {
     ]);
     const wait = items.find((item) => item.kind === "notice" && item.capacityWait);
     expect(wait).toMatchObject({
-      text: "Usage limit reached. Try again after your quota resets, or switch to another model or provider.",
+      text: "Waiting for capacity. Your message will be answered as soon as there is room. To continue sooner, switch to another model.",
     });
     expect(wait && "resolvedAt" in wait ? wait.resolvedAt : undefined).toBe(
       new Date(1718000000000 + 3000).toISOString(),
@@ -542,7 +644,7 @@ describe("buildTimeline", () => {
       groupTimeline(englishText, items),
       groupTimeline(englishText, items, { readableTurns: true }),
     ]) {
-      expect(JSON.stringify(groups)).not.toMatch(/limit reached/i);
+      expect(JSON.stringify(groups)).not.toMatch(/waiting for capacity/i);
       expect(JSON.stringify(groups)).toContain("You're welcome!");
     }
   });
@@ -565,9 +667,10 @@ describe("buildTimeline", () => {
     const liveWork = live.find((group) => group.kind === "activity" && group.work);
     expect(live.some((group) => group.kind === "item" && group.item.kind === "notice")).toBe(false);
     expect(liveWork && liveWork.kind === "activity" ? liveWork.work?.waiting : null).toEqual({
-      label: "Usage limit reached",
+      label: "Waiting for capacity",
       since: new Date(1718000000000 + 2000).toISOString(),
-      detail: "Try again after your quota resets, or switch to another model or provider.",
+      detail:
+        "Your message will be answered as soon as there is room. To continue sooner, switch to another model.",
       untimed: true,
     });
 
@@ -589,7 +692,7 @@ describe("buildTimeline", () => {
     );
     const work = settled.find((group) => group.kind === "activity" && group.work);
     expect(work && work.kind === "activity" ? work.work?.pausedMs : null).toBe((hours - 2) * 1000);
-    expect(JSON.stringify(settled)).not.toMatch(/limit reached/i);
+    expect(JSON.stringify(settled)).not.toMatch(/waiting for capacity/i);
   });
 
   test("a retried turn's worked time excludes the idle gap before Retry", () => {
@@ -779,6 +882,28 @@ describe("buildTimeline", () => {
     expect(completion.evidence).toBe("Tests passed");
     expect(completion.pausedReason).toBe("none");
     expect(completion.text).toBe("Worker finished");
+  });
+
+  test("a worker's report and evidence show without web-search citation handles", () => {
+    reset();
+    const items = buildTimeline(englishText, [
+      event("user.message", {
+        text: "The permit is required. \uE200cite\uE202turn559410search0\uE201",
+        childCompletion: {
+          childSessionId: "22222222-3333-4444-9555-666666666672",
+          status: "idle",
+          goal: {
+            status: "completed",
+            text: "Check the permit",
+            evidence: "Read the rules citeturn1search2",
+            pausedReason: "none",
+          },
+        },
+      }),
+    ]);
+    const completion = items[0] as WorkerCompletionItem;
+    expect(completion.text).toBe("The permit is required.");
+    expect(completion.evidence).toBe("Read the rules");
   });
 
   test("leaves malformed childCompletion payloads as plain user messages", () => {
@@ -2206,6 +2331,50 @@ describe("buildTimeline", () => {
     expect((items[0] as AgentMessageItem).text).toBe('Done. "half');
   });
 
+  test("shows source links without hosted-search tracking, outside code only", () => {
+    reset();
+    const text = [
+      "The café opens at nine ([example.com](https://example.com/hours?_t_q=cafe+hours&utm_source=openai)).",
+      "Watch https://example.com/watch?v=abc&utm_source=openai",
+      "`https://example.com/code?utm_source=openai`",
+    ].join("\n");
+    const items = buildTimeline(englishText, [
+      event("agent.message.completed", { text, phase: "final_answer" }),
+    ]);
+    expect((items[0] as AgentMessageItem).text).toBe(
+      [
+        "The café opens at nine ([example.com](https://example.com/hours)).",
+        "Watch https://example.com/watch?v=abc",
+        "`https://example.com/code?utm_source=openai`",
+      ].join("\n"),
+    );
+  });
+
+  test("strips all UTM keys from assistant links without changing the source or other URL parts", () => {
+    reset();
+    const labelled =
+      "[The guide](https://example.com/guide?utm_campaign=launch&lang=en&lang=nb&utm_source=newsletter&q=a%20b+c#steps)";
+    const bare = "https://example.com/page?utm_medium=email&utm_medium=other#top";
+    const selfLabelled = "https://example.com/article?UTM%5FCONTENT=sidebar&id=7#footnote";
+    const code = "`https://example.com/example?utm_term=keep`";
+    const text = [labelled, `<${bare}>`, `[${selfLabelled}](${selfLabelled})`, code].join("\n");
+    const source = event("agent.message.completed", { text, phase: "final_answer" });
+    const userSource = event("user.message", { text: bare });
+
+    const items = buildTimeline(englishText, [source, userSource]);
+
+    expect(items.find((item) => item.kind === "agent-message")?.text).toBe(
+      [
+        "[The guide](https://example.com/guide?lang=en&lang=nb&q=a%20b+c#steps)",
+        "<https://example.com/page#top>",
+        "[https://example.com/article?id=7#footnote](https://example.com/article?id=7#footnote)",
+        code,
+      ].join("\n"),
+    );
+    expect(source.payload).toMatchObject({ text });
+    expect(items.find((item) => item.kind === "user-message")?.text).toBe(bare);
+  });
+
   test("keeps ordinary words that contain cite", () => {
     reset();
     const text = "Please cite turn 3 of the excited recital; citeturn4 stays.";
@@ -2363,20 +2532,24 @@ describe("buildTimeline", () => {
     });
   });
 
-  test("session_send_message becomes a worker message item targeting the session in the arguments", () => {
-    reset();
-    const items = buildTimeline(englishText, [
-      event("agent.toolCall.created", {
-        id: "call-1",
-        name: "session_send_message",
-        arguments: { sessionId: "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d", message: "Status?" },
-      }),
-    ]);
-    const item = items[0] as WorkerItem;
-    expect(item.action).toBe("message");
-    expect(item.workerSessionId).toBe("7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d");
-    expect(item.prompt).toBe("Status?");
-  });
+  // The earlier name stays in older sessions' history and renders the same way.
+  for (const name of ["opengeni__session_queue_message", "session_send_message"]) {
+    test(`${name} becomes a worker message item targeting the session in the arguments`, () => {
+      reset();
+      const items = buildTimeline(englishText, [
+        event("agent.toolCall.created", {
+          id: "call-1",
+          name,
+          arguments: { sessionId: "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d", text: "Status?" },
+        }),
+      ]);
+      const item = items[0] as WorkerItem;
+      expect(item.kind).toBe("worker");
+      expect(item.action).toBe("message");
+      expect(item.workerSessionId).toBe("7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d");
+      expect(item.prompt).toBe("Status?");
+    });
+  }
 
   test("groups sandbox operations by name and appends command output deltas", () => {
     reset();
@@ -2872,6 +3045,43 @@ describe("buildTimeline", () => {
     expect(compactionSkipSubtitle(englishText, "summarization_failed", null)).toBe(
       "Request it again to retry. Chat history is unchanged.",
     );
+    for (const trigger of ["operator", "overflow"] as const) {
+      expect(compactionSkipSubtitle(englishText, "summarization_failed", null, trigger)).toBe(
+        "Request it again to retry. Chat history is unchanged.",
+      );
+    }
+    // Nobody requested an automatic compaction, so it is not offered again.
+    for (const trigger of ["proactive", "auto"] as const) {
+      expect(compactionSkipSubtitle(englishText, "summarization_failed", null, trigger)).toBe(
+        "Chat history is unchanged.",
+      );
+    }
+    // A failed idle checkpoint: the skipped event has no trigger of its own and
+    // keeps the one its request opened the landmark with.
+    reset();
+    const checkpoint = buildTimeline(englishText, [
+      event("session.context.compaction.requested", { trigger: "proactive" }, { turnId: null }),
+      event("turn.started", {}, { turnId: "turn-c" }),
+      event(
+        "session.context.compaction.skipped",
+        { reason: "summarization_failed" },
+        { turnId: "turn-c" },
+      ),
+      event(
+        "turn.failed",
+        { error: "compaction summarization failed", code: "context_compaction_failed" },
+        { turnId: "turn-c" },
+      ),
+    ]);
+    const landmarks = checkpoint.filter((item) => item.kind === "context-compaction");
+    expect(landmarks).toHaveLength(1);
+    const landmark = landmarks[0]!;
+    if (landmark.kind !== "context-compaction") throw new Error("expected a compaction item");
+    expect(landmark).toMatchObject({ phase: "skipped", trigger: "proactive" });
+    expect(compactionSkipSubtitle(englishText, landmark.skipReason, null, landmark.trigger)).toBe(
+      "Chat history is unchanged.",
+    );
+    reset();
     expect(
       compactionFailureDetails(englishText, { ...projected, providerRejection: null }),
     ).toBeNull();
@@ -2894,6 +3104,96 @@ describe("buildTimeline", () => {
       }),
     ]);
     expect(malformed[0]).toMatchObject({ providerRejection: null });
+  });
+
+  test("a checkpoint that trimmed history names it and keeps the provider's reason behind Details", () => {
+    reset();
+    const providerRejection = {
+      httpStatus: 400,
+      type: "invalid_request_error",
+      code: "invalid_request_error",
+      param: null,
+      requestId: "req_trimmed",
+    };
+    const items = buildTimeline(englishText, [
+      event("session.context.compaction.started", { trigger: "auto" }, { turnId: "turn-t" }),
+      event(
+        "session.context.compacted",
+        {
+          trigger: "auto",
+          implementation: "deterministic_trim",
+          estimatedTokensBefore: 900_000,
+          estimatedTokensAfter: 12_000,
+          fallback: {
+            reason: "provider_rejected",
+            providerRejection,
+            providerMessage: "max_tokens is too large",
+          },
+        },
+        { turnId: "turn-t" },
+      ),
+    ]);
+    const landmarks = items.filter((item) => item.kind === "context-compaction");
+    expect(landmarks).toHaveLength(1);
+    const landmark = landmarks[0]!;
+    if (landmark.kind !== "context-compaction") throw new Error("expected a compaction item");
+    expect(landmark).toMatchObject({
+      phase: "compacted",
+      implementation: "deterministic_trim",
+      providerRejection: { ...providerRejection, code: "invalid_request_error" },
+      providerMessage: "max_tokens is too large",
+    });
+    expect(isTrimmedCompaction(landmark)).toBe(true);
+    expect(COMPACTION_TRIMMED_TITLE(englishText)).toBe("Older messages trimmed");
+    expect(COMPACTION_TRIMMED_SUBTITLE(englishText)).toBe(
+      "The model couldn’t summarize them. Chat history above is unchanged.",
+    );
+    // The trim already recovered, so the repeat warning is not shown.
+    expect(compactionFailureDetails(englishText, landmark)).toEqual({
+      note: null,
+      facts: [
+        { label: "Response", value: "HTTP 400 · invalid_request_error" },
+        { label: "Request ID", value: "req_trimmed" },
+        { label: "Provider message", value: "max_tokens is too large" },
+      ],
+    });
+    // Without a rejection, the provider's message alone; without either, no Details.
+    expect(compactionFailureDetails(englishText, { ...landmark, providerRejection: null })).toEqual(
+      { note: null, facts: [{ label: "Provider message", value: "max_tokens is too large" }] },
+    );
+    const { providerMessage: _message, ...withoutMessage } = landmark;
+    expect(
+      compactionFailureDetails(englishText, { ...withoutMessage, providerRejection: null }),
+    ).toBeNull();
+    // An ordinary checkpoint is not a trimmed one.
+    expect(isTrimmedCompaction({ phase: "compacted", implementation: null })).toBe(false);
+  });
+
+  test("a compaction failure landmark lists the provider's message after its identifiers", () => {
+    reset();
+    const items = buildTimeline(englishText, [
+      event("session.context.compaction.skipped", {
+        reason: "summarization_failed",
+        providerRejection: {
+          httpStatus: 422,
+          type: null,
+          code: null,
+          param: null,
+          requestId: null,
+        },
+        providerMessage: "Unprocessable request",
+      }),
+    ]);
+    const landmark = items[0];
+    if (landmark?.kind !== "context-compaction") throw new Error("expected a compaction item");
+    expect(landmark.providerMessage).toBe("Unprocessable request");
+    expect(compactionFailureDetails(englishText, landmark)).toEqual({
+      note: "The provider rejects this request the same way until the conversation changes.",
+      facts: [
+        { label: "Response", value: "HTTP 422" },
+        { label: "Provider message", value: "Unprocessable request" },
+      ],
+    });
   });
 
   test("names a compaction turn failure and keeps the recorded text as detail", () => {
@@ -3505,6 +3805,37 @@ describe("buildTimeline", () => {
     expect(phases.find((phase) => phase.phase === "sandbox")?.outcome).toBe("created");
   });
 
+  test("a setup step keeps the name of the Sandbox Environment it sets up", () => {
+    reset();
+    const turn = { turnId: "turn-named-setup" };
+    const setup = { rigId: "rig-1", versionId: "version-1", rigName: " cloudgeni " };
+    const running = buildTimeline(englishText, [event("rig.setup.started", setup, turn)]).find(
+      (item): item is StartupPhaseItem => item.kind === "startup-phase",
+    );
+    expect(running).toMatchObject({ phase: "rig", status: "running", subject: "cloudgeni" });
+
+    const settled = buildTimeline(englishText, [
+      event("rig.setup.started", setup, turn),
+      event("rig.setup.completed", setup, turn),
+    ]).find((item): item is StartupPhaseItem => item.kind === "startup-phase");
+    expect(settled).toMatchObject({ phase: "rig", status: "complete", subject: "cloudgeni" });
+
+    const unnamed = buildTimeline(englishText, [event("rig.setup.started", {}, turn)]).find(
+      (item): item is StartupPhaseItem => item.kind === "startup-phase",
+    );
+    expect(unnamed?.subject).toBeUndefined();
+
+    // A later attempt replaces the failed one's row, name included.
+    const retried = buildTimeline(englishText, [
+      event("rig.setup.started", { ...setup, attemptId: "attempt-1" }, turn),
+      event("rig.setup.failed", { ...setup, attemptId: "attempt-1" }, turn),
+      event("rig.setup.started", { attemptId: "attempt-2" }, turn),
+    ]).filter((item): item is StartupPhaseItem => item.kind === "startup-phase");
+    expect(retried).toHaveLength(1);
+    expect(retried[0]).toMatchObject({ phase: "rig", status: "running" });
+    expect(retried[0]?.subject).toBeUndefined();
+  });
+
   test("warm reuse and setup failure retain their distinct outcomes", () => {
     reset();
     const warmTurn = { turnId: "turn-warm" };
@@ -4057,6 +4388,27 @@ describe("buildTimeline", () => {
     });
   });
 
+  test("a fixed-access account's notice carries its exact account reason", () => {
+    reset();
+    const items = buildTimeline(englishText, [
+      event("tool.auth_needed", {
+        serverId: "gmail",
+        toolName: "create_draft",
+        providerDomain: "gmailmcp.googleapis.com",
+        connectionId: "conn-nango",
+        reason: "unsupported_auth",
+        accountReason: "account_scope_fixed",
+        scopes: ["https://www.googleapis.com/auth/gmail.compose"],
+      }),
+    ]);
+    expect(items[0]).toMatchObject({
+      kind: "auth-needed",
+      reason: "account_scope_fixed",
+      connectionId: "conn-nango",
+      toolName: "create_draft",
+    });
+  });
+
   test("agent capability recommendations stay explicit human authorization requests", () => {
     reset();
     const items = buildTimeline(englishText, [
@@ -4131,6 +4483,148 @@ describe("buildTimeline", () => {
       ["turn-3", "11111111-1111-4111-8111-111111111111", false],
       ["turn-4", null, true],
       ["turn-5", null, false],
+    ]);
+  });
+
+  test("the same request for more access shows one card, finished once the person allows it", () => {
+    reset();
+    const modify = "https://www.googleapis.com/auth/gmail.modify";
+    const stepUp = (turnId: string, scopes = [modify], connectionId = "conn-1") =>
+      event(
+        "tool.auth_needed",
+        {
+          serverId: "gmail",
+          toolName: "batch_modify_messages",
+          providerDomain: "gmailmcp.googleapis.com",
+          reason: "insufficient_scope",
+          connectionId,
+          scopes,
+        },
+        { turnId },
+      );
+    const first = stepUp("turn-1");
+    const retried = stepUp("turn-1");
+    const otherAccess = stepUp("turn-1", ["https://www.googleapis.com/auth/gmail.compose"]);
+    const otherAccount = stepUp("turn-1", [modify], "conn-2");
+    const askedAgain = stepUp("turn-2");
+    const cards = (events: SessionEvent[]) =>
+      buildTimeline(englishText, events)
+        .filter((item) => item.kind === "auth-needed")
+        .map((item) => [item.id, item.askedAgainLater ?? false, item.setupFinished ?? false]);
+    // Only the latest copy of the same ask stays a card; other access or
+    // another account is a separate request.
+    expect(cards([first, retried, otherAccess, otherAccount, askedAgain])).toEqual([
+      [otherAccess.id, false, false],
+      [otherAccount.id, false, false],
+      [askedAgain.id, false, false],
+    ]);
+    // The person allowed it from the latest card: that card is finished; the
+    // other requests are not.
+    const finishedFrom = (card: SessionEvent) =>
+      event(
+        "system.update.delivered",
+        {
+          historyItemId: "history-1",
+          count: 1,
+          members: [
+            {
+              id: "update-1",
+              kind: "capability_setup_completed",
+              classification: "success",
+              sourceId: card.id,
+              summary: "The person finished setting up Gmail from your request.",
+            },
+          ],
+        },
+        { turnId: "turn-3" },
+      );
+    const finished = finishedFrom(askedAgain);
+    expect(cards([first, retried, otherAccess, otherAccount, askedAgain, finished])).toEqual([
+      [otherAccess.id, false, false],
+      [otherAccount.id, false, false],
+      [askedAgain.id, false, true],
+    ]);
+    // Asked again after that (the access is still missing): the new card is live.
+    const later = stepUp("turn-4");
+    expect(cards([first, askedAgain, finished, later])).toEqual([[later.id, false, false]]);
+    // Finished from the only card there was: it stays, saying so.
+    expect(cards([first, finishedFrom(first)])).toEqual([[first.id, false, true]]);
+  });
+
+  test("only the newest card for the same connection stays a full card; a turn shows it once", () => {
+    reset();
+    const card = (turnId: string, id: string, name: string, rationale: string) =>
+      event(
+        "tool.auth_needed",
+        {
+          serverId: "opengeni",
+          toolName: "capability_authorization_request",
+          providerDomain: "opengeni.ai",
+          reason: "missing_connection",
+          capability: {
+            id,
+            name,
+            kind: "mcp",
+            source: "library",
+            action: "connect",
+            rationale,
+            requiredVariables: [],
+          },
+        },
+        { turnId },
+      );
+    const items = buildTimeline(englishText, [
+      card("turn-1", "mcp:slack", "Slack", "Read the report."),
+      card("turn-1", "mcp:linear", "Linear", "Update the issue."),
+      card("turn-1", "mcp:slack", "Slack", "Search for duplicates."),
+      card("turn-2", "mcp:slack", "Slack", "Annotate the report."),
+      card("turn-3", "mcp:linear", "Linear", "Label the issue."),
+      card("turn-3", "mcp:linear", "Linear", "Set its priority."),
+    ]).filter((item) => item.kind === "auth-needed");
+    expect(
+      items.map((item) => [item.turnId, item.capability?.rationale, item.askedAgainLater ?? false]),
+    ).toEqual([
+      ["turn-1", "Update the issue.", true],
+      ["turn-1", "Search for duplicates.", true],
+      ["turn-2", "Annotate the report.", false],
+      ["turn-3", "Set its priority.", false],
+    ]);
+  });
+
+  test("connection cards with inputs are never folded", () => {
+    reset();
+    const card = (turnId: string, rationale: string) =>
+      event(
+        "tool.auth_needed",
+        {
+          serverId: "opengeni",
+          toolName: "capability_authorization_request",
+          providerDomain: "opengeni.ai",
+          reason: "missing_connection",
+          capability: {
+            id: "mcp:jira",
+            name: "Jira",
+            kind: "mcp",
+            source: "library",
+            action: "connect",
+            rationale,
+            requiredVariables: [],
+            inputs: [{ id: "site", label: "Site" }],
+          },
+        },
+        { turnId },
+      );
+    const items = buildTimeline(englishText, [
+      card("turn-1", "Connect the first site."),
+      card("turn-1", "Connect the second site."),
+      card("turn-2", "Connect the third site."),
+    ]).filter((item) => item.kind === "auth-needed");
+    expect(
+      items.map((item) => [item.capability?.rationale, item.askedAgainLater ?? false]),
+    ).toEqual([
+      ["Connect the first site.", false],
+      ["Connect the second site.", false],
+      ["Connect the third site.", false],
     ]);
   });
 
@@ -5690,7 +6184,16 @@ describe("credit exhaustion", () => {
     );
     const turnGroup = groups.find((group) => group.kind === "turn");
     expect(turnGroup?.outcome).toBe("failed");
-    expect(turnGroup?.failureText).toBe(CREDIT_EXHAUSTION_MESSAGE(englishText));
+    // The credit notice tells it once; the folded turn keeps only its outcome.
+    expect(turnGroup?.failureText).toBeUndefined();
+    expect(
+      groups.some(
+        (group) =>
+          group.kind === "item" &&
+          group.item.kind === "notice" &&
+          group.item.text === CREDIT_EXHAUSTION_MESSAGE(englishText),
+      ),
+    ).toBe(true);
   });
 });
 

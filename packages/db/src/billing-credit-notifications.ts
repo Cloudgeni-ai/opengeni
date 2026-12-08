@@ -3,8 +3,16 @@ import {
   BillingCreditNotificationDetails,
   BillingCreditNotificationKind,
   DEFAULT_LOW_BALANCE_THRESHOLD_MICROS,
+  billingCreditUsagePath,
+  isBillingCreditUsageKind,
   type BillingCreditNotification,
 } from "@opengeni/contracts/billing-credit-notifications";
+import {
+  BILLING_CREDIT_SPEND_SOURCES,
+  BillingCreditDailySpend,
+  BillingCreditDailySpendQuery,
+  type BillingCreditSourceSpend,
+} from "@opengeni/contracts/billing-credit-spend";
 import { sql } from "drizzle-orm";
 import { rawRows, withAccountRls, type Database } from "./database";
 import { getBillingBalance, generalAvailableCreditMicros } from "./credit-balances";
@@ -22,6 +30,79 @@ const NON_SPEND_TYPES = [
   "video_generation_refund",
 ];
 const HOUR_MS = 3_600_000;
+const notSpend = () =>
+  sql.join(
+    NON_SPEND_TYPES.map((t) => sql`${t}`),
+    sql`,`,
+  );
+
+/** Spend window shown with a notice: the detector's hour for unusual spend, a
+ * day for balance notices. Other kinds show no breakdown. */
+export const BILLING_CREDIT_SPEND_WINDOW_HOURS: Partial<
+  Record<BillingCreditNotificationKind, number>
+> = { unusual_spend: 1, low_balance: 24, exhausted: 24 };
+
+export type BillingCreditSpendWorkspace = {
+  /** A shared organization workspace, all members' personal workspaces, or
+   * usage without a (still existing) workspace. */
+  kind: "workspace" | "personal" | "other";
+  workspaceId: string | null;
+  name: string | null;
+  spendMicros: number;
+};
+export type BillingCreditSpend = { windowHours: number; workspaces: BillingCreditSpendWorkspace[] };
+
+/** Top three spend groups in the window ending at `end`. Read once per delivery,
+ * when its message is first built; the frozen message keeps it on retries.
+ * Recipients are organization owners and admins, who already see spend by
+ * workspace in Billing and Insights. Personal workspaces are grouped without
+ * names, and per-person attribution is left out: it would need session rows,
+ * which row security keeps out of this organization-level context. */
+export async function billingCreditSpendBreakdown(
+  tx: Database,
+  input: { accountId: string; end: string; windowHours: number },
+): Promise<BillingCreditSpend | null> {
+  const rows = await rawRows<{
+    kind: BillingCreditSpendWorkspace["kind"];
+    workspace_id: string | null;
+    name: string | null;
+    spend: string;
+  }>(
+    tx,
+    sql`
+    with spend as (
+      select l.workspace_id,sum(-l.amount_micros) as micros from credit_ledger_entries l
+      where l.account_id=${input.accountId}::uuid and l.amount_micros<0 and l.type not in (${notSpend()})
+        and l.created_at>=${input.end}::timestamptz-${input.windowHours}*interval '1 hour'
+        and l.created_at<=${input.end}::timestamptz
+      group by l.workspace_id
+    ), shared as (
+      -- The organization's own inventory: every workspace except members' personal ones.
+      select workspace_id from list_organization_workspace_ids(${input.accountId}::uuid)
+    ), grouped as (
+      select case when sh.workspace_id is not null then 'workspace' when w.id is not null then 'personal' else 'other' end as kind,
+        -- Generous bound only: the email cuts names on whole visible characters.
+        sh.workspace_id,case when sh.workspace_id is not null then left(w.name,1000) end as name,sum(s.micros) as micros
+      from spend s left join workspaces w on w.account_id=${input.accountId}::uuid and w.id=s.workspace_id
+      left join shared sh on sh.workspace_id=w.id
+      group by 1,2,3
+    )
+    select kind,workspace_id::text,name,micros::text as spend from grouped
+    order by micros desc,kind,workspace_id nulls last limit 3`,
+  );
+  return rows.length
+    ? {
+        windowHours: input.windowHours,
+        workspaces: rows.map((row) => ({
+          kind: row.kind,
+          workspaceId: row.workspace_id,
+          name: row.name,
+          spendMicros: Number(row.spend),
+        })),
+      }
+    : null;
+}
+
 export function unusualCreditSpend(input: {
   historyHours: number;
   baselineSpendMicros: number;
@@ -32,6 +113,91 @@ export function unusualCreditSpend(input: {
     input.lastHourSpendMicros >= 10_000_000 &&
     input.lastHourSpendMicros >= 5 * (input.baselineSpendMicros / Math.min(168, input.historyHours))
   );
+}
+
+type SpendRow = { source: string; spend: string; non_model: string; worker: string };
+
+/** Totals of one day or hour, with the share of each source in a fixed order. */
+function spendTotals(rows: SpendRow[]): {
+  spendMicros: number;
+  nonModelMicros: number;
+  sources: BillingCreditSourceSpend[];
+} {
+  const sources = BILLING_CREDIT_SPEND_SOURCES.map((source) => {
+    // credit_ledger_spend_source_check admits only these sources.
+    const own = rows.filter((row) => row.source === source);
+    return {
+      source,
+      spendMicros: own.reduce((sum, row) => sum + Number(row.spend), 0),
+      workerMicros: own.reduce((sum, row) => sum + Number(row.worker), 0),
+    };
+  }).filter((entry) => entry.spendMicros > 0);
+  return {
+    spendMicros: rows.reduce((sum, row) => sum + Number(row.spend), 0),
+    nonModelMicros: rows.reduce((sum, row) => sum + Number(row.non_model), 0),
+    sources,
+  };
+}
+
+/**
+ * Credits spent per UTC day, and in one hour, counted exactly like the
+ * spending notices count them (every debit but accounting movements, by
+ * created_at). The window is at most 31 days of one account, read through the
+ * (account_id, created_at) index. Readers hold billing:read, so these are the
+ * organization totals Billing already shows them.
+ */
+export async function getBillingCreditDailySpend(
+  db: Database,
+  input: BillingCreditDailySpendQuery & { accountId: string },
+): Promise<BillingCreditDailySpend> {
+  const query = BillingCreditDailySpendQuery.parse(input);
+  const since = `${query.from}T00:00:00Z`;
+  const until = new Date(Date.parse(`${query.to}T00:00:00Z`) + 24 * HOUR_MS).toISOString();
+  const hourEnd = query.hourEndingAt ? new Date(query.hourEndingAt).toISOString() : null;
+  const hourStart = hourEnd ? new Date(Date.parse(hourEnd) - HOUR_MS).toISOString() : null;
+  return withAccountRls(db, input.accountId, async (tx) => {
+    // One row per day and source; unclassified debits (written before
+    // sources existed and not yet backfilled) count as "other", never dropped.
+    const days = await rawRows<SpendRow & { day: string }>(
+      tx,
+      sql`
+      select to_char(created_at at time zone 'UTC','YYYY-MM-DD') as day,coalesce(spend_source,'other') as source,
+        sum(-amount_micros)::text as spend,
+        coalesce(sum(-amount_micros) filter(where type<>'model_usage_debit'),0)::text as non_model,
+        coalesce(sum(-amount_micros) filter(where spend_worker),0)::text as worker
+      from credit_ledger_entries
+      where account_id=${input.accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
+        and created_at>=${since}::timestamptz and created_at<${until}::timestamptz
+      group by 1,2 order by 1`,
+    );
+    const hour =
+      hourStart && hourEnd
+        ? await rawRows<SpendRow>(
+            tx,
+            // The detector's own window: the hour up to and including its sample.
+            sql`
+            select coalesce(spend_source,'other') as source,sum(-amount_micros)::text as spend,
+              coalesce(sum(-amount_micros) filter(where type<>'model_usage_debit'),0)::text as non_model,
+              coalesce(sum(-amount_micros) filter(where spend_worker),0)::text as worker
+            from credit_ledger_entries
+            where account_id=${input.accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
+              and created_at>=${hourStart}::timestamptz and created_at<=${hourEnd}::timestamptz
+            group by 1`,
+          )
+        : null;
+    const byDay = new Map<string, SpendRow[]>();
+    for (const row of days) byDay.set(row.day, [...(byDay.get(row.day) ?? []), row]);
+    return BillingCreditDailySpend.parse({
+      accountId: input.accountId,
+      from: query.from,
+      to: query.to,
+      days: [...byDay].map(([day, rows]) => ({ day, ...spendTotals(rows) })),
+      hour:
+        hour && hourStart && hourEnd
+          ? { start: hourStart, end: hourEnd, ...spendTotals(hour) }
+          : null,
+    });
+  });
 }
 
 export async function getBillingAlertSettings(
@@ -71,6 +237,9 @@ export type EnqueueBillingCreditNotificationInput = {
   operationKey: string;
   kind: BillingCreditNotificationKind;
   details: BillingCreditNotificationDetails;
+  /** The instant the notice describes, when the caller measured it earlier in
+   * the same transaction; usage links and email windows end here. */
+  createdAt?: string;
 };
 
 /** May use a caller's transaction: receipt, recipients and charge result can commit together. */
@@ -85,8 +254,9 @@ export async function enqueueBillingCreditNotification(
   return withAccountRls(db, input.accountId, async (tx) => {
     const inserted = await rawRows<{ id: string }>(
       tx,
-      sql`insert into billing_credit_notifications(account_id,operation_key,kind,details)
-      values (${input.accountId}::uuid,${input.operationKey},${kind},${JSON.stringify(details)}::jsonb)
+      sql`insert into billing_credit_notifications(account_id,operation_key,kind,details,created_at)
+      values (${input.accountId}::uuid,${input.operationKey},${kind},${JSON.stringify(details)}::jsonb,
+        coalesce(${input.createdAt ?? null}::timestamptz,clock_timestamp()))
       on conflict(account_id,operation_key) do nothing returning id`,
     );
     const [receipt] = await rawRows<{ id: string; matches: boolean }>(
@@ -137,8 +307,13 @@ export async function evaluateBillingCreditAlerts(
   accountId: string,
 ): Promise<string[]> {
   return withAccountRls(db, accountId, async (tx) => {
+    // Shared: this reads membership (the notice's recipients) against the
+    // lifecycle writers, which hold the key exclusively. The account lock and
+    // the settings row lock below serialize concurrent evaluations, so this
+    // per-minute sample never queues the organization's other readers, such
+    // as request authentication and session creation.
     await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${accountId}`},0))`,
+      sql`select pg_advisory_xact_lock_shared(hashtextextended(${`organization-membership:${accountId}`},0))`,
     );
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${accountId}))`);
     await tx.execute(
@@ -170,15 +345,9 @@ export async function evaluateBillingCreditAlerts(
       select coalesce(bool_or(amount_micros>0 and eligible_model_ids is null
         and type in ('credit_topup','grant','manual_credit_grant','plan_credit_grant')),false) as funded,
         min(created_at)::text as first_at,
-        coalesce(sum(-amount_micros) filter(where amount_micros<0 and type not in (${sql.join(
-          NON_SPEND_TYPES.map((t) => sql`${t}`),
-          sql`,`,
-        )})
+        coalesce(sum(-amount_micros) filter(where amount_micros<0 and type not in (${notSpend()})
           and created_at>=${state.now}::timestamptz-interval '169 hours' and created_at<${state.now}::timestamptz-interval '1 hour'),0)::text as baseline,
-        coalesce(sum(-amount_micros) filter(where amount_micros<0 and type not in (${sql.join(
-          NON_SPEND_TYPES.map((t) => sql`${t}`),
-          sql`,`,
-        )})
+        coalesce(sum(-amount_micros) filter(where amount_micros<0 and type not in (${notSpend()})
           and created_at>=${state.now}::timestamptz-interval '1 hour' and created_at<=${state.now}::timestamptz),0)::text as recent
       from credit_ledger_entries where account_id=${accountId}::uuid`,
     );
@@ -211,6 +380,9 @@ export async function evaluateBillingCreditAlerts(
           operationKey: `crossing:${crypto.randomUUID()}`,
           kind,
           details,
+          // The notice's time is the cutoff the spend was measured at, so its
+          // usage link covers exactly the hour the detector counted.
+          createdAt: state.now,
         }),
       );
     };
@@ -298,6 +470,25 @@ export function billingCreditActionPath(personalWorkspaceId: string | null): str
     ? `/workspaces/${encodeURIComponent(personalWorkspaceId)}/organization?section=billing`
     : "/billing";
 }
+/** The organization billing page opened on one workspace's budget and usage,
+ * when the recipient has a workspace to anchor the organization page. */
+export function billingCreditWorkspacePath(
+  personalWorkspaceId: string | null,
+  workspaceId: string,
+): string | null {
+  return personalWorkspaceId
+    ? `${billingCreditActionPath(personalWorkspaceId)}&workspace=${encodeURIComponent(workspaceId)}`
+    : null;
+}
+export type BillingCreditMessageContext = {
+  /** Display name of the organization, null when unavailable. */
+  organizationName: string | null;
+  workspacePath: (workspaceId: string) => string | null;
+  /** The usage view that explains a usage notice; null for other kinds or without a workspace. */
+  usagePath: string | null;
+  /** Where the notice's window spend went, for kinds that show it. */
+  spend: BillingCreditSpend | null;
+};
 export type BillingCreditDeliveryClaim = {
   id: string;
   accountId: string;
@@ -321,6 +512,7 @@ export async function claimBillingCreditNotification(
       details: BillingCreditNotificationDetails,
       email: string,
       actionPath: string,
+      context: BillingCreditMessageContext,
     ) => BillingCreditEmailMessage;
   },
 ): Promise<BillingCreditDeliveryClaim | null> {
@@ -338,10 +530,16 @@ export async function claimBillingCreditNotification(
       provider_scope: string | null;
       live_email: string | null;
       personal_workspace_id: string | null;
+      organization_name: string | null;
+      notification_created_at: string;
+      notification_minute: string;
     }>(
       tx,
       sql`
-      select d.*,n.kind,n.details,r.personal_workspace_id,case when u.email_verified and lower(u.email) not like '%@passkey.invalid' then u.email end as live_email
+      select d.*,n.kind,n.details,r.personal_workspace_id,case when u.email_verified and lower(u.email) not like '%@passkey.invalid' then u.email end as live_email,
+        (select a.name from managed_accounts a where a.id=d.account_id) as organization_name,
+        n.created_at::text as notification_created_at,
+        to_char(n.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as notification_minute
       from billing_credit_notification_deliveries d join billing_credit_notifications n on n.id=d.notification_id
       left join billing_credit_notification_recipients r on r.account_id=d.account_id and r.subject_id=d.subject_id
       left join auth_users u on r.subject_id='user:' || u.id
@@ -363,14 +561,35 @@ export async function claimBillingCreditNotification(
       );
       return null;
     }
-    const message =
-      row.message ??
-      input.message(
+    let message = row.message;
+    if (!message) {
+      const windowHours = BILLING_CREDIT_SPEND_WINDOW_HOURS[row.kind];
+      message = input.message(
         row.kind,
         row.details,
         row.live_email,
         billingCreditActionPath(row.personal_workspace_id),
+        {
+          organizationName: row.organization_name,
+          workspacePath: (workspaceId) =>
+            billingCreditWorkspacePath(row.personal_workspace_id, workspaceId),
+          usagePath:
+            row.personal_workspace_id && isBillingCreditUsageKind(row.kind)
+              ? billingCreditUsagePath(row.personal_workspace_id, {
+                  kind: row.kind,
+                  createdAt: row.notification_minute,
+                })
+              : null,
+          spend: windowHours
+            ? await billingCreditSpendBreakdown(tx, {
+                accountId: input.accountId,
+                end: row.notification_created_at,
+                windowHours,
+              })
+            : null,
+        },
       );
+    }
     const claimId = crypto.randomUUID();
     await tx.execute(sql`update billing_credit_notification_deliveries set status='sending',claim_id=${claimId}::uuid,
       lease_until=clock_timestamp()+interval '1 minute',email=${row.live_email},message=${JSON.stringify(message)}::jsonb,

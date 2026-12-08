@@ -8,12 +8,14 @@ import {
 } from "./attach-session-capability";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SessionMcpCapabilityCard } from "../../../components/session-mcp-capability-card";
-import { showsMcpServerLabel } from "../../../components/mcp-server-label";
+import { capabilityReconnectConnectionId } from "../../../auth-needed-presentation";
+import { connectionCardSubtitle, showsMcpServerLabel } from "../../../components/mcp-server-label";
+import { capabilityPresentation } from "../../../integration-presentation";
 import { integrationDefinitionIdFromCapabilityId } from "@opengeni/contracts";
 import { SessionIntegrationCapabilityCard } from "../../../components/session-integration-capability-card";
 import "../../../../styles/connect.css";
 import type { AuthNeededItem } from "../../../timeline";
-import { CheckIcon, Loader2Icon } from "lucide-react";
+import { CheckIcon, Loader2Icon, PlugIcon } from "lucide-react";
 import { useAppContext } from "../../app-context";
 import { CodexSubscriptionsSurface } from "../../lib/app-surfaces";
 import { Button } from "../../../ui/button";
@@ -23,7 +25,12 @@ import { capabilityLogoSource } from "./capability-logo-source";
 import { DetailBody, type ConnectAction } from "./capability-detail-sheet";
 import { performCapabilityAction } from "./perform-capability-action";
 import { useCapabilitiesCatalog } from "./use-capabilities-catalog";
-import { SessionCustomMcpCard } from "./session-custom-mcp-card";
+import {
+  addedSetupServer,
+  CheckingCapabilityCard,
+  SessionCustomMcpCard,
+} from "./session-custom-mcp-card";
+import { SessionConnectInputsCard } from "./session-connect-inputs-card";
 import {
   capabilityConnectPlan,
   capabilityErrorToast,
@@ -69,15 +76,79 @@ type SessionCapabilityCardProps = {
   sendContext?: (() => ChatSendContext) | undefined;
 };
 
+/**
+ * An earlier card for a connection the agent asked for again further down.
+ * The newer card is the live one, so this stays a single quiet line.
+ */
+export function RepeatedCapabilityRequestNote({ name }: { name: string }) {
+  return (
+    <p className="flex items-center gap-2 text-xs text-fg-muted">
+      <PlugIcon aria-hidden className="size-3.5 shrink-0" />
+      {`The agent asked to connect ${name}. It asked again below.`}
+    </p>
+  );
+}
+
 export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
   const page = usePage();
   const context = useAppContext();
-  const [registered, setRegistered] = useState<{ id: string; restoreFocus: boolean } | null>(null);
+  const [registered, setRegistered] = useState<{
+    id: string;
+    restoreFocus: boolean;
+    open: boolean;
+  } | null>(null);
   const onRegistered = useCallback(
-    (id: string, restoreFocus: boolean) => setRegistered({ id, restoreFocus }),
+    (id: string, restoreFocus: boolean, open = false) => setRegistered({ id, restoreFocus, open }),
     [],
   );
-  if (props.item.setupRequest && !registered) {
+  // Setup opens once, right after the person chose to connect; never again
+  // when the card re-renders as another kind after the catalog reloads.
+  const openedSetup = useCallback(
+    () => setRegistered((current) => (current?.open ? { ...current, open: false } : current)),
+    [],
+  );
+  // The added server last seen in the chat's catalog: a catalog read in
+  // flight (another card refreshing it) never sends the card back to checking.
+  const [knownAdded, setKnownAdded] = useState<string | null>(null);
+  const setupRequest = props.item.setupRequest;
+  // A server the agent asked to add that is in the workspace already is that
+  // server's connection card from the first paint: opening the chat never
+  // shows the add-server step before the card turns Connected.
+  const addedId =
+    setupRequest && !setupRequest.mcpSetup && !registered
+      ? context.workspaceMcpCatalogLoadedSuccessfully
+        ? (addedSetupServer(context.workspaceCapabilityCatalog, setupRequest.endpointUrl)?.id ??
+          null)
+        : knownAdded
+      : null;
+  if (addedId && addedId !== knownAdded) setKnownAdded(addedId);
+  if (props.item.capability?.inputs?.length && !registered) {
+    return (
+      <SessionConnectInputsCard
+        key={`${props.workspaceId}:${props.item.id}`}
+        item={props.item}
+        workspaceId={props.workspaceId}
+        onRegistered={onRegistered}
+      />
+    );
+  }
+  const current =
+    registered ?? (addedId ? { id: addedId, restoreFocus: false, open: false } : null);
+  // Until the catalog has loaded, whether the server is added isn't known.
+  if (
+    setupRequest &&
+    !setupRequest.mcpSetup &&
+    !current &&
+    context.workspaceMcpCatalogReady === false
+  )
+    return (
+      <CheckingCapabilityCard
+        name={setupRequest.name}
+        subtitle={props.item.providerDomain}
+        connection
+      />
+    );
+  if (setupRequest && !current) {
     return (
       <SessionCustomMcpCard
         key={`${props.workspaceId}:${props.item.id}`}
@@ -89,17 +160,17 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       />
     );
   }
-  const item = registered
+  const item = current
     ? {
         ...props.item,
         setupRequest: null,
         capability: {
-          id: registered.id,
-          name: props.item.setupRequest!.name,
+          id: current.id,
+          name: props.item.setupRequest?.name ?? props.item.capability!.name,
           kind: "mcp" as const,
           source: "manual" as const,
           action: "connect" as const,
-          rationale: props.item.setupRequest!.rationale,
+          rationale: props.item.setupRequest?.rationale ?? props.item.capability!.rationale,
           requiredVariables: [],
         },
       }
@@ -131,6 +202,9 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       />
     );
   }
+  // The same connection was asked for again further down, where its card is live.
+  if (capability && item.askedAgainLater)
+    return <RepeatedCapabilityRequestNote name={capability.name} />;
   if (capability?.id === "api:github-app") {
     return (
       <SessionGitHubCapabilityCard
@@ -153,6 +227,11 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       />
     );
   }
+  // Until the chat's catalog has loaded, which card this is isn't known yet:
+  // a quiet card with no action, rather than a card that reads everything
+  // again on its own and may offer a step that isn't needed.
+  if (capability && context.workspaceMcpCatalogReady === false)
+    return <CheckingCapabilityCard name={capability.name} connection={capability.kind === "mcp"} />;
   const resolved = context.workspaceCapabilityCatalog.find((entry) => entry.id === capability?.id);
   const grant = context.accessContext?.workspaceGrants.find(
     (entry) => entry.workspaceId === props.workspaceId,
@@ -190,6 +269,7 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
         capabilityId={capability.id}
         name={capability.name}
         rationale={capability.rationale}
+        cardId={props.item.id}
         returnUrl={page.href()}
         onConfigured={props.onConfigured}
       />
@@ -211,8 +291,12 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
         capabilityId={capability.id}
         name={capability.name}
         rationale={capability.rationale}
+        reconnectConnectionId={capabilityReconnectConnectionId(item)}
+        cardId={props.item.id}
         returnUrl={page.href()}
         onConfigured={props.onConfigured}
+        openOnMount={current?.open ?? false}
+        onOpenedOnMount={openedSetup}
       />
     );
   }
@@ -221,7 +305,9 @@ export function SessionCapabilityCard(props: SessionCapabilityCardProps) {
       key={`${props.workspaceId}:${props.sessionId}:${capability!.id}`}
       {...props}
       item={item}
-      restoreFocus={registered?.restoreFocus ?? false}
+      restoreFocus={current?.restoreFocus ?? false}
+      openSetup={current?.open ?? false}
+      onOpenedSetup={openedSetup}
     />
   );
 }
@@ -232,7 +318,14 @@ function ScopedSessionCapabilityCard({
   sessionId,
   onConfigured,
   restoreFocus = false,
-}: SessionCapabilityCardProps & { restoreFocus?: boolean | undefined }) {
+  openSetup = false,
+  onOpenedSetup,
+}: SessionCapabilityCardProps & {
+  restoreFocus?: boolean | undefined;
+  /** Open setup at once: the person already chose to connect on the card before. */
+  openSetup?: boolean | undefined;
+  onOpenedSetup?: (() => void) | undefined;
+}) {
   const context = useAppContext();
   const recommendation = item.capability!;
   const [expanded, setExpanded] = useState(false);
@@ -244,6 +337,16 @@ function ScopedSessionCapabilityCard({
   // Read with the card rather than the dialog, so the answer is known before
   // the person opens setup and the sharing question never flashes.
   const nobodyToShareWith = useNobodyToShareWith(context.client, workspaceId);
+  useEffect(() => {
+    if (!openSetup) return;
+    // After the card that asked to connect is gone: a dialog opened while its
+    // button still held focus would close again at once.
+    const frame = requestAnimationFrame(() => {
+      setExpanded(true);
+      onOpenedSetup?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [openSetup, onOpenedSetup]);
   useEffect(() => {
     if (!restoreFocus) return;
     // The review dialog's opener is removed when the new connection card
@@ -257,6 +360,7 @@ function ScopedSessionCapabilityCard({
   const logo = catalogItem
     ? capabilityLogoSource(catalogItem, (path) => context.client.catalogAssetUrl(path))
     : null;
+  const presentation = catalogItem ? capabilityPresentation(catalogItem.metadata) : undefined;
   const close = () => {
     setExpanded(false);
   };
@@ -274,8 +378,9 @@ function ScopedSessionCapabilityCard({
   return (
     <SessionCapabilityFrame
       name={catalogItem?.name ?? recommendation.name}
-      subtitle={catalogItem ? (catalogItem.providerDomain ?? "") : item.providerDomain}
+      subtitle={catalogItem ? connectionCardSubtitle(catalogItem) : item.providerDomain}
       logo={logo}
+      icon={presentation?.icon}
       typeLabel={
         skill
           ? "Skill"
@@ -292,7 +397,9 @@ function ScopedSessionCapabilityCard({
           ? "MCP server"
           : undefined
       }
-      description={recommendation.rationale || catalogItem?.description || ""}
+      description={
+        recommendation.rationale || presentation?.introduction || catalogItem?.description || ""
+      }
       clampDescription={Boolean(recommendation.rationale)}
       skill={skill}
       expanded={expanded}
@@ -306,7 +413,12 @@ function ScopedSessionCapabilityCard({
               ? "Review skill"
               : apiKey
                 ? "Add API key"
-                : `Connect ${catalogItem?.name ?? recommendation.name}`
+                : "Connect"
+      }
+      actionAriaLabel={
+        excel || catalogItem?.enabled || skill || apiKey
+          ? undefined
+          : `Connect ${catalogItem?.name ?? recommendation.name}`
       }
       note={
         excel
@@ -315,7 +427,8 @@ function ScopedSessionCapabilityCard({
             ? "Skill content is reviewed separately from permission to use any integration."
             : apiKey
               ? "Add credentials in the protected form, not in a chat message."
-              : "Review access before signing in. You'll return to this conversation after authorization."
+              : // The card already says "You choose what to authorize"; say only what's next.
+                "You'll return to this conversation after signing in."
       }
       onOpen={() => setExpanded(true)}
       onClose={close}
@@ -634,7 +747,7 @@ function SessionCapabilitySetup({
   const ownsActionRow =
     !catalog.loadError && item && !item.enabled && (item.kind === "skill" || item.kind === "mcp");
   const health = item
-    ? connectionHealth(item, catalog.connections ?? [], catalog.connections !== null)
+    ? connectionHealth(item, catalog.accounts ?? [], catalog.accounts !== null)
     : null;
   return (
     <div className="p-6 sm:p-8">
@@ -658,7 +771,7 @@ function SessionCapabilitySetup({
           }
         >
           {catalog.loadError
-            ? "Couldn't load the integration catalog."
+            ? "Couldn't load the connected tool catalog."
             : "This recommendation is no longer in the current catalog."}
         </Notice>
       ) : (
@@ -668,7 +781,7 @@ function SessionCapabilitySetup({
           showIdentity={false}
           onCancel={ownsActionRow ? onClose : undefined}
           item={item}
-          health={connectionHealth(item, catalog.connections ?? [], catalog.connections !== null)}
+          health={connectionHealth(item, catalog.accounts ?? [], catalog.accounts !== null)}
           logoSrc={capabilityLogoSource(item, (path) => context.client.catalogAssetUrl(path))}
           busy={busy}
           errorMessage={error}

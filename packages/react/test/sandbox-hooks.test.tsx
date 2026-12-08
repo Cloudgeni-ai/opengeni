@@ -1,3 +1,4 @@
+import type { ChatClient } from "@opengeni/sdk";
 /* ----------------------------------------------------------------------------
    Phase 5 sandbox workspace hook tests: capability negotiation drives gated
    rendering; 409 (consent) and 429 (viewer cap) surface as typed signals; the
@@ -210,7 +211,47 @@ describe("useSessionCapabilities", () => {
     );
     await flush();
     expect(hook.result.current.viewerCapReached).toBe(true);
+    expect(hook.result.current.viewerCapReason).toBe("viewers");
     await hook.unmount();
+  });
+
+  test("unmounting while the attach waits on a starting box aborts the attach", async () => {
+    // The server holds the attach while the box starts; switching chats or
+    // closing the panel must abort it so the server frees that viewer at once.
+    let attachSignal: AbortSignal | undefined;
+    let attachedViewerId: string | undefined;
+    const detached: string[] = [];
+    const client = fakeClient({
+      getStreamCapabilities: async () => fakeCapabilities(),
+      attachViewer: async (_w, _s, request, options) => {
+        attachSignal = options?.signal;
+        attachedViewerId = request?.viewerId;
+        return await new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
+            once: true,
+          });
+        });
+      },
+      heartbeatViewer: async () => ({ alive: true }),
+      detachViewer: async (_w, _s, viewerId) => {
+        detached.push(viewerId);
+      },
+    });
+    const hook = await renderHook(
+      () => useSessionCapabilities(SESSION_ID, { ...ctx, client, attachDesktop: true }),
+      undefined,
+    );
+    await flush();
+    expect(attachSignal).toBeDefined();
+    expect(attachSignal!.aborted).toBe(false);
+    await hook.unmount();
+    expect(attachSignal!.aborted).toBe(true);
+    // The client names its viewer before attaching, so it releases that exact
+    // holder even though the attach never answered (the server's release of an
+    // aborted attach stays a backstop).
+    expect(attachedViewerId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(detached).toEqual([attachedViewerId!]);
+    expect(hook.result.current.error).toBeNull();
   });
 
   test("a successful desktop attach folds the minted live address into the doc", async () => {
@@ -354,7 +395,13 @@ describe("useSessionCapabilities", () => {
       );
       await flush();
       expect(attachCalls).toBe(1);
-      expect(attachRequests[0]).toEqual({ desktop: false, terminal: false, files: true });
+      expect(attachRequests[0]).toEqual({
+        viewerId: expect.any(String),
+        desktop: false,
+        terminal: false,
+        files: true,
+        lastInteractionAgeMs: expect.any(Number),
+      });
       expect(hook.result.current.capabilities?.Terminal.url).toBeNull();
       // A holder was minted → the box is live, not resting on the benign on-demand state.
       expect(hook.result.current.state).toBe("ready");
@@ -389,7 +436,13 @@ describe("useSessionCapabilities", () => {
     );
     await flush();
 
-    expect(attachRequests[0]).toEqual({ desktop: false, terminal: true, files: false });
+    expect(attachRequests[0]).toEqual({
+      viewerId: expect.any(String),
+      desktop: false,
+      terminal: true,
+      files: false,
+      lastInteractionAgeMs: expect.any(Number),
+    });
     expect(hook.result.current.capabilities?.Terminal).toMatchObject({
       transport: "pty-ws",
       url: "https://terminal.example/fresh",
@@ -533,10 +586,14 @@ describe("useSessionCapabilities", () => {
       resolveAttach = resolve;
     });
     const detached: Array<{ sessionId: string; viewerId: string }> = [];
+    let requestedViewerId: string | undefined;
     const client = fakeClient({
       getStreamCapabilities: async (_workspaceId, sessionId) =>
         sessionId === SESSION_ID ? fakeCapabilities() : fakeHeadlessCapabilities(),
-      attachViewer: async () => await attachResult,
+      attachViewer: async (_workspaceId, _sessionId, request) => {
+        requestedViewerId = request?.viewerId;
+        return await attachResult;
+      },
       detachViewer: async (_workspaceId, sessionId, viewerId) => {
         detached.push({ sessionId, viewerId });
       },
@@ -553,6 +610,9 @@ describe("useSessionCapabilities", () => {
     await flush();
 
     expect(detached).toEqual([
+      // Released at the identity switch, before the attach answered.
+      { sessionId: SESSION_ID, viewerId: requestedViewerId! },
+      // And whatever holder the late answer names, against the old session.
       {
         sessionId: SESSION_ID,
         viewerId: "44444444-4444-4444-8444-444444444444",
@@ -560,6 +620,113 @@ describe("useSessionCapabilities", () => {
     ]);
     expect(hook.result.current.viewerId).toBeNull();
     await hook.unmount();
+  });
+
+  test("re-negotiating the same session re-attaches the held viewer instead of releasing it", async () => {
+    // Every turn or provision edge re-negotiates. Releasing the holder there
+    // and acquiring a new one cost a DELETE per edge (the release acceptance
+    // saw 43 of them in one live phase) and let the session's viewer count dip
+    // to zero under the people watching it.
+    const attaches: Array<string | undefined> = [];
+    const detached: Array<{ sessionId: string; viewerId: string }> = [];
+    const client = fakeClient({
+      getStreamCapabilities: async () => fakeCapabilities(),
+      attachViewer: async (_workspaceId, _sessionId, request) => {
+        attaches.push(request?.viewerId);
+        return fakeAttachResponse({ viewerId: request?.viewerId ?? crypto.randomUUID() });
+      },
+      heartbeatViewer: async () => ({ alive: true }),
+      detachViewer: async (_workspaceId, sessionId, viewerId) => {
+        detached.push({ sessionId, viewerId });
+      },
+    });
+    const hook = await renderHook(
+      (props: { sessionId: string }) =>
+        useSessionCapabilities(props.sessionId, { ...ctx, client, attachDesktop: true }),
+      { sessionId: SESSION_ID },
+    );
+    await flush();
+    const held = hook.result.current.viewerId;
+    expect(held).toMatch(/^[0-9a-f-]{36}$/);
+
+    await actRun(() => hook.result.current.renegotiate());
+    await flush();
+    await actRun(() => hook.result.current.renegotiate());
+    await flush();
+
+    expect(detached).toEqual([]);
+    expect(attaches).toEqual([held!, held!, held!]);
+    expect(hook.result.current.viewerId).toBe(held);
+    expect(hook.result.current.state).toBe("ready");
+
+    // Leaving the session still releases it, against that session.
+    await hook.rerender({ sessionId: SECOND_SESSION_ID });
+    await flush();
+    expect(detached).toEqual([{ sessionId: SESSION_ID, viewerId: held! }]);
+    await hook.unmount();
+  });
+
+  test("unmounting and closing the plane release a held viewer", async () => {
+    const detached: string[] = [];
+    const client = fakeClient({
+      getStreamCapabilities: async () => fakeCapabilities(),
+      attachViewer: async (_workspaceId, _sessionId, request) =>
+        fakeAttachResponse({ viewerId: request?.viewerId ?? crypto.randomUUID() }),
+      heartbeatViewer: async () => ({ alive: true }),
+      detachViewer: async (_workspaceId, _sessionId, viewerId) => {
+        detached.push(viewerId);
+      },
+    });
+    const hook = await renderHook(
+      (props: { attachDesktop: boolean }) =>
+        useSessionCapabilities(SESSION_ID, { ...ctx, client, attachDesktop: props.attachDesktop }),
+      { attachDesktop: true },
+    );
+    await flush();
+    const first = hook.result.current.viewerId!;
+    // No plane wanted any more: the holder is released, not carried.
+    await hook.rerender({ attachDesktop: false });
+    await flush();
+    expect(detached).toEqual([first]);
+    expect(hook.result.current.viewerId).toBeNull();
+
+    await hook.rerender({ attachDesktop: true });
+    await flush();
+    const second = hook.result.current.viewerId!;
+    expect(second).not.toBe(first);
+    await hook.unmount();
+    await flush();
+    expect(detached).toEqual([first, second]);
+  });
+
+  test("a refused re-attach of a held viewer releases that holder", async () => {
+    let refuse = false;
+    const detached: string[] = [];
+    const client = fakeClient({
+      getStreamCapabilities: async () => fakeCapabilities(),
+      attachViewer: async (_workspaceId, _sessionId, request) => {
+        if (refuse) throw new OpenGeniApiError(429, "viewer limit reached");
+        return fakeAttachResponse({ viewerId: request?.viewerId ?? crypto.randomUUID() });
+      },
+      heartbeatViewer: async () => ({ alive: true }),
+      detachViewer: async (_workspaceId, _sessionId, viewerId) => {
+        detached.push(viewerId);
+      },
+    });
+    const hook = await renderHook(
+      () => useSessionCapabilities(SESSION_ID, { ...ctx, client, attachDesktop: true }),
+      undefined,
+    );
+    await flush();
+    const held = hook.result.current.viewerId!;
+    refuse = true;
+    await actRun(() => hook.result.current.renegotiate());
+    await flush();
+    expect(detached).toEqual([held]);
+    expect(hook.result.current.viewerCapReached).toBe(true);
+    await hook.unmount();
+    await flush();
+    expect(detached).toEqual([held]);
   });
 });
 
@@ -836,7 +1003,7 @@ describe("useSandboxFiles", () => {
     let activeProviderReads = 0;
     let maxActiveProviderReads = 0;
     const initialReadOrder: string[] = [];
-    const gitStatus: SessionClientLike["gitStatus"] = async () => ({
+    const gitStatus: SessionClientLike<ChatClient>["gitStatus"] = async () => ({
       isRepo: true,
       head: "main",
       detached: false,
@@ -1630,7 +1797,11 @@ describe("useSandboxGit", () => {
     const diffRoots: string[] = [];
     const includeUntracked: (boolean | undefined)[] = [];
     let batchCalls = 0;
-    const gitStatus: SessionClientLike["gitStatus"] = async (_workspaceId, _sessionId, request) => {
+    const gitStatus: SessionClientLike<ChatClient>["gitStatus"] = async (
+      _workspaceId,
+      _sessionId,
+      request,
+    ) => {
       const root = request?.path ?? "";
       statusRoots.push(root);
       return {
@@ -1644,7 +1815,11 @@ describe("useSandboxGit", () => {
         revision: 1,
       };
     };
-    const gitDiff: SessionClientLike["gitDiff"] = async (_workspaceId, _sessionId, request) => {
+    const gitDiff: SessionClientLike<ChatClient>["gitDiff"] = async (
+      _workspaceId,
+      _sessionId,
+      request,
+    ) => {
       const root = request?.path ?? "";
       diffRoots.push(root);
       includeUntracked.push(request?.includeUntracked);
@@ -1862,6 +2037,256 @@ describe("useSandboxGit", () => {
     expect(hook.result.current.isRepo).toBe(false);
     expect(hook.result.current.diff).toEqual([]);
     expect(hook.result.current.error).toBeNull();
+    await hook.unmount();
+  });
+});
+
+describe("useSessionCapabilities viewer interaction reporting", () => {
+  const beatingCapabilities = () => fakeCapabilities({ viewerHeartbeatIntervalMs: 15 });
+
+  test("each viewer heartbeat reports how long ago the person last interacted", async () => {
+    const beats: { leaseEpoch: number; lastInteractionAgeMs?: number }[] = [];
+    const client = fakeClient({
+      getStreamCapabilities: async () => beatingCapabilities(),
+      attachViewer: async () => fakeAttachResponse({ viewerIdleDrainMs: 1_800_000 }),
+      heartbeatViewer: async (_workspaceId, _sessionId, _viewerId, body) => {
+        beats.push(body as { leaseEpoch: number; lastInteractionAgeMs?: number });
+        return { alive: true };
+      },
+      detachViewer: async () => {},
+    });
+    const hook = await renderHook(
+      () =>
+        useSessionCapabilities(SESSION_ID, {
+          ...ctx,
+          client,
+          attachDesktop: true,
+        }),
+      undefined,
+    );
+    await flush(60);
+    expect(beats.length).toBeGreaterThan(0);
+    for (const beat of beats) {
+      expect(typeof beat.lastInteractionAgeMs).toBe("number");
+      expect(beat.lastInteractionAgeMs).toBeGreaterThanOrEqual(0);
+    }
+    await hook.unmount();
+  });
+
+  test("a viewer released while the person was away re-attaches on their next interaction", async () => {
+    let attaches = 0;
+    let alive = true;
+    const client = fakeClient({
+      getStreamCapabilities: async () => beatingCapabilities(),
+      attachViewer: async () => {
+        attaches += 1;
+        // A tiny idle window: the person counts as away almost at once.
+        return fakeAttachResponse({ viewerIdleDrainMs: 1 });
+      },
+      heartbeatViewer: async () => ({ alive }),
+      detachViewer: async () => {},
+    });
+    const hook = await renderHook(
+      () =>
+        useSessionCapabilities(SESSION_ID, {
+          ...ctx,
+          client,
+          attachDesktop: true,
+        }),
+      undefined,
+    );
+    await flush(30);
+    expect(attaches).toBe(1);
+    // The server's idle drain released the holder.
+    alive = false;
+    await flush(80);
+    expect(hook.result.current.state).toBe("on-demand");
+    expect(hook.result.current.viewerId).toBeNull();
+    expect(attaches).toBe(1);
+    // The person comes back: the page re-attaches and resumes the box.
+    alive = true;
+    await actRun(() => {
+      window.dispatchEvent(new Event("keydown"));
+    });
+    await flush(30);
+    expect(attaches).toBe(2);
+    expect(hook.result.current.state).toBe("ready");
+    await hook.unmount();
+  });
+
+  test("without an idle window from the server (older API) a lost holder re-attaches at once", async () => {
+    let attaches = 0;
+    let alive = true;
+    const client = fakeClient({
+      getStreamCapabilities: async () => beatingCapabilities(),
+      attachViewer: async () => {
+        attaches += 1;
+        return fakeAttachResponse();
+      },
+      heartbeatViewer: async () => {
+        const result = { alive };
+        alive = true;
+        return result;
+      },
+      detachViewer: async () => {},
+    });
+    const hook = await renderHook(
+      () =>
+        useSessionCapabilities(SESSION_ID, {
+          ...ctx,
+          client,
+          attachDesktop: true,
+        }),
+      undefined,
+    );
+    await flush(30);
+    expect(attaches).toBe(1);
+    alive = false;
+    await flush(80);
+    expect(attaches).toBeGreaterThanOrEqual(2);
+    await hook.unmount();
+  });
+  test("the attach reports interaction, and an outside re-check while the person is away does not re-attach", async () => {
+    const attaches: AttachViewerRequest[] = [];
+    let alive = true;
+    const client = fakeClient({
+      getStreamCapabilities: async () => beatingCapabilities(),
+      attachViewer: async (_workspaceId, _sessionId, request) => {
+        attaches.push(request ?? {});
+        return fakeAttachResponse({ viewerIdleDrainMs: 1 });
+      },
+      heartbeatViewer: async () => ({ alive }),
+      detachViewer: async () => {},
+    });
+    const hook = await renderHook(
+      () => useSessionCapabilities(SESSION_ID, { ...ctx, client, attachDesktop: true }),
+      undefined,
+    );
+    await flush(30);
+    expect(attaches).toHaveLength(1);
+    expect(typeof attaches[0]!.lastInteractionAgeMs).toBe("number");
+    alive = false;
+    await flush(80);
+    expect(hook.result.current.state).toBe("on-demand");
+    // Something else (a workspace event) asks for a fresh negotiation.
+    await actRun(() => hook.result.current.renegotiate());
+    await flush(60);
+    expect(attaches).toHaveLength(1);
+    alive = true;
+    await actRun(() => {
+      window.dispatchEvent(new Event("pointerdown"));
+    });
+    await flush(30);
+    expect(attaches).toHaveLength(2);
+    await hook.unmount();
+  });
+
+  test("a refused attach (429) on a cold box settles without polling for a warm-up", async () => {
+    let reads = 0;
+    const client = fakeClient({
+      getStreamCapabilities: async () => {
+        reads += 1;
+        return fakeColdCapabilities();
+      },
+      attachViewer: async () => {
+        throw new OpenGeniApiError(
+          429,
+          "this workspace already keeps 3 computers running with no task; close one or start a task in this chat",
+        );
+      },
+    });
+    const hook = await renderHook(
+      () =>
+        useSessionCapabilities(SESSION_ID, {
+          ...ctx,
+          client,
+          attachDesktop: true,
+          warmingPollMs: 10,
+        }),
+      undefined,
+    );
+    await flush(80);
+    expect(hook.result.current.viewerCapReached).toBe(true);
+    expect(hook.result.current.viewerCapReason).toBe("computers");
+    expect(hook.result.current.state).toBe("on-demand");
+    expect(reads).toBe(1);
+    await hook.unmount();
+  });
+
+  test("a 429 is told apart by its machine-readable refusal, whatever its message says", async () => {
+    let reads = 0;
+    const refusal = (viewerRefusal: string) =>
+      new OpenGeniApiError(
+        429,
+        JSON.stringify({
+          error: { code: "limit_exceeded", message: "Limit reached.", details: { viewerRefusal } },
+        }),
+      );
+    const client = fakeClient({
+      getStreamCapabilities: async () => {
+        reads += 1;
+        return fakeColdCapabilities();
+      },
+      attachViewer: async () => {
+        throw refusal("computer_limit");
+      },
+    });
+    const hook = await renderHook(
+      () =>
+        useSessionCapabilities(SESSION_ID, {
+          ...ctx,
+          client,
+          attachDesktop: true,
+          warmingPollMs: 10,
+        }),
+      undefined,
+    );
+    await flush(80);
+    expect(hook.result.current.viewerCapReached).toBe(true);
+    expect(hook.result.current.viewerCapReason).toBe("computers");
+    expect(hook.result.current.state).toBe("on-demand");
+    expect(reads).toBe(1);
+    await hook.unmount();
+  });
+
+  test("a box stopped while its page went unused re-attaches on the next interaction, not as a viewer cap", async () => {
+    let attaches = 0;
+    const client = fakeClient({
+      getStreamCapabilities: async () =>
+        attaches > 1 ? beatingCapabilities() : fakeColdCapabilities(),
+      attachViewer: async () => {
+        attaches += 1;
+        if (attaches === 1) {
+          throw new OpenGeniApiError(
+            429,
+            "the sandbox was stopped because its page went unused; interact with the page to resume it",
+          );
+        }
+        return fakeAttachResponse({ viewerIdleDrainMs: 1_800_000 });
+      },
+      heartbeatViewer: async () => ({ alive: true }),
+      detachViewer: async () => {},
+    });
+    const hook = await renderHook(
+      () =>
+        useSessionCapabilities(SESSION_ID, {
+          ...ctx,
+          client,
+          attachDesktop: true,
+          warmingPollMs: 10,
+        }),
+      undefined,
+    );
+    await flush(40);
+    expect(attaches).toBe(1);
+    expect(hook.result.current.viewerCapReached).toBe(false);
+    expect(hook.result.current.state).toBe("on-demand");
+    await actRun(() => {
+      window.dispatchEvent(new Event("keydown"));
+    });
+    await flush(40);
+    expect(attaches).toBe(2);
+    expect(hook.result.current.viewerId).not.toBeNull();
     await hook.unmount();
   });
 });

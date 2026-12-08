@@ -2,12 +2,13 @@ import {
   deleteWorkspaceIfQuiescent,
   nestedPostgresSqlState,
   safeDatabaseErrorFacts,
+  type Database,
 } from "@opengeni/db";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 
-import { dropSiteSqlDatabases, siteSqlSitesOfWorkspace } from "./site-sql/service";
 import { processTemporalScheduleCleanupClaims } from "./temporal-schedule-cleanup";
+import { processWorkspaceDeletionCleanupClaims } from "./workspace-deletion-cleanup";
 import { workspaceDeleteObserver } from "./workspace-delete-observability";
 
 export async function deleteWorkspaceForRequest(
@@ -16,16 +17,18 @@ export async function deleteWorkspaceForRequest(
     accountId: string;
     workspaceId: string;
     organizationAdministratorSubjectId?: string;
+    accountDeletionRequestId?: string;
+    beforeClosureCascade?: (tx: Database) => Promise<unknown>;
   },
 ): Promise<void> {
   const observer = workspaceDeleteObserver(deps.observability, input);
-  // Site SQL rows in Postgres cascade with the workspace; the Durable Objects
-  // holding the data do not, so note them first and drop them after.
-  const siteSqlSites = await siteSqlSitesOfWorkspace(deps, input);
   let deleted;
   try {
+    // The transaction records the workspace's objects outside Postgres (Site
+    // SQL Durable Objects, stored files), whose rows the cascade removes.
     deleted = await deleteWorkspaceIfQuiescent(deps.db, {
       ...input,
+      objectBucket: deps.objectStorage?.bucket ?? null,
       ...(observer ? { observer } : {}),
     });
   } catch (error) {
@@ -36,7 +39,7 @@ export async function deleteWorkspaceForRequest(
     if (state === "P0002") {
       throw new HTTPException(404, { message: "workspace not found" });
     }
-    if (state === "23503") {
+    if (state === "23503" && !input.accountDeletionRequestId) {
       // Retention and linked-record FKs are intentional deletion boundaries.
       // The failed transaction has rolled back: do not erase history, retry
       // the cascade, or dispatch any external schedule cleanup.
@@ -84,5 +87,15 @@ export async function deleteWorkspaceForRequest(
     },
     deleted.temporalScheduleCleanups,
   );
-  await dropSiteSqlDatabases(deps, siteSqlSites, { workspaceId: input.workspaceId });
+  // Remove them now; what fails or is not reached stays recorded and the
+  // cleanup pump retries it.
+  await processWorkspaceDeletionCleanupClaims(
+    {
+      db: deps.db,
+      settings: deps.settings,
+      objectStorage: deps.objectStorage ?? null,
+      ...(deps.observability ? { observability: deps.observability } : {}),
+    },
+    deleted.externalCleanups,
+  );
 }

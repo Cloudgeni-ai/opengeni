@@ -116,7 +116,7 @@ describe("SessionRowHoverDetails", () => {
     );
     const text = host.textContent ?? "";
     expect(text).toContain("Astra strategy takeover");
-    expect(host.querySelector("[data-slot=status-badge]")?.textContent).toBe("Running");
+    expect(host.querySelector("[data-slot=status-badge]")?.textContent).toBe("Working");
     expect(text).toContain("GPT-6 Astra");
     expect(text).toContain("Max reasoning");
     expect(host.querySelector("[data-model-vendor=openai]")).not.toBeNull();
@@ -126,7 +126,7 @@ describe("SessionRowHoverDetails", () => {
     expect(text).not.toContain("2 failed");
     expect(text).not.toContain("0 queued");
     expect(text).toContain("Maja Berg");
-    expect(text).toContain("Updated 4 min ago");
+    expect(text).toContain("Updated 4\u00a0min ago");
     expect(text).toContain(
       `Created ${formatAbsoluteTime(minutesAgo(180), { now: NOW }).replace("Today", "today")}`,
     );
@@ -223,7 +223,7 @@ describe("SessionRowHoverDetails", () => {
       }),
     );
     const text = host.textContent ?? "";
-    expect(host.querySelector("[data-slot=status-badge]")?.textContent).toBe("Idle");
+    expect(host.querySelector("[data-slot=status-badge]")?.textContent).toBe("Done");
     expect(text).not.toContain("sub-agent");
     expect(text).not.toContain("reasoning");
     expect(text).not.toMatch(/\b0\b/);
@@ -250,6 +250,21 @@ describe("SessionRowHoverDetails", () => {
     const text = host.textContent ?? "";
     expect(text).toContain("1,000+ sub-agents · 1+ need you · 3+ running");
     expect(text).not.toContain("Maja Berg");
+  });
+
+  test("an API key is named with its kind, never its id, whichever kind it was frozen as", () => {
+    const subjectId = "api_key:7dbccefa-3591-437a-81d2-6319352f124d";
+    for (const kind of ["subject", "service"] as const) {
+      const host = render(
+        entry({ createdBy: { kind, subjectId, label: "Codex operator 2026-09-11" } }),
+      );
+      const footer = host.querySelector("[data-session-hover-footer]")!;
+      expect(footer.textContent).toContain("Codex operator 2026-09-11 · API key");
+      expect(footer.textContent).not.toContain("api_key:");
+      // The bot mark stands in for a person's chip.
+      expect(footer.querySelector("[data-creator-monogram]")).toBeNull();
+      expect(footer.querySelector("svg")).not.toBeNull();
+    }
   });
 
   test("automation and Site origins appear when relevant", () => {
@@ -287,7 +302,7 @@ describe("SessionRowHoverDetails", () => {
           },
         }),
       ).textContent,
-    ).toContain("Waiting for pull_request.opened from GitHub");
+    ).toContain("Waiting for “Pull request opened” from GitHub");
     // A paused schedule, or a one-time schedule whose time passed, is not upcoming.
     expect(
       render(entry({ hasSchedules: true, hasUpcomingSchedules: false })).textContent,

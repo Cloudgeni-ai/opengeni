@@ -15,11 +15,10 @@ export const SESSION_HEADER_PARTS = [
   "access",
   "fullAccess",
   "automations",
-  "pin",
   "find",
   "machine",
   "site",
-  "slackAgent",
+  "agent",
   "model",
   "accessKey",
 ] as const;

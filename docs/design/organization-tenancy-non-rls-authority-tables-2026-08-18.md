@@ -418,6 +418,22 @@ readiness check rejects them; a later migration grants them. The exemption is
 pinned in `NON_RLS_RUNTIME_TABLES` and
 `packages/db/test/non-rls-authority-tables.test.ts`.
 
+### 2026-11-30 addendum: Entra ID single sign-on
+
+`entra_sso_connections`, `entra_sso_domains` and `entra_sso_users` (migration
+`1703_microsoft_sign_in_entra_sso.sql`, [entra-sso.md](../entra-sso.md)) are
+authentication-tier tables like `managed_accounts` and `auth_identities`. Every
+sign-in reads them by the person's email domain before any organization or
+workspace GUC exists, so an RLS predicate would be circular. Organization
+admin routes reach them only by an organization id the caller was already
+authorized for (`requireOrganizationIntegrationScope`); sign-in and the daily
+check reach them by the signed-in person's own user id and email. They hold no
+secrets: a tenant id, domain names, flags, subject ids and timestamps. The
+tables still enable and force row security with one explicit open policy per
+command (so the previous release's readiness accepts them as additive tables,
+and no grant alone exposes a row); they are listed in `FORCE_RLS_TABLES`, not
+`NON_RLS_RUNTIME_TABLES`, and the boundary is the access layer described here.
+
 ## What would change the verdict
 
 The `workspaces` and `workspace_memberships` exemptions are consequences of one

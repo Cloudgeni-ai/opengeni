@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AuthNeededItem } from "../../../timeline";
+import { addedSetupServer } from "../../../components/conversation-capability-connect";
+import { t } from "../../lib/console-text";
 import { useAppContext } from "../../app-context";
 import { apiErrorFacts, userErrorText } from "../../../ui/api-error";
 import { canAddWorkspaceIntegrations, hasWorkspacePermission } from "../../lib/permissions";
@@ -8,14 +10,21 @@ import { Input } from "../../../ui/input";
 import { Label } from "../../../ui/label";
 import { SessionCapabilityFrame } from "../../../components/session-capability-frame";
 import { PreparedMcpSetupCard } from "./prepared-mcp-setup-card";
+import { bundledServiceLogo } from "../../../connection-service-presentation";
+import {
+  MICROSOFT_DYNAMICS_CONNECTION_NAME,
+  microsoftDynamicsProductForMcpUrl,
+} from "@opengeni/contracts/microsoft-dynamics";
 
 type Props = {
   item: AuthNeededItem;
   workspaceId: string;
   sessionId: string;
   onConfigured?: (() => Promise<void>) | undefined;
-  onRegistered: (id: string, restoreFocus: boolean) => void;
+  onRegistered: (id: string, restoreFocus: boolean, openSetup?: boolean) => void;
 };
+
+export { addedSetupServer };
 
 /** A proposed URL is untrusted display data until the human submits this form.
  * Creation uses the ordinary human-only Capabilities endpoint; the existing
@@ -35,8 +44,161 @@ export function SessionCustomMcpCard(props: Props) {
         )}
       />
     );
+  if (microsoftDynamicsProductForMcpUrl(props.item.setupRequest!.endpointUrl))
+    return <MicrosoftDynamicsCard {...props} />;
   return <LegacyCustomMcpCard {...props} />;
 }
+
+/**
+ * A Microsoft Dynamics environment the person named: it is Microsoft's own
+ * service with a reviewed sign-in, so there is no server to review. Connect
+ * adds the environment and opens its sign-in at once.
+ */
+function MicrosoftDynamicsCard({ item, workspaceId, onRegistered }: Props) {
+  const context = useAppContext();
+  const proposal = item.setupRequest!;
+  const endpointUrl = proposal.endpointUrl;
+  const host = new URL(endpointUrl).hostname;
+  const [busy, setBusy] = useState(false);
+  // Whether the environment is added already isn't known until the catalog
+  // is read: no Connect before then.
+  const [checking, setChecking] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const canManage = canAddWorkspaceIntegrations(
+    context.accessContext,
+    workspaceId,
+    context.workspaceMemberIntegrationSetup,
+  );
+  const existing = async () =>
+    addedSetupServer((await context.client.listCapabilities(workspaceId)).items, endpointUrl);
+  useEffect(() => {
+    let active = true;
+    // Once added, this card is the environment's ordinary connection card.
+    void context.client
+      .listCapabilities(workspaceId)
+      .then((catalog) => {
+        const found = addedSetupServer(catalog.items, endpointUrl);
+        if (active && found) onRegistered(found.id, false);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setChecking(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [context.client, workspaceId, endpointUrl, onRegistered]);
+
+  async function connect() {
+    if (busy || checking || !canManage) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const found = await existing();
+      const id =
+        found?.id ??
+        (
+          await context.client.createCapability(workspaceId, {
+            kind: "mcp",
+            source: "manual",
+            name: MICROSOFT_DYNAMICS_CONNECTION_NAME,
+            endpointUrl,
+          })
+        ).id;
+      // The chat reads the new entry from the workspace catalog: reload it
+      // first, so the card that follows is the environment's sign-in.
+      await context.refreshWorkspaceMcpServers(workspaceId).catch(() => undefined);
+      onRegistered(id, false, true);
+    } catch (failure) {
+      // A lost response may still have added it: look again before retrying.
+      const found = await existing().catch(() => undefined);
+      if (found) {
+        await context.refreshWorkspaceMcpServers(workspaceId).catch(() => undefined);
+        onRegistered(found.id, false, true);
+        return;
+      }
+      setError(`Couldn't connect. ${userErrorText(failure)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (checking)
+    return (
+      <CheckingCapabilityCard
+        connection
+        name={MICROSOFT_DYNAMICS_CONNECTION_NAME}
+        subtitle={host}
+        logo={bundledServiceLogo({ id: "", mcpUrl: endpointUrl })}
+      />
+    );
+  return (
+    <SessionCapabilityFrame
+      name={MICROSOFT_DYNAMICS_CONNECTION_NAME}
+      subtitle={host}
+      logo={bundledServiceLogo({ id: "", mcpUrl: endpointUrl })}
+      typeLabel=""
+      description={error ?? proposal.rationale}
+      clampDescription={!error}
+      skill={false}
+      expanded={false}
+      complete={false}
+      actionLabel="Connect"
+      actionAriaLabel={`Connect ${MICROSOFT_DYNAMICS_CONNECTION_NAME}`}
+      opensDialog={false}
+      note="Sign in with your Microsoft work account."
+      onOpen={() => void connect()}
+      onClose={() => undefined}
+      busy={busy}
+      actionUnavailable={
+        canManage
+          ? undefined
+          : `Ask a workspace admin to add ${MICROSOFT_DYNAMICS_CONNECTION_NAME}. Then you can sign in here.`
+      }
+    />
+  );
+}
+
+/**
+ * A card whose state isn't known yet (a requested server whose catalog check
+ * hasn't answered, a capability before its chat's catalog loads): its name and
+ * a quiet line, never an action the check may show isn't needed.
+ */
+export function CheckingCapabilityCard({
+  name,
+  connection,
+  subtitle = "",
+  logo = null,
+}: {
+  name: string;
+  connection: boolean;
+  subtitle?: string | undefined;
+  logo?: string | null | undefined;
+}) {
+  return (
+    <SessionCapabilityFrame
+      name={name}
+      subtitle={subtitle}
+      logo={logo}
+      typeLabel=""
+      description={
+        connection
+          ? t("sessionMcpCapabilityCard.checkingConnection")
+          : t("sessionCapabilityFrame.checking")
+      }
+      skill={false}
+      expanded={false}
+      complete={false}
+      actionLabel=""
+      note=""
+      onOpen={ignore}
+      onClose={ignore}
+      pending
+    />
+  );
+}
+
+const ignore = () => undefined;
 
 function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
   const context = useAppContext();
@@ -50,19 +212,25 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
   const [error, setError] = useState<string | null>(null);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+  const chatCatalog = useRef(context.workspaceCapabilityCatalog);
+  chatCatalog.current = context.workspaceCapabilityCatalog;
+  const refreshChatCatalog = context.refreshWorkspaceMcpServers;
   useEffect(() => {
     let active = true;
     // Read-only lookup lets anyone return to the existing connection card after
     // someone adds the server; only a human who may add integrations creates it.
     void context.client
       .listCapabilities(workspaceId)
-      .then((catalog) => {
+      .then(async (catalog) => {
         if (!active) return;
-        const existing = catalog.items.find(
-          (entry) =>
-            entry.kind === "mcp" && entry.endpointUrl === proposal.endpointUrl && !entry.stale,
-        );
-        if (existing) onRegistered(existing.id, expandedRef.current);
+        const existing = addedSetupServer(catalog.items, proposal.endpointUrl);
+        if (!existing) return;
+        // Added since the chat read its catalog (in another tab or on another
+        // device): read it again first, so the card that follows is the
+        // server's own connection card with its real state, not a generic one.
+        if (!chatCatalog.current.some((entry) => entry.id === existing.id))
+          await refreshChatCatalog(workspaceId).catch(() => undefined);
+        if (active) onRegistered(existing.id, expandedRef.current);
       })
       .catch(() => {
         // Submission reads the catalog again and reports any uncertainty.
@@ -73,7 +241,7 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
     return () => {
       active = false;
     };
-  }, [context.client, workspaceId, proposal.endpointUrl, onRegistered]);
+  }, [context.client, workspaceId, proposal.endpointUrl, onRegistered, refreshChatCatalog]);
   const canManage = canAddWorkspaceIntegrations(
     context.accessContext,
     workspaceId,
@@ -103,8 +271,9 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
     try {
       // A replayed card, or an uncertain creation response, must not write a
       // second catalog row when the endpoint is already present.
-      const existing = (await context.client.listCapabilities(workspaceId)).items.find(
-        (entry) => entry.kind === "mcp" && entry.endpointUrl === url.trim() && !entry.stale,
+      const existing = addedSetupServer(
+        (await context.client.listCapabilities(workspaceId)).items,
+        url.trim(),
       );
       if (existing) {
         onRegistered(existing.id, true);
@@ -122,8 +291,9 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
       // Read back before offering a retry: the write may have committed even
       // if the response was lost. Never silently repeat an uncertain POST.
       try {
-        const matching = (await context.client.listCapabilities(workspaceId)).items.find(
-          (entry) => entry.kind === "mcp" && entry.endpointUrl === url.trim() && !entry.stale,
+        const matching = addedSetupServer(
+          (await context.client.listCapabilities(workspaceId)).items,
+          url.trim(),
         );
         if (matching) {
           onRegistered(matching.id, true);
@@ -145,6 +315,13 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
     }
   }
 
+  // The server may be added already (the card then becomes its connection
+  // card): no Review server until the catalog says it isn't. A failed read
+  // still ends the check; submitting reads again.
+  if (checking && !expanded)
+    return (
+      <CheckingCapabilityCard name={proposal.name} subtitle={item.providerDomain} connection />
+    );
   return (
     <SessionCapabilityFrame
       name={proposal.name}

@@ -15,11 +15,34 @@ type Run = {
   display_title?: string;
 };
 type Job = { status: string; conclusion: string | null; name: string; id?: number };
+type PullIdentity = {
+  head: { ref: string; repo?: { full_name?: string } | null };
+  user?: { login?: string } | null;
+};
+const VERSION_BRANCH = "changeset-release/main";
+/** The bot-authored, same-repository Version PR; only it owns Version dispatch runs. */
+/**
+ * A PR a workflow in this repository opened with its GITHUB_TOKEN (the Version
+ * PR, the pin refreshes). Such pushes start no pull_request workflows, so its
+ * PR CI is dispatched on its exact head instead.
+ */
+export function isAutomationPr(p: PullIdentity, repo: string): boolean {
+  return p.head.repo?.full_name === repo && p.user?.login === "github-actions[bot]";
+}
+export function isVersionPr(p: PullIdentity, repo: string): boolean {
+  return p.head.ref === VERSION_BRANCH && isAutomationPr(p, repo);
+}
+/**
+ * Older PR CI runs of PR `number`. Version PR CI starts by workflow_dispatch on
+ * the Version branch, which carries no PR number, so those runs belong to the
+ * PR only when the caller verified it is the Version PR (`isVersionPr`); a head
+ * branch name alone is chosen by whoever opens the PR, including forks.
+ */
 export function supersededPrRuns(
   runs: Run[],
   number: number,
   head: string,
-  branch: string,
+  versionPr: boolean,
 ): number[] {
   return runs
     .filter(
@@ -31,9 +54,7 @@ export function supersededPrRuns(
         r.status !== "completed" &&
         r.head_sha !== head &&
         ((r.event === "pull_request" && r.pull_requests?.some((p) => p.number === number)) ||
-          (r.event === "workflow_dispatch" &&
-            r.head_branch === branch &&
-            branch === "changeset-release/main")),
+          (versionPr && r.event === "workflow_dispatch" && r.head_branch === VERSION_BRANCH)),
     )
     .map((r) => r.id);
 }
@@ -83,6 +104,18 @@ function isBatchRun(run: Pick<Run, "path" | "event" | "head_branch">): boolean {
     run.path.split("@")[0] === ".github/workflows/ci.yml" &&
     run.head_branch.startsWith("batch/")
   );
+}
+/** The paths that run Agent CI on main, from its own trigger. */
+export function agentCiPaths(): string[] {
+  const workflow = Bun.YAML.parse(readFileSync(".github/workflows/agent-ci.yml", "utf8")) as {
+    on: { push: { paths: string[] } };
+  };
+  return workflow.on.push.paths;
+}
+/** Whether a PR changes a path that runs Agent CI on main. */
+export function agentChanged(paths: string[], patterns: string[] = agentCiPaths()): boolean {
+  const globs = patterns.map((pattern) => new Bun.Glob(pattern));
+  return paths.some((path) => globs.some((glob) => glob.match(path)));
 }
 export function docsOnly(paths: string[]): boolean {
   return paths.length > 0 && paths.every((p) => /^(?:docs\/.+\.mdx?|[^/]+\.md)$/.test(p));
@@ -287,7 +320,7 @@ export async function runPrCiCommand(
       live = await api(`pulls/${p.number}`);
     if (live.head.sha !== p.head.sha) throw Error("Supersession event is stale");
     const runs = await activeRuns("pr-ci.yml", `&branch=${encodeURIComponent(p.head.ref)}`);
-    for (const id of supersededPrRuns(runs, p.number, p.head.sha, p.head.ref)) {
+    for (const id of supersededPrRuns(runs, p.number, p.head.sha, isVersionPr(live, repo))) {
       if ((await api(`pulls/${p.number}`)).head.sha !== p.head.sha)
         throw Error("Head changed before cancellation");
       await api(`actions/runs/${id}/cancel`, "POST");
@@ -302,37 +335,26 @@ export async function runPrCiCommand(
       throw Error("PR CI exact-head identity changed");
     if (
       env.GITHUB_EVENT_NAME === "workflow_dispatch" &&
-      (p.head.ref !== "changeset-release/main" || env.GITHUB_SHA !== head)
+      (!isAutomationPr(p, repo) || env.GITHUB_SHA !== head)
     )
-      throw Error("Version dispatch must run its exact head");
+      throw Error("Dispatched PR CI must run the exact head of a same-repository automation PR");
     const files = await pages(`pulls/${number}/files`);
+    const paths: string[] = files.flatMap((f) => [
+      f.filename,
+      ...(f.previous_filename ? [f.previous_filename] : []),
+    ]);
     output("head", head);
     output("base", p.base.sha);
-    output(
-      "docs_only",
-      String(
-        files.length === p.changed_files &&
-          docsOnly(
-            files.flatMap((f) => [
-              f.filename,
-              ...(f.previous_filename ? [f.previous_filename] : []),
-            ]),
-          ),
-      ),
-    );
+    // An incomplete file list could hide an agent change: run it then.
+    output("agent", String(files.length !== p.changed_files || agentChanged(paths)));
+    output("docs_only", String(files.length === p.changed_files && docsOnly(paths)));
     return;
   }
   if (action === "queue-version") {
     const number = Number(env.VERSION_PR_NUMBER),
       head = env.VERSION_HEAD_SHA;
     const p = await api(`pulls/${number}`);
-    if (
-      p.state !== "open" ||
-      p.head.sha !== head ||
-      p.head.ref !== "changeset-release/main" ||
-      p.head.repo?.full_name !== repo ||
-      p.user?.login !== "github-actions[bot]"
-    )
+    if (p.state !== "open" || p.head.sha !== head || !isVersionPr(p, repo))
       throw Error("Version identity changed");
     const runs = await activeRuns("pr-ci.yml", `&branch=${encodeURIComponent(p.head.ref)}`);
     const validations = await activeRuns(
@@ -344,7 +366,7 @@ export async function runPrCiCommand(
       "workflow_runs",
     );
     for (const id of [
-      ...supersededPrRuns(runs, number, head!, p.head.ref),
+      ...supersededPrRuns(runs, number, head!, true),
       ...supersededVersionValidationRuns(validations, number, head!),
     ]) {
       if ((await api(`pulls/${number}`)).head.sha !== head)

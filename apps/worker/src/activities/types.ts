@@ -6,7 +6,6 @@ import type {
   ScheduledTaskTriggerType,
   TurnInitiator,
 } from "@opengeni/contracts";
-import type { KnowledgeSourceSyncRetirementReason } from "@opengeni/contracts/knowledge-source-sync-retirement";
 import type {
   Database,
   SessionWorkflowWakeDeliveryResult,
@@ -151,6 +150,11 @@ export type SharedActivityServices = {
   // observes that same recorded event is consulted without double-charging:
   // admission and metering are separate operations, and only metering carries
   // the idempotency key.
+  //
+  // CONCURRENCY: before each model request the worker calls `admitRun`
+  // together with its local admission reads (task usage limit, allowance,
+  // static limits), so it may be consulted for a request that a local check
+  // then refuses. The reported refusal keeps the sequential order.
   entitlements?: EntitlementsPort | null;
   // §7.6 connection-credential provider — host connection-credential provider, the WORKER half of the
   // federated-connection boundary. When set, the run's per-run credential mint
@@ -203,7 +207,7 @@ export type ActivityServices = ControlActivityServices &
 
 export type CodexCapacityWaitRef = {
   /** Absent only for Temporal histories written before provider-tagged waits. */
-  provider?: "codex" | "xai" | "claude";
+  provider?: "codex" | "xai" | "claude" | "api_key";
   waiterId: string;
   generation: number;
   nextCheckAt: string;
@@ -225,7 +229,7 @@ export type ReconcileCodexCapacityWaitInput = {
   generation: number;
   cause: "timer" | "signal" | "queue" | "recovery";
   /** Absent only for Codex waits and pre-provider-tagged workflow histories. */
-  provider?: "codex" | "xai" | "claude";
+  provider?: CodexCapacityWaitRef["provider"];
 };
 
 export type ReconcileCodexCapacityWaitResult =
@@ -313,6 +317,8 @@ export type FailSessionAttemptInput = {
    * attempt instead of terminally failing it. */
   preClaimFailure?: PreClaimFailureDetail;
   admissionFence?: SessionAdmissionFence;
+  /** Wake revision observed with `admissionFence`; omitted by older histories. */
+  admissionWakeRevision?: number;
   /** Added in v4. A claimed attempt that lost operational database access
    * before turn-start completion carries its exact immutable turn identity so
    * the DB-only control lane can recover it instead of terminally failing it. */
@@ -335,17 +341,34 @@ export type PreClaimFailureDisposition = "retryable" | "permanent" | "blocked";
 
 export type PreClaimFailureDetail = {
   disposition: PreClaimFailureDisposition;
-  code: "db_deadlock" | "db_serialization_failure" | "db_failure" | "claim_invariant";
+  /** `contract_skew`: durable data from a newer release this worker cannot
+   * read yet (rolling deploy). Retryable from the activity; the workflow makes
+   * it permanent once it outlasts PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS. */
+  code:
+    | "db_deadlock"
+    | "db_serialization_failure"
+    | "db_failure"
+    | "claim_invariant"
+    | "contract_skew";
   sqlState?: string | null;
   reason?:
     | "database_claim_rejected"
     | "initiator_membership_required"
     | "personal_resource_grant_required";
   retryPolicy?: "explicit_recheck";
+  /** Class name of the underlying error (never its message), for
+   * `claim_invariant` and `contract_skew`. */
+  errorClass?: string;
 };
 
 export const PRE_CLAIM_FAILURE_TYPE = "OpenGeniPreClaimFailure";
 export const PRE_CLAIM_FAILURE_MESSAGE = "Agent turn admission failed before attempt claim.";
+/**
+ * How long a session keeps retrying admission that fails only because this
+ * release cannot read data a newer one wrote. A rolling deploy replaces every
+ * turn worker well within it; past it the failure is recorded as permanent.
+ */
+export const PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS = 30 * 60_000;
 
 export type PostClaimDatabaseRecoveryDetail = {
   turnId: string;
@@ -409,6 +432,15 @@ export type RecoverDispatchResult =
 export const ESCAPED_MCP_TIMEOUT_RECOVERY_FAILURE_TYPE = "EscapedMcpTimeoutRecoveryFailure";
 export const ESCAPED_MCP_TIMEOUT_RECOVERY_FAILURE_MESSAGE =
   "MCP request timeout recovery checkpoint failed before model request";
+
+/**
+ * A session control activity failed against a session whose execution is
+ * closed (archived, being archived, or an imported read-only copy). The
+ * database refuses the write on every retry, so the activity ends with this
+ * non-retryable failure and the session workflow closes instead of retrying.
+ */
+export const SESSION_READ_ONLY_FAILURE_TYPE = "SessionReadOnlyFailure";
+export const SESSION_READ_ONLY_FAILURE_MESSAGE = "Session is read-only";
 
 export type EscapedMcpTimeoutRecoveryDetail = {
   turnId: string;
@@ -538,6 +570,8 @@ export type DispatchScheduledTaskRunInput = {
 
 export type DispatchScheduledTaskRunResult =
   | { action: "deleted" }
+  /** An App data sync run, queued for the API's executor (no model run). */
+  | { action: "handed_off"; runId: string }
   | {
       action: "blocked";
       runId?: string;
@@ -545,13 +579,17 @@ export type DispatchScheduledTaskRunResult =
       /** Present when the occurrence was refused as a visible run receipt. */
       refusal?: import("@opengeni/contracts").ScheduledTaskAdmissionRefusal;
       reason:
+        | "account_denied"
         | "insufficient_credits"
         | "allowance_exhausted"
         | "monthly_model_cost_limit"
         | "monthly_agent_run_limit"
         | "session_usage_limit"
+        | "owner_only_event"
         | "malformed_manual_trigger"
         | "scheduled_task_paused"
+        /** A clock fire merged into a catch-up run or into the same local time's fire. */
+        | "scheduled_fire_merged"
         | "scheduled_authority_exhausted"
         | "scheduled_run_terminal"
         | "scheduled_execution_unrepresentable"
@@ -561,7 +599,6 @@ export type DispatchScheduledTaskRunResult =
         | "machine_enrollment_inactive"
         | "rig_version_unavailable"
         | "scheduled_model_unavailable"
-        | KnowledgeSourceSyncRetirementReason
         | "incident_preflight_metadata_missing"
         | "incident_responder_under_capable"
         | "incident_data_source_unsuitable";

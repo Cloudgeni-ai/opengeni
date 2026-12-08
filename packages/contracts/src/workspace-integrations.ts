@@ -7,6 +7,7 @@ import {
   NotificationLink,
   NotificationUndeliveredReason,
   NotificationUrgency,
+  TurnUsage,
   type TurnInitiator,
   type TurnInitiatorContext,
 } from "./index";
@@ -147,6 +148,10 @@ export const OrganizationWebhookEventType = WorkspaceWebhookEventType.exclude([
   "usage.period_reset",
   "session.agentCall.ringing",
   "session.agentCall.settled",
+  "app.record.added",
+  "app.record.changed",
+  "app.record.removed",
+  "app.sql.changed",
 ]);
 export type OrganizationWebhookEventType = z.infer<typeof OrganizationWebhookEventType>;
 const OrganizationEventTypes = /* @__PURE__ */ defineSchema(() =>
@@ -157,6 +162,10 @@ const OrganizationEventTypes = /* @__PURE__ */ defineSchema(() =>
     .refine((types) => types.every((type) => !type.startsWith("usage.")), {
       message:
         "Organization webhooks accept session events only; subscribe to usage events on a workspace webhook.",
+    })
+    .refine((types) => types.every((type) => !type.startsWith("app.")), {
+      message:
+        "Organization webhooks accept session events only; subscribe to app events on a workspace webhook.",
     })
     .transform((types) => [...new Set(types)]),
 );
@@ -288,7 +297,15 @@ export const SessionWorkspaceWebhookEvent = /* @__PURE__ */ defineSchema(() =>
         link: z.lazy(() => NotificationLink).optional(),
         urgency: z.lazy(() => NotificationUrgency).optional(),
         replaced: primitives.optionalBoolean,
+        /**
+         * `session.notification.posted`: the Opengeni subject it is for. A
+         * notice to the person the session works for names that person (the
+         * turn's initiating human, or outside a turn the session's person),
+         * like the inbox; absent when it is for nobody. On `withdrawn`, only
+         * a targeted withdrawal names one; without it every copy goes.
+         */
         recipientSubjectId: z.string().optional(),
+        /** Who it comes from: the person the session works for. */
         sender: z.object({ subjectId: primitives.string, label: primitives.string }).optional(),
         /** Present when Opengeni notified no one, so the receiver may deliver it. */
         undeliveredReason: z.lazy(() => NotificationUndeliveredReason).optional(),
@@ -298,6 +315,12 @@ export const SessionWorkspaceWebhookEvent = /* @__PURE__ */ defineSchema(() =>
         callerLabel: z.string().optional(),
         ringUntil: z.string().optional(),
         outcome: z.enum(["answered", "declined", "missed", "cancelled"]).optional(),
+        /**
+         * Turn events (`turn.completed`, `turn.failed`, `turn.cancelled`,
+         * `turn.superseded`): the Opengeni credits the turn charged, as on
+         * the event's payload. Absent on deliveries from before it existed.
+         */
+        usage: z.lazy(() => TurnUsage).optional(),
       })
       .passthrough(),
   }),
@@ -337,6 +360,54 @@ export const WorkspaceUsageWebhookEvent = /* @__PURE__ */ defineSchema(() =>
 );
 export type WorkspaceUsageWebhookEvent = z.infer<typeof WorkspaceUsageWebhookEvent>;
 /**
+ * App data changes (workspace webhooks only): a record added, changed or
+ * removed in an App's collection, or an App SQL write. `data.record` carries
+ * the record when everyone who can open the App may read it and it is small;
+ * otherwise `recordWithheld` or `recordTruncated` is set.
+ */
+export const WorkspaceAppWebhookEvent = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    lane: z.literal("workspace").default("workspace"),
+    id: primitives.uuid,
+    type: z.enum([
+      "app.record.added",
+      "app.record.changed",
+      "app.record.removed",
+      "app.sql.changed",
+    ]),
+    workspaceId: primitives.uuid,
+    workspace: z
+      .object({
+        id: primitives.uuid,
+        externalSource: primitives.nullableString,
+        externalId: primitives.nullableString,
+      })
+      .optional(),
+    sessionId: z.null().optional(),
+    turnId: z.null().optional(),
+    occurredAt: primitives.string,
+    data: z
+      .object({
+        appId: primitives.uuid,
+        collection: z.string().optional(),
+        change: z.enum(["added", "changed", "removed"]).optional(),
+        recordId: z.string().optional(),
+        recordKey: z.string().optional(),
+        version: z.number().int().optional(),
+        record: z.record(z.string(), z.unknown()).optional(),
+        recordWithheld: z.boolean().optional(),
+        recordTruncated: z.boolean().optional(),
+        query: z.string().optional(),
+        rowsWritten: z.number().int().optional(),
+        chainDepth: z.number().int().optional(),
+        automationId: z.string().optional(),
+        automationRunId: z.string().optional(),
+      })
+      .passthrough(),
+  }),
+);
+export type WorkspaceAppWebhookEvent = z.infer<typeof WorkspaceAppWebhookEvent>;
+/**
  * "Send test event": proves the endpoint is reachable and verifies the
  * signature. It names the workspace but no session, turn or sequence.
  */
@@ -361,7 +432,12 @@ export const WorkspaceTestWebhookEvent = /* @__PURE__ */ defineSchema(() =>
 );
 export type WorkspaceTestWebhookEvent = z.infer<typeof WorkspaceTestWebhookEvent>;
 export const WorkspaceWebhookEvent = /* @__PURE__ */ defineSchema(() =>
-  z.union([SessionWorkspaceWebhookEvent, WorkspaceUsageWebhookEvent, WorkspaceTestWebhookEvent]),
+  z.union([
+    SessionWorkspaceWebhookEvent,
+    WorkspaceUsageWebhookEvent,
+    WorkspaceAppWebhookEvent,
+    WorkspaceTestWebhookEvent,
+  ]),
 );
 export type WorkspaceWebhookEvent = z.infer<typeof WorkspaceWebhookEvent>;
 
@@ -406,6 +482,65 @@ export const GetWorkspaceCredentialProviderResponse = /* @__PURE__ */ defineSche
 export type GetWorkspaceCredentialProviderResponse = z.infer<
   typeof GetWorkspaceCredentialProviderResponse
 >;
+
+/**
+ * The IAM role a workspace's agent commands assume. Opengeni generates
+ * `externalId` when the role is first saved; put it in the role's trust policy.
+ */
+export const WorkspaceAwsRole = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      workspaceId: primitives.uuid,
+      roleArn: primitives.string,
+      externalId: primitives.string,
+      region: primitives.string.nullable(),
+      durationSeconds: z.number().int().nullable(),
+      enabled: primitives.boolean,
+      createdAt: primitives.string,
+      updatedAt: primitives.string,
+    })
+    .strict(),
+);
+export type WorkspaceAwsRole = z.infer<typeof WorkspaceAwsRole>;
+
+export const PutWorkspaceAwsRoleRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      roleArn: primitives.string
+        .trim()
+        .max(2048)
+        .regex(/^arn:aws(?:-cn|-us-gov)?:iam::\d{12}:role\/[\w+=,.@/-]{1,512}$/u, {
+          message: "Use an IAM role ARN, like arn:aws:iam::123456789012:role/opengeni-agent",
+        }),
+      /** AWS_REGION for agent commands and the regional STS endpoint. */
+      region: primitives.string
+        .trim()
+        .max(64)
+        .regex(/^[a-z]{2}(?:-[a-z]+)+-\d{1,2}$/u, {
+          message: "Use an AWS region name, like eu-north-1",
+        })
+        .nullable()
+        .optional(),
+      /** Credential lifetime; must not exceed the role's maximum session duration. */
+      durationSeconds: z.number().int().min(900).max(43200).nullable().optional(),
+      enabled: primitives.optionalBoolean,
+    })
+    .strict(),
+);
+export type PutWorkspaceAwsRoleRequest = z.input<typeof PutWorkspaceAwsRoleRequest>;
+
+/** `enabled` on the deployment: OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED. */
+export const GetWorkspaceAwsRoleResponse = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({ awsRole: WorkspaceAwsRole.nullable(), deploymentEnabled: primitives.boolean })
+    .strict(),
+);
+export type GetWorkspaceAwsRoleResponse = z.infer<typeof GetWorkspaceAwsRoleResponse>;
+
+export const PutWorkspaceAwsRoleResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ awsRole: WorkspaceAwsRole }).strict(),
+);
+export type PutWorkspaceAwsRoleResponse = z.infer<typeof PutWorkspaceAwsRoleResponse>;
 
 export const OrganizationCredentialProvider = /* @__PURE__ */ defineSchema(() =>
   WorkspaceCredentialProvider.omit({

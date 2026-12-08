@@ -1,6 +1,7 @@
 import { AZURE_LIVE_MODEL_ID } from "../azure-live";
 import { billingOriginForAccessGrant } from "../access-grant-rls";
 import { elevenLabsKeyAvailable, realtimeVoiceOptions } from "../realtime-websocket";
+import { isNativeIosRequest, purchaseRefusalMessage } from "../http/native-purchase-presentation";
 import {
   createRealtimeVoiceBilling,
   checkOwnSubscriptionPlan,
@@ -12,7 +13,11 @@ import {
   resolveMemberExecutionDefault,
   MissingPermissionRefusal,
 } from "@opengeni/core";
-import { withDirectModelProviders, workspaceModelCompactionPolicy } from "@opengeni/config";
+import {
+  creditBillingActive,
+  withDirectModelProviders,
+  workspaceModelCompactionPolicy,
+} from "@opengeni/config";
 import {
   getWorkspaceSettings,
   listConnectionsMetadata,
@@ -27,7 +32,11 @@ import {
   type WorkspaceCustomModelProviderKind,
 } from "@opengeni/db";
 import { CLAUDE_CONNECTION_KINDS, type ClaudeConnectionCatalog } from "@opengeni/config";
-import { SessionControlConflictError, WorkspacePauseTimerInputError } from "@opengeni/db";
+import {
+  markWorkspaceManagedByApiKey,
+  SessionControlConflictError,
+  WorkspacePauseTimerInputError,
+} from "@opengeni/db";
 import { updateWorkspaceSettingsWithToolDefaults } from "@opengeni/db/workspace-tool-defaults";
 import {
   evaluateWorkspaceModelPolicy,
@@ -76,6 +85,7 @@ import {
   WorkspaceRealtimeModelCatalogResponse,
   WorkspaceInferenceControlRequest,
   Workspace,
+  WorkspaceListPage,
   WorkspaceMember,
   workspaceControlUtf8Bytes,
   stableJson,
@@ -84,7 +94,10 @@ import {
   type WorkspaceMemberCandidate,
   type WorkspaceMember as WorkspaceMemberValue,
 } from "@opengeni/contracts";
-import { loadWorkspaceCodexCatalogReadiness } from "@opengeni/core";
+import {
+  loadWorkspaceCodexCatalogReadiness,
+  releaseAdmissionBlocksAfterAccessChange,
+} from "@opengeni/core";
 import { REGION_RESTRICTED, REGION_RESTRICTED_MESSAGE } from "@opengeni/contracts";
 import {
   allWorkspacePermissions,
@@ -116,6 +129,12 @@ import {
   replayWorkspaceGatewayCustomModelCreate,
   replayWorkspaceOpenRouterCustomModelCreate,
   listWorkspacesForSubject,
+  listWorkspacePage,
+  pageWorkspaceList,
+  WORKSPACE_PAGE_MAX_LIMIT,
+  WorkspacePageCursorError,
+  type WorkspacePage,
+  type WorkspacePageSource,
   nestedPostgresSqlState,
   removeWorkspaceMember,
   requireWorkspace,
@@ -170,7 +189,7 @@ import {
   resolveDefaultSessionModelForSelections,
   resolveWorkspaceModelSelection,
 } from "@opengeni/core";
-import { requireLimit } from "@opengeni/core";
+import { ClassifiedRefusal, requireLimit } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
 import {
   assertWorkspaceMemberRemovable,
@@ -182,6 +201,7 @@ import { boundedLimit } from "../http/common";
 import { ApiHttpError } from "../http/api-error";
 import { browserSseDeliveryOptions, sseWorkspaceControlStream } from "../http/sse";
 import { projectWorkspaceModelCatalog, withRegionAvailability } from "../model-catalog";
+import { ownSubscriptionPlanNeeded, withOwnSubscriptionPlan } from "../own-subscription-plan";
 import { deleteWorkspaceForRequest } from "../workspace-deletion";
 import { workspaceControlEventVisibility } from "../workspace-control-visibility";
 import {
@@ -207,6 +227,8 @@ import {
 import { AddExternalWorkspaceMemberRequest } from "@opengeni/contracts/external-identities";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { parseRequestBody, parseRequestJson, readRequestJson } from "../http/request-body";
+import { requireAiProcessingConsent } from "./ai-processing-consent";
+import { liveStreamSignal } from "../http/server-drain";
 import { workspaceXaiOperationAvailable } from "../xai-subscription-core";
 
 export function canonicalWorkspacePolicyModelIds(
@@ -339,6 +361,22 @@ async function workspaceCodexRealtimeReady(
   return candidates.length > 0;
 }
 
+/**
+ * `limit` and `cursor` of a workspace list page. A limit above
+ * WORKSPACE_PAGE_MAX_LIMIT returns a page of that many; the cursor goes on.
+ */
+function workspacePageRequest(
+  limit: string | undefined,
+  cursor: string | undefined,
+): { limit?: number; cursor: string | null } {
+  if (limit !== undefined && !/^[1-9]\d{0,15}$/u.test(limit))
+    throw new HTTPException(400, {
+      message: "limit must be a positive integer",
+    });
+  const size = limit === undefined ? undefined : Math.min(Number(limit), WORKSPACE_PAGE_MAX_LIMIT);
+  return { ...(size === undefined ? {} : { limit: size }), cursor: cursor || null };
+}
+
 export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/external-members", async (c) => {
     // Validate at the HTTP boundary so a malformed body is a 400, not a raw
@@ -363,12 +401,59 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.get("/v1/workspaces", async (c) => {
     const context = await requireAccessContext(c, deps);
+    // `view=page`, a `limit` or a `cursor` returns one bounded page and a
+    // cursor; without them the historical complete array stays for older
+    // clients. Query parameters rather than a new path are deliberate: an
+    // older API ignores them and answers with its array, which clients accept
+    // as the whole list.
+    const pageView =
+      c.req.query("view") === "page" ||
+      c.req.query("limit") !== undefined ||
+      c.req.query("cursor") !== undefined;
+    const pageRequest = pageView
+      ? workspacePageRequest(c.req.query("limit"), c.req.query("cursor"))
+      : null;
+    const respondPage = (page: WorkspacePage) =>
+      c.json(
+        WorkspaceListPage.parse({
+          workspaces: page.workspaces.map((workspace) => Workspace.parse(workspace)),
+          nextCursor: page.nextCursor,
+        }),
+      );
+    const pageFrom = async (source: WorkspacePageSource) => {
+      try {
+        return respondPage(await listWorkspacePage(deps.db, { source, ...pageRequest }));
+      } catch (error) {
+        if (error instanceof WorkspacePageCursorError)
+          throw new HTTPException(400, { message: error.message, cause: error });
+        throw error;
+      }
+    };
     const externalWorkspaces = await listExternalActorWorkspaces(context, deps);
-    if (externalWorkspaces !== null)
+    if (externalWorkspaces !== null) {
+      if (pageRequest) {
+        try {
+          return respondPage(pageWorkspaceList(externalWorkspaces, pageRequest));
+        } catch (error) {
+          if (error instanceof WorkspacePageCursorError)
+            throw new HTTPException(400, { message: error.message, cause: error });
+          throw error;
+        }
+      }
       return c.json(externalWorkspaces.map((workspace) => Workspace.parse(workspace)));
+    }
     const accountScopedAuthority = accountScopedApiKeyWorkspaceAuthority(context);
     if (accountScopedAuthority) {
-      if (!hasPermission(accountScopedAuthority.permissions, "workspace:read")) return c.json([]);
+      if (!hasPermission(accountScopedAuthority.permissions, "workspace:read"))
+        return pageRequest ? respondPage({ workspaces: [], nextCursor: null }) : c.json([]);
+      if (pageRequest) {
+        const scope = accountScopedAuthority.workspaceScope;
+        return await pageFrom({
+          kind: "organization",
+          accountId: accountScopedAuthority.accountId,
+          workspaceIds: scope.kind === "all" ? null : scope.workspaceIds,
+        });
+      }
       return c.json(
         (await listSharedWorkspacesForAccount(deps.db, accountScopedAuthority.accountId))
           .filter((workspace) =>
@@ -385,17 +470,47 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       ),
     ];
     if (readableWorkspaceIds.length > 0) {
+      if (pageRequest) return await pageFrom({ kind: "ids", workspaceIds: readableWorkspaceIds });
       const workspaces = await Promise.all(
         readableWorkspaceIds.map((workspaceId) => requireWorkspace(deps.db, workspaceId)),
       );
       return c.json(workspaces.map((workspace) => Workspace.parse(workspace)));
     }
+    if (pageRequest) return await pageFrom({ kind: "subject", subjectId: context.subjectId });
     return c.json(
       (await listWorkspacesForSubject(deps.db, context.subjectId)).map((workspace) =>
         Workspace.parse(workspace),
       ),
     );
   });
+
+  /**
+   * A workspace an organization API key creates is managed by the product
+   * that holds the key: Opengeni Console lists it, and its end users'
+   * sessions there are reviewable by the organization's owners and admins.
+   * A marker only; failing to write it never fails the creation.
+   */
+  async function markProductManagedWorkspace(
+    routeDeps: ApiRouteDeps,
+    context: AccessContext,
+    accountId: string,
+    workspaceId: string,
+  ): Promise<void> {
+    if (!context.subjectId.startsWith("api_key:")) return;
+    const apiKeyId = context.subjectId.slice("api_key:".length);
+    try {
+      await markWorkspaceManagedByApiKey(routeDeps.db, {
+        accountId,
+        workspaceId,
+        apiKeyId: /^[0-9a-f-]{36}$/i.test(apiKeyId) ? apiKeyId : null,
+      });
+    } catch (error) {
+      console.warn("[console] could not mark a key-created workspace as managed", {
+        workspaceId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 
   app.put("/v1/workspaces/external", async (c) => {
     const context = await requireAccessContext(c, deps);
@@ -416,7 +531,11 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         }
         const authority = accountScopedApiKeyWorkspaceAuthority(context);
         if (authority && !organizationWorkspaceInScope(authority.workspaceScope, existing.id))
-          throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+          throw new ClassifiedRefusal(
+            403,
+            "workspace is outside organization key scope",
+            "organization_key_workspace_out_of_scope",
+          );
         return c.json(
           EnsureWorkspaceResponse.parse({
             workspace: existing,
@@ -443,13 +562,20 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         maxWorkspacesPerAccount: workspaceLimit(deps),
       });
       const response = EnsureWorkspaceResponse.parse(result);
+      if (result.created) {
+        await markProductManagedWorkspace(deps, context, payload.accountId, result.workspace.id);
+      }
       const authority = accountScopedApiKeyWorkspaceAuthority(context);
       if (
         !result.created &&
         authority &&
         !organizationWorkspaceInScope(authority.workspaceScope, result.workspace.id)
       )
-        throw new HTTPException(403, { message: "workspace is outside organization key scope" });
+        throw new ClassifiedRefusal(
+          403,
+          "workspace is outside organization key scope",
+          "organization_key_workspace_out_of_scope",
+        );
       return result.created ? c.json(response, 201) : c.json(response);
     } catch (error) {
       if (error instanceof WorkspaceExternalIdentityConflictError) {
@@ -494,6 +620,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
           : {}),
         maxWorkspacesPerAccount: workspaceLimit(deps),
       });
+      await markProductManagedWorkspace(deps, context, accountId, workspace.id);
       // Setup keys already have canonical same-organization workspace access.
       // Do not widen that ceiling with an all-permissions creator membership.
       if (
@@ -736,6 +863,14 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
             organizationProviderKinds: [...providerKinds, "openai", "azure_openai"],
           })
         : undefined;
+    // Whether this organization's plan includes its own subscriptions, and if
+    // not, the plan that does. A failed read marks nothing: admission still
+    // refuses with Upgrade, so a hint is never worth failing the catalog.
+    const ownSubscriptionPlan = ownSubscriptionPlanNeeded(
+      deps.db,
+      resolvedCatalog.settings,
+      grant.accountId,
+    ).catch(() => null);
     const workspaceConnectionsRead = catalogInputs?.then((inputs) => inputs.workspaceConnections);
     // The original promise remains in the catalog batch. On failure the
     // restrictions keep their standalone read rather than mask its error.
@@ -961,7 +1096,11 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       }
     }
     c.header("cache-control", "private, no-store");
-    return c.json(WorkspaceModelCatalogResponse.parse(catalog));
+    return c.json(
+      WorkspaceModelCatalogResponse.parse(
+        withOwnSubscriptionPlan(catalog, selections, await ownSubscriptionPlan),
+      ),
+    );
   });
 
   app.get("/v1/workspaces/:workspaceId/gateway-custom-models", async (c) => {
@@ -1379,6 +1518,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       organizationDefaults,
       residencySettings,
       subscriptionAdmission,
+      ios,
     ] = await Promise.all([
       workspaceCodexRealtimeReady(deps, grant, workspaceId),
       workspaceXaiOperationAvailable(deps.db, deps.settings, {
@@ -1398,6 +1538,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       billingOriginForAccessGrant(deps, grant).then((origin) =>
         checkOwnSubscriptionPlan(deps, grant.accountId, origin),
       ),
+      isNativeIosRequest(c, deps),
     ]);
     const availability = (
       credentialReady: boolean,
@@ -1458,8 +1599,9 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
             ? { available: true, unavailableReason: null, unavailableCode: null }
             : {
                 available: false,
-                unavailableReason:
-                  creditStanding === "promotional_only"
+                unavailableReason: ios
+                  ? "Live voice isn't available for this organization."
+                  : creditStanding === "promotional_only"
                     ? "Promotional credits don't cover live voice. Add credits to use it."
                     : "Add credits to use live voice",
                 unavailableCode: "insufficient_credits",
@@ -1475,7 +1617,12 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         ...(!subscriptionAdmission.allowed
           ? {
               available: false,
-              unavailableReason: subscriptionAdmission.message,
+              unavailableReason: purchaseRefusalMessage(
+                subscriptionAdmission.code,
+                subscriptionAdmission.message,
+                "live voice",
+                ios,
+              ),
               unavailableCode: subscriptionAdmission.code,
             }
           : {}),
@@ -1490,7 +1637,12 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         ...(!subscriptionAdmission.allowed
           ? {
               available: false,
-              unavailableReason: subscriptionAdmission.message,
+              unavailableReason: purchaseRefusalMessage(
+                subscriptionAdmission.code,
+                subscriptionAdmission.message,
+                "live voice",
+                ios,
+              ),
               unavailableCode: subscriptionAdmission.code,
             }
           : {}),
@@ -1536,6 +1688,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       const inherited = resolveRealtimeVoiceSettings(null, organizationDefaults, model.id);
       return {
         ...model,
+        incomingPreparation: model.id === "gpt-live-1-boulder-alpha",
         ...realtimeVoiceOptions(model.id),
         ...(saved ? { workspaceVoiceSettings: saved } : {}),
         ...(inherited ? { organizationVoiceSettings: inherited } : {}),
@@ -1634,6 +1787,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       await c.req.json().catch(() => null),
       { status: 400, message: "invalid workspace inference-control request" },
     );
+    if (parsed.action === "resume") await requireAiProcessingConsent(c, deps);
     return c.json(
       await controlHumanWorkspace(
         {
@@ -1695,7 +1849,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       deps.bus,
       workspaceId,
       after,
-      c.req.raw.signal,
+      liveStreamSignal(c),
       {
         ...browserSseDeliveryOptions(c.req.query("transport")),
         observability: deps.observability,
@@ -1821,6 +1975,15 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     } catch (error) {
       rethrowWorkspaceMemberCandidateError(error);
     }
+    // Restored access lets that person's saved messages start by themselves.
+    await releaseAdmissionBlocksAfterAccessChange(
+      {
+        db: deps.db,
+        requestSessionWorkflowWakeDispatch: () =>
+          deps.workflowClient.requestSessionWorkflowWakeDispatch(),
+      },
+      { accountId: grant.accountId, workspaceId, change: "membership" },
+    );
     const members = await listWorkspacePeople(deps, workspaceId);
     const member = members.find((addedMember) => addedMember.subjectId === subjectId);
     if (!member) {
@@ -1866,6 +2029,15 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     } catch (error) {
       rethrowWorkspaceMemberCandidateError(error);
     }
+    // Restored access lets that person's saved messages start by themselves.
+    await releaseAdmissionBlocksAfterAccessChange(
+      {
+        db: deps.db,
+        requestSessionWorkflowWakeDispatch: () =>
+          deps.workflowClient.requestSessionWorkflowWakeDispatch(),
+      },
+      { accountId: grant.accountId, workspaceId, change: "membership" },
+    );
     const members = await listWorkspacePeople(deps, workspaceId);
     const member = members.find((candidate) => candidate.subjectId === subjectId);
     if (!member) {
@@ -1920,6 +2092,7 @@ async function workspaceModelPolicyResponse(
     source: layers.workspace ? "workspace" : layers.organization ? "organization" : "none",
     organization: layers.organization,
     allowCreditModels: layers.allowCreditModels,
+    creditBilling: creditBillingActive(deps.settings),
   });
 }
 

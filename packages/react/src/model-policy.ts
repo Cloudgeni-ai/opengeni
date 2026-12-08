@@ -10,7 +10,13 @@ import {
   isClaudeSubscriptionModelId,
   isClaudeSubscriptionProviderId,
 } from "@opengeni/contracts/claude-subscription-model-ids";
-import type { ClientModel, ReasoningEffort, WorkspaceModelCatalogModel } from "@opengeni/sdk";
+import type {
+  ClientModel,
+  DefaultModelSelection,
+  LatencyMode,
+  ReasoningEffort,
+  WorkspaceModelCatalogModel,
+} from "@opengeni/sdk";
 import { type OpenGeniText } from "./messages/runtime";
 import { regionRestrictedText } from "./inference-region";
 
@@ -189,10 +195,25 @@ export function labelLatencyMode(t: OpenGeniText, mode: LatencyModeId): string {
 }
 
 export function labelReasoningEffort(t: OpenGeniText, effort: ReasoningEffort): string {
-  if (effort === "xhigh") {
-    return t("modelPolicy.extraHigh");
+  switch (effort) {
+    case "none":
+      return t("modelPolicy.effortNone");
+    case "minimal":
+      return t("modelPolicy.effortMinimal");
+    case "low":
+      return t("modelPolicy.effortLow");
+    case "medium":
+      return t("modelPolicy.effortMedium");
+    case "high":
+      return t("modelPolicy.effortHigh");
+    case "xhigh":
+      return t("modelPolicy.extraHigh");
+    case "max":
+      return t("modelPolicy.effortMax");
+    default:
+      // A level newer than this client still reads as a word.
+      return String(effort).slice(0, 1).toUpperCase() + String(effort).slice(1);
   }
-  return effort.slice(0, 1).toUpperCase() + effort.slice(1);
 }
 
 /** Payment prompts must use cost policy, never the presentation group. */
@@ -300,7 +321,9 @@ export function advancedSourceSummary(t: OpenGeniText, model: ClientModel): stri
   if (source.kind === "deployment") {
     return source.mechanism === "azure_ad_bearer"
       ? t("modelPolicy.deploymentAzureIdentity")
-      : t("modelPolicy.deploymentApiKey");
+      : source.mechanism === "aws_iam"
+        ? t("modelPolicy.deploymentAwsIdentity")
+        : t("modelPolicy.deploymentApiKey");
   }
   return null;
 }
@@ -389,12 +412,52 @@ function withoutTrailingQualifiers(name: string): string {
 }
 
 /**
+ * "Needs Pro": the plan an own-subscription model waits for, named from the
+ * catalog's `requiredPlan`; null when the model can run or the list has no
+ * plan facts (older servers, client-config lists).
+ */
+export function requiredPlanHint(
+  t: OpenGeniText,
+  model: ClientModel,
+  { showPurchasePrompts = true }: { showPurchasePrompts?: boolean | undefined } = {},
+): string | null {
+  const plan = (model as Partial<Pick<WorkspaceModelCatalogModel, "requiredPlan">>).requiredPlan;
+  return plan
+    ? showPurchasePrompts
+      ? t("modelPolicy.needsPlan", { plan: plan.label })
+      : t("modelPolicy.notOnCurrentPlan")
+    : null;
+}
+
+export function modelFundingHint(
+  t: OpenGeniText,
+  model: ClientModel,
+  { showPurchasePrompts = true }: { showPurchasePrompts?: boolean | undefined } = {},
+): string | undefined {
+  const funding = (model as Partial<Pick<WorkspaceModelCatalogModel, "creditFunding">>)
+    .creditFunding;
+  return (
+    requiredPlanHint(t, model, { showPurchasePrompts }) ??
+    (funding === "promotional"
+      ? showPurchasePrompts
+        ? t("modelPolicy.freeCredits")
+        : undefined
+      : funding === "general"
+        ? t("modelPolicy.usesCredits")
+        : funding === "unavailable"
+          ? t(showPurchasePrompts ? "modelPolicy.needsCredits" : "modelPolicy.unavailable")
+          : undefined)
+  );
+}
+
+/**
  * Older published Site hosts list bare `{ id }` rows. A row without readiness
  * or availability is one the server offers, so it is ready and selectable.
  */
 export function projectPickerRows(
   t: OpenGeniText,
   models: WorkspaceModelCatalogModel[],
+  options: { showPurchasePrompts?: boolean | undefined } = {},
 ): PickerModelRow[] {
   const rows = models
     .filter((catalog) => (catalog.credentialReadiness?.status ?? "ready") === "ready")
@@ -408,14 +471,9 @@ export function projectPickerRows(
         billingClass,
         billingClassLabel: billingClassLabel(t, billingClass),
         selectable,
-        fundingHint:
-          catalog.creditFunding === "promotional"
-            ? t("modelPolicy.freeCredits")
-            : catalog.creditFunding === "general"
-              ? t("modelPolicy.usesCredits")
-              : catalog.creditFunding === "unavailable"
-                ? t("modelPolicy.needsCredits")
-                : undefined,
+        // An own subscription the organization's plan doesn't include stays
+        // selectable; the row names the plan it needs ("Needs Pro").
+        fundingHint: modelFundingHint(t, catalog, options),
         unavailableReason: selectable
           ? null
           : availabilityReasonLabel(t, catalog.availability?.reason ?? null),
@@ -645,3 +703,81 @@ export function groupPickerRowsByBillingClass<TCatalog extends ClientModel>(
   return groups;
 }
 export { modelDisplayName, modelVendor } from "@opengeni/sdk/model-display";
+
+/**
+ * Connection- and subscription-owned product ids: workspace/organization
+ * Gateway, OpenRouter, Opper, Claude and direct-provider models, Codex and SuperGrok.
+ * An existing session may keep running a retained definition the catalog no
+ * longer lists, so only the API's refusal can say these are unavailable.
+ */
+const CONNECTION_OWNED_MODEL_ID = /^(?:codex|supergrok|(?:workspace|organization)-[a-z0-9-]+)\//;
+
+/**
+ * Is this deployment-catalog model absent from the loaded workspace catalog?
+ * The catalog lists every deployment model a new message may use, so absence
+ * means it was retired or removed and the API refuses it with
+ * `details.code: "model_unavailable"`. Connection-owned ids are left to that
+ * refusal. Unknown until the catalog has loaded; a refresh judges against the
+ * previous list.
+ */
+export function sessionModelMissingFromCatalog(input: {
+  model: string;
+  models: readonly Pick<ClientModel, "id" | "aliases">[];
+  error: string | null;
+}): boolean {
+  if (input.error !== null || input.models.length === 0) return false;
+  if (CONNECTION_OWNED_MODEL_ID.test(input.model)) return false;
+  return !input.models.some(
+    (candidate) => candidate.id === input.model || candidate.aliases?.includes(input.model),
+  );
+}
+
+export type UnavailableModelReplacement = {
+  model: string;
+  label: string;
+  reasoningEffort: ReasoningEffort;
+  /** Set only when the session's speed is not runnable on the replacement. */
+  latencyMode: LatencyMode | null;
+};
+
+/** Services the person or workspace connected rank ahead of other fallbacks. */
+const CONNECTED_BILLING_CLASSES = new Set([
+  "codex_subscription",
+  "supergrok_subscription",
+  "byok",
+  "external",
+]);
+
+/**
+ * The composer selection offered in place of an unavailable session model:
+ * the server-resolved default when selectable, else a selectable connected
+ * service, else the first selectable model in picker order. Applies only to
+ * the next message; accepted turns and history keep their frozen model.
+ */
+export function unavailableModelReplacement(input: {
+  rows: readonly PickerModelRow<ClientModel>[];
+  defaultSelection: DefaultModelSelection | null;
+  latencyMode: LatencyMode;
+}): UnavailableModelReplacement | null {
+  const selectable = input.rows.filter((row) => row.selectable);
+  const resolved = input.defaultSelection
+    ? findPickerRow(selectable, input.defaultSelection.model)
+    : undefined;
+  const row =
+    resolved ??
+    selectable.find((candidate) => CONNECTED_BILLING_CLASSES.has(candidate.billingClass)) ??
+    selectable[0];
+  if (!row) return null;
+  const latencyRunnable =
+    input.latencyMode === "standard" ||
+    runnableLatencyModesForModel(row.catalog).includes(input.latencyMode);
+  return {
+    model: row.id,
+    label: row.label,
+    reasoningEffort:
+      resolved && input.defaultSelection
+        ? input.defaultSelection.reasoningEffort
+        : defaultEffortForModel(row.catalog),
+    latencyMode: latencyRunnable ? null : "standard",
+  };
+}

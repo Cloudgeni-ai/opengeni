@@ -6,9 +6,10 @@ description: Find, install, create, edit, and permanently remove Skills; underst
 # Managing Skills
 
 A Skill is a folder containing `SKILL.md` and supporting UTF-8 text files.
-Use Skills for reusable procedures and context-specific or personal behavioral
-preferences. Use workspace instructions for short always-on rules within their
-authorized scope. A request to remember how to behave belongs in one of those
+Use Skills for reusable procedures and context-specific behavioral
+preferences. Use instructions for short always-on rules: the workspace's, or
+the person's own personal instructions (`instruction_policy_save` with target
+"personal") for a lasting preference such as "write me shorter". A request to remember how to behave belongs in one of those
 destinations, not Knowledge, even when phrased as "the user prefers concise replies."
 Knowledge holds facts and outcomes for retrieval, not standing behavior.
 
@@ -55,6 +56,9 @@ That file is the source of truth: edit its frontmatter to change how the Skill
 appears in the index. There is no separately editable short description. Saves
 derive the index metadata from the same revision; supporting-file edits leave
 it unchanged. Invalid or missing frontmatter is an error, not a fallback.
+A Skill that uses particular tools can list them in an optional `tools:` list
+(`server.tool`, or a tool's own name); reading the Skill loads them, so they
+can be called without a tool search.
 Choose a fresh UUID `skillId`, set `expectedRevisionId` to null and
 `expectedScopeVersion` to 1, and retain the operation id for retries.
 Keep the main instructions focused; place longer references or scripts in
@@ -112,7 +116,7 @@ never change the arguments merely to get past a stale-write error.
 
 The same Skills Learning setting and personal/workspace authority as `skill_save`
 apply. Automatic deletes; Review first retains an explicitly labeled deletion
-proposal in Knowledge > Needs review; Off refuses. Report the actual receipt:
+proposal in Knowledge > Review; Off refuses. Report the actual receipt:
 pending does not mean removed. Built-in, repository and inline session Skills
 cannot be removed through this tool. Another distribution owner's Skill is
 refused until that owner is released; do not bypass this protection. Conversations
@@ -123,9 +127,12 @@ Do not encode binary files as text to bypass the text-only boundary. Unsupported
 files and size limits are explicit errors, not permission to drop files silently.
 ## Nonblocking review
 
-A pending save, publish, or install is retained in Knowledge > Needs review.
-Continue the task and link the pending revision. Do not call request_human_input
-or a second activation tool to turn a pending receipt into a chat interruption.
+A save, publish, or install pending approval has no effect until someone who
+can manage it approves it, in Knowledge > Review or from its card in the chat
+where one is shown; an edited Skill keeps its current version until then. Say
+so in your reply, continue the task and link the pending revision.
+Do not call request_human_input or a second activation tool to turn a pending
+receipt into a chat interruption.
 The human reviews the exact revision in the shared review surface. Approval
 publishes it; rejection leaves any previously published revision in place. A
 stale review cannot overwrite a newer revision. Automatic receipts are available

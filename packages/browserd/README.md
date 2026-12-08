@@ -50,6 +50,37 @@ not cookies, IndexedDB, service-worker storage, downloads, or total profile size
 Chromium manages eviction; this is not a hard filesystem quota and does not
 retroactively clean running profiles. Attached human browsers are unchanged.
 
+Launches also name the cache directory: `browser-cache` next to the profile,
+inside the session directory. Without it, Chromium on Linux keeps the caches
+of a profile under `~/.config` (where the native agent keeps browser state) at
+the same path under `~/.cache`, which nothing removed when a session ended.
+The caches follow the session's lifecycle, not a size limit: they go when the
+session directory is removed, and when a browser stops while its session is
+kept (an idle stop, or an end that keeps the profile) only the caches go. The
+profile, journals and downloads that a resume, a saved identity or a working
+copy needs stay. A checkpoint never carried the caches, and a working copy
+leaves `browser-cache` out. At startup the controller drops the caches of
+every session whose browser is not running, including those earlier launches
+kept in the profile or under `~/.cache`, and removes the `~/.cache` folders of
+sessions that already ended. A browser still running from before (handed off
+across an agent update) keeps its caches until it stops.
+
+Nothing browserd starts outlives every controller. A managed browser, an
+isolated Linux desktop's helpers and a Lightpanda server each carry a lease
+file that their controller renews every minute, and a small POSIX `sh` guard
+started with them stops them once the lease has stayed expired for two
+minutes of the guard's awake time. A browser started through its launch
+wrapper (Linux, and headless or offscreen macOS) gets its guard inside its own
+process group and systemd scope; a windowed macOS browser, the desktop helpers
+and Lightpanda get a detached guard. A controller that hands a browser off at
+shutdown writes the time
+its successor would release it as idle, and a successor that adopts the
+browser renews the lease; so a browser whose machine never runs browserd again
+(an agent stopped or uninstalled, a controller killed) exits about when an idle
+release would have stopped it. See
+[`process-lease.ts`](src/process-lease.ts). On Windows nothing is handed off,
+and Chrome stays in the job that ends it with its controller.
+
 On Linux, managed Chrome stderr drains through a FIFO and retains its final
 65,536 diagnostic bytes. Browserd prefers `gnutail` on PATH when installed,
 then uses `tail` on PATH or the existing `/usr/bin/tail` / `/bin/tail`

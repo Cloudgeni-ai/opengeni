@@ -105,7 +105,7 @@ const extraEntries: LibraryEntry[] = [
     content:
       "No production deploys after 14:00 on Fridays. Replaced by the second-reviewer rule in September.",
     updatedAt: "2026-09-04T13:20:00Z",
-    updatedLabel: "3 weeks ago",
+    updatedLabel: "4 Sep",
     author: "Jonas Berg",
     status: "archived",
     revisions: [],
@@ -119,7 +119,7 @@ const extraEntries: LibraryEntry[] = [
     source: { kind: "chat", name: "Seed staging fixtures" },
     content: "Agents can write to the staging database to create test fixtures.",
     updatedAt: "2026-09-10T09:05:00Z",
-    updatedLabel: "2 weeks ago",
+    updatedLabel: "10 Sep",
     author: "Opengeni",
     status: "rejected",
     revisions: [],

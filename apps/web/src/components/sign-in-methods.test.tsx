@@ -91,6 +91,26 @@ test("shows provider identity and protects the last usable method without confla
   expect(host.textContent).toContain("Repository access, Gmail, and Google Drive are separate");
 });
 
+test("Apple uses the existing Security connection action", async () => {
+  const providers: string[] = [];
+  await mount({
+    methods: [{ ...base.methods[1]!, provider: "apple", reconnectRequired: false }],
+    onConnect: (provider) => providers.push(provider),
+  });
+  await click("Connect Apple");
+  expect(providers).toEqual(["apple"]);
+});
+
+test("Microsoft uses the same Security connection action", async () => {
+  const providers: string[] = [];
+  await mount({
+    methods: [{ ...base.methods[1]!, provider: "microsoft", reconnectRequired: false }],
+    onConnect: (provider) => providers.push(provider),
+  });
+  await click("Connect Microsoft");
+  expect(providers).toEqual(["microsoft"]);
+});
+
 test("fresh authentication locks sensitive actions and never automatically resubmits them", async () => {
   let reauth = 0;
   let changes = 0;
@@ -273,4 +293,26 @@ test("a browser without WebAuthn can't start adding a passkey", async () => {
   });
   expect(button("Add passkey").disabled).toBe(true);
   expect(host.textContent).toContain("This browser can't create passkeys.");
+});
+
+test("the desktop app adds passkeys in the browser, which asks for its own recent sign-in", async () => {
+  let added = 0;
+  await mount({
+    recentAuthRequired: true,
+    onAddPasskey: () => {
+      added += 1;
+    },
+    passkeys: {
+      items: [],
+      available: true,
+      supported: true,
+      inBrowser: true,
+      canRemove: false,
+      onlyMethod: false,
+    },
+  });
+  expect(button("Add in browser").disabled).toBe(false);
+  expect(host.textContent).toContain("Passkey prompts open in your browser.");
+  await click("Add in browser");
+  expect(added).toBe(1);
 });

@@ -1,6 +1,8 @@
 # 18. The fleet: one service, leases in Postgres, fences on every write
 
 Status: Accepted, 2026-10-17. Implements [15](0015-placement-and-moves-between-hosts.md).
+Recovery amended by [32](0032-a-lost-hosts-sandboxes-wait-for-it.md): giving
+up on a host keeps its sandboxes its own until it is declared gone.
 
 ## Context
 
@@ -387,7 +389,8 @@ can be built and tested.
   sandbox's pointer under the owner epoch the service names and creates a
   record at Remote from what it names, so the next wake fetches it lazily.
   `hand_off` hands a sleeping sandbox off: the agent marks it draining
-  (from then wakes are refused as busy), archives its latest state, ends
+  (from then wakes are refused as busy, for at most two minutes: a later
+  wake cancels it, ADR 33), archives its latest state, ends
   the VM and confirms it gone, then forgets the sandbox, keeping the
   store's copy, and answers. Only the last step is recorded, so a
   restarted agent finishes a hand-off that reached it; one cut short
@@ -415,8 +418,11 @@ can be built and tested.
   that, nothing the service gave another host thaws here.
 - **Requests.** A create is placed (two random hosts that fit, preferring
   one with a ready clone of the shape, then the larger share of its room
-  free (the smaller of the shares of its memory and processor time it can
-  still promise, so hosts of different sizes fill evenly), then the most
+  free (the smallest of the shares of its memory and processor time it can
+  still promise and of its processors the VMs of its awake sandboxes do not
+  have, so hosts of different sizes fill evenly and a VM that keeps its
+  processors busy, guaranteed little of their time, is not stacked onto a
+  host whose processors are shared while another has them spare), then the most
   free memory, spread over zones) and recorded with owner epoch 1 while
   the host creates it.
   An adopt prefers a host whose memory profile and CPU template match the
@@ -458,8 +464,9 @@ can be built and tested.
   rollout, whose check lets a missing host pass, has such a write refused
   too, and rolling back keeps working: older builds never forget hosts.
 - **Recovery.** When the leader marks a host lost (so a late renewal fails
-  and the host must register again), it raises the owner epoch of each of
-  its sandboxes and clears their owner. Each comes back on its next wake,
+  and the host must register again), its sandboxes wait for it (ADR 32).
+  Once it is declared gone, the owner epoch of each of its sandboxes is
+  raised and their owner cleared. Each comes back on its next wake,
   from its latest
   archive, on another host. A sandbox never archived is lost with its
   host; checkpoints, below, keep that window short. A lost host that
@@ -511,6 +518,10 @@ can be built and tested.
   sets and every wake from it clears before the guest runs, one more
   store write on each.
 - **Checkpoints.** A sandbox whose sleep rules set `checkpoint_every_ms`
+  (amended by [ADR 34](0034-a-checkpoint-copies-the-disk-alone.md): a
+  checkpoint now copies the disk alone, never pauses the VM and stores
+  no memory image; what follows about pauses, snapshots, merges and the
+  memory base describes the earlier design)
   is copied to object storage while it runs, so losing its host costs
   only what its files took on since, and its running programs (see the
   previous item). The fleet sets it to 10 minutes for every

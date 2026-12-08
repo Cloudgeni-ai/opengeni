@@ -5,6 +5,7 @@ import {
   configuredModelListPricingSchedules,
   configuredModelPricingSchedules,
   configuredModels,
+  defaultModelPricing,
   reviewedModelListPricing,
   getSettings,
   parseModelProvidersJson,
@@ -32,6 +33,7 @@ const reviewedRows = [
   ["grok-4.5", 2, 0.3, null, 6],
   ["grok-4.6", 2, 0.5, null, 6],
   ["grok-4.7", 2, 0.5, null, 6],
+  ["claude-fable-5-2", 8, 0.2, 10, 40],
   ["claude-opus-5-5", 4, 0.2, 5, 20],
   ["claude-sonnet-5-5", 2, 0.1, 2.5, 10],
   ["claude-haiku-5-5", 0.1, 0.01, 0.125, 0.5],
@@ -52,7 +54,8 @@ function catalogSettings() {
   let settings = getSettings({
     OPENGENI_ENV: "test",
     OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED: "true",
-    OPENGENI_OPENAI_ALLOWED_MODELS: "gpt-6-astra,gpt-6-sol,gpt-6-luna,gpt-6.1-sol",
+    OPENGENI_OPENAI_ALLOWED_MODELS:
+      "gpt-6.2-astra,gpt-6.2-sol,gpt-6-astra,gpt-6-sol,gpt-6-luna,gpt-6.1-sol",
   });
   settings = withCodexCatalogProvider(settings);
   // Dynamic catalogs may contain newly reviewed models beyond the fallback.
@@ -77,7 +80,7 @@ function catalogSettings() {
   ]);
   settings = withWorkspaceOpenRouterCatalogProvider(settings);
   settings = withOrganizationOpenRouterCatalogProvider(settings, [
-    { upstreamModelId: "nvidia/nemotron-3-super-120b-a12b:free" },
+    { upstreamModelId: "nvidia/nemotron-3-ultra-550b-a55b:free" },
   ]);
   for (const scope of ["organization", "workspace"] as const) {
     settings = withClaudeConnectionCatalog(
@@ -150,7 +153,7 @@ describe("reviewed supported-model list prices", () => {
     expect(
       models.filter((model) => prices[model.id] === undefined).map((model) => model.id),
     ).toEqual([]);
-    expect(models.length).toBe(56);
+    expect(models.length).toBe(63);
     for (const model of models) {
       if (model.credentialSource.kind === "connected_subscription") {
         expect(model.billing).toEqual({
@@ -168,6 +171,8 @@ describe("reviewed supported-model list prices", () => {
     }
     expect(prices["codex/gpt-6.1-sol"]).toEqual(reviewedModelListPricing["gpt-6.1-sol"]);
     expect(prices["codex/gpt-6.1-terra"]).toEqual(reviewedModelListPricing["gpt-6.1-terra"]);
+    expect(prices["codex/gpt-6.2-astra"]).toEqual(defaultModelPricing["gpt-6.2-astra"]);
+    expect(prices["codex/gpt-6.2-sol"]).toEqual(defaultModelPricing["gpt-6.2-sol"]);
     expect(prices["supergrok/grok-4.7"]).toEqual(reviewedModelListPricing["grok-4.7"]);
   });
 
@@ -319,7 +324,7 @@ describe("reviewed supported-model list prices", () => {
     });
     for (const prefix of ["openrouter/", "workspace-openrouter/", "organization-openrouter/"]) {
       expect(
-        prices[`${prefix}nvidia/nemotron-3-super-120b-a12b:free`]?.default
+        prices[`${prefix}nvidia/nemotron-3-ultra-550b-a55b:free`]?.default
           .inputMicrosPerMillionTokens,
       ).toBe(0);
     }

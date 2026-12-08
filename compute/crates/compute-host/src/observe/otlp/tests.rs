@@ -185,6 +185,8 @@ fn every_metric_has_a_unit_and_description() {
         available: Some(1),
         zswap_stored: Some(1),
         zswap_original: Some(1),
+        swap_total: Some(1),
+        swap_free: Some(1),
         huge_pages_free: Some(1),
         pressure: [[Some(1); 2]; 3],
         transfers_foreground: Some(1),
@@ -225,6 +227,9 @@ fn every_series() -> Metrics {
         for cause in Cause::ALL {
             for outcome in outcomes {
                 metrics.step(step, cause, outcome, Duration::from_millis(3));
+            }
+            for kind in compute_protocol::host_metrics::BYTE_KINDS {
+                metrics.step_bytes(step, cause, kind, 1);
             }
         }
     }
@@ -268,6 +273,8 @@ fn every_series() -> Metrics {
         available: Some(1),
         zswap_stored: Some(1),
         zswap_original: Some(1),
+        swap_total: Some(1),
+        swap_free: Some(1),
         huge_pages_free: Some(1),
         pressure: [[Some(1); 2]; 3],
         transfers_foreground: Some(1),

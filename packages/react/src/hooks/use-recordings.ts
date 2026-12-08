@@ -6,6 +6,7 @@ import type {
   RecordingLiveSegment,
   RecordingNote,
   RecordingNoteKind,
+  RecordingNotesSummary,
   RecordingPerson,
   RecordingVoiceprintConsent,
   RecordingSpeaker,
@@ -71,7 +72,8 @@ export type RecordingsClientLike = Pick<
   | "listRecordingLiveSegments"
   | "listRecordingNotes"
   | "saveRecordingNote"
->;
+> &
+  Partial<Pick<OpenGeniRecordingsClient, "reportRecordingTimings">>;
 
 /** Refresh every `intervalMs` while `active`, without an extra read when it turns on. */
 function useRefreshWhile(
@@ -203,6 +205,12 @@ export type UseRecorderOptions = RecordingsClientOverride & {
   store?: RecordingChunkStore;
   /** Finish recordings an earlier page left behind when the hook mounts. Default: on. */
   resumePending?: boolean;
+  /**
+   * Who records, such as the signed-in person's email: their recordings are
+   * tagged with it, so signing them out can find and remove what this device
+   * still holds for them, and only theirs are finished when the hook mounts.
+   */
+  ownerId?: string;
   /** Called once the server has every chunk of a recording and transcription has started. */
   onFinished?: (recordingId: string) => void;
 };
@@ -254,6 +262,12 @@ export type UseRecorderResult = RecorderSnapshot & {
   discard: () => Promise<void>;
   /** Rename the recording being made; the title reaches the server with the upload. */
   rename: (title: string) => Promise<void>;
+  /**
+   * Open a stopped track's source again, from a click: the browser asks again
+   * what to share, or for the microphone. Rejects with a RecorderCaptureError
+   * when it can't; a microphone that was unplugged comes back by itself.
+   */
+  reconnectTrack: (trackNumber: number) => Promise<void>;
   /** Input level per track number, 0 to 1. Read it from an animation frame for a meter. */
   levels: () => Record<number, number>;
   /**
@@ -328,6 +342,8 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
       createRecordingUploads: (...args) => clientRef.current.createRecordingUploads(...args),
       completeRecordingChunks: (...args) => clientRef.current.completeRecordingChunks(...args),
       finalizeRecording: (...args) => clientRef.current.finalizeRecording(...args),
+      reportRecordingTimings: async (...args) =>
+        clientRef.current.reportRecordingTimings?.(...args),
       deleteRecording: (...args) => clientRef.current.deleteRecording(...args),
       ...(typeof methods.updateRecording === "function"
         ? {
@@ -403,8 +419,12 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
       // Save what a capture cut short left half-written, then finish everything.
       await platformRef.current.recover?.(store()).catch(() => undefined);
       // Dictations are the composer's to finish; this hook finishes the rest.
+      // Another person's recordings wait for them to sign in here again.
+      const ownerId = optionsRef.current.ownerId;
       return await uploader().resume({
-        only: (recording) => recording.create.purpose !== "dictation",
+        only: (recording) =>
+          recording.create.purpose !== "dictation" &&
+          (!ownerId || !recording.ownerId || recording.ownerId === ownerId),
       });
     })()
       .then((ids) => {
@@ -470,6 +490,7 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
       recorder = platformRef.current.createRecorder({
         client: transport,
         workspaceId,
+        ...(optionsRef.current.ownerId ? { ownerId: optionsRef.current.ownerId } : {}),
         store: store(),
         uploader: uploader(),
         ...(merged.title ? { title: merged.title } : {}),
@@ -526,6 +547,9 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
       const recorder = recorderRef.current;
       if (!recorder) throw new Error("Nothing is being recorded to rename.");
       await recorder.rename(title);
+    }, []),
+    reconnectTrack: useCallback(async (trackNumber: number) => {
+      await recorderRef.current?.reconnect?.(trackNumber);
     }, []),
     levels: useCallback(() => recorderRef.current?.levels() ?? {}, []),
     importAudio: useCallback(
@@ -586,6 +610,26 @@ function isProcessing(recording: Recording | null | undefined): boolean {
   if (!recording) return false;
   const state = recording.transcript?.state;
   return recording.state === "processing" || state === "queued" || state === "processing";
+}
+
+/** How long after a meeting ends its audio is waited for once the transcript is ready. */
+const AUDIO_KEPT_WAIT_MS = 10 * 60_000;
+
+/**
+ * The transcript is ready but an audio track is still being kept as its
+ * compact playable file, which the worker writes beside the transcript.
+ */
+export function isKeepingRecordingAudio(
+  recording: Recording | null | undefined,
+  now: number = Date.now(),
+): boolean {
+  if (!recording || recording.state !== "ready" || recording.purpose !== "meeting") return false;
+  if (recording.audioDeletedAt) return false;
+  const ended = Date.parse(recording.captureEndedAt ?? recording.updatedAt);
+  if (!Number.isFinite(ended) || now - ended > AUDIO_KEPT_WAIT_MS) return false;
+  return recording.tracks.some(
+    (track) => track.kind === "audio" && track.chunkCount > 0 && !track.playable,
+  );
 }
 
 /**
@@ -726,9 +770,10 @@ export function useRecording(
     isProcessing(recording) ||
     versions.some((version) => version.state === "queued" || version.state === "processing");
   useRefreshWhile(
-    enabled && (nowProcessing || recording?.state === "capturing"),
+    enabled &&
+      (nowProcessing || recording?.state === "capturing" || isKeepingRecordingAudio(recording)),
     state.refresh,
-    nowProcessing ? PROCESSING_POLL_MS : CAPTURING_POLL_MS,
+    nowProcessing || isKeepingRecordingAudio(recording) ? PROCESSING_POLL_MS : CAPTURING_POLL_MS,
   );
   const refresh = state.refresh;
   const require = () => {
@@ -1150,6 +1195,8 @@ export function useRecordingModels(
 
 /** How often an open meeting checks for notes someone else, or an agent, saved. */
 const NOTES_POLL_MS = 15_000;
+/** While the summary chat writes the notes, they are checked this often, so they show soon after. */
+const NOTES_WRITING_POLL_MS = 4_000;
 
 export type UseRecordingNotesOptions = RecordingsClientOverride & {
   enabled?: boolean;
@@ -1162,6 +1209,11 @@ export type UseRecordingNotesResult = {
   notepad: RecordingNote | null;
   /** The written-up summary, decisions and action items. */
   notes: RecordingNote | null;
+  /**
+   * What writes the notes automatically, and its chat's progress. Null until
+   * loaded, and from a server that doesn't report it.
+   */
+  summary: RecordingNotesSummary | null;
   loading: boolean;
   error: Error | null;
   refresh: () => Promise<void>;
@@ -1186,15 +1238,22 @@ export function useRecordingNotes(
   );
   const load = useCallback(
     async () =>
-      recordingId ? (await client.listRecordingNotes(workspaceId, recordingId)).notes : [],
+      recordingId
+        ? await client.listRecordingNotes(workspaceId, recordingId)
+        : { notes: [] as RecordingNote[] },
     [client, workspaceId, recordingId],
   );
-  const pollIntervalMs = options.pollIntervalMs ?? NOTES_POLL_MS;
+  const [writing, setWriting] = useState(false);
+  const pollIntervalMs =
+    options.pollIntervalMs ?? (writing ? NOTES_WRITING_POLL_MS : NOTES_POLL_MS);
   const state = usePolledValue(load, {
     enabled: (options.enabled ?? true) && recordingId !== null,
     ...(pollIntervalMs > 0 ? { pollIntervalMs } : {}),
   });
-  const notes = state.data ?? [];
+  const notes = state.data?.notes ?? [];
+  const summary = state.data?.summary ?? null;
+  const nowWriting = summary?.chat?.state === "writing";
+  useEffect(() => setWriting(nowWriting), [nowWriting]);
   const notepad = notes.find((note) => note.kind === "notepad") ?? null;
   const written = notes.find((note) => note.kind === "notes") ?? null;
   const writtenRevision = written?.revision ?? 0;
@@ -1202,6 +1261,7 @@ export function useRecordingNotes(
   return {
     notepad,
     notes: written,
+    summary,
     loading: state.loading,
     error: state.error,
     refresh,

@@ -423,7 +423,7 @@ selection/pin/lease · failure + settlement · durable wait/recovery · status s
 | Helper | What it requires | Ref |
 |---|---|---|
 | `requireOrganizationCodexHuman` | Managed browser cookie human, or an agent acting as a person with org-settings permission, or local admin. Authorization itself is enforced in the DB: it calls `getOrganizationCodexRotationSettings(actorSubjectId)` and maps SQLSTATE 42501→403, P0002→404. With `providerConsent: true` it refuses agents (`requireNotAgent`). Used by **all** org routes for all three providers despite the Codex name. | `apps/api/src/routes/codex.ts:328` |
-| `requireSameOriginBrowserMutation` (two copies) | JSON content type + `Origin` = public base URL + `Sec-Fetch-Site: same-origin`; skipped for agents acting as a person in the pool copy. | `apps/api/src/routes/codex.ts` (export, used by codex/claude-oauth), `apps/api/src/routes/subscription-pool-access.ts:33` |
+| `requireSameOriginBrowserMutation` | JSON content type, or no body and no content type. Both require a trusted `Origin` and `Sec-Fetch-Site: same-origin` outside local development. Skipped for verified agents acting as a person. | `apps/api/src/http/browser-mutation-origin.ts` |
 | `requireSubscriptionScopeMutation` | `organization` → 409 "Manage this subscription in organization settings"; `user` → same-origin + `requirePrivateSubscriptionHuman`; `workspace` → `workspace:admin`. | `apps/api/src/routes/subscription-pool-access.ts:109` |
 | `requirePrivateSubscriptionHuman` | Bearer: only an external-actor continuation whose effective subject equals the grant subject; cookie/agent: `connections:write` grant whose subject equals the browser human; plus an ordinary (non-Personal) workspace membership (`getWorkspaceGrant`), else 409. | `apps/api/src/routes/subscription-pool-access.ts:59` |
 | `requireWorkspaceCodexManagementSource` | 409 when the workspace's effective Codex source is `organization` or `disabled`. | `apps/api/src/routes/codex.ts:383` |
@@ -635,7 +635,7 @@ Background facts:
   - every other actor (`operator`, `service`, `agent_attempt`) → hard-coded **workspace** snapshot.
 - Finding: an agent attempt that posts through this path (it is supported: locks at `:1831-1835`, auto-resume at `:1971`) does **not** inherit its originating turn's scope, unlike `sendAgentMessageInTransaction` (EP-S21). An API-key/service send to a session that has been running on a personal or organization pool is accepted as workspace scope. Either is a concrete way for a later turn to "carry the wrong scope". Not reproduced; code-path finding only.
 
-##### EP-S21 — Agent-to-agent message and steer (session_send_message / steer)
+##### EP-S21 — Agent-to-agent message and steer (session_queue_message / steer)
 - `sendAgentMessageInTransaction` (`session-queue-commands.ts:2642`, snapshot at `:2720-2721`) and `steerAgentSessionInTransaction` (`:2911`, `:2992-2993`) copy the **caller's** turn snapshot via `subscriptionAuthorityForAgentActor` (`:421`) into the `session_system_updates` row; lineage carries `xai/claudeAuthoritySubjectId` (`:2779-2781`).
 - Minor: `subscriptionAuthorityForAgentActor` returns a subject for any scope, while `subscriptionExecutionAuthorityFromTurn` only for `user`; the lineage therefore carries a subject id even for workspace scope.
 
@@ -1166,6 +1166,8 @@ In short, Codex avoids the bug by running with tenant-only RLS (empty subject = 
 - Not fixed. The branch does not call `withSessionRlsActorContext`. `git log -S withSessionRlsActorContext -- apps/worker/src/activities/codex-capacity.ts apps/worker/src/activities/agent-turn/codex-capacity.ts xai-quota.ts` returns no commits, and `git log -S withWorkspaceSubjectSessionActivityRls -- apps/worker/src/activities/codex-capacity.ts` is empty too. The latest commits touching `cap.ts` are `8ce490f` (Claude pools, 2026-10-03) and `bb52f56`. The initiating human survives only as the RLS subject for `user`-scope snapshots (`db:28197-28198`); workspace-scope waiters use a fixed worker subject with no initiating-human GUC.
 
 #### (c) Adaptive-fleet shadow and deterministic replay
+
+> `OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED` is retired (ignored with a warning); the shadow described below was removed in #3975.
 
 What it is: a default-off observer (`OPENGENI_CODEX_FLEET_POLICY_SHADOW_ENABLED`, `packages/config/src/index.ts:888,4551`). After the real allocator has decided, it evaluates an alternative "adaptive" policy on a bounded, anonymised snapshot and records both results as one session event, `codex.fleet.decision`. Doc: `rot.md:719-792`.
 

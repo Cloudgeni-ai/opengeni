@@ -1,7 +1,19 @@
 import { assertMcpCredentialContentFlowAllowed } from "./mcp-credential-content-flow";
 import { authorizeTeamsConversationAdmission } from "../application/teams-private-session";
-import type { TeamsConversationProof } from "@opengeni/db";
-import type { BillingOrigin } from "@opengeni/contracts";
+import type {
+  SessionLineage,
+  SessionLineageWithoutSkills,
+  SessionSkillsRead,
+  TeamsConversationProof,
+} from "@opengeni/db";
+import type { BillingOrigin, SessionPromptDelivery } from "@opengeni/contracts";
+import { sessionAgentFieldNamesOrgAgent } from "@opengeni/contracts";
+import {
+  assertOrgAgentApprovalPolicyNarrows,
+  prepareOrgAgentSessionCreate,
+  refuseOrgAgentChatMachine,
+  type PreparedOrgAgentSessionCreate,
+} from "./org-agents";
 import {
   isDirectModelId,
   MESSAGE_TIME_ZONE_METADATA_KEY,
@@ -15,7 +27,11 @@ import {
   isClaudeSubscriptionModelId,
   isClaudeSubscriptionProviderId,
 } from "@opengeni/contracts/claude-subscription-model-ids";
-import { requireExplicitPermissionDelegation } from "../access";
+import {
+  authorizationHoldsOrganizationPermission,
+  requireAgentOrganizationPermissionsHeld,
+  requireExplicitPermissionDelegation,
+} from "../access";
 import { acceptSessionFileAttachments } from "@opengeni/db";
 import { knowledgeContextForAccess } from "./knowledge";
 import { unattendedRequestGoal } from "./unattended-request-goal";
@@ -45,7 +61,12 @@ import {
 } from "../product-usage-metrics";
 import { saveAgentLearningSettings } from "@opengeni/db";
 import { withSessionRlsActorContext } from "@opengeni/db";
-import { fileOwnerContextForAccess, fileOwnerContextForAgent } from "./file-owner";
+import { teamsOrganizationAgentIdFromSubject } from "@opengeni/db";
+import {
+  fileOwnerContextForAccess,
+  fileOwnerContextForAgent,
+  inProcessFileOwnerContext,
+} from "./file-owner";
 import { assertSessionIsNotImported } from "@opengeni/db";
 import { CODEX_MODEL_ID_PREFIX, isCodexBilledModel } from "@opengeni/codex";
 import {
@@ -67,6 +88,7 @@ import {
   CLAUDE_CONNECTION_KINDS,
   claudeProviderId,
   canonicalizeConfiguredModelId,
+  resolveModelProviderForTurn,
   configuredAllowedModels,
   withCodexCatalogProvider,
   ORGANIZATION_GATEWAY_MODEL_ID_PREFIX,
@@ -86,6 +108,8 @@ import {
   policyChargesCreditsForModel,
   policyProviderIdForModel,
   resolveTurnExecutionPolicyV1,
+  TurnExecutionPolicyModelUnavailableError,
+  UnsupportedLatencyModeError,
   WORKSPACE_GATEWAY_MODEL_ID_PREFIX,
   WORKSPACE_OPENROUTER_MODEL_ID_PREFIX,
   XAI_SUBSCRIPTION_MODEL_ID_PREFIX,
@@ -113,6 +137,7 @@ import {
   currentAgentLearningToolSelection,
   DraftTimelineAnnotations,
   FIRST_PARTY_MCP_TOOL_NAMES,
+  renamedFirstPartyMcpToolSuccessor,
   OPENGENI_SLACK_BOT_SESSION_METADATA_KEY,
   SessionSkills,
   resolveBundledSkillSelection,
@@ -150,6 +175,7 @@ import {
   type SessionEvent,
   SessionMcpApprovalPolicy,
   SetSessionModelRequest,
+  type SetSessionModelSettingsRequest,
   type SessionMcpCredentialUpdateInput,
   type SessionMcpServerInput,
   type SessionMcpServerMetadata,
@@ -173,7 +199,6 @@ import {
   type ClaudeProviderAccountAuthoritySnapshotV1,
 } from "@opengeni/contracts";
 import {
-  assertExactNewSessionDraftInTransaction,
   createSession,
   createSessionWithIdempotencyKeyResult,
   canonicalSessionCommandHash,
@@ -215,7 +240,6 @@ import {
   listSessionMcpServersForChildInheritance,
   requireSession,
   setActiveSandbox,
-  setSubjectRlsContext,
   replaySubmittedHumanPromptFromBoundaryReceipt,
   submitHumanPromptInTransaction,
   appendSessionEventsWithLockedSessionUpdate,
@@ -244,6 +268,7 @@ import {
   WorkspaceControlBusyError,
   type SessionCommandActor,
   type NewSessionDraftSnapshot,
+  comparableNewSessionDraftOptions,
 } from "@opengeni/db";
 import {
   publishDurableSessionEvents,
@@ -258,6 +283,7 @@ import {
   type AccessGrantAuthorization,
 } from "../access";
 import { externalCreationMetadata } from "./external-creation-attribution";
+import { withPersonCreatorLabel } from "./session-creator-label";
 import { resolveMemberExecutionDefault } from "./member-execution-defaults";
 import { prepareExternalLinkTurnAdmission } from "../application/external-link-work-admission";
 import { externalContinuationCommitAuthorizer } from "../application/external-continuation";
@@ -300,12 +326,16 @@ import {
   resolveDefaultSessionModel,
   resolveCallerWorkspaceModelSelections,
   admissibleWorkspaceModel,
+  fitInheritedReasoningEffort,
 } from "../default-session-model";
 import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
 import {
   personalWorkspaceExtensionMcpServers,
   personalWorkspaceExtensionSubject,
+  lapsedPersonalCarriedConnectors,
+  type LapsedCarriedConnector,
 } from "./personal-workspace-connectors";
+import { ConnectionAccountSelectionError } from "./connection-account-selection-error";
 import {
   applySessionAgentConfigWriteThrough,
   newSessionKnowledgeSearchTools,
@@ -323,7 +353,9 @@ import { requireEnvironmentEncryption } from "./encryption-key";
 import {
   freezeConnectionAccounts,
   personalConnectionDelegationSourceForGrant,
+  type OmittedConnectionAccount,
 } from "./personal-connection-delegations";
+import { reportOmittedConnectionAccounts } from "./connections-needing-reconnect";
 import { hasReservedOpenGeniSlackBotSessionMetadata } from "./slack-bot";
 import { requirePersonalWorkspaceOpenToNewWork } from "../application/organization-privacy";
 import {
@@ -333,6 +365,7 @@ import {
 import {
   assertToolRefsSubset,
   availableToolRefs,
+  isOptionalGitHubAppRepositoryResource,
   mergeToolRefs,
   mergeToolRefEager,
   normalizeResources,
@@ -341,6 +374,10 @@ import {
   validateToolRefs,
   withWorkspaceDefaultMcpTools,
 } from "./resources";
+import {
+  agentPersonalGitHubRepositoryServices,
+  resolveAgentPersonalGitHubRepositoryResources,
+} from "./agent-personal-github-resources";
 
 const reservedSessionMcpServerIds = new Set(["opengeni", "files", "docs", "codex_apps"]);
 const maxSessionMcpCredentialHeaders = 16;
@@ -504,6 +541,8 @@ export function resolveFirstPartyMcpToolsForCreate(
  * `retained` names tools the caller may echo from its stored selection; those
  * stay deployment-filtered like any default, so a later policy change never
  * blocks an unrelated edit.
+ * A tool's old name from before a one-to-one rename stands for its successor,
+ * so clients built against an older contract keep working.
  */
 export function requireDeploymentFirstPartyMcpTools(
   requested: readonly FirstPartyMcpToolName[],
@@ -512,7 +551,15 @@ export function requireDeploymentFirstPartyMcpTools(
   hint = "",
 ): void {
   const permitted = new Set([...allowed, ...retained]);
-  const disallowed = [...new Set(requested.filter((tool) => !permitted.has(tool)))];
+  const disallowed = [
+    ...new Set(
+      requested.filter((tool) => {
+        if (permitted.has(tool)) return false;
+        const successor = renamedFirstPartyMcpToolSuccessor(tool);
+        return successor === undefined || !permitted.has(successor);
+      }),
+    ),
+  ];
   if (disallowed.length > 0) {
     throw new HTTPException(422, {
       message: `first-party MCP tools are disabled by deployment policy: ${disallowed.join(", ")}. Allowed tools: ${allowed.join(", ") || "(none)"}.${hint ? ` ${hint}` : ""}`,
@@ -721,6 +768,7 @@ function mcpServerConfigFromInput(server: SessionMcpServerInput): Settings["mcpS
     cacheToolsList: server.cacheToolsList ?? false,
     ...(server.requireApproval !== undefined ? { requireApproval: server.requireApproval } : {}),
     ...(server.connectionRef ? { connectionRef: server.connectionRef } : {}),
+    origin: "customer",
   };
 }
 
@@ -736,6 +784,7 @@ function mcpServerConfigFromStoredInput(
     cacheToolsList: server.cacheToolsList ?? false,
     ...(server.requireApproval != null ? { requireApproval: server.requireApproval } : {}),
     ...(server.connectionRef ? { connectionRef: server.connectionRef } : {}),
+    origin: "customer",
   };
 }
 
@@ -749,6 +798,7 @@ function mcpServerConfigFromMetadata(
     cacheToolsList: false,
     requireApproval: server.requireApproval,
     ...(server.connectionRef ? { connectionRef: server.connectionRef } : {}),
+    origin: "customer",
   };
 }
 
@@ -789,11 +839,15 @@ export function validateSessionMcpServersForCreate(
   settings: Settings,
   grant: AccessGrant,
   servers: SessionMcpServerInput[],
+  /** An organization agent's own servers: attached without `mcp_servers:attach`. */
+  preauthorizedServerIds?: ReadonlySet<string>,
 ): ValidatedSessionMcpServers {
   if (servers.length === 0) {
     return { runtimeServers: [], dbServers: [], metadata: [] };
   }
-  requirePermission(grant, "mcp_servers:attach");
+  if (!preauthorizedServerIds || servers.some((server) => !preauthorizedServerIds.has(server.id))) {
+    requirePermission(grant, "mcp_servers:attach");
+  }
   const encryptionKey = servers.some((server) => Object.keys(server.headers ?? {}).length > 0)
     ? requireEnvironmentEncryption(settings)
     : null;
@@ -929,6 +983,73 @@ export function validateSessionMcpCredentialUpdates(input: {
   return encryptedUpdates;
 }
 
+/** A connector account a turn runs without, recorded in its metadata. */
+type ConnectionAccountGap = { serverId: string; connectionId: string | null; reason: string };
+
+/** Picked accounts left out at admission, as turn gaps (never their account details). */
+/**
+ * Picks for a lapsed carried connector are left out of the turn's own
+ * resolution but stay in its saved intent, so a continuation after the
+ * account is reconnected binds only what the person picked, never every
+ * eligible account.
+ */
+function withLapsedConnectorPicks(
+  intent: ConnectionAccountIntent | null,
+  picks: readonly McpConnectionAccountSelection[] | undefined,
+  lapsed: readonly LapsedCarriedConnector[],
+): ConnectionAccountIntent | null {
+  if (!intent || !picks?.length || lapsed.length === 0) return intent;
+  assertOwnLapsedConnectorPicks(picks, lapsed);
+  const kept = picks.filter(
+    (pick) =>
+      lapsed.some((omitted) => omitted.serverId === pick.serverId) &&
+      !intent.selections.some((selection) => selection.serverId === pick.serverId),
+  );
+  return kept.length ? { ...intent, selections: [...intent.selections, ...kept] } : intent;
+}
+
+/**
+ * A pick for a lapsed carried connector is kept only when it names one of the
+ * person's own accounts for that connector; anything else is refused exactly
+ * as a pick for a running connector would be.
+ */
+function assertOwnLapsedConnectorPicks(
+  picks: readonly McpConnectionAccountSelection[] | undefined,
+  lapsed: readonly LapsedCarriedConnector[],
+): void {
+  const refused = (picks ?? []).flatMap((pick) => {
+    const connector = lapsed.find((omitted) => omitted.serverId === pick.serverId);
+    if (!connector || connector.ownAccountIds.includes(pick.connectionId)) return [];
+    return [
+      {
+        serverId: pick.serverId,
+        connectionId: pick.connectionId,
+        reason: lapsed.some((other) => other.ownAccountIds.includes(pick.connectionId))
+          ? ("account_mismatch" as const)
+          : ("account_not_visible" as const),
+      },
+    ];
+  });
+  if (refused.length > 0)
+    throw new ConnectionAccountSelectionError(
+      "An attached connector account is unavailable. Review its connection settings.",
+      { version: 1, reason: "selected_account_unavailable", accounts: refused },
+    );
+}
+
+/** Left-out connectors as recorded on the turn, without the account list. */
+function lapsedAsOmitted(lapsed: readonly LapsedCarriedConnector[]): OmittedConnectionAccount[] {
+  return lapsed.map(({ ownAccountIds: _ownAccountIds, ...omitted }) => omitted);
+}
+
+function connectionAccountGaps(
+  omitted: readonly OmittedConnectionAccount[],
+): ConnectionAccountGap[] {
+  return omitted
+    .slice(0, 32)
+    .map(({ serverId, connectionId, reason }) => ({ serverId, connectionId, reason }));
+}
+
 export type CreateSessionOutcome = {
   session: CreateSessionResponse;
   /** The committed create/start effect represented by this request. */
@@ -976,6 +1097,21 @@ export type SessionCreateRequestOptions = {
    * Trusted entry points only; not part of the public create request.
    */
   firstPartyMcpToolAdditions?: readonly FirstPartyMcpToolName[];
+  /**
+   * Whose agents the new chat may be bound to, when that is not the grant's
+   * subject: the owner of the Only me chat that delegates (an Only me
+   * automation's run acts as a service, yet its chat is its owner's). The
+   * database still requires an Only me agent's chat to be Only me. Trusted
+   * entry points only; not part of the public create request.
+   */
+  agentAccessSubjectId?: string;
+  /**
+   * The caller's resolved authorization, for entry points that create without
+   * passing it as the request authorization (the first-party MCP tool). Used
+   * only to prove organization powers the new chat's agent receives; it
+   * changes nothing else about the create. Trusted entry points only.
+   */
+  organizationAuthority?: AccessGrantAuthorization;
 };
 
 const AGENT_CHILD_AUTOMATIC_TITLE_CONTEXT_KEY = "agentChildAutomaticTitle" as const;
@@ -1026,6 +1162,10 @@ export async function createAndStartSessionWithOutcome(input: {
   /** Internal database-only composition seam. The exact session shell and this
    * linkage commit together before its first event/turn can be initialized. */
   beforeCreateCommit?: (tx: Database, sessionId: string) => Promise<void>;
+  /** `beforeCreateCommit` reauthorizes external continuation authority, which
+   * holds the organization membership lock exclusively; the create takes it
+   * exclusively up front instead of shared. */
+  organizationMembershipFence?: "exclusive";
   /** Backend-only accepted-work composition. Recheck live caller authority
    * here before capturing; session-shell authorization may have happened in
    * an earlier transaction. Called only for a newly inserted initial turn. */
@@ -1060,6 +1200,11 @@ export async function createAndStartSessionWithOutcome(input: {
   metrics?: ProductUsageMetricsSink | null;
   /** Optional content-free child spans; never a lifecycle dependency. */
   startupObservability?: SessionStartObservability | null;
+  /**
+   * Runs the post-commit live fanout and immediate workflow wake. Defaults to
+   * starting them without waiting; the create returns once acceptance commits.
+   */
+  schedulePostCommit?: (task: () => Promise<void>) => void;
   /** Create the session shell without an initial user event/agent turn. */
   deferInitialTurn?: boolean;
   modelContext?: string | null;
@@ -1085,6 +1230,17 @@ export async function createAndStartSessionWithOutcome(input: {
   latencyMode?: "standard" | "priority" | "fast" | "ultrafast";
   /** No person answers during the task; frozen in the session metadata. */
   unattended?: boolean;
+  /** The agent (agents.id) the chat starts with, at its current revision. */
+  boundAgentId?: string;
+  /** Whose agents count for `boundAgentId`, when not the creator (`subjectId`). */
+  boundAgentSubjectId?: string;
+  /** The organization agent version the chat runs (`sessions.agent_version`). */
+  boundOrgAgent?: {
+    agentId: string;
+    version: number;
+    promptVersion: number;
+    overrides: Record<string, { agent: unknown; chat: unknown }> | null;
+  };
   turnExecutionPolicy: TurnExecutionPolicyV1;
   sandboxBackend: Settings["sandboxBackend"];
   metadata: Record<string, unknown>;
@@ -1137,6 +1293,8 @@ export async function createAndStartSessionWithOutcome(input: {
   mcpAccountBindings?: McpConnectionAccountBinding[] | null;
   /** The creator's account intent, carried by work that continues the first turn. */
   connectionAccountIntent?: ConnectionAccountIntent | null;
+  /** Picked accounts the first message runs without because they stopped working. */
+  initialConnectionAccountGaps?: ConnectionAccountGap[];
   initialPersonalResourceAttachmentIntent?: PersonalResourceAttachmentIntent | null;
   xaiProviderAccountAuthoritySnapshot?: XaiProviderAccountAuthoritySnapshotV1;
   claudeProviderAccountAuthoritySnapshot?: ClaudeProviderAccountAuthoritySnapshotV1;
@@ -1255,7 +1413,6 @@ export async function createAndStartSessionWithOutcome(input: {
   let targetSeededBeforeCreateCommit = false;
   const beforeCreateCommit =
     requiresActiveWorkspaceCustomModel ||
-    input.consumeNewSessionDraft ||
     input.beforeCreateCommit ||
     preflightTarget ||
     targetPreflightFailureMessage
@@ -1314,18 +1471,6 @@ export async function createAndStartSessionWithOutcome(input: {
             if (!active) {
               throw modelUnavailableHttpException(input.model);
             }
-          }
-          // Reject an already-stale browser draft before the newly inserted
-          // shell can commit. The initializer repeats this exact check while
-          // consuming the draft after it installs the first runnable unit.
-          if (input.consumeNewSessionDraft && context?.created !== false) {
-            await setSubjectRlsContext(tx, input.consumeNewSessionDraft.subjectId);
-            await assertExactNewSessionDraftInTransaction(tx, {
-              workspaceId: input.workspaceId,
-              subjectId: input.consumeNewSessionDraft.subjectId,
-              expectedRevision: input.consumeNewSessionDraft.expectedRevision,
-              expectedSnapshot: input.consumeNewSessionDraft.expectedSnapshot,
-            });
           }
           if (preflightTarget?.ok && context?.created !== false) {
             const seeded = await setActiveSandbox(tx, {
@@ -1388,6 +1533,15 @@ export async function createAndStartSessionWithOutcome(input: {
           firstPartyMcpTools: input.firstPartyMcpTools,
           ...(input.agentConfig !== undefined ? { agentConfig: input.agentConfig } : {}),
           instructions: input.instructions ?? null,
+          ...(input.boundAgentId
+            ? {
+                agent: {
+                  id: input.boundAgentId,
+                  ...(input.boundAgentSubjectId ? { subjectId: input.boundAgentSubjectId } : {}),
+                },
+              }
+            : {}),
+          ...(input.boundOrgAgent ? { orgAgent: input.boundOrgAgent } : {}),
           ...(input.unattended ? { unattended: true } : {}),
           ...(input.vaultPolicy ? { vaultPolicy: input.vaultPolicy } : {}),
           policyRole: input.policyRole ?? null,
@@ -1422,6 +1576,9 @@ export async function createAndStartSessionWithOutcome(input: {
           allowNestedAgentDepthIncrease: input.allowNestedAgentDepthIncrease ?? false,
           subjectId: input.subjectId ?? null,
           ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
+          ...(input.organizationMembershipFence
+            ? { organizationMembershipFence: input.organizationMembershipFence }
+            : {}),
         }),
     ).catch((error: unknown) => {
       throw repositoryRemovedHttpError(error);
@@ -1432,7 +1589,7 @@ export async function createAndStartSessionWithOutcome(input: {
     const { session: keyed, created } = keyedResult;
     if (!created) {
       const persistedPolicy = readTurnExecutionPolicyV1(keyed.metadata);
-      const finished = await finishStartSession(
+      const finished = await finishCreatedSessionShell(
         keyed.temporalWorkflowId
           ? {
               ...input,
@@ -1448,6 +1605,7 @@ export async function createAndStartSessionWithOutcome(input: {
                 : {}),
             },
         keyed,
+        "keyed",
       );
       return {
         session: finished.session,
@@ -1456,11 +1614,13 @@ export async function createAndStartSessionWithOutcome(input: {
         changed: finished.changed,
       };
     }
-    // A keyed shell whose start fails stays durable: a retry with the same key
-    // repairs it with the parameters it was first accepted with.
-    const finished = await finishStartSession(
+    // A keyed shell whose start fails for an unknown reason stays durable: a
+    // retry with the same key repairs it with the parameters it was first
+    // accepted with. A start the server refused is discarded instead.
+    const finished = await finishCreatedSessionShell(
       targetSeededBeforeCreateCommit ? { ...input, seedTargetSandbox: null } : input,
       keyed,
+      "keyed",
     );
     recordCreatedSessionUsage(input);
     return {
@@ -1503,6 +1663,15 @@ export async function createAndStartSessionWithOutcome(input: {
         firstPartyMcpTools: input.firstPartyMcpTools,
         ...(input.agentConfig !== undefined ? { agentConfig: input.agentConfig } : {}),
         instructions: input.instructions ?? null,
+        ...(input.boundAgentId
+          ? {
+              agent: {
+                id: input.boundAgentId,
+                ...(input.boundAgentSubjectId ? { subjectId: input.boundAgentSubjectId } : {}),
+              },
+            }
+          : {}),
+        ...(input.boundOrgAgent ? { orgAgent: input.boundOrgAgent } : {}),
         ...(input.unattended ? { unattended: true } : {}),
         ...(input.vaultPolicy ? { vaultPolicy: input.vaultPolicy } : {}),
         policyRole: input.policyRole ?? null,
@@ -1537,6 +1706,9 @@ export async function createAndStartSessionWithOutcome(input: {
         allowNestedAgentDepthIncrease: input.allowNestedAgentDepthIncrease ?? false,
         subjectId: input.subjectId ?? null,
         ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
+        ...(input.organizationMembershipFence
+          ? { organizationMembershipFence: input.organizationMembershipFence }
+          : {}),
       }),
     );
   } catch (error) {
@@ -1545,9 +1717,10 @@ export async function createAndStartSessionWithOutcome(input: {
     }
     throw repositoryRemovedHttpError(error);
   }
-  const finished = await finishNewlyCreatedSession(
+  const finished = await finishCreatedSessionShell(
     targetSeededBeforeCreateCommit ? { ...input, seedTargetSandbox: null } : input,
     session,
+    "unkeyed",
   );
   recordCreatedSessionUsage(input);
   return {
@@ -1559,24 +1732,30 @@ export async function createAndStartSessionWithOutcome(input: {
 }
 
 /**
- * Start an unkeyed shell this call just inserted. If the start fails before
- * the first event or turn commits, the caller gets the error and has no way to
- * resume that session, so the bare shell is discarded instead of lingering as
- * a queued session nothing runs. A shell that did initialize (including an
- * outcome-unknown commit) is kept.
+ * Start a committed shell, discarding it when the start fails before the first
+ * event or turn commits and the caller could not resume it: always for an
+ * unkeyed shell, and for a keyed shell when the server refused the start (the
+ * request is answered with a 4xx). A refused start would only be refused again,
+ * so a keyed retry recreates the session and gets the same answer, and a
+ * corrected request may reuse its requested session id. A keyed shell whose
+ * start failed for any other reason stays for its retry to repair. A shell that
+ * did initialize (including an outcome-unknown commit) is kept.
  */
-async function finishNewlyCreatedSession(
+async function finishCreatedSessionShell(
   input: Parameters<typeof finishStartSession>[0],
   session: Session,
+  key: "keyed" | "unkeyed",
 ): Promise<Awaited<ReturnType<typeof finishStartSession>>> {
   try {
     return await finishStartSession(input, session);
   } catch (error) {
+    if (key === "keyed" && !sessionStartRefused(error)) throw error;
     try {
       await discardUninitializedSessionShell(input.db, {
         accountId: session.accountId,
         workspaceId: session.workspaceId,
         sessionId: session.id,
+        discardKeyed: key === "keyed",
       });
     } catch {
       // The original start failure is the actionable error; a shell that
@@ -1584,6 +1763,20 @@ async function finishNewlyCreatedSession(
     }
     throw error;
   }
+}
+
+/**
+ * A start failure that is a definite decision rather than an outage: an HTTP
+ * 4xx, or a typed refusal `createSessionForRequest` answers with one. Its
+ * initializer transaction rolled back, so nothing of the start committed.
+ */
+function sessionStartRefused(error: unknown): boolean {
+  return (
+    (error instanceof HTTPException && error.status >= 400 && error.status < 500) ||
+    error instanceof PersonalResourceAttachmentAcceptanceError ||
+    error instanceof AgentCommandAuthorityError ||
+    error instanceof NewSessionDraftConflictError
+  );
 }
 
 function recordCreatedSessionUsage(input: {
@@ -1622,6 +1815,7 @@ async function finishStartSession(
     bus: EventBus;
     workflowClient: Pick<SessionWorkflowClient, "wakeSessionWorkflow">;
     startupObservability?: SessionStartObservability | null;
+    schedulePostCommit?: (task: () => Promise<void>) => void;
     initialMessage: string;
     captureInitialTurnAuthority?: (
       tx: Database,
@@ -1634,6 +1828,7 @@ async function finishStartSession(
     modelContext?: string | null;
     timeZone?: string | null;
     openingTools?: readonly string[];
+    initialConnectionAccountGaps?: ConnectionAccountGap[];
     resources: ResourceRef[];
     tools: ToolRef[];
     toolPolicy: SessionToolPolicy;
@@ -1725,6 +1920,9 @@ async function finishStartSession(
       turnExecutionPolicy: input.turnExecutionPolicy,
       ...(initialTimeZone ? { initialTimeZone } : {}),
       ...(input.openingTools?.length ? { initialOpeningTools: [...input.openingTools] } : {}),
+      ...(input.initialConnectionAccountGaps?.length
+        ? { initialConnectionAccountGaps: input.initialConnectionAccountGaps }
+        : {}),
       surface: input.surface ?? null,
       billingOrigin: input.billingOrigin ?? null,
       createdEventPayload: {
@@ -1760,48 +1958,105 @@ async function finishStartSession(
       deferInitialTurn: input.deferInitialTurn === true,
     }),
   );
-  // Initialization committed the initial turn, events and wake outbox together.
-  // Notifications and the response read depend on that commit, not on one
-  // another. Read authoritative state while the immediate delivery attempts run;
-  // retain and fully join all work before returning (including on failure).
-  const wakeRevision = started.workflowWakeRevision;
-  const [fanout, wake, response] = await Promise.allSettled([
-    measureSessionStartPhase(input.startupObservability, "event_fanout", () =>
-      publishDurableSessionEvents(input.bus, session.workspaceId, session.id, started.events),
-    ),
-    wakeRevision === null
-      ? Promise.resolve()
-      : measureSessionStartPhase(input.startupObservability, "workflow_wake", () =>
-          input.workflowClient.wakeSessionWorkflow({
-            accountId: session.accountId,
-            workspaceId: session.workspaceId,
-            sessionId: session.id,
-            workflowId: started.temporalWorkflowId,
-            wakeRevision,
-          }),
-        ),
-    (async () => {
-      const persisted = await measureSessionStartPhase(
-        input.startupObservability,
-        "session_reload",
-        () => requireSession(input.db, session.workspaceId, session.id),
-      );
-      const initialTurnId =
-        started.turn?.id ??
-        (await listSessionTurns(input.db, session.workspaceId, session.id, 1))[0]?.id ??
-        null;
-      return { ...persisted, initialTurnId };
-    })(),
-  ]);
-  // Keep the prior serial error priority without detaching attempt work. Normal
-  // transport failure remains best-effort inside publishDurableSessionEvents.
-  if (fanout.status === "rejected") throw fanout.reason;
-  if (wake.status === "rejected") throw wake.reason;
-  if (response.status === "rejected") throw response.reason;
+  // Initialization committed the initial turn, events and wake outbox together:
+  // that commit is the acceptance. Live fanout and the immediate workflow wake
+  // only shorten propagation; durable replay and the wake outbox recover them.
+  // Start both before the response read, so start latency is unchanged, but
+  // never wait on them: a stalled Temporal or NATS delays the run, not the caller.
+  scheduleSessionStartPostCommit(input, session, {
+    events: started.events,
+    temporalWorkflowId: started.temporalWorkflowId,
+    wakeRevision: started.workflowWakeRevision,
+  });
+  const persisted = await measureSessionStartPhase(
+    input.startupObservability,
+    "session_reload",
+    () => requireSession(input.db, session.workspaceId, session.id),
+  );
+  const initialTurnId =
+    started.turn?.id ??
+    (await listSessionTurns(input.db, session.workspaceId, session.id, 1))[0]?.id ??
+    null;
   return {
-    session: response.value,
+    session: { ...persisted, initialTurnId },
     changed: started.changed,
   };
+}
+
+/**
+ * Deliver a committed session start's live events and immediate workflow wake
+ * after the request returns. Both are replayable: SSE replays the event log and
+ * the wake outbox keeps the revision until the worker claims the turn, so a
+ * failure here is logged, never returned to a caller whose work was accepted.
+ */
+function scheduleSessionStartPostCommit(
+  input: {
+    bus: EventBus;
+    workflowClient: Pick<SessionWorkflowClient, "wakeSessionWorkflow">;
+    startupObservability?: SessionStartObservability | null;
+    schedulePostCommit?: (task: () => Promise<void>) => void;
+  },
+  session: Pick<Session, "accountId" | "workspaceId" | "id">,
+  started: {
+    events: SessionEvent[];
+    temporalWorkflowId: string;
+    wakeRevision: number | null;
+  },
+): void {
+  const { wakeRevision } = started;
+  if (started.events.length === 0 && wakeRevision === null) return;
+  const task = async () => {
+    await Promise.all([
+      (async () => {
+        if (started.events.length === 0) return;
+        try {
+          await measureSessionStartPhase(input.startupObservability, "event_fanout", () =>
+            publishDurableSessionEvents(input.bus, session.workspaceId, session.id, started.events),
+          );
+        } catch {
+          console.warn("[sessions] start event fanout failed; durable rows remain replayable", {
+            errorClass: "PromptEventFanoutOperationError",
+            errorCode: "session_start_event_fanout_failed",
+            origin: "core",
+          });
+        }
+      })(),
+      (async () => {
+        if (wakeRevision === null) return;
+        try {
+          await measureSessionStartPhase(input.startupObservability, "workflow_wake", () =>
+            input.workflowClient.wakeSessionWorkflow({
+              accountId: session.accountId,
+              workspaceId: session.workspaceId,
+              sessionId: session.id,
+              workflowId: started.temporalWorkflowId,
+              wakeRevision,
+            }),
+          );
+        } catch {
+          console.warn("[sessions] start workflow wake failed; durable outbox will retry", {
+            errorClass: "WorkflowWakeOperationError",
+            errorCode: "session_workflow_wake_failed",
+            origin: "core",
+          });
+        }
+      })(),
+    ]);
+  };
+  const schedulePostCommit =
+    input.schedulePostCommit ??
+    ((pending: () => Promise<void>) => {
+      void pending();
+    });
+  try {
+    schedulePostCommit(task);
+  } catch {
+    console.warn("[sessions] start post-commit scheduling failed; durable recovery remains", {
+      errorClass: "PromptPostCommitScheduleError",
+      errorCode: "session_start_post_commit_schedule_failed",
+      origin: "core",
+    });
+  }
 }
 
 export function workflowIdForSession(sessionId: string): string {
@@ -1971,7 +2226,7 @@ export async function requireQueuedTurnForApi(
  * Appends a `user.message` to an existing session and enqueues the resulting
  * turn, merging requested resources/tools into the session and waking the
  * workflow. Shared by the public events route and the first-party MCP
- * `session_send_message` tool so the two surfaces cannot drift. Callers own
+ * `session_queue_message` tool so the two surfaces cannot drift. Callers own
  * resource/tool validation and the per-message usage limit before calling.
  */
 type PostUserMessageTurnResult = {
@@ -2011,10 +2266,12 @@ type PostUserMessageTurnInput = {
   mcpAccountBindings?: McpConnectionAccountBinding[] | null;
   /** The sender's account intent, carried by work that continues this turn. */
   connectionAccountIntent?: ConnectionAccountIntent | null;
+  /** Picked accounts the message runs without because they stopped working. */
+  connectionAccountGaps?: ConnectionAccountGap[];
 
   captureTurnAuthority?: (tx: Database, turnId: string) => Promise<void>;
   personalResourceAttachment?: PersonalResourceAttachmentIntent;
-  delivery?: "send" | "steer";
+  delivery?: SessionPromptDelivery;
   origin?: "human" | "operator";
   /** Content-free product surface the request entered through. */
   surface?: SessionTurnSurface | null;
@@ -2081,7 +2338,11 @@ function finalizePostUserMessageTurn(
             sessionId,
             workflowId: result.turn.temporalWorkflowId,
             wakeRevision: result.wakeRevision,
-            ...((input.delivery ?? "send") === "steer" || result.interruptionCount > 0
+            // `steer_or_send` asks for the interruption only when the server
+            // resolved it to a Steer.
+            ...((input.delivery ?? "send") === "steer" ||
+            (input.delivery === "steer_or_send" && result.routing === "accepted_for_steering") ||
+            result.interruptionCount > 0
               ? { interruptionRequested: true }
               : {}),
           });
@@ -2160,6 +2421,9 @@ export async function postUserMessageTurn(
   const turnMetadata = {
     ...(siteOrigin ? { [SITE_ORIGIN_METADATA_KEY]: siteOrigin } : {}),
     ...(timeZone ? { [MESSAGE_TIME_ZONE_METADATA_KEY]: timeZone } : {}),
+    ...(input.connectionAccountGaps?.length
+      ? { connectionAccountGaps: input.connectionAccountGaps.slice(0, 32) }
+      : {}),
   };
   // Reject an explicit per-message model the host does not expose; an omitted
   // model inherits the session's model downstream (always a configured id).
@@ -2657,6 +2921,33 @@ async function createSessionForRequestInFileScope(
   agentChildPresentation?: AgentChildSessionCreatePresentation,
   requestOptions: SessionCreateRequestOptions = {},
 ): Promise<CreateSessionRequestOutcome> {
+  // An organization agent becomes an ordinary create body here; every other
+  // create skips this and keeps today's path unchanged.
+  const orgAgent: PreparedOrgAgentSessionCreate | null =
+    rawPayload !== null &&
+    typeof rawPayload === "object" &&
+    !Array.isArray(rawPayload) &&
+    sessionAgentFieldNamesOrgAgent((rawPayload as Record<string, unknown>)["agent"])
+      ? await prepareOrgAgentSessionCreate(
+          {
+            db: unresolvedDeps.db,
+            settings: unresolvedDeps.settings,
+            observability: unresolvedDeps.observability ?? null,
+          },
+          grant,
+          workspaceId,
+          rawPayload as Record<string, unknown>,
+          {
+            // The organization key's own agents:manage (held literally; never
+            // implied by workspace:admin, and never the end user's stated
+            // membership). An end user acting through that key counts here: the
+            // session proxy drops browser-sent organization agent fields, so
+            // they come only from the product's `createSession` hook.
+            manageAgents: authorizationHoldsOrganizationPermission(authorization, "agents:manage"),
+          },
+        )
+      : null;
+  if (orgAgent) rawPayload = orgAgent.payload;
   const payload = CreateSessionRequest.parse(rawPayload);
 
   // A tool whose backing workload this deployment does not run is dropped, not
@@ -2696,7 +2987,11 @@ async function createSessionForRequestInFileScope(
         initialMessage: payload.initialMessage ?? "",
         creating: true,
         privateCreate: payload.visibility === "private",
-        personal: payload.visibility === "private",
+        // A 1:1 chat is Only me, except one an organization agent runs in
+        // its own workspace for someone outside it.
+        personal:
+          payload.visibility === "private" ||
+          teamsOrganizationAgentIdFromSubject(grant.subjectId) !== null,
         proof: teamsProof,
       })
     : undefined;
@@ -2878,7 +3173,14 @@ async function createSessionForRequestInFileScope(
   // visibility: presence is read from the raw request because the Zod
   // defaults erase absent-vs-explicit, and the parent side comes from the
   // durable row rather than anything the caller sent.
-  const creationInitiator = creationInitiatorForGrant(grant);
+  // A person's work started outside the app (Slack, Teams, a Personal
+  // workspace grant, an API call for them) may carry no display label; freeze
+  // the one the app would, so the sidebar never shows an id fragment.
+  const grantCreationInitiator = creationInitiatorForGrant(grant);
+  const labeledCreator = await withPersonCreatorLabel(db, grantCreationInitiator.initiator);
+  const creationInitiator: FrozenCreationInitiator = labeledCreator
+    ? { ...grantCreationInitiator, initiator: labeledCreator }
+    : grantCreationInitiator;
   const scopeUser =
     creationInitiator.initiator?.kind === "subject" ? creationInitiator.initiator.subjectId : null;
   const sessionScope = resolveSessionCreateScope({
@@ -2992,13 +3294,23 @@ async function createSessionForRequestInFileScope(
           retainedKeyedShellExecution = initializedReplay.session;
         } else {
           if (initializedReplay.workflowWakeRevision !== null) {
-            await unresolvedDeps.workflowClient.wakeSessionWorkflow({
-              accountId: grant.accountId,
-              workspaceId,
-              sessionId: initializedReplay.session.id,
-              workflowId: initializedReplay.temporalWorkflowId,
-              wakeRevision: initializedReplay.workflowWakeRevision,
-            });
+            // The replay recommitted its wake revision; like a first create,
+            // the response waits for the commit, not for Temporal.
+            scheduleSessionStartPostCommit(
+              {
+                bus: unresolvedDeps.bus,
+                workflowClient: unresolvedDeps.workflowClient,
+                ...(unresolvedDeps.schedulePromptPostCommit
+                  ? { schedulePostCommit: unresolvedDeps.schedulePromptPostCommit }
+                  : {}),
+              },
+              { accountId: grant.accountId, workspaceId, id: initializedReplay.session.id },
+              {
+                events: [],
+                temporalWorkflowId: initializedReplay.temporalWorkflowId,
+                wakeRevision: initializedReplay.workflowWakeRevision,
+              },
+            );
           }
           return await withSessionCreateUsageRecording({
             deps: unresolvedDeps,
@@ -3053,6 +3365,8 @@ async function createSessionForRequestInFileScope(
   // default ("Your default machine") places the chats they start themselves
   // ahead of the workspace default; automations and agent-created chats follow
   // the workspace default, and an unusable personal choice falls back to it.
+  // An organization agent chat never takes a person's own default: it can be
+  // their Personal (Only me) machine.
   if (
     !parentSession &&
     !payload.targetSandboxId &&
@@ -3060,7 +3374,10 @@ async function createSessionForRequestInFileScope(
     (payload.sandbox === undefined || payload.sandbox === "new")
   ) {
     const memberDefault =
-      !retainedKeyedShellExecution && !creationInitiator.actor && replayManagedHumanSubjectId
+      !retainedKeyedShellExecution &&
+      !creationInitiator.actor &&
+      !orgAgent &&
+      replayManagedHumanSubjectId
         ? await resolveMemberExecutionDefault(db, unresolvedDeps.settings, {
             accountId: grant.accountId,
             workspaceId,
@@ -3279,7 +3596,14 @@ async function createSessionForRequestInFileScope(
       ),
   );
   const sessionMcpServers = hasOwnProperty(rawPayload, "mcpServers")
-    ? validateSessionMcpServersForCreate(capabilityRuntimeSettings, grant, payload.mcpServers)
+    ? orgAgent
+      ? validateSessionMcpServersForCreate(
+          capabilityRuntimeSettings,
+          grant,
+          payload.mcpServers,
+          orgAgent.agentServerIds,
+        )
+      : validateSessionMcpServersForCreate(capabilityRuntimeSettings, grant, payload.mcpServers)
     : parentSession
       ? validateInheritedSessionMcpServersForCreate(
           await listSessionMcpServersForChildInheritance(db, workspaceId, parentSession.id),
@@ -3337,10 +3661,25 @@ async function createSessionForRequestInFileScope(
     }
   }
   const resources = normalizeResources(
-    hasOwnProperty(rawPayload, "resources")
-      ? payload.resources
-      : (parentSession?.resources.filter((resource) => resource.kind === "repository") ??
+    // An agent may name a repository as the person with just uri, ref and
+    // connectionType; its own turn's Your GitHub delegation fills in the rest.
+    await resolveAgentPersonalGitHubRepositoryResources({
+      grant,
+      workspaceId,
+      settings,
+      resources: hasOwnProperty(rawPayload, "resources")
+        ? payload.resources
+        : (parentSession?.resources.filter((resource) => resource.kind === "repository") ??
           payload.resources),
+      turnDelegations: inheritedPersonalConnectionDelegations,
+      services: agentPersonalGitHubRepositoryServices({
+        db,
+        settings,
+        workspaceId,
+        accountId: grant.accountId,
+        githubPersonalFetch: unresolvedDeps.githubPersonalFetch,
+      }),
+    }),
   );
   const inheritedOrSubmittedSkills = hasOwnProperty(rawPayload, "skills")
     ? payload.skills
@@ -3389,10 +3728,38 @@ async function createSessionForRequestInFileScope(
   // written rows without it. Compare it only when the create request supplied
   // the field explicitly; the parsed schema default must not manufacture a
   // mismatch for a legacy draft.
-  const requestedTools = validateToolRefs(
-    toolsProvided ? payload.tools : (parentSession?.tools ?? payload.tools),
+  const submittedTools = toolsProvided ? payload.tools : (parentSession?.tools ?? payload.tools);
+  // The person's own connector carried into their Personal workspace whose
+  // account stopped working is left out, as a lapsed account pick is, rather
+  // than refusing the chat; any other unknown id is still refused below.
+  const lapsedToolOmissions = await lapsedPersonalCarriedConnectors(db, {
+    workspaceId,
+    subjectId: grant.subjectId,
+    accountId: grant.accountId,
+    serverIds: submittedTools.flatMap((tool) =>
+      tool.kind === "mcp" && !runtimeSettings.mcpServers.some((server) => server.id === tool.id)
+        ? [tool.id]
+        : [],
+    ),
+    ownServers: runtimeSettings.mcpServers,
+  });
+  // Only a person's own request may pick accounts for it; agent-created work
+  // passes its picks through unchanged, so they're refused as usual below.
+  const lapsedPickConnectors =
+    connectionDelegationSource.kind === "subject" ? lapsedToolOmissions : [];
+  assertOwnLapsedConnectorPicks(payload.connectionAccounts, lapsedPickConnectors);
+  const lapsedToolIds = new Set(lapsedToolOmissions.map((omitted) => omitted.serverId));
+  const isLapsedToolRef = (tool: ToolRef) => tool.kind === "mcp" && lapsedToolIds.has(tool.id);
+  const runnableRequestedTools = validateToolRefs(
+    submittedTools.filter((tool) => !isLapsedToolRef(tool)),
     runtimeSettings,
   );
+  // The lapsed ref stays chosen in the stored tools, as a policy update keeps
+  // it, so the chat gets it back once the account is reconnected; it is left
+  // out only of this turn's runtime and account binding below.
+  const requestedTools = lapsedToolIds.size
+    ? [...runnableRequestedTools, ...submittedTools.filter(isLapsedToolRef)]
+    : runnableRequestedTools;
   let selectedTools: ToolRef[];
   let toolPolicy: SessionToolPolicy;
   if (parentSession) {
@@ -3412,9 +3779,19 @@ async function createSessionForRequestInFileScope(
         tool.id === "opengeni" || !parentSession.toolPolicy.excludedMcpServerIds?.includes(tool.id),
     );
     if (toolsProvided) {
+      // Every requested ref, a lapsed one included, must already be the
+      // parent's: a lapsed ref counts as allowed only when the parent itself
+      // keeps it chosen, so a child can't widen through a lapsed connector.
       assertToolRefsSubset(
         requestedTools,
-        parentEffective,
+        [
+          ...parentEffective,
+          ...parentSession.tools.filter(
+            (tool) =>
+              isLapsedToolRef(tool) &&
+              !parentSession.toolPolicy.excludedMcpServerIds?.includes(tool.id),
+          ),
+        ],
         "child tools may only narrow the parent session tool policy",
       );
       selectedTools = requestedTools;
@@ -3514,7 +3891,7 @@ async function createSessionForRequestInFileScope(
           ? await fileOwnerContextForAccess({ db }, authorization, "sessions:create")
           : grant.principalKind === "agent_attempt"
             ? await fileOwnerContextForAgent({ db }, grant, "sessions:create")
-            : undefined;
+            : await inProcessFileOwnerContext({ db }, grant, payload.requestedSessionId, resources);
       await validateFileResources(
         db,
         grant.accountId,
@@ -3625,21 +4002,21 @@ async function createSessionForRequestInFileScope(
       }
     }
   });
-  const inheritedReasoningEffort =
+  // An inherited effort belongs to another model (the parent's) or to no model
+  // (the deployment default), so fit it to the model this session runs.
+  const inheritedReasoningEffort = fitInheritedReasoningEffort(
+    settings,
+    model,
     parentCallingTurn?.reasoningEffort ??
-    parentSession?.reasoningEffort ??
-    resolvedDefault?.reasoningEffort ??
-    settings.openaiReasoningEffort;
+      parentSession?.reasoningEffort ??
+      resolvedDefault?.reasoningEffort ??
+      settings.openaiReasoningEffort,
+  );
   const reasoningEffort = payload.reasoningEffort ?? inheritedReasoningEffort;
   // A fresh session never implicitly opts into a faster, higher-cost tier.
   // This is a fresh-creation default only: replay/repair preserves persisted
   // policy, and follow-ups use the recipient session's own frozen settings.
   const latencyMode = payload.latencyMode ?? "standard";
-  if (payload.expectedNewSessionDraftRevision !== undefined && payload.rigId === null) {
-    throw new HTTPException(409, {
-      message: "The submitted session options are not represented by the new-session draft",
-    });
-  }
   const expectedNewSessionDraftSnapshot: NewSessionDraftSnapshot | null =
     payload.expectedNewSessionDraftRevision !== undefined
       ? {
@@ -3650,24 +4027,15 @@ async function createSessionForRequestInFileScope(
           model,
           reasoningEffort,
           latencyMode,
-          options: {
-            ...(payload.excludedMcpServerIds !== undefined
-              ? { excludedMcpServerIds: payload.excludedMcpServerIds }
-              : {}),
-            ...(visibilityProvided ? { visibility: payload.visibility } : {}),
-            ...(payload.sandboxBackend ? { sandboxBackend: payload.sandboxBackend } : {}),
-            ...(payload.targetSandboxId ? { targetSandboxId: payload.targetSandboxId } : {}),
-            ...(payload.workingDir ? { workingDir: payload.workingDir } : {}),
-            ...(payload.rigId ? { rigId: payload.rigId } : {}),
-            ...(payload.goal ? { goal: payload.goal } : {}),
-            ...(payload.firstPartyMcpPermissions
-              ? { firstPartyMcpPermissions: payload.firstPartyMcpPermissions }
-              : {}),
-            ...(payload.firstPartyMcpTools
-              ? { firstPartyMcpTools: payload.firstPartyMcpTools }
-              : {}),
-            ...(payload.agent ? { agent: payload.agent } : {}),
-          },
+          // What this Send carried. After the create is accepted, the draft is
+          // cleared only while it still holds this (or is still at the
+          // revision the sender saw). Every draft option is also a create
+          // field with the same name, so the request supplies the whole
+          // comparable set without a hand-written entry per option.
+          options: comparableNewSessionDraftOptions({
+            ...payload,
+            visibility: visibilityProvided ? payload.visibility : undefined,
+          }),
         }
       : null;
   const inheritedFromParent = parentSession !== null;
@@ -3741,6 +4109,15 @@ async function createSessionForRequestInFileScope(
     });
   }
   requireExplicitPermissionDelegation(grant, firstPartyMcpPermissions ?? []);
+  // A child keeps what its parent's agent literally holds (that was checked
+  // when the parent got it); anything else needs the caller's own grant.
+  requireAgentOrganizationPermissionsHeld(
+    authorization ?? requestOptions.organizationAuthority,
+    grant,
+    (firstPartyMcpPermissions ?? []).filter(
+      (permission) => !parentFirstPartyMcpPermissions?.includes(permission),
+    ),
+  );
   for (const permission of firstPartyMcpPermissions ?? []) {
     if (!hasPermission(grant.permissions, permission)) {
       throw new HTTPException(403, {
@@ -3838,26 +4215,46 @@ async function createSessionForRequestInFileScope(
   // Freeze initial-turn accounts against the same executable policy as later
   // messages; explicit selections and exclusions remain exact.
   const connectionAccountTools = sessionToolsForConnectionAccounts({
-    session: { tools, toolPolicy },
+    session: { tools: tools.filter((tool) => !isLapsedToolRef(tool)), toolPolicy },
     runtimeMcpServers: runtimeSettings.mcpServers,
     defaultMcpServerIds: workspaceSessionToolPolicyDefaultServerIdsFor(
       capabilityRuntimeSettings.mcpServers,
       workspace.settings,
     ),
   });
-  const { personalConnectionDelegations, mcpAccountBindings, connectionAccountIntent } =
-    await measureSessionStartPhase(unresolvedDeps.observability, "connection_freeze", () =>
-      freezeConnectionAccounts({
-        db,
-        accountId: grant.accountId,
-        workspaceId,
-        settings: runtimeSettings,
-        tools: connectionAccountTools,
-        resources,
-        source: connectionDelegationSource,
-        authoritySelections: payload.connectionAccounts,
-      }),
-    );
+  const {
+    personalConnectionDelegations,
+    mcpAccountBindings,
+    connectionAccountIntent: frozenConnectionAccountIntent,
+    omittedSelections: omittedPicks,
+  } = await measureSessionStartPhase(unresolvedDeps.observability, "connection_freeze", () =>
+    freezeConnectionAccounts({
+      db,
+      accountId: grant.accountId,
+      workspaceId,
+      settings: runtimeSettings,
+      tools: connectionAccountTools,
+      resources,
+      source: connectionDelegationSource,
+      // Picks for a lapsed carried connector left out above go with it.
+      authoritySelections: lapsedPickConnectors.length
+        ? payload.connectionAccounts?.filter(
+            (selection) =>
+              !lapsedPickConnectors.some((omitted) => omitted.serverId === selection.serverId),
+          )
+        : payload.connectionAccounts,
+      autoConnect: { settings: unresolvedDeps.settings },
+      // An account picked from a list loaded earlier may have stopped
+      // working since: start without it instead of refusing the message.
+      unusableSelections: "omit",
+    }),
+  );
+  const connectionAccountIntent = withLapsedConnectorPicks(
+    frozenConnectionAccountIntent,
+    payload.connectionAccounts,
+    lapsedPickConnectors,
+  );
+  const omittedSelections = [...lapsedAsOmitted(lapsedToolOmissions), ...omittedPicks];
   if (effectiveGoal) {
     const missingGoalTools = ["goal_update", "goal_progress", "goal_complete", "goal_pause"].filter(
       (name) => !firstPartyMcpTools.includes(name as FirstPartyMcpToolName),
@@ -4115,6 +4512,20 @@ async function createSessionForRequestInFileScope(
         workingDir: payload.workingDir ?? null,
       }
     : inheritedActiveTarget;
+  // A Personal (Only me) machine never runs an organization agent chat, named
+  // on create or inherited by a worker, wherever the machine came from: the
+  // request, a default, or the parent's box a worker joins.
+  if (effectiveSeedTarget && (orgAgent || parentSession?.orgAgent)) {
+    await refuseOrgAgentChatMachine(
+      db,
+      {
+        accountId: grant.accountId,
+        workspaceId,
+        subjectId: personalResourceSubjectId ?? grant.subjectId ?? "",
+      },
+      effectiveSeedTarget.sandboxId,
+    );
+  }
   if (
     effectiveSandboxBackend === "selfhosted" &&
     effectiveSeedTarget === null &&
@@ -4142,7 +4553,7 @@ async function createSessionForRequestInFileScope(
                     ...(creationInitiator.context ? { context: creationInitiator.context } : {}),
                   }
                 : { type: "human", subjectId: creationInitiator.initiator!.subjectId }),
-            grant.subjectLabel,
+            grant.subjectLabel ?? creationInitiator.initiator?.label,
           ),
         ),
     );
@@ -4229,6 +4640,9 @@ async function createSessionForRequestInFileScope(
       db,
       bus,
       workflowClient,
+      ...(unresolvedDeps.schedulePromptPostCommit
+        ? { schedulePostCommit: unresolvedDeps.schedulePromptPostCommit }
+        : {}),
       codeSearchDeploymentPolicy: codeSearchDeploymentPolicy(deps.settings),
       accountId: grant.accountId,
       workspaceId,
@@ -4266,6 +4680,8 @@ async function createSessionForRequestInFileScope(
       sandboxGroupId,
       metadata: creationMetadata ?? {},
       ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
+      // External continuation reauthorizes under the exclusive lock.
+      ...(externalCommitAuthorizer ? { organizationMembershipFence: "exclusive" as const } : {}),
 
       ...(payload.startMode !== "realtime"
         ? {
@@ -4326,6 +4742,26 @@ async function createSessionForRequestInFileScope(
       // contracts schema). Persisted on the row; composed system-level at turn
       // time. Not surfaced as an event.
       instructions: payload.instructions ?? null,
+      // The agent the chat starts with: its Instructions are a prompt layer
+      // of their own, never copied into `instructions`.
+      ...(payload.agentId
+        ? {
+            boundAgentId: payload.agentId,
+            ...(requestOptions.agentAccessSubjectId
+              ? { boundAgentSubjectId: requestOptions.agentAccessSubjectId }
+              : {}),
+          }
+        : {}),
+      ...(orgAgent
+        ? {
+            boundOrgAgent: {
+              agentId: orgAgent.binding.agentId,
+              version: orgAgent.binding.version,
+              promptVersion: orgAgent.binding.promptVersion,
+              overrides: orgAgent.binding.overrides,
+            },
+          }
+        : {}),
       // No person answers during the task. Never inherited by a child.
       ...(payload.unattended === true ? { unattended: true } : {}),
       // Session and agent-config vault narrowing, intersected (AX-2). Ancestor
@@ -4347,6 +4783,9 @@ async function createSessionForRequestInFileScope(
       personalConnectionDelegations,
       mcpAccountBindings,
       connectionAccountIntent,
+      ...(omittedSelections.length
+        ? { initialConnectionAccountGaps: connectionAccountGaps(omittedSelections) }
+        : {}),
       initialPersonalResourceAttachmentIntent: payload.personalResourceAttachment ?? null,
       workspaceCustomModel: isWorkspaceCustomModelId(settings, model),
       retainWorkspaceCustomModel: parentSession !== null && model === inheritedModel,
@@ -4423,6 +4862,13 @@ async function createSessionForRequestInFileScope(
     }
     throw error;
   }
+  if (omittedSelections.length > 0 && createOutcome.outcome === "created")
+    await reportOmittedConnectionAccounts(unresolvedDeps, {
+      workspaceId,
+      sessionId: createOutcome.session.id,
+      turnId: createOutcome.session.initialTurnId,
+      omitted: omittedSelections,
+    });
   return await withSessionCreateUsageRecording({
     deps,
     grant,
@@ -4468,7 +4914,7 @@ export async function createSessionForRequest(
 }
 
 function sessionPromptBoundaryRequestHash(input: {
-  delivery: "send" | "steer";
+  delivery: SessionPromptDelivery;
   controlEtag: string | null;
   expectedDraftRevision: number | null;
   text: string;
@@ -4516,7 +4962,7 @@ function sessionPromptBoundaryRequestHash(input: {
 
 /**
  * Full accept-user-message flow shared by the `user.message` branch of
- * `POST /sessions/:id/events` and the first-party MCP `session_send_message`
+ * `POST /sessions/:id/events` and the first-party MCP `session_queue_message`
  * tool: resource/tool validation, usage limits, the locked append + turn
  * enqueue, and usage recording. `toolsProvided: false` durably preserves an
  * Tool selection is durable session state and never rides a follow-up prompt.
@@ -4539,7 +4985,7 @@ async function acceptSessionUserMessageInFileScope(
     clientEventId?: string;
     mcpCredentialUpdates?: SessionMcpCredentialUpdateInput[];
     connectionAccounts?: McpConnectionAccountSelection[];
-    delivery?: "send" | "steer";
+    delivery?: SessionPromptDelivery;
     /** The sender's IANA zone as the client reported it; unresolvable names are ignored. */
     timeZone?: string | null;
     origin?: "human" | "operator";
@@ -4602,9 +5048,10 @@ async function acceptSessionUserMessageInFileScope(
         context: delegatedServiceInitiator.context,
       }
     : (promptInitiator.actor ?? { type: "human", subjectId: grant.subjectId });
+  // `steer_or_send` may steer, so it needs Steer authority.
   await requireSessionAuthorization(deps, grant, {
     sessionId,
-    operation: delivery === "steer" ? "session.steer" : "session.append",
+    operation: delivery === "send" ? "session.append" : "session.steer",
     surface: "core",
   });
   const requestedResources = normalizeResources(input.resources ?? []);
@@ -4689,7 +5136,7 @@ async function acceptSessionUserMessageInFileScope(
     await requireSessionUsageLimitAllows(
       db,
       { accountId: grant.accountId, workspaceId, sessionId, runtime: true },
-      { sink: deps.observability, boundary: delivery === "steer" ? "steer" : "send" },
+      { sink: deps.observability, boundary: delivery === "send" ? "send" : "steer" },
     );
     const settings = await resolveWorkspaceModelBoundarySettings(
       deps,
@@ -4755,7 +5202,8 @@ async function acceptSessionUserMessageInFileScope(
     // Re-submitting a checked-out queue edit retains the original turn's
     // causal human when its own sender resubmits it, just as the locked
     // prompt transaction does. Anyone else's edit is their own message.
-    if (delivery === "send" && input.expectedDraftRevision != null) {
+    // A queue edit resubmitted with `steer_or_send` is always a Send.
+    if (delivery !== "steer" && input.expectedDraftRevision != null) {
       const draft = await withWorkspaceSubjectSessionActivityRls(
         db,
         workspaceId,
@@ -4805,7 +5253,7 @@ async function acceptSessionUserMessageInFileScope(
       ? await fileOwnerContextForAccess({ db }, input.authorization, "sessions:control")
       : grant.principalKind === "agent_attempt"
         ? await fileOwnerContextForAgent({ db }, grant, "sessions:control")
-        : undefined;
+        : await inProcessFileOwnerContext({ db }, grant, sessionId, requestedResources);
     await validateFileResources(
       db,
       grant.accountId,
@@ -4814,8 +5262,15 @@ async function acceptSessionUserMessageInFileScope(
       requestedResources,
       attachmentOwnerContext,
     );
+    // The chat's automatically attached repositories that later lose access
+    // (the installation is removed, or the repository is taken out of it)
+    // must not refuse every later message: the worker drops each one for
+    // the turn and reports it as skipped. Repositories this message adds and
+    // ones the person attached explicitly are still checked here.
     await validateGitHubRepositorySelection(db, workspaceId, [
-      ...existingSession.resources,
+      ...existingSession.resources.filter(
+        (resource) => !isOptionalGitHubAppRepositoryResource(resource),
+      ),
       ...requestedResources,
     ]);
     const mcpCredentialUpdates = validateSessionMcpCredentialUpdates({
@@ -4862,18 +5317,71 @@ async function acceptSessionUserMessageInFileScope(
         connectionWorkspace.settings,
       ),
     });
-    const { personalConnectionDelegations, mcpAccountBindings, connectionAccountIntent } =
-      await freezeConnectionAccounts({
-        db,
-        accountId: grant.accountId,
-        workspaceId,
-        settings: runtimeSettings,
-        tools: connectionAccountTools,
-        resources: [...existingSession.resources, ...requestedResources],
-        source: connectionDelegationSource,
-        targetSessionId: sessionId,
-        ...(input.connectionAccounts ? { authoritySelections: input.connectionAccounts } : {}),
-      });
+    // A pick for the person's own carried connector whose account stopped
+    // working (so this turn doesn't run it) is left out like the connector,
+    // not refused, and kept in the intent (see withLapsedConnectorPicks).
+    const lapsedPickOmissions =
+      input.connectionAccounts?.length && connectionDelegationSource.kind === "subject"
+        ? await lapsedPersonalCarriedConnectors(db, {
+            workspaceId,
+            subjectId: grant.subjectId,
+            accountId: grant.accountId,
+            serverIds: [
+              ...new Set(
+                input.connectionAccounts.flatMap((pick) =>
+                  !connectionAccountTools.some(
+                    (tool) => tool.kind === "mcp" && tool.id === pick.serverId,
+                  ) &&
+                  (existingSession.toolPolicy.mode === "workspace_default" ||
+                    existingSession.tools.some(
+                      (tool) => tool.kind === "mcp" && tool.id === pick.serverId,
+                    ))
+                    ? [pick.serverId]
+                    : [],
+                ),
+              ),
+            ],
+            ownServers: runtimeSettings.mcpServers,
+          })
+        : [];
+    assertOwnLapsedConnectorPicks(input.connectionAccounts, lapsedPickOmissions);
+    const frozen = await freezeConnectionAccounts({
+      db,
+      accountId: grant.accountId,
+      workspaceId,
+      settings: runtimeSettings,
+      tools: connectionAccountTools,
+      resources: [...existingSession.resources, ...requestedResources],
+      source: connectionDelegationSource,
+      targetSessionId: sessionId,
+      ...(input.connectionAccounts
+        ? {
+            authoritySelections: lapsedPickOmissions.length
+              ? input.connectionAccounts.filter(
+                  (pick) =>
+                    !lapsedPickOmissions.some((omitted) => omitted.serverId === pick.serverId),
+                )
+              : input.connectionAccounts,
+          }
+        : {}),
+      autoConnect: { settings: deps.settings },
+      // The composer's account list is loaded when the chat opens, so a
+      // picked account may have stopped working since (its sign-in
+      // expired). Send without it instead of refusing the message; its
+      // connector gets no other account, and the turn says it needs
+      // reconnecting.
+      unusableSelections: "omit",
+    });
+    const { personalConnectionDelegations, mcpAccountBindings } = frozen;
+    const connectionAccountIntent = withLapsedConnectorPicks(
+      frozen.connectionAccountIntent,
+      input.connectionAccounts,
+      lapsedPickOmissions,
+    );
+    const omittedSelections = [
+      ...lapsedAsOmitted(lapsedPickOmissions),
+      ...frozen.omittedSelections,
+    ];
 
     const captureLinkedAuthority = prepareExternalLinkTurnAdmission(input.authorization);
     const surface = resolveTurnSurface({
@@ -4927,6 +5435,9 @@ async function acceptSessionUserMessageInFileScope(
       personalConnectionDelegations,
       mcpAccountBindings,
       connectionAccountIntent,
+      ...(omittedSelections.length
+        ? { connectionAccountGaps: connectionAccountGaps(omittedSelections) }
+        : {}),
       ...(timeZone ? { timeZone } : {}),
 
       captureTurnAuthority: async (tx: Database, turnId: string) => {
@@ -4978,6 +5489,14 @@ async function acceptSessionUserMessageInFileScope(
         : {}),
     });
     if (!replay) recordUserMessageAccepted(deps.observability, { surface });
+    if (!replay && omittedSelections.length > 0)
+      await reportOmittedConnectionAccounts(deps, {
+        workspaceId,
+        sessionId,
+        turnId: turn.id,
+        turnGeneration: turn.executionGeneration,
+        omitted: omittedSelections,
+      });
     return {
       accepted,
       turn,
@@ -5253,11 +5772,15 @@ export async function setSessionModel(
     Partial<Pick<ApiRouteDeps, "workflowClient">>,
   grant: AccessGrant,
   sessionId: string,
-  request: SetSessionModelRequest,
+  request: SetSessionModelRequest &
+    Partial<Pick<SetSessionModelSettingsRequest, "latencyMode" | "expected">>,
   surface: SessionAuthorizationSurface = "core",
 ) {
   requirePermission(grant, "sessions:control");
-  const input = SetSessionModelRequest.parse(request);
+  const { latencyMode, expected, ...base } = request;
+  // The MCP contract deliberately still rejects the REST-only fields.
+  const input = SetSessionModelRequest.parse(surface === "first_party_mcp" ? request : base);
+  const extended = latencyMode !== undefined || expected !== undefined;
   const authorization = await requireSessionAuthorization(deps, grant, {
     sessionId,
     operation: "session.model.write",
@@ -5266,8 +5789,12 @@ export async function setSessionModel(
   const settings = await resolveWorkspaceModelBoundarySettings(deps, grant, grant.workspaceId, [
     input.model,
   ]);
-  const model = canonicalConfiguredModel(settings, input.model)!;
-  await assertWorkspaceModelPolicyAllows(deps.db, settings, grant.workspaceId, model);
+  const model = extended
+    ? canonicalizeConfiguredModelId(settings, input.model)
+    : canonicalConfiguredModel(settings, input.model)!;
+  if (!extended) {
+    await assertWorkspaceModelPolicyAllows(deps.db, settings, grant.workspaceId, model);
+  }
   const caller = authorization?.actor;
   const service = serviceInitiatorForGrant(grant);
   const actor: SessionCommandActor =
@@ -5287,6 +5814,8 @@ export async function setSessionModel(
     model,
     requestedModel: input.model,
     reasoningEffort: input.reasoningEffort,
+    deferValidation: extended,
+    ...(latencyMode !== undefined ? { latencyMode } : {}),
   });
   const result = await runIdempotentPersistenceTransaction(
     {
@@ -5307,9 +5836,18 @@ export async function setSessionModel(
           actor,
           operationKey: input.idempotencyKey,
           model,
+          ...(extended ? { requestedModel: input.model } : {}),
           reasoningEffort: input.reasoningEffort,
+          ...(latencyMode !== undefined ? { latencyMode } : {}),
+          ...(expected !== undefined ? { expected } : {}),
           ...(capacityRelease ? { capacityRelease } : {}),
-          validate: (session) => {
+          validate: async (replacement) => {
+            if (extended) {
+              // A committed retry must not be rejected by a newer model policy,
+              // and a failed comparison must return the locked current settings.
+              canonicalConfiguredModel(settings, input.model);
+              await assertWorkspaceModelPolicyAllows(tx, settings, grant.workspaceId, model);
+            }
             try {
               // Validate fresh selection/provider and preserved latency exactly as
               // prompt admission does; never silently clamp requested settings.
@@ -5319,9 +5857,19 @@ export async function setSessionModel(
                 modelSource: "explicit",
                 reasoningEffort: input.reasoningEffort,
                 reasoningSource: "explicit",
-                latencyMode: session.latencyMode as Session["latencyMode"],
-                latencyModeSource: "session",
+                latencyMode: replacement.latencyMode,
+                latencyModeSource: latencyMode === undefined ? "session" : "explicit",
               });
+              if (latencyMode !== undefined) {
+                const reasoning = resolveModelProviderForTurn(settings, model)!.model.capabilities
+                  .reasoning;
+                const allowed = reasoning.runnable ? reasoning.efforts : ["none"];
+                if (!allowed.includes(replacement.reasoningEffort)) {
+                  throw new Error(
+                    `Reasoning effort ${replacement.reasoningEffort} is not runnable for model ${model} (allowed: ${allowed.join(", ")})`,
+                  );
+                }
+              }
             } catch (error) {
               throw new HTTPException(422, {
                 message: error instanceof Error ? error.message : "Invalid model settings",
@@ -5375,10 +5923,14 @@ async function capacityWaitReleaseForModelSwitch(
     model: string;
     requestedModel: string;
     reasoningEffort: SetSessionModelRequest["reasoningEffort"];
+    latencyMode?: Session["latencyMode"];
+    deferValidation: boolean;
   },
 ): Promise<{ turnId: string; executionPolicy: TurnExecutionPolicyV1 } | null> {
-  const session = await requireSession(deps.db, grant.workspaceId, input.sessionId);
-  if (!session.activeTurnId) return null;
+  const session = input.deferValidation
+    ? await getSession(deps.db, grant.workspaceId, input.sessionId)
+    : await requireSession(deps.db, grant.workspaceId, input.sessionId);
+  if (!session?.activeTurnId) return null;
   const turn = await getSessionTurn(deps.db, grant.workspaceId, session.activeTurnId);
   if (
     !turn ||
@@ -5396,8 +5948,8 @@ async function capacityWaitReleaseForModelSwitch(
         modelSource: "explicit",
         reasoningEffort: input.reasoningEffort,
         reasoningSource: "explicit",
-        latencyMode: turn.latencyMode,
-        latencyModeSource: "session",
+        latencyMode: input.latencyMode ?? turn.latencyMode,
+        latencyModeSource: input.latencyMode === undefined ? "session" : "explicit",
       }),
       { grant, trustedMetadata: [session.metadata, turn.metadata] },
     );
@@ -5430,6 +5982,15 @@ async function capacityWaitReleaseForModelSwitch(
     return { turnId: turn.id, executionPolicy };
   } catch (error) {
     if (error instanceof HTTPException) return null;
+    // REST compares and checks replay under the lock before validating the
+    // replacement. An optional capacity release must not preempt that result.
+    if (
+      input.deferValidation &&
+      (error instanceof TurnExecutionPolicyModelUnavailableError ||
+        error instanceof UnsupportedLatencyModeError)
+    ) {
+      return null;
+    }
     throw error;
   }
 }
@@ -5450,6 +6011,7 @@ export async function updateSessionMcpApprovalPolicy(
   sessionId: string,
   serverId: string,
   requireApproval: SessionMcpApprovalPolicy,
+  authorization?: AccessGrantAuthorization,
 ): Promise<UpdateSessionMcpApprovalPolicyResponse> {
   const normalizedPolicy = SessionMcpApprovalPolicy.parse(requireApproval);
   await requireSessionAuthorization(deps, grant, {
@@ -5458,6 +6020,20 @@ export async function updateSessionMcpApprovalPolicy(
     surface: "core",
   });
   requirePermission(grant, "sessions:control");
+  // An organization agent's own tool server: the chat may only ask first for more.
+  await assertOrgAgentApprovalPolicyNarrows(deps, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    sessionId,
+    serverId,
+    requireApproval: normalizedPolicy,
+    // The session proxy passes this route through from the browser, so an end
+    // user acting through the organization key never inherits its
+    // agents:manage here; the product's server (the key without an actor) can.
+    manageAgents: authorizationHoldsOrganizationPermission(authorization, "agents:manage", {
+      endUsers: false,
+    }),
+  });
 
   const outcome: { server?: SessionMcpApprovalPolicyTarget } = {};
   const events = await appendSessionEventsWithLockedSessionUpdate(
@@ -5499,7 +6075,7 @@ export async function updateSessionMcpApprovalPolicy(
   };
 }
 
-function toolPolicyAuditSnapshot(
+export function toolPolicyAuditSnapshot(
   session: Session,
   tools: ToolRef[],
   firstPartyMcpTools: FirstPartyMcpToolName[],
@@ -5619,6 +6195,7 @@ export async function updateSessionToolPolicy(
   grant: AccessGrant,
   sessionId: string,
   request: UpdateSessionToolPolicyRequest,
+  authorization?: AccessGrantAuthorization,
 ): Promise<Session> {
   await requireSessionAuthorization(deps, grant, {
     sessionId,
@@ -5685,16 +6262,34 @@ export async function updateSessionToolPolicy(
     request.mode === "workspace_default" && request.excludedMcpServerIds !== undefined;
   const requestedExclusions =
     request.mode === "workspace_default" ? (request.excludedMcpServerIds ?? []) : [];
+  const availableIds = new Set(runtimeSettings.mcpServers.map((server) => server.id));
+  // The person's own carried connector whose account stopped working is kept
+  // like a disconnected stored selection: chosen, but not run until reconnected.
+  const lapsedCarriedIds = explicitRequest
+    ? new Set(
+        (
+          await lapsedPersonalCarriedConnectors(deps.db, {
+            workspaceId: grant.workspaceId,
+            subjectId: grant.subjectId,
+            accountId: grant.accountId,
+            serverIds: explicitRequest.tools.flatMap((tool) =>
+              tool.kind === "mcp" && !availableIds.has(tool.id) ? [tool.id] : [],
+            ),
+            ownServers: runtimeSettings.mcpServers,
+          })
+        ).map((omitted) => omitted.serverId),
+      )
+    : new Set<string>();
   const explicitRequestedTools = explicitRequest
     ? (() => {
         // A disconnected stored selection remains policy truth, not executable
         // authority. Preserve exact existing refs while validating every new or
         // changed ref against the current runtime registry.
-        const availableIds = new Set(runtimeSettings.mcpServers.map((server) => server.id));
         const retainedUnavailableRefs = explicitRequest.tools.filter(
           (tool) =>
             !availableIds.has(tool.id) &&
-            existingSession.tools.some((existing) => stableJson(existing) === stableJson(tool)),
+            (existingSession.tools.some((existing) => stableJson(existing) === stableJson(tool)) ||
+              (tool.kind === "mcp" && lapsedCarriedIds.has(tool.id))),
         );
         const retainedIds = new Set(retainedUnavailableRefs.map((tool) => tool.id));
         const validatedCurrentRefs = validateToolRefs(
@@ -5970,6 +6565,16 @@ export async function updateSessionToolPolicy(
       const currentFirstPartyMcpPermissions = [
         ...(session.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS),
       ];
+      // What the chat already holds may stay; an organization power it gains
+      // needs the caller's own organization grant.
+      if (requestedFirstPartyMcpPermissions)
+        requireAgentOrganizationPermissionsHeld(
+          authorization,
+          grant,
+          requestedFirstPartyMcpPermissions.filter(
+            (permission) => !currentFirstPartyMcpPermissions.includes(permission),
+          ),
+        );
       if (requestedFirstPartyMcpPermissions && session.parentSessionId) {
         const parent = await context.getLockedSession(session.parentSessionId);
         if (!parent) {
@@ -6419,11 +7024,25 @@ export async function updateSessionSkills(
   return await requireSession(deps.db, grant.workspaceId, sessionId);
 }
 
+/** A response that never carries the Skill folders passes `skills: "omit"`. */
 export async function readSessionLineage(
   deps: Pick<ApiRouteDeps, "db" | "sessionAuthorization">,
   grant: AccessGrant,
   sessionId: string,
-) {
+  skills: SessionSkillsRead,
+): Promise<SessionLineageWithoutSkills>;
+export async function readSessionLineage(
+  deps: Pick<ApiRouteDeps, "db" | "sessionAuthorization">,
+  grant: AccessGrant,
+  sessionId: string,
+  skills?: "read",
+): Promise<SessionLineage>;
+export async function readSessionLineage(
+  deps: Pick<ApiRouteDeps, "db" | "sessionAuthorization">,
+  grant: AccessGrant,
+  sessionId: string,
+  skills: SessionSkillsRead = "read",
+): Promise<SessionLineage | SessionLineageWithoutSkills> {
   const authorization = await requireSessionAuthorization(deps, grant, {
     sessionId,
     operation: "session.lineage.read",
@@ -6436,7 +7055,7 @@ export async function readSessionLineage(
     }
     return { ancestors: [], children: [], truncated: false };
   }
-  const lineage = await getSessionLineage(deps.db, grant.workspaceId, sessionId);
+  const lineage = await getSessionLineage(deps.db, grant.workspaceId, sessionId, skills);
   if (!lineage) {
     throw new HTTPException(404, { message: "session not found" });
   }
@@ -6533,23 +7152,49 @@ function hasOwnProperty(value: unknown, key: string): boolean {
 export async function createSessionForRequestWithOutcome(
   ...args: Parameters<typeof createSessionForRequestInFileScope>
 ): Promise<CreateSessionRequestOutcome> {
-  const [deps, grant, , , authorization] = args;
+  const [deps, grant, , rawPayload, authorization] = args;
   const actor = authorization
     ? await fileOwnerContextForAccess(deps, authorization, "sessions:create")
     : grant.principalKind === "agent_attempt"
       ? await fileOwnerContextForAgent(deps, grant, "sessions:create")
-      : { subjectId: grant.subjectId, privateFileOwnerSubjectId: null };
+      : ((await inProcessFileOwnerContext(
+          deps,
+          grant,
+          requestedSessionIdOf(rawPayload),
+          rawPayloadField(rawPayload, "resources"),
+        )) ?? {
+          subjectId: grant.subjectId,
+          privateFileOwnerSubjectId: null,
+        });
   return withSessionRlsActorContext(actor, () => createSessionForRequestInFileScope(...args));
+}
+
+function rawPayloadField(rawPayload: unknown, field: string): unknown {
+  return typeof rawPayload === "object" && rawPayload !== null
+    ? (rawPayload as Record<string, unknown>)[field]
+    : undefined;
+}
+
+/** The requested session id of a not-yet-parsed create payload, when it is a UUID. */
+function requestedSessionIdOf(rawPayload: unknown): string | null {
+  const requested = rawPayloadField(rawPayload, "requestedSessionId");
+  return typeof requested === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(requested)
+    ? requested
+    : null;
 }
 
 export async function acceptSessionUserMessageWithOutcome(
   ...args: Parameters<typeof acceptSessionUserMessageInFileScope>
 ): ReturnType<typeof acceptSessionUserMessageInFileScope> {
-  const [deps, grant, , , input] = args;
+  const [deps, grant, , sessionId, input] = args;
   const actor = input.authorization
     ? await fileOwnerContextForAccess(deps, input.authorization, "sessions:control")
     : grant.principalKind === "agent_attempt"
       ? await fileOwnerContextForAgent(deps, grant, "sessions:control")
-      : { subjectId: grant.subjectId, privateFileOwnerSubjectId: null };
+      : ((await inProcessFileOwnerContext(deps, grant, sessionId, input.resources)) ?? {
+          subjectId: grant.subjectId,
+          privateFileOwnerSubjectId: null,
+        });
   return withSessionRlsActorContext(actor, () => acceptSessionUserMessageInFileScope(...args));
 }

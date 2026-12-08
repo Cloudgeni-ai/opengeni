@@ -126,7 +126,10 @@ export async function isOwnAccountInstall(
  * time: the callback then saves only the account and the app finishes setup.
  */
 export async function resolveCuratedConnectTools(
-  deps: Pick<ApiRouteDeps, "settings" | "apiIntegrationSourceFetch">,
+  deps: Pick<
+    ApiRouteDeps,
+    "settings" | "apiIntegrationSourceFetch" | "apiIntegrationDefinitionLookup"
+  >,
   owner: { accountId: string; workspaceId: string; subjectId: string },
   definitionId: string,
   timeoutMs = CURATED_CONNECT_RESOLVE_TIMEOUT_MS,
@@ -141,6 +144,9 @@ export async function resolveCuratedConnectTools(
       source: { kind: "definition", definitionId },
       connection: null,
       transport,
+      ...(deps.apiIntegrationDefinitionLookup
+        ? { definitionLookup: deps.apiIntegrationDefinitionLookup }
+        : {}),
       authority: {
         accountId: owner.accountId,
         workspaceId: owner.workspaceId,
@@ -273,6 +279,24 @@ export async function installCuratedConnectTools(
   try {
     await tx.transaction(async (savepoint) => {
       const sp = savepoint as unknown as Database;
+      // A sign-in to an account that already has its own instance of this
+      // integration finishes with that instance, as a later finish of the
+      // same setup does: one account never runs as two sources of the same
+      // service. Only a fresh instance (named after this attempt) is left
+      // out; a setup that names its instance, like a reconnect, still
+      // updates that one. Read inside the savepoint, so a failed read keeps
+      // the saved account like any other failed install.
+      const instanceKey = attempt.installationTarget?.instanceKey;
+      if (
+        (!instanceKey || instanceKey === `account-${attempt.id}`) &&
+        (await listInstalledApiIntegrations(sp, owner.workspaceId, owner.subjectId)).some(
+          (instance) =>
+            instance.definitionProvenance === "curated" &&
+            instance.definitionId === attempt.providerId &&
+            instance.connectionRef?.connectionId === input.connectionId,
+        )
+      )
+        return;
       const { memberSetup } = await curatedConnectFinishAuthority(sp, input);
       const resolved: ResolvedApiIntegrationPreview = {
         ...input.resolved,
@@ -332,7 +356,10 @@ export function unfinishedCuratedSetup(attempt: ConnectAttempt): boolean {
   );
 }
 
-type FinishDeps = Pick<ApiRouteDeps, "db" | "settings" | "apiIntegrationSourceFetch">;
+type FinishDeps = Pick<
+  ApiRouteDeps,
+  "db" | "settings" | "apiIntegrationSourceFetch" | "apiIntegrationDefinitionLookup"
+>;
 
 /**
  * Finish one built-in integration setup whose account is saved but whose

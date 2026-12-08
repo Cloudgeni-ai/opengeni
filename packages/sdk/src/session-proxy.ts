@@ -3,7 +3,12 @@ import { OpenGeniApiError, OpenGeniSetupError } from "./errors";
 import { chatDefaults, type Chats } from "./chats";
 import { SESSION_SCOPE_HEADER } from "./message-links";
 import type { WorkspaceIdOptions, WorkspaceIdTarget } from "./tenant-workspaces";
-import { OPENGENI_API_CONTRACT_HEADER, OPENGENI_API_CONTRACT_REVISION } from "./types";
+import {
+  OPENGENI_API_CONTRACT_HEADER,
+  OPENGENI_API_CONTRACT_REVISION,
+  OPENGENI_BROWSER_RESPONSE_HEADERS,
+  OPENGENI_SESSION_CHAT_ACCEPT,
+} from "./types";
 import type {
   AccessGrant,
   AccessContext,
@@ -80,6 +85,14 @@ export type SessionProxyResolution = (
    * explicit revoke.
    */
   membership?: ExternalActorStatedMembership | undefined;
+  /**
+   * Name Console shows for the user, for example "Ada Lovelace", forwarded as
+   * `asUser(user, { displayName })`. Display only; the latest sent wins and
+   * omitting it keeps the stored one.
+   */
+  displayName?: string | undefined;
+  /** Email Console shows for the user, as given (not verified). Same rules as `displayName`. */
+  email?: string | undefined;
   /**
    * The user is an anonymous visitor your product has not signed in, for
    * example a website visitor keyed by a cookie. Visitors cannot upload
@@ -302,7 +315,9 @@ export type SessionProxyHandlerOptions = {
    * active sandbox and Codex account, forks, and `chat/completions`.
    *
    * Without it, the browser creates chats with Opengeni's own create request,
-   * limited by the user's permissions.
+   * limited by the user's permissions. An organization agent is named only
+   * here: a browser-sent `agent` key or `{ ref }` and `agentOverrides` are
+   * dropped.
    */
   createSession?:
     | ((
@@ -358,7 +373,8 @@ export type SessionProxyHandlerOptions = {
         route: SessionProxyRoute,
         response: Response,
         context: SessionProxyContext,
-      ) => Response | undefined | Promise<Response | undefined>)
+        // `void` lets a record-only `async` hook end without `return undefined`.
+      ) => Response | undefined | void | Promise<Response | undefined | void>)
     | undefined;
   /**
    * Attach your product's MCP tool server to every chat this relay creates,
@@ -370,6 +386,10 @@ export type SessionProxyHandlerOptions = {
   toolServer?: SessionProxyToolServer | undefined;
   /** Mount prefix, e.g. `/api/opengeni`. Defaults to everything before the first `/v1/`. */
   basePath?: string | undefined;
+  /** Exact origin hosting the browser/computer viewers, e.g. `https://app.example.com`.
+   * Attachment requests must come from this origin, which the Opengeni API
+   * must also list in `OPENGENI_INTERACTION_VIEWER_ORIGINS`. */
+  interactionViewerOrigin?: string | undefined;
   /** Maximum JSON body for the requests the relay reads (create and messages). Defaults to 1 MiB. */
   maxBodyBytes?: number | undefined;
   /**
@@ -474,14 +494,7 @@ const FORWARDED_REQUEST_HEADERS = [
 
 /** Response headers relayed besides Opengeni's own `x-opengeni-*` metadata. */
 const RELAYED_RESPONSE_HEADERS = [
-  "content-type",
-  "content-length",
-  "content-disposition",
-  "content-range",
-  "accept-ranges",
-  "etag",
-  "last-modified",
-  "retry-after",
+  ...OPENGENI_BROWSER_RESPONSE_HEADERS,
   "cross-origin-resource-policy",
 ] as const;
 
@@ -490,6 +503,8 @@ const RELAYED_RESPONSE_HEADERS = [
  * `${method} ${route after sessions/{id}}`, or the workspace route.
  */
 const SERVER_OWNED_SESSION_ROUTES: ReadonlySet<string> = new Set([
+  "GET configuration",
+  "GET model-context",
   "PUT agent",
   "PUT tool-policy",
   "PUT skills",
@@ -549,6 +564,10 @@ export function createSessionProxyHandler(
   // One rejected-key notice per handler (each handler holds one server key).
   const rejectedKeyNotice = { sent: false };
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const viewerOrigin = options.interactionViewerOrigin;
+  if (viewerOrigin !== undefined && !isExactHttpOrigin(viewerOrigin)) {
+    throw new TypeError("interactionViewerOrigin must be an exact http(s) origin without a path.");
+  }
   // Null when the relay client has no absolute API URL and none is given:
   // the artifact viewer is then off.
   const editableLiveUrl = optionalLiveSocketUrl(
@@ -627,6 +646,8 @@ export function createSessionProxyHandler(
       const client = service.asUser(resolved.user, {
         source,
         ...(resolved.membership ? { membership: resolved.membership } : {}),
+        ...(resolved.displayName ? { displayName: resolved.displayName } : {}),
+        ...(resolved.email ? { email: resolved.email } : {}),
       });
       const context: SessionProxyContext = {
         request,
@@ -762,7 +783,9 @@ export function createSessionProxyHandler(
       ) {
         return errorJson(404, "session_not_found", "Session not found.");
       }
-      const op = inSession ? `${method} ${route.slice(2).join("/")}` : "";
+      const op = inSession
+        ? `${method === "HEAD" ? "GET" : method} ${route.slice(2).join("/")}`
+        : "";
       if (serverOwnsSetup && (SERVER_OWNED_SESSION_ROUTES.has(op) || isChatCompletions(route))) {
         return notAllowed();
       }
@@ -780,14 +803,27 @@ export function createSessionProxyHandler(
         if (refused) return notAllowed();
       }
 
+      const attachmentOrigin =
+        method === "POST" &&
+        route.length === 3 &&
+        (route[0] === "browser-sessions" || route[0] === "computer-sessions") &&
+        route[2] === "attachments"
+          ? viewerOrigin
+          : undefined;
+      if (attachmentOrigin && request.headers.get("origin") !== attachmentOrigin) {
+        return errorJson(403, "mutation_denied", "Interaction viewer origin is not allowed.");
+      }
+
       const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}${
         route.length > 0 ? `/${route.map(encodeURIComponent).join("/")}` : ""
       }`;
       const forward = async (body?: Record<string, unknown>): Promise<Response> => {
+        const headers = forwardedHeaders(request, body !== undefined);
+        if (attachmentOrigin) headers.set("x-opengeni-interaction-viewer-origin", attachmentOrigin);
         const send = async () =>
           await client.fetchApi(client.apiUrl(`${path}${url.search}`), {
             method,
-            headers: forwardedHeaders(request, body !== undefined),
+            headers,
             ...(body !== undefined
               ? { body: JSON.stringify(body) }
               : reading || request.body === null
@@ -812,7 +848,9 @@ export function createSessionProxyHandler(
           upstream = await send();
         }
         const relayed = relayResponse(upstream, heartbeatMs, rejectedKeyNotice);
-        return (await options.afterForward?.(routeInfo, relayed, context)) ?? relayed;
+        // A record-only hook returns `void`, which is `undefined` at runtime.
+        const answered = await options.afterForward?.(routeInfo, relayed, context);
+        return (answered as Response | undefined) ?? relayed;
       };
 
       // --- Server-owned additions: the few routes whose body the relay reads.
@@ -932,6 +970,7 @@ export function createSessionProxyHandler(
           // Opengeni's own create request, as the user, with the server's additions.
           const { modelContext: sent, ...created } = browserPayload(body) as CreateSessionRequest;
           if (!modelSelection) for (const field of MODEL_FIELDS) delete created[field];
+          withoutBrowserOrgAgent(created as Record<string, unknown>);
           const browser = withBrowserContext(sent);
           const extras = await messageExtras({
             delivery: "create",
@@ -1006,6 +1045,24 @@ export function createSessionProxyHandler(
           );
         }
         return response;
+      }
+
+      if (
+        method === "POST" &&
+        route.length === 2 &&
+        route[0] === "files" &&
+        route[1] === "uploads"
+      ) {
+        // An upload that names no scope follows this relay's chats, as in the
+        // web app: Only me when chats are private, so an older or custom client
+        // that omits it never shares a private chat's file with the workspace.
+        // An explicit scope is the uploader's own choice and passes through.
+        const body = (await readJsonBody(request, maxBodyBytes))!;
+        return await forward(
+          body.scope === undefined && defaults.visibility === "private"
+            ? { ...body, scope: "personal" }
+            : body,
+        );
       }
 
       if (inSession && sessionId) {
@@ -1242,6 +1299,19 @@ function isChatCompletions(route: readonly string[]): boolean {
   return route.length === 2 && route[0] === "chat" && route[1] === "completions";
 }
 
+function isExactHttpOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      !url.hostname.includes("*") &&
+      url.origin === value
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** The browser's neutral request headers. */
 function forwardedHeaders(request: Request, jsonBody: boolean): Headers {
   const headers = new Headers();
@@ -1250,7 +1320,15 @@ function forwardedHeaders(request: Request, jsonBody: boolean): Headers {
     if (value !== null) headers.set(name, value);
   }
   if (jsonBody) headers.set("content-type", "application/json");
-  if (!headers.has("accept")) headers.set("accept", "application/json");
+  // A browser cannot opt back into the legacy full-configuration response.
+  // Accept already crosses older CORS hosts; don't introduce a new request header.
+  const accept = headers.get("accept");
+  if (!accept?.split(",").some((value) => value.trim() === OPENGENI_SESSION_CHAT_ACCEPT)) {
+    headers.set(
+      "accept",
+      accept ? `${accept}, ${OPENGENI_SESSION_CHAT_ACCEPT}` : OPENGENI_SESSION_CHAT_ACCEPT,
+    );
+  }
   return headers;
 }
 
@@ -1266,7 +1344,10 @@ function relayResponse(
 ): Response {
   if (upstream.status === 401) warnRejectedApiKey(upstream, rejectedKeyNotice);
   const headers = new Headers({ "Cache-Control": "no-store" });
+  headers.set("Access-Control-Expose-Headers", OPENGENI_BROWSER_RESPONSE_HEADERS.join(", "));
   for (const name of RELAYED_RESPONSE_HEADERS) {
+    // The relay deliberately does not claim the upstream server's contract.
+    if (name === OPENGENI_API_CONTRACT_HEADER) continue;
     const value = upstream.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
@@ -2025,6 +2106,26 @@ async function clearSentNewSessionDraft(
   } catch (error) {
     if (!(error instanceof OpenGeniApiError)) throw error;
   }
+}
+
+/**
+ * A browser create cannot pick an organization agent (an `agent` key or id,
+ * or an object with `ref`) or `agentOverrides`; the host names one from its
+ * `createSession` hook. They are dropped, like a locked model. Today's agent
+ * object passes through unchanged.
+ */
+function withoutBrowserOrgAgent(created: Record<string, unknown>): void {
+  const agent = created.agent;
+  if (
+    typeof agent === "string" ||
+    (agent !== null &&
+      typeof agent === "object" &&
+      !Array.isArray(agent) &&
+      Object.hasOwn(agent, "ref"))
+  ) {
+    delete created.agent;
+  }
+  delete created.agentOverrides;
 }
 
 /** Browser payloads cannot supply server-owned credential rotations. */

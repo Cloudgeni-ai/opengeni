@@ -7,6 +7,7 @@ import {
   defineSignal,
   deprecatePatch,
   isCancellation,
+  log,
   patched,
   setHandler,
   TimeoutFailure,
@@ -18,8 +19,10 @@ import { validProviderOverloadRecoveryDelay } from "../activities/agent-turn/pro
 import {
   ESCAPED_MCP_TIMEOUT_RECOVERY_FAILURE_MESSAGE,
   ESCAPED_MCP_TIMEOUT_RECOVERY_FAILURE_TYPE,
+  SESSION_READ_ONLY_FAILURE_TYPE,
   POST_CLAIM_DATABASE_RECOVERY_FAILURE_MESSAGE,
   POST_CLAIM_DATABASE_RECOVERY_FAILURE_TYPE,
+  PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS,
   PRE_CLAIM_FAILURE_MESSAGE,
   PRE_CLAIM_FAILURE_TYPE,
   type EscapedMcpTimeoutRecoveryDetail,
@@ -49,6 +52,11 @@ import {
  * while keeping continueAsNew rare enough that it is not a per-turn cost.
  */
 const TURNS_PER_RUN_BACKSTOP = 2_000;
+/**
+ * Backstop for runs that recorded no CAPACITY_WAIT_FRESH_RUN_PATCH marker:
+ * those keep checking in place and continue as new only after this many
+ * checks. Patched runs never reach it (each sleep starts in a fresh run).
+ */
 const CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP = 512;
 const HUMAN_INPUT_EXPIRY_STALE_RETRY_MS = 1_000;
 
@@ -77,6 +85,28 @@ const ROTATION_IDLE_FLOOR_MS = 60_000; // 60s
  * never delayed. Its patch is deprecated: every open run takes the jitter.
  */
 export const CAPACITY_WAKE_JITTER_PATCH = "session-capacity-wake-jitter-v1";
+/**
+ * A parked capacity waiter sleeps in a fresh, short workflow run. Before it
+ * arms the timer for its next check, a run that has already dispatched a turn
+ * or completed a capacity check continues as new; the fresh run reads the
+ * durable waiter and arms the same timer.
+ *
+ * Why: a waiter can stay parked for days and every check adds history to its
+ * run. Many waiters of one pool wake together (the shared reset deadline and
+ * one capacity change wake every waiter), far more than the control worker's
+ * sticky cache holds, so each wake replays the waiter's whole run before it
+ * can apply one timer or signal. Hundreds of waiters with long runs then
+ * occupy the single workflow thread for minutes and every other workflow task
+ * on the queue waits. In a fresh run each wake replays only the few events
+ * since the run started.
+ *
+ * Nothing is lost at the boundary: the attempt is already closed and the
+ * waiter, its wake revision and every interruption are durable in PostgreSQL
+ * (the same ownerless-attempt boundary the checks backstop uses). A wake that
+ * is already pending is still reconciled in place first. Histories recorded
+ * without the marker keep sleeping in place.
+ */
+export const CAPACITY_WAIT_FRESH_RUN_PATCH = "session-capacity-wait-fresh-run-v1";
 /**
  * A scheduled run's approval timeout sleeps on a durable Temporal timer
  * (deprecated patch: every open run arms it).
@@ -253,6 +283,19 @@ function workerDeathFailure(
 }
 
 /**
+ * The control activity proved the session read-only (archived, being
+ * archived, or imported): the database refuses its write on every retry, so
+ * the activity failed non-retryably instead of retrying forever.
+ */
+export function isSessionReadOnlyFailure(error: unknown): boolean {
+  return (
+    error instanceof ActivityFailure &&
+    error.cause instanceof ApplicationFailure &&
+    error.cause.type === SESSION_READ_ONLY_FAILURE_TYPE
+  );
+}
+
+/**
  * Parse only the explicit activity wire contract emitted when a recovered
  * turn's MCP setup timeout could not finish its DB checkpoint. Numeric -32001
  * and generic MCP messages remain deliberately insufficient: the activity
@@ -318,13 +361,15 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
         sqlState?: unknown;
         reason?: unknown;
         retryPolicy?: unknown;
+        errorClass?: unknown;
       }
     | undefined;
   if (
     detail?.code !== "db_deadlock" &&
     detail?.code !== "db_serialization_failure" &&
     detail?.code !== "db_failure" &&
-    detail?.code !== "claim_invariant"
+    detail?.code !== "claim_invariant" &&
+    detail?.code !== "contract_skew"
   ) {
     return undefined;
   }
@@ -358,7 +403,31 @@ export function preClaimFailureDetail(error: unknown): PreClaimFailureDetail | u
     return undefined;
   }
   if (detail.code === "claim_invariant" && disposition !== "permanent") return undefined;
-  return { disposition, code: detail.code };
+  if (detail.code === "contract_skew" && disposition !== "retryable") return undefined;
+  const errorClass =
+    (detail.code === "claim_invariant" || detail.code === "contract_skew") &&
+    typeof detail.errorClass === "string" &&
+    /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(detail.errorClass)
+      ? detail.errorClass
+      : undefined;
+  return { disposition, code: detail.code, ...(errorClass ? { errorClass } : {}) };
+}
+
+/**
+ * Admission that fails only because this worker cannot read data a newer
+ * release wrote is retried while a rolling deploy can still replace the worker.
+ * `skewSince` is the workflow time of the first such failure in the current
+ * run of consecutive failures; past the window the same failure is permanent,
+ * keeping its `contract_skew` code and error class.
+ */
+export function boundPreClaimContractSkew(
+  detail: PreClaimFailureDetail | undefined,
+  skewSince: number,
+  now: number,
+): PreClaimFailureDetail | undefined {
+  if (detail?.code !== "contract_skew") return detail;
+  if (now - skewSince < PRE_CLAIM_CONTRACT_SKEW_RETRY_WINDOW_MS) return detail;
+  return { ...detail, disposition: "permanent" };
 }
 
 export function preClaimFailureDisposition(error: unknown): PreClaimFailureDisposition | undefined {
@@ -498,7 +567,8 @@ export type SessionWorkflowInput = {
   // — continueAsNewSuggested is the real-world trigger.
   maxTurnsPerRun?: number;
   // Test-only override for the durable capacity-wait continue-as-new
-  // backstop. Production uses CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP.
+  // backstop of unpatched runs. Production uses
+  // CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP; patched runs sleep in a fresh run.
   maxCapacityChecksPerRun?: number;
   // Test-only ceiling for capacity-wake jitter (0 disables it) so real-server
   // workflow tests stay fast. Production omits it and uses the bounds above.
@@ -530,6 +600,8 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
   let turnsThisRun = 0;
   let capacityChecksThisRun = 0;
   let unclaimedAttemptFailures = 0;
+  // Workflow time of the first consecutive contract-skew admission failure.
+  let preClaimContractSkewSince: number | undefined;
 
   setHandler(userMessage, () => {
     signalVersion += 1;
@@ -582,7 +654,18 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
       // This DB-only activity uses an unbounded Temporal retry policy. The
       // workflow cannot peek, close, or continue-as-new until the exact
       // physical proof commits its idempotent receipt and wake transaction.
-      await activity.persistSessionAttemptQuiescence(proof);
+      // The one exception is a session that became read-only (its content was
+      // archived after the turn was cancelled, before this late proof
+      // arrived): the receipt can never commit and nothing can be admitted,
+      // so the proof is moot and the next peek closes this workflow. If the
+      // content is restored, the missing receipt is reconciled through
+      // Temporal like any other lost proof.
+      try {
+        await activity.persistSessionAttemptQuiescence(proof);
+      } catch (error) {
+        if (!isSessionReadOnlyFailure(error)) throw error;
+        log.warn("Session attempt quiescence proof dropped: session is read-only");
+      }
       pendingQuiescenceProofs.delete(key);
       persistedQuiescenceProofs.add(key);
     }
@@ -623,6 +706,12 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
       } else if (capacityWakeups !== seenCapacityWakeups) {
         cause = "signal";
       } else if (timerMs > 0) {
+        if (
+          (turnsThisRun > 0 || capacityChecksThisRun > 0) &&
+          patched(CAPACITY_WAIT_FRESH_RUN_PATCH)
+        ) {
+          await continueAsNewFromCapacityWait();
+        }
         await condition(
           () =>
             interruptionWakeups !== seenInterruptionWakeups ||
@@ -696,31 +785,35 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
       const capacityCheckBackstop =
         input.maxCapacityChecksPerRun ?? CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP;
       if (workflowInfo().continueAsNewSuggested || capacityChecksThisRun >= capacityCheckBackstop) {
-        // The waiter and exact nonterminal turn are durable in Postgres, and
-        // the old attempt is already closed. A fresh workflow run reads the
-        // waiter before goal continuation, reconstructs its timer, and turns
-        // any unobserved wake revision into an immediate evaluation. This is
-        // an ownerless-attempt boundary, not a settled-turn boundary.
-        // A quiescence proof is the one signal that is not merely a replaceable
-        // wake hint. It may have arrived while the reconciliation activity was
-        // running, so commit it before crossing this nested continue-as-new
-        // boundary.
-        await persistPendingQuiescenceProofs();
-        await continueAsNew<typeof sessionWorkflow>({
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          ...(input.maxTurnsPerRun !== undefined ? { maxTurnsPerRun: input.maxTurnsPerRun } : {}),
-          ...(input.maxCapacityChecksPerRun !== undefined
-            ? { maxCapacityChecksPerRun: input.maxCapacityChecksPerRun }
-            : {}),
-          ...(input.capacityWakeJitterMaxMs !== undefined
-            ? { capacityWakeJitterMaxMs: input.capacityWakeJitterMaxMs }
-            : {}),
-        });
+        await continueAsNewFromCapacityWait();
       }
       current = result;
     }
+  }
+
+  async function continueAsNewFromCapacityWait(): Promise<never> {
+    // The waiter and exact nonterminal turn are durable in Postgres, and
+    // the old attempt is already closed. A fresh workflow run reads the
+    // waiter before goal continuation, reconstructs its timer, and turns
+    // any unobserved wake revision into an immediate evaluation. This is
+    // an ownerless-attempt boundary, not a settled-turn boundary.
+    // A quiescence proof is the one signal that is not merely a replaceable
+    // wake hint. It may have arrived while the reconciliation activity was
+    // running, so commit it before crossing this nested continue-as-new
+    // boundary.
+    await persistPendingQuiescenceProofs();
+    return await continueAsNew<typeof sessionWorkflow>({
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      ...(input.maxTurnsPerRun !== undefined ? { maxTurnsPerRun: input.maxTurnsPerRun } : {}),
+      ...(input.maxCapacityChecksPerRun !== undefined
+        ? { maxCapacityChecksPerRun: input.maxCapacityChecksPerRun }
+        : {}),
+      ...(input.capacityWakeJitterMaxMs !== undefined
+        ? { capacityWakeJitterMaxMs: input.capacityWakeJitterMaxMs }
+        : {}),
+    });
   }
 
   while (true) {
@@ -790,6 +883,9 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
       includeDeletion: true,
     });
     if (peek.kind === "deleted") return;
+    // Archived or imported: the database admits no work and accepts no
+    // receipt for this session, so there is nothing for this workflow to do.
+    if (peek.kind === "read-only") return;
     if (peek.kind === "unavailable" || peek.kind === "attempt-owned") {
       if (
         peek.kind === "attempt-owned" &&
@@ -869,13 +965,21 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
     if (peek.kind === "cancellation-wait") {
       // The receipt wake can arrive while reconciliation returns an older pending result.
       const beforeReconciliationSignalVersion = signalVersion;
-      const reconciliation = await activity.reconcileSessionAttemptQuiescence({
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        attemptId: peek.attemptId,
-        workflowId,
-      });
+      let reconciliation: Awaited<ReturnType<typeof activity.reconcileSessionAttemptQuiescence>>;
+      try {
+        reconciliation = await activity.reconcileSessionAttemptQuiescence({
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          attemptId: peek.attemptId,
+          workflowId,
+        });
+      } catch (error) {
+        // Archived between the peek and this receipt write: see the peek's
+        // read-only close above.
+        if (!isSessionReadOnlyFailure(error)) throw error;
+        return;
+      }
       if (reconciliation.action === "quiesced") continue;
       // Logical settlement is complete, but the exact predecessor activity has
       // not yet durably proved sandbox/tool quiescence. Wait only briefly for
@@ -1089,6 +1193,7 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         input.sessionId,
         trigger,
         "admissionFence" in peek ? peek.admissionFence : undefined,
+        "admissionWakeRevision" in peek ? peek.admissionWakeRevision : undefined,
       ))
     ) {
       if (signalVersion !== closeSignalVersion) continue;
@@ -1102,6 +1207,7 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
     sessionId: string,
     trigger: activities.RunAgentTurnInput["trigger"],
     admissionFence?: activities.FailSessionAttemptInput["admissionFence"],
+    admissionWakeRevision?: number,
   ): Promise<boolean> {
     const capacityWaitEntryBaseline = { wakeups, capacityWakeups };
     // Capture every admission-relevant signal before activity dispatch. A
@@ -1268,7 +1374,17 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         return false;
       }
       const retryDelayMs = unclaimedAttemptRetryDelayMs(unclaimedAttemptFailures + 1);
-      const admissionFailure = preClaimFailureDetail(outcome.error);
+      const classifiedAdmissionFailure = preClaimFailureDetail(outcome.error);
+      if (classifiedAdmissionFailure?.code === "contract_skew") {
+        preClaimContractSkewSince ??= Date.now();
+      } else {
+        preClaimContractSkewSince = undefined;
+      }
+      const admissionFailure = boundPreClaimContractSkew(
+        classifiedAdmissionFailure,
+        preClaimContractSkewSince ?? Date.now(),
+        Date.now(),
+      );
       const admissionFailureDisposition = admissionFailure?.disposition;
       deprecatePatch("session-postclaim-database-recovery-v1");
       const postClaimDatabaseRecovery = postClaimDatabaseRecoveryDetail(outcome.error);
@@ -1286,6 +1402,7 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
           : {}),
         ...(admissionFailure ? { preClaimFailure: admissionFailure } : {}),
         ...(admissionFence ? { admissionFence } : {}),
+        ...(admissionFence && admissionWakeRevision !== undefined ? { admissionWakeRevision } : {}),
         ...(postClaimDatabaseRecovery ? { postClaimDatabaseRecovery } : {}),
         trigger,
         error: workflowFailureMessage(outcome.error),
@@ -1310,10 +1427,12 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         return true;
       }
       unclaimedAttemptFailures = 0;
+      preClaimContractSkewSince = undefined;
       return failure.action !== "failed" && failure.action !== "terminal";
     }
 
     unclaimedAttemptFailures = 0;
+    preClaimContractSkewSince = undefined;
     if (outcome.result.status === "unclaimed") {
       return true;
     }

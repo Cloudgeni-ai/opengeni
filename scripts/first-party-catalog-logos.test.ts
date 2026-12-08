@@ -22,11 +22,13 @@ describe("first-party catalog logo assets", () => {
     const manifest = JSON.parse(await readFile(manifestUrl, "utf8")) as FirstPartyLogoManifest;
     expect(manifest.version).toBe(1);
     expect(manifest.entries.map((entry) => entry.capabilityId).sort()).toEqual([
+      "api:1password",
       "api:excel-addin",
       "api:fiken",
       "api:github-app",
       "api:reddit",
       "api:x",
+      "mcp:codex_apps",
     ]);
 
     for (const entry of manifest.entries) {
@@ -83,15 +85,38 @@ describe("built-in integration marks", () => {
   test("the console and shared UI never hotlink a remote logo image", async () => {
     const remoteImage =
       /["'`]https?:\/\/[^"'`\s]+\.(?:png|svg|ico|jpe?g|webp|gif)(?:\?[^"'`\s]*)?["'`]/i;
+    // A service's own site icon is built in one place, which holds no other
+    // remote image, and only `capabilitySiteIcon` reads it: that returns it
+    // only where the page loads remote images through its image proxy.
+    const siteIconModule = "../packages/react/src/capability-domain-icon.ts";
+    const proxiedOnly = new Set([siteIconModule]);
+    const siteIconSource = await readFile(new URL(siteIconModule, import.meta.url), "utf8");
+    expect(
+      [...siteIconSource.matchAll(new RegExp(remoteImage.source, "gi"))].map((match) => match[0]),
+    ).toEqual(["`https://${site}/favicon.ico`"]);
+    const fallback = await readFile(
+      new URL("../packages/react/src/capability-logo-fallback.ts", import.meta.url),
+      "utf8",
+    );
+    expect(fallback).toContain("if (!contentHosting().imageProxy) return null;");
+    const siteIconReaders: string[] = [];
     const offenders: string[] = [];
     for (const root of ["../apps/web/src/", "../packages/react/src/"]) {
       const base = new URL(root, import.meta.url);
       for (const path of await readdir(base, { recursive: true })) {
-        if (!/\.tsx?$/.test(path) || /\.test\.tsx?$|\.gen\.ts$|(^|\/)dev\//.test(path)) continue;
+        if (
+          !/\.tsx?$/.test(path) ||
+          /\.(?:test|dom-fixture)\.tsx?$|\.gen\.ts$|(^|\/)dev\//.test(path) ||
+          proxiedOnly.has(`${root}${path}`)
+        )
+          continue;
         const text = await readFile(new URL(path, base), "utf8");
         if (remoteImage.test(text)) offenders.push(`${root}${path}`);
+        if (/capability-domain-icon["']|\bcapabilityDomainIcon\b/.test(text))
+          siteIconReaders.push(`${root}${path}`);
       }
     }
     expect(offenders).toEqual([]);
+    expect(siteIconReaders).toEqual(["../packages/react/src/capability-logo-fallback.ts"]);
   });
 });

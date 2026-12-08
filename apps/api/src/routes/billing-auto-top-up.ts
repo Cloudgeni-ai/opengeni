@@ -11,12 +11,14 @@ import { requireAccessContext, type ApiRouteDeps } from "@opengeni/core";
 import {
   AutoTopUpStoreError,
   billingAutoTopUpStore,
+  enqueueBillingAutoTopUpNotification,
   type AutoTopUpNotificationPort,
 } from "@opengeni/db";
 import { StripeAutoTopUps } from "../billing-auto-top-up";
 import { parseRequestBody } from "../http/request-body";
 import { managedCookieHuman } from "./codex";
 import {
+  billingReturnOrigins,
   checkoutReturnUrl,
   getOrCreateStripeCustomer,
   requireSelectedAccount,
@@ -27,7 +29,7 @@ import {
 export function createBillingAutoTopUpService(
   deps: ApiRouteDeps,
   stripe: Stripe = stripeClient(deps),
-  notifications?: AutoTopUpNotificationPort,
+  notifications: AutoTopUpNotificationPort = enqueueBillingAutoTopUpNotification,
 ): StripeAutoTopUps {
   return new StripeAutoTopUps(stripe, billingAutoTopUpStore(deps.db, notifications), {
     enabled: deps.settings.billingMode === "stripe" && deps.settings.billingAutoTopUpEnabled,
@@ -105,6 +107,7 @@ export function registerBillingAutoTopUpRoutes(app: Hono, deps: ApiRouteDeps): v
       request.successUrl,
       "/billing?autoTopUp=setup",
       "successUrl",
+      billingReturnOrigins(deps.settings),
     );
     const cancelUrl = checkoutReturnUrl(
       deps.settings.publicBaseUrl,
@@ -112,6 +115,7 @@ export function registerBillingAutoTopUpRoutes(app: Hono, deps: ApiRouteDeps): v
       request.cancelUrl,
       "/billing",
       "cancelUrl",
+      billingReturnOrigins(deps.settings),
     );
     const stripe = stripeClient(deps);
     const store = billingAutoTopUpStore(deps.db);

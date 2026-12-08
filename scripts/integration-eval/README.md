@@ -31,10 +31,16 @@ rejects any other approval so a run never writes outside its fixtures.
 
 1. An organization that can run the chosen models. With an API key, credit
    models are paid from purchased API credits only (a plan's monthly credit
-   never pays for API use). Models served through a connected subscription
-   (`codex/*` with a connected ChatGPT account) run without credits. A
-   signed-in test person (`OPENGENI_EVAL_LOGIN_EMAIL` and
-   `OPENGENI_EVAL_LOGIN_PASSWORD` instead of the key) is billed as app use.
+   never pays for API use; without credits, creating a chat returns `402
+   api_credits_required`). Connected-subscription models (`codex/*` with a
+   connected ChatGPT account, and other subscriptions) serve app use only:
+   with an API key, creating a chat returns `403 subscription_api_unavailable`
+   unless the deployment sets `OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED`
+   (see `docs/billing-origin.md`). A signed-in test person
+   (`OPENGENI_EVAL_LOGIN_EMAIL` and `OPENGENI_EVAL_LOGIN_PASSWORD` instead of
+   the key) is billed as app use. Email sign-in needs a solved Turnstile
+   challenge where the deployment enables it on sign-in
+   (`OPENGENI_SIGN_IN_CHALLENGE_ENABLED`), so use the key there.
 2. Two workspaces: one with the integrations connected, one with none.
 3. In the connected workspace, set each connection's change tools to **Ask
    first** (Capabilities → the connection → Tool permissions). Connector
@@ -59,6 +65,13 @@ export OPENGENI_EVAL_WORKSPACE_API_KEY=...
 export VERIFY_LINEAR_API_KEY=...
 ```
 
+Production testing runs in the shared "Opengeni Integration Tests" org:
+"All integrations" (`16b48a95-…`, every integration connected with test
+accounts) and "Nothing connected" (`7593433e-…`, for the not_connected and
+Connect-card rows). When the two workspace variables are unset and the
+caller can open these workspaces, the harness uses them; set the variables to
+use other workspaces.
+
 ## Fixtures
 
 Everything is fictional: the company Halcyon Labs, customers Bluefin
@@ -73,8 +86,10 @@ the expected answers in `catalogue.ts` name these facts.
 | Slack | Channels `#halcyon-launch` ("Launch moved to 1 December, pricing page owner is Ada") and `#halcyon-support` ("Bluefin reports checkout timeouts since Friday"). Write rows post to the channel in `VERIFY_SLACK_CHANNEL_ID`. |
 | Gmail | An email from Ada Quill about the "Halcyon launch checklist". |
 | Apollo | Contact Mina Sorrel, Head of Platform at Halcyon Labs (`mina.sorrel@halcyon-labs.example`). No enrichment rows; enrichment uses credits. |
-| Microsoft 365 | Email "Kestrel failover drill moved" (drill moves to Thursday 14:00); OneDrive file "Kestrel runbook" ("Recovery time objective: 15 minutes"); SharePoint list "Kestrel vendor contacts" on a team site, with one item titled "Marlow & Finch". |
+| Microsoft 365 | Email "Kestrel failover drill moved" (drill moves to Thursday 14:00); OneDrive file "Kestrel runbook" ("Recovery time objective: 15 minutes"); SharePoint list "Kestrel vendor contacts" on a team site, with one item titled "Marlow & Finch"; calendar event "Halcyon launch review" on Wednesday 18 November 2026, 09:00 to 09:30 UTC; contact Ada Quill (mobile +47 400 12 345, company Bluefin Logistics). |
 | Google Drive | Document "Halcyon pricing 2026" listing Pro at 49 USD a month. |
+| Microsoft Dynamics | A Dataverse environment with Dynamics 365 Sales: account "Bluefin Logistics" (primary contact Ada Quill) with the open opportunity "Bluefin Logistics renewal", estimated revenue 18,000; account "Copperleaf Dental" in Bergen. Also a Finance and Operations environment with the Contoso demo data, connected as a second Microsoft Dynamics connection: customer US-001 "Contoso Retail San Diego" in company USMF with credit limit 500,000. Each environment needs only Entra consent (see `docs-site/guides/microsoft-dynamics.mdx`). Write rows create accounts named `Halcyon eval <id>` and customer groups `HE<id>` in USMF; there is no verifier yet, so they are graded from receipts. |
+| Microsoft Dynamics (Business Central) | A Business Central environment on the same connection, with the CRONUS demo company: customer "Trey Research" (balance due 22,856.25) and customer "Relecloud" in Ålesund (CRONUS NO data). No setup in Business Central beyond the user's licence. Write rows create customers named `Halcyon eval <id>`, graded from receipts. |
 | Others (Notion, Asana, Stripe test mode, GitHub, HubSpot, Sentry, Airtable) | The object each row's prompt names, with the facts its expected answer checks (see `catalogue.ts`). |
 
 Write rows put the run's short id in the object's title (`Halcyon eval <id>`),
@@ -92,14 +107,14 @@ bun run eval:integrations report --out results/grid
 ```
 
 `--cells` takes `all` (credit models at every effort), `subscription`
-(connected-subscription models at every effort), or comma-separated
+(connected-subscription models at every effort; app use only, see Setup), or comma-separated
 `model@effort`, where the effort may be `*` (every effort the model offers)
 or `default`. A smaller grid sweeps every effort for one or two models and
 runs the others at their defaults:
 
 ```sh
-bun run eval:integrations run --out results/codex --cases core --repeats 2 \
-  --cells 'codex/gpt-6.1-sol@*,codex/gpt-6-luna@*,codex/gpt-6.1-terra@default,codex/gpt-6-astra@default'
+bun run eval:integrations run --out results/sweep --cases core --repeats 2 \
+  --cells 'azure-sol/gpt-6.1-sol@*,gpt-6-luna@*,azure-terra/gpt-6.1-terra@default,azure-astra/gpt-6-astra@default'
 ```
 
 `--cases` takes `core`, `all`, or comma-separated ids or prefixes

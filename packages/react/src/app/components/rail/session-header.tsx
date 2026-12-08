@@ -1,5 +1,6 @@
 import { useOptionalAppContext } from "../../app-context";
 import { archiveActionLabel } from "../../lib/archive-session";
+import { useWaitingOnLabel } from "../../lib/waiting-on";
 // The session header bar — the slim canvas top strip's contents on a session
 // route. Split out of the session shell as a PURE, presentational component: it takes
 // plain session data + callbacks and renders the two-line identity block
@@ -22,12 +23,11 @@ import { sessionDisplayStatus, type SessionDisplayStatus } from "../../../sessio
 import { ModelMark } from "../../../components/model-mark";
 import { modelDisplayName } from "@opengeni/sdk/model-display";
 import type { SessionEventsConnectionState } from "../../../hooks/use-session-events";
-import type { SessionSummary } from "@opengeni/sdk";
+import type { ChatSession as SessionSummary } from "@opengeni/sdk";
 import { SiteOriginLink, SiteOriginMenuItem } from "../session/site-origin-link";
 import { sessionSiteOrigin } from "../../lib/session-site-origin";
-import { sessionSlackAgentInfo } from "../../lib/session-slack-agent";
-import { MetaChip } from "../../../ui/meta-chip";
-import type { CreateBotTemplateRequest, WorkspaceBotTemplate } from "@opengeni/contracts";
+import { sessionAgentRef, sessionAgentSourceLine, useSessionAgent } from "../../lib/session-agent";
+import { SessionAgentChip } from "../agents/session-agent-chip";
 import {
   ArchiveIcon,
   BellIcon,
@@ -112,13 +112,11 @@ import { repliesMuteLabel, type SessionRepliesMute } from "../../lib/inbox";
 import { labelEffort, type IntelligenceEffort } from "../../lib/session-tools";
 import type { LatencyMode, Session } from "../../types";
 import { usePage } from "../../lib/navigation";
-import { toast } from "../../lib/toast";
 import { SessionAvatar } from "../session/session-avatar";
 import {
   SessionProfileEditorDialog,
   type UpdateSessionProfileFn,
 } from "../session/session-profile-editor";
-import { BotTemplateDialog } from "../bots/bot-template-dialog";
 import { useUiEventTarget } from "../../lib/ui-events";
 
 const SUBSCRIPTION_RAILS: ReadonlySet<BillingClass> = new Set([
@@ -138,11 +136,12 @@ export function SessionHeader({
   keyAuthRequired,
   onForgetAccessKey,
   inspectorOpen,
+  inspectorHint = false,
   onToggleInspector,
   onRename,
   onPin,
   onUpdateProfile,
-  onSaveBotTemplate,
+  onMakeAgent,
   onArchive,
   repliesMute,
   adminAccess,
@@ -175,17 +174,16 @@ export function SessionHeader({
   keyAuthRequired: boolean;
   onForgetAccessKey: () => void;
   inspectorOpen: boolean;
+  /** Something new is waiting in the closed panel: a small dot on the toggle. */
+  inspectorHint?: boolean | undefined;
   /** Absent: the surface shows no session panel, so no toggle. */
   onToggleInspector?: (() => void) | undefined;
   onRename: (workspaceId: string, sessionId: string, title: string) => Promise<Session | null>;
   onPin: (session: Session, pinned: boolean) => Promise<Session | null>;
   /** Saves the chat's name, description and avatar. Absent hides Edit profile. */
   onUpdateProfile?: UpdateSessionProfileFn | null | undefined;
-  /** Saves a bot template in the workspace. Absent hides Save as bot template. */
-  onSaveBotTemplate?:
-    | ((request: CreateBotTemplateRequest) => Promise<WorkspaceBotTemplate>)
-    | null
-    | undefined;
+  /** Opens New agent prefilled from this chat. Absent hides Make this an agent. */
+  onMakeAgent?: (() => void) | null | undefined;
   /** Archives or restores this root session. Absent hides the action. */
   onArchive?: ((session: Session, archived: boolean) => Promise<void>) | undefined;
   /**
@@ -241,6 +239,7 @@ export function SessionHeader({
   const displayStatus = sessionDisplayStatus({
     status,
     admissionBlock: session.admissionBlock,
+    awaitingConnectionSince: session.awaitingConnectionSince,
     archived: session.archived,
     retention: session.retention,
   });
@@ -248,6 +247,12 @@ export function SessionHeader({
   // Archiving stops the chat's work, which also pauses it and settles its waits:
   // the header names the archive, not a pause or a wait.
   const waiting = archived ? null : sessionInputWait({ ...session, status });
+  // "Waiting on <person>": an open question or approval, or the agent's own
+  // set_waiting_on. Live status wins over an older projection.
+  const waitingOnLabel = useWaitingOnLabel(
+    session.workspaceId,
+    displayStatus !== "idle" && displayStatus !== "requires_action" ? null : session.waitingOn,
+  );
   const paused = !archived && sessionControlPaused(session);
   const startup = useSessionStartup({ ...session, status });
   const startupLabel = archived
@@ -303,7 +308,6 @@ export function SessionHeader({
   const [shareOpen, setShareOpen] = useState(false);
   const canEditProfile = Boolean(onUpdateProfile);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
   // Menu actions that move focus (rename input, find field) run after the menu
   // has closed, so its focus restoration cannot steal focus back to the trigger.
   const afterMenuClose = useRef<(() => void) | null>(null);
@@ -315,8 +319,11 @@ export function SessionHeader({
   const panelKeys = useActionShortcut("view.workspacePanel");
   const hasCrumb =
     Boolean(session.parentSessionId) || ancestors.length > 0 || Boolean(lineageError);
-  // A chat started for a Slack agent says which one; its avatar is the agent's icon.
-  const slackAgent = sessionSlackAgentInfo(session.metadata);
+  // A chat with an agent names it beside the title; the agent's icon is on the chip.
+  const agent = useSessionAgent(session.workspaceId, sessionAgentRef(session));
+  // Where it started, when not here: "Started in Slack by Kari".
+  const sourceLine = sessionAgentSourceLine(session);
+  const hasSubline = !hasCrumb && sourceLine !== null;
   const overflow = useSessionHeaderOverflow({
     present: SESSION_HEADER_PARTS.filter((part) => {
       switch (part) {
@@ -332,8 +339,8 @@ export function SessionHeader({
           return Boolean(sandboxSlot);
         case "site":
           return sessionSiteOrigin(session) !== null;
-        case "slackAgent":
-          return slackAgent !== null;
+        case "agent":
+          return agent !== null;
         case "accessKey":
           return keyAuthRequired;
         default:
@@ -396,14 +403,14 @@ export function SessionHeader({
         <div
           ref={overflow.rowRef}
           data-session-title-row=""
-          className={cn("flex min-w-0 items-center gap-1", hasCrumb && "h-7")}
+          className={cn("flex min-w-0 items-center gap-1", (hasCrumb || hasSubline) && "h-7")}
         >
           <div
             ref={overflow.titleRef}
             className={cn("flex min-w-0 items-center gap-1.5", rename.editing && "flex-1")}
           >
-            {/* A bot's avatar travels with its title. */}
-            {session.avatar ? (
+            {/* A chat's own avatar travels with its title; an agent's is on its chip. */}
+            {session.avatar && !agent ? (
               <button
                 type="button"
                 aria-label="Edit profile"
@@ -431,7 +438,8 @@ export function SessionHeader({
               dot beside the title. */}
           <CompactSessionStatus
             paused={paused}
-            waiting={Boolean(waiting)}
+            waiting={Boolean(waiting) || waitingOnLabel !== null}
+            waitingLabel={waitingOnLabel}
             status={displayStatus}
             label={startupLabel}
             always={inMenu("status")}
@@ -454,17 +462,9 @@ export function SessionHeader({
               <SiteOriginLink session={session} />
             </span>
           ) : null}
-          {slackAgent && !inMenu("slackAgent") ? (
-            <span ref={part("slackAgent")} className="flex min-w-0 shrink-0 items-center">
-              <MetaChip
-                variant="soft"
-                title={`Slack agent: ${slackAgent.name}`}
-                className="max-w-48"
-              >
-                <span data-session-slack-agent="" className="min-w-0 truncate">
-                  Slack agent: {slackAgent.name}
-                </span>
-              </MetaChip>
+          {agent && !inMenu("agent") ? (
+            <span ref={part("agent")} className="flex min-w-0 shrink-0 items-center">
+              <SessionAgentChip agent={agent} workspaceId={session.workspaceId} />
             </span>
           ) : null}
           {onOpenAutomations && !inMenu("automations") ? (
@@ -480,6 +480,15 @@ export function SessionHeader({
             </span>
           ) : null}
         </div>
+        {hasSubline ? (
+          <p
+            data-session-source=""
+            className="min-w-0 truncate text-2xs leading-4 text-fg-muted"
+            title={sourceLine ?? undefined}
+          >
+            {sourceLine}
+          </p>
+        ) : null}
       </div>
       <div ref={overflow.clusterRef} className="flex shrink-0 items-center gap-0.5 lg:gap-2">
         {/* Provider + model · effort · speed stay one cluster on the action side. */}
@@ -512,7 +521,7 @@ export function SessionHeader({
             )}
           </div>
         )}
-        {/* Below lg, machine, find and pin live in the "…" menu. */}
+        {/* Below lg, machine and find live in the "…" menu; pin is always there. */}
         {sandboxSlot && !inMenu("machine") ? (
           <span ref={part("machine")} className="hidden items-center lg:flex">
             {sandboxSlot}
@@ -533,22 +542,6 @@ export function SessionHeader({
             <SearchIcon className="size-4" />
           </Button>
         )}
-        {inMenu("pin") || !canPin ? null : (
-          <Button
-            ref={part("pin")}
-            type="button"
-            variant={session.pinned ? "secondary" : "ghost"}
-            size="icon-sm"
-            aria-label={session.pinned ? "Unpin session" : "Pin session"}
-            aria-pressed={Boolean(session.pinned)}
-            aria-busy={pin.busy}
-            disabled={pin.busy}
-            className="hidden pointer-coarse:size-11 lg:inline-flex"
-            onClick={pin.toggle}
-          >
-            <PinIcon className={session.pinned ? "size-4 fill-current" : "size-4"} />
-          </Button>
-        )}
         <span className="sr-only" aria-live="polite" aria-atomic="true">
           {pin.announcement}
         </span>
@@ -560,7 +553,19 @@ export function SessionHeader({
                 paused, admission is the headline — hide lifecycle so we don't
                 imply the session is still "Running"/"Idle" under a pause gate. */}
             {!paused ? (
-              waiting ? (
+              waitingOnLabel ? (
+                <StatusPill
+                  className="max-w-56 border-status-waiting/35 bg-status-waiting/10 text-status-waiting"
+                  data-session-waiting-on=""
+                  title={
+                    session.waitingOn?.reason
+                      ? `${waitingOnLabel}: ${session.waitingOn.reason}`
+                      : waitingOnLabel
+                  }
+                >
+                  <span className="truncate">{waitingOnLabel}</span>
+                </StatusPill>
+              ) : waiting ? (
                 <StatusPill
                   className="border-border bg-surface text-fg-muted"
                   data-session-wait-badge=""
@@ -599,18 +604,26 @@ export function SessionHeader({
             size="icon-sm"
             onClick={onToggleInspector}
             aria-label={inspectorOpen ? "Hide workspace" : "Open workspace"}
+            aria-description={inspectorHint && !inspectorOpen ? "Something new" : undefined}
             aria-keyshortcuts={panelKeys?.ariaKeys}
             title={
               (inspectorOpen ? "Hide workspace" : "Open workspace") +
               (panelKeys ? ` (${panelKeys.label})` : "")
             }
-            className="pointer-coarse:size-11"
+            className="relative pointer-coarse:size-11"
+            data-inspector-hint={inspectorHint && !inspectorOpen ? "" : undefined}
           >
             {inspectorOpen ? (
               <PanelRightCloseIcon className="size-4" />
             ) : (
               <PanelRightOpenIcon className="size-4" />
             )}
+            {inspectorHint && !inspectorOpen ? (
+              <span
+                aria-hidden
+                className="absolute right-1 top-1 size-1.5 rounded-full bg-og-accent shadow-[0_0_0_2px_var(--og-color-bg)] motion-safe:animate-in motion-safe:zoom-in-50 motion-safe:fade-in-0"
+              />
+            ) : null}
           </Button>
         ) : null}
         <DropdownMenu>
@@ -678,14 +691,14 @@ export function SessionHeader({
                 Edit profile…
               </DropdownMenuItem>
             ) : null}
-            {onSaveBotTemplate ? (
+            {onMakeAgent && !agent ? (
               <DropdownMenuItem
                 onSelect={() => {
-                  afterMenuClose.current = () => setSaveTemplateOpen(true);
+                  afterMenuClose.current = onMakeAgent;
                 }}
               >
                 <BotIcon />
-                Save as bot template…
+                Make this an agent
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuItem
@@ -714,7 +727,6 @@ export function SessionHeader({
             ) : null}
             {canPin ? (
               <DropdownMenuItem
-                className={inMenu("pin") ? undefined : "lg:hidden"}
                 aria-keyshortcuts={pinKeys?.ariaKeys}
                 disabled={pin.busy}
                 onSelect={() => pin.toggle()}
@@ -760,9 +772,9 @@ export function SessionHeader({
               />
             ) : null}
             {inMenu("site") ? <SiteOriginMenuItem session={session} /> : null}
-            {slackAgent && inMenu("slackAgent") ? (
-              <div className="flex min-h-9 min-w-0 items-center px-2 text-sm text-fg-muted">
-                <span className="min-w-0 truncate">Slack agent: {slackAgent.name}</span>
+            {agent && inMenu("agent") ? (
+              <div className="flex min-h-9 min-w-0 items-center px-1.5">
+                <SessionAgentChip agent={agent} workspaceId={session.workspaceId} />
               </div>
             ) : null}
             {keyAuthRequired && inMenu("accessKey") ? (
@@ -846,29 +858,6 @@ export function SessionHeader({
             update={onUpdateProfile}
             open={profileOpen}
             onOpenChange={setProfileOpen}
-          />
-        ) : null}
-        {onSaveBotTemplate && saveTemplateOpen ? (
-          <BotTemplateDialog
-            open={saveTemplateOpen}
-            onOpenChange={setSaveTemplateOpen}
-            workspaceId={session.workspaceId}
-            seed={session.id}
-            mode="save"
-            initial={{
-              name: sessionDisplayTitle(session),
-              description: session.description ?? "",
-              avatar: session.avatar ?? null,
-              setupInstructions: "",
-              // Shared like the chat, so an Only me chat stays private by default.
-              visibility: session.tenancy?.visibility === "private" ? "private" : "workspace",
-            }}
-            onSubmit={async (values) => {
-              const created = await onSaveBotTemplate({ ...values, sourceSessionId: session.id });
-              toast.success("Bot template saved", {
-                description: created.name,
-              });
-            }}
           />
         ) : null}
         {adminAccess ? (
@@ -973,12 +962,14 @@ function AutomationWaitMenuItem({ session, onOpen }: { session: Session; onOpen:
 function CompactSessionStatus({
   paused,
   waiting,
+  waitingLabel = null,
   status,
   label,
   always = false,
 }: {
   paused: boolean;
   waiting: boolean;
+  waitingLabel?: string | null | undefined;
   status: SessionDisplayStatus;
   label?: string | undefined;
   always?: boolean | undefined;
@@ -994,9 +985,13 @@ function CompactSessionStatus({
   }
   if (waiting) {
     return (
-      <span data-compact-session-status="waiting" title="Waiting" className={className}>
+      <span
+        data-compact-session-status="waiting"
+        title={waitingLabel ?? "Waiting"}
+        className={className}
+      >
         <span aria-hidden className="size-2 rounded-full bg-status-waiting" />
-        <span className="sr-only">Waiting</span>
+        <span className="sr-only">{waitingLabel ?? "Waiting"}</span>
       </span>
     );
   }

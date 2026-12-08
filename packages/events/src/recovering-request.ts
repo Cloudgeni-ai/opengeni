@@ -1,32 +1,48 @@
 import {
   createInbox,
   ErrorCode,
+  headers as natsHeaders,
   NatsError,
-  type Msg,
+  type MsgHdrs,
   type NatsConnection,
   type Subscription,
   type Status,
 } from "nats";
 
+/** The answer to a resending request. `resent` when the same delivery was
+ * published more than once: an answer that says its copy was never handed
+ * on then says nothing about an earlier copy. */
+export type RecoveredReply = {
+  data: Uint8Array;
+  headers?: MsgHdrs;
+  resent: boolean;
+};
+
 /** Opt-in only for a caller that can safely resend the SAME delivery. Listen
  * before publishing so a responder reconnect cannot strand an outstanding
  * request until its operation deadline. One inbox and deadline survive resends;
- * neither receipt recovery nor transport reconnect grants another execution. */
+ * neither receipt recovery nor transport reconnect grants another execution.
+ * `headers` go with every copy. */
 export async function recoveringRequest(
   connection: NatsConnection,
   subject: string,
   payload: Uint8Array,
-  options: { timeout: number; resendOn?: string },
+  options: { timeout: number; resendOn?: string; headers?: Record<string, string> },
   observeTransport: (listener: (status: Status) => void) => () => void,
-): Promise<Msg> {
+): Promise<RecoveredReply> {
   const subscriptions: Subscription[] = [];
   let removeReconnect: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let settled = false;
   let published = false;
   let resent = false;
+  let sent: ReturnType<typeof natsHeaders> | undefined;
+  for (const [name, value] of Object.entries(options.headers ?? {})) {
+    sent ??= natsHeaders();
+    sent.set(name, value);
+  }
   try {
-    return await new Promise<Msg>((resolve, reject) => {
+    return await new Promise<RecoveredReply>((resolve, reject) => {
       const fail = (error: unknown) => {
         if (settled) return;
         settled = true;
@@ -42,7 +58,10 @@ export async function recoveringRequest(
         if (settled) return;
         resent ||= published;
         try {
-          connection.publish(subject, payload, { reply: inbox });
+          connection.publish(subject, payload, {
+            reply: inbox,
+            ...(sent ? { headers: sent } : {}),
+          });
           published = true;
         } catch (error) {
           fail(error);
@@ -63,7 +82,11 @@ export async function recoveringRequest(
             }
             if (!settled) {
               settled = true;
-              resolve(message);
+              resolve({
+                data: message.data,
+                ...(message.headers ? { headers: message.headers } : {}),
+                resent,
+              });
             }
           },
         }),

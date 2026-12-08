@@ -1,4 +1,5 @@
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
+import type { ChatClient } from "@opengeni/sdk";
 import type { WorkspaceArtifact } from "@opengeni/sdk";
 import { ChevronDownIcon, LayersIcon, Loader2Icon, LockKeyholeIcon, UsersIcon } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
@@ -36,16 +37,16 @@ type AudienceCopy = {
 };
 
 const SITE_COPY: AudienceCopy = {
-  noun: "Site",
-  Noun: "Site",
-  onlyMeDescription: "Only you can see and open this Site.",
+  noun: "app",
+  Noun: "App",
+  onlyMeDescription: "Only you can see and open this app.",
   workspaceDescription: (workspaceName) =>
-    `Everyone in ${workspaceName} can see and open this Site.`,
+    `Everyone in ${workspaceName} can see and open this app.`,
   shareConfirm: (workspaceName) =>
-    `Everyone in ${workspaceName} will be able to open this Site and see its versions. The chat it was made in keeps its own audience.`,
+    `Everyone in ${workspaceName} will be able to open this app and see its versions. The chat it was made in keeps its own audience.`,
   limitConfirm:
-    "Only you will be able to see or open this Site. Other people in the workspace lose access to it.",
-  whoCan: "Who can see this Site",
+    "Only you will be able to see or open this app. Other people in the workspace lose access to it.",
+  whoCan: "Who can see this app",
   changeLabel: "Change who can see it",
   limitedToast: "Only you can see it now.",
 };
@@ -112,7 +113,7 @@ export function useArtifactAudience({
   canLimitToMe: knownCanLimitToMe,
   onChooseWhere,
 }: {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   workspaceId: string;
   workspaceName: string;
   title: string;
@@ -315,7 +316,7 @@ export function useSiteAudience({
   ownedByCurrentUser,
   onChanged,
 }: {
-  client: OpenGeniBrowserClient;
+  client: ChatClient<OpenGeniBrowserClient>;
   workspaceId: string;
   workspaceName: string;
   artifact: WorkspaceArtifact;

@@ -28,11 +28,11 @@ A reload, a second client, or an audit all see the same history.
 ## Sending input
 
 - **Send** appends a prompt. If a turn is running, the message queues behind it. Queued messages stay editable and reorderable until they start.
-- **Steer** moves your message to the front, and the agent reads it within seconds without stopping work in progress. If the agent is still writing its answer, that answer is cut short (what it had finished stays) and the agent starts again with your message. Short tool calls finish first; long waits on commands or other sessions return early and the work keeps running in the background. Several Steers sent close together are read together, in order. To stop the current work outright, use **Pause** or **Cancel** (API callers can also pass `interrupt: true` to `steerQueueItem`).
+- **Steer** moves your message to the front, and the agent reads it within seconds without stopping work in progress. If the agent is still writing its answer, that answer is cut short (what it had finished stays) and the agent starts again with your message. Short tool calls finish first; long waits on commands or other sessions return early and the work keeps running in the background. Several Steers sent close together are read together, in order. Steer on the collapsed queue sends every queued message at once, in order; Steer on one row in the open queue sends just that message (API callers list the others in `together` on `steerQueueItem`). To stop the current work outright, use **Pause** or **Cancel** (API callers can also pass `interrupt: true` to `steerQueueItem`).
 - **Pause** and **Resume** hold and release the session.
 - **Cancel** stops the session and its children for good.
 
-A workspace admin can make the console's normal Send act as Steer while the agent is working (**Workspace settings → Chats**). Cmd/Ctrl+Enter then queues instead. Products that embed the session screen choose the same with the composer's `busySend` option.
+A workspace admin can make the console's normal Send act as Steer while the agent is working (**Workspace settings → Chats**). Cmd/Ctrl+Enter then queues instead. Products that embed the session screen choose the same with the composer's `busySend` option. In this mode the server, not the browser or app, decides at the moment the message arrives: if a turn is running or about to start, the message steers it; otherwise it starts a turn (or waits, if the chat is paused). API callers get the same choice by passing `delivery: "steer_or_send"` to `steerMessage` or to a draft submit.
 
 If the session is waiting on you for an approval or a question, Send replaces that wait with your new prompt.
 
@@ -42,7 +42,7 @@ A session can carry repositories, uploaded files, workspace documents, selected 
 
 ## Artifacts
 
-The workspace **Artifacts** page collects Sites, documents, spreadsheets, presentations, images, and published files, with filters and search. A session's Artifacts panel shows the outputs of that conversation. In the panel, click an image or file to view it large, then flip through the listed artifacts with the arrow buttons or the Left and Right arrow keys. Zoom an image with Cmd or Ctrl and plus or minus, a pinch, or the zoom buttons; click it to switch between fitted and actual size.
+The workspace **Artifacts** page collects apps, documents, spreadsheets, presentations, images, and published files, with filters and search. A session's Artifacts panel shows the outputs of that conversation. In the panel, click an image or file to view it large, then flip through the listed artifacts with the arrow buttons or the Left and Right arrow keys. Zoom an image with Cmd or Ctrl and plus or minus, a pinch, or the zoom buttons; click it to switch between fitted and actual size.
 
 Spreadsheet artifacts are editable in place: enter values or formulas, paste a range, and drag row or column header boundaries to resize them. Changes use the same live workbook in the session panel and full artifact view. Saving runs in the background; read-only access disables editing and resizing.
 
@@ -80,11 +80,15 @@ The chat API defaults to private chats with `agentAccess: "session"` (`chats: "s
 
 The sidebar groups sessions by project or creator. **Active** hides archived sessions; **All** shows them in a collapsed **Archived** folder. Archiving offers **Undo** for a few seconds, and you can restore later from **Archived**.
 
-## Bots
+## Chat name, description and icon
 
-A bot is a long-lived session with a job: its title is its name, and any session can also have a one-line description and an avatar (an emoji, an icon, letters, or an image from the workspace). Set them from the session header or the sidebar menu, or ask the agent to; the agent can change them itself, for example to an image it generated. They are display-only and never sent to the model. `PATCH /v1/workspaces/{workspaceId}/sessions/{sessionId}` accepts `title`, `description` and `avatar`, and `createSession` accepts the same under `profile`.
+Any session has a title, and can also have a one-line description and an avatar (an emoji, an icon, letters, or an image from the workspace). Set them from the session header or the sidebar menu, or ask the agent to; the agent can change them itself, for example to an image it generated. They are display-only and never sent to the model. `PATCH /v1/workspaces/{workspaceId}/sessions/{sessionId}` accepts `title`, `description` and `avatar`, and `createSession` accepts the same under `profile`. Forking a session copies them with its history.
 
-A **bot template** is a name, description, avatar and setup instructions. Starting a bot from one opens a new session with the instructions as its first message; the agent then installs Skills, requests connections and creates schedules itself, asking the person only when setup differs per person. Ask a bot to save itself as a template, or create one under **Bot templates**; templates can be exported as a file and imported into another workspace. Forking a bot copies it with its history.
+## Agents
+
+An **agent** is a named helper people chat with: a name, an icon, what it helps with, **Instructions** it follows in every chat, and an optional **First message** that fills the composer when someone starts a chat with it in the app (use it for one-time setup or a first question). **Remember across chats** gives it its own Memory; put long reference material there rather than in Instructions. **Who can use it** is **Only me** or everyone in the workspace. A shared agent's **Who can edit** is **Creator and admins** or **Everyone in workspace** (the default for new agents); who can use or edit it, and deleting it, stay with whoever made it and admins.
+
+Open **Agents** in the sidebar to browse, create or import agents. **Export** on an agent's page saves it as an `.agent.json` file with its Instructions and First message, to import in another workspace; older `.bot.json` files still import. An agent's page shows its chats, settings and where it is available: always in the app, and optionally in each connected Slack workspace as `@Opengeni +handle` (a workspace admin turns that on; it needs **People in** the workspace). Start a chat with **Chat** on its page, the agent chip in the composer, or a link with `?agent=<id>`; the chat header then shows the agent. **Make this an agent** in a chat's ⋯ menu turns that chat's name, icon, description and instructions into a new agent. Agents replace bot templates and Slack agents; both kept their ids, so older `?botTemplateId=` links still work.
 
 ## Model settings
 

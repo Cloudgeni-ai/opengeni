@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ChatClient } from "@opengeni/sdk";
 import { DatabaseIcon, DownloadIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
 import { toast } from "../../lib/toast";
+import { saveBlob } from "../../lib/save-blob";
 import type {
   SiteDataCollectionResponse,
   SiteDataDescribeResponse,
@@ -29,10 +31,10 @@ import { formatBytes } from "../../lib/format";
 import { userErrorText } from "../../../ui/api-error";
 
 export type SiteDataClient = Pick<
-  OpenGeniBrowserClient,
+  ChatClient<OpenGeniBrowserClient>,
   "getSiteData" | "querySiteData" | "writeSiteData" | "exportSiteData"
 > &
-  Partial<Pick<OpenGeniBrowserClient, "getSiteSql" | "updateSiteSqlSettings">>;
+  Partial<Pick<ChatClient<OpenGeniBrowserClient>, "getSiteSql" | "updateSiteSqlSettings">>;
 
 const PAGE_SIZE = 50;
 const COLLECTION_COLUMNS: RowListColumn[] = [
@@ -185,8 +187,8 @@ export function SiteDataPanel({
           }
         >
           {forbidden(error)
-            ? "Only the Site's owner and workspace admins can see its data."
-            : "Couldn't load this Site's data."}
+            ? "Only the app's owner and workspace admins can see its data."
+            : "Couldn't load this app's data."}
         </Notice>
       ) : !described ? (
         <RowList label="Collections" busy flush>
@@ -197,7 +199,7 @@ export function SiteDataPanel({
           variant="inline"
           icon={<DatabaseIcon />}
           title="No saved data yet."
-          description="Ask Opengeni to add a collection, and the Site can save records and files in it."
+          description="Ask Opengeni to add a collection, and the app can save records and files in it."
         />
       ) : (
         <>
@@ -250,7 +252,7 @@ export function siteSqlSummary(
   if (!state.enabled)
     return state.usage.storageBytes > 0
       ? "Off. Its data is kept."
-      : "Tables and queries for this Site. Ask Opengeni to set them up.";
+      : "Tables and queries for this app. Ask Opengeni to set them up.";
   const queries = state.queries.length;
   return `${formatBytes(state.usage.storageBytes)} of ${formatBytes(state.limits.storageBytesPerSite)} · ${queries.toLocaleString()} ${queries === 1 ? "query" : "queries"}`;
 }
@@ -383,16 +385,12 @@ function SiteDataCollection({
       const exported = await client.exportSiteData(workspaceId, siteId, collection.name, {
         format,
       });
-      const url = URL.createObjectURL(
+      saveBlob(
         new Blob([exported.content], {
           type: format === "csv" ? "text/csv" : "application/json",
         }),
+        `${collection.name}.${format}`,
       );
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${collection.name}.${format}`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 0);
       if (exported.truncated)
         toast.warning("Exported the first 10,000 records", {
           description: "Ask Opengeni to export the rest in parts.",
@@ -584,7 +582,7 @@ function SiteDataRecordView({
         onOpenChange={setConfirming}
         title={`Delete “${name}”?`}
         consequences={[
-          `It's removed from ${collection.name}, and the Site no longer shows it.`,
+          `It's removed from ${collection.name}, and the app no longer shows it.`,
           "This can't be undone.",
         ]}
         confirmLabel="Delete record"

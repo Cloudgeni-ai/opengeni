@@ -1,3 +1,20 @@
+export type {
+  ModelDecisionRequest,
+  ModelDecisionResponse,
+  ModelEmbeddingRequest,
+  ModelEmbeddingResponse,
+  DecisionQuestion,
+  DecisionResult,
+  DecisionUsage,
+  DecisionAnswer,
+  DecisionAnswerFor,
+  DecisionRefusal,
+  DecisionPredicateQuestion,
+  DecisionChoiceQuestion,
+  DecisionScoreQuestion,
+  DecisionAssets,
+  DecisionImageAsset,
+} from "@opengeni/contracts";
 /** Backward-compatible non-artifact client surface. */
 export { OpenGeniDocumentAuthorityClient as OpenGeniCoreClient } from "./document-authority-client";
 export {

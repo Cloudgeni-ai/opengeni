@@ -24,6 +24,7 @@ import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { Toolbar, ToolbarGroup, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@opengeni/react/ui/tooltip";
+import { listSearchKey, useListSearch } from "@opengeni/react/app/lib/list-search";
 
 import {
   expiryState,
@@ -102,6 +103,28 @@ function TotpGlyph() {
   );
 }
 
+/** A vault's item list: its search and type filter, kept in the address. */
+const VAULT_LIST_PARAMS = ["q", "kind"] as const;
+const VAULT_ITEM_TYPES: readonly VaultItemType[] = [
+  "login",
+  "api_key",
+  "note",
+  "file",
+  "passkey",
+  "card",
+  "identity",
+  "ssh_key",
+];
+
+function vaultItemTypeOf(value: string): "all" | VaultItemType {
+  return VAULT_ITEM_TYPES.find((each) => each === value) ?? "all";
+}
+
+/** The vault's item list key; an item's back link calls `returnToList` with it. */
+export function vaultListKey(vaultId: string): string {
+  return listSearchKey("vault", vaultId);
+}
+
 export function VaultPage({
   vault,
   items,
@@ -126,8 +149,12 @@ export function VaultPage({
   providerAccount?: { name: string; onOpen: () => void } | null | undefined;
   actions: VaultPageActions;
 }) {
-  const [query, setQuery] = useState("");
-  const [type, setType] = useState<"all" | VaultItemType>("all");
+  // The search and type are the address's, so Back from an item finds them.
+  const list = useListSearch(vaultListKey(vault.id), VAULT_LIST_PARAMS);
+  const query = list.values.q;
+  const setQuery = (q: string) => list.set({ q });
+  const type: "all" | VaultItemType = vaultItemTypeOf(list.values.kind);
+  const setType = (next: "all" | VaultItemType) => list.set({ kind: next === "all" ? "" : next });
   const [syncing, setSyncing] = useState(false);
   const words = useMemo(() => query.trim().toLowerCase().split(/\s+/u).filter(Boolean), [query]);
   const all = useMemo(() => items ?? [], [items]);

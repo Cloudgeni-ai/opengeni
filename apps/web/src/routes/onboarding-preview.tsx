@@ -1,4 +1,5 @@
 import { t } from "@opengeni/react/app/lib/console-text";
+import type { ChatClient } from "@opengeni/sdk";
 import { Section, SectionStack, SectionVariantProvider } from "@opengeni/react/ui/section";
 import { SettingRow } from "@opengeni/react/ui/setting-row";
 import { ModelPolicyPicker, projectPickerRows } from "@opengeni/react";
@@ -6,7 +7,7 @@ import type { WorkspaceModelCatalogModel, ReasoningEffort, LatencyMode } from "@
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { directModelConnectionSpec, type CreateConnectionRequest } from "@opengeni/contracts";
 import { ChevronsUpDownIcon } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 import { Button } from "@opengeni/react/ui/button";
 import { CreditRequiredPromptView } from "@opengeni/react/app/components/credit-required-prompt";
@@ -17,6 +18,7 @@ import { CreateOrganizationDialog } from "@/components/rail/create-organization-
 import { OrganizationSwitcherLine } from "@/components/rail/switcher-block";
 import { SetupAccountRoute } from "@/routes/setup-account";
 import { SignInMethodsPreview } from "@/dev/sign-in-methods-preview";
+import { EntraSsoPreview } from "@/dev/entra-sso-preview";
 import { OrganizationCreditBalance } from "@/components/organization-credit-balance";
 import { CouponRedeem } from "@opengeni/react/app/components/credits/coupon-redeem";
 import type { BillingCheckoutStatus } from "@opengeni/sdk";
@@ -30,9 +32,48 @@ const previewCreditScope = {
   eligibleModelIds: ["gpt-6-luna", "gpt-6-sol"],
 };
 const scopedCreditPreview = () => new URLSearchParams(window.location.search).get("scoped") === "1";
+/** The production plan terms; `?plans=0` previews a deployment without plans. */
+const previewPlan = (
+  key: string,
+  label: string,
+  priceUsd: number | null,
+  creditUsd: number,
+  seatLimit: number | null,
+) => ({
+  key,
+  label,
+  stripePriceId: priceUsd ? `price_preview_${key}` : null,
+  monthlyPriceMicros: priceUsd === null ? null : priceUsd * 1_000_000,
+  monthlyCreditMicros: creditUsd * 1_000_000,
+  seatLimit,
+  freeCredit: key === "free",
+  selfService: Boolean(priceUsd),
+});
 const previewMethods = {
   async getBilling() {
     return { mode: "stripe" as const, balance: { balanceMicros: 0 } };
+  },
+  async getBillingSubscriptionPlans() {
+    if (new URLSearchParams(window.location.search).get("plans") === "0") {
+      throw Object.assign(new Error("subscription plans are not enabled"), { status: 404 });
+    }
+    return {
+      accountId: "preview-organization",
+      revision: 1,
+      plans: [
+        previewPlan("free", "Free", 0, 10, 3),
+        previewPlan("pro", "Pro", 20, 100, 5),
+        previewPlan("max", "Max", 100, 500, 10),
+        previewPlan("enterprise", "Enterprise", null, 0, null),
+      ],
+      plan: null,
+    };
+  },
+  async createSubscriptionCheckout({ planKey }: { planKey: string }) {
+    return {
+      checkoutSessionId: "cs_preview_plan",
+      url: `${window.location.origin}/dev/onboarding?view=checkout&plan=${planKey}`,
+    };
   },
   async createBillingCheckout({
     amountUsd,
@@ -154,7 +195,11 @@ const previewMethods = {
     return connection;
   },
   async getWorkspaceModelCatalog() {
-    return { models: previewModel ? [previewModel] : [] };
+    // A new organization starts on Free, which doesn't include own subscriptions.
+    return {
+      models: previewModel ? [previewModel] : [],
+      ownSubscriptionPlan: { key: "pro", label: "Pro", monthlyPriceMicros: 20_000_000 },
+    };
   },
   async getNewSessionDraft() {
     return {
@@ -163,7 +208,7 @@ const previewMethods = {
       resources: [],
       tools: [],
       toolsProvided: false,
-      model: "gpt-6-astra",
+      model: "gpt-6.2-astra",
       reasoningEffort: "low",
       latencyMode: "standard",
       options: {},
@@ -197,7 +242,7 @@ const previewMethods = {
     return { id: "preview-setup-session" };
   },
 };
-const previewClient = previewMethods as unknown as OpenGeniBrowserClient;
+const previewClient = previewMethods as unknown as ChatClient<OpenGeniBrowserClient>;
 
 function PreviewResult({ view }: { view: string }) {
   const params = new URLSearchParams(window.location.search);
@@ -222,7 +267,7 @@ function PreviewResult({ view }: { view: string }) {
               : "Payment simulated. No money was charged."
             : authorization
               ? "This simulates the external sign-in step. In the real flow, you authorize on the provider’s website using code DEMO-2254."
-              : `You selected $${Number(params.get("amount") || 25).toFixed(2)} in Opengeni credits. The real flow opens Stripe Checkout to collect payment details. This preview does not reproduce Stripe’s payment page.`}
+              : `You selected ${params.get("plan") ? `the ${params.get("plan")} plan` : `$${Number(params.get("amount") || 25).toFixed(2)} in Opengeni credits`}. The real flow opens Stripe Checkout to collect payment details. This preview does not reproduce Stripe’s payment page.`}
         </p>
         {!finished ? (
           <Button
@@ -301,7 +346,7 @@ function CreditBalancePreview() {
   const [latency, setLatency] = useState<LatencyMode>("standard");
   const rows = projectPickerRows(
     t,
-    ["gpt-6-luna", "gpt-6-sol", "gpt-6-astra"].map(
+    ["gpt-6-luna", "gpt-6-sol", "gpt-6.2-sol", "gpt-6.2-astra"].map(
       (id): WorkspaceModelCatalogModel => ({
         id,
         label: id,
@@ -541,9 +586,21 @@ function AdditionalOrganizationPreview() {
 
 /** Public development-only harness rendering the production onboarding components. */
 export function OnboardingPreviewRoute() {
+  // `?theme=light|dark` renders the preview in that theme regardless of the saved appearance.
+  const theme = new URLSearchParams(window.location.search).get("theme");
+  useLayoutEffect(() => {
+    if (theme !== "light" && theme !== "dark") return;
+    document.documentElement.dataset.ogTheme = theme;
+    document.documentElement.classList.toggle("dark", theme === "dark");
+  }, [theme]);
+  return <OnboardingPreviewView />;
+}
+
+function OnboardingPreviewView() {
   if (new URLSearchParams(window.location.search).get("view") === "security")
     return <SignInMethodsPreview />;
   const view = new URLSearchParams(window.location.search).get("view");
+  if (view === "entra-sso") return <EntraSsoPreview />;
   if (view === "additional-organization") {
     return <AdditionalOrganizationPreview />;
   }
@@ -560,14 +617,14 @@ export function OnboardingPreviewRoute() {
   const passkeyProps = passkeys
     ? { passkeySignIn: true, passkeySignUp: true, onPasskeySubmit: async () => undefined }
     : {};
-  // `&social=1` adds Google and GitHub with Cloudflare's always-passing test
+  // `&social=1` adds the social providers with Cloudflare's always-passing test
   // site key; `&challenge=interactive` uses its key that forces interaction.
   // A click never leaves the page here.
   const params = new URLSearchParams(window.location.search);
   const socialProps =
     params.get("social") === "1"
       ? {
-          socialProviders: ["google", "github"] as const,
+          socialProviders: ["google", "github", "apple", "microsoft"] as const,
           signupChallengeSiteKey:
             params.get("challenge") === "interactive"
               ? "3x00000000000000000000FF"

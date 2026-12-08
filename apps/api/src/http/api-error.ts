@@ -8,6 +8,7 @@ import {
   UPGRADE_PLAN_ACTION,
   byokRefusalAction,
   AllowanceExhaustedRefusal,
+  GitHubRepositoryUnavailableError,
   ModelPolicyRefusedError,
   ModelUnavailableError,
   ScheduledTaskTargetAccessChange,
@@ -18,11 +19,15 @@ import {
   SessionUsageLimitUnavailableError,
   nestedPostgresSqlState,
   SessionApprovalForbiddenError,
+  SessionMissingFromWorkspaceError,
   WorkspaceControlBusyError,
   WorkspaceContentFlowRefusedError,
 } from "@opengeni/db";
+import { ACCOUNT_DENIED_CODE } from "@opengeni/db/account-denial";
 import {
+  AuthenticationRequiredRefusal,
   ConnectionAccountSelectionError,
+  isAgentSetupIncompleteCause,
   MissingPermissionRefusal,
   SessionUsageLimitHttpError,
   sessionUsageLimitRefusalFromError,
@@ -38,6 +43,8 @@ type ApiHttpErrorOptions = {
   retryable?: boolean;
   outcomeUnknown?: boolean;
   details?: Record<string, unknown>;
+  /** What went wrong underneath, for logs only; never sent to the client. */
+  cause?: unknown;
 };
 
 /** A public, structured API failure whose message and details are safe for clients. */
@@ -48,7 +55,10 @@ export class ApiHttpError extends HTTPException {
   readonly details: Record<string, unknown> | undefined;
 
   constructor(status: number, options: ApiHttpErrorOptions) {
-    super(status as ContentfulStatusCode, { message: options.message });
+    super(status as ContentfulStatusCode, {
+      message: options.message,
+      ...(options.cause === undefined ? {} : { cause: options.cause }),
+    });
     this.name = "ApiHttpError";
     this.code = options.code;
     this.retryable = options.retryable;
@@ -57,11 +67,80 @@ export class ApiHttpError extends HTTPException {
   }
 }
 
+/**
+ * The `Retry-After` seconds an error names in `details.retryAfterSeconds`
+ * (a sandbox limit, a rate limit), or null. Sent as the standard header too,
+ * so clients that honor it back off instead of retrying at once.
+ */
+export function apiErrorRetryAfterSeconds(error: unknown): number | null {
+  if (!(error instanceof ApiHttpError)) return null;
+  const seconds = error.details?.retryAfterSeconds;
+  return typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds > 0
+    ? seconds
+    : null;
+}
+
+/**
+ * A session deleted while the request read it. A request that names that
+ * session finds it gone (404); any other request, such as a list whose page
+ * included it, read a changing workspace (409). Only a read retries blindly:
+ * a write may have committed before its later read found the session gone.
+ */
+export function sessionMissingHttpError(
+  error: unknown,
+  requestUrl: string,
+  method: string,
+): ApiHttpError | null {
+  if (!(error instanceof SessionMissingFromWorkspaceError)) return null;
+  const url = new URL(requestUrl);
+  const sessionId = error.sessionId.toLowerCase();
+  const named = [
+    ...url.pathname.split("/").map(decodeURIComponentSafe),
+    ...url.searchParams.values(),
+  ].some((value) => value.toLowerCase() === sessionId);
+  if (named) {
+    return new ApiHttpError(404, {
+      code: "not_found",
+      message: "session not found",
+      retryable: false,
+    });
+  }
+  const read = method === "GET" || method === "HEAD";
+  return new ApiHttpError(409, {
+    code: "conflict",
+    message: read
+      ? "A session was deleted while the request read it. Retry the request."
+      : "A session was deleted while the request ran. Check whether the change applied before retrying.",
+    retryable: read,
+    outcomeUnknown: !read,
+  });
+}
+
+function decodeURIComponentSafe(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 /** A missing permission keeps its plain sentence and names the permission in `details`. */
 export function missingPermissionHttpError(error: unknown): ApiHttpError | null {
   if (!(error instanceof MissingPermissionRefusal)) return null;
   return new ApiHttpError(403, {
     code: "forbidden",
+    message: error.message,
+    retryable: false,
+    outcomeUnknown: false,
+    details: error.details,
+  });
+}
+
+/** A request that signs no one in says why in `details.code` (missing or lapsed sign-in). */
+export function authenticationRequiredHttpError(error: unknown): ApiHttpError | null {
+  if (!(error instanceof AuthenticationRequiredRefusal)) return null;
+  return new ApiHttpError(401, {
+    code: "unauthenticated",
     message: error.message,
     retryable: false,
     outcomeUnknown: false,
@@ -89,6 +168,15 @@ export function approvalForbiddenHttpError(error: unknown): ApiHttpError | null 
 
 export function scheduledTaskTargetAccessHttpError(error: unknown): ApiHttpError | null {
   if (!(error instanceof HTTPException) || error.status !== 409) return null;
+  // A ready-made agent's trigger refused until its required connections are on.
+  if (isAgentSetupIncompleteCause(error.cause))
+    return new ApiHttpError(409, {
+      code: "conflict",
+      message: error.message,
+      retryable: false,
+      outcomeUnknown: false,
+      details: { code: error.cause.code, missing: error.cause.missing },
+    });
   const result = ScheduledTaskTargetAccessChange.safeParse(error.cause);
   return result.success
     ? new ApiHttpError(409, {
@@ -139,7 +227,10 @@ export function insufficientCreditsHttpError(error: unknown): ApiHttpError | nul
   if (!(error instanceof HTTPException)) return null;
   const cause = error.cause as { allowed?: unknown; code?: unknown } | null | undefined;
   if (!cause || typeof cause !== "object" || cause.allowed !== false) return null;
-  if (error.status === 403 && cause.code === SUBSCRIPTION_API_UNAVAILABLE_CODE) {
+  if (
+    error.status === 403 &&
+    (cause.code === SUBSCRIPTION_API_UNAVAILABLE_CODE || cause.code === ACCOUNT_DENIED_CODE)
+  ) {
     return new ApiHttpError(403, {
       code: "forbidden",
       message: error.message,
@@ -271,7 +362,11 @@ export const DATABASE_UNAVAILABLE_ERROR_DETAIL_CODE = "DATABASE_UNAVAILABLE";
  * or after an earlier transaction of the same request committed, so the client
  * must reconcile by its own idempotency key before resending.
  */
-export function databaseUnavailableHttpError(error: unknown, method: string): ApiHttpError | null {
+export function databaseUnavailableHttpError(
+  error: unknown,
+  method: string,
+  options: { outcomeUnknown?: boolean } = {},
+): ApiHttpError | null {
   if (error instanceof ApiHttpError) return null;
   if (error instanceof HTTPException && error.status < 500) return null;
   if (!isDatabaseConnectionLoss(error)) return null;
@@ -280,7 +375,7 @@ export function databaseUnavailableHttpError(error: unknown, method: string): Ap
     code: "upstream_unavailable",
     message: "The workspace is temporarily unavailable. Retry shortly.",
     retryable: true,
-    outcomeUnknown: !safeMethod,
+    outcomeUnknown: options.outcomeUnknown ?? !safeMethod,
     details: { code: DATABASE_UNAVAILABLE_ERROR_DETAIL_CODE },
   });
 }
@@ -414,6 +509,30 @@ export function modelPolicyRefusedHttpError(error: unknown): ApiHttpError | null
     retryable: false,
     outcomeUnknown: false,
     details: { code: cause.code, modelId: cause.modelId, reason: cause.reason },
+  });
+}
+
+/**
+ * GitHub App repositories the workspace can no longer use. The same 422
+ * `validation_failed` with its historical message, plus
+ * `details.code: "github_repository_unavailable"` and the repositories, so
+ * clients can say which repository to remove or restore instead of "check
+ * your input".
+ */
+export function githubRepositoryUnavailableHttpError(error: unknown): ApiHttpError | null {
+  const cause =
+    error instanceof GitHubRepositoryUnavailableError
+      ? error
+      : error instanceof HTTPException && error.cause instanceof GitHubRepositoryUnavailableError
+        ? error.cause
+        : null;
+  if (!cause) return null;
+  return new ApiHttpError(422, {
+    code: "validation_failed",
+    message: cause.message,
+    retryable: false,
+    outcomeUnknown: false,
+    details: { code: cause.code, repositories: [...cause.repositories] },
   });
 }
 

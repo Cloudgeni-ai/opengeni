@@ -8,9 +8,11 @@ Opengeni freezes a per-session compaction mode at create time
 | `portable` | All non-Codex sessions; existing sessions (backfill); new Codex sessions when the workspace sets `codexCompactionDefault: "portable"` (API only); `remote_v2` sessions after their first non-Codex turn | Durable plaintext checkpoint (Codex CLI local path). Free mid-session provider switching. |
 | `remote_v2` | New Codex sessions by default (`codexCompactionDefault` absent or `"remote_v2"`) | Codex remote compaction v2 (wire `compaction_trigger` → opaque `{ type: "compaction", encrypted_content }`). On a valid compaction item, install and recompute usage — same as Codex CLI (no local “must shrink / must differ” gate). The compact request **must** reuse the ordinary turn prompt-cache prefix: model-visible tool schemas + the exact agent `instructions` + active history + `compaction_trigger` (CLI `base_instructions` / `model_visible_specs` parity). Empty instructions are rejected. Operator `/compact` goes through normal sandbox and lazy-tool request preparation, stopping before ordinary inference. Retained cleartext keeps recent user/system/developer messages **including images** within the same 20k budget as portable compaction. The Agents SDK rejects a bare trigger item, so Opengeni emits `{ type: "unknown", providerData: { type: "compaction_trigger" } }` through `CompactionResponsesModel` and the Codex fetch normalizer restores the wire shape. While the session stays on Codex models it stays `remote_v2`; see "Switching a remote_v2 session to another model" below. |
 
-There is no off switch, compatibility ladder, ordinary-turn history trim, or
-deterministic non-model fallback. A `remote_v2` session never silently falls
-back to portable on remote failure (avoids mixed history shapes). Its single
+There is no off switch, compatibility ladder or ordinary-turn history trim.
+The one deterministic non-model fallback is the portable trimmed checkpoint
+described under "When the summary fails" below. A `remote_v2` session never
+silently falls back to portable on remote failure (avoids mixed history
+shapes). Its single
 overflow retry is described below. Azure / OpenAI platform remote compact APIs
 are out of scope.
 
@@ -38,10 +40,25 @@ marker that a compaction retained is one of those inserted rows, never a new
 clear. Both bounds are resolved once per read, so the row filter compares
 constants. Compaction
 never deletes rows, so only Codex's opaque checkpoint and encrypted reasoning
-are unreadable; the portable path drops those as usual. The newest complete
-work units that fit the new model's checkpoint request are summarized
-(`portableSwitchTranscriptStart`); older ones are left out, and the receipt
-records how many (`modelSwitchEarlierItemsOmitted`). The replacement is
+are unreadable; the portable path drops those as usual.
+
+That stored transcript spans every Codex checkpoint since the last clear, so it
+can be far larger than any model's window, the new one included (the
+recovery-view read above bounds it). The new model therefore summarizes it in
+bounded requests, oldest first (`summarizeTranscriptInBoundedRequests`): each
+request reads the summary so far and then the largest next chunk, cut between
+whole assistant/tool batches, that fits the same checkpoint input budget as any
+portable checkpoint on that model (its declared window minus the summary
+output, its prepared tools and instructions) and, on Claude, the exact
+request-byte limit. The last summary covers the whole transcript, just as
+repeated ordinary checkpoints build on each other. The provider's token count
+is authoritative over the local estimate: when it rejects a request as too
+long, the budget becomes half of that request's estimate and the chunk is
+refitted, and later chunks keep the smaller budget. A single batch that cannot
+fit (after shortening its tool output, where the portable preparation can)
+fails the rebuild without being sent. The receipt counts the requests in
+`compactionInputProviderCalls`. These requests read no warm cache: the
+transcript differs from what Codex was sent. The replacement is
 installed with `implementation: "portable_model_switch"` (the timeline says
 "Earlier messages summarized for the new model") and switches
 `codex_compaction_mode` to `portable` in the same transaction, so a failed
@@ -225,15 +242,50 @@ only on that image, never the number of later images. Originals stay retained;
 coordinate-mapping notes describe the request-local rendition. A per-image
 limit alone cannot bound an accumulating conversation.
 
-On models with prefix-bound thinking, a checkpoint or resized-image projection
-opts into the documented `thinking-binding-controls-2026-08-01` beta with
-`prefix_mismatch_behavior: "drop_block"`. The provider, not the client, may omit
-only reasoning invalidated by the changed prefix. Signed blocks remain verbatim
-in durable history and in requests. The retained checkpoint/image makes that
-choice stable after restart; ordinary unchanged prefixes keep strict behavior.
+On models with prefix-bound thinking, every request that asks for thinking opts
+into the documented `thinking-binding-controls-2026-08-01` beta with
+`prefix_mismatch_behavior: "drop_block"`. A request without thinking is moved
+into it only while its input carries a checkpoint summary or a resized image,
+and never when it forces a tool, which Claude refuses together with thinking. The prefix can change
+between ordinary turns too: the system prompt follows live workspace state,
+such as the repository Skills index after a branch checkout, and a strict
+request would then be rejected on every retry. The provider, not the client,
+may omit only reasoning invalidated by the changed prefix; an unchanged prefix
+drops nothing. Signed blocks remain verbatim in durable history and in
+requests. The setting is the same on every request, so it never changes the
+cached prefix inside a conversation.
 Responses expose only counts of dropped blocks by closed reason, not signatures
 or prompt data. This reset can lose old reasoning and cost new reasoning tokens;
 it is not a claim that a client-generated checkpoint preserves prefix binding.
+
+Every other change of binding is handled by one replay policy for opaque
+reasoning on every route (`opaque-reasoning-replay.ts`), the same one that keeps
+OpenAI `encrypted_content` with its issuing provider. On the direct API Claude
+now drops mismatched blocks itself; the policy keeps it from having to (a drop
+also discards every later thinking block) and keeps requests valid where
+`drop_block` is stripped or does not apply. A Claude signed thinking
+block records the binding it was issued under: the platform and account, the
+model and, for prefix-bound models, a digest of the system prompt (which a
+session can change between turns, for example when a turn adds a repository
+Skill). A request under another binding leaves the block out, as Claude itself
+does with a block whose binding no longer matches; canonical history keeps the
+signed block, so a switch back replays it natively. Claude's own thinking is
+never resent as readable assistant text: shown back to Claude that way it can
+trip Claude's safety systems, which then refuse the request and every retry of
+it. This works on every Claude transport, including
+gateways that do not forward the binding beta. Blocks stored before bindings
+were recorded stay native until Claude refuses them. A refused replay never
+fails the turn: the request is sent once more with the blocks the refusal
+concerns (those with no recorded binding, the one it names and every signed
+block after it) left out, and
+those are remembered per provider in the worker process (a process-local memory
+shared by the provider's sessions). If Claude refuses that too, the request is
+sent with plain history, with no thinking blocks, encrypted search results or
+citations, which it always accepts. Each fallback is recorded for operators
+as a `thinkingBlocksDropped` reason (`opengeni_refused_replay`,
+`opengeni_plain_history`) on the model usage and
+the `opengeni_model_thinking_blocks_dropped_total` metric; the person sees
+nothing.
 See Anthropic's [preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking).
 
 Both the preflight refusal and a real HTTP 413 before a response stream use the
@@ -267,11 +319,18 @@ See `packages/runtime/src/anthropic-request-size.ts`,
 
 ## Model-facing tool output
 
-Every resolved model carries a textual tool-output policy. The Codex catalog's
-10,000-token policy is the default; Opengeni applies Codex's exact 1.2x JSON
-serialization allowance, UTF-8-safe head/tail truncation, and explicit
-`…N tokens truncated…` marker. Structured textual parts share one sequential
-budget while images, files, and encrypted content remain structured.
+Every resolved model carries a textual tool-output policy: how much text one
+tool result shows inline, 25,000 approximate tokens (100,000 UTF-8 bytes) by
+default. A newly produced result over it is stored whole and the model gets a
+view with the call that reads the rest (see
+[run lifecycle](run-lifecycle.md), "Tool results are lossless"), so this
+truncation is only the safety net behind that store. It applies Codex's exact
+1.2x JSON serialization allowance, UTF-8-safe head/tail truncation, and
+explicit `…N tokens truncated…` marker. Structured textual parts share one
+sequential budget while images, files, and encrypted content remain
+structured. Codex models never go below the 10,000-token policy the default
+used to be, so the bound only grows and history bounded under the earlier
+policy replays unchanged.
 
 The same pure normalizer runs at both canonical boundaries: before new
 `session_history_items` rows are written and again at the final live model-input
@@ -401,6 +460,47 @@ the start of every later request:
   appends a new item that replaces the old one; withdrawn governance appends an
   explicit "no workspace governance" item. Compaction re-adds only the latest
   governance item after the Skill catalog.
+- The active workspace's filesystem layout names its root, which differs
+  between a managed sandbox (`/workspace`) and each Connected Machine (its
+  host-native working directory). The SDK renders nothing from the manifest
+  into the system prompt (`manifestInstructions: false`); the system prompt
+  keeps a static section that points at the latest
+  `<opengeni_workspace_filesystem>` developer item. That item is the turn's
+  manifest (`buildManifest`, the same placement the agent's box applies)
+  without files, rendered by `workspaceFilesystemLayout`; it is written like
+  governance before the turn that first sees a new layout and frozen for that
+  turn's attempts. A `sandbox_swap` within a turn returns
+  the new `workspaceRoot` in its tool result; the next turn appends the new
+  layout. Compaction re-adds only the latest layout item after governance.
+  Before this, every machine swap rewrote the end of the system prompt and
+  every later request of the session re-read its whole history uncached.
+- The kind of compute works the same way. A configured agent's system prompt
+  describes the deployment's own kind of compute (`promptSandboxBackend`), not
+  the machine the turn runs on, so moving between a managed sandbox and a
+  Connected Machine keeps it byte-identical; only having compute at all still
+  follows the turn. When a session of a managed-sandbox deployment is on a
+  Connected Machine, its layout item adds the `# Connected Machine` section and
+  says which managed-sandbox guidance does not apply there. Before this, each
+  move between the two rewrote the file-link rules, the Connected Machine
+  section and the Git section, and on Claude routes the changed system prompt
+  also dropped every earlier signed thinking block.
+- An agent's Instructions are the exception that is allowed in the system
+  prompt, because every chat of one agent shares them: chats bound to an agent
+  revision (`sessions.agent_prompt_revision`) carry that revision as their own
+  layer, at the end of the cached stable prefix. An edit made during a chat
+  does not rewrite it. It arrives as a developer history item
+  (`<opengeni_agent_instructions>`) before the turn that first sees it, frozen
+  for that turn's attempts like governance. Compaction drops these items and
+  folds the newest revision they showed into `sessions.agent_prompt_revision`
+  in the same transaction as the replacement, so the next turn's system prompt
+  carries it. Only developer items count, and the fold only moves the
+  revision forward to a revision of the chat's own agent. A turn that
+  continues after compaction keeps its system prompt (its attempts all use the
+  revision its first attempt recorded), so the newest item is re-added after
+  the governance item for the rest of it. That item repeats the whole folded
+  text (up to 20,000 characters) on every request until the next compaction or
+  turn; this is accepted because it stays in the cached prefix of the
+  continuing turn. See `docs/run-lifecycle.md`, "Agent instructions".
 - Files attached to one turn are described in that turn's own input, never in
   the system prompt.
 - Per-request billing metadata in the first system block does not affect the
@@ -416,17 +516,55 @@ the system prompt or tools, and the next request is a full write.
 
 **Diagnostics.** The worker fingerprints every provider request after dispatch
 (tools, system without billing metadata, and chained history digests at item
-counts 1, 2, 4, … and the full count). `model_call_facts.prompt_cache_diagnostics`
+counts 1, 2, 4, … and the full count, plus a digest of the latest compaction
+summary in the history when there is one). `model_call_facts.prompt_cache_diagnostics`
 stores that fingerprint, Claude's dropped signed-thinking counts by reason,
 and, when a call reads much less cache than the previous call of the same model
-in the session, a warm-miss class: `context_replaced`, `tools_changed`,
-`system_changed`, `history_rewritten` (with the first diverging checkpoint),
-`thinking_dropped`, `account_changed`, `idle_gap` or `unexplained`. The worker
+in the session, a warm-miss class: `idle_gap`, `context_replaced`,
+`tools_changed`, `system_changed`, `release_changed`, `history_rewritten` (with
+the first diverging checkpoint), `thinking_dropped`, `account_changed`,
+`unobserved` or `unexplained`. The worker checks them in that order. Time comes
+first: more than 5 minutes after the previous call (the cache lifetime Opengeni
+requests by default) the prefix may have expired anyway, so no request change
+is blamed. `context_replaced` needs the prompt to fall below 60% of the
+previous one in tokens or in items, the history's first item to change, or a
+compaction summary to appear or change:
+compaction keeps the tools, the system prompt and a summary, so a large fixed
+prefix can hold the token count up while the item count collapses, and a
+compacted history starts anew, while every in-place change keeps its first
+item. The first-item test also covers a call whose baseline was the compaction
+request itself, which is shorter than the history built from it. A compaction
+that keeps the context items the session restores ahead of its summary, and
+most of the length, shows only through the summary digest. On Claude a
+compacted history's leading system items join the system prompt, so the system
+digest changes with it; that costs nothing beyond the replaced history and is
+not `system_changed`. Each fingerprint records the deployment revision that built the
+request, so a tools or system change between two deployments is
+`release_changed` (a release that edits model-facing text costs each live
+session one cold prefix) and the same change within one deployment is
+`tools_changed` or `system_changed`. A call whose fingerprint has no revision
+came from a build older than revision recording, so it also counts as another
+deployment.
+`thinking_dropped` needs Claude to drop more signed thinking than it dropped
+for the previous call: a long conversation can drop the same old blocks on
+every request, which leaves the prompt unchanged, so a steady drop count falls
+through to the account, idle-gap or unexplained class. `unobserved` means
+either call has no request fingerprint, so a prefix change cannot be ruled out;
+`unexplained` means both were fingerprinted with an identical prefix (provider
+eviction or routing). Every transport is fingerprinted: JSON text bodies and
+the replayable stream the OpenAI-family clients send.
+The worker
 also exports `opengeni_model_prompt_cache_warm_misses_total{class}`,
 `opengeni_model_prompt_cache_missed_tokens_total` and
 `opengeni_model_thinking_blocks_dropped_total{reason}`. `context_replaced`,
-`idle_gap` and `account_changed` are expected; a steady rate of any other class
-points to a prompt-cache bug.
+`release_changed`, `idle_gap` and `account_changed` are expected; a steady rate
+of any other class points to a prompt-cache bug. The chart alerts on them:
+`OpenGeniPromptCachePrefixChanged` (tools or system changed within one
+deployment, five or more in a day for a model), `OpenGeniPromptCacheHistoryRewriteLossHigh`
+(history rewrites and newly dropped thinking above 2% of cached tokens over
+6h) and `OpenGeniPromptCacheDiagnosticsBlind` (most of a provider's misses
+`unobserved`). A cache hit ratio cannot see a defect that rewrites each
+session's prefix once, because the median call stays warm.
 
 `packages/runtime/test/prompt-cache-prefix-stability.test.ts` asserts the
 byte-prefix contract across consecutive requests: new turn, steer and
@@ -522,6 +660,11 @@ tokens after each compaction instead of about 20,000.
 Turn-scoped operational notices are retained verbatim only for the turn running
 the compaction, or when one is the newest input; older notices are left to the
 checkpoint, because each applies only to its own turn.
+Preparing another stream in the same turn reuses the last durable notice when
+its text is unchanged. A checkpoint also retains only one copy of each run of
+unchanged notices from that turn, so copies written by older workers do not
+crowd out other history. An actual change still appears in order, and ordinary
+requests never remove or rewrite prior notices.
 Existing budget-driven omission and text truncation still apply. Assistant
 messages, reasoning, tool calls, and tool results leave the active model
 history but remain in inactive audit rows.
@@ -566,6 +709,16 @@ event payload for debug, not as hero UI text.
 
 ## Observability
 
+The turn worker logs expected proactive/operator requests at info level as
+`context compaction requested`, with the signal source and measured threshold.
+Only actual context-window or request-size rejection logs
+`context compaction recovery attempted` as a warning, with a distinct error code.
+These logs retain content-free token, history-footprint, and request-byte counts.
+Checkpoint failures use the existing protected failure diagnostic recorder and
+distinguish provider-request failure from an empty summary; they never log the
+provider's raw message or conversation. This classification does not change
+when compaction runs or what it sends to the model.
+
 The turn worker records `opengeni_context_compaction_starts_total{trigger}`
 immediately after the attempt-fenced `session.context.compaction.started`
 transition commits, before best-effort live fanout or any provider call. A
@@ -608,12 +761,84 @@ terminal `session.context.compacted` or `session.context.compaction.skipped`
 landmark is durable, the ordinary turn settles `superseded` before another
 model request and the Steer runs next. Pause and Cancel are not deferred.
 
-If summarization produces an authoritative terminal failure, the turn ends
-with an honest `context_compaction_failed` result. Opengeni does not continue
-with silently trimmed input and does not install a mechanical fallback summary.
-Retryable provider failures instead recover the same accepted turn through the
+### When the summary fails
+
+A portable checkpoint asks the chat's own model for its summary. For an
+OpenAI-compatible endpoint (a workspace or organization custom provider), a
+summary request rejected with HTTP 400 or 422 is sent once more without its
+output cap (`max_tokens`, or `max_output_tokens` on the Responses API), since
+such endpoints often reject a cap above their own model's limit. A summary
+produced by that retry is then held to the cap it would have had, cut from the
+middle with the usual truncation marker, so it fits exactly as a capped summary
+would. Other providers are not retried this way. Only the provider call itself
+is retried or classified as a provider failure: an error from recording the
+summary's usage (a lost credential lease, a database error) propagates
+unchanged to its own recovery.
+
+If the summary still fails in a way that repeating the same request cannot
+fix, the portable path installs a trimmed checkpoint instead of failing the
+turn. That covers a definitive rejection (HTTP 400, 413 or 422), a failed or
+incomplete response whose code is not a temporary condition, an empty or
+unusable summary (including one cut off at the output limit), and no history
+fitting the summary request. A summary that was produced is never thrown away
+for a trim. The trimmed checkpoint is rebuilt exactly like
+a summarized one (platform context, the newest requests with shortened copies
+of their replies, attachment catalog), but a fixed model-visible note
+(`TRIMMED_CONTEXT_NOTICE` in `packages/runtime/src/context-compaction.ts`)
+takes the summary's place. The note carries forward the newest earlier
+checkpoint's summary (bounded), the tools the current turn has called so far,
+and the current turn's latest assistant text (bounded). It is marked like a
+summary, so a later compaction reads it as one. No other model is called, so
+no history leaves the chat's provider, and the workspace's data-residency,
+training and billing choices hold unchanged. `session.context.compacted` then
+carries `implementation: "deterministic_trim"` and
+`fallback: { reason, providerRejection?, providerMessage? }`, where `reason` is
+`provider_rejected`, `provider_failed` or `summary_unusable`; the timeline
+shows "Older messages trimmed" with the provider's reason behind Details. The
+worker logs one content-free warning (identifiers and classifications only).
+
+The fallback never applies when trimming would lose history for nothing or
+when retrying may succeed: a retryable provider or capacity failure (the
+same-turn recovery below owns it), an exhausted quota or an authentication,
+permission or missing-model refusal (the next ordinary request would be
+refused too), any other HTTP status, a transport failure with no response, a
+failed response with a temporary code (server error, rate limit, overload,
+timeout), the attempt's own cancellation, a `remote_v2` checkpoint, or the
+one-time rebuild when a Codex chat switches to another model (trimming would
+move the chat off Codex for good, so that rebuild keeps failing until a
+summary succeeds). When the trimmed checkpoint would not help (it exceeds the
+model's budget, is unchanged or is not smaller), history stays as it was and
+the turn fails with the summary's own error, as below. A summary that is too
+long to install settles `skipped(reason="replacement_exceeds_model_budget")` as
+before.
+
+The provider's own error message, bounded to 500 characters on one line, is
+kept apart from the content-free diagnostics. Only the provider's error body
+is read (`error.message`, or a bare string `error`); SDK, transport and
+runtime error text never stands in for it, and it is not an enumerable error
+property, so error serializers do not carry it. It is recorded only in the
+structured `providerMessage` field of the session's own events (the trimmed
+checkpoint's `fallback`, the `summarization_failed` skip landmark, and the
+`turn.failed` payload), which the conversation's readers can already see. It
+is never put in the free-text `turn.failed` `error`, which workspace activity
+also copies for event triggers and automations. Worker logs, metrics and
+telemetry never carry it.
+
+If summarization produces an authoritative terminal failure that the trimmed
+checkpoint cannot replace, the turn ends with an honest
+`context_compaction_failed` result. Retryable provider failures instead recover the same accepted turn through the
 ordinary provider/capacity path; they do not create another goal continuation,
 and an explicit `/compact` request remains pending for that same-turn retry.
+A checkpoint request that failed before any provider answer (its diagnostics
+carry no HTTP status, response, request id, provider code or type: a dropped
+connection, a fetch that never left, a pre-dispatch check) is one of these
+retryable failures. Nothing was answered and nothing changed, so the next
+request may pass; retries stay bounded by the ordinary provider recovery
+policy, and only an exhausted retry ends the turn. A sandbox route transition
+(another home, workspace root or native capability set, for example after a
+machine swap) that refuses the checkpoint request before dispatch is the same
+route transition an ordinary request recovers from: the same turn continues in
+a fresh attempt on the new route, which checkpoints there.
 The attempt's own cancellation (worker shutdown or another activity
 cancellation) is neither: it records
 `session.context.compaction.skipped(reason="interrupted")` when the attempt can
@@ -634,14 +859,30 @@ unchanged history. A later human/API prompt, Steer, explicitly requested
 Compact, or genuinely new machine input can create newer truth and make one new
 attempt. The active history stays unchanged throughout.
 
+A standalone compaction execution (the idle checkpoint below, or an explicit
+`/compact` on an idle session) is maintenance, so any terminal failure that
+reaches the generic turn-failure settlement, for example while preparing its
+tools, settles the same way: `turn.failed` with `context_compaction_failed`,
+the session idle rather than failed, and a still-pending request consumed with
+`session.context.compaction.skipped(reason="summarization_failed")` so the
+execution is not claimed again. Every recovery path runs first. A failed read of
+the pending flag goes to post-claim database recovery instead of settling idle
+with the request still pending. The failure's classification (code, error
+class and HTTP status, never the message) goes to worker telemetry; the
+recorded reason stays short and, for an error that is not a provider, quota
+or summary failure, says the checkpoint could not run and names its class. The timeline names an automatic compaction's failure
+(labelled Auto) with "Chat history is unchanged." and keeps "Request it again
+to retry." for a requested `/compact` or an overflow.
+
 Codex-subscription responses are streaming on the wire even for this
 non-streaming summarizer. Terminal `response.failed`, `response.error`, `error`,
 and `response.incomplete` events are converted to ordinary non-2xx provider
 errors before the SDK sees them; a stream with no terminal event is a protocol
 error. None of these shapes may collapse to `{}` or be mislabeled as a
 semantically empty assistant response. Persisted diagnostics contain only
-bounded status/code/request identifiers, never the provider message or model
-input.
+bounded status/code/request identifiers, never model input; the provider's
+bounded message is recorded only on the session's own events, as described
+under "When the summary fails".
 
 When the latest finished inference has `code="context_compaction_failed"`, an
 active goal remains active and the machine inputs that were already pending at
@@ -665,7 +906,10 @@ forever) nor wakes a session, while a sender's new message after the failure
 always wakes it. A further compaction failure starts a new hold at its own
 sequence, so every retry needs another external input and there is no
 self-sustaining loop. This gate neither creates queue work nor consumes a goal
-continuation counter.
+continuation counter. While it holds an active goal with no turn in flight,
+the goal's continuation projection reports `state="blocked"` with
+`reason="compaction_failed"` (the pill explains that a message or Compact
+continues it) rather than claiming that the goal will continue automatically.
 
 Manual `/compact` sets one durable idempotent request. During active inference,
 the worker observes it at the next model boundary and retries sampling in the
@@ -679,6 +923,36 @@ reuses the ordinary tools→instructions cache prefix, then settles without
 inference. A Steer accepted while that standalone maintenance attempt is live
 does not interrupt it; maintenance records its terminal compaction result and
 completes normally, then the already-admitted Steer is the next runnable work.
+
+That maintenance execution continues the latest started turn, so its claim
+resolves that turn's connection account intent again, like an internal update
+continuing the turn (see `docs/remote-mcp-credentials.md`). The compaction
+request therefore carries the person's current account-routed connector tools
+and delegation-based personal tools (personal GitHub, personal connectors),
+normally the same ones as the turn before it, and keeps that turn's cached
+prompt prefix. After a scheduled run, the run's intent is resolved against all
+of the session's connectors rather than the run's own connector subset, so the
+tool list can differ there; it is still the same person's accounts, checked
+live. A picked account that can no longer be used leaves its connector out and
+is recorded in `connectionAccountGaps`. An intent naming someone other than that
+turn's person, or, in a private chat, someone other than its owner, resolves
+shared accounts only. A compaction turn cannot carry an external link's
+permission ceiling or a credential restriction (such as developer setup)
+forward, so after a turn with either it gets no connection accounts and stores
+no intent. Work that later continues the compaction turn, such as a goal
+continuation or a second compaction, then resolves nothing from it. Otherwise
+the compaction turn stores the same intent, and that work resolves it again like
+any continuation. Unlike an internal update, accounts never fail the claim. The
+external-link check, the resolver and the turn's acceptance (its
+authority-capture and binding-fence triggers) each run in a savepoint. If any of
+them fails, or the resolver offers an account that person may not lend, the
+claim records `connectionAccountsUnresolved` (reason, error class and SQLSTATE,
+never the message) in the turn's internal
+metadata, the worker logs it as a warning, and the compaction runs with only the
+session's shared tools. A stored intent the current schema no longer reads is
+recorded the same way, lends nothing and is not stored on the compaction turn.
+A session with no started turn, or a turn accepted before account intent
+existed, compacts without connection accounts.
 
 The exact attempt that successfully installs the replacement clears the request
 in the same transaction. If there is no active history, the generated

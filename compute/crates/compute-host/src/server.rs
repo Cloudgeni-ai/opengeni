@@ -161,11 +161,8 @@ async fn respond(
                 .adopt(id, config, OwnerEpoch(owner_epoch), !whole)
                 .await,
         ),
-        Request::HandOff {
-            id,
-            owner_epoch,
-            awake,
-        } => done(handle.hand_off(id, OwnerEpoch(owner_epoch), awake).await),
+        request @ Request::HandOff { .. } => done(hand_off(handle, request).await),
+        Request::Restart { id } => done(handle.restart(id).await),
         Request::Remove { id, generation } => done(handle.remove(id, generation).await),
         Request::Touch {
             id,
@@ -220,7 +217,7 @@ async fn respond(
             Ok(status) => Reply::Status(Box::new(status)),
             Err(error) => error_reply(&error),
         },
-        Request::Prepare { image } => match handle.prepare(&image) {
+        Request::Prepare { image, before } => match handle.prepare(&image, before) {
             Ok(Progress::Preparing) => Reply::Preparing,
             Ok(Progress::Prepared(prepared)) => Reply::Prepared {
                 image: prepared.image,
@@ -236,6 +233,7 @@ async fn respond(
                 },
             },
         },
+        Request::Keep { image, before } => done(handle.keep(image, before).await),
         Request::Capture {
             id,
             generation,
@@ -542,6 +540,22 @@ fn done(result: Result<(), HostError>) -> Reply {
     result.map_or_else(|error| error_reply(&error), |()| Reply::Done)
 }
 
+/// Carries out `request`, a [`Request::HandOff`].
+async fn hand_off(handle: &Handle, request: Request) -> Result<(), HostError> {
+    let Request::HandOff {
+        id,
+        owner_epoch,
+        awake,
+        keep_memory,
+    } = request
+    else {
+        return Err(HostError::Invalid("not a hand-off".into()));
+    };
+    handle
+        .hand_off_keeping(id, OwnerEpoch(owner_epoch), awake, keep_memory)
+        .await
+}
+
 /// Runs `work` unless the client hangs up first, so that it could no
 /// longer read an answer: then `work` is dropped, which gives up what it
 /// waited for (a wake's hold on the sandbox), and the result is `None`.
@@ -593,14 +607,20 @@ fn error_reply(error: &HostError) -> Reply {
         code: match error {
             HostError::NotFound(_) | HostError::NoCopy(_) => ErrorCode::NotFound,
             HostError::Exists(_) => ErrorCode::Exists,
-            HostError::Busy(_) | HostError::Awake(_) | HostError::HandingOff(_) => ErrorCode::Busy,
+            HostError::Busy(_)
+            | HostError::Awake(_)
+            | HostError::HandingOff(_)
+            | HostError::HandOffCancelled(_) => ErrorCode::Busy,
             HostError::Broken(_) => ErrorCode::Broken,
             HostError::Blocked { .. } => ErrorCode::Blocked,
             HostError::Removed(_) => ErrorCode::Removed,
             HostError::Invalid(_) => ErrorCode::Invalid,
             HostError::Stale { .. } | HostError::Superseded { .. } => ErrorCode::Stale,
             HostError::Unreachable { .. } => ErrorCode::Unreachable,
-            HostError::HostFull { .. } => ErrorCode::HostFull,
+            // A host without its base image yet refuses creates of it as a
+            // full one does: the control service places them elsewhere,
+            // and callers of earlier releases already retry it.
+            HostError::HostFull { .. } | HostError::NoBaseImage(_) => ErrorCode::HostFull,
             HostError::Io(_) | HostError::Stopped => ErrorCode::Internal,
             HostError::LeaseLapsed | HostError::CannotCapture(_) => ErrorCode::Unavailable,
             HostError::NotAdmitted => ErrorCode::Expired,

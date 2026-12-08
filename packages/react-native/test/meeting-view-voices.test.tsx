@@ -62,6 +62,7 @@ mock.module("react-native", () => ({
     View: host("div"),
     Value: AnimatedValue,
     add: (value: unknown) => value,
+    multiply: (value: unknown) => value,
     timing: () => ({
       start: (done?: (result: { finished: boolean }) => void) => done?.({ finished: true }),
     }),
@@ -319,6 +320,27 @@ describe("meeting screen voices", () => {
       expect(screen.text()).not.toContain("Names aren't suggested");
     } finally {
       await screen.view.unmount();
+    }
+  });
+});
+
+describe("meeting screen with no speech", () => {
+  test("a meeting where no speech was found offers Delete meeting right there", async () => {
+    alerts.length = 0;
+    const fixture = createMeetingsFixture({ silent: true });
+    const view = await renderComponent(<Screen fixture={fixture} recordings={fixture.client} />);
+    try {
+      await waitFor(() =>
+        (view.container.textContent ?? "").includes("No speech was found in this recording."),
+      );
+      const button = [...view.container.querySelectorAll("button")].find(
+        (element) => element.getAttribute("aria-label") === "Delete meeting",
+      );
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+      expect(alerts.at(-1)?.title).toBe("Delete meeting?");
+    } finally {
+      await view.unmount();
     }
   });
 });

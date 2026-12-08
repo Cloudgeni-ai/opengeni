@@ -6,8 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use compute_core::{
-    CreateRoom, DiskSpace, Durability, HoldId, Host, Input, Level, Priority, SandboxId, Size,
-    SleepPolicy, Step,
+    CreateRoom, DiskSpace, HoldId, Host, Input, Level, Priority, SandboxId, Size, SleepPolicy, Step,
 };
 use compute_engine::Engine;
 
@@ -122,6 +121,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 level,
                 reply,
             } => self.sleep(id, generation, level, reply),
+            Command::Restart { id, reply } => self.restart(id, reply),
             Command::Capture {
                 id,
                 generation,
@@ -134,6 +134,14 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             | Command::Unhold { .. }
             | Command::Acquire { .. }
             | Command::Release { .. }) => self.on_hold_command(command),
+            Command::Keep {
+                image,
+                before,
+                reply,
+            } => {
+                self.keep_image(image, before);
+                let _ = reply.send(Ok(()));
+            }
             Command::Status { reply } => {
                 let _ = reply.send(self.status());
             }
@@ -254,7 +262,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         by: By,
     ) -> Result<(), HostError> {
         self.check(id, generation)?;
-        self.not_handing_off(id)?;
+        self.wake_past_hand_off(id)?;
         if !self.slots.contains_key(&id.0) {
             return Err(HostError::NotFound(id));
         }
@@ -296,7 +304,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     ) {
         if let Err(error) = self
             .check(id, generation)
-            .and_then(|()| self.not_handing_off(id))
+            .and_then(|()| self.wake_past_hand_off(id))
         {
             let _ = reply.send(Err(error));
             return;
@@ -354,7 +362,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
     ) {
         match self
             .check(id, generation)
-            .and_then(|()| self.request_sleep(id, level))
+            .and_then(|()| self.request_sleep(id, level, true))
         {
             Ok(Room::Now) => {
                 let _ = reply.send(Ok(()));
@@ -368,11 +376,16 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         }
     }
 
-    /// Asks sandbox `id` to sleep to `level` or deeper, unless only the
-    /// next disk reading can tell whether its save fits
-    /// ([`Room::AfterReading`]): then nothing is asked yet, and the caller
-    /// asks again after that reading.
-    pub(super) fn request_sleep(&mut self, id: Id, level: Level) -> Result<Room, HostError> {
+    /// Asks sandbox `id` to sleep to `level` or deeper, with its programs
+    /// if `keep` (see [`Input::Sleep`]), unless only the next disk reading
+    /// can tell whether its save fits ([`Room::AfterReading`]): then
+    /// nothing is asked yet, and the caller asks again after that reading.
+    pub(super) fn request_sleep(
+        &mut self,
+        id: Id,
+        level: Level,
+        keep: bool,
+    ) -> Result<Room, HostError> {
         if !self.slots.contains_key(&id.0) {
             return Err(HostError::NotFound(id));
         }
@@ -385,7 +398,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             && self
                 .core
                 .sandbox(id.0)
-                .is_some_and(|view| view.unsavable && view.state.durability == Durability::Volatile)
+                .is_some_and(|view| view.unsavable && !view.state.memory_saved)
         {
             return Err(cannot_save(id));
         }
@@ -398,7 +411,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         // now on: a save the disk cannot take is refused before its VM is
         // paused for it, as a hand-off would pause it and then wait.
         if level >= Level::Saved {
-            match self.core.save_room(id.0) {
+            match self.core.save_room(id.0, keep) {
                 CreateRoom::Fits => {}
                 CreateRoom::AwaitsReading(..) => return Ok(Room::AfterReading),
                 CreateRoom::Short(resource, needed, free) => {
@@ -422,6 +435,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         self.input(Input::Sleep {
             sandbox: id.0,
             level,
+            keep,
         });
         Ok(Room::Now)
     }
@@ -438,7 +452,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         if self.slots.get(&id.0).is_none_or(|slot| slot.destroy) {
             return Err(HostError::NotFound(id));
         }
-        self.not_handing_off(id)?;
+        self.wake_past_hand_off(id)?;
         let until = ttl.map(|ttl| self.now() + ttl);
         self.note_ask(id, By::Fleet);
         self.input(Input::Hold {
@@ -532,6 +546,17 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 "this host does not offer {name:?}, which the sandbox asks to reach"
             ))
         })
+    }
+
+    /// The refusal of a new sandbox of `config` that starts from the base
+    /// image while the host has none yet (see [`HostError::NoBaseImage`]).
+    /// An empty file is none: it is what a reset can leave of one.
+    fn without_base_image(&self, config: &SandboxConfig) -> Option<HostError> {
+        let present = |path: &std::path::Path| {
+            std::fs::metadata(path).is_ok_and(|found| found.is_file() && found.len() > 0)
+        };
+        (config.image.is_none() && !present(&self.base_image))
+            .then(|| HostError::NoBaseImage(self.base_image.display().to_string()))
     }
 
     /// Refuses a new sandbox `id` of `config` that cannot be created here,
@@ -704,6 +729,12 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 return;
             }
             let _ = reply.send(answer);
+            return;
+        }
+        // Before any room is booked: the create belongs on a host that has
+        // its image.
+        if let Some(refused) = self.without_base_image(&config) {
+            let _ = reply.send(Err(refused));
             return;
         }
         let room = match self.can_create(id, &config, self.size(&config, None), false) {
@@ -1055,6 +1086,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 total: cpu.budget,
                 reserved: cpu.reserved,
                 free: cpu.free(),
+                vcpus: cpu.vcpus,
             }),
             disk: self.core.disk().map(|disk| {
                 let free = disk.free();

@@ -4,9 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use compute_fleet::{HostState, Stamp};
+use compute_fleet::{HostId, HostState, Stamp};
+use compute_protocol::host::Id;
 
-use super::Inner;
+use super::{Inner, MemoryStore};
 use crate::store::{Found, Import, Imported, PointerRow};
 
 /// The fleet's pointers, by name, and whether they were imported.
@@ -16,6 +17,9 @@ pub(super) struct Pointers {
     /// The last version given.
     version: i64,
     imported: Option<Imported>,
+    /// When each last pointed at a new copy, in milliseconds since the
+    /// Unix epoch.
+    saved: BTreeMap<String, u64>,
 }
 
 impl Pointers {
@@ -25,7 +29,43 @@ impl Pointers {
     }
 }
 
+impl MemoryStore {
+    /// Counts a read of pointer `name` ([`MemoryStore::pointer_reads`]).
+    pub(super) fn read_pointer(&self, name: &str) {
+        *self
+            .calls
+            .pointer_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(name.to_owned())
+            .or_default() += 1;
+    }
+}
+
 impl Inner {
+    /// Sandbox `id`'s owner and its pointer, under the one lock.
+    pub(super) fn sandbox_pointer(&self, id: Id) -> Option<(Option<HostId>, Option<PointerRow>)> {
+        let owner = self.sandboxes.get(&id)?.ownership.owner;
+        Some((owner, self.pointer(&id.to_string())))
+    }
+
+    /// As [`Inner::write_pointer`], only while sandbox `name` is `host`'s
+    /// under `owner`'s epoch.
+    pub(super) fn write_held_pointer(
+        &mut self,
+        name: &str,
+        host: HostId,
+        owner: Stamp,
+        pointer: &[u8],
+        on: Option<i64>,
+    ) -> Option<i64> {
+        let row = self.sandboxes.get(&name.parse::<Id>().ok()?)?;
+        if row.ownership.owner != Some(host) || row.ownership.epoch != owner.epoch {
+            return None;
+        }
+        self.write_pointer(name, owner, pointer, on)
+    }
+
     /// Whether a host that does or does not keep its pointers in the
     /// service (`in_service`) is outdated: one that does not, once the
     /// fleet's pointers are imported.
@@ -44,9 +84,14 @@ impl Inner {
         pointer: &[u8],
         on: Option<i64>,
     ) -> Option<i64> {
-        let kept = self.pointers.rows.get(name).map(|row| row.version);
-        if kept != on {
+        let kept = self.pointers.rows.get(name);
+        if kept.map(|row| row.version) != on {
             return None;
+        }
+        if !pointer.is_empty() && kept.is_none_or(|row| row.pointer != pointer) {
+            self.pointers
+                .saved
+                .insert(name.to_owned(), crate::service::now_ms());
         }
         let version = self.pointers.next();
         self.pointers.rows.insert(
@@ -58,6 +103,11 @@ impl Inner {
             },
         );
         Some(version)
+    }
+
+    /// When pointer `name` last pointed at a new copy, if it did.
+    pub(super) fn saved_ms(&self, name: &str) -> Option<u64> {
+        self.pointers.saved.get(name).copied()
     }
 
     pub(super) fn pointer_names(&self) -> Vec<String> {

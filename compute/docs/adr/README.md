@@ -37,6 +37,21 @@ old one; old records stay as history.
 | 29 | [A sweep lists each period once](0029-a-sweep-lists-each-period-once.md) | Accepted |
 | 30 | [Disk relief counts as room](0030-disk-relief-for-admission.md) | Accepted |
 | 31 | [An archive stores its chunks in packs](0031-an-archive-stores-its-chunks-in-packs.md) | Accepted |
+| 32 | [A lost host's sandboxes wait for it](0032-a-lost-hosts-sandboxes-wait-for-it.md) | Accepted |
+| 33 | [A restart stays where it is, and a hand-off yields to a wake](0033-a-restart-stays-where-it-is-and-a-hand-off-yields-to-a-wake.md) | Accepted |
+| 34 | [A checkpoint copies the disk alone](0034-a-checkpoint-copies-the-disk-alone.md) | Accepted |
+| 35 | [Built images nothing uses are forgotten](0035-built-images-nothing-uses-are-forgotten.md) | Accepted |
+| 36 | [Idle memory stays in RAM](0036-idle-memory-stays-in-ram.md) | Accepted |
+| 37 | [Compressing idle memory is asked for](0037-compressing-idle-memory-is-asked-for.md) | Accepted |
+| 38 | [A full owner hands a wake on](0038-a-full-owner-hands-a-wake-on.md) | Accepted |
+| 39 | [A fresh boot waits for nothing it does not use](0039-a-fresh-boot-waits-for-nothing-it-does-not-use.md) | Accepted |
+| 40 | [An image is built over the one before](0040-an-image-is-built-over-the-one-before.md) | Accepted |
+| 41 | [Every host keeps each new image ahead of its creates](0041-every-host-keeps-each-new-image-ahead.md) | Accepted |
+| 43 | [A fresh boot repairs a damaged file system](0043-a-fresh-boot-repairs-a-damaged-file-system.md) | Accepted |
+| 44 | [A request the kernel may compress is kept by `memory.min`](0044-a-request-the-kernel-may-compress-is-kept-by-memory-min.md) | Accepted |
+| 45 | [The leader removes a spare host, keeping programs](0045-the-leader-removes-a-spare-host-keeping-programs.md) | Accepted |
+| 46 | [A full host tells a request it cannot wake](0046-a-full-host-tells-a-request-it-cannot-wake.md) | Accepted |
+| 47 | [A sandbox's disk passes its guest's flushes on](0047-a-sandboxs-disk-passes-its-guests-flushes-on.md) | Accepted |
 
 ## Format
 

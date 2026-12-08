@@ -11,8 +11,11 @@ export function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
+/** Follows the viewer's system light or dark setting, in the shell's tones. */
 const PAGE_STYLE =
-  "html{color-scheme:light dark}body{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:Canvas;color:CanvasText}main{max-width:32rem;padding:2rem}h1{font-size:1.25rem;margin:0 0 .5rem}p{margin:.5rem 0;opacity:.85}a{color:LinkText}label{display:block;margin:.75rem 0 .25rem;font-weight:600}select,textarea,input{width:100%;box-sizing:border-box;font:inherit;padding:.5rem}textarea{min-height:8rem}button{margin-top:1rem;font:inherit;padding:.5rem 1rem}";
+  ":root{color-scheme:light dark;--bg:#fff;--text:#111;--muted:#555;--line:#d6d6d6;--link:#1f5fbf;--strong:#111;--strong-text:#fff}" +
+  "@media (prefers-color-scheme:dark){:root{--bg:#161616;--text:#ececec;--muted:#a8a8a8;--line:#3a3a3a;--link:#8ab4f8;--strong:#ececec;--strong-text:#111}}" +
+  "body{margin:0;min-height:100vh;display:grid;place-items:center;font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--text)}main{max-width:32rem;padding:2rem}h1{font-size:1.25rem;font-weight:600;margin:0 0 .5rem}p{margin:.5rem 0;color:var(--muted)}a{color:var(--link)}label{display:block;margin:.75rem 0 .25rem;font-weight:600}select,textarea,input{width:100%;box-sizing:border-box;font:inherit;padding:.5rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--text)}textarea{min-height:8rem}button{margin-top:1rem;font:inherit;font-weight:500;padding:.5rem 1rem;border:1px solid var(--strong);border-radius:6px;background:var(--strong);color:var(--strong-text);cursor:pointer}";
 
 export type PageInit = SecurityOptions & {
   status: number;
@@ -46,7 +49,7 @@ export function neutralPage(security: Security): Response {
     noindex: true,
     status: 404,
     title: "Nothing here",
-    body: "<h1>Nothing here</h1><p>There is no published Site at this address.</p>",
+    body: "<h1>Nothing here</h1><p>There is no published app at this address.</p>",
   });
 }
 
@@ -56,8 +59,8 @@ export function takedownPage(security: Security, abuseEmail: string): Response {
     ...security,
     noindex: true,
     status: 410,
-    title: "Site unavailable",
-    body: `<h1>This Site has been taken down</h1><p>It is no longer available at this address.</p><p>Questions or reports: <a href="mailto:${email}">${email}</a></p>`,
+    title: "App unavailable",
+    body: `<h1>This app has been taken down</h1><p>It is no longer available at this address.</p><p>Questions or reports: <a href="mailto:${email}">${email}</a></p>`,
   });
 }
 
@@ -92,8 +95,8 @@ export function frameAccessPage(
   const title = status === 401 ? "Sign in required" : "No access";
   const message =
     status === 401
-      ? "Sign in to open this Site."
-      : "This Site is not shared with your current account. Sign in with an account that has access.";
+      ? "Sign in to open this app."
+      : "This app is not shared with your current account. Sign in with an account that has access.";
   return page({
     ...security,
     frameable: "self",
@@ -115,9 +118,9 @@ export function reportFormPage(
     ...security,
     noindex: true,
     status: init.error ? 400 : 200,
-    title: "Report this Site",
+    title: "Report this app",
     ...(init.headers ? { headers: init.headers } : {}),
-    body: `<h1>Report this Site</h1><p>Tell us what is wrong with “${escapeHtml(init.title)}”. Reports go to the Site's owners and to the abuse team of this service. You can also email <a href="mailto:${escapeHtml(init.abuseEmail)}">${escapeHtml(init.abuseEmail)}</a>.</p>${
+    body: `<h1>Report this app</h1><p>Tell us what is wrong with “${escapeHtml(init.title)}”. Reports go to the app's owners and to the abuse team of this service. You can also email <a href="mailto:${escapeHtml(init.abuseEmail)}">${escapeHtml(init.abuseEmail)}</a>.</p>${
       init.error ? `<p role="alert">${escapeHtml(init.error)}</p>` : ""
     }<form method="post" action="/_og/report"><input type="hidden" name="token" value="${escapeHtml(init.token)}"><label for="category">Reason</label><select id="category" name="category" required>${options}</select><label for="message">Details</label><textarea id="message" name="message" maxlength="4000"></textarea><label for="contactEmail">Your email (optional)</label><input id="contactEmail" name="contactEmail" type="email" maxlength="320" autocomplete="email"><button type="submit">Send report</button></form>`,
   });
@@ -131,6 +134,6 @@ export function logoutConfirmPage(security: Security, returnPath: string): Respo
     noindex: true,
     status: 200,
     title: "Sign out",
-    body: `<h1>Sign out of this Site?</h1><p>You can sign in again at any time.</p><form method="post" action="${escapeHtml(action)}"><button type="submit">Sign out</button></form>`,
+    body: `<h1>Sign out of this app?</h1><p>You can sign in again at any time.</p><form method="post" action="${escapeHtml(action)}"><button type="submit">Sign out</button></form>`,
   });
 }

@@ -18,7 +18,7 @@
 //!    delay (a ~30s FAST phase of ≤3s retries so a rolling-deploy blip recovers
 //!    in seconds, then exponential up to a 10s cap for a prolonged outage)
 //!    before reconnecting — NEVER a tight loop (the #1 outage cause). Expected
-//!    short-lived NATS credential rotation reconnects immediately. A reconnect
+//!    NATS credential rotation prepares fresh sockets before retiring the old pair. A reconnect
 //!    re-subscribes the RPC subject (a fresh subscription), which — together with
 //!    the ~5s heartbeat on this same connection — is what restores the machine's
 //!    `last_seen`/ping liveness the attach gate reads.
@@ -46,7 +46,6 @@ use opengeni_agent_proto::v1::{
 };
 use opengeni_agent_stream::RelayCredential;
 use prost::Message as _;
-use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
@@ -63,6 +62,9 @@ use crate::engine::Engine;
 /// The control plane may later override it via the [`HelloAck`](v1::HelloAck)
 /// (M-later); the connect path holds this cadence today.
 const DEFAULT_HEARTBEAT: Duration = Duration::from_secs(5);
+/// NATS reports the remaining lifetime of the user JWT on the connected socket.
+const NATS_USER_INFO: &str = "$SYS.REQ.USER.INFO";
+const NATS_ROTATION_MARGIN: Duration = Duration::from_secs(30);
 /// Engine housekeeping cadence (registry GC + queue-wait expiry) — pacing.
 const HOUSEKEEPING_TICK: Duration = Duration::from_secs(30);
 /// Host-capacity resample cadence (budgets track the host over time) — pacing.
@@ -74,14 +76,57 @@ const CAPACITY_RESAMPLE: Duration = Duration::from_secs(60);
 const UPDATE_IDLE_RECHECK: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const UPDATE_IDLE_RECHECK: Duration = Duration::from_millis(20);
-/// Op frames queued toward the bulk publisher. A pipe diameter for the
-/// fire-and-forget lane: a full channel DROPS the frame (allowed — op frames
-/// are healed by gap-detection + OpAttach replay), it never blocks a pump.
+/// Op frames queued toward the bulk publisher. A pipe diameter, not a limit:
+/// a full channel refuses the frame without blocking the pump, which keeps it
+/// and sends it once the channel drains. Frames are never dropped for want of
+/// room: a replay of a retained backlog is far wider than the channel, and a
+/// frame dropped from its tail is one the consumer cannot notice is missing.
 const BULK_CHANNEL_DEPTH: usize = 1024;
 
 /// The current generation's bulk frame channel: (subject, encoded OpFrame)
 /// pairs toward the bulk publisher task. `None` between generations.
 type BulkLane = Arc<std::sync::RwLock<Option<tokio::sync::mpsc::Sender<(String, Vec<u8>)>>>>;
+
+/// The current generation's control connection. `None` between generations.
+///
+/// Work that outlives the generation that started it reports through this,
+/// not through the connection it was started on: a generation lasts only as
+/// long as its broker credential (minutes), and its connection is closed when
+/// it ends, so anything published on it later is lost.
+type ControlLane = Arc<std::sync::RwLock<Option<async_nats::Client>>>;
+
+/// Binds a generation's control connection to its link's lane while it serves.
+struct ServingControl<'a>(&'a ControlLane);
+
+impl<'a> ServingControl<'a> {
+    fn bind(lane: &'a ControlLane, client: &async_nats::Client) -> Self {
+        *lane.write().expect("control lane lock") = Some(client.clone());
+        Self(lane)
+    }
+}
+
+impl Drop for ServingControl<'_> {
+    fn drop(&mut self) {
+        *self.0.write().expect("control lane lock") = None;
+    }
+}
+
+/// Where a self-update reports its progress: the link's current control
+/// connection, or the one its request arrived on while there is none yet.
+struct UpdateReporter {
+    lane: ControlLane,
+    requested_on: async_nats::Client,
+}
+
+impl UpdateReporter {
+    fn client(&self) -> async_nats::Client {
+        self.lane
+            .read()
+            .expect("control lane lock")
+            .clone()
+            .unwrap_or_else(|| self.requested_on.clone())
+    }
+}
 
 /// Keeps a compute link's relay credential current with what its host sends
 /// on [`crate::compute::RELAY_SUBJECT`], for as long as the generation lasts.
@@ -123,48 +168,20 @@ async fn follow_compute_relay(
     )))))
 }
 
+/// Publishes op frames, in order, on a generation's bulk connection.
+///
+/// Only output frames ride this lane. A command's completion notice and the
+/// connection's operation inventory are a few bytes each and go on the
+/// control connection (see [`report_retained_events`] and
+/// [`control_event_sink`]): behind this FIFO they would wait for every frame
+/// already queued, which on a slow uplink is minutes of output.
 async fn publish_bulk_lane(
     engine: Arc<Engine>,
     client: async_nats::Client,
     mut receiver: tokio::sync::mpsc::Receiver<(String, Vec<u8>)>,
     transport_lost: TransportLossSignal,
-    scope: String,
-    completion_subject: String,
 ) {
-    let mut retries = tokio::time::interval(DEFAULT_HEARTBEAT);
-    retries.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        let next = tokio::select! {
-            // First tick is immediate on reconnect. Retained truth survives a
-            // full send queue; bulk backpressure cannot block control liveness.
-            _ = retries.tick() => {
-                for (op_id, exit) in engine.retained_completions(&scope) {
-                    let event = crate::ops::completion_event(op_id, &exit);
-                    if let Err(error) = client.publish(completion_subject.clone(), event.encode_to_vec().into()).await {
-                        warn!(%error, "completion replay failed; retained proof retries after reconnect");
-                        transport_lost.request(TransportLossKind::Disconnected);
-                        return;
-                    }
-                }
-                // This connection's inventory, until every page is answered,
-                // and again while completed output goes unreleased: Opengeni
-                // names the ops to end and collects what it has not stored
-                // (inventory.rs). The runner starts every such exchange.
-                for page in engine.inventory_pages(&scope) {
-                    let event = crate::ops::inventory_event(page);
-                    if let Err(error) = client.publish(completion_subject.clone(), event.encode_to_vec().into()).await {
-                        warn!(%error, "inventory report failed; it retries after reconnect");
-                        transport_lost.request(TransportLossKind::Disconnected);
-                        return;
-                    }
-                }
-                continue;
-            }
-            next = receiver.recv() => next,
-        };
-        let Some((subject, bytes)) = next else {
-            return;
-        };
+    while let Some((subject, bytes)) = receiver.recv().await {
         if let Err(error) = client.publish(subject, bytes.into()).await {
             engine.note_frame_dropped();
             warn!(%error, "op frame publish failed (replay heals)");
@@ -172,6 +189,61 @@ async fn publish_bulk_lane(
             return;
         }
     }
+}
+
+/// Reports what this connection still owes Opengeni, on `client`: every
+/// completion Opengeni has not acknowledged, and the connection's inventory
+/// until every page is answered (and again while completed output goes
+/// unreleased: Opengeni names the ops to end and collects what it has not
+/// stored, inventory.rs). The runner starts every such exchange.
+///
+/// Called on the control connection at each heartbeat, the first one right
+/// after a connection is established, so a lost or unacknowledged notice is
+/// repeated within one heartbeat whatever the bulk lane carries.
+async fn report_retained_events(
+    engine: &Engine,
+    client: &async_nats::Client,
+    scope: &str,
+    subject: &str,
+) -> Result<(), async_nats::PublishError> {
+    for (op_id, exit) in engine.retained_completions(scope) {
+        let event = crate::ops::completion_event(op_id, &exit);
+        client
+            .publish(subject.to_string(), event.encode_to_vec().into())
+            .await?;
+    }
+    for page in engine.inventory_pages(scope) {
+        let event = crate::ops::inventory_event(page);
+        client
+            .publish(subject.to_string(), event.encode_to_vec().into())
+            .await?;
+    }
+    Ok(())
+}
+
+/// Builds a sink that publishes an agent event on a link's current control
+/// connection: the immediate completion notice of an op. Between generations
+/// there is none and the notice is not sent; the retained completion is
+/// reported by the next generation's first heartbeat
+/// ([`report_retained_events`]).
+fn control_event_sink(lane: ControlLane, subject: String) -> crate::ops::FrameSink {
+    Arc::new(move |bytes: Vec<u8>| {
+        let Some(client) = lane.read().expect("control lane lock").clone() else {
+            debug!("no control connection; the completion is reported on the next heartbeat");
+            return crate::job::Delivery::Taken;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            debug!("no runtime for the completion notice; it is reported on the next heartbeat");
+            return crate::job::Delivery::Taken;
+        };
+        let subject = subject.clone();
+        runtime.spawn(async move {
+            if let Err(error) = client.publish(subject, bytes.into()).await {
+                debug!(%error, "completion notice not sent; it is reported on the next heartbeat");
+            }
+        });
+        crate::job::Delivery::Taken
+    })
 }
 
 /// A link's frame scope: its connection and process subject prefix.
@@ -203,16 +275,27 @@ impl FrameLanes {
 /// Builds the frame sink of one op on a link's bulk lane.
 fn bulk_frame_sink(lane: BulkLane, subject: String, engine: Arc<Engine>) -> crate::ops::FrameSink {
     Arc::new(move |bytes: Vec<u8>| {
-        let delivered = match lane.read().expect("bulk lock").as_ref() {
-            Some(tx) => tx.try_send((subject.clone(), bytes)).is_ok(),
-            None => false,
-        };
-        if !delivered {
-            // Protocol-healed (gap-detect + OpAttach replay), but RECORDED:
-            // a rising counter means the bulk lane is down or undersized.
-            engine.note_frame_dropped();
-            debug!("bulk lane full/closed; op frame dropped (replay heals)");
+        use tokio::sync::mpsc::error::TrySendError;
+        if let Some(tx) = lane.read().expect("bulk lock").as_ref() {
+            match tx.try_send((subject.clone(), bytes)) {
+                Ok(()) => return crate::job::Delivery::Taken,
+                // Full: the pump keeps the frame and sends it once this
+                // generation's channel has room (or has closed).
+                Err(TrySendError::Full(_)) => {
+                    let tx = tx.clone();
+                    return crate::job::Delivery::Full(Box::pin(async move {
+                        let _ = tx.reserve().await;
+                    }));
+                }
+                Err(TrySendError::Closed(_)) => {}
+            }
         }
+        // No connection: the frame is gone with it. The consumer re-attaches
+        // after the reconnect and its replay carries it. RECORDED: a rising
+        // counter means the bulk lane is down.
+        engine.note_frame_dropped();
+        debug!("bulk lane closed; op frame dropped (replay heals)");
+        crate::job::Delivery::Taken
     })
 }
 
@@ -272,10 +355,9 @@ fn adopt_ops<P: Platform>(
             .lock()
             .expect("frame lanes")
             .lane_for((op.tag.scope.clone(), prefix.clone()));
-        let completion_sink =
-            bulk_frame_sink(lane.clone(), format!("{prefix}.events"), engine.clone());
-        let on_exit =
-            crate::ops::completion_publisher(Some(completion_sink), op.tag.request_id.clone());
+        // Its link's heartbeat reports the completion on the control
+        // connection (report_retained_events); the link may not exist yet.
+        let on_exit = crate::ops::completion_publisher(None, op.tag.request_id.clone());
         let sink = bulk_frame_sink(lane, op.tag.subject.clone(), engine.clone());
         let emit = crate::ops::frame_publisher(sink, op.tag.request_id.clone());
         let reservation = update_drain.reserve_adopted_work();
@@ -376,10 +458,8 @@ pub(crate) fn rejected_bearer_reconnect_command(
     format!("opengeni-agent connect --force --api-url {api_url} --workspace-id {workspace_id}")
 }
 
-/// NATS emits this server error when the intentionally short-lived user JWT
-/// reaches its expiry. The enrollment bearer remains valid and reconnecting
-/// mints a fresh user JWT, so this is planned credential rotation rather than
-/// an outage or an enrollment denial.
+/// Control planes issue expiring user JWTs to bound revoked access. Distinguish
+/// their expected expiry from unrelated transport failures.
 fn message_is_expected_credential_rotation(message: &str) -> bool {
     message
         .to_ascii_lowercase()
@@ -402,6 +482,17 @@ impl EpochCell {
     }
 }
 
+/// Starts replacing the process after a verified self-update was applied.
+/// A stop requested meanwhile wins; the applied update then runs at the next
+/// start.
+fn start_verified_update(shutdown: &ShutdownSignal) -> bool {
+    let started = shutdown.request_update();
+    if !started {
+        warn!("a stop was already requested; stopping instead of starting the update");
+    }
+    started
+}
+
 /// A LEVEL-triggered clean-shutdown signal shared between the signal handler and
 /// the supervise loop.
 ///
@@ -422,27 +513,106 @@ pub struct ShutdownSignal {
     notify: Arc<Notify>,
 }
 
+/// No shutdown requested.
+const SHUTDOWN_NONE: u8 = 0;
+/// A stop: the process exits.
+const SHUTDOWN_STOP: u8 = 1;
+/// A sealed process replacement (a verified self-update, or a restart past
+/// its handover decision): a later stop no longer changes it.
+const SHUTDOWN_UPDATE: u8 = 2;
+/// A restart onto the installed binary that was asked for by hand: a stop
+/// that arrives before it is sealed turns it back into a stop.
+const SHUTDOWN_RESTART: u8 = 3;
+/// A restart asked for by hand, sealed like [`SHUTDOWN_UPDATE`].
+const SHUTDOWN_RESTART_SEALED: u8 = 4;
+
 impl ShutdownSignal {
     /// Requests a clean shutdown: latch the flag FIRST (so any subsequent
     /// [`is_requested`](Self::is_requested) sees it), then wake current waiters.
+    /// It overrides a restart that is not sealed yet, never an update.
     pub fn request(&self) {
-        let _ = self
+        self.transition(&[SHUTDOWN_NONE, SHUTDOWN_RESTART], SHUTDOWN_STOP);
+        self.wake();
+    }
+
+    /// Requests a verified self-update's process replacement. A stop already
+    /// requested wins: this returns `false` and the process stops instead.
+    pub fn request_update(&self) -> bool {
+        if self.transition(&[SHUTDOWN_NONE, SHUTDOWN_RESTART], SHUTDOWN_UPDATE) {
+            self.wake();
+        }
+        self.is_update()
+    }
+
+    /// Requests a restart onto the installed binary, asked for by hand. A stop
+    /// already requested wins (`false`), and a stop requested before
+    /// [`seal_update`](Self::seal_update) still does.
+    pub fn request_restart(&self) -> bool {
+        if self
             .reason
-            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire);
-        self.requested.store(true, Ordering::Release);
-        self.notify.notify_waiters();
+            .compare_exchange(
+                SHUTDOWN_NONE,
+                SHUTDOWN_RESTART,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.wake();
+        }
+        self.is_update()
     }
 
-    /// Requests process replacement after a verified self-update.
-    pub fn request_update(&self) {
-        self.reason.store(2, Ordering::Release);
-        self.requested.store(true, Ordering::Release);
-        self.notify.notify_waiters();
+    /// Commits a pending restart, from the point where running work is handed
+    /// to the successor: a later stop no longer changes it. Returns whether
+    /// the process is being replaced.
+    pub fn seal_update(&self) -> bool {
+        let _ = self.reason.compare_exchange(
+            SHUTDOWN_RESTART,
+            SHUTDOWN_RESTART_SEALED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        self.is_update()
     }
 
+    /// Whether the replacement is a restart asked for by hand rather than a
+    /// verified self-update.
+    #[must_use]
+    pub fn is_manual_restart(&self) -> bool {
+        matches!(
+            self.reason.load(Ordering::Acquire),
+            SHUTDOWN_RESTART | SHUTDOWN_RESTART_SEALED
+        )
+    }
+
+    /// Whether the process is to be replaced rather than stopped.
     #[must_use]
     pub fn is_update(&self) -> bool {
-        self.reason.load(Ordering::Acquire) == 2
+        matches!(
+            self.reason.load(Ordering::Acquire),
+            SHUTDOWN_UPDATE | SHUTDOWN_RESTART | SHUTDOWN_RESTART_SEALED
+        )
+    }
+
+    /// Moves the reason to `to` if it is one of `from`; whether it did.
+    fn transition(&self, from: &[u8], to: u8) -> bool {
+        let mut current = self.reason.load(Ordering::Acquire);
+        while from.contains(&current) {
+            match self
+                .reason
+                .compare_exchange(current, to, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+        false
+    }
+
+    fn wake(&self) {
+        self.requested.store(true, Ordering::Release);
+        self.notify.notify_waiters();
     }
 
     /// Whether a clean shutdown has been requested (level-triggered — true forever
@@ -472,11 +642,8 @@ impl ShutdownSignal {
 
 /// Why the current NATS connection generation ended.
 ///
-/// Credential rotation is expected: the control plane deliberately issues
-/// short-lived NATS user JWTs and the agent reconnects with its durable
-/// enrollment bearer to mint the next one. It outranks a subsequent generic
-/// `Disconnected` event so the supervisor does not add outage backoff to a
-/// planned rotation.
+/// Expiry from an older control plane outranks a subsequent generic
+/// `Disconnected` event so mixed-version rollout does not add outage backoff.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 enum TransportLossKind {
@@ -595,6 +762,71 @@ fn transport_loss_outcome(lane: &'static str, signal: &TransportLossSignal) -> C
 struct ConnectedNats {
     client: async_nats::Client,
     transport_lost: TransportLossSignal,
+    owner: NatsConnectionOwner,
+}
+
+struct NatsSubscriptions {
+    rpc: async_nats::Subscriber,
+    replay: async_nats::Subscriber,
+    ack: async_nats::Subscriber,
+}
+
+/// Both authenticated sockets and all subscriptions are ready before the old
+/// generation is detached. Only the supervisor's single serving loop dispatches.
+struct PreparedNats {
+    control: ConnectedNats,
+    bulk: ConnectedNats,
+    subscriptions: NatsSubscriptions,
+    rotate_at: Option<tokio::time::Instant>,
+}
+
+async fn nats_rotation_at(
+    client: &async_nats::Client,
+    inbox_prefix: &str,
+) -> Option<tokio::time::Instant> {
+    #[derive(serde::Deserialize)]
+    struct Info {
+        data: UserInfo,
+    }
+    #[derive(serde::Deserialize)]
+    struct UserInfo {
+        expires: u64, // NATS encodes a remaining Go duration in nanoseconds.
+    }
+    // Anchor the broker's relative deadline before the request so neither
+    // wall clock skew nor reply latency can postpone renewal. Use an inbox
+    // inside the authenticated process's existing subscription permissions.
+    let started = tokio::time::Instant::now();
+    let reply = client.send_request(
+        NATS_USER_INFO,
+        async_nats::Request::new()
+            .inbox(format!("{inbox_prefix}.user-info.{}", uuid::Uuid::new_v4()))
+            .timeout(Some(Duration::from_secs(2))),
+    );
+    let response = tokio::time::timeout(Duration::from_secs(2), reply)
+        .await
+        .ok()?
+        .ok()?;
+    let remaining = Duration::from_nanos(
+        serde_json::from_slice::<Info>(&response.payload)
+            .ok()?
+            .data
+            .expires,
+    );
+    let margin = NATS_ROTATION_MARGIN.min(remaining / 4);
+    // Older servers without permission for USER.INFO keep the existing
+    // expiry recovery. A zero/absent deadline is not a reason to spin.
+    (!remaining.is_zero()).then(|| started + remaining - margin)
+}
+
+/// The generation owns the socket, not the last RPC holding a client clone.
+/// Dropping this guard also cancels an in-progress library reconnect. Accepted
+/// physical work and its replay receipts remain owned by the engine.
+struct NatsConnectionOwner(async_nats::Client);
+
+impl Drop for NatsConnectionOwner {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 /// What ends a live connection generation besides a shutdown and its own
@@ -603,6 +835,12 @@ struct GenerationEnds<'a> {
     control_lost: TransportLossSignal,
     bulk_lost: TransportLossSignal,
     reconnect: &'a mut tokio::sync::watch::Receiver<u64>,
+    rotation: Option<NatsRotation>,
+}
+
+enum NatsRotation {
+    Discover(async_nats::Client),
+    Scheduled(tokio::time::Instant),
 }
 
 /// Ending either half retires the generation, rather than silently serving
@@ -643,6 +881,8 @@ pub struct SupervisorLink<P: Platform> {
     pub connection_instance_id: String,
     /// Set when the agent runs in a compute sandbox behind its host.
     pub compute: Option<ComputeLink>,
+    /// Shared with the relay hub so renewal updates future registrations in place.
+    pub relay_credential: Option<RelayCredential>,
 }
 
 impl<P: Platform> Clone for SupervisorLink<P> {
@@ -655,6 +895,7 @@ impl<P: Platform> Clone for SupervisorLink<P> {
             authentication_state: self.authentication_state,
             connection_instance_id: self.connection_instance_id.clone(),
             compute: self.compute.clone(),
+            relay_credential: self.relay_credential.clone(),
         }
     }
 }
@@ -675,6 +916,7 @@ impl<P: Platform> SupervisorLink<P> {
             authentication_state: None,
             connection_instance_id: uuid::Uuid::new_v4().to_string(),
             compute: None,
+            relay_credential: None,
         }
     }
 
@@ -717,18 +959,26 @@ struct WorkspaceLink<P: Platform> {
     connection_id: String,
     platform: Arc<P>,
     creds: StoredCredentials,
+    /// Refreshed login credential for the next dial; never tears down a live socket.
+    nats_bearer: tokio::sync::watch::Sender<String>,
+    relay_credential: Option<RelayCredential>,
     api_url: Option<String>,
     authentication_state: Option<crate::config::AuthenticationState>,
     connection_instance_id: String,
     compute: Option<ComputeLink>,
     epoch: Arc<EpochCell>,
     shutdown: ShutdownSignal,
+    /// A same-scope settings change replaces the link, not the runner.
+    reconfiguring: AtomicBool,
     /// The CURRENT generation's bulk frame channel (op-frame publishes ride a
     /// second NATS connection so saturated op flow cannot head-of-line-block
     /// control liveness — invariant #4). Job emit hooks read this per frame;
     /// `None` between generations (frames drop; replay heals — fire-and-forget
     /// by protocol design).
     bulk_tx: BulkLane,
+    /// The CURRENT generation's control connection, for work that outlives
+    /// the generation it started on (see [`ControlLane`]).
+    control: ControlLane,
     /// Upload identity is local to this exact connection/process instance.
     uploads: Arc<std::sync::Mutex<crate::uploads::Uploads>>,
     replies: Arc<std::sync::Mutex<crate::rpc_replay::Registry>>,
@@ -742,6 +992,8 @@ impl<P: Platform> WorkspaceLink<P> {
         Self {
             connection_id: definition.connection_id,
             platform: definition.platform,
+            nats_bearer: tokio::sync::watch::channel(definition.credentials.nats_bearer.clone()).0,
+            relay_credential: definition.relay_credential,
             creds: definition.credentials,
             api_url: definition.api_url,
             authentication_state: definition.authentication_state,
@@ -749,7 +1001,9 @@ impl<P: Platform> WorkspaceLink<P> {
             compute: definition.compute,
             epoch: Arc::new(EpochCell::default()),
             shutdown: ShutdownSignal::default(),
+            reconfiguring: AtomicBool::new(false),
             bulk_tx: Arc::new(std::sync::RwLock::new(None)),
+            control: Arc::new(std::sync::RwLock::new(None)),
             uploads: Arc::new(std::sync::Mutex::new(crate::uploads::Uploads::default())),
             replies: Arc::new(std::sync::Mutex::new(crate::rpc_replay::Registry::default())),
             desktop_status: std::sync::RwLock::new(None),
@@ -783,9 +1037,52 @@ impl<P: Platform> WorkspaceLink<P> {
             // Rebinding this same Arc lets retained pumps replay through the
             // successor's authenticated bulk connection.
             replacement.bulk_tx = previous.bulk_tx.clone();
+            replacement.control = previous.control.clone();
             replacement.replies = previous.replies.clone();
         }
         replacement
+    }
+
+    fn refresh_credentials(&self, candidate: &SupervisorLink<P>) -> bool {
+        if !self.same_frame_scope(candidate) {
+            return false;
+        }
+        if candidate.credentials == self.creds
+            && candidate.authentication_state == self.authentication_state
+        {
+            return true;
+        }
+        if self.authentication_state.is_some() || candidate.authentication_state.is_some() {
+            return false;
+        }
+        let mut settings = candidate.credentials.clone();
+        settings.nats_bearer.clone_from(&self.creds.nats_bearer);
+        settings.relay_token.clone_from(&self.creds.relay_token);
+        if settings != self.creds
+            || !crate::enrollment::same_bearer_authority(
+                &self.creds.nats_bearer,
+                &candidate.credentials.nats_bearer,
+            )
+            || (candidate.credentials.relay_token != self.creds.relay_token
+                && self.relay_credential.is_none())
+        {
+            return false;
+        }
+        self.nats_bearer.send_if_modified(|bearer| {
+            if *bearer == candidate.credentials.nats_bearer {
+                return false;
+            }
+            bearer.clone_from(&candidate.credentials.nats_bearer);
+            true
+        });
+        if let Some(relay) = &self.relay_credential {
+            relay.set(opengeni_agent_stream::RelayEndpoint {
+                url: candidate.credentials.relay_url.clone(),
+                token: candidate.credentials.relay_token.clone(),
+                expires_at_ms: None,
+            });
+        }
+        true
     }
 
     fn subject_prefix(&self) -> String {
@@ -935,7 +1232,43 @@ impl<P: Platform + 'static> Supervisor<P> {
     /// Links share the operation engine, capacity sampling, and global shutdown;
     /// each retains independent transport, relay, reconnect, and credential state.
     #[must_use]
+    #[cfg(test)]
     pub fn new_links(links: &[SupervisorLink<P>], agent_version: impl Into<String>) -> Self {
+        Self::with_identity(
+            links,
+            agent_version,
+            crate::build_identity::running_binary_sha256(None),
+        )
+    }
+
+    /// Builds one process-wide supervisor over every configured connection of
+    /// an agent keeping its state in `config_dir`. The engine spools to that
+    /// disk (a real filesystem, unlike a tmpfs temp dir, which would spool
+    /// "to disk" in RAM and defeat the budgets), and the running executable's
+    /// digest is remembered there, so a start does not read the whole binary
+    /// again ([`crate::build_identity`]).
+    #[must_use]
+    pub fn in_config_dir(
+        links: &[SupervisorLink<P>],
+        agent_version: impl Into<String>,
+        config_dir: Option<&std::path::Path>,
+    ) -> Self {
+        let supervisor = Self::with_identity(
+            links,
+            agent_version,
+            crate::build_identity::running_binary_sha256(config_dir),
+        );
+        match config_dir {
+            Some(dir) => supervisor.with_spool_root(dir.join("spool")),
+            None => supervisor,
+        }
+    }
+
+    fn with_identity(
+        links: &[SupervisorLink<P>],
+        agent_version: impl Into<String>,
+        binary_sha256: String,
+    ) -> Self {
         let spool_key = links
             .first()
             .map_or("multi".to_string(), |link| link.connection_id.clone());
@@ -948,7 +1281,7 @@ impl<P: Platform + 'static> Supervisor<P> {
             links: links.to_vec(),
             platform_type: std::marker::PhantomData,
             agent_version: agent_version.into(),
-            binary_sha256: running_binary_sha256(),
+            binary_sha256,
             started: Instant::now(),
             metrics: Arc::new(std::sync::RwLock::new(v1::MetricsSample::default())),
             browser_bridge: None,
@@ -1281,10 +1614,10 @@ impl<P: Platform + 'static> Supervisor<P> {
                             removed_or_rescoped.insert(id.clone());
                         }
                         let unchanged = same_scope && next.get(id).is_some_and(|candidate| {
-                            candidate.credentials == link.creds
-                                && candidate.authentication_state == link.authentication_state
+                            link.refresh_credentials(candidate)
                         });
                         if !unchanged {
+                            link.reconfiguring.store(same_scope && !removed_or_rescoped.contains(id), Ordering::Release);
                             link.shutdown.request();
                         }
                     }
@@ -1354,6 +1687,8 @@ impl<P: Platform + 'static> Supervisor<P> {
         }
         let mut backoff = Backoff::standard();
         let mut reconnect = self.reconnect.subscribe();
+        let mut credentials = link.nats_bearer.subscribe();
+        let mut prepared: Option<Box<PreparedNats>> = None;
         info!(
             connection_id = %link.connection_id,
             agent_id = %link.creds.agent_id,
@@ -1370,18 +1705,28 @@ impl<P: Platform + 'static> Supervisor<P> {
             // could publish going-offline, which is exactly the bug this fixes. The
             // shutdown is now owned by whichever phase holds the live client.
             if self.link_stop_requested(link) {
+                if let Some(prepared) = prepared {
+                    self.announce_going_offline(link, &prepared.control.client)
+                        .await;
+                }
                 info!("clean shutdown requested before/between connections");
                 return;
             }
 
             // The dial that follows answers every reconnect asked for so far.
             reconnect.mark_unchanged();
+            credentials.mark_unchanged();
             match self
-                .serve_one_connection(link, &mut backoff, &mut reconnect)
+                .serve_one_connection(link, &mut backoff, &mut reconnect, prepared.take())
                 .await
             {
                 ConnectionOutcome::CleanShutdown => return,
-                ConnectionOutcome::AuthenticationRejected => {
+                ConnectionOutcome::AuthenticationRejected(bearer) => {
+                    // Renewal may have completed while this dial was rejected.
+                    // Never suspend a newer bearer or wait for another file edit.
+                    if *credentials.borrow() != bearer {
+                        continue;
+                    }
                     // The file watcher adopts recovery state and later renewed
                     // credentials without discarding retained work. If the disk
                     // is temporarily unwritable, retry only that local write,
@@ -1389,7 +1734,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                     loop {
                         match crate::credential_renewal::record_authentication_rejection(
                             &link.connection_id,
-                            &link.creds.nats_bearer,
+                            &bearer,
                         ) {
                             Ok(()) => break,
                             Err(error) => warn!(connection_id = %link.connection_id, %error,
@@ -1400,14 +1745,20 @@ impl<P: Platform + 'static> Supervisor<P> {
                             () = tokio::time::sleep(backoff.next_delay()) => {}
                         }
                     }
-                    self.link_stop_notified(link).await;
-                    return;
+                    tokio::select! {
+                        () = self.link_stop_notified(link) => return,
+                        Ok(()) = credentials.changed() => {}
+                    }
                 }
                 ConnectionOutcome::CredentialRotation => {
                     info!(
                         connection_id = %link.connection_id,
                         "NATS user credential rotated; reconnecting immediately"
                     );
+                }
+                ConnectionOutcome::RotateTo(next) => {
+                    info!(connection_id = %link.connection_id, "rotating NATS sockets before credential expiry");
+                    prepared = Some(next);
                 }
                 ConnectionOutcome::Reconnect => {
                     info!(
@@ -1446,42 +1797,51 @@ impl<P: Platform + 'static> Supervisor<P> {
         link: &WorkspaceLink<P>,
         backoff: &mut Backoff,
         reconnect: &mut tokio::sync::watch::Receiver<u64>,
+        prepared: Option<Box<PreparedNats>>,
     ) -> ConnectionOutcome {
-        // The dial has no client yet, so a shutdown here just exits (nothing to
-        // announce).
-        let connect = match self.dial(link, reconnect).await {
-            Ok(result) => result,
-            Err(outcome) => return outcome,
+        let prepared = if let Some(prepared) = prepared {
+            *prepared
+        } else {
+            match self.establish_generation(link, reconnect).await {
+                Ok(prepared) => prepared,
+                Err(outcome) => return outcome,
+            }
         };
+        let PreparedNats {
+            control,
+            bulk,
+            subscriptions,
+            rotate_at,
+        } = prepared;
         let ConnectedNats {
             client,
             transport_lost: control_transport_lost,
-        } = match connect {
-            Ok(connection) => connection,
-            Err(e @ SupervisorError::Authentication(_)) => {
-                // Renewal runs independently and the file watcher adopts fresh
-                // credentials. Explicit reconnect is recovery only when the
-                // existing grant/key cannot authorize automatic renewal.
-                let reconnect_command = rejected_bearer_reconnect_command(
-                    link.api_url.as_deref(),
-                    &link.creds.workspace_id,
-                );
-                error!(
-                    connection_id = %link.connection_id,
-                    error = %e,
-                    "control plane rejected this connection's credentials; transport retries paused pending renewal. Inspect `opengeni-agent connections`; if reconnect is required, use `{reconnect_command}`"
-                );
-                return ConnectionOutcome::AuthenticationRejected;
-            }
-            Err(e) => return ConnectionOutcome::Disconnected(e.to_string()),
-        };
-        info!(connection_id = %link.connection_id, agent_id = %link.creds.agent_id, "connected to control plane");
+            owner: _control_owner,
+        } = control;
+        let ConnectedNats {
+            client: bulk_client,
+            transport_lost: bulk_transport_lost,
+            owner: bulk_owner,
+        } = bulk;
+        let NatsSubscriptions { rpc, replay, ack } = subscriptions;
+        let subscription = rpc_messages(rpc, replay);
 
-        // A shutdown latched during the dial select — before any hello established a
-        // lease — has nothing meaningful to announce; close cleanly without a hello.
         if self.link_stop_requested(link) {
+            self.announce_going_offline(link, &client).await;
             return ConnectionOutcome::CleanShutdown;
         }
+        if control_transport_lost.is_requested() {
+            return transport_loss_outcome("control", &control_transport_lost);
+        }
+        if bulk_transport_lost.is_requested() {
+            return transport_loss_outcome("bulk", &bulk_transport_lost);
+        }
+        let rotation = link.compute.is_none().then(|| {
+            rotate_at.map_or_else(
+                || NatsRotation::Discover(bulk_client.clone()),
+                NatsRotation::Scheduled,
+            )
+        });
 
         // Following the relay credential before the hello means the first
         // stream Opengeni asks for finds it.
@@ -1490,40 +1850,6 @@ impl<P: Platform + 'static> Supervisor<P> {
             Err(outcome) => return outcome,
         };
 
-        // Subscribe to the RPC subject — this IS the registry.
-        let subscription = match client.subscribe(link.rpc_subject()).await {
-            Ok(sub) => sub,
-            Err(e) => return ConnectionOutcome::Disconnected(format!("subscribe failed: {e}")),
-        };
-        debug!(subject = %link.rpc_subject(), "subscribed to rpc subject");
-        let replay_subscription = match client
-            .subscribe(format!("{}.replay.>", link.rpc_subject()))
-            .await
-        {
-            Ok(sub) => sub,
-            Err(e) => {
-                return ConnectionOutcome::Disconnected(format!("replay subscribe failed: {e}"))
-            }
-        };
-        let subscription = rpc_messages(subscription, replay_subscription);
-
-        // The ack subject rides the SAME control connection (PROTOCOL.md
-        // §Subjects: subscribed alongside rpc at establishment).
-        let ack_subscription = match client.subscribe(link.ack_subject()).await {
-            Ok(sub) => sub,
-            Err(e) => return ConnectionOutcome::Disconnected(format!("ack subscribe failed: {e}")),
-        };
-
-        // The BULK connection: op frames publish here so a saturated stream
-        // can never head-of-line-block control liveness (invariant #4). Its
-        // loss is a generation loss (conservative: detach + reconnect).
-        let ConnectedNats {
-            client: bulk_client,
-            transport_lost: bulk_transport_lost,
-        } = match self.dial_bulk(link, &client, reconnect).await {
-            Ok(connection) => connection,
-            Err(outcome) => return outcome,
-        };
         let (bulk_tx, bulk_rx) =
             tokio::sync::mpsc::channel::<(String, Vec<u8>)>(BULK_CHANNEL_DEPTH);
         // A new connection reports the link's operations afresh.
@@ -1533,8 +1859,6 @@ impl<P: Platform + 'static> Supervisor<P> {
             bulk_client,
             bulk_rx,
             bulk_transport_lost.clone(),
-            link.connection_id.clone(),
-            link.events_subject(),
         ));
         *link.bulk_tx.write().expect("bulk lock") = Some(bulk_tx);
 
@@ -1551,26 +1875,182 @@ impl<P: Platform + 'static> Supervisor<P> {
                 link,
                 &client,
                 subscription,
-                ack_subscription,
+                ack,
                 GenerationEnds {
                     control_lost: control_transport_lost,
                     bulk_lost: bulk_transport_lost,
                     reconnect,
+                    rotation,
                 },
             )
             .await
         };
 
-        // Tear the bulk lane down with the generation: hooks see None and
-        // drop frames until the next generation re-attaches consumers.
+        // Retire the old bulk publisher BEFORE waiting on the pumps' detach
+        // receipts. A dead or blocked socket must not keep a full frame lane
+        // alive and delay readiness of the replacement pair.
         *link.bulk_tx.write().expect("bulk lock") = None;
         publisher.abort();
+        drop(bulk_owner);
+        if !matches!(&outcome, ConnectionOutcome::CleanShutdown) {
+            client.close();
+        }
         if let Err(error) = publisher.await {
             if !error.is_cancelled() {
                 warn!(%error, "bulk publisher task failed during generation teardown");
             }
         }
+        self.engine.detach_scope(&link.connection_id).await;
+        self.engine.clear_link_max_payload(&link.connection_id);
+        if matches!(&outcome, ConnectionOutcome::CleanShutdown) {
+            self.announce_going_offline(link, &client).await;
+        }
         outcome
+    }
+
+    async fn establish_generation(
+        &self,
+        link: &WorkspaceLink<P>,
+        reconnect: &mut tokio::sync::watch::Receiver<u64>,
+    ) -> Result<PreparedNats, ConnectionOutcome> {
+        // The dial has no client yet, so a shutdown here just exits (nothing to
+        // announce).
+        let (connect, bearer) = match self.dial(link, reconnect).await {
+            Ok(result) => result,
+            Err(outcome) => return Err(outcome),
+        };
+        let control = match connect {
+            Ok(connection) => connection,
+            Err(e @ SupervisorError::Authentication(_)) => {
+                // Renewal runs independently and the file watcher adopts fresh
+                // credentials. Explicit reconnect is recovery only when the
+                // existing grant/key cannot authorize automatic renewal.
+                let reconnect_command = rejected_bearer_reconnect_command(
+                    link.api_url.as_deref(),
+                    &link.creds.workspace_id,
+                );
+                error!(
+                    connection_id = %link.connection_id,
+                    error = %e,
+                    "control plane rejected this connection's credentials; transport retries paused pending renewal. Inspect `opengeni-agent connections`; if reconnect is required, use `{reconnect_command}`"
+                );
+                return Err(ConnectionOutcome::AuthenticationRejected(bearer));
+            }
+            Err(e) => return Err(ConnectionOutcome::Disconnected(e.to_string())),
+        };
+        info!(connection_id = %link.connection_id, agent_id = %link.creds.agent_id, "connected to control plane");
+
+        // A shutdown latched during the dial select — before any hello established a
+        // lease — has nothing meaningful to announce; close cleanly without a hello.
+        if self.link_stop_requested(link) {
+            return Err(ConnectionOutcome::CleanShutdown);
+        }
+        // The BULK connection: op frames publish here so a saturated stream
+        // can never head-of-line-block control liveness (invariant #4). Its
+        // loss is a generation loss (conservative: detach + reconnect).
+        let bulk = self.dial_bulk(link, &control.client, reconnect).await?;
+        let subscriptions = Self::subscribe_generation(link, &control.client)
+            .await
+            .map_err(ConnectionOutcome::Disconnected)?;
+        Ok(PreparedNats {
+            control,
+            bulk,
+            subscriptions,
+            rotate_at: None,
+        })
+    }
+
+    async fn subscribe_generation(
+        link: &WorkspaceLink<P>,
+        client: &async_nats::Client,
+    ) -> Result<NatsSubscriptions, String> {
+        let rpc = link.rpc_subject();
+        let replay = format!("{rpc}.replay.>");
+        let (rpc, replay) = if link.compute.is_some() {
+            tokio::try_join!(client.subscribe(rpc), client.subscribe(replay))
+        } else {
+            // The replacement can register interest before the incumbent
+            // closes without delivering a legacy mutation to both sockets.
+            let queue = link.connection_instance_id.clone();
+            tokio::try_join!(
+                client.queue_subscribe(rpc, queue.clone()),
+                client.queue_subscribe(replay, queue)
+            )
+        }
+        .map_err(|e| format!("rpc subscribe failed: {e}"))?;
+        let ack = client
+            .subscribe(link.ack_subject())
+            .await
+            .map_err(|e| format!("ack subscribe failed: {e}"))?;
+        Ok(NatsSubscriptions { rpc, replay, ack })
+    }
+
+    async fn pair_rotation_at(
+        control: &async_nats::Client,
+        bulk: &async_nats::Client,
+        prefix: &str,
+    ) -> Option<tokio::time::Instant> {
+        let (control_at, bulk_at) = tokio::join!(
+            nats_rotation_at(control, prefix),
+            nats_rotation_at(bulk, prefix)
+        );
+        Some(control_at?.min(bulk_at?))
+    }
+
+    async fn prepare_rotation(
+        &self,
+        link: &WorkspaceLink<P>,
+        control: &async_nats::Client,
+        rotation: Option<NatsRotation>,
+    ) -> Box<PreparedNats> {
+        let prefix = link.subject_prefix();
+        let at = match rotation {
+            Some(NatsRotation::Scheduled(at)) => Some(at),
+            Some(NatsRotation::Discover(bulk)) => {
+                Self::pair_rotation_at(control, &bulk, &prefix).await
+            }
+            None => None,
+        };
+        let Some(at) = at else {
+            return std::future::pending().await;
+        };
+        tokio::time::sleep_until(at).await;
+        let mut backoff = Backoff::standard();
+        loop {
+            let bearer = link.nats_bearer.borrow().clone();
+            let prepare = async {
+                let (control, bulk) = tokio::try_join!(
+                    self.connect_with_bearer(link, &bearer),
+                    self.connect_with_bearer(link, &bearer),
+                )
+                .map_err(|e| e.to_string())?;
+                let subscriptions = Self::subscribe_generation(link, &control.client).await?;
+                // A broker response on the control socket also proves it has
+                // processed all the preceding SUBs. A local flush alone does not.
+                let rotate_at = Self::pair_rotation_at(&control.client, &bulk.client, &prefix)
+                    .await
+                    .ok_or("could not confirm replacement credentials with the broker")?;
+                if control.transport_lost.is_requested() || bulk.transport_lost.is_requested() {
+                    return Err("replacement socket disconnected before handoff".to_string());
+                }
+                Ok(Box::new(PreparedNats {
+                    control,
+                    bulk,
+                    subscriptions,
+                    rotate_at: Some(rotate_at),
+                }))
+            };
+            match tokio::time::timeout(NATS_ROTATION_MARGIN, Box::pin(prepare)).await {
+                Ok(Ok(prepared)) => return prepared,
+                Ok(Err(error)) => {
+                    warn!(connection_id = %link.connection_id, %error, "could not prepare fresh NATS sockets; retaining current sockets");
+                }
+                Err(_) => {
+                    warn!(connection_id = %link.connection_id, "timed out preparing fresh NATS sockets; retaining current sockets");
+                }
+            }
+            tokio::time::sleep(backoff.next_delay()).await;
+        }
     }
 
     /// Serves one subscribed NATS generation until shutdown or disconnect. Host
@@ -1588,7 +2068,10 @@ impl<P: Platform + 'static> Supervisor<P> {
             control_lost: control_transport_lost,
             bulk_lost: bulk_transport_lost,
             reconnect,
+            rotation,
         } = ends;
+        let mut rotation = Box::pin(self.prepare_rotation(link, client, rotation));
+        let _serving = ServingControl::bind(&link.control, client);
         let mut heartbeat = tokio::time::interval(DEFAULT_HEARTBEAT);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut hb_seq: u64 = 0;
@@ -1623,13 +2106,16 @@ impl<P: Platform + 'static> Supervisor<P> {
                 Ok(()) = reconnect.changed() => {
                     break ConnectionOutcome::Reconnect;
                 }
+                prepared = &mut rotation => {
+                    break ConnectionOutcome::RotateTo(prepared);
+                }
                 // Heartbeat is deliberately ahead of inbound work in this biased
                 // select. A ready subscription can never starve the liveness tick.
                 _ = heartbeat.tick() => {
                     link.replies.lock().expect("control receipts").collect();
                     hb_seq = hb_seq.wrapping_add(1);
-                    if let Err(e) = self.send_heartbeat(link, client, hb_seq).await {
-                        break ConnectionOutcome::Disconnected(format!("heartbeat failed: {e}"));
+                    if let Err(reason) = self.beat(link, client, hb_seq).await {
+                        break ConnectionOutcome::Disconnected(reason);
                     }
                 }
                 // Reap completed host work so panics are visible and the JoinSet
@@ -1681,32 +2167,14 @@ impl<P: Platform + 'static> Supervisor<P> {
         // op-stream jobs also detach and replay after the next connection.
         let generation_bound_tasks = rpc_tasks.len();
         if generation_bound_tasks > 0 {
-            let reason = match &outcome {
-                ConnectionOutcome::CleanShutdown => "shutdown",
-                ConnectionOutcome::CredentialRotation => "credential_rotation",
-                ConnectionOutcome::Reconnect => "reconnect",
-                ConnectionOutcome::AuthenticationRejected => "authentication_rejected",
-                ConnectionOutcome::Disconnected(_) => "disconnect",
-            };
             info!(
-                reason = reason,
+                reason = outcome.reason(),
                 generation_bound_tasks,
                 "ending generation-bound reply tasks; established op-stream jobs remain running"
             );
         }
         rpc_tasks.shutdown().await;
 
-        // The transport is gone: every live op detaches and keeps running
-        // (op ⊥ connection — the server re-attaches per op after reconnect).
-        // Await every pump's FIFO completion receipt before returning this
-        // generation: a successor bulk lane must not become visible while an
-        // old pump can still emit through the shared sender cell.
-        self.engine.detach_scope(&link.connection_id).await;
-        self.engine.clear_link_max_payload(&link.connection_id);
-
-        if matches!(&outcome, ConnectionOutcome::CleanShutdown) {
-            self.announce_going_offline(link, client).await;
-        }
         outcome
     }
 
@@ -1723,6 +2191,36 @@ impl<P: Platform + 'static> Supervisor<P> {
         message: async_nats::Message,
         rpc_tasks: &mut JoinSet<()>,
     ) {
+        // Every control delivery, direct or replayed, must carry a valid
+        // signature once the control plane has handed this agent its keys.
+        if !crate::control_signature::request_is_authorized(
+            &link.creds.control_verification_keys,
+            message.subject.as_str(),
+            message.headers.as_ref(),
+            message.payload.as_ref(),
+        ) {
+            warn!(
+                subject = message.subject.as_str(),
+                "refused a control request without a valid signature"
+            );
+            if let Some(reply) = message.reply.clone() {
+                let request_id = ControlRequest::decode(message.payload.as_ref())
+                    .map(|request| request.request_id)
+                    .unwrap_or_default();
+                publish_response(
+                    client,
+                    reply,
+                    dispatch::protocol_error(
+                        request_id,
+                        "control request signature is missing or invalid",
+                    ),
+                    "control_signature",
+                    client.server_info().max_payload,
+                )
+                .await;
+            }
+            return;
+        }
         let prefix = format!("{}.replay.", link.rpc_subject());
         let Some(suffix) = message.subject.as_str().strip_prefix(&prefix) else {
             self.route_request(link, client, message, rpc_tasks).await;
@@ -2093,7 +2591,10 @@ impl<P: Platform + 'static> Supervisor<P> {
             return;
         }
 
-        let client = client.clone();
+        let reporter = UpdateReporter {
+            lane: link.control.clone(),
+            requested_on: client.clone(),
+        };
         let events_subject = link.events_subject();
         let agent_id = link.creds.agent_id.clone();
         let engine = self.engine.clone();
@@ -2117,7 +2618,7 @@ impl<P: Platform + 'static> Supervisor<P> {
         // transport generation ending must not cancel a verified binary swap.
         tokio::spawn(async move {
             publish_agent_update_progress(
-                &client,
+                &reporter.client(),
                 &events_subject,
                 &agent_id,
                 &update,
@@ -2130,7 +2631,7 @@ impl<P: Platform + 'static> Supervisor<P> {
             )
             .await;
             publish_agent_update_progress(
-                &client,
+                &reporter.client(),
                 &events_subject,
                 &agent_id,
                 &update,
@@ -2231,7 +2732,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                         }
                     };
                     publish_agent_update_progress(
-                        &client,
+                        &reporter.client(),
                         &events_subject,
                         &agent_id,
                         &update,
@@ -2275,7 +2776,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                     warn!(reason = ?update_drain.unavailable_reason(), "self-update could not confirm producer cleanup");
                     update_drain.finish_update(&update.operation_id);
                     publish_agent_update_progress(
-                        &client,
+                        &reporter.client(),
                         &events_subject,
                         &agent_id,
                         &update,
@@ -2312,7 +2813,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                     );
                     // Say what the update is waiting for, once per reason.
                     publish_agent_update_progress(
-                        &client,
+                        &reporter.client(),
                         &events_subject,
                         &agent_id,
                         &update,
@@ -2354,7 +2855,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                             crate::update::ManagedUpdatePhase::Applying => v1::AgentUpdateStage::Applying,
                         };
                         publish_agent_update_progress(
-                            &client, &events_subject, &agent_id, &update, stage, "", "", false, false, &[],
+                            &reporter.client(), &events_subject, &agent_id, &update, stage, "", "", false, false, &[],
                         ).await;
                     }
                     joined = &mut apply => break joined,
@@ -2385,6 +2886,7 @@ impl<P: Platform + 'static> Supervisor<P> {
             };
             match result {
                 Ok(Ok(applied)) => {
+                    let client = reporter.client();
                     publish_agent_update_progress(
                         &client,
                         &events_subject,
@@ -2399,7 +2901,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                     )
                     .await;
                     let _ = client.flush().await;
-                    shutdown.request_update();
+                    start_verified_update(&shutdown);
                 }
                 Ok(Err(code)) => {
                     if let Some(backend) = browser_control.as_ref() {
@@ -2414,7 +2916,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                             | "signed_app_update_failed_rolled_back"
                     );
                     publish_agent_update_progress(
-                        &client,
+                        &reporter.client(),
                         &events_subject,
                         &agent_id,
                         &update,
@@ -2436,7 +2938,7 @@ impl<P: Platform + 'static> Supervisor<P> {
                     }
                     warn!(%error, "self-update worker failed");
                     publish_agent_update_progress(
-                        &client,
+                        &reporter.client(),
                         &events_subject,
                         &agent_id,
                         &update,
@@ -2491,11 +2993,7 @@ impl<P: Platform + 'static> Supervisor<P> {
         // Only a link that can continue jobs across an update tags them.
         let frame_subject = self.handover_enabled().then(|| subject.clone());
         let sink = bulk_frame_sink(link.bulk_tx.clone(), subject, self.engine.clone());
-        let completion_sink = bulk_frame_sink(
-            link.bulk_tx.clone(),
-            link.events_subject(),
-            self.engine.clone(),
-        );
+        let completion_sink = control_event_sink(link.control.clone(), link.events_subject());
         spawn_admitted_rpc(rpc_tasks, reservation, async move {
             let response = if request_epoch != 0 && request_epoch < held_epoch {
                 dispatch::fenced_reply(request_id, request_epoch, held_epoch)
@@ -2536,12 +3034,13 @@ impl<P: Platform + 'static> Supervisor<P> {
         &self,
         link: &WorkspaceLink<P>,
         reconnect: &mut tokio::sync::watch::Receiver<u64>,
-    ) -> Result<Result<ConnectedNats, SupervisorError>, ConnectionOutcome> {
+    ) -> Result<(Result<ConnectedNats, SupervisorError>, String), ConnectionOutcome> {
+        let bearer = link.nats_bearer.borrow().clone();
         tokio::select! {
             biased;
             () = self.link_stop_notified(link) => Err(ConnectionOutcome::CleanShutdown),
             Ok(()) = reconnect.changed() => Err(ConnectionOutcome::Reconnect),
-            result = self.connect(link) => Ok(result),
+            result = self.connect_with_bearer(link, &bearer) => Ok((result, bearer)),
         }
     }
 
@@ -2554,13 +3053,13 @@ impl<P: Platform + 'static> Supervisor<P> {
         reconnect: &mut tokio::sync::watch::Receiver<u64>,
     ) -> Result<ConnectedNats, ConnectionOutcome> {
         match self.dial(link, reconnect).await {
-            Ok(Ok(connection)) => Ok(connection),
+            Ok((Ok(connection), _)) => Ok(connection),
             // A rejected credential pauses retries until renewal, as on the
             // control connection, rather than redialing in a storm.
-            Ok(Err(SupervisorError::Authentication(_))) => {
-                Err(ConnectionOutcome::AuthenticationRejected)
+            Ok((Err(SupervisorError::Authentication(_)), bearer)) => {
+                Err(ConnectionOutcome::AuthenticationRejected(bearer))
             }
-            Ok(Err(e)) => Err(ConnectionOutcome::Disconnected(format!(
+            Ok((Err(e), _)) => Err(ConnectionOutcome::Disconnected(format!(
                 "bulk dial failed: {e}"
             ))),
             Err(ConnectionOutcome::CleanShutdown) => {
@@ -2591,10 +3090,14 @@ impl<P: Platform + 'static> Supervisor<P> {
     /// A rejected bearer surfaces as [`SupervisorError::Authentication`]. The
     /// link stays paused until renewal or explicit reconnect supplies credentials;
     /// transport failures alone use the reconnect backoff.
-    async fn connect(&self, link: &WorkspaceLink<P>) -> Result<ConnectedNats, SupervisorError> {
+    async fn connect_with_bearer(
+        &self,
+        link: &WorkspaceLink<P>,
+        bearer: &str,
+    ) -> Result<ConnectedNats, SupervisorError> {
         // A compute agent dials its own host, which authenticates the sandbox
         // on its link; it presents no credential.
-        if link.compute.is_none() && link.creds.nats_bearer.is_empty() {
+        if link.compute.is_none() && bearer.is_empty() {
             // No bearer means the control plane never minted one (an enrollment from
             // before the credential plane was configured). Surface a clear, typed
             // disconnect rather than dial with an empty token the callout will deny.
@@ -2608,7 +3111,7 @@ impl<P: Platform + 'static> Supervisor<P> {
         let opts = if link.compute.is_some() {
             async_nats::ConnectOptions::new()
         } else {
-            async_nats::ConnectOptions::new().token(link.creds.nats_bearer.clone())
+            async_nats::ConnectOptions::new().token(bearer.to_owned())
         };
         let opts = opts
             .name(format!(
@@ -2660,9 +3163,16 @@ impl<P: Platform + 'static> Supervisor<P> {
                 }
             })?;
         Ok(ConnectedNats {
+            owner: NatsConnectionOwner(client.clone()),
             client,
             transport_lost,
         })
+    }
+
+    #[cfg(test)]
+    async fn connect(&self, link: &WorkspaceLink<P>) -> Result<ConnectedNats, SupervisorError> {
+        let bearer = link.nats_bearer.borrow().clone();
+        self.connect_with_bearer(link, &bearer).await
     }
 
     /// Publishes the connect [`Hello`] on the events subject and folds the
@@ -2804,6 +3314,28 @@ impl<P: Platform + 'static> Supervisor<P> {
         }
     }
 
+    /// One heartbeat on the control connection, with the completions and
+    /// inventory the connection still owes: a few bytes each, never queued
+    /// behind output frames on the bulk lane.
+    async fn beat(
+        &self,
+        link: &WorkspaceLink<P>,
+        client: &async_nats::Client,
+        seq: u64,
+    ) -> Result<(), String> {
+        self.send_heartbeat(link, client, seq)
+            .await
+            .map_err(|e| format!("heartbeat failed: {e}"))?;
+        report_retained_events(
+            &self.engine,
+            client,
+            &link.connection_id,
+            &link.events_subject(),
+        )
+        .await
+        .map_err(|e| format!("completion report failed: {e}"))
+    }
+
     /// Publishes a heartbeat AgentEvent carrying a metrics sample (§10.7).
     async fn send_heartbeat(
         &self,
@@ -2864,14 +3396,29 @@ impl<P: Platform + 'static> Supervisor<P> {
     /// Publishes a clean [`GoingOffline`] event so the lease flips offline
     /// immediately (§23.0), then flushes so the message leaves before we close.
     async fn announce_going_offline(&self, link: &WorkspaceLink<P>, client: &async_nats::Client) {
-        let updating = self.shutdown.is_update();
+        // Removing a link or stopping the daemon retires the runner. Replacing
+        // settings on the same exact link does not: GoingOffline would clear
+        // its DB claim, bump the generation on reconnect and allow inventory
+        // to discard live foreground work (or the reaper to mark it lost).
+        if link.reconfiguring.load(Ordering::Acquire) && !self.shutdown.is_requested() {
+            return;
+        }
         #[cfg(unix)]
-        if updating
-            && self
-                .handover
-                .as_ref()
-                .is_some_and(|handover| handover.is_pending())
-        {
+        let handing_over = self
+            .handover
+            .as_ref()
+            .is_some_and(|handover| handover.is_pending());
+        #[cfg(not(unix))]
+        let handing_over = false;
+        // Handing running commands over commits the replacement; otherwise a
+        // stop may still overtake a restart until the process is replaced.
+        let updating = if handing_over {
+            self.shutdown.seal_update()
+        } else {
+            self.shutdown.is_update()
+        };
+        #[cfg(unix)]
+        if updating && handing_over {
             // Running commands continue in the successor image on this same
             // connection instance: to the server this is a short reconnect,
             // not a machine going offline.
@@ -2887,7 +3434,9 @@ impl<P: Platform + 'static> Supervisor<P> {
                 } else {
                     GoingOfflineReason::UserStop as i32
                 },
-                message: if updating {
+                message: if updating && self.shutdown.is_manual_restart() {
+                    "restarting onto the installed binary".to_string()
+                } else if updating {
                     "verified self-update installed; replacing agent process".to_string()
                 } else {
                     "agent stopped (foreground run ended)".to_string()
@@ -3242,16 +3791,29 @@ async fn publish_response(
 /// The outcome of one connection generation.
 enum ConnectionOutcome {
     /// Stop transport attempts until the connection store resolves authority.
-    AuthenticationRejected,
+    AuthenticationRejected(String),
     /// The connection dropped (transient); the supervisor backs off + reconnects.
     Disconnected(String),
-    /// The short-lived NATS user credential expired as designed. Reconnect with
-    /// the durable enrollment bearer immediately to mint its successor.
+    /// An older server expired the NATS user credential. Reconnect immediately.
     CredentialRotation,
+    /// A proactive rotation already authenticated and subscribed its successor.
+    RotateTo(Box<PreparedNats>),
     /// A reconnect was asked for ([`ReconnectSignal`]): dial again at once.
     Reconnect,
     /// A clean shutdown was requested; the run loop should exit.
     CleanShutdown,
+}
+
+impl ConnectionOutcome {
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::CleanShutdown => "shutdown",
+            Self::CredentialRotation | Self::RotateTo(_) => "credential_rotation",
+            Self::Reconnect => "reconnect",
+            Self::AuthenticationRejected(_) => "authentication_rejected",
+            Self::Disconnected(_) => "disconnect",
+        }
+    }
 }
 
 /// A short label for the op in a `ControlRequest`, for structured logs. Never
@@ -3309,35 +3871,6 @@ pub(crate) fn hostname_or_default() -> String {
         |_| "unknown".to_string(),
         |h| h.to_string_lossy().into_owned(),
     )
-}
-
-/// Hash the exact executable mapped for this process once at startup. A failure
-/// is loud in logs and leaves an empty digest (older/unknown truth), never a
-/// fabricated value that could falsely complete an update.
-fn running_binary_sha256() -> String {
-    use std::io::Read as _;
-
-    let Ok(path) = std::env::current_exe() else {
-        warn!("could not resolve running executable for build identity");
-        return String::new();
-    };
-    let Ok(mut file) = std::fs::File::open(&path) else {
-        warn!(path = %path.display(), "could not open running executable for build identity");
-        return String::new();
-    };
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 128 * 1024].into_boxed_slice();
-    loop {
-        match file.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => hasher.update(&buffer[..read]),
-            Err(error) => {
-                warn!(path = %path.display(), %error, "could not hash running executable");
-                return String::new();
-            }
-        }
-    }
-    format!("{:x}", hasher.finalize())
 }
 
 /// Hands every running job to the successor image of a verified update and
@@ -3650,7 +4183,7 @@ mod tests {
                 command.arg("-c").arg("printf listening; sleep 30");
                 opengeni_agent_platform::spawn_contained(command, None)
             },
-            |_| {},
+            |_| crate::job::Delivery::Taken,
             |exit| format!("{exit:?}").into_bytes(),
             |_, _| {},
         );
@@ -3948,7 +4481,7 @@ mod tests {
                 command.arg("-c").arg("printf synthetic-result");
                 opengeni_agent_platform::spawn_contained(command, None)
             },
-            |_| {},
+            |_| crate::job::Delivery::Taken,
             |exit| format!("{exit:?}").into_bytes(),
             move |sequence, exit: &JobExit| {
                 drop(reservation);
@@ -3975,7 +4508,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn completion_retry_heals_a_full_queue_and_reconnect_until_delivery_ack() {
+    async fn completion_reports_repeat_on_the_control_connection_until_delivery_ack() {
         let Some(bin) = it::find_nats_server() else {
             eprintln!("SKIP completion retry: no nats-server");
             return;
@@ -3995,78 +4528,218 @@ mod tests {
         let subject = "test.completion.retry";
         let mut events = client.subscribe(subject).await.unwrap();
         client.flush().await.unwrap();
-        for generation in 0..3 {
-            let (tx, rx) = tokio::sync::mpsc::channel(1);
-            tx.try_send(("unused.frame".into(), vec![])).unwrap();
+        // Each heartbeat (the first right after a connection is established)
+        // repeats the completion until Opengeni acknowledges its delivery.
+        for _heartbeat in 0..2 {
+            report_retained_events(&engine, &client, "scope-a", subject)
+                .await
+                .unwrap();
+            let message = tokio::time::timeout(Duration::from_secs(2), events.next())
+                .await
+                .expect("unacknowledged completion is reported again")
+                .unwrap();
+            let event = AgentEvent::decode(message.payload).unwrap();
             assert!(
-                tx.try_send((subject.into(), vec![])).is_err(),
-                "original notification was dropped"
+                matches!(event.event, Some(Event::OperationCompleted(ref completed))
+                if completed.op_id == "synthetic-command" && completed.exit.as_ref().unwrap().exit_code == 0)
             );
-            let publisher = tokio::spawn(publish_bulk_lane(
-                engine.clone(),
-                client.clone(),
-                rx,
-                TransportLossSignal::default(),
-                "scope-a".into(),
-                subject.into(),
-            ));
-            if generation < 2 {
-                let message = tokio::time::timeout(Duration::from_secs(2), events.next())
-                    .await
-                    .expect("immediate replay after connect")
-                    .unwrap();
-                let event = AgentEvent::decode(message.payload).unwrap();
-                assert!(
-                    matches!(event.event, Some(Event::OperationCompleted(ref completed))
-                    if completed.op_id == "synthetic-command" && completed.exit.as_ref().unwrap().exit_code == 0)
-                );
-                if generation == 0 {
-                    tokio::time::timeout(DEFAULT_HEARTBEAT + Duration::from_secs(2), events.next())
-                        .await
-                        .expect("unacknowledged completion retries on an intact connection")
-                        .unwrap();
-                }
-            } else {
-                assert!(
-                    tokio::time::timeout(Duration::from_millis(100), events.next())
-                        .await
-                        .is_err(),
-                    "acknowledged completions are no longer republished"
-                );
-            }
-            publisher.abort();
-            let _ = publisher.await;
-            if generation == 1 {
-                let ack = v1::AgentEventAck {
-                    ack: Some(v1::agent_event_ack::Ack::OperationCompleted(
-                        v1::OperationCompletedAck {
-                            op_id: "synthetic-command".into(),
-                        },
-                    )),
-                }
-                .encode_to_vec();
-                assert!(crate::ops::handle_completion_ack_scoped(
-                    &engine,
-                    "other-scope",
-                    &ack
-                ));
-                assert_eq!(engine.retained_completions("scope-a").len(), 1);
-                assert!(crate::ops::handle_completion_ack_scoped(
-                    &engine, "scope-a", &ack
-                ));
-                assert!(
-                    matches!(
-                        engine.query(&operation),
-                        opengeni_agent_engine::registry::QueryAnswer::Complete {
-                            final_acked: false,
-                            ..
-                        }
-                    ),
-                    "delivery receipt never releases output"
-                );
-            }
         }
+        let ack = v1::AgentEventAck {
+            ack: Some(v1::agent_event_ack::Ack::OperationCompleted(
+                v1::OperationCompletedAck {
+                    op_id: "synthetic-command".into(),
+                },
+            )),
+        }
+        .encode_to_vec();
+        assert!(crate::ops::handle_completion_ack_scoped(
+            &engine,
+            "other-scope",
+            &ack
+        ));
+        assert_eq!(engine.retained_completions("scope-a").len(), 1);
+        assert!(crate::ops::handle_completion_ack_scoped(
+            &engine, "scope-a", &ack
+        ));
+        assert!(
+            matches!(
+                engine.query(&operation),
+                opengeni_agent_engine::registry::QueryAnswer::Complete {
+                    final_acked: false,
+                    ..
+                }
+            ),
+            "delivery receipt never releases output"
+        );
+        report_retained_events(&engine, &client, "scope-a", subject)
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), events.next())
+                .await
+                .is_err(),
+            "acknowledged completions are no longer reported"
+        );
         acknowledge_update_result(&engine, &operation, &started, sequence).await;
+    }
+
+    /// Regression: a command's completion notice rode the bulk lane behind
+    /// every queued output frame, so on a slow uplink it arrived minutes late
+    /// (or was dropped from a full lane until the next reconnect). It now goes
+    /// on the control connection, whatever the bulk lane holds.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn completion_notice_is_delivered_while_the_bulk_lane_is_saturated() {
+        let Some(bin) = it::find_nats_server() else {
+            eprintln!("SKIP completion notice: no nats-server");
+            return;
+        };
+        let port = it::free_local_port();
+        let _server = it::NatsServerGuard::spawn(&bin, port);
+        let client =
+            it::connect_with_retry(&format!("nats://127.0.0.1:{port}"), Duration::from_secs(5))
+                .await;
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Engine::new(
+            directory.path().join("spool"),
+            opengeni_agent_engine::HostCapacity::default(),
+        );
+        let (operation, started, sequence) =
+            retained_update_result(&engine, &Arc::new(UpdateDrain::default()), "scope-a").await;
+        let (op_id, exit) = engine.retained_completions("scope-a").pop().unwrap();
+        let subject = "test.completion.notice";
+        let mut events = client.subscribe(subject).await.unwrap();
+        client.flush().await.unwrap();
+
+        // A saturated bulk lane: full, and nothing drains it.
+        let (tx, _undrained) = tokio::sync::mpsc::channel(1);
+        tx.try_send(("queued.output".into(), vec![0; 1024]))
+            .unwrap();
+        let bulk: BulkLane = Arc::new(std::sync::RwLock::new(Some(tx)));
+        assert!(
+            matches!(
+                bulk_frame_sink(bulk, subject.into(), engine.clone())(vec![1]),
+                crate::job::Delivery::Full(_)
+            ),
+            "a notice on the saturated bulk lane never leaves"
+        );
+
+        let control: ControlLane = Arc::new(std::sync::RwLock::new(None));
+        let serving = ServingControl::bind(&control, &client);
+        crate::ops::completion_publisher(
+            Some(control_event_sink(control.clone(), subject.into())),
+            op_id.clone(),
+        )(None, &exit);
+        let message = tokio::time::timeout(Duration::from_secs(2), events.next())
+            .await
+            .expect("the completion notice arrives at once")
+            .unwrap();
+        let event = AgentEvent::decode(message.payload).unwrap();
+        assert!(
+            matches!(event.event, Some(Event::OperationCompleted(ref completed)) if completed.op_id == op_id)
+        );
+
+        // Between generations there is no control connection: nothing is
+        // sent, and the next generation's first heartbeat reports it.
+        drop(serving);
+        control_event_sink(control, subject.into())(vec![2]);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), events.next())
+                .await
+                .is_err()
+        );
+        acknowledge_update_result(&engine, &operation, &started, sequence).await;
+    }
+
+    /// A collector that attaches after the command produced its output (the
+    /// session moved to another machine meanwhile) receives the whole retained
+    /// backlog at once. The bulk lane is far narrower than that backlog; a
+    /// full lane must hold the replay back until it drains, never drop the
+    /// frames past its depth (nothing would ever send them again: the reader
+    /// has no later frame to notice the gap by).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_backlog_replay_wider_than_the_bulk_lane_loses_no_frame() {
+        use opengeni_agent_platform::NativePlatform;
+
+        let directory = tempfile::tempdir().unwrap();
+        let engine = Engine::new(
+            directory.path().join("spool"),
+            opengeni_agent_engine::HostCapacity::default(),
+        );
+        let platform = Arc::new(NativePlatform::with_root(std::env::temp_dir()));
+        // No live lane while the command runs: nobody reads it.
+        let lane: BulkLane = Arc::new(std::sync::RwLock::new(None));
+        let started = crate::ops::serve_op_start(
+            &engine,
+            &platform,
+            bulk_frame_sink(lane.clone(), "test.op.backlog".into(), engine.clone()),
+            "op-backlog".into(),
+            v1::OpStart {
+                op: Some(v1::op_start::Op::Exec(v1::ExecRequest {
+                    command: vec![
+                        "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do echo line$i; sleep 0.02; done"
+                            .into(),
+                    ],
+                    shell: true,
+                    ..Default::default()
+                })),
+                window_bytes: 1 << 20,
+                deadline_ms: 0,
+                origin_id: "session-1".into(),
+                connection_generation: 0,
+            },
+        )
+        .await;
+        assert!(started.error.is_none(), "{started:?}");
+        let op = crate::engine::scoped_op_id("default", "op-backlog");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !matches!(
+                engine.query(&op),
+                opengeni_agent_engine::registry::QueryAnswer::Complete { .. }
+            ) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the command completes");
+
+        // A collector attaches from the start through a lane four frames deep.
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        *lane.write().unwrap() = Some(tx);
+        let attach = crate::ops::serve_op_attach(
+            &engine,
+            "attach-1".into(),
+            &v1::OpAttach {
+                op_id: "op-backlog".into(),
+                from_seq: 0,
+                attach_generation: 2,
+                window_bytes: 1 << 20,
+            },
+        );
+        assert!(attach.error.is_none(), "{attach:?}");
+
+        // The lane drains at its own pace; no second attach is ever sent.
+        let mut seqs = Vec::new();
+        let exit_seq = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (_, bytes) = rx.recv().await.expect("lane open");
+                tokio::time::sleep(Duration::from_millis(2)).await;
+                let frame = v1::OpFrame::decode(bytes.as_slice()).unwrap();
+                seqs.push(frame.seq);
+                if matches!(frame.body, Some(v1::op_frame::Body::Exit(_))) {
+                    return frame.seq;
+                }
+            }
+        })
+        .await
+        .expect("the exit frame arrives after the whole backlog");
+        assert!(exit_seq > 4, "the backlog is wider than the lane");
+        assert_eq!(
+            seqs,
+            (1..=exit_seq).collect::<Vec<_>>(),
+            "every frame, in order"
+        );
     }
 
     #[cfg(unix)]
@@ -4166,7 +4839,7 @@ mod tests {
                                 command.arg("-c").arg("sleep 30");
                                 opengeni_agent_platform::spawn_contained(command, None)
                             },
-                            |_| {},
+                            |_| crate::job::Delivery::Taken,
                             |exit| format!("{exit:?}").into_bytes(),
                             |_, _| {},
                         )
@@ -4385,7 +5058,7 @@ mod tests {
             None,
             0,
             || Err(std::io::Error::other("synthetic spawn failure")),
-            |_| {},
+            |_| crate::job::Delivery::Taken,
             |_| Vec::new(),
             |_, _| {},
         );
@@ -4643,6 +5316,124 @@ mod tests {
             UpdateReservation::Started
         );
         assert!(supervisor.update_drain.reserve_work(None).is_none());
+    }
+
+    /// A generation lasts only as long as its broker credential, and its
+    /// connection is closed when it ends. An update waiting for idle outlives
+    /// it, and keeps reporting through the link's next connection.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "current_thread")]
+    #[allow(clippy::too_many_lines)] // one linear request, generation change and receipt
+    async fn update_progress_follows_the_current_connection() {
+        use opengeni_agent_platform::NativePlatform;
+        let Some(bin) = it::find_nats_server() else {
+            eprintln!("SKIP update progress transport regression: no nats-server");
+            return;
+        };
+        let port = it::free_local_port();
+        let _server = it::NatsServerGuard::spawn(&bin, port);
+        let url = format!("nats://127.0.0.1:{port}");
+        let observer = it::connect_with_retry(&url, Duration::from_secs(5)).await;
+        let first_generation = it::connect_with_retry(&url, Duration::from_secs(5)).await;
+        let next_generation = it::connect_with_retry(&url, Duration::from_secs(5)).await;
+        let dir = tempfile::tempdir_in("/dev/shm").unwrap();
+        let definition = SupervisorLink::new(
+            "update-progress-generations",
+            Arc::new(NativePlatform::with_root(dir.path())),
+            it::test_credentials(&url),
+        );
+        let link = WorkspaceLink::from_definition(definition.clone());
+        let supervisor = Supervisor::new_links(&[definition], "0.0.0");
+        let mut inbound = first_generation.subscribe("progress.in").await.unwrap();
+        let mut replies = observer.subscribe("progress.out").await.unwrap();
+        let mut events = observer.subscribe(link.events_subject()).await.unwrap();
+        observer.flush().await.unwrap();
+        first_generation.flush().await.unwrap();
+        *link.control.write().unwrap() = Some(first_generation.clone());
+
+        // Routed work keeps the update waiting for idle.
+        let routed = supervisor.update_drain.reserve_work(None).unwrap();
+        let operation = uuid::Uuid::new_v4().to_string();
+        let request = ControlRequest {
+            request_id: "update-progress".into(),
+            epoch: 0,
+            resource_policy: None,
+            op: Some(v1::control_request::Op::AgentUpdateApply(
+                v1::AgentUpdateApplyRequest {
+                    operation_id: operation.clone(),
+                    target_version: "0.1.0".into(),
+                    channel: "stable".into(),
+                    expected_current_version: "0.0.0".into(),
+                    expected_current_sha256: String::new(),
+                    release_base_url: "http://127.0.0.1:1".into(),
+                },
+            )),
+        };
+        observer
+            .publish_with_reply(
+                "progress.in",
+                "progress.out",
+                request.encode_to_vec().into(),
+            )
+            .await
+            .unwrap();
+        let message = tokio::time::timeout(Duration::from_secs(5), inbound.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut tasks = JoinSet::new();
+        supervisor
+            .route_message(&link, &first_generation, message, &mut tasks)
+            .await;
+        tokio::time::timeout(Duration::from_secs(5), replies.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let waiting_on = |kinds: &'static [&'static str]| {
+            let operation = operation.clone();
+            move |event: &AgentEvent| {
+                matches!(&event.event, Some(Event::AgentUpdateProgress(p))
+                    if p.operation_id == operation
+                        && p.stage == v1::AgentUpdateStage::WaitingForIdle as i32
+                        && p.error_code == "update_busy_work"
+                        && p.blockers.iter().map(|b| b.kind.as_str()).eq(kinds.iter().copied()))
+            }
+        };
+        assert!(
+            it::wait_for_event(
+                &mut events,
+                Duration::from_secs(5),
+                waiting_on(&["native_request"])
+            )
+            .await
+        );
+
+        // The generation the request arrived on ends and the link reconnects.
+        *link.control.write().unwrap() = None;
+        first_generation.close();
+        *link.control.write().unwrap() = Some(next_generation.clone());
+
+        // What holds the update changes; the update says so on the new connection.
+        let light = supervisor
+            .engine
+            .admit(&"light-job".into(), JobClass::Light, "fixture")
+            .await
+            .unwrap();
+        assert!(
+            it::wait_for_event(
+                &mut events,
+                Duration::from_secs(5),
+                waiting_on(&["native_light_running", "native_request"])
+            )
+            .await,
+            "progress after the request's generation ended must reach the control plane"
+        );
+        assert!(supervisor.update_drain.is_accepted(&operation));
+
+        // Cancel before the work settles: tests must never reach a real apply.
+        supervisor.update_drain.finish_update(&operation);
+        drop(light);
+        drop(routed);
     }
 
     #[cfg(target_os = "linux")]
@@ -5304,6 +6095,54 @@ mod tests {
         assert!(futures::poll!(replacement.as_mut()).is_ready());
     }
 
+    #[test]
+    fn a_stop_wins_over_a_restart_until_the_restart_is_sealed() {
+        // Stop, then restart: stays a stop.
+        let signal = ShutdownSignal::default();
+        signal.request();
+        assert!(!signal.request_restart());
+        assert!(!signal.is_update());
+        // Restart, then stop before the handover decision: a stop.
+        let signal = ShutdownSignal::default();
+        assert!(signal.request_restart());
+        assert!(signal.is_requested());
+        signal.request();
+        assert!(!signal.seal_update());
+        assert!(!signal.is_update());
+        // Restart sealed at the handover decision, then stop: still a restart.
+        let signal = ShutdownSignal::default();
+        assert!(signal.request_restart());
+        assert!(signal.is_manual_restart());
+        assert!(signal.seal_update());
+        signal.request();
+        assert!(signal.is_update());
+        assert!(signal.is_manual_restart());
+        // A verified update is sealed from the start.
+        let signal = ShutdownSignal::default();
+        assert!(signal.request_update());
+        assert!(!signal.is_manual_restart());
+        signal.request();
+        assert!(signal.is_update());
+        assert!(signal.request_restart());
+        // A verified update takes over a pending restart.
+        let signal = ShutdownSignal::default();
+        assert!(signal.request_restart());
+        assert!(signal.request_update());
+        signal.request();
+        assert!(signal.is_update());
+    }
+
+    #[test]
+    fn a_verified_update_does_not_override_a_stop() {
+        let signal = ShutdownSignal::default();
+        signal.request();
+        assert!(!start_verified_update(&signal));
+        assert!(!signal.is_update());
+        let signal = ShutdownSignal::default();
+        assert!(start_verified_update(&signal));
+        assert!(signal.is_update());
+    }
+
     #[tokio::test]
     async fn transport_loss_signal_latches_and_wakes_registered_waiters() {
         let signal = TransportLossSignal::default();
@@ -5388,6 +6227,7 @@ mod tests {
         let ConnectedNats {
             client: _client,
             transport_lost,
+            owner: _owner,
         } = supervisor
             .connect(&link)
             .await
@@ -5403,6 +6243,72 @@ mod tests {
             transport_lost.is_requested(),
             "a real NATS disconnect must remain latched"
         );
+    }
+
+    /// Old work may keep client handles indefinitely. Repeated generation
+    /// replacement must still leave exactly the current control/bulk pair open.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retired_generations_close_sockets_even_with_retained_client_clones() {
+        use opengeni_agent_platform::NativePlatform;
+
+        let Some(bin) = it::find_nats_server() else {
+            return;
+        };
+        let port = it::free_local_port();
+        let monitor = it::free_local_port();
+        let _server = it::NatsServerGuard::spawn_authenticated(&bin, port, monitor);
+        let mut credentials = it::test_credentials(&format!("nats://127.0.0.1:{port}"));
+        credentials.nats_bearer = "accepted-test-token".into();
+        let platform = Arc::new(NativePlatform::new());
+        let link = WorkspaceLink::from_definition(
+            SupervisorLink::new("generation-owner", platform.clone(), credentials.clone())
+                .with_connection_instance_id(TEST_CONNECTION_INSTANCE_ID),
+        );
+        let supervisor = Supervisor::new(platform, credentials, "test-0.0.0");
+        let http = reqwest::Client::new();
+        let monitor_url = format!("http://127.0.0.1:{monitor}/connz");
+        let ready = Instant::now() + Duration::from_secs(5);
+        while http.get(&monitor_url).send().await.is_err() {
+            assert!(Instant::now() < ready, "NATS monitor ready");
+            tokio::task::yield_now().await;
+        }
+        let mut old_handles = Vec::new();
+        for _ in 0..10 {
+            let control = supervisor.connect(&link).await.expect("control");
+            let bulk = supervisor.connect(&link).await.expect("bulk");
+            old_handles.push(control.client.clone());
+            old_handles.push(bulk.client.clone());
+            // Exercise library reconnect too: cancellation must own that task,
+            // not merely enqueue a drain behind its next successful dial.
+            control.client.force_reconnect().await.expect("disconnect");
+            drop(control);
+            drop(bulk);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let state: serde_json::Value = http
+                    .get(&monitor_url)
+                    .send()
+                    .await
+                    .expect("monitor")
+                    .json()
+                    .await
+                    .expect("connection JSON");
+                if state["num_connections"] == 0 {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "retired sockets still open: {state}"
+                );
+                tokio::task::yield_now().await;
+            }
+        }
+        for old in old_handles {
+            assert!(
+                old.flush().await.is_err(),
+                "old handles cannot reconnect or publish"
+            );
+        }
     }
 
     /// A dead bulk lane must end the whole logical connection generation even
@@ -5431,6 +6337,7 @@ mod tests {
         let ConnectedNats {
             client: control_client,
             transport_lost: control_transport_lost,
+            owner: _control_owner,
         } = supervisor
             .connect(&link)
             .await
@@ -5438,6 +6345,7 @@ mod tests {
         let ConnectedNats {
             client: bulk_client,
             transport_lost: bulk_transport_lost,
+            owner: _bulk_owner,
         } = supervisor.connect(&link).await.expect("connect bulk lane");
         let subscription = control_client
             .subscribe(link.rpc_subject())
@@ -5458,6 +6366,7 @@ mod tests {
                 control_lost: control_transport_lost,
                 bulk_lost: bulk_transport_lost.clone(),
                 reconnect: &mut reconnect,
+                rotation: None,
             },
         );
         let sever_bulk = async move {
@@ -5509,6 +6418,7 @@ mod tests {
         let ConnectedNats {
             client: control_client,
             transport_lost: control_transport_lost,
+            owner: _control_owner,
         } = supervisor
             .connect(&link)
             .await
@@ -5516,6 +6426,7 @@ mod tests {
         let ConnectedNats {
             client: _bulk_client,
             transport_lost: bulk_transport_lost,
+            owner: _bulk_owner,
         } = supervisor.connect(&link).await.expect("connect bulk lane");
         let subscription = control_client
             .subscribe(link.rpc_subject())
@@ -5537,6 +6448,7 @@ mod tests {
                 control_lost: control_transport_lost,
                 bulk_lost: bulk_transport_lost,
                 reconnect: &mut reconnect,
+                rotation: None,
             },
         );
         let sever_control = async move {
@@ -6474,6 +7386,7 @@ mod tests {
                     credit_bytes: 1 << 20,
                     r#final: true,
                     attach_generation: 1,
+                    detach: false,
                 }
                 .encode_to_vec()
                 .into(),
@@ -6509,6 +7422,197 @@ mod tests {
 
         shutdown.request();
         let _ = tokio::time::timeout(Duration::from_secs(5), run).await;
+    }
+
+    fn renewal_test_bearer(generation: u64, expiry: u64) -> String {
+        use base64::Engine as _;
+        let claims = serde_json::json!({
+            "workspaceId": "test-workspace", "agentId": "test-agent",
+            "enrollmentId": "test-agent", "subjectPrefix": "agent.test-workspace.test-agent",
+            "credentialGeneration": generation, "exp": expiry,
+        });
+        format!(
+            "oge_{}.test-signature",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+        )
+    }
+
+    #[tokio::test]
+    async fn only_token_renewal_refreshes_credentials_without_retiring_the_link() {
+        use opengeni_agent_platform::NativePlatform;
+        let mut credentials = it::test_credentials("nats://127.0.0.1:1");
+        credentials.nats_bearer = renewal_test_bearer(1, 100);
+        let mut definition =
+            SupervisorLink::new("renewal", Arc::new(NativePlatform::new()), credentials);
+        let relay = RelayCredential::fixed("http://127.0.0.1:9", "old");
+        definition.relay_credential = Some(relay.clone());
+        let link = WorkspaceLink::from_definition(definition.clone());
+        let mut credential_updates = link.nats_bearer.subscribe();
+        let mut renewed = definition.clone();
+        renewed.credentials.nats_bearer = renewal_test_bearer(1, 200);
+        renewed.credentials.relay_token = "new".into();
+        assert!(link.refresh_credentials(&renewed));
+        // A login refusal waiting on the old bearer must wake even if renewal
+        // arrived before it registered its wait; repeated snapshots do not wake.
+        credential_updates.changed().await.unwrap();
+        assert!(link.refresh_credentials(&renewed));
+        assert!(!credential_updates.has_changed().unwrap());
+        assert_eq!(*link.nats_bearer.borrow(), renewed.credentials.nats_bearer);
+        assert_eq!(relay.current().await.unwrap().token, "new");
+        assert!(!link.shutdown.is_requested());
+
+        for candidate in [
+            {
+                let mut changed = renewed.clone();
+                changed.credentials.nats_bearer = renewal_test_bearer(2, 300);
+                changed
+            },
+            {
+                let mut changed = renewed.clone();
+                changed.credentials.nats_urls = vec!["nats://other.test".into()];
+                changed
+            },
+            {
+                let mut changed = renewed.clone();
+                changed.credentials.consented_screen_control = true;
+                changed
+            },
+            {
+                let mut changed = renewed.clone();
+                changed.authentication_state =
+                    Some(crate::config::AuthenticationState::RenewalRequired);
+                changed
+            },
+            {
+                let mut changed = renewed.clone();
+                changed.credentials.nats_bearer = "malformed".into();
+                changed
+            },
+        ] {
+            assert!(!link.refresh_credentials(&candidate));
+        }
+        assert_eq!(*link.nats_bearer.borrow(), renewed.credentials.nats_bearer);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[allow(clippy::too_many_lines)] // one live command spanning credential renewal
+    async fn live_credential_renewal_keeps_the_connection_and_inflight_command() {
+        use opengeni_agent_platform::NativePlatform;
+        let Some(bin) = it::find_nats_server() else {
+            return;
+        };
+        let port = it::free_local_port();
+        let _server = it::NatsServerGuard::spawn(&bin, port);
+        let url = format!("nats://127.0.0.1:{port}");
+        let client = it::connect_with_retry(&url, Duration::from_secs(5)).await;
+        let directory = tempfile::tempdir().unwrap();
+        let platform = Arc::new(NativePlatform::with_root(directory.path()));
+        let mut credentials = it::test_credentials(&url);
+        credentials.nats_bearer = renewal_test_bearer(1, 100);
+        let definition = SupervisorLink::new("live-renewal", platform, credentials)
+            .with_connection_instance_id(TEST_CONNECTION_INSTANCE_ID);
+        let link = WorkspaceLink::from_definition(definition.clone());
+        let mut events = client.subscribe(link.events_subject()).await.unwrap();
+        let mut frames = client
+            .subscribe(link.op_subject("renewal-inflight"))
+            .await
+            .unwrap();
+        client.flush().await.unwrap();
+        let supervisor = Supervisor::new_links(std::slice::from_ref(&definition), "test");
+        let shutdown = supervisor.shutdown_handle();
+        let (updates, rx) = tokio::sync::watch::channel(vec![definition.clone()]);
+        let run = tokio::spawn(async move { supervisor.run_with_updates(rx).await });
+        assert!(
+            it::wait_for_event(&mut events, Duration::from_secs(10), |event| matches!(
+                event.event,
+                Some(Event::Heartbeat(_))
+            ))
+            .await
+        );
+        let request = ControlRequest {
+            request_id: "renewal-inflight".into(),
+            epoch: 0,
+            resource_policy: None,
+            op: Some(v1::control_request::Op::OpStart(v1::OpStart {
+                op: Some(v1::op_start::Op::Exec(v1::ExecRequest {
+                    // Windows runs shell commands through cmd.exe, which has
+                    // no `;` separator: there `touch` would get the rest of
+                    // the line as file names and the marker never appear.
+                    // `printf` is not part of Windows; the cmd.exe builtin
+                    // `set /p` prints its prompt without a newline. It ends
+                    // with errorlevel 1 when its input is empty, hence the
+                    // `exit /b 0`, written right after the text so no space
+                    // joins the output.
+                    command: vec![if cfg!(windows) {
+                        "echo started> renewal-started && ping -n 2 127.0.0.1 > nul && (<nul set /p =renewed& exit /b 0)"
+                    } else {
+                        "touch renewal-started; sleep 1; printf renewed"
+                    }
+                    .into()],
+                    shell: true,
+                    ..Default::default()
+                })),
+                window_bytes: 1 << 20,
+                ..Default::default()
+            })),
+        };
+        let requester = client.clone();
+        let subject = link.rpc_subject();
+        let pending = tokio::spawn(async move {
+            requester
+                .request(subject, request.encode_to_vec().into())
+                .await
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !directory.path().join("renewal-started").exists() {
+            assert!(Instant::now() < deadline, "command started");
+            tokio::task::yield_now().await;
+        }
+        let mut renewed = definition;
+        renewed.credentials.nats_bearer = renewal_test_bearer(1, 200);
+        updates.send(vec![renewed]).unwrap();
+        let reply = pending.await.unwrap().unwrap();
+        let reply = ControlResponse::decode(reply.payload.as_ref()).unwrap();
+        assert!(reply.error.is_none(), "{reply:?}");
+        let mut output = Vec::new();
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(5), frames.next())
+                .await
+                .unwrap()
+                .unwrap();
+            let frame = v1::OpFrame::decode(message.payload.as_ref()).unwrap();
+            match frame.body {
+                Some(v1::op_frame::Body::Data(data)) => output.extend_from_slice(&data.bytes),
+                Some(v1::op_frame::Body::Exit(exit)) => {
+                    assert_eq!(exit.exit_code, 0);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(output, b"renewed");
+        // A refresh must not publish GoingOffline or another Hello. The next
+        // heartbeat comes from the original generation, after the update.
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(10), events.next())
+                .await
+                .unwrap()
+                .unwrap();
+            let event = AgentEvent::decode(message.payload.as_ref()).unwrap();
+            assert!(
+                !matches!(event.event, Some(Event::GoingOffline(_))),
+                "renewal retired the live connection"
+            );
+            if matches!(event.event, Some(Event::Heartbeat(_))) {
+                break;
+            }
+        }
+        shutdown.request();
+        tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
     }
 
     #[test]
@@ -6670,15 +7774,12 @@ mod tests {
             .send(vec![refreshed.clone(), second.clone()])
             .expect("credential refresh");
         assert!(
-            it::wait_for_event(&mut first_events, Duration::from_secs(5), |event| {
-                matches!(event.event, Some(Event::GoingOffline(_)))
-            })
-            .await,
-            "old generation goes offline"
-        );
-        assert!(
             it::wait_for_event(&mut first_events, Duration::from_secs(10), |event| {
-                matches!(event.event, Some(Event::Heartbeat(_)))
+                assert!(
+                    !matches!(event.event, Some(Event::GoingOffline(_))),
+                    "replacing the transport must not release its exact runner's claim"
+                );
+                matches!(&event.event, Some(Event::Heartbeat(heartbeat)) if heartbeat.seq == 1)
             })
             .await,
             "replacement generation becomes live"
@@ -7058,6 +8159,9 @@ mod tests {
         let Ok(url) = std::env::var("OPENGENI_ROTATION_PROBE_NATS") else {
             return;
         };
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .try_init();
         let root = std::path::PathBuf::from(
             std::env::var("OPENGENI_ROTATION_PROBE_ROOT").expect("probe root"),
         );
@@ -7883,6 +8987,7 @@ mod tests {
                     credit_bytes: 1 << 20,
                     r#final: true,
                     attach_generation: 2,
+                    detach: false,
                 }
                 .encode_to_vec()
                 .into(),
@@ -8202,6 +9307,7 @@ mod tests {
                 relay_url: "http://127.0.0.1:9".to_string(),
                 relay_token: String::new(),
                 update_pubkey: String::new(),
+                control_verification_keys: Vec::new(),
                 consented_whole_machine: true,
                 consented_screen_control: false,
                 update_channel: "stable".to_string(),

@@ -3,8 +3,10 @@
 // rule — RUNNING sessions pinned to the very top, then most-recent activity
 // first within each recency group.
 import { t } from "./console-text";
+import { creatorIdentityKey, creatorType, machineCreatorLabel } from "./creator-initials";
 import { formatWaitingSince } from "./format";
-import { awaitsPerson } from "./needs-you";
+import { awaitingPersonSince, awaitsPerson } from "./needs-you";
+import { failureHandledByAgent, needsFailureReview } from "./session-failure";
 import { sessionInputWait } from "./session-rail";
 import { sessionSiteOrigin, type SessionSiteOrigin } from "./session-site-origin";
 import type { SessionListTotals, SiteConversationGroup } from "@opengeni/sdk";
@@ -24,6 +26,8 @@ import {
   sessionActivityTime,
   type SessionRecencyGroup,
 } from "../../session-list-model";
+
+export { failureHandledByAgent, needsFailureReview };
 
 export {
   compareSessionActivity,
@@ -162,11 +166,12 @@ function ownRailStatusCounts(
     total: 1,
     sendFailed: localDeliveryAttention.get(session.id) ?? 0,
     attention: awaitsPerson(session) ? 1 : 0,
-    attentionSince: awaitsPerson(session) ? (session.requiresActionSince ?? null) : null,
+    attentionSince: awaitsPerson(session) ? awaitingPersonSince(session) : null,
     // Failed is a review signal in the rail, not a permanent copy of the
-    // lifecycle badge. Opening the session (or a parent agent consuming its
-    // result) acknowledges the failure together with the unread frontier.
-    failed: session.status === "failed" && session.unread ? 1 : 0,
+    // lifecycle badge. Opening the session acknowledges the failure together
+    // with the unread frontier; a failure its parent agent consumed is that
+    // agent's to handle and never asks the person (`failureHandled`).
+    failed: needsFailureReview(session) ? 1 : 0,
     active:
       hasActiveEffectiveControl(session) &&
       (session.status === "running" || session.status === "recovering")
@@ -289,7 +294,9 @@ function railStatusCounts(
     }
   } else {
     for (const child of node.children) {
-      addRailStatusCounts(counts, railStatusCounts(child, localDeliveryAttention));
+      const childCounts = railStatusCounts(child, localDeliveryAttention);
+      if (failureHandledByAgent(child.session) && child.session.unread) childCounts.unread -= 1;
+      addRailStatusCounts(counts, childCounts);
     }
   }
   return counts;
@@ -556,18 +563,28 @@ export type SessionBrowseDateField = "activity" | "created";
 export type SessionBrowseDateRange = "any" | "today" | "week" | "month";
 
 export function sessionCreatorKey(session: Session): string {
-  return `${session.createdBy.kind}:${session.createdBy.subjectId}`;
+  return creatorIdentityKey(session.createdBy);
 }
 
 export function sessionCreatorLabel(session: Session): string {
+  // API keys and services: a friendly name and kind, never a raw id.
+  const machine = machineCreatorLabel(session.createdBy);
+  if (machine) return machine;
   const explicit = session.createdBy.label?.trim();
   if (explicit) return explicit;
   if (session.createdBy.subjectId === "unattributed-legacy") return "Unattributed";
   if (session.createdBy.kind === "service") {
     return `Service · ${session.createdBy.subjectId}`;
   }
+  // A managed person's id is a random UUID that names no one; a host's own
+  // subject ids stay displayed as they are. Older rows may lack a subject id.
+  const subjectId: unknown = session.createdBy.subjectId;
+  if (typeof subjectId === "string" && subjectId.startsWith("user:")) return UNNAMED_PERSON_LABEL;
   return session.createdBy.subjectId;
 }
+
+/** What a person without a known name is called in creator lists. */
+export const UNNAMED_PERSON_LABEL = "Unnamed person";
 
 export type SessionCreatorOption = {
   value: string;
@@ -576,7 +593,8 @@ export type SessionCreatorOption = {
 
 /**
  * Loaded creator choices with identity-specific labels only when frozen display
- * labels collide. The subject ID remains opaque; it is displayed, not parsed.
+ * labels collide. A person's subject ID remains opaque; it is displayed, not
+ * parsed. API keys and services are told apart by number, never by a raw id.
  */
 export function sessionCreatorLabelMap(sessions: Session[]): ReadonlyMap<string, string> {
   const byKey = new Map<
@@ -584,27 +602,44 @@ export function sessionCreatorLabelMap(sessions: Session[]): ReadonlyMap<string,
     { label: string; kind: Session["createdBy"]["kind"]; subjectId: string }
   >();
   for (const session of sessions) {
-    byKey.set(sessionCreatorKey(session), {
+    const key = sessionCreatorKey(session);
+    // One API key's older subject-frozen and newer service-frozen sessions are
+    // one creator; prefer a session that carries the key's name.
+    // The same goes for a person: keep the session that carries their name.
+    if (
+      byKey.has(key) &&
+      (creatorType(session.createdBy) === "api_key" ||
+        creatorType(session.createdBy) === "person") &&
+      !session.createdBy.label?.trim()
+    ) {
+      continue;
+    }
+    byKey.set(key, {
       label: sessionCreatorLabel(session),
       kind: session.createdBy.kind,
       subjectId: session.createdBy.subjectId,
     });
   }
 
-  const labelCounts = new Map<string, number>();
-  for (const creator of byKey.values()) {
-    labelCounts.set(creator.label, (labelCounts.get(creator.label) ?? 0) + 1);
+  const sharedLabels = new Map<string, string[]>();
+  for (const [key, creator] of [...byKey].sort(([left], [right]) => left.localeCompare(right))) {
+    sharedLabels.set(creator.label, [...(sharedLabels.get(creator.label) ?? []), key]);
   }
 
   return new Map(
     [...byKey.entries()]
-      .map(([value, creator]) => ({
-        value,
-        label:
-          labelCounts.get(creator.label) === 1
-            ? creator.label
-            : `${creator.label} · ${creator.kind === "service" ? "Service" : "Subject"} · ${creator.subjectId}`,
-      }))
+      .map(([value, creator]) => {
+        const shared = sharedLabels.get(creator.label) ?? [value];
+        if (shared.length === 1) return { value, label: creator.label };
+        const machine = machineCreatorLabel({ kind: creator.kind, subjectId: creator.subjectId });
+        return {
+          value,
+          label:
+            machine || creator.label === UNNAMED_PERSON_LABEL
+              ? `${creator.label} (${shared.indexOf(value) + 1})`
+              : `${creator.label} · ${creator.kind === "service" ? "Service" : "Subject"} · ${creator.subjectId}`,
+        };
+      })
       .sort(
         (left, right) =>
           left.label.localeCompare(right.label) || left.value.localeCompare(right.value),
@@ -829,6 +864,12 @@ export function scheduledTaskIdOf(session: Session): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
+/** The rail row a root session folds into: runs of one scheduled task share a row. */
+export function scheduledRunRowKey(session: Session): string {
+  const taskId = scheduledTaskIdOf(session);
+  return taskId === null ? session.id : `scheduled-task:${taskId}`;
+}
+
 /**
  * Collapse repeat runs of one scheduled task into a single rail entry.
  *
@@ -851,11 +892,10 @@ export function scheduledTaskIdOf(session: Session): string | null {
 export function groupScheduledRuns(roots: SessionTreeNode[]): SessionTreeNode[] {
   const membersByTask = new Map<string, SessionTreeNode[]>();
   for (const node of roots) {
-    const taskId = scheduledTaskIdOf(node.session);
-    if (!taskId) continue;
-    const members = membersByTask.get(taskId) ?? [];
+    const row = scheduledRunRowKey(node.session);
+    const members = membersByTask.get(row) ?? [];
     members.push(node);
-    membersByTask.set(taskId, members);
+    membersByTask.set(row, members);
   }
   for (const members of membersByTask.values()) {
     members.sort((left, right) => compareSessionActivity(left.session, right.session));
@@ -863,14 +903,14 @@ export function groupScheduledRuns(roots: SessionTreeNode[]): SessionTreeNode[] 
   const grouped: SessionTreeNode[] = [];
   const emitted = new Set<string>();
   for (const node of roots) {
-    const taskId = scheduledTaskIdOf(node.session);
-    const members = taskId ? (membersByTask.get(taskId) ?? []) : [];
+    const row = scheduledRunRowKey(node.session);
+    const members = membersByTask.get(row) ?? [];
     if (members.length < 2) {
       grouped.push(node);
       continue;
     }
-    if (emitted.has(taskId!)) continue;
-    emitted.add(taskId!);
+    if (emitted.has(row)) continue;
+    emitted.add(row);
     const [latestRun, ...olderRuns] = members as [SessionTreeNode, ...SessionTreeNode[]];
     grouped.push({
       ...latestRun,
@@ -927,7 +967,7 @@ function siteRowSummaries(
     const current = rows.get(key);
     if (!current) {
       // A Site this viewer cannot read and that kept no label still needs a name.
-      const origin = { siteId, title: title.trim() || "Untitled Site" };
+      const origin = { siteId, title: title.trim() || "Untitled app" };
       rows.set(key, { origin, channelId, summary: { ...summary } });
       continue;
     }
@@ -1221,8 +1261,8 @@ function subtreeCounts(node: SessionTreeNode): RemovedCounts {
     paused: node.session.effectiveControl?.state === "paused" ? 1 : 0,
     pausedWork: hasPausedWork(node.session) ? 1 : 0,
     failed: status === "failed" ? 1 : 0,
-    unreadFailed: status === "failed" && node.session.unread ? 1 : 0,
-    unread: node.session.unread ? 1 : 0,
+    unreadFailed: needsFailureReview(node.session) ? 1 : 0,
+    unread: node.session.unread && !failureHandledByAgent(node.session) ? 1 : 0,
     activeWork: node.session.activelyWorking ? 1 : 0,
   };
   const stats = node.session.treeStats;
@@ -1450,6 +1490,45 @@ export function buildPinnedRailSections(
           }),
       now,
     ),
+  };
+}
+
+/**
+ * The Apps section's rows without the apps pinned to the person's sidebar
+ * above it (`inSidebar`): a pinned app sits there, never in both places.
+ */
+export function withoutSidebarApps<Node extends Pick<SessionTreeNode, "siteGroup">>(
+  nodes: readonly Node[],
+  inSidebar: ((appId: string) => boolean) | undefined,
+): Node[] {
+  if (!inSidebar) return [...nodes];
+  return nodes.filter((node) => !node.siteGroup || !inSidebar(node.siteGroup.siteId));
+}
+
+/**
+ * The rail sections one part of the list shows when apps have a section of
+ * their own: the Apps section keeps only app rows, Sessions everything else.
+ * Without a part (null) the sections are unchanged. `complete` stays whole
+ * for lookups.
+ */
+export function railSectionsFor(
+  sections: PinnedRailSections,
+  part: "sessions" | "apps" | null,
+  /** Rows the part also leaves out (the Apps section's Needs you). */
+  also: ((node: SessionTreeNode) => boolean) | null = null,
+): PinnedRailSections {
+  if (part === null) return sections;
+  const keep = (node: SessionTreeNode) =>
+    Boolean(node.siteGroup) === (part === "apps") && (also === null || also(node));
+  return {
+    complete: sections.complete,
+    pinned: sections.pinned.filter(keep),
+    ordinary: {
+      running: sections.ordinary.running.filter(keep),
+      grouped: sections.ordinary.grouped
+        .map((bucket) => ({ ...bucket, sessions: bucket.sessions.filter(keep) }))
+        .filter((bucket) => bucket.sessions.length > 0),
+    },
   };
 }
 
