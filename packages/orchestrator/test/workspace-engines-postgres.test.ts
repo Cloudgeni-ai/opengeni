@@ -16,7 +16,7 @@ import {
   signalOrchestratorSession,
 } from "../src/testing";
 
-// Per-workspace engine selection (migration 1889, docs/postgres-orchestrator.md
+// Per-workspace engine selection (migration 1898, docs/postgres-orchestrator.md
 // §3.1) on PostgreSQL with the production posture: FORCE RLS and the
 // restricted runtime role, nothing granted beyond the migrations.
 
