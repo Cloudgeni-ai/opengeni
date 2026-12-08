@@ -333,8 +333,9 @@ On a managed sandbox the platform keeps a few credentials as files that tools
 read when they run: the Git provider tokens (`OPENGENI_GIT_TOKEN_FILE` and the
 provider files in `OPENGENI_GIT_CREDENTIALS_DIR`), each chat's binding tokens
 and personal GitHub broker passes (`<credentials dir>/sessions/<key>/`), and
-the Codemode bearer (`OPENGENI_CODEMODE_TOKEN_FILE`, one file per chat in
-`codemode-tokens/` beside it). Earlier releases kept them under
+the Codemode bearer (`OPENGENI_CODEMODE_TOKEN_FILE`, one file per turn attempt
+in `codemode-tokens/` beside it; [below](#codemode-bearer-files-belong-to-one-attempt)).
+Earlier releases kept them under
 `$HOME/.opengeni`, and a managed sandbox's home directory is its workspace,
 which workspace archives and snapshots save and later boxes restore. So they
 now live elsewhere (`packages/runtime/src/sandbox/platform-credentials.ts`):
@@ -418,3 +419,23 @@ cleaned. Limits that remain:
 - During a rolling upgrade a turn served by an older worker still writes the
   old paths in the workspace, so workspace captures taken while it runs, and
   for 65 minutes after its last write, can contain those copies.
+
+### Codemode bearer files belong to one attempt
+
+On a managed sandbox every command Opengeni runs for a turn exports
+`OPENGENI_CODEMODE_TOKEN_FILE` naming that turn attempt's own file
+(`codemode-tokens/<hash of chat and attempt>`,
+`packages/runtime/src/sandbox/codemode-token.ts`). The attempt seeds and
+renews only that file. A process the command leaves running (a background
+poller, a preview server) keeps reading it after the attempt ends, so it keeps
+that attempt's bearer, which the API then refuses as a stale caller
+(`agent_attempt_caller_stale`). A later turn in the same chat writes a
+different file, so an older process never reads a later attempt's bearer. Connected Machines
+already behave this way: each command receives its own attempt's bearer in
+its environment.
+
+A file stays until nothing has written it for 65 minutes (its bearer has
+expired by then), so an older process gets the explicit refusal rather than a
+missing file; each seed and renewal then removes such expired files.
+Commands a person runs through the app (terminal, file and Git operations)
+name no bearer file (`/dev/null`), like the box's terminal server.

@@ -25,6 +25,7 @@ function modalAgent() {
     sandboxEnvironment: environment,
     codemodeTokenSeed: "fixture-token",
     codemodeTokenSessionId: "fixture-session",
+    codemodeTokenAttemptId: "attempt-fixture",
   });
   return { settings, agent };
 }

@@ -14,6 +14,16 @@ import type {
 
 const MAX_CODEMODE_SESSION_ID_BYTES = 512;
 
+/**
+ * The exact turn attempt a managed box's Codemode bearer file belongs to.
+ * Commands started by that attempt carry this file's path in their own
+ * environment, so it is the only bearer they ever read.
+ */
+export type CodemodeTokenOwner = {
+  sessionId: string;
+  attemptId: string;
+};
+
 export class CodemodeTokenPathError extends Error {
   constructor(message: string) {
     super(message);
@@ -25,16 +35,17 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-function assertCodemodeSessionId(sessionId: string): string {
+function assertCodemodeIdentity(value: string, label: string): string {
   if (
-    !sessionId ||
-    sessionId.trim() !== sessionId ||
-    new TextEncoder().encode(sessionId).byteLength > MAX_CODEMODE_SESSION_ID_BYTES ||
-    sessionId.includes("\0")
+    typeof value !== "string" ||
+    !value ||
+    value.trim() !== value ||
+    new TextEncoder().encode(value).byteLength > MAX_CODEMODE_SESSION_ID_BYTES ||
+    value.includes("\0")
   ) {
-    throw new CodemodeTokenPathError("Codemode session id is invalid");
+    throw new CodemodeTokenPathError(`Codemode ${label} is invalid`);
   }
-  return sessionId;
+  return value;
 }
 
 function assertCodemodeFilePath(value: string, label: string): string {
@@ -49,45 +60,93 @@ export function shellCodemodePath(value: string): string {
 }
 
 /**
- * Derive the per-session token file beside the legacy manifest pointer.
+ * Derive one attempt's token file beside the legacy manifest pointer.
  *
  * The manifest pointer stays box-global so an already-warm shared sandbox does
  * not receive an illegal environment delta. Every Opengeni command overrides
- * that pointer with this deterministic path. The hash is path hygiene and
- * avoids disclosing host/session ids in filenames; filesystem paths are not an
- * authorization boundary. The delegated bearer's session claim remains the
- * authority boundary for Codemode calls.
+ * that pointer with this deterministic path, and the attempt seeds and renews
+ * only this file. A process the attempt started (a background poller, a
+ * long-lived preview server) keeps reading this file after the attempt ends:
+ * it holds that attempt's own bearer, which the API refuses as a stale caller
+ * once the attempt is no longer live. A later turn in the same chat
+ * writes its own file and never renews this one, so an older process never
+ * reads a later attempt's bearer.
+ *
+ * The hash is path hygiene and avoids disclosing host/session ids in
+ * filenames; filesystem paths are not an authorization boundary. The delegated
+ * bearer's session and attempt claims remain the authority boundary.
  */
-export function codemodeTokenFileForSession(manifestTokenFile: string, sessionId: string): string {
+export function codemodeTokenFileForAttempt(
+  manifestTokenFile: string,
+  owner: CodemodeTokenOwner,
+): string {
   const normalizedManifestFile = assertCodemodeFilePath(
     manifestTokenFile,
     "Codemode manifest token file",
   );
-  const digest = createHash("sha256").update(assertCodemodeSessionId(sessionId)).digest("hex");
+  const digest = createHash("sha256")
+    .update("opengeni:codemode-attempt-token:v1\0")
+    .update(assertCodemodeIdentity(owner.sessionId, "session id"))
+    .update("\0")
+    .update(assertCodemodeIdentity(owner.attemptId, "attempt id"))
+    .digest("hex");
   return posixPath.join(posixPath.dirname(normalizedManifestFile), "codemode-tokens", digest);
 }
 
 /**
- * The per-session token file for a command environment. Where the environment
+ * One attempt's token file for a command environment. Where the environment
  * names no OPENGENI_CODEMODE_TOKEN_FILE, a managed `sandboxBackend` keeps the
  * bearer outside the workspace and `local`, Connected Machines or an unknown
  * backend under HOME (sandbox/platform-credentials.ts).
  */
 export function codemodeTokenFileFromEnvironment(
   environment: Readonly<Record<string, string>>,
-  sessionId: string,
+  owner: CodemodeTokenOwner,
   sandboxBackend?: Settings["sandboxBackend"],
 ): string {
   const manifestTokenFile =
     environment.OPENGENI_CODEMODE_TOKEN_FILE ??
     defaultCodemodeManifestTokenFile(environment, sandboxBackend);
-  return codemodeTokenFileForSession(manifestTokenFile, sessionId);
+  return codemodeTokenFileForAttempt(manifestTokenFile, owner);
+}
+
+/**
+ * The token pointer for commands no agent attempt started (a person's file,
+ * Git or terminal operations). They carry no agent authority, exactly like
+ * the box's terminal server.
+ */
+export const NO_CODEMODE_TOKEN_FILE = "/dev/null";
+
+/**
+ * Another attempt's token file is removed once nothing has written it for this
+ * long. A bearer lives one hour and a live attempt rewrites its file before
+ * that, so an older file holds only an expired bearer. Until then it stays:
+ * a process that attempt started gets the API's explicit stale-caller refusal
+ * rather than a missing file, and during a rolling upgrade a worker of the
+ * earlier release keeps renewing its own per-chat file here.
+ */
+export const CODEMODE_EXPIRED_TOKEN_FILE_MINUTES = 65;
+
+/**
+ * Shell lines, run right after `$token_file` (an attempt file named by
+ * codemodeTokenFileForAttempt) was written, that remove the expired files of
+ * other attempts and chats in the same directory. Only regular files named as
+ * this module names them go; links are never followed.
+ */
+export function expiredCodemodeTokenFileCleanupLines(): string[] {
+  const digest = "?".repeat(64);
+  return [
+    'token_dir="$(dirname "$token_file")"',
+    'if [ "${token_dir##*/}" = codemode-tokens ] && [ -d "$token_dir" ] && [ ! -L "$token_dir" ]; then',
+    `  find "$token_dir" -maxdepth 1 -type f \\( -name '${digest}' -o -name '${digest}.tmp.*' \\) ! -name "\${token_file##*/}" -mmin +${CODEMODE_EXPIRED_TOKEN_FILE_MINUTES} -exec rm -f -- {} + 2>/dev/null || true`,
+    "fi",
+  ];
 }
 
 /**
  * Prefix one sandbox command with its attempt-current Codemode routing.
  *
- * The token pointer is session-specific. The URL is deliberately projected on
+ * The token pointer is attempt-specific. The URL is deliberately projected on
  * every exec too: a warm managed box keeps its baked manifest environment, but
  * the externally reachable deployment/tunnel origin may change between turns.
  * Per-command export makes a resumed box use the current route without an

@@ -16,7 +16,7 @@ import {
   RoutingSandboxSession,
   SandboxChannelAService,
   terminateManagedSandboxSession,
-  codemodeTokenFileFromEnvironment,
+  NO_CODEMODE_TOKEN_FILE,
   withCodemodeTokenSession,
   withRunCredentialsSession,
 } from "../src/sandbox";
@@ -90,16 +90,9 @@ describe("Docker sandbox lifecycle (live daemon)", () => {
         fetch: () => new Response(bytes),
       });
       try {
-        const environment = {
-          HOME: "/workspace",
-          OPENGENI_CODEMODE_TOKEN_FILE: "/workspace/.opengeni/codemode-token",
-        };
         const credentialSession = withRunCredentialsSession(routing, "docker-import-created");
         const service = new SandboxChannelAService({
-          session: withCodemodeTokenSession(
-            credentialSession,
-            codemodeTokenFileFromEnvironment(environment, "docker-import-created"),
-          ),
+          session: withCodemodeTokenSession(credentialSession, NO_CODEMODE_TOKEN_FILE),
         });
         expect(
           await service.importWorkspaceFile({

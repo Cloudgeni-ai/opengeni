@@ -121,6 +121,7 @@ describe("a managed attempt's Codemode bearer lasts the whole attempt", () => {
       sandboxEnvironment: prepared.sandboxEnvironment,
       codemodeTokenSeed: buildTimeToken,
       codemodeTokenSessionId: scope.sessionId,
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     const resolvedSandbox = {
       leaseEpoch: 1,
